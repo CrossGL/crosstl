@@ -5814,6 +5814,9 @@ class HLSLCodeGen(
             "lowp",
             # A declared buffer layout is a layout contract, not a semantic.
             "buffer_layout",
+            # An explicit member offset is a layout placement, not a semantic; without this a struct
+            # member placed with @offset(N) is emitted as the invalid HLSL semantic ': offset'.
+            "offset",
             # Matrix orientation is a storage qualifier and is emitted as one.
             "row_major",
             "column_major",

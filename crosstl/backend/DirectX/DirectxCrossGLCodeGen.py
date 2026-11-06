@@ -513,6 +513,22 @@ class HLSLToCrossGLConverter(
             return name
         return _renamed(self.type_identifier_renames, name)
 
+    def format_member_offset(self, member):
+        """`` @offset(N)`` for a member placed with ``[[vk::offset(N)]]``, else an empty string.
+
+        CrossGL spells the placement ``@offset(N)`` on the member itself; leaving it as an attribute would
+        spell it ``@ vk_offset(N)``, which no layout rule reads, so the member would lose its byte offset
+        on the round trip.
+        """
+        for attribute in getattr(member, "attributes", None) or []:
+            name = str(getattr(attribute, "name", "")).lower()
+            arguments = (
+                getattr(attribute, "args", getattr(attribute, "arguments", None)) or []
+            )
+            if name == "vk::offset" and len(arguments) == 1:
+                return f" @offset({self.generate_expression(arguments[0])})"
+        return ""
+
     def format_subpass_input_attributes(self, attributes, indent):
         normalized_attributes = []
         for attr in attributes or []:
@@ -1160,7 +1176,7 @@ class HLSLToCrossGLConverter(
             code += (
                 self.get_indent() + f"{self.map_variable_type(member)} "
                 f"{self.render_identifier(member.name)}"
-                f"{array_suffix}{attributes};\n"
+                f"{array_suffix}{self.format_member_offset(member)}{attributes};\n"
             )
 
         self.indentation -= 1
