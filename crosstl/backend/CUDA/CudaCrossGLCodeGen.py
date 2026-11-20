@@ -5,6 +5,7 @@ from ...translator.semantics.warp import (
     OTHER_WARP_INTRINSICS,
     SHUFFLES,
 )
+from ..compound_literals import CompoundLiteralMixin
 from ..import_refusals import CudaImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -51,6 +52,7 @@ class CudaToCrossGLConverter(
     CudaImportResourceMixin,
     CudaImportStatementMixin,
     CudaImportTypeMixin,
+    CompoundLiteralMixin,
     ImportRefusalMixin,
 ):
     """Serialize CUDA backend AST nodes back into CrossGL source.
@@ -347,6 +349,7 @@ class CudaToCrossGLConverter(
             ast_node
         )
         self.cuda_record_names = self.collect_cuda_record_names(ast_node)
+        self.cuda_record_definitions = self.collect_cuda_record_definitions(ast_node)
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
         self.cuda_async_sync_scopes = [{}]
@@ -4113,22 +4116,22 @@ class CudaToCrossGLConverter(
 
     def visit_CastNode(self, node):
         target_type = self.convert_cuda_type_to_crossgl(node.target_type)
-        if isinstance(node.expression, InitializerListNode):
-            # For struct and vector compound literals, expand elements directly
-            # into the constructor call so CUDA and Metal targets receive a
-            # constructor call rather than a brace initializer wrapped in a
-            # constructor, which both reject.
-            # Array compound literals (target type contains "[") keep the
-            # brace-wrapped form so they remain valid CrossGL array literals.
-            raw_target = str(node.target_type).strip()
-            is_array_type = "[" in raw_target or raw_target.endswith("[]")
-            if not is_array_type:
-                elements = ", ".join(
-                    self.visit(element) for element in node.expression.elements
-                )
-                return f"{target_type}({elements})"
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_cuda_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        records = getattr(self, "cuda_record_definitions", None) or {}
+        return records.get(self.convert_cuda_type_to_crossgl(type_name))
+
+    def compound_literal_member_type(self, record, member):
+        return self.convert_cuda_struct_member_type_to_crossgl(
+            record.name, getattr(member, "vtype", ""), member.name
+        )
 
     def convert_cuda_type_to_crossgl(self, cuda_type):
         cuda_type = self.strip_dependent_template_disambiguators(cuda_type)

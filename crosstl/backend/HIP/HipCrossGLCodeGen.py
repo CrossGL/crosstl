@@ -4,6 +4,8 @@ import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
+from ..common_ast import InitializerListNode
+from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.reference_parameters import ReferenceParameters
@@ -89,6 +91,7 @@ class HipToCrossGLConverter(
     HipExpressionMixin,
     HipStatementMixin,
     HipTypeConversionMixin,
+    CompoundLiteralMixin,
     ImportRefusalMixin,
 ):
     """Serialize HIP backend AST nodes back into CrossGL source.
@@ -4528,22 +4531,24 @@ class HipToCrossGLConverter(
             node.expression, node.target_type, "explicit conversion"
         )
         target_type = self.convert_hip_type_to_crossgl(node.target_type)
-        if isinstance(node.expression, InitializerListNode):
-            # For struct and vector compound literals, expand elements directly
-            # into the constructor call so CUDA and Metal targets receive a
-            # constructor call rather than a brace initializer wrapped in a
-            # constructor, which both reject.
-            # Array compound literals (target type contains "[") keep the
-            # brace-wrapped form so they remain valid CrossGL array literals.
-            raw_target = str(node.target_type).strip()
-            is_array_type = "[" in raw_target or raw_target.endswith("[]")
-            if not is_array_type:
-                elements = ", ".join(
-                    self.visit(element) for element in node.expression.elements
-                )
-                return f"{target_type}({elements})"
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_hip_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        return self.record_definition_from_type(type_name)
+
+    def compound_literal_member_type(self, record, member):
+        return self.resolve_record_member_type_alias(getattr(member, "vtype", ""))
+
+    def compound_literal_expression_record(self, expression):
+        if isinstance(expression, InitializerListNode):
+            return None
+        return self.infer_record_expression_definition(expression)
 
     def convert_hip_type_to_crossgl(self, hip_type):
         """Map a HIP type name to the closest CrossGL type name."""
