@@ -49,6 +49,12 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         ),
     }
     webgl_program_identifier_names = frozenset()
+    # GLSL ES has no double-precision types (ESSL 3.20 section 4.1), so the subgroup helper overloads stop at float.
+    GLSL_WAVE_HELPER_VALUE_TYPES = tuple(
+        value_type
+        for value_type in GLSLCodeGen.GLSL_WAVE_HELPER_VALUE_TYPES
+        if not value_type.startswith(("double", "dvec"))
+    )
     # GL_EXT_ray_tracing extends GLSL 4.60 only. GL_EXT_mesh_shader names ESSL 3.20, but only Vulkan consumes it
     # (OpenGL ES has no EXT mesh pipeline), and glslang, the reference compiler, declares its built-ins for desktop
     # GLSL only: SetMeshOutputsEXT and gl_MeshVerticesEXT in mesh shaders, gl_LocalInvocationIndex and

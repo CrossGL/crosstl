@@ -655,23 +655,11 @@ class OpenGLProgramStructureMixin:
                 "uvec3",
                 "uvec4",
             )
-        return (
-            "int",
-            "ivec2",
-            "ivec3",
-            "ivec4",
-            "uint",
-            "uvec2",
-            "uvec3",
-            "uvec4",
-            "float",
-            "vec2",
-            "vec3",
-            "vec4",
-            "double",
-            "dvec2",
-            "dvec3",
-            "dvec4",
+        # Every non-boolean helper type the profile has (GLSL ES output has no double types).
+        return tuple(
+            value_type
+            for value_type in self.GLSL_WAVE_HELPER_VALUE_TYPES
+            if not value_type.startswith(("bool", "bvec"))
         )
 
     def uses_ray_extension_type(self, ast, target_stage=None):

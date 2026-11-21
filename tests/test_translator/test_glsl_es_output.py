@@ -80,6 +80,37 @@ float4 PSMain(float4 pos : SV_Position, uint mask : SV_Coverage) : SV_Target {
 }
 """
 
+HALF_CGL = """shader HalfSquare {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* fin;
+        buffer float* outp;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            half v = half(fin[i]);
+            outp[i] = float(v * v);
+        }
+    }
+}
+"""
+
+PARTITIONED_CGL = """shader Partitioned {
+    compute {
+        layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+        buffer float* fin;
+        buffer vec3* sums;
+        buffer uvec4* masks;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            vec3 a = vec3(fin[i], fin[i + 1u], fin[i + 2u]);
+            uvec4 m = subgroupPartitionNV(a);
+            masks[i] = m;
+            sums[i] = subgroupPartitionedExclusiveAddNV(a, m);
+        }
+    }
+}
+"""
+
 
 def _translate(tmp_path, name, text, backend):
     path = tmp_path / name
@@ -173,3 +204,30 @@ def test_an_hlsl_coverage_input_reads_the_int_sample_mask_as_uint(tmp_path):
 
     assert "uint mask = uint(gl_SampleMaskIn[0]);" in translated
     _glslang(tmp_path, "coverage.frag", translated)
+
+
+def test_gles_rounds_half_values_from_glsl_es_3_10(tmp_path):
+    # The rounding helper needs findMSB, which GLSL ES has from 3.10.
+    translated = _translate(tmp_path, "half.cgl", HALF_CGL, "gles")
+
+    assert translated.startswith("#version 310 es\n")
+    assert "float crossgl_round_half1(float value)" in translated
+    if GLSLANG:
+        _glslang(tmp_path, "half.comp", translated)
+
+
+def test_gles_subgroup_helpers_declare_no_double_overloads(tmp_path):
+    translated = _translate(tmp_path, "partitioned.cgl", PARTITIONED_CGL, "gles")
+
+    assert "uvec4 crossglWaveMatch(vec3 value)" in translated
+    assert "double" not in translated and "dvec" not in translated
+    if GLSLANG:
+        _glslang(tmp_path, "partitioned.comp", translated)
+
+
+def test_desktop_subgroup_helpers_keep_their_double_overloads(tmp_path):
+    translated = _translate(tmp_path, "partitioned.cgl", PARTITIONED_CGL, "opengl")
+
+    assert "uvec4 crossglWaveMatch(dvec3 value)" in translated
+    if GLSLANG:
+        _glslang(tmp_path, "partitioned.comp", translated)
