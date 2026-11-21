@@ -70,7 +70,7 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         else:
             stages = {
                 normalize_stage_name(stage_type)
-                for stage_type in (getattr(ast, "stages", {}) or {})
+                for stage_type in getattr(ast, "stages", {}) or {}
             }
         unsupported = sorted(
             stage for stage in stages if stage in self.UNSUPPORTED_STAGE_NAMES
