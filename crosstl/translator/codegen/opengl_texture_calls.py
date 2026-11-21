@@ -981,12 +981,25 @@ class OpenGLTextureCallMixin:
                 "textureGatherOffset",
                 texture_name,
                 coord,
-                self.generate_expression(offset_arg),
+                self.glsl_gather_offset_argument(offset_arg),
                 component,
             )
             component_values.append(f"{gather}.w")
         vector_type = self.texture_gather_result_vector_type(texture_type)
         return f"{vector_type}({', '.join(component_values)})"
+
+    def glsl_gather_offset_argument(self, offset_arg):
+        """The offset operand of one ``textureGatherOffset`` that a multi-offset gather lowers to.
+
+        Below the version that takes a non-constant offset, an offset the emitter knows the value of, such as an
+        element of a local array initialized with constants, is written as that value: a variable is a constant
+        expression only when it is declared ``const`` (GLSL 4.60 and GLSL ES 3.20 section 4.3.3).
+        """
+        if not self.glsl_version_supports_variable_gather_offsets():
+            value = self.glsl_integer_vector_literal_value(offset_arg)
+            if value is not None and len(value) in {2, 3, 4}:
+                return f"ivec{len(value)}({', '.join(str(item) for item in value)})"
+        return self.generate_expression(offset_arg)
 
     def texture_gather_result_vector_type(self, texture_type):
         texture_type = self.resource_base_type(texture_type) or ""
@@ -1012,7 +1025,7 @@ class OpenGLTextureCallMixin:
         """Lower a shadow ``textureGatherOffsets``; see ``texture_gather_offsets_expression``."""
         component_values = []
         for offset_arg in offset_args:
-            offset = self.generate_expression(offset_arg)
+            offset = self.glsl_gather_offset_argument(offset_arg)
             gather = (
                 f"textureGatherOffset({texture_name}, {coord}, {compare}, {offset})"
             )

@@ -133,6 +133,8 @@ _BUILTIN_FUNCTION_GROUPS = (
         ),
         (None, None, ("GL_ARB_sparse_texture_clamp",), ()),
     ),
+    # Vertex streams (GLSL 4.00 section 8.15); GLSL ES geometry shaders have one stream.
+    (("EmitStreamVertex", "EndStreamPrimitive"), (400, None, _GPU_SHADER5, ())),
     (("textureQueryLod",), (400, None, ("GL_ARB_texture_query_lod",), ())),
     (("textureQueryLevels",), (430, None, ("GL_ARB_texture_query_levels",), ())),
     (
@@ -313,6 +315,39 @@ _TYPE_GROUPS = (
         (420, 320, _IMAGE_LOAD_STORE, ("GL_EXT_texture_buffer",)),
     ),
     (("atomic_uint",), (420, 310, ("GL_ARB_shader_atomic_counters",), ())),
+    (
+        tuple(f"{prefix}imageCubeArray" for prefix in ("", "i", "u")),
+        (
+            420,
+            320,
+            _IMAGE_LOAD_STORE,
+            ("GL_EXT_texture_cube_map_array", "GL_OES_texture_cube_map_array"),
+        ),
+    ),
+    # GLSL ES has no 1D, rectangle or multisample images and no 1D or rectangle samplers (ESSL 3.20 section 4.1.7
+    # lists its opaque types).
+    (
+        tuple(
+            f"{prefix}sampler{shape}"
+            for prefix in ("", "i", "u")
+            for shape in ("1D", "1DArray")
+        )
+        + ("sampler1DShadow", "sampler1DArrayShadow"),
+        (130, None, (), ()),
+    ),
+    (
+        tuple(f"{prefix}sampler2DRect" for prefix in ("", "i", "u"))
+        + ("sampler2DRectShadow",),
+        (140, None, ("GL_ARB_texture_rectangle",), ()),
+    ),
+    (
+        tuple(
+            f"{prefix}image{shape}"
+            for prefix in ("", "i", "u")
+            for shape in ("1D", "1DArray", "2DRect", "2DMS", "2DMSArray")
+        ),
+        (420, None, _IMAGE_LOAD_STORE, ()),
+    ),
 )
 TYPE_REQUIREMENTS = {
     name: GLSLRequirement(f"type '{name}'", *requirement)
