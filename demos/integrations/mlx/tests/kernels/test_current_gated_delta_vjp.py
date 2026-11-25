@@ -50,6 +50,7 @@ from demos.integrations.mlx.tests.kernels.test_current_gated_delta import (
     _check,
     _decode,
     _decode_words,
+    _DirectedError,
     _encode,
     _gamma,
     _member,
@@ -91,6 +92,18 @@ ENTRIES = tuple(
 # state entering every step. The other intervals are instantiated in the
 # metallib and replay their segments from sparser checkpoints.
 HOST_CHECKPOINT_INTERVALS = (1,)
+VECTORIZED_G_ID = 201
+# gated_delta_update.cpp sets vectorized_g (function constant 201) when g is
+# [B, T, Hv, Dk] rather than [B, T, Hv] and names the pipeline base or
+# base_vecg. A vectorized g has one decay gradient per key element, added by
+# every thread without a SIMD reduction.
+SPECIALIZATIONS = {"scalar": {"vectorized_g": False}, "vecg": {"vectorized_g": True}}
+CONSTANT_IDS = {"vectorized_g": VECTORIZED_G_ID}
+VARIANTS = tuple(
+    (entry, key, dict(value))
+    for entry in ENTRIES
+    for key, value in SPECIALIZATIONS.items()
+)
 # The kernel adds its query, key, decay and beta gradients to zero-filled
 # buffers through mlx_atomic<float>, so their summation order is not fixed.
 ATOMIC_OUTPUTS = ("dq", "dk", "dg", "db")
@@ -99,9 +112,10 @@ ATOMIC_OUTPUTS = ("dq", "dk", "dg", "db")
 STORED_OUTPUTS = ("dv", "dh")
 OUTPUT_MEMBERS = ("dq", "dk", "dv", "dg", "db", "dh")
 INPUT_MEMBERS = ("q", "k", "v", "g", "b", "cot_o", "cot_h", "state_cache")
-# The storage-typed inputs; the cotangent of the final state, the checkpoint
+# The storage-typed inputs; the decay and beta (cast to float32 by
+# fast::gated_delta_update), the cotangent of the final state, the checkpoint
 # cache and every gradient are float.
-TYPED_INPUTS = ("q", "k", "v", "g", "b", "cot_o")
+TYPED_INPUTS = ("q", "k", "v", "cot_o")
 # OpenGL indexes 32-bit storage arrays. mlx_atomic_fetch_add_explicit takes a
 # size_t offset into a rebased atomic pointer; this host precondition bounds
 # the complete element offset of every atomic update to signed int range.
@@ -160,7 +174,15 @@ def _heads(np, entry):
     return np.arange(hv) // (hv // hk)
 
 
-def _inputs(entry, name):
+def _gate(data, t, vecg):
+    """Return step ``t``'s decay as [B, Hv, 1, 1 or Dk] and its maximum [B, Hv, 1]."""
+    gates = data["g"][:, t]
+    if vecg:
+        return gates[:, :, None, :], gates.max(axis=-1)[..., None]
+    return gates[:, :, None, None], gates[..., None]
+
+
+def _inputs(entry, name, vecg=False):
     """Return the logical input tensors of one case as MLX lays them out."""
     np = _np()
     dtype, dk, dv, hk, hv, ckpt = _parse(entry)
@@ -176,14 +198,20 @@ def _inputs(entry, name):
         raw = 2.0 * uniform(tag, shape) - 1.0
         return raw / np.linalg.norm(raw, axis=-1, keepdims=True)
 
+    decay = (
+        uniform("g-vectorized", (batch, steps, hv, dk))
+        if vecg
+        else uniform("g", (batch, steps, hv))
+    )
     data = {
-        # q, k: [B, T, Hk, Dk]; v, cot_o: [B, T, Hv, Dv]; g, b: [B, T, Hv];
-        # cot_h: [B, Hv, Dv, Dk] in float.
+        # q, k: [B, T, Hk, Dk]; v, cot_o: [B, T, Hv, Dv]; g: [B, T, Hv] or
+        # [B, T, Hv, Dk] and b: [B, T, Hv] in float; cot_h: [B, Hv, Dv, Dk] in
+        # float.
         "q": _quantize(np, dtype, unit("q", (batch, steps, hk, dk))),
         "k": _quantize(np, dtype, unit("k", (batch, steps, hk, dk))),
         "v": _quantize(np, dtype, 2.0 * uniform("v", (batch, steps, hv, dv)) - 1.0),
-        "g": _quantize(np, dtype, 0.5 + 0.5 * uniform("g", (batch, steps, hv))),
-        "b": _quantize(np, dtype, uniform("b", (batch, steps, hv))),
+        "g": _quantize(np, "float32", 0.5 + 0.5 * decay),
+        "b": _quantize(np, "float32", uniform("b", (batch, steps, hv))),
         "cot_o": _quantize(
             np, dtype, 2.0 * uniform("cot_o", (batch, steps, hv, dv)) - 1.0
         ),
@@ -203,7 +231,7 @@ def _inputs(entry, name):
         if t % ckpt == 0:
             slots.append(state.copy())
         keys = data["k"][:, t][:, heads]
-        decayed = state * data["g"][:, t][..., None, None]
+        decayed = state * _gate(data, t, vecg)[0]
         kv = np.einsum("bhvk,bhk->bhv", decayed, keys)
         delta = (data["v"][:, t] - kv) * data["b"][:, t][..., None]
         state = decayed + delta[..., None] * keys[:, :, None, :]
@@ -214,26 +242,29 @@ def _inputs(entry, name):
     return data
 
 
-def _step(np, data, heads, t, state, error, dk):
+def _step(np, data, heads, t, state, error, dk, vecg=False, carried=None):
     """Return one exact forward step and bounds on its computed rounding.
 
     ``state`` is the exact state entering step ``t``; the computed state has a
     row 2-norm error of at most ``error``. As in the forward gate, the
     computed step equals the exact step of the computed state plus its own
-    rounding, and ``g (I - beta k k^T)`` does not amplify the carried error
-    while ``beta |k|^2 <= 2``.
+    rounding, and ``g (I - beta k k^T)`` amplifies the carried error by at
+    most max(g) while ``beta |k|^2 <= 2``. ``carried`` is the part of ``error``
+    without a known direction: the step returns that part's successor and the
+    bound of its own error along k, which the caller carries exactly.
     """
     unit = UNIT_ROUNDOFF
     gamma = _gamma(REDUCTION_ROUNDINGS)
     root = math.sqrt(dk)
     keys = data["k"][:, t][:, heads]
-    decay = data["g"][:, t][..., None]
+    gate, decay = _gate(data, t, vecg)
     beta = data["b"][:, t][..., None]
     values = data["v"][:, t]
     key_norm = np.linalg.norm(keys, axis=-1)[..., None]
     contraction = np.maximum(1.0, np.abs(1.0 - beta * key_norm**2))
-    decayed = state * decay[..., None]
-    magnitude = decay * (np.linalg.norm(state, axis=-1) + error)
+    decayed = state * gate
+    # |g s_hat| <= |g s| + max(g) e.
+    magnitude = np.linalg.norm(decayed, axis=-1) + decay * error
     r1 = unit * magnitude + FTZ * root
     decayed_norm = magnitude + r1
     decayed_error = decay * error + r1
@@ -254,7 +285,11 @@ def _step(np, data, heads, t, state, error, dk):
     ) / (1.0 - unit)
     rho = contraction * r1 + key_norm * (r_d + np.abs(beta) * r_kv) + r2
     residual = values - kv
+    if carried is None:
+        carried = error
     return {
+        "carriedError": decay * contraction * carried + contraction * r1 + r2,
+        "directedCoefficient": r_d + np.abs(beta) * r_kv,
         "decayed": decayed,
         "decayedError": decayed_error,
         "residual": residual,
@@ -281,7 +316,41 @@ def _accumulated(np, terms, errors, axes, count):
     return total, bound
 
 
-def _reference(entry, name):
+def _decay_gradient(np, adjoint, entry, vecg):
+    """Return the decay gradient of one step and its bound.
+
+    ``adjoint`` is s_hat after its key update and ``entry`` the replayed state
+    entering the step, each with its row 2-norm error bound. The kernel adds
+    s_hat . s_prev (a 32-lane reduction) per row, or with a vectorized g each
+    product s_hat[k] s_prev[k] on its own, atomically over the head's rows.
+    """
+    h2, h2_error = adjoint
+    entry_state, entry_error = entry
+    dk, dv = h2.shape[-1], h2.shape[-2]
+    unit = UNIT_ROUNDOFF
+    if vecg:
+        h2_bound, entry_bound = h2_error[..., None], entry_error[..., None]
+        product = h2 * entry_state
+        product_error = (
+            np.abs(h2) * entry_bound
+            + h2_bound * np.abs(entry_state)
+            + h2_bound * entry_bound
+        )
+        product_error = product_error + unit * (np.abs(product) + product_error) + FTZ
+        return _accumulated(np, product, product_error, (2,), dv)
+    gamma = _gamma(REDUCTION_ROUNDINGS)
+    row = np.einsum("bhvk,bhvk->bhv", h2, entry_state)
+    row_sum = np.einsum("bhvk,bhvk->bhv", np.abs(h2), np.abs(entry_state))
+    cross = (
+        h2_error * np.linalg.norm(entry_state, axis=-1)
+        + np.linalg.norm(h2, axis=-1) * entry_error
+        + h2_error * entry_error
+    )
+    row_error = cross + gamma * (row_sum + cross) + 2 * dk * FTZ
+    return _accumulated(np, row, row_error, (2,), dv)
+
+
+def _reference(entry, name, vecg=False):
     """Return exact gradients and per-element bounds on the kernel's rounding.
 
     Each segment replays forward from its own checkpoint slot, so the replay
@@ -289,11 +358,13 @@ def _reference(entry, name):
     error through every step. Its update s_hat <- g (I - beta k k^T)
     (s_hat + co q) is the transpose of the forward step and does not amplify
     the carried error either. The four atomic gradients add the rounding of
-    any summation order of their contributions.
+    any summation order of their contributions. A vectorized g scales each key
+    column by its own decay, so the carried errors grow by at most max(g), and
+    its decay gradient is one product per row and key element.
     """
     np = _np()
     _, dk, dv, hk, hv, ckpt = _parse(entry)
-    data = _inputs(entry, name)
+    data = _inputs(entry, name, vecg)
     batch, steps = _geometry(entry, name)
     repeats = hv // hk
     heads = _heads(np, entry)
@@ -303,12 +374,16 @@ def _reference(entry, name):
     slots = _slots(entry, name)
     cache = data["state_cache"].reshape(batch, hv, slots, dv, dk)
     adjoint = data["cot_h"].copy()
-    adjoint_error = np.zeros((batch, hv, dv))
+    # The cotangent state's error: carried (the recursion) + directed (the
+    # rounding of w, along k, through every later transpose step).
+    adjoint_carried = np.zeros((batch, hv, dv))
+    adjoint_directed = _DirectedError(np, batch, hv, dk)
+    adjoint_error = adjoint_carried
     gradients = {
         "dq": np.zeros((batch, steps, hk, dk)),
         "dk": np.zeros((batch, steps, hk, dk)),
         "dv": np.zeros((batch, steps, hv, dv)),
-        "dg": np.zeros((batch, steps, hv)),
+        "dg": np.zeros((batch, steps, hv, dk) if vecg else (batch, steps, hv)),
         "db": np.zeros((batch, steps, hv)),
     }
     bounds = {key: np.zeros_like(value) for key, value in gradients.items()}
@@ -316,20 +391,25 @@ def _reference(entry, name):
         t0 = slot * ckpt
         length = min(ckpt, steps - t0)
         state = cache[:, :, slot].copy()
-        error = np.zeros((batch, hv, dv))
+        carried = np.zeros((batch, hv, dv))
+        directed = _DirectedError(np, batch, hv, dk)
         segment = []
         for t in range(t0, t0 + length):
+            error = carried + directed.bound(carried.shape)
             segment.append((state, error))
-            step = _step(np, data, heads, t, state, error, dk)
-            state, error = step["state"], step["stateError"]
+            step = _step(np, data, heads, t, state, error, dk, vecg, carried)
+            state, carried = step["state"], step["carriedError"]
+            directed.scale(data["g"][:, t])
+            directed.reflect(data["b"][:, t], data["k"][:, t][:, heads])
+            directed.add(data["k"][:, t][:, heads], step["directedCoefficient"])
         for j in reversed(range(length)):
             t = t0 + j
             entry_state, entry_error = segment[j]
             # The backward recomputes the step from the replayed entry state.
-            step = _step(np, data, heads, t, entry_state, entry_error, dk)
+            step = _step(np, data, heads, t, entry_state, entry_error, dk, vecg)
             queries = data["q"][:, t][:, heads]
             keys = data["k"][:, t][:, heads]
-            decay = data["g"][:, t][..., None]
+            gate, decay = _gate(data, t, vecg)
             beta = data["b"][:, t][..., None]
             cot = data["cot_o"][:, t]
             key_norm = np.linalg.norm(keys, axis=-1)[..., None]
@@ -338,11 +418,14 @@ def _reference(entry, name):
             # s_hat += co q.
             h1 = adjoint + cot[..., None] * queries[:, :, None, :]
             h1_norm = np.linalg.norm(h1, axis=-1)
-            h1_error = (
-                (adjoint_error + unit * np.abs(cot) * query_norm) * (1.0 + unit)
+            directed_in = adjoint_error - adjoint_carried
+            h1_carried = (
+                (adjoint_carried + unit * np.abs(cot) * query_norm) * (1.0 + unit)
+                + unit * directed_in
                 + unit * h1_norm
                 + 3 * FTZ * root
             )
+            h1_error = h1_carried + directed_in
             # w = s_hat . k over the 32 lanes.
             w = np.einsum("bhvk,bhk->bhv", h1, keys)
             w_sum = np.einsum("bhvk,bhk->bhv", np.abs(h1), np.abs(keys))
@@ -432,23 +515,30 @@ def _reference(entry, name):
                 + key_norm * (np.abs(beta) * r_w + unit * np.abs(beta) * w_max + FTZ)
                 + unit * scaled_max * key_norm
             )
-            h2_error = h2_carried + unit * (h2_norm + h2_carried) + 3 * FTZ * root
-            # dg += s_hat . s_prev from every row of the head.
-            row = np.einsum("bhvk,bhvk->bhv", h2, entry_state)
-            row_sum = np.einsum("bhvk,bhvk->bhv", np.abs(h2), np.abs(entry_state))
-            cross = (
-                h2_error * np.linalg.norm(entry_state, axis=-1)
-                + h2_norm * entry_error
-                + h2_error * entry_error
+            # The same bound split: the directed parts pass I - beta k k^T
+            # exactly and the rounding of beta w adds one along k.
+            h2_local = unit * (h2_norm + h2_carried) + 3 * FTZ * root
+            h2_carried = (
+                contraction * h1_carried + unit * scaled_max * key_norm + h2_local
             )
-            row_error = cross + gamma * (row_sum + cross) + 2 * dk * FTZ
-            gradients["dg"][:, t], bounds["dg"][:, t] = _accumulated(
-                np, row, row_error, (2,), dv
+            adjoint_directed.reflect(beta[..., 0], keys)
+            adjoint_directed.add(
+                keys, np.abs(beta) * r_w + unit * np.abs(beta) * w_max + FTZ
+            )
+            h2_error = h2_carried + adjoint_directed.bound(h2_carried.shape)
+            gradients["dg"][:, t], bounds["dg"][:, t] = _decay_gradient(
+                np, (h2, h2_error), segment[j], vecg
             )
             # s_hat *= g.
-            adjoint = h2 * decay[..., None]
-            adjoint_error = (
-                decay * h2_error + unit * decay * (h2_norm + h2_error) + FTZ * root
+            adjoint = h2 * gate
+            adjoint_carried = (
+                decay * h2_carried
+                + unit * (np.linalg.norm(adjoint, axis=-1) + decay * h2_error)
+                + FTZ * root
+            )
+            adjoint_directed.scale(data["g"][:, t])
+            adjoint_error = adjoint_carried + adjoint_directed.bound(
+                adjoint_carried.shape
             )
     gradients["dh"] = adjoint
     bounds["dh"] = np.broadcast_to(adjoint_error[..., None], adjoint.shape)
@@ -469,7 +559,7 @@ def _reduce(np, values, single):
     return total
 
 
-def _simulate(entry, name, mutation=None, single=False):
+def _simulate(entry, name, mutation=None, single=False, vecg=False):
     """Run gated_delta_vjp_seq's own index arithmetic on the flat buffers.
 
     Every thread (lane, dv, n) is evaluated in float64, or with ``single`` in
@@ -479,7 +569,7 @@ def _simulate(entry, name, mutation=None, single=False):
     """
     np = _np()
     _, dk, dv, hk, hv, ckpt = _parse(entry)
-    data = _inputs(entry, name)
+    data = _inputs(entry, name, vecg)
     batch, steps = _geometry(entry, name)
     real = np.float32 if single else np.float64
     flat = {key: value.reshape(-1).astype(real) for key, value in data.items()}
@@ -492,13 +582,20 @@ def _simulate(entry, name, mutation=None, single=False):
     if mutation == "key-head":
         hk_idx = hv_idx % hk
     t_stride = 1 if mutation == "batch-stride" else steps
-    qk_stride, v_stride, g_stride = hk * dk, hv * dv, hv
+    # g_stride = vectorized_g ? Hv * Dk : Hv, g_offset = vectorized_g ?
+    # hv_idx * Dk : hv_idx; beta and its gradient keep the [B, T, Hv] layout.
+    # scalar-gate: a kernel that ignores vectorized_g.
+    vector = vecg and mutation != "scalar-gate"
+    width = dk if vector else 1
+    qk_stride, v_stride, g_stride = hk * dk, hv * dv, hv * width
     q_base = b_idx * t_stride * qk_stride + hk_idx * dk
     v_base = b_idx * t_stride * v_stride + hv_idx * dv
-    g_base = b_idx * t_stride * g_stride + hv_idx
-    gate_base = g_base
+    g_base = b_idx * t_stride * g_stride + hv_idx * width
+    b_base = b_idx * t_stride * hv + hv_idx
+    gate_base, beta_base = g_base, b_base
     if mutation == "gate-head":
-        gate_base = b_idx * t_stride * g_stride + hk_idx
+        gate_base = b_idx * t_stride * g_stride + hk_idx * width
+        beta_base = b_idx * t_stride * hv + hk_idx
     n_ckpt = (steps + ckpt - 1) // ckpt
     i = np.arange(N_PER_T)
     # s_idx = n_per_t * dk_idx + i: [threads..., lanes, i].
@@ -511,7 +608,7 @@ def _simulate(entry, name, mutation=None, single=False):
         "dq": np.zeros(batch * steps * hk * dk, real),
         "dk": np.zeros(batch * steps * hk * dk, real),
         "dv": np.full(batch * steps * hv * dv, np.nan, real),
-        "dg": np.zeros(batch * steps * hv, real),
+        "dg": np.zeros(batch * steps * hv * (dk if vecg else 1), real),
         "db": np.zeros(batch * steps * hv, real),
         "dh": np.full(batch * hv * dv * dk, np.nan, real),
     }
@@ -522,6 +619,13 @@ def _simulate(entry, name, mutation=None, single=False):
         if mutation == "lane-sum":
             return lanes[..., None]
         return _reduce(np, lanes, single)[..., None, None]
+
+    def gate(t):
+        # gamma = vectorized_g ? g_t[s_idx] : g_t[0].
+        if not vector:
+            return flat["g"][gate_base + t * g_stride][..., None]
+        element = i if mutation == "gate-element" else s_idx
+        return flat["g"][(gate_base + t * g_stride)[..., None] + element]
 
     def add(key, index, values):
         index = np.broadcast_to(index, values.shape).reshape(-1)
@@ -543,8 +647,8 @@ def _simulate(entry, name, mutation=None, single=False):
             t = t0 + j
             if mutation != "exit-state-for-entry":
                 seg.append(s)
-            gamma = flat["g"][gate_base + t * g_stride][..., None]
-            beta = flat["b"][gate_base + t * g_stride][..., None]
+            gamma = gate(t)
+            beta = flat["b"][beta_base + t * hv][..., None]
             k_t = flat["k"][(q_base + t * qk_stride)[..., None] + s_idx]
             s = s * gamma
             kv = dot(s, k_t)
@@ -558,8 +662,8 @@ def _simulate(entry, name, mutation=None, single=False):
             order = range(seg_len)
         for j in order:
             t = t0 + j
-            gamma = flat["g"][gate_base + t * g_stride][..., None]
-            beta = flat["b"][gate_base + t * g_stride][..., None]
+            gamma = gate(t)
+            beta = flat["b"][beta_base + t * hv][..., None]
             q_t = flat["q"][(q_base + t * qk_stride)[..., None] + s_idx]
             k_t = flat["k"][(q_base + t * qk_stride)[..., None] + s_idx]
             dq_t = (q_base + t * qk_stride)[..., None] + s_idx
@@ -578,7 +682,7 @@ def _simulate(entry, name, mutation=None, single=False):
             delta = beta * u
             add(
                 "db",
-                (g_base + t * g_stride)[..., 0],
+                (b_base + t * hv)[..., 0],
                 (w if mutation == "db-without-residual" else w * u)[..., 0, 0],
             )
             s_t = s_dec + delta * k_t
@@ -593,8 +697,12 @@ def _simulate(entry, name, mutation=None, single=False):
             add("dk", dq_t, contrib)
             read = s_hat if mutation == "dgamma-before-update" else updated
             s_hat = updated
-            dgamma = _reduce(np, _reduce(np, read * s_prev, single), single)
-            add("dg", (g_base + t * g_stride)[..., 0], dgamma)
+            if vector and mutation != "reduced-decay-gradient":
+                # Every thread adds its own products at dg_t + s_idx.
+                add("dg", (g_base + t * g_stride)[..., None] + s_idx, read * s_prev)
+            else:
+                dgamma = _reduce(np, _reduce(np, read * s_prev, single), single)
+                add("dg", (g_base + t * g_stride)[..., 0], dgamma)
             if mutation != "no-cotangent-decay":
                 s_hat = s_hat * gamma
     out["dh"][row + s_idx] = s_hat
@@ -602,7 +710,11 @@ def _simulate(entry, name, mutation=None, single=False):
         "dq": out["dq"].astype(np.float64).reshape(batch, steps, hk, dk),
         "dk": out["dk"].astype(np.float64).reshape(batch, steps, hk, dk),
         "dv": out["dv"].astype(np.float64).reshape(batch, steps, hv, dv),
-        "dg": out["dg"].astype(np.float64).reshape(batch, steps, hv),
+        "dg": (
+            out["dg"]
+            .astype(np.float64)
+            .reshape((batch, steps, hv, dk) if vecg else (batch, steps, hv))
+        ),
         "db": out["db"].astype(np.float64).reshape(batch, steps, hv),
         "dh": out["dh"].astype(np.float64).reshape(batch, hv, dv, dk),
     }
@@ -623,8 +735,10 @@ def _check_outputs(reference, outputs):
     }
 
 
-def _config(output, target, entry):
-    options = ""
+def _config(output, target, entry, constants):
+    options = "\n[project.specialization_constants]\n"
+    for constant, identifier in CONSTANT_IDS.items():
+        options += f'"{identifier}" = {str(constants[constant]).lower()}\n'
     if target in SOFTWARE_SUBGROUP_TARGETS:
         options += f"""
 [project.source_options.metal.target_options.{target}]
@@ -678,7 +792,15 @@ def _expected_validation_contract():
         "grid": "[32, Dv, B * Hv]",
         "stateElementsPerThread": N_PER_T,
         "subgroups": dict(SUBGROUPS),
-        "specializationConstants": {},
+        "specializationConstants": {
+            constant: {
+                "id": identifier,
+                "values": {
+                    key: value[constant] for key, value in SPECIALIZATIONS.items()
+                },
+            }
+            for constant, identifier in CONSTANT_IDS.items()
+        },
         "hostCheckpointIntervals": list(HOST_CHECKPOINT_INTERVALS),
         "atomicOutputs": {
             "outputs": list(ATOMIC_OUTPUTS),
@@ -703,8 +825,9 @@ def _expected_validation_contract():
         "inputs": {
             "queriesAndKeys": "unit-norm-rows-rounded-to-storage",
             "values": "uniform(-1, 1)",
-            "decay": "uniform(0.5, 1)",
-            "beta": "uniform(0, 1)",
+            "decay": "uniform(0.5, 1)-float32",
+            "decayShape": {"scalar": "[B, T, Hv]", "vectorized": "[B, T, Hv, Dk]"},
+            "beta": "uniform(0, 1)-float32",
             "outputCotangent": "uniform(-1, 1)",
             "stateCotangent": (
                 f"uniform(-{COTANGENT_STATE_MAGNITUDE}, {COTANGENT_STATE_MAGNITUDE})"
@@ -735,14 +858,14 @@ def _expected_validation_contract():
     }
 
 
-def _output_sizes(entry, name):
+def _output_sizes(entry, name, vecg=False):
     _, dk, dv, hk, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
     return {
         "dq": batch * steps * hk * dk,
         "dk": batch * steps * hk * dk,
         "dv": batch * steps * hv * dv,
-        "dg": batch * steps * hv,
+        "dg": batch * steps * hv * (dk if vecg else 1),
         "db": batch * steps * hv,
         "dh": batch * hv * dv * dk,
     }
@@ -750,7 +873,11 @@ def _output_sizes(entry, name):
 
 def _checked_elements(entry):
     """Count the gradient elements checked for ``entry``."""
-    return sum(sum(_output_sizes(entry, name).values()) for name in CASES)
+    return sum(
+        sum(_output_sizes(entry, name, value["vectorized_g"]).values())
+        for value in SPECIALIZATIONS.values()
+        for name in CASES
+    )
 
 
 def _expected_scope():
@@ -758,8 +885,8 @@ def _expected_scope():
         "instantiatedEntryCount": len(ENTRIES),
         "coveredEntryCount": len(ENTRIES),
         "runtimeCoveredEntryCount": len(ENTRIES),
-        "artifactCountByTarget": len(ENTRIES),
-        "dispatchCountByTarget": len(ENTRIES) * len(CASES),
+        "artifactCountByTarget": len(VARIANTS),
+        "dispatchCountByTarget": len(VARIANTS) * len(CASES),
         "checkedElementCountByEntry": {
             entry: _checked_elements(entry) for entry in ENTRIES
         },
@@ -790,11 +917,21 @@ def test_current_mlx_gated_delta_vjp_contract_is_exact():
     for target in TARGETS:
         artifacts = contract["artifacts"][target]
         assert tuple(artifacts) == ENTRIES
-        for record in artifacts.values():
-            assert set(record) == {"sha256", "sizeBytes"}
-            assert len(record["sha256"]) == 64 and record["sizeBytes"] > 0
-        # Every entry is its own artifact.
-        assert len({record["sha256"] for record in artifacts.values()}) == len(ENTRIES)
+        for records in artifacts.values():
+            assert tuple(records) == tuple(SPECIALIZATIONS)
+            for record in records.values():
+                assert set(record) == {"sha256", "sizeBytes"}
+                assert len(record["sha256"]) == 64 and record["sizeBytes"] > 0
+        hashes = [
+            {record["sha256"] for record in records.values()}
+            for records in artifacts.values()
+        ]
+        # Metal keeps the function constant and OpenGL a specialization
+        # constant, so both specializations of an entry share one artifact;
+        # DirectX materializes each. Every entry is its own artifact.
+        expected = 1 if target in ("metal", "opengl") else len(SPECIALIZATIONS)
+        assert {len(item) for item in hashes} == {expected}
+        assert len(set().union(*hashes)) == expected * len(ENTRIES)
     assert contract["validationContract"] == _expected_validation_contract()
     assert contract["scope"] == _expected_scope()
 
@@ -816,6 +953,11 @@ def test_gated_delta_vjp_entries_follow_mlx_instantiation():
         # supported_gated_delta_shape(): Dk = Dv = 128 and Hv a multiple of Hk.
         assert dk == dv == 128 and hv % hk == 0
     assert set(HOST_CHECKPOINT_INTERVALS) <= set(CHECKPOINTS)
+    assert len(VARIANTS) == 2 * len(ENTRIES)
+    assert {value["vectorized_g"] for value in SPECIALIZATIONS.values()} == {
+        False,
+        True,
+    }
 
 
 def test_gated_delta_vjp_cases_follow_mlx_dispatch():
@@ -848,27 +990,33 @@ def test_gated_delta_vjp_reference_matches_kernel_index_arithmetic(entry):
     # The reference runs the recurrence on the logical tensors; the simulation
     # runs the kernel's own pointer arithmetic on the flat buffers. Exact
     # results use a negligible part of the bound.
-    for name in CASES:
-        reference = _reference(entry, name)
-        simulated = _simulate(entry, name)
-        used = _check_outputs(reference, simulated)
-        assert max(used.values()) < 2.0**-10, (name, used)
+    for key, vecg in _flags():
+        for name in CASES:
+            reference = _reference(entry, name, vecg)
+            simulated = _simulate(entry, name, vecg=vecg)
+            used = _check_outputs(reference, simulated)
+            assert max(used.values()) < 2.0**-10, (key, name, used)
 
 
 @pytest.mark.parametrize("entry", REPRESENTATIVES)
 def test_gated_delta_vjp_bounds_cover_binary32_evaluation(entry):
     # The kernel's arithmetic in binary32, one rounding per operation in the
     # kernel's own order, stays well inside the bounds.
-    for name in CASES:
-        reference = _reference(entry, name)
-        single = _simulate(entry, name, single=True)
-        used = _check_outputs(reference, single)
-        assert max(used.values()) < 0.25, (name, used)
-        # A binary32 evaluation is not exact, so the bounds are not vacuous.
-        assert max(used.values()) > 0.0, (name, used)
+    for key, vecg in _flags():
+        for name in CASES:
+            reference = _reference(entry, name, vecg)
+            single = _simulate(entry, name, single=True, vecg=vecg)
+            used = _check_outputs(reference, single)
+            assert max(used.values()) < 0.25, (key, name, used)
+            # A binary32 evaluation is not exact, so the bounds are not vacuous.
+            assert max(used.values()) > 0.0, (key, name, used)
 
 
-def _mutations(entry, name):
+def _flags():
+    return [(key, value["vectorized_g"]) for key, value in SPECIALIZATIONS.items()]
+
+
+def _mutations(entry, name, vecg=False):
     """Return the defects that change ``entry``'s results on case ``name``."""
     _, _, _, hk, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
@@ -895,6 +1043,8 @@ def _mutations(entry, name):
         mutations.append("wrong-slot")
     if min(_parse(entry)[5], steps) > 1:
         mutations.append("forward-backward")
+    if vecg:
+        mutations += ["scalar-gate", "gate-element", "reduced-decay-gradient"]
     return mutations
 
 
@@ -902,20 +1052,21 @@ def _mutations(entry, name):
 def test_gated_delta_vjp_checks_reject_defects(entry):
     np = _np()
     rejected = set()
-    for name in CASES:
-        reference = _reference(entry, name)
-        exact = _simulate(entry, name)
-        # An unwritten or corrupted gradient fails.
-        for output in exact:
-            unwritten = {item: value.copy() for item, value in exact.items()}
-            unwritten[output].reshape(-1)[3] = np.nan
-            with pytest.raises(AssertionError):
-                _check_outputs(reference, unwritten)
-        for mutation in _mutations(entry, name):
-            wrong = _simulate(entry, name, mutation)
-            with pytest.raises(AssertionError):
-                _check_outputs(reference, wrong)
-            rejected.add(mutation)
+    for _, vecg in _flags():
+        for name in CASES:
+            reference = _reference(entry, name, vecg)
+            exact = _simulate(entry, name, vecg=vecg)
+            # An unwritten or corrupted gradient fails.
+            for output in exact:
+                unwritten = {item: value.copy() for item, value in exact.items()}
+                unwritten[output].reshape(-1)[3] = np.nan
+                with pytest.raises(AssertionError):
+                    _check_outputs(reference, unwritten)
+            for mutation in _mutations(entry, name, vecg):
+                wrong = _simulate(entry, name, mutation, vecg=vecg)
+                with pytest.raises(AssertionError):
+                    _check_outputs(reference, wrong)
+                rejected.add(mutation)
     expected = {
         "no-cotangent-decay",
         "missing-output-cotangent",
@@ -932,6 +1083,9 @@ def test_gated_delta_vjp_checks_reject_defects(entry):
         "exit-state-for-entry",
         "batch-stride",
         "wrong-slot",
+        "scalar-gate",
+        "gate-element",
+        "reduced-decay-gradient",
     }
     _, _, _, hk, hv, ckpt = _parse(entry)
     if hv != hk:
@@ -958,27 +1112,38 @@ BOUND_SCALE = {
 @pytest.mark.parametrize("entry", REPRESENTATIVES)
 def test_gated_delta_vjp_bounds_stay_meaningful(entry):
     np = _np()
-    for name in CASES:
-        reference = _reference(entry, name)
-        data = reference["data"]
-        heads = _heads(np, entry)
-        # beta |k|^2 <= 2 keeps I - beta k k^T non-expansive.
-        norms = np.linalg.norm(data["k"][:, :, heads], axis=-1) ** 2
-        assert np.all(data["b"] * norms <= 2.0)
-        for key, scale in BOUND_SCALE.items():
-            value = reference["gradients"][key]
-            rms = float(np.sqrt(np.mean(value**2)))
-            assert float(np.max(reference["bounds"][key])) < scale * rms, (
-                name,
-                key,
-            )
+    for specialization, vecg in _flags():
+        for name in CASES:
+            reference = _reference(entry, name, vecg)
+            data = reference["data"]
+            heads = _heads(np, entry)
+            # beta |k|^2 <= 2 keeps I - beta k k^T non-expansive.
+            norms = np.linalg.norm(data["k"][:, :, heads], axis=-1) ** 2
+            assert np.all(data["b"] * norms <= 2.0)
+            for key, scale in BOUND_SCALE.items():
+                value = reference["gradients"][key]
+                rms = float(np.sqrt(np.mean(value**2)))
+                assert float(np.max(reference["bounds"][key])) < scale * rms, (
+                    specialization,
+                    name,
+                    key,
+                )
+
+
+SCOPED_VARIANTS = VARIANTS[:8]
 
 
 @pytest.mark.parametrize("target", TARGETS)
-@pytest.mark.parametrize("entry", ENTRIES[:8])
-def test_gated_delta_vjp_configs_scope_target_options(tmp_path, target, entry):
+@pytest.mark.parametrize(
+    "entry,key,constants",
+    SCOPED_VARIANTS,
+    ids=[f"{e}-{k}" for e, k, _ in SCOPED_VARIANTS],
+)
+def test_gated_delta_vjp_configs_scope_target_options(
+    tmp_path, target, entry, key, constants
+):
     path = tmp_path / "crosstl.toml"
-    path.write_text(_config("out", target, entry), encoding="utf-8")
+    path.write_text(_config("out", target, entry, constants), encoding="utf-8")
     config = load_project_config(tmp_path, path)
     assert list(config.targets) == [target]
     assert [item.to_json() for item in config.index_range_assertions] == (
@@ -996,7 +1161,8 @@ def test_gated_delta_vjp_configs_scope_target_options(tmp_path, target, entry):
     )
     text = path.read_text(encoding="utf-8")
     assert f'"{entry}" = [32, 4, 1]' in text
-    assert "specialization_constants" not in text
+    value = str(SPECIALIZATIONS[key]["vectorized_g"]).lower()
+    assert f'"{VECTORIZED_G_ID}" = {value}' in text
     software = target in SOFTWARE_SUBGROUP_TARGETS
     assert ("software_subgroup_width = 32" in text) is software
     assert ('relative_wave_shuffle_out_of_range = "self"' in text) is (
@@ -1083,11 +1249,11 @@ def _initial_words(member, size):
     return payload + [guard] * GUARD_COUNT
 
 
-def _dispatch(descriptor, package, target, entry, name, data):
+def _dispatch(descriptor, package, target, entry, name, data, vecg=False):
     np = _np()
     dtype, _, dv, _, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
-    sizes = _output_sizes(entry, name)
+    sizes = _output_sizes(entry, name, vecg)
     values, observed, outputs = {}, [], {}
     for binding in descriptor["bindings"]:
         if binding.get("provenance", {}).get("kind") == "generated-execution-input":
@@ -1156,21 +1322,21 @@ def _float_words(np, value):
     return _decode(np, "float32", value)
 
 
-def _shaped(entry, name, decoded):
+def _shaped(entry, name, decoded, vecg=False):
     _, dk, dv, hk, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
     shapes = {
         "dq": (batch, steps, hk, dk),
         "dk": (batch, steps, hk, dk),
         "dv": (batch, steps, hv, dv),
-        "dg": (batch, steps, hv),
+        "dg": (batch, steps, hv, dk) if vecg else (batch, steps, hv),
         "db": (batch, steps, hv),
         "dh": (batch, hv, dv, dk),
     }
     return {key: decoded[key].reshape(shapes[key]) for key in OUTPUT_MEMBERS}
 
 
-def _read_outputs(np, entry, name, result, outputs):
+def _read_outputs(np, entry, name, result, outputs, vecg=False):
     """Decode the written gradients and check every output guard."""
     guard = _decode_words(np, "float32", "float32", [GUARD_BITS["float32"]])[0]
     decoded = {}
@@ -1181,15 +1347,16 @@ def _read_outputs(np, entry, name, result, outputs):
         tail = words[count:]
         assert tail.size == GUARD_COUNT and np.all(tail == guard), (member, tail[:4])
         decoded[member] = words[:count]
-    return _shaped(entry, name, decoded)
+    return _shaped(entry, name, decoded, vecg)
 
 
-def _upstream_metal(np, work, reference, entry, name, data):
+def _upstream_metal(np, work, reference, entry, name, data, constants):
     """Run the unchanged upstream kernel with gated_delta_update.cpp's slots."""
     runner, library = reference
     dtype, _, dv, _, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
-    sizes = _output_sizes(entry, name)
+    vecg = constants["vectorized_g"]
+    sizes = _output_sizes(entry, name, vecg)
     payloads = {
         index: _metal_payload(
             np,
@@ -1213,6 +1380,10 @@ def _upstream_metal(np, work, reference, entry, name, data):
         "workgroupCount": [1, dv // WORKGROUP_SIZE[1], batch * hv],
         "workgroupSize": list(WORKGROUP_SIZE),
         "simdWidth": SIMD_SIZE,
+        "boolConstants": [
+            {"index": identifier, "value": constants[constant]}
+            for constant, identifier in CONSTANT_IDS.items()
+        ],
     }
     request_path = work / f"{name}-upstream-request.json"
     request_path.write_text(json.dumps(request), encoding="utf-8")
@@ -1235,23 +1406,34 @@ def _upstream_metal(np, work, reference, entry, name, data):
         decoded[member] = values[:count]
     for path in files:
         Path(path).unlink()
-    return device, words, _shaped(entry, name, decoded)
+    return device, words, _shaped(entry, name, decoded, vecg)
 
 
-def _assert_lowering(text, target, entry):
+def _assert_lowering(text, target, entry, constants):
     assert "unsupported" not in text
+    vecg = constants["vectorized_g"]
     ckpt = _parse(entry)[5]
     # Each thread keeps its slice of every entry state of a segment in
     # registers.
     assert f"float seg[{ckpt}][4];" in text
     if target == "metal":
         assert (
+            f"constant bool vectorized_g [[function_constant({VECTORIZED_G_ID})]];"
+            in text
+        )
+        assert (
             "atomic_fetch_add_explicit(reinterpret_cast<device atomic_float*>"
             "(&object[offset].val), val, memory_order_relaxed);"
         ) in text
-        assert text.count("mlx_atomic_fetch_add_explicit_float(") == 5
+        # The helper and its five callers: db, dq, dk and both forms of dg.
+        assert text.count("mlx_atomic_fetch_add_explicit_float(") == 6
         assert text.count("simd_sum(") == 4
     elif target == "opengl":
+        # Specialized when the pipeline is created, as on Metal.
+        assert (
+            f"layout(constant_id = {VECTORIZED_G_ID}) const bool vectorized_g = "
+            in text
+        )
         assert "subgroupAdd" not in text and "gl_Subgroup" not in text
         assert text.count("crossglSoftwareSubgroupSumFloat(") == 5
         # One compare-and-swap loop per atomic gradient buffer.
@@ -1262,27 +1444,36 @@ def _assert_lowering(text, target, entry):
                 f"{member}[]; }};"
             ) in text
     else:
+        assert f"static const bool vectorized_g = {str(vecg).lower()};" in text
         assert "WaveActiveSum" not in text and "[WaveSize" not in text
-        assert text.count("__crossgl_software_subgroup_sum_float(") == 5
+        # The helper and four reductions; a vectorized g's decay gradient
+        # needs no reduction, so that branch folds away.
+        assert text.count("__crossgl_software_subgroup_sum_float(") == (
+            4 if vecg else 5
+        )
         # One bitwise compare-exchange loop shared by the four atomic buffers.
         assert text.count("InterlockedCompareExchangeFloatBitwise(") == 2
         for member in ATOMIC_OUTPUTS:
             assert f"RWStructuredBuffer<mlx_atomic_float_void> {member}" in text
 
 
-@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(
+    "entry,key,constants", VARIANTS, ids=[f"{e}-{k}" for e, k, _ in VARIANTS]
+)
 def test_current_mlx_gated_delta_vjp_native_parity(
-    current_mlx, metal_reference, tmp_path, entry
+    current_mlx, metal_reference, tmp_path, entry, key, constants
 ):
     np = _np()
     root, target = current_mlx
-    record = _contract()["artifacts"][target][entry]
+    vecg = constants["vectorized_g"]
+    record = _contract()["artifacts"][target][entry][key]
     with tempfile.TemporaryDirectory(prefix=".current-gduv-", dir=root) as path:
         work = Path(path)
         try:
             config = work / "crosstl.toml"
             config.write_text(
-                _config(f"{work.name}/out", target, entry), encoding="utf-8"
+                _config(f"{work.name}/out", target, entry, constants),
+                encoding="utf-8",
             )
             translation = translate_project(
                 load_project_config(root, config),
@@ -1308,26 +1499,37 @@ def test_current_mlx_gated_delta_vjp_native_parity(
             (execution,) = artifact["execution"]["entryPoints"]
             assert execution["workgroupSize"] == list(WORKGROUP_SIZE)
             generated = root / artifact["path"]
-            _assert_lowering(generated.read_text(encoding="utf-8"), target, entry)
+            _assert_lowering(
+                generated.read_text(encoding="utf-8"), target, entry, constants
+            )
             if target == "metal":
                 _metal_library(generated, work / "translated.metallib", root)
             else:
                 _validate_generated_artifact(generated, work, target)
             descriptor, package = _prepare_native_package(translation, work)
-            assert descriptor["specializationConstants"] == []
+            assert {
+                item["id"]: item["value"]
+                for item in descriptor["specializationConstants"]
+            } == {CONSTANT_IDS[name]: value for name, value in constants.items()}
             executor = _executor(target)
             evidence = []
             try:
                 for name in CASES:
-                    reference = _reference(entry, name)
+                    reference = _reference(entry, name, vecg)
                     request, outputs, observed = _dispatch(
-                        descriptor, package, target, entry, name, reference["data"]
+                        descriptor,
+                        package,
+                        target,
+                        entry,
+                        name,
+                        reference["data"],
+                        vecg,
                     )
                     availability = executor.is_available(request)
                     assert availability.available, availability.reason
                     result = executor.run(request)
                     assert result.status == "ok", (result.status, result.details)
-                    actual = _read_outputs(np, entry, name, result, outputs)
+                    actual = _read_outputs(np, entry, name, result, outputs, vecg)
                     used = _check_outputs(reference, actual)
                     observations = result.details["inputObservations"]
                     assert len(observations) == observed
@@ -1335,7 +1537,13 @@ def test_current_mlx_gated_delta_vjp_native_parity(
                     upstream = None
                     if target == "metal":
                         device, words, upstream_outputs = _upstream_metal(
-                            np, work, metal_reference, entry, name, reference["data"]
+                            np,
+                            work,
+                            metal_reference,
+                            entry,
+                            name,
+                            reference["data"],
+                            constants,
                         )
                         # The unchanged kernel meets the same bounds.
                         upstream_used = _check_outputs(reference, upstream_outputs)
@@ -1379,6 +1587,8 @@ def test_current_mlx_gated_delta_vjp_native_parity(
                         "entry": entry,
                         "target": target,
                         "dtype": _dtype(entry),
+                        "specialization": key,
+                        "constants": constants,
                         "subgroups": SUBGROUPS[target],
                         "artifactSha256": record["sha256"],
                         "cases": evidence,

@@ -18,6 +18,10 @@ SOURCE = "mlx/backend/metal/kernels/gated_delta_update_vjp.metal"
 SOURCE_SHA256 = "8cc4f4b3eb079628b97843bb974b983e910c39b90246951bafef2017ecc643d4"
 ENTRY = "seq_gated_delta_vjp_float_128_128_24_24_1"
 REQUIRE_ENV = "CROSTL_REQUIRE_MLX_GATED_DELTA_METAL"
+# gated_delta_update.cpp sets vectorized_g (function constant 201) only for a
+# [B, T, Hv, Dk] decay; these gates run the [B, T, Hv] form.
+VECTORIZED_G_ID = 201
+SPECIALIZATION_CONSTANTS = {str(VECTORIZED_G_ID): False}
 
 
 def _translate_pinned(
@@ -30,6 +34,7 @@ def _translate_pinned(
     source_path=SOURCE,
     source_sha256=SOURCE_SHA256,
     index_range_assertions=(),
+    specialization_constants=None,
 ):
     root_value = os.environ.get("CROSTL_MLX_CURRENT_ROOT")
     assert root_value, "Set CROSTL_MLX_CURRENT_ROOT to the pinned checkout"
@@ -60,6 +65,10 @@ def _translate_pinned(
     )
     source = root / source_path
     assert hashlib.sha256(source.read_bytes()).hexdigest() == source_sha256
+    if specialization_constants is None:
+        specialization_constants = (
+            SPECIALIZATION_CONSTANTS if source_path == SOURCE else {}
+        )
     with tempfile.TemporaryDirectory(
         prefix=".crosstl-gated-delta-", dir=root
     ) as output:
@@ -72,6 +81,7 @@ def _translate_pinned(
                 entry_points={source_path: (entry,)},
                 entry_workgroup_size_rules={source_path: {entry: workgroup_size}},
                 index_range_assertions=index_range_assertions,
+                specialization_constants=dict(specialization_constants),
                 source_options={
                     "metal": {
                         "max_template_specializations": 128,

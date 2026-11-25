@@ -94,17 +94,27 @@ FRAGMENT_MAPPING_PROVENANCE = "mlx_gated_delta_lane_coordinates"
 # take T from a host precondition when proving the chunk loop uniform.
 T_MAXIMUM = 2**31 - 1 - CHUNK
 SAVE_STATE_ID = 200
+VECTORIZED_G_ID = 201
 # gated_delta_update.cpp clears save_state (function constant 200) for
-# inference and sets it for the backward's sequential save pass. The fused
-# chunk kernel runs only for inference and never reads the constant.
-SPECIALIZATIONS = {"inference": False, "save": True}
-FUSED_SPECIALIZATIONS = {"inference": False}
+# inference and sets it for the backward's sequential save pass; it sets
+# vectorized_g (201) when g is [B, T, Hv, Dk] rather than [B, T, Hv], and names
+# the pipelines base, base_vecg, base_save and base_save_vecg. A vectorized g
+# always takes the sequential kernel, so the fused chunk kernel runs only for
+# inference with a scalar g and reads neither constant.
+SPECIALIZATIONS = {
+    "inference": {"save_state": False, "vectorized_g": False},
+    "vecg": {"save_state": False, "vectorized_g": True},
+    "save": {"save_state": True, "vectorized_g": False},
+    "save_vecg": {"save_state": True, "vectorized_g": True},
+}
+FUSED_SPECIALIZATIONS = {"inference": {"save_state": False, "vectorized_g": False}}
+CONSTANT_IDS = {"save_state": SAVE_STATE_ID, "vectorized_g": VECTORIZED_G_ID}
 VARIANTS = tuple(
-    (entry, key, {"save_state": value})
+    (entry, key, dict(value))
     for entry in SEQ_ENTRIES
     for key, value in SPECIALIZATIONS.items()
 ) + tuple(
-    (entry, key, {"save_state": value})
+    (entry, key, dict(value))
     for entry in FUSED_ENTRIES
     for key, value in FUSED_SPECIALIZATIONS.items()
 )
@@ -121,7 +131,8 @@ SUBGROUPS = {
 }
 # name -> (batch B, sequence T). The decode case is MLX's one-token step;
 # eight steps are the longest sequence MLX sends to the sequential kernel when
-# inferring; the checkpoint case runs 2 * Ckpt + 1 steps (None), so the save
+# inferring with a scalar g (a vectorized g takes it for every T); the
+# checkpoint case runs 2 * Ckpt + 1 steps (None), so the save
 # pass stores three checkpoint slots.
 CASES = {
     "decode": (1, 1),
@@ -130,7 +141,9 @@ CASES = {
 }
 SPECIALIZATION_CASES = {
     "inference": ("decode", "prefill"),
+    "vecg": ("decode", "prefill"),
     "save": ("decode", "checkpoints"),
+    "save_vecg": ("decode", "checkpoints"),
 }
 # gated_delta_chunk_size() picks the eight-step fused kernel for T > 8 on
 # devices without NAX and dispatches a (32, Dv / 8, B * Hv) grid of
@@ -257,8 +270,12 @@ def _ulp(np, dtype, values):
     return np.ldexp(1.0, exponent - SIGNIFICAND_BITS[dtype])
 
 
-def _inputs(entry, name):
-    """Return the logical input tensors of one case as MLX lays them out."""
+def _inputs(entry, name, vecg=False):
+    """Return the logical input tensors of one case as MLX lays them out.
+
+    fast::gated_delta_update casts g and beta to float32 whatever the type of
+    q; ``vecg`` gives g one decay per key element, [B, T, Hv, Dk].
+    """
     np = _np()
     dtype, dk, dv, hk, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
@@ -279,15 +296,21 @@ def _inputs(entry, name):
         # chunk's WY inverse (I + beta K K^T)^-1 departs far from I.
         mixed = keys + unit("k-direction", (batch, 1, hk, dk))
         keys = mixed / np.linalg.norm(mixed, axis=-1, keepdims=True)
+    decay = (
+        uniform("g-vectorized", (batch, steps, hv, dk))
+        if vecg
+        else uniform("g", (batch, steps, hv))
+    )
 
     return {
-        # q, k: [B, T, Hk, Dk]; v: [B, T, Hv, Dv]; g, beta: [B, T, Hv];
-        # state_in: [B, Hv, Dv, Dk] in float.
+        # q, k: [B, T, Hk, Dk]; v: [B, T, Hv, Dv]; g: [B, T, Hv] or
+        # [B, T, Hv, Dk] and beta: [B, T, Hv] in float; state_in:
+        # [B, Hv, Dv, Dk] in float.
         "q": _quantize(np, dtype, unit("q", (batch, steps, hk, dk))),
         "k": _quantize(np, dtype, keys),
         "v": _quantize(np, dtype, 2.0 * uniform("v", (batch, steps, hv, dv)) - 1.0),
-        "g": _quantize(np, dtype, 0.5 + 0.5 * uniform("g", (batch, steps, hv))),
-        "beta": _quantize(np, dtype, uniform("beta", (batch, steps, hv))),
+        "g": _quantize(np, "float32", 0.5 + 0.5 * decay),
+        "beta": _quantize(np, "float32", uniform("beta", (batch, steps, hv))),
         "state_in": _quantize(
             np,
             "float32",
@@ -296,28 +319,80 @@ def _inputs(entry, name):
     }
 
 
-def _reference(entry, name, save):
+class _DirectedError:
+    """Rounding errors of a known direction, carried exactly through the steps.
+
+    Part j of a state row's error is c_j w_j with |c_j| <= coefficient_j (per
+    row, [B, Hv, Dv]) and w_j a direction per head ([B, Hv, Dk]). The maps the
+    kernel applies to the error are linear, a decay per key column and
+    I - beta k k^T, so each direction follows them exactly and the part keeps
+    its true size instead of growing by max(g) every step.
+    """
+
+    def __init__(self, np, batch, hv, dk):
+        self.np = np
+        self.directions = np.zeros((batch, hv, 0, dk))
+        self.coefficients = []
+
+    def scale(self, gates):
+        """Apply the decay: gates [B, Hv] or [B, Hv, Dk]."""
+        gate = gates[:, :, None, None] if gates.ndim == 2 else gates[:, :, None, :]
+        self.directions = self.directions * gate
+
+    def reflect(self, beta, keys):
+        """Apply I - beta k k^T: beta [B, Hv], keys [B, Hv, Dk]."""
+        projection = self.np.einsum("bhjk,bhk->bhj", self.directions, keys)
+        self.directions = (
+            self.directions
+            - (beta[..., None] * projection)[..., None] * keys[:, :, None, :]
+        )
+
+    def add(self, direction, coefficient):
+        self.directions = self.np.concatenate(
+            [self.directions, direction[:, :, None, :]], axis=2
+        )
+        self.coefficients.append(coefficient)
+
+    def bound(self, shape):
+        """Return the 2-norm bound of every row's directed error."""
+        if not self.coefficients:
+            return self.np.zeros(shape)
+        return self.np.einsum(
+            "jbhv,bhj->bhv",
+            self.np.stack(self.coefficients),
+            self.np.linalg.norm(self.directions, axis=-1),
+        )
+
+
+def _reference(entry, name, save, vecg=False):
     """Return exact outputs and per-element bounds on the kernel's rounding.
 
     The state recurrence is s1 = g s, d = beta (v - k . s1), s' = s1 + d k and
-    y = q . s'. For a computed state with error e, the computed step equals
-    the exact step applied to the computed state plus that step's own
-    rounding, so |e'| <= g |I - beta k k^T| |e| + |rho| row by row, where rho
-    collects the rounding of s1, of both reductions, of d and of the update.
+    y = q . s'; a vectorized g scales each key column of s by its own decay.
+    For a computed state with error e, the computed step equals the exact step
+    applied to the computed state plus that step's own rounding, so
+    |e'| <= max(g) |I - beta k k^T| |e| + |rho| row by row, where rho collects
+    the rounding of s1, of both reductions, of d and of the update. The part
+    of rho along k (the rounding of k . s1 and of d) has a known direction, so
+    it is carried exactly: |delta k_j M_j+1 ... M_t| with M = g (I - beta k k^T)
+    for each step j, since a vectorized g shrinks it much faster than max(g).
     """
     if _fused(entry):
-        assert not save, entry
+        assert not save and not vecg, entry
         return _fused_reference(entry, name)
     np = _np()
     dtype, dk, dv, hk, hv, ckpt = _parse(entry)
-    data = _inputs(entry, name)
+    data = _inputs(entry, name, vecg)
     batch, steps = _geometry(entry, name)
     heads = np.arange(hv) // (hv // hk)
     gamma = _gamma(REDUCTION_ROUNDINGS)
     unit = UNIT_ROUNDOFF
     root = math.sqrt(dk)
     state = data["state_in"].copy()
-    error = np.zeros((batch, hv, dv))
+    # error = carried (the recursion) + directed (the along-k parts).
+    carried = np.zeros((batch, hv, dv))
+    error = carried
+    directed = _DirectedError(np, batch, hv, dk)
     outputs = np.empty((batch, steps, hv, dv))
     output_bounds = np.empty((batch, steps, hv, dv))
     slots, slot_bounds = [], []
@@ -328,15 +403,18 @@ def _reference(entry, name, save):
             slot_bounds.append(error.copy())
         keys = data["k"][:, t][:, heads]
         queries = data["q"][:, t][:, heads]
-        decay = data["g"][:, t][..., None]
+        gates = data["g"][:, t]
+        # One decay per head, or one per key column: [B, Hv, 1, 1 or Dk].
+        gate = gates[:, :, None, :] if vecg else gates[:, :, None, None]
+        decay = (gates.max(axis=-1) if vecg else gates)[..., None]
         beta = data["beta"][:, t][..., None]
         values = data["v"][:, t]
         key_norm = np.linalg.norm(keys, axis=-1)[..., None]
         query_norm = np.linalg.norm(queries, axis=-1)[..., None]
         contraction = np.maximum(1.0, np.abs(1.0 - beta * key_norm**2))
-        decayed = state * decay[..., None]
-        # |g s_hat| <= g (|s| + e); s1_hat = g s_hat + r1.
-        magnitude = decay * (np.linalg.norm(state, axis=-1) + error)
+        decayed = state * gate
+        # |g s_hat| <= |g s| + max(g) e; s1_hat = g s_hat + r1.
+        magnitude = np.linalg.norm(decayed, axis=-1) + decay * error
         r1 = unit * magnitude + FTZ * root
         decayed_norm = magnitude + r1
         decayed_error = decay * error + r1
@@ -353,9 +431,12 @@ def _reference(entry, name, save):
             + unit * (decayed_norm + key_norm * delta_magnitude)
             + 2 * FTZ * root
         ) / (1.0 - unit)
-        rho = contraction * r1 + key_norm * (r_d + np.abs(beta) * r_kv) + r2
         state = decayed + ((values - kv) * beta)[..., None] * keys[:, :, None, :]
-        error = decay * contraction * error + rho
+        carried = decay * contraction * carried + contraction * r1 + r2
+        directed.scale(gates)
+        directed.reflect(beta[..., 0], keys)
+        directed.add(keys, r_d + np.abs(beta) * r_kv)
+        error = carried + directed.bound(carried.shape)
         outputs[:, t] = np.einsum("bhvk,bhk->bhv", state, queries)
         query_sum = np.einsum("bhvk,bhk->bhv", np.abs(state), np.abs(queries))
         output_bounds[:, t] = (
@@ -381,7 +462,7 @@ def _reference(entry, name, save):
     return result
 
 
-def _simulate(entry, name, save, mutation=None):
+def _simulate(entry, name, save, mutation=None, vecg=False):
     """Run gated_delta_seq's own index arithmetic on the flat buffers.
 
     Every thread (lane, dv, n) is evaluated exactly in float64; y takes the
@@ -390,7 +471,7 @@ def _simulate(entry, name, save, mutation=None):
     """
     np = _np()
     dtype, dk, dv, hk, hv, ckpt = _parse(entry)
-    data = _inputs(entry, name)
+    data = _inputs(entry, name, vecg)
     batch, steps = _geometry(entry, name)
     flat = {key: value.reshape(-1) for key, value in data.items()}
     n = np.arange(batch * hv)[:, None, None]
@@ -406,10 +487,26 @@ def _simulate(entry, name, save, mutation=None):
     k_ptr = b_idx * t_stride * hk * dk + hk_idx * dk
     v_ptr = b_idx * steps * hv * dv + hv_idx * dv
     y_ptr = b_idx * steps * hv * dv + hv_idx * dv
-    g_ptr = b_idx * steps * hv
+    # g_ = g + (vectorized_g ? b_idx * T * Hv * Dk : b_idx * T * Hv) and
+    # beta_ = beta + b_idx * T * Hv.
+    # scalar-gate: a kernel that ignores vectorized_g.
+    g_width = dk if vecg and mutation != "scalar-gate" else 1
+    g_ptr = b_idx * steps * hv * g_width
+    b_ptr = b_idx * steps * hv
+    g_step = hv * g_width
+    if mutation == "gate-step":
+        g_step = hv
     i = np.arange(N_PER_T)
     # s_idx = n_per_t * dk_idx + i: [threads..., lanes, i].
     s_idx = (N_PER_T * lane)[..., None] + i
+
+    def gate(heads):
+        # g_idx = vectorized_g ? hv_idx * Dk + s_idx : hv_idx.
+        if not vecg or mutation == "scalar-gate":
+            return flat["g"][g_ptr + heads][..., None]
+        element = i if mutation == "gate-element" else s_idx
+        return flat["g"][(g_ptr + heads * dk)[..., None] + element]
+
     row = ((n * dv + dv_idx) * dk)[..., None]
     state = flat["state_in"][row + s_idx]
     if mutation == "zero-state":
@@ -425,11 +522,9 @@ def _simulate(entry, name, save, mutation=None):
                 slot = (slot + 1) % n_ckpt
             stored = state
             if mutation == "checkpoint-after-decay":
-                stored = state * flat["g"][g_ptr + hv_idx][..., None]
+                stored = state * gate(hv_idx)
             cache[cache_base + slot * dv * dk + s_idx] = stored
-        decay = flat["g"][g_ptr + hv_idx][..., None]
-        if mutation == "gate-head":
-            decay = flat["g"][g_ptr + hk_idx][..., None]
+        decay = gate(hk_idx if mutation == "gate-head" else hv_idx)
         keys = flat["k"][(k_ptr + 0)[..., None] + s_idx]
         if mutation == "stale-keys":
             keys = flat["k"][(k_ptr - t * hk * dk)[..., None] + s_idx]
@@ -438,7 +533,7 @@ def _simulate(entry, name, save, mutation=None):
         lanes = (decayed * keys).sum(axis=-1)
         kv = lanes if mutation == "lane-sum" else lanes.sum(axis=-1)[..., None]
         value = flat["v"][v_ptr + dv_idx]
-        beta = flat["beta"][g_ptr + hv_idx]
+        beta = flat["beta"][b_ptr + hv_idx]
         delta = (value - kv) if mutation == "missing-beta" else (value - kv) * beta
         update_keys = queries if mutation == "query-for-key" else keys
         updated = decayed + update_keys * delta[..., None]
@@ -451,7 +546,8 @@ def _simulate(entry, name, save, mutation=None):
         k_ptr = k_ptr + hk * dk
         v_ptr = v_ptr + hv * dv
         y_ptr = y_ptr + hv * dv
-        g_ptr = g_ptr + hv
+        g_ptr = g_ptr + g_step
+        b_ptr = b_ptr + hv
     state_out = np.full(batch * hv * dv * dk, np.nan)
     state_out[row + s_idx] = state
     # Exact results rounded once to the stored type.
@@ -981,7 +1077,8 @@ def _check_outputs(entry, reference, outputs):
 def _config(output, target, entry, constants):
     fused = _fused(entry)
     options = "\n[project.specialization_constants]\n"
-    options += f'"{SAVE_STATE_ID}" = {str(constants["save_state"]).lower()}\n'
+    for constant, identifier in CONSTANT_IDS.items():
+        options += f'"{identifier}" = {str(constants[constant]).lower()}\n'
     if target in SOFTWARE_SUBGROUP_TARGETS:
         options += f"""
 [project.source_options.metal.target_options.{target}]
@@ -1042,6 +1139,16 @@ def _case_contract():
     }
 
 
+def _constant_contract(specializations):
+    return {
+        constant: {
+            "id": identifier,
+            "values": {key: value[constant] for key, value in specializations.items()},
+        }
+        for constant, identifier in CONSTANT_IDS.items()
+    }
+
+
 def _fused_validation_contract():
     return {
         "chunk": CHUNK,
@@ -1061,9 +1168,7 @@ def _fused_validation_contract():
             )
             for target in TARGETS
         },
-        "specializationConstants": {
-            "save_state": {"id": SAVE_STATE_ID, "values": dict(FUSED_SPECIALIZATIONS)}
-        },
+        "specializationConstants": _constant_contract(FUSED_SPECIALIZATIONS),
         "cases": {
             name: {"batch": batch, "steps": steps, "specializations": ["inference"]}
             for name, (batch, steps) in FUSED_CASES.items()
@@ -1087,16 +1192,15 @@ def _expected_validation_contract():
         "grid": "[32, Dv, B * Hv]",
         "stateElementsPerThread": N_PER_T,
         "subgroups": dict(SUBGROUPS),
-        "specializationConstants": {
-            "save_state": {"id": SAVE_STATE_ID, "values": dict(SPECIALIZATIONS)}
-        },
+        "specializationConstants": _constant_contract(SPECIALIZATIONS),
         "indexRangeAssertions": {target: [] for target in TARGETS},
         "cases": _case_contract(),
         "inputs": {
             "queriesAndKeys": "unit-norm-rows-rounded-to-storage",
             "values": "uniform(-1, 1)",
-            "decay": "uniform(0.5, 1)",
-            "beta": "uniform(0, 1)",
+            "decay": "uniform(0.5, 1)-float32",
+            "decayShape": {"scalar": "[B, T, Hv]", "vectorized": "[B, T, Hv, Dk]"},
+            "beta": "uniform(0, 1)-float32",
             "stateIn": f"uniform(-{STATE_MAGNITUDE}, {STATE_MAGNITUDE})",
         },
         "errorModel": {
@@ -1126,11 +1230,11 @@ def _checked_elements(entry):
     _, dk, dv, _, hv, _ = _parse(entry)
     total = 0
     specializations = FUSED_SPECIALIZATIONS if _fused(entry) else SPECIALIZATIONS
-    for key, save in specializations.items():
+    for key, constants in specializations.items():
         for name in _cases(entry, key):
             batch, steps = _geometry(entry, name)
             total += batch * steps * hv * dv + batch * hv * dv * dk
-            if save:
+            if constants["save_state"]:
                 total += batch * hv * _slots(entry, name) * dv * dk
     return total
 
@@ -1217,12 +1321,17 @@ def test_gated_delta_entries_follow_mlx_instantiation():
         assert dk == dv == 128 and hv % hk == 0
         # Four SIMD groups of eight columns tile Dv in the fused kernel.
         assert dv % (WORKGROUP_SIZE[1] * FUSED_COLUMNS_PER_GROUP) == 0
-    assert len(VARIANTS) == 2 * len(SEQ_ENTRIES) + len(FUSED_ENTRIES)
+    assert len(VARIANTS) == 4 * len(SEQ_ENTRIES) + len(FUSED_ENTRIES)
+    # Every (save_state, vectorized_g) pair the host can request.
+    assert {
+        (value["save_state"], value["vectorized_g"])
+        for value in SPECIALIZATIONS.values()
+    } == {(False, False), (False, True), (True, False), (True, True)}
     assert len({(entry, key) for entry, key, _ in VARIANTS}) == len(VARIANTS)
 
 
 def test_gated_delta_cases_follow_mlx_dispatch():
-    assert _dispatch_count() == 4 * len(SEQ_ENTRIES) + 3 * len(FUSED_ENTRIES)
+    assert _dispatch_count() == 8 * len(SEQ_ENTRIES) + 3 * len(FUSED_ENTRIES)
     for entry in SEQ_ENTRIES:
         ckpt = _parse(entry)[5]
         assert _geometry(entry, "decode") == (1, 1)
@@ -1260,15 +1369,16 @@ def test_gated_delta_reference_matches_kernel_index_arithmetic(entry):
     # runs the kernel's own pointer arithmetic on the flat buffers. Exact
     # results, with the kernel's final conversion of y, use a negligible part
     # of the bound.
-    for key, save in SPECIALIZATIONS.items():
+    for key, constants in SPECIALIZATIONS.items():
+        save, vecg = constants["save_state"], constants["vectorized_g"]
         for name in SPECIALIZATION_CASES[key]:
-            reference = _reference(entry, name, save)
-            simulated = _simulate(entry, name, save)
+            reference = _reference(entry, name, save, vecg)
+            simulated = _simulate(entry, name, save, vecg=vecg)
             used = _check_outputs(entry, reference, simulated)
             assert max(used.values()) < 2.0**-10, (name, used)
 
 
-def _mutations(entry, name, save):
+def _mutations(entry, name, save, vecg=False):
     """Return the defects that change ``entry``'s results on case ``name``."""
     _, _, _, hk, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
@@ -1286,6 +1396,10 @@ def _mutations(entry, name, save):
         mutations.append("stale-keys")
         if batch > 1:
             mutations.append("batch-stride")
+    if vecg:
+        mutations += ["scalar-gate", "gate-element"]
+        if steps > 1:
+            mutations.append("gate-step")
     if save:
         mutations.append("checkpoint-after-decay")
         if _slots(entry, name) > 1:
@@ -1299,18 +1413,19 @@ def _mutations(entry, name, save):
 def test_gated_delta_checks_reject_defects(entry):
     np = _np()
     rejected = set()
-    for key, save in SPECIALIZATIONS.items():
+    for key, constants in SPECIALIZATIONS.items():
+        save, vecg = constants["save_state"], constants["vectorized_g"]
         for name in SPECIALIZATION_CASES[key]:
-            reference = _reference(entry, name, save)
-            exact = _simulate(entry, name, save)
+            reference = _reference(entry, name, save, vecg)
+            exact = _simulate(entry, name, save, vecg=vecg)
             # An unwritten output fails.
             for output in exact:
                 unwritten = {item: value.copy() for item, value in exact.items()}
                 unwritten[output].reshape(-1)[7] = np.nan
                 with pytest.raises(AssertionError):
                     _check_outputs(entry, reference, unwritten)
-            for mutation in _mutations(entry, name, save):
-                wrong = _simulate(entry, name, save, mutation)
+            for mutation in _mutations(entry, name, save, vecg):
+                wrong = _simulate(entry, name, save, mutation, vecg)
                 with pytest.raises(AssertionError):
                     _check_outputs(entry, reference, wrong)
                 rejected.add(mutation)
@@ -1326,6 +1441,9 @@ def test_gated_delta_checks_reject_defects(entry):
         "checkpoint-after-decay",
         "checkpoint-slot",
         "checkpoint-exit",
+        "scalar-gate",
+        "gate-element",
+        "gate-step",
     }
     _, _, _, hk, hv, _ = _parse(entry)
     if hv != hk:
@@ -1342,9 +1460,10 @@ def test_gated_delta_bounds_stay_meaningful(entry):
     # step), so a bfloat16 output must be the correctly rounded value except
     # within that distance of a rounding boundary.
     np = _np()
-    for key, save in SPECIALIZATIONS.items():
+    for key, constants in SPECIALIZATIONS.items():
+        save, vecg = constants["save_state"], constants["vectorized_g"]
         for name in SPECIALIZATION_CASES[key]:
-            reference = _reference(entry, name, save)
+            reference = _reference(entry, name, save, vecg)
             batch, steps = _geometry(entry, name)
             # beta |k|^2 <= 2 keeps I - beta k k^T non-expansive.
             data = reference["data"]
@@ -1377,7 +1496,9 @@ def test_gated_delta_configs_scope_target_options(
     assert list(config.index_range_assertions) == []
     text = path.read_text(encoding="utf-8")
     assert f'"{entry}" = [32, 4, 1]' in text
-    assert f'"{SAVE_STATE_ID}" = {str(SPECIALIZATIONS[key]).lower()}' in text
+    for constant, identifier in CONSTANT_IDS.items():
+        value = str(SPECIALIZATIONS[key][constant]).lower()
+        assert f'"{identifier}" = {value}' in text
     software = target in SOFTWARE_SUBGROUP_TARGETS
     fused = _fused(entry)
     assert ("software_subgroup_width = 32" in text) is software
@@ -1672,6 +1793,8 @@ def _member(binding, entry):
 
 INPUT_MEMBERS = ("q", "k", "v", "state_in", "g", "beta")
 OUTPUT_MEMBERS = ("y", "state_out", "state_cache")
+# Buffers the kernel declares as float whatever the storage type.
+FLOAT_MEMBERS = {"state_in", "g", "beta", "state_out", "state_cache"}
 
 
 def _output_sizes(entry, name, save):
@@ -1703,9 +1826,7 @@ def _dispatch(descriptor, package, target, entry, name, save, data):
             continue
         member = _member(binding, entry)
         element_type, encoding = _element_layout(binding)
-        logical = (
-            "float32" if member in {"state_in", "state_out", "state_cache"} else dtype
-        )
+        logical = "float32" if member in FLOAT_MEMBERS else dtype
         if member in INPUT_MEMBERS:
             value = _encode(
                 np, logical, element_type, encoding, _padded(np, data[member])
@@ -1797,18 +1918,19 @@ def _metal_payload(np, dtype, values):
     return _bits16(np, dtype, values).astype("<u2").tobytes()
 
 
-def _upstream_metal(np, work, reference, entry, name, save, data):
+def _upstream_metal(np, work, reference, entry, name, constants, data):
     """Run the unchanged upstream kernel with gated_delta_update.cpp's slots."""
     runner, library = reference
     dtype, dk, dv, _, hv, _ = _parse(entry)
     batch, steps = _geometry(entry, name)
+    save = constants["save_state"]
     sizes = _output_sizes(entry, name, save)
     guard16 = _decode_words(np, dtype, "uint16", [GUARD_BITS[dtype]])[0]
     guard32 = _decode_words(np, "float32", "float32", [GUARD_BITS["float32"]])[0]
     payloads = {
         index: _metal_payload(
             np,
-            "float32" if member == "state_in" else dtype,
+            "float32" if member in FLOAT_MEMBERS else dtype,
             _padded(np, data[member]),
         )
         for index, member in enumerate(INPUT_MEMBERS)
@@ -1837,7 +1959,10 @@ def _upstream_metal(np, work, reference, entry, name, save, data):
         "workgroupCount": _workgroup_count(entry, name),
         "workgroupSize": list(WORKGROUP_SIZE),
         "simdWidth": SIMD_SIZE,
-        "boolConstants": [{"index": SAVE_STATE_ID, "value": save}],
+        "boolConstants": [
+            {"index": identifier, "value": constants[constant]}
+            for constant, identifier in CONSTANT_IDS.items()
+        ],
     }
     request_path = work / f"{name}-upstream-request.json"
     request_path.write_text(json.dumps(request), encoding="utf-8")
@@ -1910,20 +2035,25 @@ def _assert_lowering(text, target, entry, constants):
     if _fused(entry):
         _assert_fused_lowering(text, target)
         return
-    save = constants["save_state"]
     if target == "metal":
-        assert (
-            "constant bool save_state [[function_constant(200)]];" in text
-        ), "function constant"
+        for constant, identifier in CONSTANT_IDS.items():
+            assert (
+                f"constant bool {constant} [[function_constant({identifier})]];" in text
+            ), constant
         assert "[[function_constant(save_state)]]" in text
         assert text.count("simd_sum(") == 2
     elif target == "opengl":
         # Specialized when the pipeline is created, as on Metal.
-        assert "layout(constant_id = 200) const bool save_state = " in text
+        for constant, identifier in CONSTANT_IDS.items():
+            assert (
+                f"layout(constant_id = {identifier}) const bool {constant} = " in text
+            ), constant
         assert "subgroupAdd" not in text and "gl_Subgroup" not in text
         assert text.count("crossglSoftwareSubgroupSumFloat(") == 3
     else:
-        assert f"static const bool save_state = {str(save).lower()};" in text
+        for constant in CONSTANT_IDS:
+            value = str(constants[constant]).lower()
+            assert f"static const bool {constant} = {value};" in text, constant
         assert "WaveActiveSum" not in text and "[WaveSize" not in text
         assert text.count("__crossgl_software_subgroup_sum_float(") == 3
 
@@ -1945,7 +2075,7 @@ def test_current_mlx_gated_delta_native_parity(
     np = _np()
     root, target = current_mlx
     dtype = _dtype(entry)
-    save = constants["save_state"]
+    save, vecg = constants["save_state"], constants["vectorized_g"]
     record = _contract()["artifacts"][target][entry][key]
     with tempfile.TemporaryDirectory(prefix=".current-gdu-", dir=root) as path:
         work = Path(path)
@@ -1990,12 +2120,16 @@ def test_current_mlx_gated_delta_native_parity(
             assert {
                 item["id"]: item["value"]
                 for item in descriptor["specializationConstants"]
-            } == ({} if _fused(entry) else {SAVE_STATE_ID: save})
+            } == (
+                {}
+                if _fused(entry)
+                else {CONSTANT_IDS[name]: value for name, value in constants.items()}
+            )
             executor = _executor(target)
             evidence = []
             try:
                 for name in _cases(entry, key):
-                    reference = _reference(entry, name, save)
+                    reference = _reference(entry, name, save, vecg)
                     request, outputs, observed = _dispatch(
                         descriptor,
                         package,
@@ -2022,7 +2156,7 @@ def test_current_mlx_gated_delta_native_parity(
                             metal_reference,
                             entry,
                             name,
-                            save,
+                            constants,
                             reference["data"],
                         )
                         identical = bool(

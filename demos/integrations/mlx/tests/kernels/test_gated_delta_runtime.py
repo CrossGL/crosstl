@@ -13,6 +13,7 @@ import pytest
 
 from demos.integrations.mlx.run_metal_host import run
 from demos.integrations.mlx.tests.kernels.test_gated_delta_metal import (
+    VECTORIZED_G_ID,
     _translate_pinned,
 )
 
@@ -149,6 +150,7 @@ def test_pinned_gated_delta_gradients(tmp_path, metal_runner, reference, configu
         "workgroupCount": [1, 32, case.batch * case.value_heads],
         "workgroupSize": [32, 4, 1],
         "simdWidth": 32,
+        "boolConstants": [{"index": VECTORIZED_G_ID, "value": False}],
     }
     request_path = tmp_path / "request.json"
     request_path.write_text(json.dumps(request, indent=2), encoding="utf-8")

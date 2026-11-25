@@ -92,7 +92,12 @@ def dataset(case):
     k = (k / np.linalg.norm(k.astype("float64"), axis=-1, keepdims=True)).astype(
         case.dtype
     )
-    g, beta = (rng.uniform(0.1, 0.9, vshape[:-1]).astype(case.dtype) for _ in range(2))
+    # fast::gated_delta_update casts the decay and beta to float32 whatever
+    # the type of q, and the kernels read them as float.
+    g, beta = (
+        rng.uniform(0.1, 0.9, vshape[:-1]).astype(case.dtype).astype("<f4")
+        for _ in range(2)
+    )
     initial = normal(hshape, 0.1).astype("<f4")
     co, ch = normal(vshape, 0.01), normal(hshape, 0.01).astype("<f4")
     if case.uniform:
