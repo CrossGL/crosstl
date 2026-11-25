@@ -20,6 +20,9 @@ the generators wrote them as they stand and refused the program:
   scalar type compares it with ``expected``, writes it back and returns the result. ``atomicCAS`` never fails
   spuriously, which a weak exchange allows but does not require. A ``float`` compares its bits, as C++ compares the
   object representation ([atomics.types.operations]); a ``long long`` runs on the ``unsigned long long`` overload.
+  CrossGL's ``atomicCompSwap`` on a ``float`` compares bits as well (it is HLSL's
+  ``InterlockedCompareExchangeFloatBitwise``), so :func:`float_compare_swap` gives the generators' ``atomicCAS`` a
+  helper that runs it on the ``int`` overload.
 - ``max3(x, y, z)`` and ``min3(x, y, z)`` are ``max(x, max(y, z))`` and ``min(x, min(y, z))`` (MSL section 6.2 and
   6.5), and are generated as those calls, so every operand is evaluated once and each type keeps its ``min`` and
   ``max`` lowering.
@@ -44,7 +47,11 @@ from ..ast import (
     VariableNode,
 )
 
-__all__ = ["METAL_BUILTIN_FUNCTIONS", "generate_metal_builtin_call"]
+__all__ = [
+    "METAL_BUILTIN_FUNCTIONS",
+    "float_compare_swap",
+    "generate_metal_builtin_call",
+]
 
 METAL_BUILTIN_FUNCTIONS = frozenset(
     {"atomicThreadFence", "atomicCompareExchangeWeak", "max3", "min3", "sincos"}
@@ -235,6 +242,28 @@ def _compare_exchange(codegen, raw_args, args, refusal, atomic_kind):
     helper = _compare_exchange_helper(codegen, kind)
     address = args[0] if address_taken or pointer else f"&({args[0]})"
     return f"{helper}({address}, {args[1]}, {args[2]})"
+
+
+def float_compare_swap(codegen, intrinsic, kind):
+    """The function a ``kind`` atomic ``intrinsic`` call goes through: a bitwise helper for a ``float`` ``atomicCAS``.
+
+    CrossGL's ``atomicCompSwap`` on a ``float`` compares the bits of the values, as HLSL's
+    ``InterlockedCompareExchangeFloatBitwise`` does, and CUDA and HIP declare ``atomicCAS`` (with its ``_block`` and
+    ``_system`` forms) for integers only, so the helper runs it on the ``int`` overload. Any other call keeps
+    ``intrinsic``.
+    """
+    if kind != "float" or not str(intrinsic).startswith("atomicCAS"):
+        return intrinsic
+    name = f"cgl_{intrinsic}_float"
+    if name not in codegen.helper_functions:
+        codegen.helper_functions[name] = (
+            f"__device__ inline float {name}(float* object, float compare, float value)\n"
+            "{\n"
+            f"    return __int_as_float({intrinsic}(reinterpret_cast<int*>(object), "
+            "__float_as_int(compare), __float_as_int(value)));\n"
+            "}"
+        )
+    return name
 
 
 def _three_operand(codegen, func_name, raw_args, refusal):

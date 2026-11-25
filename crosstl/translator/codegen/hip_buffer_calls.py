@@ -7,6 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_metal_builtins import float_compare_swap
 
 # The system-scoped atomics HIP does not declare, and the helper that performs each.
 HIP_SYSTEM_WRAPPING_ATOMICS = {
@@ -322,6 +323,9 @@ class HipBufferCallMixin:
         integer_kinds = {"int", "uint"}
         word_kinds = {*integer_kinds, "uint64"}
         min_max_kinds = {*word_kinds, "int64"}
+        # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
+        # float_compare_swap runs it on the int overload.
+        compare_kinds = {*word_kinds, "float"}
         add_exchange_kinds = {*word_kinds, "float"}
         operations = {
             "atomicAdd": ("atomicAdd", 2, add_exchange_kinds, "int/uint/u64/float"),
@@ -339,8 +343,13 @@ class HipBufferCallMixin:
                 add_exchange_kinds,
                 "int/uint/u64/float",
             ),
-            "atomicCompareExchange": ("atomicCAS", 3, word_kinds, "int/uint/u64"),
-            "atomicCompSwap": ("atomicCAS", 3, word_kinds, "int/uint/u64"),
+            "atomicCompareExchange": (
+                "atomicCAS",
+                3,
+                compare_kinds,
+                "int/uint/u64/float",
+            ),
+            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/u64/float"),
         }
         # HIP's system-scoped atomics (atomicAdd_system, atomicCAS_system, ...)
         # take the same operands as the device-wide intrinsic they are named
@@ -416,6 +425,7 @@ class HipBufferCallMixin:
         target_expr = args[0]
         value_args = ", ".join(args[1:])
         self.require_hip_system_wrapping_atomic_helper(intrinsic)
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
         return f"{intrinsic}(&{target_expr}, {value_args})"
 
     def generate_plain_atomic_call(self, func_name, raw_args, args):
@@ -504,6 +514,7 @@ class HipBufferCallMixin:
             target_pointer = f"&{target_code}"
         value_args = ", ".join(args[1:])
         self.require_hip_system_wrapping_atomic_helper(intrinsic)
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
         return f"{intrinsic}({target_pointer}, {value_args})"
 
     def require_hip_system_wrapping_atomic_helper(self, intrinsic):

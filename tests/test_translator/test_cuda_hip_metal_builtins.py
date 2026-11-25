@@ -3,7 +3,7 @@
 A Metal kernel's sequentially consistent atomics import as relaxed atomics between two ``atomicThreadFence`` calls,
 its weak compare-exchange as ``atomicCompareExchangeWeak``, and ``max3``, ``min3`` and the two-operand ``sincos`` as
 themselves. CUDA and HIP output wrote each call as it stands and was refused, and atomics on 64-bit integers, which
-both declare, were refused as well.
+both declare, and the bitwise compare-and-swap of a float were refused as well.
 """
 
 import shutil
@@ -77,9 +77,10 @@ shader main {
             atomicXor(uvals[i], u);
             atomicExchange(uvals[i], u);
             atomicCompSwap(uvals[i], u, u);
+            float previous = atomicCompSwap(fvals[i], 1.0, expected);
             atomicThreadFence(mem_device | mem_texture, memory_order_acq_rel, thread_scope_system);
             atomicThreadFence(mem_device, memory_order_release, thread_scope_simdgroup);
-            fvals[i] = expected + (f ? 1.0 : 0.0) + (w ? 1.0 : 0.0);
+            fvals[i] = expected + previous + (f ? 1.0 : 0.0) + (w ? 1.0 : 0.0);
         }
     }
 }
@@ -146,6 +147,13 @@ def test_crossgl_wide_and_float_atomics(tmp_path, backend):
     for call in ("atomicAnd", "atomicOr", "atomicXor", "atomicExch"):
         assert f"{call}(&uvals[i], u)" in code
     assert "atomicCAS(&uvals[i], u, u)" in code
+    # A float compare-and-swap compares bits, on the int overload.
+    assert (
+        "__device__ inline float cgl_atomicCAS_float(float* object, float compare, float value) "
+        "{ return __int_as_float(atomicCAS(reinterpret_cast<int*>(object), __float_as_int(compare), "
+        "__float_as_int(value))); }" in code
+    )
+    assert "float previous = cgl_atomicCAS_float(&fvals[i], 1.0f, expected);" in code
     assert "__threadfence_system();" in code
     assert "__threadfence_block();" in code
 

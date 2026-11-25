@@ -7,6 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_metal_builtins import float_compare_swap
 
 
 class CudaBufferCallMixin:
@@ -276,6 +277,9 @@ class CudaBufferCallMixin:
         integer_kinds = {"int", "uint"}
         word_kinds = {*integer_kinds, "uint64"}
         min_max_kinds = {*word_kinds, "int64"}
+        # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
+        # float_compare_swap runs it on the int overload.
+        compare_kinds = {*word_kinds, "float"}
         add_kinds = {*word_kinds, "float"}
         operations = {
             "atomicAdd": ("atomicAdd", 2, add_kinds, "int/uint/u64/float"),
@@ -288,8 +292,13 @@ class CudaBufferCallMixin:
             "atomicInc": ("atomicInc", 2, {"uint"}, "uint"),
             "atomicDec": ("atomicDec", 2, {"uint"}, "uint"),
             "atomicExchange": ("atomicExch", 2, add_kinds, "int/uint/u64/float"),
-            "atomicCompareExchange": ("atomicCAS", 3, word_kinds, "int/uint/u64"),
-            "atomicCompSwap": ("atomicCAS", 3, word_kinds, "int/uint/u64"),
+            "atomicCompareExchange": (
+                "atomicCAS",
+                3,
+                compare_kinds,
+                "int/uint/u64/float",
+            ),
+            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/u64/float"),
         }
         # CUDA's block- and system-scoped atomics (atomicAdd_block,
         # atomicCAS_system, ...) take the same operands as the device-wide
@@ -356,6 +365,7 @@ class CudaBufferCallMixin:
 
         target_expr = self.visit(target["target_expr"])
         value_args = ", ".join(args[1:])
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
         return f"{intrinsic}(&{target_expr}, {value_args})"
 
     def generate_plain_atomic_call(self, func_name, raw_args, args):
@@ -443,6 +453,7 @@ class CudaBufferCallMixin:
         else:
             target_pointer = f"&{target_code}"
         value_args = ", ".join(args[1:])
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
         return f"{intrinsic}({target_pointer}, {value_args})"
 
     def is_plain_atomic_lvalue(self, expr):
