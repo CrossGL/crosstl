@@ -152,9 +152,11 @@ def _gqa_shape(entry):
     return factor, per_group
 
 
-# mlx/backend/metal/scaled_dot_product_attention.cpp specializes six function
-# constants for sdpa_vector and those six plus the block count, function
-# constant 26, for sdpa_vector_2pass_1; the other translated kernels have none.
+# mlx/backend/metal/scaled_dot_product_attention.cpp specializes seven function
+# constants for sdpa_vector, the six Booleans and the sliding-window size
+# (function constant 27, at most zero for no window), and those seven plus
+# the block count, function constant 26, for sdpa_vector_2pass_1; the other
+# translated kernels have none.
 CONSTANT_IDS = {
     "has_mask": 20,
     "query_transposed": 21,
@@ -163,36 +165,50 @@ CONSTANT_IDS = {
     "float_mask": 24,
     "has_sinks": 25,
     "blocks": 26,
+    "window_size": 27,
 }
-# A pairwise-covering set of the specializations sdpa_vector() can select:
-# every mask mode (none, bool, float or causal) with both query layouts and
-# both sink settings, and every query layout with both sink settings.
+# A pairwise-covering set of the specializations sdpa_vector() can select,
+# as (array mask, causal, query transposed, sinks, sliding window): every
+# array mask mode (none, bool or float) with both settings of each of the
+# four switches, and every pair of switches in all four settings. MLX applies
+# the causal mask together with an array mask and a window. The last two add
+# causal and decoding windows without other inputs.
 VECTOR_SPECIALIZATIONS = (
-    ("none", False, False),
-    ("none", True, True),
-    ("bool", False, True),
-    ("bool", True, False),
-    ("float", False, True),
-    ("float", True, False),
-    ("causal", False, False),
-    ("causal", True, True),
+    ("none", False, False, False, False),
+    ("none", True, True, True, True),
+    ("bool", False, False, True, True),
+    ("bool", True, True, False, False),
+    ("float", False, True, False, True),
+    ("float", True, False, True, False),
+    ("none", True, False, False, True),
+    ("none", False, False, False, True),
 )
+# The window sdpa_vector specializes: shorter than every multi-key case, so
+# each query's first visible key is past the first SIMD group's.
+VECTOR_WINDOW = 19
 # sdpa_vector_2pass() picks 32 or 64 blocks on base and Pro devices, 64 or 128
 # on Ultra and 128 on Max devices for these shapes, and MLX_SDPA_BLOCKS
-# selects any multiple of 32. The first pass takes the same Boolean
-# specializations, each with one of these block counts, so every block count
-# meets both query layouts, both sink settings and both threadgroup shapes.
-PASS1_BLOCKS = (32, 64, 128, 32, 64, 128, 64, 32)
+# selects any multiple of 32. The first pass takes the same specializations,
+# each with one of these block counts, so every block count meets both query
+# layouts, both sink settings and both threadgroup shapes.
+PASS1_BLOCKS = (32, 32, 64, 64, 128, 128, 64, 128)
+# The windows sdpa_vector_2pass_1 specializes, by causal mask: each leaves
+# MLX's visible key count (visible_keys()) at the two-pass threshold of 1,024
+# keys for every first-pass case. The non-causal window starts every
+# decoding query past 2 * 32 * 4 keys, so the kernel skips whole rounds of
+# the 32 and 64 blocks' key loops.
+PASS1_WINDOWS = {False: 600, True: 1021}
 
 
-def _vector_constants(mask, transposed, sinks):
+def _vector_constants(mask, causal, transposed, sinks, window, size=VECTOR_WINDOW):
     return {
         "has_mask": mask in {"bool", "float"},
         "query_transposed": transposed,
-        "do_causal": mask == "causal",
+        "do_causal": causal,
         "bool_mask": mask == "bool",
         "float_mask": mask == "float",
         "has_sinks": sinks,
+        "window_size": size if window else 0,
     }
 
 
@@ -213,6 +229,8 @@ def _variant_key(constants):
     if "blocks" in constants:
         # sdpa_vector_2pass() appends the block count.
         parts.append(str(constants["blocks"]))
+    window = constants["window_size"]
+    parts.append(f"w{window}" if window > 0 else "nw")
     return "_".join(parts)
 
 
@@ -222,7 +240,10 @@ def _combinations(entry):
         return tuple(_vector_constants(*item) for item in VECTOR_SPECIALIZATIONS)
     if kind == "pass1":
         return tuple(
-            {**_vector_constants(*item), "blocks": blocks}
+            {
+                **_vector_constants(*item, size=PASS1_WINDOWS[item[1]]),
+                "blocks": blocks,
+            }
             for item, blocks in zip(VECTOR_SPECIALIZATIONS, PASS1_BLOCKS)
         )
     return ({},)
@@ -299,6 +320,11 @@ OPENGL_INDEX_RANGE_ASSERTIONS = {
         " + simd_lid * v_per_thread",
         "keys + j",
         "values + j",
+        # The window's first key, to which the key and value pointers move.
+        "lo * k_seq_stride",
+        "lo * v_seq_stride",
+        "keys + lo * k_seq_stride",
+        "values + lo * v_seq_stride",
     ),
     "pass2": (),
     "pass1": (
@@ -306,8 +332,17 @@ OPENGL_INDEX_RANGE_ASSERTIONS = {
         " + simd_lid * qk_per_thread",
         "kv_batch_head_idx * v_head_stride + block_idx * v_seq_stride"
         " + simd_lid * v_per_thread",
-        "keys + i",
-        "values + i",
+        # The chunk loop reads each of its TK keys and values through its own
+        # pointer; the tail loop reads them from the advanced pointers.
+        "kp + j",
+        "vp + j",
+        "keys + j",
+        "values + j",
+        # The whole rounds a window skips, past which the pointers start.
+        "min_valid_off * k_seq_stride",
+        "min_valid_off * v_seq_stride",
+        "keys + min_valid_off * k_seq_stride",
+        "values + min_valid_off * v_seq_stride",
     ),
     # The GQA first pass advances its key and value pointers by the unscaled
     # 64-bit sequence strides, so each stride and each advanced pointer needs
@@ -631,14 +666,31 @@ def _vector_data(entry, name):
     return _vector_case(_dtype(entry), *_dims(entry), name)
 
 
+def _window_range(constants, keys, position):
+    """Return the visible keys [lo, hi) of the query at ``position``.
+
+    window_range() in sdpa_vector.h: a window of ``window_size`` keys ending
+    at the query, and as many after it without the causal mask. Without a
+    window every key is visible.
+    """
+    window = constants["window_size"]
+    if window <= 0:
+        return 0, keys
+    hi = position + 1 if constants["do_causal"] else position + window
+    return max(0, position - window + 1), min(keys, hi)
+
+
 def _uses_key(constants, data, bh, query, key):
+    position = data.keys - data.queries + query
+    lo, hi = _window_range(constants, data.keys, position)
+    use = lo <= key < hi
     if constants["do_causal"]:
-        return key <= data.keys - data.queries + query
+        use = use and key <= position
     if constants["bool_mask"]:
-        return data.bool_mask[bh][query][key]
+        return use and data.bool_mask[bh][query][key]
     if constants["float_mask"]:
-        return data.float_mask[bh][query][key] >= FINITE_MIN[data.dtype]
-    return True
+        return use and data.float_mask[bh][query][key] >= FINITE_MIN[data.dtype]
+    return use
 
 
 def _vector_reference(entry, constants, name):
@@ -674,13 +726,15 @@ def _vector_reference(entry, constants, name):
         top = max(scores.values())
         if sink is not None:
             top = max(top, sink)
+        # SIMD group g reads keys lo + g, lo + g + 32, ... of the window.
+        lo = _window_range(constants, data.keys, data.keys - data.queries + query)[0]
         counts = [0] * SIMD_SIZE
         for key in used:
-            counts[key % SIMD_SIZE] += 1
+            counts[(key - lo) % SIMD_SIZE] += 1
         later = {}
         seen = [0] * SIMD_SIZE
         for key in used:
-            group = key % SIMD_SIZE
+            group = (key - lo) % SIMD_SIZE
             seen[group] += 1
             later[key] = counts[group] - seen[group]
         weights = [0.0] * data.keys
@@ -699,7 +753,7 @@ def _vector_reference(entry, constants, name):
                 EXP_UNITS * links + 4.0 * (distance + 2.0 * largest_error)
             )
             relative = math.expm1(errors[key] + exponentials)
-            group = counts[key % SIMD_SIZE]
+            group = counts[(key - lo) % SIMD_SIZE]
             weights[key] = weight
             numerator_error[key] = (
                 (1 + relative) * (1 + OP_ERROR) ** (3 * group + 34) - 1
@@ -845,6 +899,13 @@ def _vector_simulate(entry, constants, name, mutation=None):
                 scale * _read(buffers["queries"], q_offset * qk_dim + index)
                 for index in range(qk_dim)
             ]
+            limit = data.keys - grid[1] + query
+            lo, hi = 0, keys
+            if mutation != "window":
+                lo, hi = _window_range(constants, data.keys, limit)
+                hi = min(hi, keys)
+            # The kernel advances every pointer to the window's first key.
+            shift = lo if mutation == "window-offset" else 0
             states = []
             for group in range(SIMD_SIZE):
                 top, total = -FLT_MAX, 0.0
@@ -854,24 +915,26 @@ def _vector_simulate(entry, constants, name, mutation=None):
                         bh if mutation == "sink-head" else bh % buffers["num_q_heads"]
                     )
                     top, total = _read(buffers["sinks"], head), 1.0
-                for key in range(group, keys, SIMD_SIZE):
+                for key in range(lo + group, hi, SIMD_SIZE):
                     mask = (
                         bh * mask_head_stride
-                        + key * buffers["mask_kv_seq_stride"]
+                        + (key - shift) * buffers["mask_kv_seq_stride"]
                         + query * buffers["mask_q_seq_stride"]
                     )
                     use = True
                     if constants["do_causal"]:
-                        limit = data.keys - grid[1] + query
                         use = key < limit if mutation == "causal" else key <= limit
+                    if constants["do_causal"] and mutation == "causal-precedence":
+                        # The causal mask alone, as before MLX combined them.
+                        pass
                     elif constants["bool_mask"]:
-                        use = bool(_read(buffers["bmask"], mask))
-                        use = use != (mutation == "mask-polarity")
+                        bit = bool(_read(buffers["bmask"], mask))
+                        use = use and bit != (mutation == "mask-polarity")
                     elif constants["float_mask"]:
-                        use = _read(buffers["fmask"], mask) >= FINITE_MIN[dtype]
+                        use = use and _read(buffers["fmask"], mask) >= FINITE_MIN[dtype]
                     if not use:
                         continue
-                    base = kv * k_head_stride + key * k_seq_stride
+                    base = kv * k_head_stride + (key - shift) * k_seq_stride
                     score = math.fsum(
                         item * _read(buffers["keys"], base + index)
                         for index, item in enumerate(q)
@@ -885,7 +948,10 @@ def _vector_simulate(entry, constants, name, mutation=None):
                     weight = math.exp(score - new_top)
                     top = new_top
                     total = total * factor + weight
-                    base = kv * buffers["v_head_stride"] + key * buffers["v_seq_stride"]
+                    base = (
+                        kv * buffers["v_head_stride"]
+                        + (key - shift) * buffers["v_seq_stride"]
+                    )
                     accumulator = [
                         item * factor + weight * _read(buffers["values"], base + index)
                         for index, item in enumerate(accumulator)
@@ -1263,13 +1329,25 @@ def _pass1_simulate(entry, constants, name, mutation=None):
                             )
                         ]
                         kv_bh = batch * num_kv_heads + kv_head
-                        k_ptr = kv_bh * k_head_stride + block * k_seq_stride
-                        v_ptr = kv_bh * v_head_stride + block * v_seq_stride
+                        start, skip = _pass1_window_skip(
+                            entry, constants, block, buffers["N"], q_seq_len
+                        )
+                        if mutation == "window-skip":
+                            skip = 0
+                        k_ptr = kv_bh * k_head_stride + (block + skip) * k_seq_stride
+                        v_ptr = kv_bh * v_head_stride + (block + skip) * v_seq_stride
                         m_ptr = (
                             q_bh * mask_head_stride
-                            + block * mask_kv_stride
+                            + (block + skip) * mask_kv_stride
                             + query * mask_q_stride
                         )
+                        limit = buffers["N"] - q_seq_len + query
+                        lo, hi = _window_range(constants, buffers["N"], limit)
+                        windowed = (
+                            constants["window_size"] > 0 and mutation != "window"
+                        )
+                        if mutation == "window":
+                            start = block
                         top = 0.0 if mutation == "max-init" else -FLT_MAX
                         total = 0.0
                         if (
@@ -1280,20 +1358,24 @@ def _pass1_simulate(entry, constants, name, mutation=None):
                             sink = q_bh if mutation == "sink-head" else q_head
                             top, total = _read(buffers["sinks"], sink), 1.0
                         accumulator = [0.0] * value_dim
-                        for key in range(block, keys, step):
+                        for key in range(start, keys, step):
                             use = True
-                            if constants["do_causal"]:
-                                limit = buffers["N"] - q_seq_len + query
-                                use = (
-                                    key < limit
-                                    if mutation == "causal"
-                                    else key <= limit
-                                )
+                            if windowed:
+                                use = lo <= key < hi
+                            elif constants["do_causal"]:
+                                use = key <= limit
+                            if constants["do_causal"] and mutation == "causal":
+                                use = use and key < limit
+                            if (
+                                constants["do_causal"]
+                                and mutation == "causal-precedence"
+                            ):
+                                pass
                             elif constants["bool_mask"]:
-                                use = bool(_read(buffers["bmask"], m_ptr))
-                                use = use != (mutation == "mask-polarity")
+                                bit = bool(_read(buffers["bmask"], m_ptr))
+                                use = use and bit != (mutation == "mask-polarity")
                             elif constants["float_mask"]:
-                                use = (
+                                use = use and (
                                     _read(buffers["fmask"], m_ptr) >= FINITE_MIN[dtype]
                                 )
                             if use:
@@ -1338,6 +1420,26 @@ def _pass1_simulate(entry, constants, name, mutation=None):
                             written * value_dim : (written + 1) * value_dim
                         ] = [_quantize(dtype, item) for item in accumulator]
     return outputs, tops
+
+
+def _tk(entry):
+    """Return the keys each first-pass block prefetches per round (TK)."""
+    return 1 if entry.endswith("_tk1") else 4
+
+
+def _pass1_window_skip(entry, constants, block, keys, queries):
+    """Return a block's first key and the whole rounds its window skips.
+
+    sdpa_vector_2pass_1 skips the rounds of blocks * TK keys before the
+    first query's window, which keeps every key in its block.
+    """
+    window = constants["window_size"]
+    if window <= 0:
+        return block, 0
+    first = max(0, keys - queries - window + 1)
+    rounds = constants["blocks"] * _tk(entry)
+    skip = (first // rounds) * rounds if first > rounds else 0
+    return block + skip, skip
 
 
 def _pass1_weight(constants, data, row, key):
@@ -1385,12 +1487,29 @@ def _pass1_mutations(entry, constants, name):
         for row in range(data.rows)
     ):
         mutations.append("causal")
+    if constants["do_causal"] and constants["bool_mask"]:
+        mutations.append("causal-precedence")
     if constants["bool_mask"]:
         mutations.append("mask-polarity")
     if constants["has_mask"] and data.mask_strides()[2]:
         mutations.append("mask-head")
     if constants["float_mask"]:
         mutations.append("mask-add")
+    # Ignoring the window only shows where a key before it carries weight in
+    # its block.
+    unwindowed = {**constants, "window_size": 0}
+    if any(
+        _pass1_weight(unwindowed, data, row, key) > 2.0**-5
+        for row in range(data.rows)
+        for key in range(
+            _window_range(
+                constants, data.keys, data.keys - data.queries + row % data.queries
+            )[0]
+        )
+    ):
+        mutations.append("window")
+    if _pass1_window_skip(entry, constants, 0, data.keys, data.queries)[1]:
+        mutations.append("window-skip")
     if constants["has_sinks"]:
         if any(
             math.exp(_pass1_sink(constants, data, row, 0) - maxima[row * blocks])
@@ -2116,7 +2235,8 @@ def _check(dtype, actual, expected, bounds):
 
     Return the largest fraction of an output's bound that the results use
     beyond the final rounding's half unit in the last place, so correctly
-    rounded results report zero.
+    rounded results report zero. The kernels convert binary32 values to 16-bit
+    outputs, so those roundings also allow half a binary32 unit.
     """
     assert len(actual) == len(expected) == len(bounds)
     bad, worst = [], 0.0
@@ -2130,6 +2250,8 @@ def _check(dtype, actual, expected, bounds):
             bad.append((index, got, want, low, high))
         elif got != want and bound:
             half = max(_ulp(dtype, want), _ulp(dtype, got)) / 2
+            if dtype != "float32":
+                half += _ulp("float32", want) / 2
             excess = max(0.0, abs(got - want) - half)
             if excess:
                 worst = max(worst, excess / bound)
@@ -2179,13 +2301,23 @@ def _mutations(entry, constants, name):
     if data.kv_layout == "transposed":
         mutations.append("kv-stride")
     if constants["do_causal"]:
-        mutations.append("causal")
+        # Dropping the diagonal key only shows where no array mask drops it.
+        if any(
+            row.get(data.keys - data.queries + index % data.queries, 0.0) > 2.0**-5
+            for index, (row, _) in enumerate(weights)
+        ):
+            mutations.append("causal")
+        if constants["bool_mask"]:
+            # A float mask's dropped keys carry no weight either way.
+            mutations.append("causal-precedence")
     if constants["bool_mask"]:
         mutations.append("mask-polarity")
     if constants["has_mask"] and data.mask_strides()[2]:
         mutations.append("mask-head")
     if constants["float_mask"]:
         mutations.append("mask-add")
+    if _window_starts(constants, data):
+        mutations += ["window", "window-offset"]
     if constants["has_sinks"]:
         if any(row and (sink or 0.0) > 2.0**-5 for row, sink in weights):
             mutations.append("sinks")
@@ -2196,6 +2328,14 @@ def _mutations(entry, constants, name):
     if data.dtype == "float32" and data.scale != 1.0:
         mutations.append("binary16-score")
     return mutations
+
+
+def _window_starts(constants, data):
+    """Return whether some query's window starts past the first key."""
+    return any(
+        _window_range(constants, data.keys, data.keys - data.queries + query)[0]
+        for query in range(data.queries)
+    )
 
 
 def _vector_weights(entry, constants, name):
@@ -2419,10 +2559,23 @@ def _expected_validation_contract():
             name: {
                 "id": identifier,
                 "values": (
-                    sorted(set(PASS1_BLOCKS)) if name == "blocks" else [True, False]
+                    sorted(set(PASS1_BLOCKS))
+                    if name == "blocks"
+                    else (
+                        sorted({0, VECTOR_WINDOW, *PASS1_WINDOWS.values()})
+                        if name == "window_size"
+                        else [True, False]
+                    )
                 ),
             }
             for name, identifier in CONSTANT_IDS.items()
+        },
+        "windows": {
+            "vector": VECTOR_WINDOW,
+            "pass1": {
+                "causal" if causal else "other": size
+                for causal, size in sorted(PASS1_WINDOWS.items())
+            },
         },
         "vectorSpecializations": [
             _variant_key(_vector_constants(*item)) for item in VECTOR_SPECIALIZATIONS
@@ -2627,16 +2780,34 @@ def test_sdpa_entries_follow_mlx_instantiation():
     assert len({(entry, key) for entry, key, _ in VARIANTS}) == len(VARIANTS)
     keys = {key for entry, key, _ in VARIANTS if _kind(entry) == "vector"}
     assert len(keys) == 8
+    # Every array mask mode meets both settings of each switch, and every
+    # two switches meet in all four settings.
+    switches = ("causal", "qt", "sinks", "window")
     pairs = set()
-    for mask, transposed, sinks in VECTOR_SPECIALIZATIONS:
-        pairs |= {("mask", mask, "qt", transposed), ("mask", mask, "sinks", sinks)}
-        pairs.add(("qt", transposed, "sinks", sinks))
-    assert len(pairs) == 4 * 2 + 4 * 2 + 2 * 2
+    for mask, *settings in VECTOR_SPECIALIZATIONS:
+        named = list(zip(switches, settings))
+        pairs |= {("mask", mask, *item) for item in named}
+        pairs |= {
+            (*first, *second)
+            for index, first in enumerate(named)
+            for second in named[index + 1 :]
+        }
+    assert len(pairs) == 3 * 4 * 2 + 6 * 4
+    assert {
+        _variant_key(_vector_constants(*item))[-4:] for item in VECTOR_SPECIALIZATIONS
+    } == {"s_nw", "_w19"}
     first = {key for entry, key, _ in PASS1_VARIANTS}
     assert first == {
-        f"{_variant_key(_vector_constants(*item))}_{blocks}"
+        _variant_key(
+            {
+                **_vector_constants(*item, size=PASS1_WINDOWS[item[1]]),
+                "blocks": blocks,
+            }
+        )
         for item, blocks in zip(VECTOR_SPECIALIZATIONS, PASS1_BLOCKS)
     }
+    assert "nomask_qnt_c_nosinks_64_w1021" in first
+    assert "floatmask_qt_nc_nosinks_128_w600" in first
     # Every block count meets both query layouts, both sink settings and
     # both threadgroup shapes.
     covered = {}
@@ -2689,6 +2860,14 @@ def _mlx_routes_two_pass(device, heads, kv_heads, keys):
     return (device in {"d", "s"} and keys >= 1024) or (
         kv_heads < heads and keys >= 4096
     )
+
+
+def _mlx_visible_keys(keys, queries, window, causal):
+    """Return visible_keys(): the most keys one query of a window reads."""
+    if window <= 0:
+        return keys
+    span = window if causal else 2 * window
+    return min(keys, span + queries - 1)
 
 
 def test_sdpa_cases_follow_mlx_dispatch():
@@ -2767,6 +2946,21 @@ def test_sdpa_cases_follow_mlx_dispatch():
             for blocks in set(PASS1_BLOCKS):
                 # Every block holds keys; some hold one more.
                 assert keys >= 8 * blocks
+    for entry, _, constants in PASS1_VARIANTS:
+        for name in _variant_cases(entry, constants):
+            _, heads, kv_heads, queries, keys = PASS1_CASES[name][:5]
+            # MLX applies the causal mask only to more than one query, and
+            # routes by the keys inside the window.
+            assert queries > 1 or not constants["do_causal"]
+            visible = _mlx_visible_keys(
+                keys, queries, constants["window_size"], constants["do_causal"]
+            )
+            assert visible >= 1024 or not constants["window_size"]
+            assert _mlx_routes_two_pass("d", heads, kv_heads, visible), (entry, name)
+            assert _mlx_routes_two_pass("s", heads, kv_heads, visible), (entry, name)
+            if constants["window_size"] and not constants["do_causal"]:
+                # The window starts past whole rounds of the key loop.
+                assert keys - queries - constants["window_size"] + 1 > 2 * 32 * 4
     # Key counts that fill every block equally and ones that do not appear.
     assert {case[4] % max(PASS1_BLOCKS) == 0 for case in PASS1_CASES.values()} == {
         True,
@@ -2896,9 +3090,12 @@ def test_sdpa_checks_reject_defects(dtype):
         "head-stride",
         "kv-stride",
         "causal",
+        "causal-precedence",
         "mask-polarity",
         "mask-head",
         "mask-add",
+        "window",
+        "window-offset",
         "sinks",
         "sink-head",
         "chunk",
@@ -2998,9 +3195,12 @@ def test_sdpa_first_pass_checks_reject_defects(entry):
         "head-stride",
         "kv-stride",
         "causal",
+        "causal-precedence",
         "mask-polarity",
         "mask-head",
         "mask-add",
+        "window",
+        "window-skip",
         "sinks",
         "sink-block",
         "sink-head",
