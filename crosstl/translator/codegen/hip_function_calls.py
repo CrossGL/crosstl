@@ -9,6 +9,7 @@ from .c_narrow_integer_vectors import generic_narrow_vector_spelling
 from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
+from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
 from .cuda_type_reinterpretation import (
     as_type_result_type,
@@ -79,6 +80,17 @@ class HipFunctionCallMixin:
         enum_constructor = generate_enum_constructor_call(self, func_name, raw_args)
         if enum_constructor is not None:
             return enum_constructor
+
+        if not self.is_user_defined_function(func_name):
+            metal_builtin_call = generate_metal_builtin_call(
+                self,
+                func_name,
+                raw_args,
+                HipLoweringRefused,
+                self.hip_atomic_scalar_kind,
+            )
+            if metal_builtin_call is not None:
+                return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
 
