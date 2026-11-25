@@ -31,7 +31,7 @@ EXTREMA = tuple(
     (operation, dtype) for operation in ("min", "max") for dtype in ("float32", "int32")
 )
 REFERENCE = SCAN_REFERENCE.with_name("scan_extrema_reference.json")
-REFERENCE_SHA256 = "8c4bdf8b6b6fa459faf8bbcf1fbaf885ca8dc927e95f607541cfeb2b023a0304"
+REFERENCE_SHA256 = "937c9473916c067bfa795d62d074c47ffc0399813bfad91d7701c50d31c0252e"
 LAUNCHES = tuple(
     pytest.param(
         (width, tuple(_entry(dtype, operation) for operation, dtype in EXTREMA)),

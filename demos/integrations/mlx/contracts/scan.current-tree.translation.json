@@ -6036,6 +6036,10 @@
       "stride_blocks": {
         "minimum": 1,
         "maximum": 128
+      },
+      "data_size": {
+        "minimum": 1,
+        "maximum": 8192
       }
     },
     "openglIndexRangeAssertions": {

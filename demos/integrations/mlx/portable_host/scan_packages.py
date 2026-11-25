@@ -22,7 +22,7 @@ from demos.integrations.mlx.portable_host import scan_layout
 from demos.integrations.mlx.portable_host.prepare import COMMIT, require_revision
 
 SOURCE = "mlx/backend/metal/kernels/scan.metal"
-METADATA_PARAMETERS = {"axis_size": 2, "stride": 3, "stride_blocks": 4}
+METADATA_PARAMETERS = {"axis_size": 2, "stride": 3, "stride_blocks": 4, "data_size": 5}
 
 
 def _dispatch_contract(entry, metadata, execution):
@@ -55,7 +55,11 @@ def _dispatch_contract(entry, metadata, execution):
         )
     values = {"axis_size": metadata["axisSize"]}
     if layout == "strided":
-        values.update(stride=metadata["stride"], stride_blocks=metadata["strideBlocks"])
+        values.update(
+            stride=metadata["stride"],
+            stride_blocks=metadata["strideBlocks"],
+            data_size=metadata["storageElements"],
+        )
     return values, launch
 
 
@@ -68,7 +72,7 @@ def _region(launch):
 def _metadata_contracts(identity):
     return [
         {
-            "dtype": "uint64",
+            "dtype": scan_layout.METADATA_DTYPES[name],
             "minimum": value,
             "maximum": value,
             "sourceResource": {
@@ -176,7 +180,8 @@ class ScanPackageCache:
             descriptor != record.get("descriptor")
             or descriptor["target"] != self.target
             or descriptor["stage"] != "compute"
-            or descriptor["source"]["hash"] != {
+            or descriptor["source"]["hash"]
+            != {
                 "algorithm": "sha256",
                 "value": identity["sourceHash"],
             }

@@ -65,10 +65,14 @@ def reference(np, case, source):
     return op.accumulate(source, axis=axis, dtype=source.dtype)
 
 
-def audit_metadata(event, names, axis, stride):
+def audit_metadata(event, names, axis, stride, size):
     values = {"axis_size": (2, axis)}
     if stride > 1:
-        values.update(stride=(3, stride), stride_blocks=(4, (stride + 31) // 32))
+        values.update(
+            stride=(3, stride),
+            stride_blocks=(4, (stride + 31) // 32),
+            data_size=(5, size),
+        )
     conditions = event["details"].get("metadataPreconditions", [])
     require(
         len(conditions) == len(values)
@@ -78,8 +82,9 @@ def audit_metadata(event, names, axis, stride):
     )
     for name, (ordinal, value) in values.items():
         (receipt,) = (item for item in conditions if item["binding"] == names[name])
+        dtype = scan_layout.METADATA_DTYPES[name]
         requirement = {
-            "dtype": "uint64",
+            "dtype": dtype,
             "minimum": value,
             "maximum": value,
             "sourceResource": {
@@ -104,7 +109,7 @@ def audit_metadata(event, names, axis, stride):
         )
         snapshot = receipt["uploadSnapshot"]
         require(
-            snapshot["dtype"] == "uint64"
+            snapshot["dtype"] == dtype
             and snapshot["shape"] == [1]
             and snapshot.get("encoding") is None
             and snapshot["elementCount"] == 1
@@ -153,7 +158,8 @@ def audit_event(np, case, event, saved):
         "Scan source launch differs",
     )
     require(
-        event["scanMetadata"] == {
+        event["scanMetadata"]
+        == {
             "axisSize": case["axisSize"],
             "stride": stride,
             "strideBlocks": (stride + 31) // 32,
@@ -207,10 +213,11 @@ def audit_event(np, case, event, saved):
     }
     if stride > 1:
         expected_inputs.update(
-            stride=scan_dispatch.packet("uint64", event["target"], [stride]),
+            stride=scan_dispatch.packet("int64", event["target"], [stride]),
             stride_blocks=scan_dispatch.packet(
-                "uint64", event["target"], [(stride + 31) // 32]
+                "int64", event["target"], [(stride + 31) // 32]
             ),
+            data_size=scan_dispatch.packet("int64", event["target"], [view.size]),
         )
     require(
         inputs == expected_inputs,
@@ -242,7 +249,7 @@ def audit_event(np, case, event, saved):
             and snapshot.get("encoding") == value.get("encoding"),
             "Scan observed input differs from its upload",
         )
-    audit_metadata(event, names, case["axisSize"], stride)
+    audit_metadata(event, names, case["axisSize"], stride, view.size)
     ordered = np.ascontiguousarray(
         expected.T if case["layout"] == "column" else expected
     )
@@ -389,9 +396,10 @@ def run_bounded(root, packages, output):
         "--output-dir",
         str(output),
     ]
-    with output.with_suffix(".stdout").open("w") as stdout, output.with_suffix(
-        ".stderr"
-    ).open("w") as stderr:
+    with (
+        output.with_suffix(".stdout").open("w") as stdout,
+        output.with_suffix(".stderr").open("w") as stderr,
+    ):
         process = subprocess.run(command, stdout=stdout, stderr=stderr, check=False)
     output.with_suffix(".command.json").write_text(
         json.dumps({"command": command, "returncode": process.returncode}, indent=2)

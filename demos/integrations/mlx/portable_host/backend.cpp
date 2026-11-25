@@ -1436,12 +1436,15 @@ void Scan::eval_gpu(const std::vector<array>& inputs, array& out) {
       !axis_size || !in.data_size() || in.data_size() > 65535) {
     throw std::invalid_argument("CrossTL scan storage metadata exceeds its bounds.");
   }
-  uint64_t stride = source_stride;
+  int64_t stride = source_stride;
   if (in.data_size() % (axis_size * stride)) {
     throw std::invalid_argument("CrossTL scan axis and stride do not partition its storage.");
   }
   const bool contiguous = stride == 1;
-  uint64_t stride_blocks = (stride + 31) / 32;
+  // scan.h: stride, stride_blocks and data_size are int64_t; scan.cpp binds
+  // in.data_size() as data_size.
+  int64_t stride_blocks = (stride + 31) / 32;
+  int64_t data_size = in.data_size();
   const uint64_t rows = (in.data_size() / (axis_size * stride)) * stride_blocks;
   if (!rows || rows > 65535) {
     throw std::invalid_argument("CrossTL scan launch exceeds its native group limit.");
@@ -1469,13 +1472,14 @@ void Scan::eval_gpu(const std::vector<array>& inputs, array& out) {
       {"in", source_type, const_cast<void*>(in.data<void>()), in.data_size(), 0},
       {"out", output_type, out.data<void>(), out.data_size(), 1},
       {"axis_size", "uint64", &axis_size, 1, 0},
-      {"stride", "uint64", &stride, 1, 0},
-      {"stride_blocks", "uint64", &stride_blocks, 1, 0},
+      {"stride", "int64", &stride, 1, 0},
+      {"stride_blocks", "int64", &stride_blocks, 1, 0},
+      {"data_size", "int64", &data_size, 1, 0},
   };
   const CrosstlMlxLaunch launch{{1, uint32_t(rows), 1}, {width, 1, 1}};
   char error[2048] = {};
   const int status = dispatch_callback.load()(
-      entry.c_str(), buffers, contiguous ? 3 : 5, in.data_size(), &launch, error, sizeof(error));
+      entry.c_str(), buffers, contiguous ? 3 : 6, in.data_size(), &launch, error, sizeof(error));
   error[sizeof(error) - 1] = '\0';
   if (status != 0) {
     throw std::runtime_error(std::string("CrossTL native scan failed: ") + error);

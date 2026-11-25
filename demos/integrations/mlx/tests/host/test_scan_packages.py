@@ -113,8 +113,14 @@ def packaged_scan(tmp_path, monkeypatch, request):
     entry, metadata, launch = contract(strided)
     source = tmp_path / "source" / scan_packages.SOURCE
     source.parent.mkdir(parents=True)
-    extra = ", constant ulong& stride, constant ulong& stride_blocks" if strided else ""
-    expression = "axis_size + stride + stride_blocks" if strided else "axis_size"
+    extra = (
+        ", constant long& stride, constant long& stride_blocks, constant long& data_size"
+        if strided
+        else ""
+    )
+    expression = (
+        "axis_size + stride + stride_blocks + data_size" if strided else "axis_size"
+    )
     source.write_text(
         "template<typename T>\nkernel void scan(device const T* in, device T* out, "
         f"constant ulong& axis_size{extra}, uint id [[thread_position_in_grid]]) {{\n"
@@ -140,7 +146,9 @@ def test_scan_package_retains_checked_contracts_and_reloads(packaged_scan):
     expected = {"axis_size": metadata["axisSize"]}
     if metadata["stride"] > 1:
         expected.update(
-            stride=metadata["stride"], stride_blocks=metadata["strideBlocks"]
+            stride=metadata["stride"],
+            stride_blocks=metadata["strideBlocks"],
+            data_size=metadata["storageElements"],
         )
     assert record["identity"]["metadataValues"] == expected
     assert record["identity"]["dispatchGeometry"] == launch
@@ -154,7 +162,7 @@ def test_scan_package_retains_checked_contracts_and_reloads(packaged_scan):
     assert set(conditions) == set(expected)
     for name, value in expected.items():
         assert conditions[name] == {
-            "dtype": "uint64",
+            "dtype": "uint64" if name == "axis_size" else "int64",
             "minimum": value,
             "maximum": value,
             "sourceResource": {
@@ -162,9 +170,12 @@ def test_scan_package_retains_checked_contracts_and_reloads(packaged_scan):
                 "backend": "metal",
                 "entryPoint": entry,
                 "parameter": name,
-                "parameterIndex": {"axis_size": 2, "stride": 3, "stride_blocks": 4}[
-                    name
-                ],
+                "parameterIndex": {
+                    "axis_size": 2,
+                    "stride": 3,
+                    "stride_blocks": 4,
+                    "data_size": 5,
+                }[name],
             },
         }
     reversed_identity = copy.deepcopy(record["identity"])
@@ -218,6 +229,7 @@ def test_scan_dispatch_rejects_metadata_outside_packaged_bounds(packaged_scan):
             "axis_size": [metadata["axisSize"]],
             "stride": [metadata["stride"]],
             "stride_blocks": [metadata["strideBlocks"]],
+            "data_size": [metadata["storageElements"]],
         }.get(name, [0] * metadata["storageElements"])
         buffers[binding["name"]] = {
             "dtype": binding["scalarLayout"]["elementType"],

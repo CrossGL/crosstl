@@ -1551,7 +1551,8 @@ propagated at 16 ulp per operation (64 for complex values); every other word
 is compared exactly. Outputs start different from their expected values, 16
 trailing output guards and 16 padded input elements are checked and every
 input must be unchanged. Checked metadata preconditions keep `axis_size` and
-`stride` in [1, 4096] and `stride_blocks` in [1, 128]. OpenGL also needs
+`stride` in [1, 4096], `stride_blocks` in [1, 128] and the strided kernels'
+`data_size` (MLX binds `in.data_size()`) in [1, 8192]. OpenGL also needs
 index-range preconditions for the reverse kernels, whose block pointers may
 sit before their line, and the model checks every executed access against
 them. Metal also runs the unchanged upstream kernels, and the translation

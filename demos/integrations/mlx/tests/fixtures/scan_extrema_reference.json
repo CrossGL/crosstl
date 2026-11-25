@@ -3,7 +3,7 @@
   "source": "mlx/backend/metal/kernels/scan.metal",
   "sourceSha256": "dfd261662e1d196b2ade96d062c190995524b73d49d4fdb7891ff8b9c923b9aa",
   "reference": "original-metal",
-  "referenceModuleSha256": "b9153626560850c1ac0d4d9de910113261e3c73e77203a60cdbd26c5497e8f58",
+  "referenceModuleSha256": "90bb075e70dbe67541d2eef06afe082a3593b60e81b318fb169fbcc8e58415a9",
   "compileFlags": [
     "-std=metal3.2",
     "-fno-fast-math"

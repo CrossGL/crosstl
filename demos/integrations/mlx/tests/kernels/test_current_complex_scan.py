@@ -28,7 +28,7 @@ from demos.integrations.mlx.tests.kernels.test_current_scan import (
 from tests import workflow_text
 
 REFERENCE = SCAN_REFERENCE.with_name("scan_complex_reference.json")
-REFERENCE_SHA256 = "4ecef33032d9d589055010a285a73e49fda79ac462bf020be5b91a8b2c413d8e"
+REFERENCE_SHA256 = "e45daf073b0950bbe87f6954ce3f2be96a253b4c212d344274f3453abb1fbc03"
 ENTRY = _entry("complex64")
 LAUNCHES = tuple(
     pytest.param(

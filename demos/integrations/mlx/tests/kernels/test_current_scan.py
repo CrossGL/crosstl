@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[5]
 SOURCE = "mlx/backend/metal/kernels/scan.metal"
 SOURCE_SHA256 = "dfd261662e1d196b2ade96d062c190995524b73d49d4fdb7891ff8b9c923b9aa"
 REFERENCE = Path(__file__).resolve().parents[1] / "fixtures/scan_reference.json"
-REFERENCE_SHA256 = "8302e4268f6ed3bcbed4ffed60ba9749aaec1279085a96c4e122f80e23e800b9"
+REFERENCE_SHA256 = "c24f23c9587fd530b7d42c9455db8538ed70197333c4a2e0cbceb9d5e401d499"
 REQUIRE_ENV = "CROSTL_REQUIRE_MLX_CURRENT_SCAN"
 AXES = (1, 3, 31, 32, 33, 127, 128, 129, 257, 513)
 DTYPES = ("float32", "bfloat16")
@@ -44,7 +44,7 @@ SCAN_LAUNCHES = tuple(
 WIDE_AXES = (1, 31, 33, 129, 511, 512, 513, 1023, 1024, 1025)
 WIDE_REFERENCE = REFERENCE.with_name("scan_subgroup_reference.json")
 WIDE_REFERENCE_SHA256 = (
-    "8e8162d7423789ef90411d3df2f1efebc6eb98695d112de363262083152e1c12"
+    "5fa76282329c2c78eb35b46a871f324d4c22d1c910a957be6957a04e6e41252b"
 )
 
 

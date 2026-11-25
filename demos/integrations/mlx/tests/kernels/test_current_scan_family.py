@@ -180,7 +180,20 @@ SIGNED_MAX = 2**31 - 1
 GRID = (1, 3, 1)
 GUARD_COUNT = 16
 # Host bounds every translation checks before a dispatch.
-METADATA_BOUNDS = {"axis_size": 4096, "stride": 4096, "stride_blocks": 128}
+METADATA_BOUNDS = {
+    "axis_size": 4096,
+    "stride": 4096,
+    "stride_blocks": 128,
+    "data_size": 8192,
+}
+# scan.h: ``const constant size_t& axis_size`` and ``int64_t`` stride,
+# stride_blocks and data_size.
+METADATA_DTYPES = {
+    "axis_size": "uint64",
+    "stride": "int64",
+    "stride_blocks": "int64",
+    "data_size": "int64",
+}
 # OpenGL indexes 32-bit storage arrays. The reverse kernels address their
 # blocks from the end of each scanned line, so a pointer may sit before the
 # line; only guarded accesses dereference it. These host preconditions state
@@ -266,7 +279,7 @@ def _geometry(entry, case):
 def _parameters(entry):
     if INFO[entry]["kind"] == "contig":
         return ("axis_size",)
-    return ("axis_size", "stride", "stride_blocks")
+    return ("axis_size", "stride", "stride_blocks", "data_size")
 
 
 def _index_assertions(entry):
@@ -660,7 +673,9 @@ def _strided_scan(info, arithmetic, inputs, outer, axis, stride, width):
     for full_gid in range(GRID[1]):
         offset = full_gid // stride_blocks * axis * stride
         global_index_x = full_gid % stride_blocks * bn
-        stride_limit = stride - global_index_x
+        # scan.cpp binds in.data_size() as data_size; the cases' inputs are
+        # row contiguous, so it is the scanned element count.
+        stride_limit = min(stride - global_index_x, size - offset - global_index_x)
         shared = [GARBAGE] * (bm * bn_pad)
         prefix = [[init] * n_scans for _ in range(width)]
         for j in range(0, axis, bm):
@@ -1265,6 +1280,7 @@ def _case_data(entry, case):
             "axis_size": axis,
             "stride": stride,
             "stride_blocks": stride_blocks,
+            "data_size": size,
         },
         "size": size,
     }
@@ -1467,6 +1483,8 @@ def test_scan_cases_follow_mlx_dispatch(entry):
             assert axis <= METADATA_BOUNDS["axis_size"]
             assert stride <= METADATA_BOUNDS["stride"]
             assert stride_blocks <= METADATA_BOUNDS["stride_blocks"]
+            # scan.cpp: data_size = in.data_size(), the row-contiguous size.
+            assert size <= METADATA_BOUNDS["data_size"]
         else:
             assert width == CONTIG_WIDTH and lines == GRID[1]
             assert size == GRID[1] * axis
@@ -1849,8 +1867,8 @@ def _translate(root, work, target, entry):
     return descriptor, package, record
 
 
-def _scalar(value):
-    return {"dtype": "uint64", "shape": [1], "values": [value]}
+def _scalar(name, value):
+    return {"dtype": METADATA_DTYPES[name], "shape": [1], "values": [value]}
 
 
 def _request(descriptor, package, target, entry, data):
@@ -1861,7 +1879,7 @@ def _request(descriptor, package, target, entry, data):
     values = {
         "in": _runtime_value(target, info["itype"], data["storage"]),
         "out": _runtime_value(target, info["otype"], data["initial"]),
-        **{name: _scalar(data["metadata"][name]) for name in _parameters(entry)},
+        **{name: _scalar(name, data["metadata"][name]) for name in _parameters(entry)},
     }
     inputs, observed, output = {}, [], None
     for binding in descriptor["bindings"]:
@@ -2045,7 +2063,12 @@ def _upstream(work, reference, entry, label, data):
     payloads = [
         _metal_bytes(info["itype"], data["storage"]),
         _metal_bytes(info["otype"], data["initial"]),
-        *(struct.pack("<Q", data["metadata"][name]) for name in _parameters(entry)),
+        *(
+            struct.pack("<Q" if METADATA_DTYPES[name] == "uint64" else "<q", value)
+            for name, value in (
+                (name, data["metadata"][name]) for name in _parameters(entry)
+            )
+        ),
     ]
     files = []
     for index, payload in enumerate(payloads):

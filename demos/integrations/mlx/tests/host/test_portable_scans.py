@@ -27,7 +27,13 @@ def buffers(dtype="float32", axis=129, stride=1, rows=3):
     size = axis * stride * rows
     data = {"in": (dtype, size), "out": (dtype, size), "axis_size": ("uint64", 1)}
     if stride > 1:
-        data.update({"stride": ("uint64", 1), "stride_blocks": ("uint64", 1)})
+        data.update(
+            {
+                "stride": ("int64", 1),
+                "stride_blocks": ("int64", 1),
+                "data_size": ("int64", 1),
+            }
+        )
     memory = {
         name: (scan_layout.TYPES[kind] * count)()
         for name, (kind, count) in data.items()
@@ -36,6 +42,7 @@ def buffers(dtype="float32", axis=129, stride=1, rows=3):
     if stride > 1:
         memory["stride"][0] = stride
         memory["stride_blocks"][0] = (stride + 31) // 32
+        memory["data_size"][0] = size
     supplied = {
         name: runtime.Buffer(
             name.encode(),
@@ -412,8 +419,9 @@ def synthetic_event(case, target):
     stride = 33 if case["layout"] == "strided-column" else 1
     if stride > 1:
         inputs.update(
-            stride=scan_dispatch.packet("uint64", target, [stride]),
-            stride_blocks=scan_dispatch.packet("uint64", target, [2]),
+            stride=scan_dispatch.packet("int64", target, [stride]),
+            stride_blocks=scan_dispatch.packet("int64", target, [2]),
+            data_size=scan_dispatch.packet("int64", target, [view.size]),
         )
     bindings, observations, conditions = {}, {}, []
     for name, value in inputs.items():
@@ -454,7 +462,7 @@ def synthetic_event(case, target):
             }
             if name != "in":
                 requirement = {
-                    "dtype": "uint64",
+                    "dtype": value["dtype"],
                     "minimum": value["values"][0],
                     "maximum": value["values"][0],
                     "sourceResource": {
@@ -466,6 +474,7 @@ def synthetic_event(case, target):
                             "axis_size": 2,
                             "stride": 3,
                             "stride_blocks": 4,
+                            "data_size": 5,
                         }[name],
                     },
                 }

@@ -81,6 +81,16 @@ def execution(entry, size, axis_size, stride=1):
     return {"workgroupCount": [1, groups, 1], "workgroupSize": [width, 1, 1]}
 
 
+# scan.h: ``const constant size_t& axis_size``; the strided kernels' stride,
+# stride_blocks and data_size are ``int64_t``.
+METADATA_DTYPES = {
+    "axis_size": "uint64",
+    "stride": "int64",
+    "stride_blocks": "int64",
+    "data_size": "int64",
+}
+
+
 def values(buffer):
     dtype = buffer.dtype.decode("ascii")
     ctype = ctypes.c_uint64 if dtype == "uint64" else TYPES[dtype]
@@ -91,7 +101,7 @@ def validate(entry, buffers, size, launch):
     layout, operation, source, destination = signature(entry)
     types = {"in": source, "out": destination, "axis_size": "uint64"}
     if layout == "strided":
-        types.update({"stride": "uint64", "stride_blocks": "uint64"})
+        types.update({name: METADATA_DTYPES[name] for name in METADATA_DTYPES})
     if (
         set(buffers) != set(types)
         or type(size) is not int
@@ -130,6 +140,8 @@ def validate(entry, buffers, size, launch):
         (stride + 31) // 32
     ]:
         raise ValueError("Scan stride block count does not match its source geometry")
+    if layout == "strided" and values(buffers["data_size"]) != [size]:
+        raise ValueError("Scan data size does not match its storage extent")
     if launch != expected:
         raise ValueError("Scan launch does not match the source geometry")
     return {
