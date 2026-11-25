@@ -479,11 +479,21 @@ def _complex_divmod(x, y):
     """``complex64_t`` operator/ and operator% with exact dyadic operands."""
     ar, ai = (_float_value(word, "float32") for word in x)
     br, bi = (_float_value(word, "float32") for word in y)
-    denominator = br * br + bi * bi
-    quotient = (
-        (ar * br + ai * bi) / denominator,
-        (ai * br - ar * bi) / denominator,
-    )
+    # complex.h divides with Smith's scaling: by the larger divisor component.
+    if abs(br) >= abs(bi):
+        ratio = bi / br
+        denominator = br + bi * ratio
+        quotient = (
+            (ar + ai * ratio) / denominator,
+            (ai - ar * ratio) / denominator,
+        )
+    else:
+        ratio = br / bi
+        denominator = bi + br * ratio
+        quotient = (
+            (ar * ratio + ai) / denominator,
+            (ai * ratio - ar) / denominator,
+        )
     real = ar - br * float(math.trunc(ar / br))
     imag = ai - bi * float(math.trunc(ai / bi))
     if real != 0 and (real < 0) != (br < 0):

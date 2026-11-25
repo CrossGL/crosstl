@@ -338,12 +338,12 @@ def _mul(left, right):
 
 
 def _e4m3_encode(value):
-    """``fp8_e4m3(float)``: PyTorch's saturating round to nearest even."""
+    """``fp8_e4m3(float)``: PyTorch's saturating round to nearest even; NaN is 0x7F."""
     f_bits = _bits32(value)
     sign = f_bits & 0x80000000
     f_bits ^= sign
     if f_bits >= 543 << 21:
-        bits = 0x7E
+        bits = 0x7F if f_bits > 0x7F800000 else 0x7E
     elif f_bits < 121 << 23:
         # The subnormal path rounds by adding 2^14, whose ulp is 2^-9.
         f_bits = _bits32(_f32(_float32(f_bits) + _float32(141 << 23)))
@@ -375,6 +375,9 @@ def _e8m0_encode(value):
 
 
 def _e8m0_decode(bits):
+    """``float(fp8_e8m0)``: 0x00 is 2**-127, 0xFF is NaN."""
+    if bits == 0xFF:
+        return _float32(0x7FC00000)
     return _float32(0x400000 if bits == 0 else bits << 23)
 
 

@@ -638,19 +638,33 @@ def _c_mul(a, b):
     )
 
 
+def _magnitude_not_less(x, y):
+    """``abs(x) >= abs(y)``; false when either is NaN."""
+    if x == NAN or y == NAN:
+        return False
+    if x[0] == "inf":
+        return True
+    return y[0] != "inf" and x[2] >= y[2]
+
+
 def _c_div(a, b):
-    denominator = _sum(_product(b[0], b[0]), _product(b[1], b[1]))
-    real = _sum(_product(a[0], b[0]), _product(a[1], b[1]))
-    imag = _difference(_product(a[1], b[0]), _product(a[0], b[1]))
+    """``complex.h`` ``operator/``: Smith's scaling by the larger component."""
+    if _magnitude_not_less(b[0], b[1]):
+        ratio = _quotient(b[1], b[0])
+        denominator = _sum(b[0], _product(b[1], ratio))
+        real = _sum(a[0], _product(a[1], ratio))
+        imag = _difference(a[1], _product(a[0], ratio))
+    else:
+        ratio = _quotient(b[0], b[1])
+        denominator = _sum(b[1], _product(b[0], ratio))
+        real = _sum(_product(a[0], ratio), a[1])
+        imag = _difference(_product(a[1], ratio), a[0])
     return (_quotient(real, denominator), _quotient(imag, denominator))
 
 
 def _c_scalar_div(scalar, b):
-    """``operator/(U, complex_t)``: ``{s * b.re, -s * b.im} / |b|^2``."""
-    denominator = _sum(_product(b[0], b[0]), _product(b[1], b[1]))
-    real = _product(scalar, b[0])
-    imag = _product(_negate(scalar), b[1])
-    return (_quotient(real, denominator), _quotient(imag, denominator))
+    """``operator/(U, complex_t)``: ``complex_t(scalar) / b``."""
+    return _c_div((scalar, ZERO), b)
 
 
 def _c_scalar_sub(scalar, b):
@@ -829,12 +843,12 @@ def _binary32_bits(dtype, word):
 
 
 def _to_fp8(dtype, word):
-    """``fp8_e4m3(f).bits``: saturating, round-to-nearest-even E4M3."""
+    """``fp8_e4m3(f).bits``: saturating, round-to-nearest-even E4M3; NaN is 0x7F."""
     bits32 = _binary32_bits(dtype, word)
     sign = bits32 & 0x80000000
     bits32 ^= sign
     if bits32 >= 543 << 21:
-        bits = 0x7E
+        bits = 0x7F if bits32 > 0x7F800000 else 0x7E
     elif bits32 < 121 << 23:
         # Adding 2**14 rounds the magnitude to a multiple of 2**-9.
         _, _, magnitude = _float_value("float32", bits32)
@@ -1755,7 +1769,8 @@ F32 = {"one": 0x3F800000, "nan": ANY_NAN}
             (0x3F800000, 0xC0000000),
         ),
         ("v_Sqrtcomplex64complex64", (0x80000000, 0x80000000), (0, 0)),
-        ("v_Rsqrtcomplex64complex64", (0x40800000, 0), (0x3F000000, 0x80000000)),
+        # 1 / (2 + 0i) with Smith's division: (1 + 0 * 0) / 2, (0 - 1 * 0) / 2.
+        ("v_Rsqrtcomplex64complex64", (0x40800000, 0), (0x3F000000, 0)),
         ("v_Expcomplex64complex64", (0xFF800000, 0x7F800000), (0, 0)),
         ("v_Expcomplex64complex64", (0x7F800000, 0x7FC00000), (0x7F800000, ANY_NAN)),
         ("v_Logcomplex64complex64", (0x3F800000, 0x80000000), (0, 0x80000000)),
@@ -1778,7 +1793,7 @@ F32 = {"one": 0x3F800000, "nan": ANY_NAN}
         ("v_Realcomplex64float32", (0x7FC00000, 0x3F800000), ANY_NAN),
         ("v_Imagcomplex64float32", (0x7FC00000, 0xBF800000), 0xBF800000),
         # ``fp8_max`` is 543 << 21 = 448.0: every magnitude from 448 up,
-        # infinities and NaN included, saturates to 0x7E.
+        # infinities included, saturates to 0x7E; NaN encodes as 0x7F.
         ("v_ToFP8float32uint8", 0x43E80000, 0x7E),
         ("v_ToFP8float32uint8", 0x43EC0000, 0x7E),
         ("v_ToFP8float32uint8", 0x43DFFFFF, 0x7E),
@@ -1786,8 +1801,10 @@ F32 = {"one": 0x3F800000, "nan": ANY_NAN}
         ("v_ToFP8float32uint8", 0x43C80000, 0x7C),
         ("v_ToFP8float32uint8", 0x43D80000, 0x7E),
         ("v_ToFP8float32uint8", 0xC3F00000, 0xFE),
-        ("v_ToFP8float32uint8", 0x7FC00000, 0x7E),
-        ("v_ToFP8float16uint8", 0x7E00, 0x7E),
+        ("v_ToFP8float32uint8", 0x7FC00000, 0x7F),
+        ("v_ToFP8float32uint8", 0xFFC00000, 0xFF),
+        ("v_ToFP8float32uint8", 0x7F800000, 0x7E),
+        ("v_ToFP8float16uint8", 0x7E00, 0x7F),
         # The smallest E4M3 subnormal is 2**-9; 2**-10 and 1.5 * 2**-9 are
         # ties that round to the even code.
         ("v_ToFP8bfloat16uint8", 0x3B00, 0x01),
