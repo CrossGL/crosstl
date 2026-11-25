@@ -22,7 +22,6 @@ from ..ast import (
     IdentifierNode,
     PointerReinterpretNode,
     PointerType,
-    RayTracingOpNode,
     TextureNode,
     TextureOpNode,
     UnaryOpNode,
@@ -45,6 +44,12 @@ RUST_GPU_STAGES = frozenset(
         "task",
         "amplification",
         "object",
+        "ray_generation",
+        "ray_closest_hit",
+        "ray_any_hit",
+        "ray_miss",
+        "ray_intersection",
+        "ray_callable",
     }
 )
 _NODE_REASONS = (
@@ -52,7 +57,6 @@ _NODE_REASONS = (
     (TextureOpNode, "texture operations"),
     (AtomicOpNode, "atomic operations"),
     (BufferOpNode, "buffer object operations"),
-    (RayTracingOpNode, "ray tracing operations"),
     (CooperativeMatrixOpNode, "cooperative matrix operations"),
     (PointerReinterpretNode, "pointer reinterpretation"),
 )
@@ -139,7 +143,8 @@ def refuse_outside_rust_gpu_subset(generator, ast) -> None:
     """Record a refusal on ``generator`` for each construct of ``ast`` the rust-gpu output does not lower."""
     for stage in sorted(_stage_names(ast) - RUST_GPU_STAGES):
         generator.refuse_lowering(
-            f"stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh and task entry points; {stage} entry "
+            f"stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh, task and ray tracing entry "
+            f"points; {stage} entry "
             "points are not lowered for rust-gpu"
         )
     written = written_names(ast)

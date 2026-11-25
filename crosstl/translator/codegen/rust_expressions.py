@@ -30,6 +30,7 @@ from .rust_gpu_ray_queries import (
     generate_rust_gpu_ray_query_member_call,
     rust_gpu_ray_query_constant,
 )
+from .rust_gpu_ray_stages import generate_rust_ray_call
 from .rust_memory_atomics import generate_rust_memory_atomic_call
 from .shader_clock_refusals import (
     SHADER_CLOCK_BUILTINS,
@@ -85,7 +86,10 @@ class RustExpressionMixin:
         elif isinstance(expr, BlockNode):
             return self.generate_block_expression(expr)
         elif isinstance(expr, RayTracingOpNode):
-            return self.generate_ray_tracing_op_expression(expr)
+            return generate_rust_ray_call(self, expr) or self.refuse_lowering(
+                f"function: '{expr.operation}' has no rust-gpu lowering for these operands",
+                "()",
+            )
         elif isinstance(expr, RayQueryOpNode):
             return self.generate_ray_query_op_expression(expr)
         elif isinstance(expr, MeshOpNode):
@@ -187,6 +191,7 @@ class RustExpressionMixin:
                 generate_rust_gpu_builtin_call(self, func_name, args)
                 or generate_rust_geometry_call(self, func_name, args)
                 or generate_rust_mesh_call(self, expr)
+                or generate_rust_ray_call(self, expr)
             )
             if rust_gpu_call is not None:
                 return rust_gpu_call
