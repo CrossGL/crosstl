@@ -18,6 +18,7 @@ produce the same bytes. Rounding, subnormal and accuracy behaviour of the
 arithmetic operators is covered by the per-operator gates.
 """
 
+import dataclasses
 import functools
 import hashlib
 import itertools
@@ -97,8 +98,13 @@ HEADERS = {
         "e40473c36e2f2e7ba250b29e8dbbe3c150ce207379e57a2818e916b343e9f2cf"
     ),
 }
-# ``binary_ops.h`` at the complete-family commit; only complex ``Power``
-# differs (``log(hypot(re, im))`` replaced ``0.5 * log(re * re + im * im)``).
+# ``binary.metal`` at the complete-family commit, before FloorDivide.
+COMPLETE_SOURCE_SHA256 = (
+    "4dadb612a9b768f9d51b3b394b32fc0129d361a55b35d545b3c014c87e00897e"
+)
+# ``binary_ops.h`` at the complete-family commit. The current header adds
+# FloorDivide, gives shifts by counts outside [0, bits) a defined result and
+# computes complex ``Power`` with ``log(hypot(re, im))``.
 COMPLETE_OPS_HEADER_SHA256 = (
     "2dd13c2496f5d6f0856e4ca99db2ceb5c6d7dc0c344b9ba8e41ef3b7d7ed8a97"
 )
@@ -120,6 +126,7 @@ BASE_ONLY = ("uint64", "int64", "complex64")
 OPERATORS = (
     ("Add", ALL_TYPES),
     ("Divide", ALL_TYPES),
+    ("FloorDivide", ALL_TYPES),
     ("Equal", BOOL_OUTPUT_TYPES),
     ("Greater", BOOL_OUTPUT_TYPES),
     ("GreaterEqual", BOOL_OUTPUT_TYPES),
@@ -363,6 +370,15 @@ def _divide(x, y):
     return ("finite", sign, x[2] / y[2])
 
 
+def _floor(value):
+    """floor(): infinities, NaN and signed zeros pass through."""
+    if value[0] != "finite":
+        return value
+    sign, magnitude = value[1], value[2]
+    whole = math.ceil(magnitude) if sign else math.floor(magnitude)
+    return ("finite", sign, Fraction(whole))
+
+
 def _fmod(x, y):
     """IEEE ``fmod``: exact, with the sign of ``x``."""
     if NAN in (x, y) or x[0] == "inf" or _is_zero(y):
@@ -417,6 +433,8 @@ def _float_model(operator, dtype, a, b):
         return _word(dtype, _multiply(x, y))
     if operator == "Divide":
         return _word(dtype, _divide(x, y))
+    if operator == "FloorDivide":
+        return _word(dtype, _floor(_divide(x, y)))
     if operator == "Remainder":
         result = _half_fmod(x, y) if dtype == "float16" else _fmod(x, y)
         nonzero = result == NAN or not _is_zero(result)
@@ -512,16 +530,19 @@ def _int_defined(operator, dtype, x, y):
 
     if operator in ("Add", "Subtract", "Multiply"):
         return fits({"Add": x + y, "Subtract": x - y, "Multiply": x * y}[operator])
-    if operator in ("Divide", "Remainder"):
+    if operator in ("Divide", "FloorDivide", "Remainder"):
         # Only MIN / -1 overflows; the remainder is undefined with it.
         return y != 0 and fits(_truncated_quotient(x, y))
     if operator == "LeftShift":
-        if not 0 <= y < bits or x < 0:
+        if not _shift_in_range(dtype, y):
+            # binary_ops.h returns zero without shifting.
+            return True
+        if x < 0:
             return False
         # A signed shift must stay representable in the unsigned type.
-        return x << y < 2**bits if _signed(dtype) or _promoted(dtype) else True
+        return x << y < 2 ** bits if _signed(dtype) or _promoted(dtype) else True
     if operator == "RightShift":
-        return 0 <= y < bits
+        return True
     if operator == "Power":
         if y < 0:
             return True
@@ -537,6 +558,11 @@ def _int_defined(operator, dtype, x, y):
             base = _wrap(dtype, base * base)
         return True
     return True
+
+
+def _shift_in_range(dtype, y):
+    """binary_ops.h shifts only by 0 <= y < sizeof(T) * 8."""
+    return 0 <= y < ITEM_SIZES[dtype] * 8
 
 
 def _truncated_quotient(x, y):
@@ -555,6 +581,11 @@ def _int_model(operator, dtype, x, y):
         return wrap(x * y)
     if operator == "Divide":
         return wrap(_truncated_quotient(x, y))
+    if operator == "FloorDivide":
+        quotient = _truncated_quotient(x, y)
+        if _signed(dtype) and x - quotient * y != 0 and (x < 0) != (y < 0):
+            quotient -= 1
+        return wrap(quotient)
     if operator == "Remainder":
         remainder = x - _truncated_quotient(x, y) * y
         if _signed(dtype) and remainder != 0 and (remainder < 0) != (y < 0):
@@ -582,8 +613,10 @@ def _int_model(operator, dtype, x, y):
     if operator == "BitwiseXor":
         return wrap(x ^ y)
     if operator == "LeftShift":
-        return wrap(x << y)
+        return wrap(x << y) if _shift_in_range(dtype, y) else 0
     if operator == "RightShift":
+        if not _shift_in_range(dtype, y):
+            return -1 if x < 0 else 0
         return wrap(x >> y)
     if operator == "Power":
         if y < 0:
@@ -600,9 +633,9 @@ def _int_model(operator, dtype, x, y):
 
 def _bool_model(operator, x, y):
     """``bool`` operands promote to ``int``; results convert back to bool."""
-    if operator in ("Divide", "Remainder"):
+    if operator in ("Divide", "FloorDivide", "Remainder"):
         assert y == 1, "division by false is undefined"
-        return x if operator == "Divide" else 0
+        return 0 if operator == "Remainder" else x
     return int(
         {
             "Add": bool(x + y),
@@ -648,7 +681,8 @@ def _complex_model(operator, a, b):
         real = _add(products[0], _negate(products[3]))
         imag = _add(products[1], products[2])
         return _complex_words((real, imag))
-    if operator == "Divide":
+    if operator in ("Divide", "FloorDivide"):
+        # FloorDivide divides complex values (binary_ops.h).
         denominator = exact(
             _add(exact(_multiply(y[0], y[0])), exact(_multiply(y[1], y[1])))
         )
@@ -797,7 +831,7 @@ def _float_domains(operator, dtype):
     if operator == "Multiply":
         values = words(SPECIALS + SMALL)
         return [(values, values)]
-    if operator == "Divide":
+    if operator in ("Divide", "FloorDivide"):
         return [(words(SPECIALS + SMALL), words(SPECIALS + POWERS))]
     if operator == "Remainder":
         return [(words(SPECIALS + QUARTERS), words(SPECIALS + POWERS))]
@@ -852,7 +886,7 @@ def _int_domains(operator, dtype):
             ]
             return [(list(dict.fromkeys(values)), list(dict.fromkeys(values)))]
         return [(edges, edges)]
-    if operator in ("Divide", "Remainder"):
+    if operator in ("Divide", "FloorDivide", "Remainder"):
         divisors = [value for value in edges if value != 0]
         if wide_signed:
             divisors = [value for value in divisors if value != -1]
@@ -877,6 +911,12 @@ def _int_domains(operator, dtype):
         limit = 3 if dtype == "int32" else 7
         bases = [0, 1, -1, 2, -2, 3, -3] + ([5, -7, 7] if limit == 7 else [])
         return [(bases, [-3, -1, 0, 1, 2, 3, 5, 7, 10, 15])]
+    # Shift counts outside [0, bits) shift nothing: every operand pairs with
+    # them.
+    outside = sorted(
+        value for value in {bits, bits + 1, high, -1, low} if low <= value <= high
+    )
+    outside = [value for value in outside if not 0 <= value < bits]
     if operator == "LeftShift":
         amounts = sorted({0, 1, 2, 3, 4, 7} | {bits // 2, bits - 1})
         if _signed(dtype) or _promoted(dtype):
@@ -886,10 +926,12 @@ def _int_domains(operator, dtype):
             return [
                 (wide, [value for value in amounts if value <= bits // 2]),
                 (small, amounts),
+                (edges, outside),
             ]
-        return [(edges, amounts)]
+        return [(edges, amounts), (edges, outside)]
     if operator == "RightShift":
-        return [(edges, sorted({0, 1, 2, 3, 4, 7} | {bits // 2, bits - 1}))]
+        amounts = sorted({0, 1, 2, 3, 4, 7} | {bits // 2, bits - 1})
+        return [(edges, amounts), (edges, outside)]
     return [(edges, edges)]
 
 
@@ -913,7 +955,7 @@ def _complex_domains(operator):
         values = [_complex(re, im) for re, im in zip(small, small[5:] + small[:5])]
         values += [_complex(*pair) for pair in (("0", "-0"), ("-0", "3"), ("nan", "1"))]
         return [(values, list(reversed(values)))]
-    if operator == "Divide":
+    if operator in ("Divide", "FloorDivide"):
         small = SMALL[::3]
         numerators = [_complex(re, im) for re, im in zip(small, small[4:] + small[:4])]
         numerators += [_complex(*pair) for pair in (("0", "-0"), ("-0", "5"))]
@@ -976,7 +1018,7 @@ def _complex_domains(operator):
 @functools.lru_cache(maxsize=None)
 def _domains(operator, dtype):
     if dtype == "bool_":
-        divisor = [1] if operator in ("Divide", "Remainder") else [0, 1]
+        divisor = [1] if operator in ("Divide", "FloorDivide", "Remainder") else [0, 1]
         return (([0, 1], divisor),)
     if dtype in INTEGERS:
         domains = _int_domains(operator, dtype)
@@ -1079,6 +1121,18 @@ def _decoys(dtype):
     )
 
 
+def _domain_index(entry, position, case_count, domain_count):
+    """Return the operand domain case ``position`` of ``entry`` draws from.
+
+    Cases take the domains in turn. A family with more domains than a kernel
+    has cases starts each kind's cases further on, so the family's kinds
+    together still cover every domain.
+    """
+    if domain_count > case_count:
+        position += list(KINDS).index(_split(entry)[0]) * case_count
+    return position % domain_count
+
+
 def _case(entry, name, target="metal"):
     """Return the dispatch, operands and expected output of one case."""
     kind, operator, dtype = _split(entry)
@@ -1088,7 +1142,7 @@ def _case(entry, name, target="metal"):
     position = names.index(name)
     grid, constants, triples = _layout(kernel, CASES[kernel][name], _work(entry), name)
     domains = _domains(operator, dtype)
-    first, second = domains[position % len(domains)]
+    first, second = domains[_domain_index(entry, position, len(names), len(domains))]
     salt = position * 23 + KIND_SALTS[kind]
     # The first case pairs equal ranks, the second shifts ``b``.
     a = _fill([item[1] for item in triples], first, salt)
@@ -1174,22 +1228,41 @@ def _metal_wanted(dtype, values):
 # Translation identity.
 # ---------------------------------------------------------------------------
 
+
+def _with_floor_divide(workloads):
+    """Add FloorDivide, new at this commit, with each Divide entry's kernel.
+
+    Its artifacts come from ``currentArtifacts``, as CHANGED_ENTRIES' do.
+    """
+    items = {item.entry_point: item for item in workloads}
+    for entry, item in list(items.items()):
+        if item.operator_type == "Divide":
+            name = entry.replace("_Divide", "_FloorDivide", 1)
+            items[name] = dataclasses.replace(
+                item, entry_point=name, operator_type="FloorDivide"
+            )
+    return items
+
+
 WORKLOADS = {
-    "metal": {item.entry_point: item for item in complete_metal.BINARY_METAL_WORKLOADS},
-    "opengl": {
-        item.entry_point: item for item in complete_opengl.BINARY_OPENGL_WORKLOADS
-    },
-    "directx": {
-        item.entry_point: item for item in complete_directx.BINARY_DIRECTX_WORKLOADS
-    },
+    "metal": _with_floor_divide(complete_metal.BINARY_METAL_WORKLOADS),
+    "opengl": _with_floor_divide(complete_opengl.BINARY_OPENGL_WORKLOADS),
+    "directx": _with_floor_divide(complete_directx.BINARY_DIRECTX_WORKLOADS),
 }
 ARTIFACT_CONTRACTS = {
     "metal": complete_metal.BINARY_METAL_CONTRACT_PATH,
     "opengl": complete_opengl.BINARY_OPENGL_CONTRACT_PATH,
     "directx": complete_directx.BINARY_DIRECTX_CONTRACT_PATH,
 }
-# Complex power reads ``hypot`` at the current commit; its artifacts differ.
-CHANGED_ENTRIES = tuple(entry for entry in ENTRIES if entry.endswith("_Powercomplex64"))
+# Complex power reads ``hypot`` at the current commit, the shifts check their
+# counts and FloorDivide is new; their artifacts differ from the complete
+# family's.
+CHANGED_OPERATORS = ("FloorDivide", "LeftShift", "RightShift")
+CHANGED_ENTRIES = tuple(
+    entry
+    for entry in ENTRIES
+    if entry.endswith("_Powercomplex64") or _split(entry)[1] in CHANGED_OPERATORS
+)
 
 
 def _config(target, entry):
@@ -1296,14 +1369,16 @@ def expected_contract(current_artifacts=None):
             "discoveryDiagnosticCount": 0,
         },
         "entries": list(ENTRIES),
-        # binary.metal and binary.h are byte-identical at the corpus commit;
-        # binary_ops.h changes complex Power only, so every other entry must
-        # reproduce the artifact its complete-family contract pins there.
+        # binary.h is byte-identical at the corpus commit and binary.metal
+        # only adds the FloorDivide instantiations. binary_ops.h adds
+        # FloorDivide, guards the shift counts and changes complex Power, so
+        # every other entry must reproduce the artifact its complete-family
+        # contract pins there.
         "artifactContracts": {
             target: {
                 "path": ARTIFACT_CONTRACTS[target].relative_to(ROOT).as_posix(),
                 "commit": complete_metal.MLX_COMMIT,
-                "sourceSha256": SOURCE_SHA256,
+                "sourceSha256": COMPLETE_SOURCE_SHA256,
                 "operatorsHeaderSha256": COMPLETE_OPS_HEADER_SHA256,
             }
             for target in TARGETS
@@ -1329,14 +1404,18 @@ def expected_contract(current_artifacts=None):
                 "sha256": _domain_digest(),
                 "policy": (
                     "every pair in A x B is defined in C++ and exactly modelled; "
-                    "case n draws from domain n modulo the family's domain count"
+                    "case n draws from domain n modulo the family's domain "
+                    "count; a family with more domains than a kernel has cases "
+                    "starts kind k at case k times the case count"
                 ),
             },
             "operatorModel": {
                 "integers": (
                     "C++ semantics after promotion: two's complement wrap, "
-                    "truncating division, MLX floored remainder and power; "
-                    "undefined pairs excluded"
+                    "truncating division, MLX floored division, remainder and "
+                    "power; shifts by counts outside [0, bits) give 0, or -1 "
+                    "for a negative right-shifted operand; undefined pairs "
+                    "excluded"
                 ),
                 "bool": "promoted to int, converted back to bool",
                 "floatingPoint": (
@@ -1376,8 +1455,8 @@ def expected_contract(current_artifacts=None):
 
 
 def test_binary_entries_match_the_upstream_instantiation():
-    assert len(ENTRIES) == 4122 and len(set(ENTRIES)) == 4122
-    assert len(_families()) == 238
+    assert len(ENTRIES) == 4347 and len(set(ENTRIES)) == 4347
+    assert len(_families()) == 251
     for target in TARGETS:
         assert set(WORKLOADS[target]) == set(ENTRIES)
     for entry in ENTRIES:
@@ -1393,7 +1472,8 @@ def test_binary_entries_match_the_upstream_instantiation():
     assert works["sv2"] == works["vv2"] == {1, 2, 4, 8}
     assert works["gn4large"] == {4} and works["gn2"] == {2}
     assert all(works[kind] == {1} for kind in ("ss", "sv", "vv", "g1", "g3large"))
-    assert len(CHANGED_ENTRIES) == 15
+    # 15 complex Power, 225 FloorDivide and 2 x 138 shift entries.
+    assert len(CHANGED_ENTRIES) == 516
 
 
 def test_current_mlx_binary_family_contract_is_exact():
@@ -1405,15 +1485,19 @@ def test_binary_family_reuses_the_complete_translation_identities():
         contract = json.loads(path.read_text(encoding="utf-8"))
         assert contract["commit"] == complete_metal.MLX_COMMIT
         assert contract["source"] == SOURCE
-        assert contract["sourceSha256"] == SOURCE_SHA256
-        assert {item["entryPoint"] for item in contract["entries"]} == set(ENTRIES)
+        assert contract["sourceSha256"] == COMPLETE_SOURCE_SHA256
+        # FloorDivide is new at the current commit; the complete family pins
+        # every other entry.
+        assert {item["entryPoint"] for item in contract["entries"]} == {
+            entry for entry in ENTRIES if _split(entry)[1] != "FloorDivide"
+        }
         changed = _contract()["currentArtifacts"][target]
         assert set(changed) == set(CHANGED_ENTRIES)
         for entry in CHANGED_ENTRIES:
             record = changed[entry]
             assert len(record["sha256"]) == 64 and record["sizeBytes"] > 0
             assert record["sha256"] != WORKLOADS[target][entry].sha256
-    assert complete_metal.MLX_BINARY_SHA256 == SOURCE_SHA256
+    assert complete_metal.MLX_BINARY_SHA256 == COMPLETE_SOURCE_SHA256
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -1434,7 +1518,7 @@ def test_operand_domains_are_defined_and_exactly_modelled():
     """Every pair of every domain is modelled without rounding or UB."""
     for operator, dtype in _families():
         domains = _domains(operator, dtype)
-        assert 1 <= len(domains) <= 2
+        assert 1 <= len(domains) <= 3
         for first, second in domains:
             assert first and second, (operator, dtype)
             for a, b in itertools.product(first, second):
@@ -1457,7 +1541,7 @@ def test_binary_cases_cover_every_domain_value(operator, dtype):
         names = list(CASES[_kernel(entry)])
         for position, name in enumerate(names):
             case = _case(entry, name)
-            index = position % len(domains)
+            index = _domain_index(entry, position, len(names), len(domains))
             for out, left, right in case["triples"]:
                 seen[index][0].add(case["a"][left])
                 seen[index][1].add(case["b"][right])
@@ -1554,6 +1638,20 @@ def test_binary_layouts_write_each_output_once(kernel):
         ("LeftShift", "int8", 1, 7, -128),
         ("LeftShift", "uint16", 0xFFFF, 15, 0x8000),
         ("RightShift", "int16", -32768, 15, -1),
+        # Counts outside [0, bits) shift nothing (binary_ops.h at 5996d291).
+        ("LeftShift", "uint32", 1, 32, 0),
+        ("LeftShift", "int8", -1, -1, 0),
+        ("RightShift", "int8", -5, 8, -1),
+        ("RightShift", "uint8", 200, 9, 0),
+        ("RightShift", "int64", 5, -(2**63), 0),
+        ("FloorDivide", "int32", -7, 2, -4),
+        ("FloorDivide", "int8", 7, -2, -4),
+        ("FloorDivide", "int16", -8, 2, -4),
+        ("FloorDivide", "uint8", 255, 2, 127),
+        ("FloorDivide", "int8", -128, -1, -128),
+        ("FloorDivide", "float32", 0xC0E00000, 0x40000000, 0xC0800000),
+        ("FloorDivide", "float32", 0x80000000, 0x40000000, 0x80000000),
+        ("FloorDivide", "float16", 0x3C00, 0x0000, 0x7C00),
         ("Power", "int32", -3, 3, -27),
         ("Power", "int32", 2, -1, 0),
         ("Power", "uint8", 3, 5, 243),
@@ -1637,7 +1735,8 @@ def test_operator_models_pin_mlx_semantics(operator, dtype, a, b, expected):
         ("Divide", "int64", -(2**63), -1),
         ("Remainder", "uint8", 3, 0),
         ("LeftShift", "int32", -1, 1),
-        ("LeftShift", "uint32", 1, 32),
+        ("LeftShift", "int32", 3, 31),
+        ("FloorDivide", "int32", -(2**31), -1),
         ("Multiply", "uint16", 0xFFFF, 0xFFFF),
         ("Power", "int32", 7, 15),
     ],
@@ -1707,7 +1806,7 @@ def test_binary_shards_partition_the_family(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert {len(shard) for shard in shards} == {343, 344}
+    assert {len(shard) for shard in shards} == {362, 363}
     monkeypatch.delenv(SHARD_COUNT_ENV)
     with pytest.raises(RuntimeError):
         _selected_entries()

@@ -17,9 +17,11 @@ from crosstl.project import (
 )
 from demos.integrations.mlx.tests.kernels.test_binary_complete_opengl import (
     BINARY_OPENGL_WORKLOADS,
-    MLX_BINARY_SHA256,
     MLX_BINARY_SOURCE,
     _project_config,
+)
+from demos.integrations.mlx.tests.kernels.test_current_binary_family import (
+    SOURCE_SHA256 as MLX_BINARY_SHA256,
 )
 from demos.integrations.mlx.tests.kernels.test_current_arg_reduce import (
     _metal_library,
