@@ -48681,8 +48681,9 @@ def test_translate_project_cuda_pointer_parameters_lower_to_opengl_buffers(
 
     output = (repo / payload["artifacts"][0]["path"]).read_text(encoding="utf-8")
 
-    assert "layout(std430, binding = 0) buffer ABuffer { float A[]; };" in output
-    assert "layout(std430, binding = 1) buffer BBuffer { float B[]; };" in output
+    # const float* parameters are only read, so they import as read-only buffers.
+    assert "layout(std430, binding = 0) readonly buffer ABuffer { float A[]; };" in output
+    assert "layout(std430, binding = 1) readonly buffer BBuffer { float B[]; };" in output
     assert "layout(std430, binding = 2) buffer CBuffer { float C[]; };" in output
     assert "uniform vectorAdd_numElements_Args" in output
     assert "int vectorAdd_numElements_Args_numElements;" in output
@@ -56688,8 +56689,9 @@ def test_translate_project_cuda_vector_add_lowers_compute_builtins_for_targets(
 
     directx_output = outputs["directx"]
     assert "RWStructuredBuffer<float> C : register(u0);" in directx_output
-    assert "RWStructuredBuffer<float> A : register(u1);" in directx_output
-    assert "RWStructuredBuffer<float> B : register(u2);" in directx_output
+    assert "StructuredBuffer<float> A : register(t1);" in directx_output
+    assert "StructuredBuffer<float> B : register(t2);" in directx_output
+    assert "RWStructuredBuffer<float> A" not in directx_output
     assert "cbuffer vectorAdd_Args : register(b3)" in directx_output
     assert "uint3 dispatchThreadID : SV_DispatchThreadID" in directx_output
     assert "SV_GroupID" not in directx_output
@@ -56850,9 +56852,10 @@ def test_translate_project_cli_cuda_vector_add_demo_directx_outputs_valid_hlsl(
         repo / "crosstl-out" / "directx" / "vectorAdd_kernel.hlsl"
     ).read_text(encoding="utf-8")
 
-    assert "RWStructuredBuffer<float> A : register(u0);" in directx_output
-    assert "RWStructuredBuffer<float> B : register(u1);" in directx_output
+    assert "StructuredBuffer<float> A : register(t0);" in directx_output
+    assert "StructuredBuffer<float> B : register(t1);" in directx_output
     assert "RWStructuredBuffer<float> C : register(u2);" in directx_output
+    assert "RWStructuredBuffer<float> A" not in directx_output
     assert "cbuffer vectorAdd_Args : register(b3)" in directx_output
     assert "uint3 dispatchThreadID : SV_DispatchThreadID" in directx_output
     assert "float A[]" not in directx_output
