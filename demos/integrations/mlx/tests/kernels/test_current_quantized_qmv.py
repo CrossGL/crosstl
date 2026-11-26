@@ -1,27 +1,32 @@
-"""Natively prove quantized.metal's 162 affine qmv_fast matrix-vector kernels.
+"""Natively prove quantized.metal's 315 affine qmv_fast matrix-vector kernels.
 
-``quantized.metal`` instantiates ``affine_qmv_fast`` with and without batching
-and ``affine_gather_qmv_fast`` for float, float16_t and bfloat16_t, group sizes
-128, 64 and 32 and 2, 3, 4, 5, 6 and 8 bits: 162 of its 2,052 entries. Each is
-translated and pinned per target, then runs ``quantized.cpp``'s ``qmv`` or
-``gather_qmv`` dispatch: threadgroups of ``(32, 2, 1)`` threads, two
-simdgroups of four output rows each, over a grid of ``(M, N / 8, B)``.
+``quantized.metal`` instantiates ``affine_qmv_fast`` with and without batching,
+each for whole and partial output tiles, and ``affine_gather_qmv_fast`` for
+float, float16_t and bfloat16_t, group sizes 32, 64 and 128 and 1, 2, 3, 4, 5,
+6 and 8 bits: 315 of its 3,060 entries. Each is translated and pinned per
+target, then runs ``quantized.cpp``'s ``qmv`` or ``gather_qmv`` dispatch:
+threadgroups of ``(32, 2, 1)`` threads, two simdgroups of four output rows
+each, over a grid of ``(M, ceil(N / 8), B)``.
 
 Unbatched entries run a single vector and a three-row matrix. Batched entries
 run stacked batches, a broadcast two-dimensional batch with transposed
 activations and broadcast weights, and strided activations sharing one weight
-matrix, reaching both branches of ``adjust_matrix_offsets``. Gather entries
-select activations and weights through one- and two-dimensional index
-batches. Inputs are quarters in ``[-1, 1]``, power-of-two scales and biases
-``-a * scale``: every product, partial sum, ``simd_sum`` and accumulator is a
-multiple of ``2^-5`` below ``2^19``, so float32 holds each exactly in any
-order and only the final ``static_cast<T>`` rounds, to nearest even. A model
-replays each lane's loads, ``qdot`` unpacking and offsets and must reach a
-direct dequantized dot product. Each target must produce the model's words
-and leave every guard untouched; on Metal the translation must also match the
-unchanged upstream kernel word for word.
+matrix, reaching both branches of ``adjust_matrix_offsets``. Partial-row
+entries run the same layouts with ``N`` not a multiple of 8, so a simdgroup
+stores one to four rows or returns before its loop. Gather entries select
+activations and weights through one- and two-dimensional index batches.
+1-bit unbatched entries also run ``K`` one half block past a whole block,
+which only ``qmv_fast_impl``'s tail block reaches (``quantized.cpp`` itself
+dispatches whole 2,048-value blocks). Inputs are quarters in ``[-1, 1]``,
+power-of-two scales and biases ``-a * scale``: every product, partial sum,
+``simd_sum`` and accumulator is a multiple of ``2^-5`` below ``2^19``, so
+float32 holds each exactly in any order and only the final ``static_cast<T>``
+rounds, to nearest even. A model replays each lane's loads, ``qdot``
+unpacking and offsets and must reach a direct dequantized dot product. Each
+target must produce the model's words and leave every guard untouched; on
+Metal the translation must also match the unchanged upstream kernel word for
+word.
 """
-
 import functools
 import hashlib
 import json
@@ -58,11 +63,11 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized import (
     SOURCE,
     SOURCE_SHA256,
     UNIT_ENTRY_COUNT,
-    _macro,
     _pack_bitstream,
     _to_type,
     _words,
 )
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels.test_current_scan_family import (
     _below,
     _draws,
@@ -92,45 +97,17 @@ QMV_HEADERS = {
     ),
 }
 
-DTYPES = (("float", "float32"), ("float16_t", "float16"), ("bfloat16_t", "bfloat16"))
-GROUP_SIZES = (128, 64, 32)
-BITS = (2, 3, 4, 5, 6, 8)
-# Per (type, group size, bits), instantiate_quantized_all_single instantiates
-# affine_gather_qmv_fast before instantiate_quantized_all_batched's
-# affine_qmv_fast with batched 1, then 0.
-VARIANTS = ("gather", "batch_1", "batch_0")
-KERNELS = {
-    "gather": "affine_gather_qmv_fast",
-    "batch_1": "affine_qmv_fast",
-    "batch_0": "affine_qmv_fast",
-}
-# The 108 quantize and dequantize entries have their own gate,
-# test_current_quantized.py, the 162 affine_qmv and affine_gather_qmv entries
-# theirs, test_current_quantized_qmv_unaligned.py, the 432 affine_qmv_wide
-# entries theirs, test_current_quantized_qmv_wide.py, the 162 affine_qvm
-# and affine_gather_qvm entries theirs, test_current_quantized_qvm.py, the 108
-# affine_qvm_split_k entries theirs, test_current_quantized_qvm_split_k.py,
-# the 216 affine_qmm_t and 108 affine_qmm_n entries theirs,
-# test_current_quantized_qmm_t.py and test_current_quantized_qmm_n.py, the 108
-# affine_qmm_t_splitk entries theirs, test_current_quantized_qmm_t_splitk.py,
-# the 162 affine_gather_qmm_t and affine_gather_qmm_n entries theirs,
-# test_current_quantized_gather_qmm.py, and the 216 affine_qmv_quad entries
-# theirs, test_current_quantized_qmv_quad.py.
-QUANTIZE_ENTRY_COUNT = 108
-QMV_UNALIGNED_ENTRY_COUNT = 162
-QMV_WIDE_ENTRY_COUNT = 432
-QVM_ENTRY_COUNT = 162
-QVM_SPLIT_K_ENTRY_COUNT = 108
-QMM_T_ENTRY_COUNT = 216
-QMM_N_ENTRY_COUNT = 108
-QMM_T_SPLITK_ENTRY_COUNT = 108
-GATHER_QMM_ENTRY_COUNT = 162
-QMV_QUAD_ENTRY_COUNT = 216
-# Kernels of quantized.metal no gate covers yet.
-EXCLUDED_KERNELS = (
-    "affine_gather_qmm_rhs_nt",
-    "affine_gather_qmm_rhs_nn",
-)
+DTYPES = quantized_source.TYPES
+GROUP_SIZES = quantized_source.GROUP_SIZES
+BITS = quantized_source.BITS
+# Per element type, group size and width, instantiate_qmv_all names
+# affine_qmv_fast for whole tiles and then for partial rows, each without and
+# with batching; instantiate_simple_all names affine_gather_qmv_fast later.
+VARIANTS = ("batch_0", "batch_1", "gather")
+KERNELS = ("affine_qmv_fast", "affine_gather_qmv_fast")
+# Kernels of quantized.metal this gate does not cover; the other quantized
+# gates name theirs.
+EXCLUDED_KERNELS = quantized_source.excluded(*KERNELS)
 
 SIMD_SIZE = 32
 # qmv's and gather_qmv's group_dims (bk, 2, 1); each simdgroup produces
@@ -210,6 +187,13 @@ CASES = {
     "batch_1": ("stacked", "broadcast", "shared"),
     "gather": ("experts", "broadcast"),
 }
+# The same layouts for partial_rows entries, whose N is not a multiple of 8.
+PARTIAL_CASES = {
+    "batch_0": ("vector-rows", "matrix-rows"),
+    "batch_1": ("stacked-rows", "broadcast-rows", "shared-rows"),
+}
+# 1-bit unbatched entries also run qmv_fast_impl's tail block.
+TAIL_CASES = {False: "tail", True: "tail-rows"}
 GUARD_COUNT = 8
 SENTINEL = -3.25
 # Exactly representable poison for every element no case may read.
@@ -250,24 +234,40 @@ OPENGL_INDEX_RANGE_ASSERTIONS = {
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for variant in VARIANTS:
-                    stem = f"{KERNELS[variant]}_{itype}_gs_{group_size}_b_{bits}"
-                    entry = stem if variant == "gather" else f"{stem}_{variant}"
-                    yield entry, {
-                        "kernel": KERNELS[variant],
-                        "variant": variant,
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                    }
+    for name, info in quantized_source.entries(*KERNELS).items():
+        if info["kernel"] == "affine_gather_qmv_fast":
+            variant, partial_rows = "gather", False
+        else:
+            variant = "batch_1" if info["batched"] else "batch_0"
+            partial_rows = info["partialRows"]
+        yield name, {
+            "kernel": info["kernel"],
+            "variant": variant,
+            "partialRows": partial_rows,
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": info["groupSize"],
+            "bits": info["bits"],
+        }
 
 
 INFO = dict(_instantiations())
 ENTRIES = tuple(INFO)
+
+
+def cases_for(info):
+    """The cases one entry runs."""
+    if info["partialRows"]:
+        cases = PARTIAL_CASES[info["variant"]]
+    else:
+        cases = CASES[info["variant"]]
+    if info["bits"] == 1 and info["variant"] == "batch_0":
+        cases += (TAIL_CASES[info["partialRows"]],)
+    return cases
+
+
+def _cases(entry):
+    return cases_for(INFO[entry])
 
 
 def _config(directory, target, entry, variant=None, workgroup=WORKGROUP):
@@ -318,7 +318,8 @@ def _config(directory, target, entry, variant=None, workgroup=WORKGROUP):
 
 def _geometry(bits, group_size):
     """qmv_fast_impl's constants for one entry."""
-    packs_per_thread = 1 if bits == 2 else 2
+    # 1 and 2 bits read one pack per thread.
+    packs_per_thread = 1 if bits <= 2 else 2
     # get_pack_factor<bits, 32>() and get_bytes_per_pack<bits, 32>().
     pack_factor = 8 if bits in (3, 5) else 4 if bits == 6 else 32 // bits
     power_of_2_bits = bits & (bits - 1) == 0
@@ -331,11 +332,17 @@ def _geometry(bits, group_size):
         "valuesPerThread": values_per_thread,
         "blockSize": values_per_thread * SIMD_SIZE,
         "scaleStepPerThread": group_size // values_per_thread,
+        # quantized.cpp's qmv_fast_k_alignment: pack_factor<bits, 32> *
+        # (bits == 2 ? 1 : 2) * 32, twice the block for 1 bit.
+        "kAlignment": pack_factor * (1 if bits == 2 else 2) * SIMD_SIZE,
     }
 
 
-# (M, N, K in blocks): N is a multiple of bn and K of qmv_fast_k_alignment,
-# the conditions under which qmv and gather_qmv pick the fast kernels.
+# (M, N, K in qmv_fast_k_alignment units): K is a multiple of
+# qmv_fast_k_alignment, so qmv and gather_qmv pick the fast kernels, and N is
+# a multiple of bn = 8 exactly for whole-tile entries. The partial-row cases
+# end their last tile after 0, 1, 2 or 3 rows of the second simdgroup or 2 or
+# 3 rows of the first.
 SHAPES = {
     "vector": (1, 8, 1),
     "matrix": (3, 24, 2),
@@ -343,7 +350,17 @@ SHAPES = {
     "broadcast": (2, 8, 1),
     "shared": (1, 8, 2),
     "experts": (1, 16, 2),
+    "vector-rows": (1, 13, 1),
+    "matrix-rows": (3, 18, 2),
+    "stacked-rows": (1, 6, 2),
+    "broadcast-rows": (2, 3, 1),
+    "shared-rows": (1, 15, 2),
+    # One block plus half a block: K is a multiple of 512 but not of 1-bit's
+    # 1,024-value block, and lanes 16-31 skip the tail.
+    "tail": (1, 8, None),
+    "tail-rows": (1, 13, None),
 }
+TAIL_EXTRA = 512
 # Gather's index buffers: the experts case reads every other lhs index.
 EXPERT_LHS = (1, 0, 0, 1)
 EXPERT_RHS = (2, 0, 1, 2)
@@ -359,15 +376,30 @@ LAYOUTS = {
     "broadcast": "broadcast",
     "shared": "shared",
     "experts": "experts",
+    "vector-rows": "unbatched",
+    "matrix-rows": "unbatched",
+    "stacked-rows": "stacked",
+    "broadcast-rows": "broadcast",
+    "shared-rows": "shared",
+    "tail": "unbatched",
+    "tail-rows": "unbatched",
 }
+
+
+def _k(info, case):
+    """The case's K: whole qmv_fast_k_alignment units, or the 1-bit tail."""
+    geometry = _geometry(info["bits"], info["groupSize"])
+    blocks = SHAPES[case][2]
+    if case in TAIL_CASES.values():
+        return geometry["blockSize"] + TAIL_EXTRA
+    return blocks * geometry["kAlignment"]
 
 
 def _layout(entry, case):
     info = INFO[entry]
-    assert case in CASES[info["variant"]], (entry, case)
-    m, n, blocks = SHAPES[case]
-    k = blocks * _geometry(info["bits"], info["groupSize"])["blockSize"]
-    return layout_for(info, LAYOUTS[case], m, n, k)
+    assert case in _cases(entry), (entry, case)
+    m, n, _ = SHAPES[case]
+    return layout_for(info, LAYOUTS[case], m, n, _k(info, case))
 
 
 def layout_for(info, kind, m, n, k, transposed=False):
@@ -673,6 +705,7 @@ def _elem_to_loc(elem, shape, strides, ndim):
 # load_vector's divisors: each input is pre-scaled by the bit position of its
 # code within the packed byte or half word qdot masks it from.
 X_DIVISORS = {
+    1: (1,),
     2: (1, 4, 16, 64),
     3: (1, 8, 64, 2, 16, 128, 4, 32),
     4: (1, 16, 256, 4096),
@@ -683,20 +716,26 @@ X_DIVISORS = {
 
 
 def _load_vector(dtype, bits, values):
-    """load_vector: the scaled inputs and their sum, runs added in ``T``."""
+    """load_vector: the scaled inputs and their sum.
+
+    8 bits add each input to the float sum. 1 bit adds runs of eight in the
+    element type ``T`` and the other widths runs of four or eight converted
+    to float first, before each run joins the sum.
+    """
     if bits == 8:
         total = 0.0
         for value in values:
             total = _checked(total + value)
         return list(values), total
-    run = 8 if bits in (3, 5) else 4
+    run = 4 if bits in (2, 4, 6) else 8
     total = 0.0
     for start in range(0, len(values), run):
         partial = values[start]
         for value in values[start + 1 : start + run]:
             exact = partial + value
-            # x[i] + x[i + 1] + ... adds in the element type.
-            partial = _to_type(dtype, exact)
+            # 1 bit: x[i] + x[i + 1] + ... adds in the element type;
+            # otherwise U(x[i]) + U(x[i + 1]) + ... in float.
+            partial = _to_type(dtype, exact) if bits == 1 else _f32(exact)
             assert partial == exact, (dtype, exact)
         total = _checked(total + partial)
     divisors = X_DIVISORS[bits]
@@ -715,7 +754,13 @@ def _qdot(bits, byte, base, x_thread, scale, bias, total, mutation):
         accum = _checked(accum + value)
 
     x = x_thread
-    if bits == 2:
+    if bits == 1:
+        # select(U(0), x_thread[8 * i + j], bool(w[i] & (1 << j))).
+        for i in range(count // 8):
+            w = byte(base + i)
+            for j in range(8):
+                add(x[8 * i + j] if w & (1 << j) else 0.0)
+    elif bits == 2:
         for i in range(count // 4):
             w = byte(base + i)
             add(
@@ -798,6 +843,23 @@ MUTATIONS = {
     "rows": "ignores the simdgroup's row offset",
     "batch": "ignores the weight batch offsets",
 }
+# Defects of qmv_fast_impl's partial rows and 1-bit tail block.
+FAST_MUTATIONS = {
+    **MUTATIONS,
+    "last-row": "stores the rows past the output's end",
+    "tail": "skips the tail block",
+}
+
+
+def mutation_applies(info, mutation):
+    """Whether ``mutation`` names code the entry's cases reach."""
+    if mutation == "batch":
+        return info["variant"] != "batch_0"
+    if mutation == "last-row":
+        return info["partialRows"]
+    if mutation == "tail":
+        return bool(set(TAIL_CASES.values()) & set(cases_for(info)))
+    return True
 
 
 def _adjust(variant, storage, z, mutation, records):
@@ -869,6 +931,7 @@ def _simulate(entry, data, mutation=None):
     in_vec_size, out_vec_size = storage["in_vec_size"][0], storage["out_vec_size"][0]
     in_vec_size_w = in_vec_size * bytes_per_pack // pack_factor
     in_vec_size_g = in_vec_size // group_size
+    aligned_end = in_vec_size // block * block
     reads = {name: set() for name in storage}
     outputs = {"y": list(data["initial"]["y"])}
     stores, records = Counter(), []
@@ -882,6 +945,34 @@ def _simulate(entry, data, mutation=None):
         word = load("w", index // 4)
         return (word >> (8 * (index % 4))) & 0xFF
 
+    def accumulate(result, ws, scales, biases, x, last_row):
+        values = [load("x", x + i) for i in range(per_thread)]
+        if mutation == "order":
+            values = [
+                values[start + pack_factor - 1 - i]
+                for start in range(0, per_thread, pack_factor)
+                for i in range(pack_factor)
+            ]
+        x_thread, total = _load_vector(dtype, bits, values)
+        for row in range(RESULTS_PER_SIMDGROUP):
+            # partial_rows: rows past the output reuse the last row's weights.
+            src = min(row, last_row)
+            scale = load("scales", scales + src * in_vec_size_g)
+            bias = load("biases", biases + src * in_vec_size_g)
+            result[row] = _checked(
+                result[row]
+                + _qdot(
+                    bits,
+                    byte,
+                    ws + src * in_vec_size_w,
+                    x_thread,
+                    scale,
+                    bias,
+                    total,
+                    mutation,
+                )
+            )
+
     grid_x, grid_y, grid_z = data["grid"]
     for z in range(grid_z):
         bases = (0, 0, 0, 0, 0)
@@ -894,6 +985,11 @@ def _simulate(entry, data, mutation=None):
                     out_row = tid_y * ROWS_PER_GROUP
                     if mutation != "rows":
                         out_row += simd_gid * RESULTS_PER_SIMDGROUP
+                    last_row = RESULTS_PER_SIMDGROUP - 1
+                    if info["partialRows"]:
+                        if out_row >= out_vec_size:
+                            continue
+                        last_row = min(last_row, out_vec_size - 1 - out_row)
                     lanes = []
                     for lane in range(SIMD_SIZE):
                         ws = (
@@ -906,43 +1002,27 @@ def _simulate(entry, data, mutation=None):
                         biases = b_base + out_row * in_vec_size_g + group
                         x = x_base + tid_x * in_vec_size + lane * per_thread
                         result = [0.0] * RESULTS_PER_SIMDGROUP
-                        for _ in range(0, in_vec_size, block):
-                            values = [load("x", x + i) for i in range(per_thread)]
-                            if mutation == "order":
-                                values = [
-                                    values[start + pack_factor - 1 - i]
-                                    for start in range(0, per_thread, pack_factor)
-                                    for i in range(pack_factor)
-                                ]
-                            x_thread, total = _load_vector(dtype, bits, values)
-                            for row in range(RESULTS_PER_SIMDGROUP):
-                                scale = load("scales", scales + row * in_vec_size_g)
-                                bias = load("biases", biases + row * in_vec_size_g)
-                                result[row] = _checked(
-                                    result[row]
-                                    + _qdot(
-                                        bits,
-                                        byte,
-                                        ws + row * in_vec_size_w,
-                                        x_thread,
-                                        scale,
-                                        bias,
-                                        total,
-                                        mutation,
-                                    )
-                                )
+                        for _ in range(0, aligned_end, block):
+                            accumulate(result, ws, scales, biases, x, last_row)
                             ws += block * bytes_per_pack // pack_factor
                             scales += block // group_size
                             biases += block // group_size
                             x += block
+                        # The tail block: lanes past K skip qdot and add 0.
+                        in_bounds = aligned_end + lane * per_thread < in_vec_size
+                        if aligned_end < in_vec_size and in_bounds:
+                            if mutation != "tail":
+                                accumulate(result, ws, scales, biases, x, last_row)
                         lanes.append(result)
                     for row in range(RESULTS_PER_SIMDGROUP):
                         # simd_sum: exact in any order; lane 0 stores T(sum).
                         total = 0.0
                         for result in lanes:
                             total = _checked(total + result[row])
+                        if row > last_row and mutation != "last-row":
+                            continue
                         index = y_base + tid_x * out_vec_size + out_row + row
-                        assert 0 <= index < len(outputs["y"]) - GUARD_COUNT, index
+                        assert 0 <= index < len(outputs["y"]), index
                         stores["y", index] += 1
                         outputs["y"][index] = _to_type(dtype, total)
     return {"outputs": outputs, "stores": stores, "reads": reads, "records": records}
@@ -977,7 +1057,7 @@ def _contract():
 
 
 def _dispatch_count():
-    return sum(len(CASES[INFO[entry]["variant"]]) for entry in ENTRIES)
+    return sum(len(_cases(entry)) for entry in ENTRIES)
 
 
 def _checked_element_count():
@@ -985,32 +1065,41 @@ def _checked_element_count():
     return sum(
         len(_case_data(entry, case)["expected"]["y"])
         for entry in ENTRIES
-        for case in CASES[INFO[entry]["variant"]]
+        for case in _cases(entry)
     )
+
+
+def _shape(case):
+    m, n, blocks = SHAPES[case]
+    if blocks is None:
+        return {"M": m, "N": n, "K": f"block + {TAIL_EXTRA}"}
+    return {"M": m, "N": n, "kAlignments": blocks}
 
 
 def _expected_validation_contract():
     return {
         "model": (
             "qmv_fast_impl lane by lane after adjust_matrix_offsets: "
-            "load_vector's scaled inputs and element-type sums, qdot's masked "
-            "unpacking, scale * accum + sum * bias, simd_sum and lane 0's "
+            "load_vector's scaled inputs and run sums (element type for 1 bit, "
+            "float otherwise), qdot's masked or selected unpacking, "
+            "scale * accum + sum * bias, the 1-bit tail block, partial rows "
+            "reusing the last row's weights, simd_sum and lane 0's "
             "static_cast stores, against direct dequantized dot products"
         ),
         "packing": "least-significant-bit-first code stream per weight row",
         "comparison": "exact words",
         "workgroupSize": list(WORKGROUP),
-        "grid": "(M, N / 8, B)",
+        "grid": "(M, ceil(N / 8), B)",
         "cases": {
-            variant: {
-                case: {
-                    "M": SHAPES[case][0],
-                    "N": SHAPES[case][1],
-                    "blocks": SHAPES[case][2],
-                }
-                for case in cases
-            }
+            variant: {case: _shape(case) for case in cases}
             for variant, cases in CASES.items()
+        },
+        "partialRowCases": {
+            variant: {case: _shape(case) for case in cases}
+            for variant, cases in PARTIAL_CASES.items()
+        },
+        "oneBitUnbatchedTailCases": {
+            case: _shape(case) for case in TAIL_CASES.values()
         },
         "inputs": (
             "x in quarters of [-1, 1], codes with 0 and the top code in every "
@@ -1039,36 +1128,13 @@ def _expected_validation_contract():
 
 
 def _expected_scope():
-    covered = (
-        QUANTIZE_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-    )
     return {
         "instantiatedEntryCount": UNIT_ENTRY_COUNT,
         "coveredEntryCount": len(ENTRIES),
-        "quantizeGateEntryCount": QUANTIZE_ENTRY_COUNT,
-        "qmvUnalignedGateEntryCount": QMV_UNALIGNED_ENTRY_COUNT,
-        "qmvWideGateEntryCount": QMV_WIDE_ENTRY_COUNT,
-        "qvmGateEntryCount": QVM_ENTRY_COUNT,
-        "qvmSplitKGateEntryCount": QVM_SPLIT_K_ENTRY_COUNT,
-        "qmmTGateEntryCount": QMM_T_ENTRY_COUNT,
-        "qmmNGateEntryCount": QMM_N_ENTRY_COUNT,
-        "qmmTSplitKGateEntryCount": QMM_T_SPLITK_ENTRY_COUNT,
-        "gatherQmmGateEntryCount": GATHER_QMM_ENTRY_COUNT,
-        "qmvQuadGateEntryCount": QMV_QUAD_ENTRY_COUNT,
         "excludedEntries": {
             "kernels": list(EXCLUDED_KERNELS),
-            "count": UNIT_ENTRY_COUNT - covered,
-            "reason": "the gather_qmm_rhs matrix-matrix kernels are not gated yet",
+            "count": UNIT_ENTRY_COUNT - len(ENTRIES),
+            "reason": "the other quantized.metal kernels have their own gates",
         },
         "runtimeCoveredEntryCount": len(ENTRIES),
         "artifactCountByTarget": len(ENTRIES),
@@ -1123,35 +1189,26 @@ def test_current_mlx_quantized_qmv_contract_is_exact():
 def test_quantized_qmv_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "quantized_qmv.current-tree.translation.json" in readme
-    assert len(ENTRIES) == 162 == len(set(ENTRIES))
-    assert Counter(info["variant"] for info in INFO.values()) == {
-        "gather": 54,
-        "batch_1": 54,
-        "batch_0": 54,
+    assert len(ENTRIES) == 315 == len(set(ENTRIES))
+    assert Counter(
+        (info["variant"], info["partialRows"]) for info in INFO.values()
+    ) == {
+        ("batch_0", False): 63,
+        ("batch_1", False): 63,
+        ("batch_0", True): 63,
+        ("batch_1", True): 63,
+        ("gather", False): 63,
     }
-    assert ENTRIES[:4] == (
-        "affine_gather_qmv_fast_float_gs_128_b_2",
-        "affine_qmv_fast_float_gs_128_b_2_batch_1",
-        "affine_qmv_fast_float_gs_128_b_2_batch_0",
-        "affine_gather_qmv_fast_float16_t_gs_128_b_2",
+    assert ENTRIES[:5] == (
+        "affine_qmv_fast_float_gs_32_b_1_hgs_0_batch_0_pr_0_r_4",
+        "affine_qmv_fast_float_gs_32_b_1_hgs_0_batch_1_pr_0_r_4",
+        "affine_qmv_fast_float_gs_32_b_1_hgs_0_batch_0_pr_1_r_4",
+        "affine_qmv_fast_float_gs_32_b_1_hgs_0_batch_1_pr_1_r_4",
+        "affine_gather_qmv_fast_float_gs_32_b_1_hgs_0",
     )
-    assert ENTRIES[-1] == "affine_qmv_fast_bfloat16_t_gs_32_b_8_batch_0"
-    assert not set(KERNELS.values()) & set(EXCLUDED_KERNELS)
-    assert (
-        QUANTIZE_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-        + 108
-        == UNIT_ENTRY_COUNT
-    )
+    assert ENTRIES[-1] == "affine_gather_qmv_fast_bfloat16_t_gs_128_b_8_hgs_0"
+    assert not set(KERNELS) & set(EXCLUDED_KERNELS)
+    assert set(KERNELS) | set(EXCLUDED_KERNELS) == set(quantized_source.KERNELS)
 
 
 def test_quantized_qmv_shards_partition_the_entries(monkeypatch):
@@ -1161,13 +1218,13 @@ def test_quantized_qmv_shards_partition_the_entries(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert {len(shard) for shard in shards} == {81}
+    sizes = [len(shard) for shard in shards]
+    assert max(sizes) - min(sizes) <= 1, sizes
     for shard in shards:
-        assert Counter(INFO[entry]["variant"] for entry in shard) == {
-            "gather": 27,
-            "batch_1": 27,
-            "batch_0": 27,
-        }
+        kinds = Counter(
+            (INFO[entry]["variant"], INFO[entry]["partialRows"]) for entry in shard
+        )
+        assert len(kinds) == 5, kinds
     monkeypatch.delenv(SHARD_COUNT_ENV)
     with pytest.raises(RuntimeError):
         _selected_entries()
@@ -1177,18 +1234,27 @@ def test_quantized_qmv_shards_partition_the_entries(monkeypatch):
 def test_quantized_qmv_cases_follow_mlx_dispatch(entry):
     info = INFO[entry]
     geometry = _geometry(info["bits"], info["groupSize"])
-    # qmv_fast_k_alignment: pack_factor<bits, 32> * (bits == 2 ? 1 : 2) * 32.
-    alignment = geometry["packFactor"] * (1 if info["bits"] == 2 else 2) * SIMD_SIZE
-    assert geometry["blockSize"] == alignment
+    # qmv_fast_impl's K step is the block; 1 bit dispatches two blocks.
+    blocks = 2 if info["bits"] == 1 else 1
+    assert geometry["kAlignment"] == blocks * geometry["blockSize"]
     assert geometry["packFactor"] * info["bits"] == 8 * geometry["bytesPerPack"]
-    for case in CASES[info["variant"]]:
+    for case in _cases(entry):
         data = _case_data(entry, case)
         layout = data["layout"]
         m, n, k = layout["M"], layout["N"], layout["K"]
         batches = len(layout["batches"])
-        # fast = N % bn == 0 && K % qmv_fast_k_alignment(bits) == 0.
-        assert n % ROWS_PER_GROUP == 0 and k % geometry["blockSize"] == 0
-        assert data["grid"] == (m, n // ROWS_PER_GROUP, batches)
+        if case in TAIL_CASES.values():
+            # Only the kernel's tail reaches K = block + 512; quantized.cpp
+            # would dispatch affine_qmv for it.
+            assert k % geometry["kAlignment"] and k % 512 == 0
+            assert k % geometry["blockSize"] == TAIL_EXTRA
+        else:
+            # qmv: fast = K % qmv_fast_k_alignment(bits) == 0 and
+            # partial_rows = fast && N % bn != 0; gather_qmv also needs
+            # N % bn == 0.
+            assert k % geometry["kAlignment"] == 0
+            assert (n % ROWS_PER_GROUP != 0) == info["partialRows"]
+        assert data["grid"] == (m, -(-n // ROWS_PER_GROUP), batches)
         if info["variant"] != "gather":
             # qmv names the kernel _batch_1 exactly when B > 1.
             assert (batches > 1) == (info["variant"] == "batch_1")
@@ -1203,9 +1269,21 @@ def test_quantized_qmv_cases_follow_mlx_dispatch(entry):
         assert params["w_shape"][-2:] == [n, layout["words"]]
 
 
+def test_quantized_qmv_partial_rows_reach_every_row_count():
+    """Simdgroups store 1 to 4 rows or return before their loop."""
+    counts = Counter()
+    for variant, cases in PARTIAL_CASES.items():
+        for case in cases:
+            n = SHAPES[case][1]
+            assert n % ROWS_PER_GROUP
+            for out_row in range(0, -(-n // ROWS_PER_GROUP) * ROWS_PER_GROUP, 4):
+                counts[max(0, min(RESULTS_PER_SIMDGROUP, n - out_row))] += 1
+    assert set(counts) == {0, 1, 2, 3, 4}, counts
+
+
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_quantized_qmv_model_matches_dot_products(entry):
-    for case in CASES[INFO[entry]["variant"]]:
+    for case in _cases(entry):
         data = _case_data(entry, case)
         run = _simulate(entry, data)
         assert run["outputs"] == data["expected"], (entry, case)
@@ -1246,7 +1324,7 @@ def test_quantized_qmv_inputs_keep_float32_exact(dtype):
     for entry in ENTRIES:
         if INFO[entry]["dtype"] != dtype:
             continue
-        for case in CASES[INFO[entry]["variant"]]:
+        for case in _cases(entry):
             data = _case_data(entry, case)
             assert data["budget"] < 2**19
             for name, (kind, values) in data["values"].items():
@@ -1271,23 +1349,23 @@ def test_quantized_qmv_inputs_keep_float32_exact(dtype):
     [
         (entry, mutation)
         for entry in ENTRIES
-        for mutation in MUTATIONS
-        if mutation != "batch" or INFO[entry]["variant"] != "batch_0"
+        for mutation in FAST_MUTATIONS
+        if mutation_applies(INFO[entry], mutation)
     ],
 )
 def test_quantized_qmv_expectations_reject_defects(entry, mutation):
     changed = False
-    for case in CASES[INFO[entry]["variant"]]:
+    for case in _cases(entry):
         data = _case_data(entry, case)
         changed |= _simulate(entry, data, mutation)["outputs"] != data["expected"]
-    assert changed, (entry, mutation, MUTATIONS[mutation])
+    assert changed, (entry, mutation, FAST_MUTATIONS[mutation])
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_quantized_qmv_opengl_assertions_name_buffer_elements(entry):
     variant = INFO[entry]["variant"]
     used = set()
-    for case in CASES[variant]:
+    for case in _cases(entry):
         data = _case_data(entry, case)
         lengths = {name: len(values) for name, (_, values) in data["values"].items()}
         for expression, buffer, value in _simulate(entry, data)["records"]:
@@ -1368,33 +1446,9 @@ def current_mlx():
     for header, digest in {**QMV_HEADERS, HOST_SOURCE: HOST_SHA256}.items():
         assert hashlib.sha256((root / header).read_bytes()).hexdigest() == digest
     # ENTRIES follow quantized.metal's own instantiation macros.
-    text = source.decode("utf-8")
-    single = re.findall(
-        r"instantiate_quantized\((\w+),",
-        _macro(text, "instantiate_quantized_all_single"),
-    )
-    assert single.index("affine_gather_qmv_fast") == 2
-    batched = re.findall(
-        r"instantiate_quantized_batched_wrap\((\w+),",
-        _macro(text, "instantiate_quantized_all_batched"),
-    )
-    assert batched[0] == "affine_qmv_fast"
-    wrap = _macro(text, "instantiate_quantized_batched_wrap")
-    assert re.findall(r"bits, (\d)\)", wrap) == ["1", "0"]
-    funcs = _macro(text, "instantiate_quantized_funcs")
-    assert funcs.index("all_single") < funcs.index("all_batched")
-    types = _macro(text, "instantiate_quantized_types")
-    assert re.findall(r"instantiate_quantized_funcs\((\w+),", types) == [
-        itype for itype, _ in DTYPES
-    ]
-    groups = _macro(text, "instantiate_quantized_groups")
-    assert re.findall(r"instantiate_quantized_types\((\d+),", groups) == [
-        str(size) for size in GROUP_SIZES
-    ]
-    widths = _macro(text, "instantiate_quantized_all")
-    assert re.findall(r"instantiate_quantized_groups\((\d+)\)", widths) == [
-        str(bits) for bits in BITS
-    ]
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )
@@ -1414,7 +1468,11 @@ def current_mlx():
         "int bk = 32;",
         "MTL::Size group_dims(bk, 2, 1);",
         "MTL::Size grid_dims(M, (N + bn - 1) / bn, B);",
+        "bool fast = (K % qmv_fast_k_alignment(bits) == 0);",
+        "bool partial_rows = fast && (N % bn != 0);",
+        'partial_rows ? "_pr_1" : "_pr_0",',
         "bool fast = N % bn == 0 && K % qmv_fast_k_alignment(bits) == 0;",
+        "return get_pack_factor(bits, 32) * (bits == 2 ? 1 : 2) * 32;",
         'B > 1 ? "_batch_1" : "_batch_0"',
         "add_strides_and_shapes(compute_encoder, B <= 1, x, w, scales, biases, c);",
         "add_gather_strides_and_shapes(compute_encoder, lhs_indices, rhs_indices, c);",
@@ -1620,7 +1678,7 @@ def test_current_mlx_quantized_qmv_native_parity(
             evidence = []
             variant = INFO[entry]["variant"]
             try:
-                for case in CASES[variant]:
+                for case in _cases(entry):
                     data = _case_data(entry, case)
                     request, output, observed = _request(
                         descriptor, package, target, variant, data

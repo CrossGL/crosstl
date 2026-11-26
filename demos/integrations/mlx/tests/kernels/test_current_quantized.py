@@ -1,8 +1,8 @@
-"""Natively prove quantized.metal's 108 affine quantize and dequantize kernels.
+"""Natively prove quantized.metal's 126 affine quantize and dequantize kernels.
 
 ``quantized.metal`` instantiates ``affine_quantize`` and ``affine_dequantize``
-for float, float16_t and bfloat16_t, group sizes 128, 64 and 32 and 2, 3, 4,
-5, 6 and 8 bits: 108 of its 2,052 entries. Each is translated and pinned per
+for float, float16_t and bfloat16_t, group sizes 32, 64 and 128 and 1, 2, 3,
+4, 5, 6 and 8 bits: 126 of its 3,060 entries. Each is translated and pinned per
 target, then runs two cases on 64-thread workgroups: a row of three
 (quantize) or two (dequantize) workgroups and a two-by-two grid, whose
 ``threads_per_grid`` row stride the kernels' flattened offset uses.
@@ -13,10 +13,11 @@ quantization group inside one simdgroup, as the kernel's ``simd_min`` and
 
 Quantize groups hold values ``(k + d - a) * 2^e`` for codes ``k``, quarter
 offsets ``d`` and an integer ``a`` that puts the larger magnitude at either
-end, so every scale, edge and code is exact. Further groups are all zero (the
-``eps`` scale), all negative (``w_max`` starts at zero), a positive constant
-(``eps`` with a rounded division) and free dyadic values, whose scales and
-codes need correctly rounded float32 division. A model replays each lane's
+end, so every scale, edge and code is exact; 1-bit groups map bit 0 to the
+minimum and bit 1 to the maximum. Further groups are all zero (the ``eps``
+scale), all negative (``w_max`` starts at ``-inf`` and must reach the largest
+value), a positive constant (``eps`` with a rounded division) and free dyadic
+values, whose scales and codes need correctly rounded float32 division. A model replays each lane's
 reduction, rounding, shuffles and byte writes and must reproduce MLX's
 bit-stream packing. Dequantize unpacks random codes with power-of-two scales
 of either sign and biases ``-a * scale``, so every output is exact in the
@@ -46,6 +47,7 @@ from crosstl.project import (
     translate_project,
     validate_project_report,
 )
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels.test_current_arg_reduce import (
     _metal_library,
     _run,
@@ -93,35 +95,17 @@ HEADERS = {
 # cases follow.
 HOST_SOURCE = "mlx/backend/metal/quantized.cpp"
 HOST_SHA256 = "242cc50dd4e69ccd0750f6cc4e1832066f66ba11d03ef04101e311823094e6b2"
-UNIT_ENTRY_COUNT = 2052
+UNIT_ENTRY_COUNT = quantized_source.UNIT_ENTRY_COUNT
 
-# quantized.metal's instantiation order: instantiate_quantized_all() walks
-# the bit widths, instantiate_quantized_groups the group sizes,
-# instantiate_quantized_types the element types, and
-# instantiate_quantized_all_single starts with these two kernels.
+# quantized.metal's instantiation order (quantized_source.py):
+# instantiate_simple_all names these two kernels for every element type,
+# group size and width.
 KINDS = ("affine_quantize", "affine_dequantize")
-DTYPES = (("float", "float32"), ("float16_t", "float16"), ("bfloat16_t", "bfloat16"))
-GROUP_SIZES = (128, 64, 32)
-BITS = (2, 3, 4, 5, 6, 8)
-# Kernels of quantized.metal this gate does not cover yet.
-EXCLUDED_KERNELS = (
-    "affine_gather_qmv_fast",
-    "affine_gather_qmv",
-    "affine_gather_qvm",
-    "affine_gather_qmm_n",
-    "affine_qmv_fast",
-    "affine_qmv",
-    "affine_qvm",
-    "affine_qmm_n",
-    "affine_gather_qmm_t",
-    "affine_qmm_t",
-    "affine_qmv_quad",
-    "affine_qmv_wide",
-    "affine_qvm_split_k",
-    "affine_qmm_t_splitk",
-    "affine_gather_qmm_rhs_nt",
-    "affine_gather_qmm_rhs_nn",
-)
+DTYPES = quantized_source.TYPES
+GROUP_SIZES = quantized_source.GROUP_SIZES
+BITS = quantized_source.BITS
+# Kernels of quantized.metal this gate does not cover.
+EXCLUDED_KERNELS = quantized_source.excluded(*KINDS)
 
 SIMD_SIZE = 32
 WORKGROUP = (64, 1, 1)
@@ -190,17 +174,14 @@ OPENGL_INDEX_RANGE_ASSERTIONS = {
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for kind in KINDS:
-                    yield f"{kind}_{itype}_gs_{group_size}_b_{bits}", {
-                        "kind": kind,
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                    }
+    for name, info in quantized_source.entries(*KINDS).items():
+        yield name, {
+            "kind": info["kernel"],
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": info["groupSize"],
+            "bits": info["bits"],
+        }
 
 
 INFO = dict(_instantiations())
@@ -301,20 +282,26 @@ def _metal_round(value):
 def _quantize_group(values, bits, mutation=None):
     """affine_quantize's arithmetic for one group: scale, bias and codes."""
     n_bins = float((1 << bits) - 1)
-    # w_min starts at Limits<T>::max (infinity) but w_max at zero.
-    w_min, w_max = math.inf, 0.0
+    # w_min starts at Limits<T>::max (infinity) and w_max at its negation.
+    w_min, w_max = math.inf, 0.0 if mutation == "wmax" else -math.inf
     for value in values:
         w_min, w_max = min(w_min, value), max(w_max, value)
-    scale = max(_f32(_f32(w_max - w_min) / n_bins), EPS)
-    side = abs(w_min) > abs(w_max)
-    if mutation == "edge":
-        side = False
-    scale = scale if side else -scale
-    edge = w_min if side else w_max
-    q0 = _metal_round(_f32(edge / scale))
-    at_zero = q0 == 0.0
-    scale = scale if at_zero else _f32(edge / q0)
-    bias = 0.0 if at_zero else edge
+    if bits == 1 and mutation != "range":
+        # Affine 1-bit: bit 0 is w_min and bit 1 w_max.
+        scale = max(_f32(w_max - w_min), EPS)
+        bias = w_min
+        side = at_zero = None
+    else:
+        scale = max(_f32(_f32(w_max - w_min) / n_bins), EPS)
+        side = abs(w_min) > abs(w_max)
+        if mutation == "edge":
+            side = False
+        scale = scale if side else -scale
+        edge = w_min if side else w_max
+        q0 = _metal_round(_f32(edge / scale))
+        at_zero = q0 == 0.0
+        scale = scale if at_zero else _f32(edge / q0)
+        bias = 0.0 if at_zero else edge
     rounding = math.trunc if mutation == "trunc" else _metal_round
     codes = []
     for value in values:
@@ -460,6 +447,8 @@ MUTATIONS = {
         "shuffle": "drops the neighbouring lanes' codes",
         "trunc": "truncates codes instead of rounding them",
         "edge": "always takes the upper edge",
+        "wmax": "starts w_max at zero",
+        "range": "gives 1-bit groups the multi-bit zero-point rule",
     },
     "affine_dequantize": {
         "bias": "drops the bias",
@@ -621,7 +610,7 @@ def _simulate_dequantize(entry, data, mutation):
             # Every product and sum is exact in the element type, whatever the
             # order or contraction.
             assert _exact(dtype, value), (entry, offset, i, value)
-            indices["out_ + i" if bits in (2, 4, 8) else f"out_ + {i}"].append(
+            indices["out_ + i" if bits in (1, 2, 4, 8) else f"out_ + {i}"].append(
                 oindex + i
             )
             assert 0 <= oindex + i < len(outputs["out"]) - GUARD_COUNT
@@ -653,7 +642,8 @@ def _expected_validation_contract():
     return {
         "model": (
             "affine_quantize lane by lane: the simdgroup minimum and maximum, "
-            "scale, edge and zero-point arithmetic, Metal rounding, shuffled "
+            "scale, edge and zero-point arithmetic (the 1-bit minimum and range), "
+            "Metal rounding, shuffled "
             "packing and guarded byte writes; affine_dequantize thread by "
             "thread: its unpacking expressions and scale * code + bias"
         ),
@@ -667,8 +657,9 @@ def _expected_validation_contract():
         "inputs": {
             "quantize": (
                 "(k + d - a) * 2^e with d in {-1/4, 0, 1/4}, e in [-3, 2] and a "
-                "placing the larger magnitude at either end; zero, all-negative, "
-                "positive constant and free multiples of 1/64 in [-2, 2]"
+                "placing the larger magnitude at either end (1 bit: the minimum "
+                "and maximum codes); zero, all-negative, positive constant and "
+                "free multiples of 1/64 in [-2, 2]"
             ),
             "dequantize": (
                 "random codes with 0 and the top code in every group, scales "
@@ -762,18 +753,18 @@ def test_current_mlx_quantized_contract_is_exact():
 
 
 def test_quantized_entries_follow_mlx_instantiation():
-    assert len(ENTRIES) == 108 == len(set(ENTRIES))
+    assert len(ENTRIES) == 126 == len(set(ENTRIES))
     assert Counter(info["kind"] for info in INFO.values()) == {
-        "affine_quantize": 54,
-        "affine_dequantize": 54,
+        "affine_quantize": 63,
+        "affine_dequantize": 63,
     }
     assert ENTRIES[:4] == (
-        "affine_quantize_float_gs_128_b_2",
-        "affine_dequantize_float_gs_128_b_2",
-        "affine_quantize_float16_t_gs_128_b_2",
-        "affine_dequantize_float16_t_gs_128_b_2",
+        "affine_quantize_float_gs_32_b_1_hgs_0",
+        "affine_dequantize_float_gs_32_b_1_hgs_0",
+        "affine_quantize_float_gs_32_b_2_hgs_0",
+        "affine_dequantize_float_gs_32_b_2_hgs_0",
     )
-    assert ENTRIES[-1] == "affine_dequantize_bfloat16_t_gs_32_b_8"
+    assert ENTRIES[-1] == "affine_dequantize_bfloat16_t_gs_128_b_8_hgs_0"
     assert not set(KINDS) & set(EXCLUDED_KERNELS)
 
 
@@ -830,6 +821,14 @@ def test_quantize_groups_reach_every_branch():
                 SCENARIOS[case], _simulate(entry, data)["groups"]
             ):
                 seen[scenario, group["side"], group["atZero"]] += 1
+                if INFO[entry]["bits"] == 1:
+                    # max(w_max - w_min, eps) and w_min: every code is 0 or 1.
+                    assert group["side"] is None and set(group["codes"]) <= {0, 1}
+                    if scenario in ("upper", "lower"):
+                        assert set(group["codes"]) == {0, 1}, entry
+                    elif scenario in ("zero", "constant"):
+                        assert group["scale"] == EPS and set(group["codes"]) == {0}
+                    continue
                 if scenario in ("upper", "negative"):
                     assert group["side"] and not group["atZero"], entry
                 elif scenario in ("lower", "constant"):
@@ -872,6 +871,9 @@ def test_quantized_inputs_are_exact_in_their_element_type(dtype):
             > 1
         )
         and (mutation != "order" or INFO[entry]["bits"] != 8)
+        # The edge choice is the multi-bit rule's; only 1 bit has another.
+        and (mutation != "edge" or INFO[entry]["bits"] != 1)
+        and (mutation != "range" or INFO[entry]["bits"] == 1)
     ],
 )
 def test_quantized_expectations_reject_defects(entry, mutation):
@@ -998,21 +1000,9 @@ def current_mlx():
         assert hashlib.sha256((root / header).read_bytes()).hexdigest() == digest
     # ENTRIES follow quantized.metal's own instantiation macros, and the
     # parameter tuples quantized.h's [[buffer(i)]] signatures.
-    text = source.decode("utf-8")
-    single = _macro(text, "instantiate_quantized_all_single")
-    assert re.findall(r"instantiate_quantized\((\w+),", single)[:2] == list(KINDS)
-    types = _macro(text, "instantiate_quantized_types")
-    assert re.findall(r"instantiate_quantized_funcs\((\w+),", types) == [
-        itype for itype, _ in DTYPES
-    ]
-    groups = _macro(text, "instantiate_quantized_groups")
-    assert re.findall(r"instantiate_quantized_types\((\d+),", groups) == [
-        str(size) for size in GROUP_SIZES
-    ]
-    widths = _macro(text, "instantiate_quantized_all")
-    assert re.findall(r"instantiate_quantized_groups\((\d+)\)", widths) == [
-        str(bits) for bits in BITS
-    ]
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )

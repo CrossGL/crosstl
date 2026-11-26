@@ -1,11 +1,12 @@
-"""Natively prove quantized.metal's 162 unaligned affine qmv kernels.
+"""Natively prove quantized.metal's 189 unaligned affine qmv kernels.
 
-``quantized.cpp``'s ``qmv`` and ``gather_qmv`` pick ``affine_qmv`` and
-``affine_gather_qmv`` instead of their ``_fast`` forms whenever ``N`` is not a
-multiple of 8 or ``K`` is not a multiple of ``qmv_fast_k_alignment(bits)``.
-``quantized.metal`` instantiates both for float, float16_t and bfloat16_t,
-group sizes 128, 64 and 32 and 2, 3, 4, 5, 6 and 8 bits, ``affine_qmv`` with
-and without batching: 162 of its 2,052 entries. Each is translated and
+``quantized.cpp``'s ``qmv`` picks ``affine_qmv`` instead of
+``affine_qmv_fast`` whenever ``K`` is not a multiple of
+``qmv_fast_k_alignment(bits)``, and ``gather_qmv`` picks ``affine_gather_qmv``
+also when ``N`` is not a multiple of 8. ``quantized.metal`` instantiates both
+for float, float16_t and bfloat16_t, group sizes 32, 64 and 128 and 1, 2, 3,
+4, 5, 6 and 8 bits, ``affine_qmv`` with and without batching: 189 of its
+3,060 entries. Each is translated and
 pinned per target, then runs the same ``(32, 2, 1)`` threadgroups over a
 ``(M, ceil(N / 8), B)`` grid.
 
@@ -57,9 +58,9 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized import (
     SOURCE,
     SOURCE_SHA256,
     UNIT_ENTRY_COUNT,
-    _macro,
     _to_type,
 )
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     BITS,
 )
@@ -71,9 +72,7 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     ENTRIES as QMV_FAST_ENTRIES,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    EXCLUDED_KERNELS,
     GATHER_PARAMETERS,
-    GATHER_QMM_ENTRY_COUNT,
     GROUP_SIZES,
     GUARD_COUNT,
     INDEX_BOUND,
@@ -84,17 +83,8 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     NUM_SIMDGROUPS,
     OPENGL_INDEX_RANGE_ASSERTIONS,
-    QMM_N_ENTRY_COUNT,
-    QMM_T_ENTRY_COUNT,
-    QMM_T_SPLITK_ENTRY_COUNT,
     QMV_HEADERS,
     QMV_PARAMETERS,
-    QMV_QUAD_ENTRY_COUNT,
-    QMV_UNALIGNED_ENTRY_COUNT,
-    QMV_WIDE_ENTRY_COUNT,
-    QUANTIZE_ENTRY_COUNT,
-    QVM_ENTRY_COUNT,
-    QVM_SPLIT_K_ENTRY_COUNT,
     RESULTS_PER_SIMDGROUP,
     ROWS_PER_GROUP,
     SIMD_SIZE,
@@ -135,11 +125,9 @@ CONTRACT_PATH = (
     / "demos/integrations/mlx/contracts/quantized_qmv_unaligned.current-tree.translation.json"
 )
 TARGETS = ("metal", "opengl", "directx")
-KERNELS = {
-    "gather": "affine_gather_qmv",
-    "batch_1": "affine_qmv",
-    "batch_0": "affine_qmv",
-}
+KERNELS = ("affine_qmv", "affine_gather_qmv")
+# Kernels of quantized.metal this gate does not cover.
+EXCLUDED_KERNELS = quantized_source.excluded(*KERNELS)
 
 # Unbatched entries take each of qmv_impl's paths; batched and gather entries
 # combine them with adjust_matrix_offsets' layouts.
@@ -176,26 +164,26 @@ LAYOUTS = {
     "shared": "shared",
     "experts": "experts",
 }
-# K values dispatch_qmv sends to qmv_quad for power-of-two widths.
+# K values dispatch_qmv sends to qmv_quad for power-of-two widths (64 only
+# from 2 bits).
 QUAD_K = (64, 128)
 
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for variant in VARIANTS:
-                    stem = f"{KERNELS[variant]}_{itype}_gs_{group_size}_b_{bits}"
-                    entry = stem if variant == "gather" else f"{stem}_{variant}"
-                    yield entry, {
-                        "kernel": KERNELS[variant],
-                        "variant": variant,
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                    }
+    for name, info in quantized_source.entries(*KERNELS).items():
+        if info["kernel"] == "affine_gather_qmv":
+            variant = "gather"
+        else:
+            variant = "batch_1" if info["batched"] else "batch_0"
+        yield name, {
+            "kernel": info["kernel"],
+            "variant": variant,
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": info["groupSize"],
+            "bits": info["bits"],
+        }
 
 
 INFO = dict(_instantiations())
@@ -223,18 +211,26 @@ def _geometry(bits, group_size):
         "blockSize": pack_factor * SIMD_SIZE,
         "scaleStepPerThread": group_size // pack_factor,
         # qmv_fast_k_alignment(bits).
-        "fastAlignment": pack_factor * (1 if bits == 2 else 2) * SIMD_SIZE,
+        "fastAlignment": fast["kAlignment"],
     }
+
+
+def _quad(info, k):
+    """dispatch_qmv's qmv_quad route: K == 128 or (K == 64 && bits >= 2)."""
+    power_of_2_bits = info["bits"] & (info["bits"] - 1) == 0
+    return (k == 128 or (k == 64 and info["bits"] >= 2)) and power_of_2_bits
 
 
 def _routes_to_qmv(info, n, k):
     """Whether quantized.cpp dispatches ``qmv_impl`` for an ``N x K`` weight."""
     geometry = _geometry(info["bits"], info["groupSize"])
-    if n % ROWS_PER_GROUP == 0 and k % geometry["fastAlignment"] == 0:
-        return False
-    power_of_2_bits = info["bits"] & (info["bits"] - 1) == 0
-    # gather_qmv has no qmv_quad route.
-    return info["variant"] == "gather" or not (k in QUAD_K and power_of_2_bits)
+    aligned = k % geometry["fastAlignment"] == 0
+    if info["variant"] == "gather":
+        # gather_qmv: fast = N % bn == 0 && K % qmv_fast_k_alignment(bits) == 0;
+        # it has no qmv_quad route.
+        return not (n % ROWS_PER_GROUP == 0 and aligned)
+    # qmv: fast = K % qmv_fast_k_alignment(bits) == 0, whatever N.
+    return not aligned and not _quad(info, k)
 
 
 def _shape(entry, case):
@@ -523,36 +519,13 @@ def _expected_validation_contract():
 
 
 def _expected_scope():
-    covered = (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + len(ENTRIES)
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-    )
     return {
         "instantiatedEntryCount": UNIT_ENTRY_COUNT,
         "coveredEntryCount": len(ENTRIES),
-        "quantizeGateEntryCount": QUANTIZE_ENTRY_COUNT,
-        "qmvFastGateEntryCount": len(QMV_FAST_ENTRIES),
-        "qmvWideGateEntryCount": QMV_WIDE_ENTRY_COUNT,
-        "qvmGateEntryCount": QVM_ENTRY_COUNT,
-        "qvmSplitKGateEntryCount": QVM_SPLIT_K_ENTRY_COUNT,
-        "qmmTGateEntryCount": QMM_T_ENTRY_COUNT,
-        "qmmNGateEntryCount": QMM_N_ENTRY_COUNT,
-        "qmmTSplitKGateEntryCount": QMM_T_SPLITK_ENTRY_COUNT,
-        "gatherQmmGateEntryCount": GATHER_QMM_ENTRY_COUNT,
-        "qmvQuadGateEntryCount": QMV_QUAD_ENTRY_COUNT,
         "excludedEntries": {
             "kernels": list(EXCLUDED_KERNELS),
-            "count": UNIT_ENTRY_COUNT - covered,
-            "reason": "the gather_qmm_rhs matrix-matrix kernels are not gated yet",
+            "count": UNIT_ENTRY_COUNT - len(ENTRIES),
+            "reason": "the other quantized.metal kernels have their own gates",
         },
         "runtimeCoveredEntryCount": len(ENTRIES),
         "artifactCountByTarget": len(ENTRIES),
@@ -606,36 +579,21 @@ def test_current_mlx_quantized_qmv_unaligned_contract_is_exact():
 def test_quantized_qmv_unaligned_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "quantized_qmv_unaligned.current-tree.translation.json" in readme
-    assert len(ENTRIES) == 162 == len(set(ENTRIES)) == QMV_UNALIGNED_ENTRY_COUNT
+    assert len(ENTRIES) == 189 == len(set(ENTRIES))
     assert Counter(info["variant"] for info in INFO.values()) == {
-        "gather": 54,
-        "batch_1": 54,
-        "batch_0": 54,
+        "gather": 63,
+        "batch_1": 63,
+        "batch_0": 63,
     }
     assert ENTRIES[:3] == (
-        "affine_gather_qmv_float_gs_128_b_2",
-        "affine_qmv_float_gs_128_b_2_batch_1",
-        "affine_qmv_float_gs_128_b_2_batch_0",
+        "affine_qmv_float_gs_32_b_1_hgs_0_batch_0_pr_0_r_4",
+        "affine_qmv_float_gs_32_b_1_hgs_0_batch_1_pr_0_r_4",
+        "affine_gather_qmv_float_gs_32_b_1_hgs_0",
     )
-    assert ENTRIES[-1] == "affine_qmv_bfloat16_t_gs_32_b_8_batch_0"
-    assert not set(KERNELS.values()) & set(EXCLUDED_KERNELS)
+    assert ENTRIES[-1] == "affine_gather_qmv_bfloat16_t_gs_128_b_8_hgs_0"
+    assert not set(KERNELS) & set(EXCLUDED_KERNELS)
     assert not set(ENTRIES) & set(QMV_FAST_ENTRIES)
     assert set(CASES) == set(QMV_FAST_CASES) and set(SHAPES) == set(LAYOUTS)
-    assert (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + len(ENTRIES)
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-        + 108
-        == UNIT_ENTRY_COUNT
-    )
 
 
 def test_quantized_qmv_unaligned_shards_partition_the_entries(monkeypatch):
@@ -645,7 +603,7 @@ def test_quantized_qmv_unaligned_shards_partition_the_entries(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert [len(shard) for shard in shards] == [41, 41, 40, 40]
+    assert [len(shard) for shard in shards] == [48, 47, 47, 47]
     for shard in shards:
         counts = Counter(INFO[entry]["variant"] for entry in shard)
         assert set(counts) == set(VARIANTS)
@@ -660,22 +618,24 @@ def test_quantized_qmv_unaligned_cases_follow_mlx_dispatch(entry):
     info = INFO[entry]
     geometry = _geometry(info["bits"], info["groupSize"])
     fast = _qmv_fast_geometry(info["bits"], info["groupSize"])
-    # qmv_fast_impl's K step, and qmv_impl's packs_per_thread = 1.
-    assert geometry["fastAlignment"] == fast["blockSize"]
-    assert geometry["blockSize"] * (1 if info["bits"] == 2 else 2) == fast["blockSize"]
+    # qmv_fast_k_alignment, and qmv_impl's packs_per_thread = 1.
+    assert geometry["fastAlignment"] == fast["kAlignment"]
+    assert geometry["blockSize"] * (1 if info["bits"] == 2 else 2) == fast["kAlignment"]
     for case in CASES[info["variant"]]:
         data = _case_data(entry, case)
         layout = data["layout"]
         m, n, k = layout["M"], layout["N"], layout["K"]
         batches = len(layout["batches"])
         assert (m, n) == SHAPES[case][:2] and k % info["groupSize"] == 0
-        # Not qmv_fast: N % bn != 0 or K % qmv_fast_k_alignment(bits) != 0.
-        assert n % ROWS_PER_GROUP or k % geometry["fastAlignment"]
         if info["variant"] != "gather":
-            # dispatch_qmv's qmv_quad route, and _batch_1 exactly when B > 1.
-            assert k not in QUAD_K or info["bits"] in (3, 5, 6)
+            # Not qmv_fast: K % qmv_fast_k_alignment(bits) != 0; not
+            # dispatch_qmv's qmv_quad route; _batch_1 exactly when B > 1.
+            assert k % geometry["fastAlignment"]
+            assert not _quad(info, k)
             assert (batches > 1) == (info["variant"] == "batch_1")
         else:
+            # Not gather_qmv_fast: N % bn != 0 or K off the alignment.
+            assert n % ROWS_PER_GROUP or k % geometry["fastAlignment"]
             # gather_qmm_rhs needs B >= 16; M < 4 keeps gather_qmm away.
             assert batches < 16 and m < 4
         assert data["grid"] == (m, -(-n // ROWS_PER_GROUP), batches)
@@ -758,8 +718,8 @@ def test_quantized_qmv_unaligned_mutations_apply_where_they_are_defects():
         for mutation in MUTATIONS
         if not _mutation_applies(entry, mutation)
     )
-    # 54 unbatched entries, and 2 widths x 3 types x 3 variants at group 128.
-    assert skipped == {"batch": 54, "scale-step": 18}
+    # 63 unbatched entries, and 2 widths x 3 types x 3 variants at group 128.
+    assert skipped == {"batch": 63, "scale-step": 18}
 
 
 def test_quantized_qmv_unaligned_moved_rows_follow_the_tiles():
@@ -862,31 +822,9 @@ def current_mlx():
     for header, digest in {**QMV_HEADERS, HOST_SOURCE: HOST_SHA256}.items():
         assert hashlib.sha256((root / header).read_bytes()).hexdigest() == digest
     # ENTRIES follow quantized.metal's own instantiation macros.
-    text = source.decode("utf-8")
-    single = re.findall(
-        r"instantiate_quantized\((\w+),",
-        _macro(text, "instantiate_quantized_all_single"),
-    )
-    assert single.index("affine_gather_qmv") == 3
-    batched = re.findall(
-        r"instantiate_quantized_batched_wrap\((\w+),",
-        _macro(text, "instantiate_quantized_all_batched"),
-    )
-    assert batched[1] == "affine_qmv"
-    wrap = _macro(text, "instantiate_quantized_batched_wrap")
-    assert re.findall(r"bits, (\d)\)", wrap) == ["1", "0"]
-    types = _macro(text, "instantiate_quantized_types")
-    assert re.findall(r"instantiate_quantized_funcs\((\w+),", types) == [
-        itype for itype, _ in DTYPES
-    ]
-    groups = _macro(text, "instantiate_quantized_groups")
-    assert re.findall(r"instantiate_quantized_types\((\d+),", groups) == [
-        str(size) for size in GROUP_SIZES
-    ]
-    widths = _macro(text, "instantiate_quantized_all")
-    assert re.findall(r"instantiate_quantized_groups\((\d+)\)", widths) == [
-        str(bits) for bits in BITS
-    ]
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )
@@ -917,9 +855,10 @@ def current_mlx():
         "int bk = 32;",
         "MTL::Size group_dims(bk, 2, 1);",
         "MTL::Size grid_dims(M, (N + bn - 1) / bn, B);",
+        "bool fast = (K % qmv_fast_k_alignment(bits) == 0);",
         "bool fast = N % bn == 0 && K % qmv_fast_k_alignment(bits) == 0;",
         "return get_pack_factor(bits, 32) * (bits == 2 ? 1 : 2) * 32;",
-        "if ((K == 128 || K == 64) && is_power_of_2(bits) && !global_scale) {",
+        "if ((K == 128 || (K == 64 && bits >= 2)) && is_power_of_2(bits) &&",
         "if (M >= 2 && use_qmv_wide(mode, d) && !global_scale) {",
         'mode + (fast ? "_gather_qmv_fast_" : "_gather_qmv_"),',
         'B > 1 ? "_batch_1" : "_batch_0"',
