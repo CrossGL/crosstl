@@ -46,9 +46,15 @@ from .generic_pointer_spaces import (
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import generic_struct_specialized_fields
+from .metal_argument_tables import assign_metal_argument_tables
 from .metal_combined_samplers import bind_combined_samplers
 from .metal_double_refusal import refuse_metal_double_values
 from .metal_draw_base_indices import offset_metal_draw_base_indices
+from .metal_fragment_interlock import (
+    canonicalize_rasterizer_ordered_types,
+    lower_metal_fragment_interlocks,
+)
+from .metal_interpolation_qualifiers import metal_interpolation_qualifier
 from .metal_invariant_position import metal_invariant_attribute_suffix
 from .metal_keyword_identifiers import (
     rename_metal_keyword_members,
@@ -56,13 +62,22 @@ from .metal_keyword_identifiers import (
 )
 from .metal_library_functions import rename_msl_library_functions
 from .metal_namespace_names import rename_metal_namespace_names
+from .metal_post_tessellation import lower_metal_post_tessellation
+from .metal_reported_hits import lower_metal_reported_hits
+from .metal_runtime_texture_arrays import lower_runtime_texture_arrays
 from .metal_safe_math import metal_safe_math_requested
+from .metal_shadowed_storage import rename_metal_shadowing_declarations
 from .metal_specialization_constants import (
     metal_function_constant_type_refusal,
     render_metal_specialization_constant,
     render_metal_specialization_macro,
 )
-from .metal_stage_input_builtins import split_metal_stage_input_builtins
+from .metal_stage_input_builtins import (
+    lower_metal_helper_invocation_reads,
+    split_metal_stage_input_builtins,
+)
+from .metal_typed_buffers import lower_metal_typed_buffers
+from .metal_union_abi import NATIVE_UNION_ABIS, verify_foreign_union_layout
 from .metal_vertex_input_builtins import refuse_unbound_metal_vertex_inputs
 from .pointer_reinterpret import (
     crossgl_literal_positive_integer,
@@ -391,6 +406,7 @@ class MetalProgramEntryMixin:
         """The program ``render_program`` renders, with the Metal rewrites applied, and its stage."""
         target_stage = requested_stage_name(target_stage)
         ast = fold_workgroup_size_extents(ast, "Metal", self.refuse_lowering)
+        ast = canonicalize_rasterizer_ordered_types(ast)
         ast = lower_constant_buffer_resources(
             ast,
             lambda name: self.refuse_lowering(
@@ -399,20 +415,28 @@ class MetalProgramEntryMixin:
             ),
         )
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
+        ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        ast = lower_runtime_texture_arrays(ast)
         ast = canonicalize_separate_textures(ast, "Metal", depth_for_compares=True)
         ast = bind_combined_samplers(ast)
         validate_pointer_reinterpretation_target(ast, "metal")
         validate_recursion_free(ast, "metal")
         self.validate_supported_stage_types(ast, target_stage)
+        ast = lower_metal_fragment_interlocks(ast)
         ast = rename_metal_keyword_members(ast)
         ast = self.rename_metal_reserved_program_identifiers(ast)
         ast = rename_msl_library_functions(ast)
         ast = rename_metal_namespace_names(ast)
         ast = rename_metal_keyword_parameters(ast)
+        ast = lower_metal_post_tessellation(ast, self)
+        ast = assign_metal_argument_tables(ast, self)
+        ast = rename_metal_shadowing_declarations(ast, self)
         refuse_unbound_metal_vertex_inputs(ast, self)
         ast = split_metal_stage_input_builtins(ast, self)
+        ast = lower_metal_helper_invocation_reads(ast, self.refuse_lowering)
         ast = offset_metal_draw_base_indices(ast, self)
+        ast = lower_metal_reported_hits(ast, self.refuse_lowering)
         return ast, target_stage
 
     def collect_metal_atomic_fence_calls(self, ast):
@@ -870,11 +894,11 @@ class MetalProgramEntryMixin:
                 "byte-order-unsupported",
                 f"byte order '{byte_order or '<missing>'}' is not a Metal ABI contract",
             )
-        if source_abi not in {"metal", "msl"}:
+        if not source_abi:
             raise self.metal_union_layout_error(
                 node,
                 "source-abi-unsupported",
-                f"source ABI '{source_abi or '<missing>'}' cannot be reconstructed natively",
+                "source ABI '<missing>' cannot be reconstructed natively",
             )
 
         member_layouts = {}
@@ -935,13 +959,17 @@ class MetalProgramEntryMixin:
                 "empty-union-unsupported",
                 "at least one instance member is required",
             )
-        return {
+        contract = {
             "size": size,
             "alignment": alignment,
             "byte_order": byte_order,
             "source_abi": source_abi,
             "members": member_layouts,
         }
+        if source_abi not in NATIVE_UNION_ABIS:
+            # Another language's C++ union is the same union when Metal lays it out the same (metal_union_abi).
+            verify_foreign_union_layout(self, node, contract)
+        return contract
 
     def is_metal_argument_buffer_global(self, node):
         attributes = getattr(node, "attributes", []) or []
@@ -1046,10 +1074,10 @@ class MetalProgramEntryMixin:
         ) + metal_invariant_attribute_suffix(self, node)
 
     def metal_interpolation_only_suffix(self, node):
-        for attr in getattr(node, "attributes", []) or []:
-            interpolation = self.metal_interpolation_attribute_name(attr)
-            if interpolation is not None:
-                return f" [[{interpolation}]]"
+        # The mode and sampling attributes combine into one Metal attribute (metal_interpolation_qualifiers.py).
+        interpolation = metal_interpolation_qualifier(node)
+        if interpolation is not None:
+            return f" [[{interpolation}]]"
         implied = self.metal_semantic_implied_interpolation_attribute(node)
         if implied is not None:
             return f" [[{implied}]]"

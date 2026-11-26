@@ -257,6 +257,37 @@ def test_hlsl_entry_discovery():
     )
 
 
+PRINTF_VERTEX_HLSL = """float4 main(float4 position : POSITION) : SV_Position {
+    // printf reports the position in a debug build.
+    printf("Position = %v4f", position);
+    return position;
+}
+"""
+
+
+def test_printf_intrinsic_detection_ignores_declared_functions_and_comments():
+    assert checks.calls_printf_intrinsic(PRINTF_VERTEX_HLSL)
+    assert checks.calls_printf_intrinsic('uint f(uint v) { return printf("%u", v); }')
+    declared = "void printf(uint v) {}\nvoid f() { printf(1u); }"
+    assert not checks.calls_printf_intrinsic(declared)
+    assert not checks.calls_printf_intrinsic("// printf(1u);\nvoid f() {}")
+
+
+def test_hlsl_printf_artifacts_are_checked_as_spirv(tmp_path):
+    if not checks.tool("dxc").available:
+        pytest.skip(checks.tool("dxc").reason)
+    printing = tmp_path / "printing.hlsl"
+    printing.write_text(PRINTF_VERTEX_HLSL)
+    plain = tmp_path / "plain.hlsl"
+    plain.write_text(PRINTF_VERTEX_HLSL.replace("printf(", "(void)("))
+
+    verdict = checks.check(printing, "hlsl", ("vertex",))
+    assert verdict["verdict"] == "accepted", verdict["log"]
+    assert "-spirv" in verdict["commands"][0].split()
+    dxil = checks.check(plain, "hlsl", ("vertex",))
+    assert "-spirv" not in dxil["commands"][0].split()
+
+
 def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V generation; every other stage keeps the
     # OpenGL rules.
@@ -413,8 +444,20 @@ def test_latency_counts_timeouts_at_the_limit_and_checks_budgets():
         "Latency budget exceeded"
     )
     assert run.check_budgets(summary, {"p95Seconds": {}})[0].startswith(
-        "No wall latency budget"
+        "No wall p95 latency budget"
     )
+    # The median and the maximum have budgets of their own; the timed-out cell is the maximum.
+    assert summary["latency"]["metal"]["p50Seconds"] == 0.5
+    assert run.check_budgets(summary, {"p50Seconds": {"metal": 0.5}}) == []
+    assert run.check_budgets(summary, {"p50Seconds": {"metal": 0.4}}) == [
+        "Latency budget exceeded for metal: wall p50 0.5 s > 0.4 s"
+    ]
+    assert run.check_budgets(summary, {"maxSeconds": {"metal": 10}}) == [
+        "Latency budget exceeded for metal: wall max 300 s > 10 s"
+    ]
+    assert run.check_budgets(summary, {"maxSeconds": {}}) == [
+        "No wall max latency budget for source language metal"
+    ]
     # CPU time is charged the limit for the timed-out cell as well, and has its own budget.
     assert summary["latency"]["metal"]["p95CpuSeconds"] == 300
     assert run.check_budgets(summary, {"p95CpuSeconds": {"metal": 1}})[0].startswith(
@@ -425,7 +468,13 @@ def test_latency_counts_timeouts_at_the_limit_and_checks_budgets():
 def test_committed_budgets_and_scoreboards_match_the_manifest():
     budgets = json.loads(run.BUDGETS.read_text())
     assert budgets["timeoutSeconds"] > 0
-    assert set(budgets["p95Seconds"]) == set(manifest.LANGUAGES)
+    for key, _kind, _statistic in run.LATENCY_BUDGETS:
+        assert set(budgets[key]) == set(manifest.LANGUAGES), key
+    # A source language that every target translates within the translation-time goal keeps that goal as its
+    # budget: a median of 0.5 s and no translation over 10 s.
+    for language in ("glsl", "hlsl", "spirv"):
+        assert budgets["p50Seconds"][language] <= 0.5
+        assert budgets["maxSeconds"][language] <= 10
     data = load()
     for path in sorted(run.SCOREBOARDS.glob("*.json")):
         board = json.loads(path.read_text())

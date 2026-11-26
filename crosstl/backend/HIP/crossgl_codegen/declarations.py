@@ -4,11 +4,9 @@ import re
 
 from crosstl.translator.refusals import HipSourceRefusal
 
+from ...CUDA.array_extents import integral_constant_declaration_value
 from ...CUDA.local_memory_spaces import crossgl_zero_value
-from ...device_globals import (
-    device_memory_declaration,
-    is_device_memory,
-)
+from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
 from ..HipAst import (
     CastNode,
@@ -30,7 +28,7 @@ class HipDeclarationMixin:
         if self.is_nonconst_record_reference_type(
             raw_type, referenced_record_definition
         ):
-            if self.record_contains_union_storage(referenced_record_definition):
+            if self.record_contains_tracked_union_storage(referenced_record_definition):
                 feature = (
                     "union indirect object access through non-const record "
                     "reference alias/writeback"
@@ -87,6 +85,9 @@ class HipDeclarationMixin:
         if output_name != raw_name:
             self.register_unique_ptr_name(output_name, raw_type)
             self.register_variable_type(output_name, var_type)
+        self.integer_constants.declare(
+            raw_name, integral_constant_declaration_value(node, self.integer_constants)
+        )
         if "__shared__" in qualifiers:
             if getattr(node, "is_dynamic_shared_memory", False):
                 self.emit(
@@ -128,6 +129,15 @@ class HipDeclarationMixin:
                 )
             return
 
+        surface = (
+            self.surface_global_declaration(var_type, raw_name, output_name)
+            if self.namespace_scope_variable and not getattr(node, "value", None)
+            else None
+        )
+        if surface is not None:
+            self.emit(surface)
+            return
+
         if (
             self.namespace_scope_variable
             and is_device_memory(node)
@@ -138,8 +148,7 @@ class HipDeclarationMixin:
                 node,
                 output_name,
                 var_type,
-                self.global_resource_binding_for(node),
-                "HIP",
+                lambda: self.global_resource_binding_for(node),
             )
             if declaration is not None:
                 if "__managed__" in qualifiers:

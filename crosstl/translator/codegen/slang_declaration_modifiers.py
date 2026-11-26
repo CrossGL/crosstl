@@ -18,6 +18,7 @@ The other attributes in :data:`SLANG_DECLARATION_METADATA_ATTRIBUTES` never name
 - GLSL ``invariant`` has no HLSL or Slang spelling; the DirectX generator drops it in the same way.
 - ``buffer_layout`` is the layout contract the buffer planners read.
 - ``hlsl_program_constant`` and ``source_resource`` record where a declaration came from.
+- ``rasterizer_ordered`` selects a resource's ``RasterizerOrdered*`` type (``slang_rasterizer_order.py``).
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ SLANG_DECLARATION_METADATA_ATTRIBUTES = frozenset(
         "buffer_layout",
         "hlsl_program_constant",
         "source_resource",
+        "rasterizer_ordered",
     }
 )
 
@@ -145,5 +147,13 @@ def slang_packoffset_suffix(codegen, member) -> str:
         arguments = getattr(attr, "arguments", None) or getattr(attr, "args", None)
         if not arguments:
             continue
-        return f" : packoffset({codegen.attribute_value_to_string(arguments[0])})"
+        return f" : packoffset({_packoffset_register(codegen, arguments[0])})"
     return ""
+
+
+def _packoffset_register(codegen, value) -> str:
+    """``c1`` or ``c0.y``: the CrossGL parser reads a component register as a member access."""
+    member = getattr(value, "member", None)
+    if isinstance(member, str) and getattr(value, "object", None) is not None:
+        return f"{_packoffset_register(codegen, value.object)}.{member}"
+    return codegen.attribute_value_to_string(value)

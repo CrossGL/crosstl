@@ -92,6 +92,17 @@ METAL_ELEMENT_SUFFIXES = {1: ".x", 2: ".xy", 3: ".xyz", 4: ""}
 # names; the layout tables use the Metal ``long``/``ulong`` keywords, which
 # name the same types.
 METAL_SCALAR_ALIASES = {"int64_t": "long", "uint64_t": "ulong"}
+# The type a scalar member is declared with. 64-bit integers take their
+# fixed-width names, as the rest of the Metal output spells them.
+METAL_SCALAR_MEMBER_TYPES = {
+    "bool": "uint",
+    "int": "int",
+    "uint": "uint",
+    "float": "float",
+    "double": "double",
+    "long": "int64_t",
+    "ulong": "uint64_t",
+}
 
 
 @dataclass
@@ -188,6 +199,37 @@ class MetalHlslBufferLayouts:
         # Definitions of the register-word storage structs of matrices and
         # trimmed arrays, with their helpers, by struct name.
         self.matrix_storages: Dict[str, str] = {}
+        # ``(vector_words, row_major, scalar)`` of each matrix those structs hold, by struct name.
+        self.matrix_word_layouts: Dict[str, Tuple[int, bool, str]] = {}
+
+    def add_matrix_storage(
+        self, name, scalar, columns, rows, words, row_major, vector_words=4
+    ):
+        """Define the register-word struct ``name`` of one matrix shape once."""
+        if name not in self.matrix_storages:
+            self.matrix_storages[name] = metal_matrix_storage_definition(
+                name, scalar, columns, rows, words, row_major, vector_words
+            )
+            self.matrix_word_layouts[name] = (vector_words, row_major, scalar)
+
+    def matrix_element_word(self, name, column, row):
+        """``(index, write_conversion)`` of the word holding element ``[column][row]`` of matrix storage ``name``.
+
+        ``column`` and ``row`` are Metal expressions. The word is the element itself, so a store or an update
+        of one element writes it in place, as the storage's ``_store`` helper would place it.
+        """
+        layout = self.matrix_word_layouts.get(name)
+        if layout is None:
+            return None
+        vector_words, row_major, scalar = layout
+        major, minor = (row, column) if row_major else (column, row)
+        if re.fullmatch(r"\d+[uU]?", major) and re.fullmatch(r"\d+[uU]?", minor):
+            index = str(
+                vector_words * int(major.rstrip("uU")) + int(minor.rstrip("uU"))
+            )
+        else:
+            index = f"{vector_words} * ({major}) + ({minor})"
+        return index, "uint" if scalar == "bool" else None
 
     def storage_definitions(self, plan):
         """Definitions of the matrix storage that the members of ``plan`` use.
@@ -403,7 +445,8 @@ class MetalHlslBufferLayouts:
         """``(type, size, alignment, read, write, nested_struct)`` for one value."""
         kind = layout_type.kind
         if kind == "scalar":
-            storage, size = METAL_SCALAR_STORAGE[layout_type.scalar]
+            _, size = METAL_SCALAR_STORAGE[layout_type.scalar]
+            storage = METAL_SCALAR_MEMBER_TYPES[layout_type.scalar]
             read = "bool" if layout_type.scalar == "bool" else None
             return storage, size, size, read, None, None
         if kind == "vector":
@@ -445,11 +488,13 @@ class MetalHlslBufferLayouts:
             return self.nested_array_member_storage(placement, layout, following)
         if layout in REGISTER_LAYOUTS and element.kind in ("scalar", "vector"):
             storage, size = METAL_SCALAR_STORAGE[element.scalar]
-            if size != 4:
-                raise HlslLayoutError(
-                    f"64-bit scalar arrays in {label} buffers are not supported"
-                )
             width = element.components if element.kind == "vector" else 1
+            if size != 4:
+                if layout != STD140_LAYOUT or element.scalar == "double":
+                    raise HlslLayoutError(
+                        f"64-bit scalar arrays in {label} buffers are not supported"
+                    )
+                return self.std140_wide_array_storage(placement, storage, width)
             if (
                 layout == HLSL_CBUFFER_LAYOUT
                 and following is not None
@@ -496,6 +541,28 @@ class MetalHlslBufferLayouts:
             read_conversion=read,
             write_conversion=write,
             nested_struct=nested,
+        )
+
+    @staticmethod
+    def std140_wide_array_storage(placement, storage, width):
+        """Storage of a std140 array of 64-bit integer scalars or vectors.
+
+        std140 rounds the stride of every array up to a ``vec4``'s 16 bytes, so a 64-bit scalar or two-component
+        element takes 16 bytes and a three- or four-component one 32, aligned alike (GLSL 4.60 section 7.6.2.2,
+        rules 1 to 4). ``long2`` and ``long4`` have exactly those sizes and alignments in Metal (MSL 3.2 table 2.4),
+        and a read selects the element's components.
+        """
+        lanes = 2 if width <= 2 else 4
+        stride = 8 * lanes
+        count = placement.layout_type.count
+        return MetalLayoutMember(
+            name=placement.name,
+            offset=placement.offset,
+            storage_type=f"{storage}{lanes}",
+            array_count=count,
+            size=stride * count,
+            alignment=stride,
+            element_suffix={1: ".x", 3: ".xyz"}.get(width, ""),
         )
 
     def nested_array_member_storage(self, placement, layout, following):
@@ -590,10 +657,7 @@ class MetalHlslBufferLayouts:
         if padded:
             name += "_padded"
         words = 4 * registers if padded else 4 * (registers - 1) + components
-        if name not in self.matrix_storages:
-            self.matrix_storages[name] = metal_matrix_storage_definition(
-                name, scalar, columns, rows, words, row_major
-            )
+        self.add_matrix_storage(name, scalar, columns, rows, words, row_major)
         return name, 4 * words, 4, f"{name}_load", f"{name}_store", None
 
     def block_array_element_storage(self, layout_type, layout):
@@ -648,10 +712,9 @@ class MetalHlslBufferLayouts:
         if row_major:
             name += "_row_major"
         words = components * registers
-        if name not in self.matrix_storages:
-            self.matrix_storages[name] = metal_matrix_storage_definition(
-                name, scalar, columns, rows, words, row_major, vector_words=components
-            )
+        self.add_matrix_storage(
+            name, scalar, columns, rows, words, row_major, vector_words=components
+        )
         return name, 4 * words, 4, f"{name}_load", f"{name}_store", None
 
     def structured_matrix_storage(self, layout_type):
@@ -674,10 +737,9 @@ class MetalHlslBufferLayouts:
         if row_major:
             name += "_row_major"
         words = components * registers
-        if name not in self.matrix_storages:
-            self.matrix_storages[name] = metal_matrix_storage_definition(
-                name, scalar, columns, rows, words, row_major, vector_words=components
-            )
+        self.add_matrix_storage(
+            name, scalar, columns, rows, words, row_major, vector_words=components
+        )
         return name, 4 * words, 4, f"{name}_load", f"{name}_store", None
 
     def plan_cbuffer(self, name, members, layout=HLSL_CBUFFER_LAYOUT):

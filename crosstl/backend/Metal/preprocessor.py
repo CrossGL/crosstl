@@ -16,6 +16,7 @@ from .alias_template_types import (
     fold_expression_decltypes,
 )
 from .array_element_receivers import array_element_receiver_end, array_rank_at
+from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .class_argument_precedence import class_identity_template_outranks
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
@@ -43,10 +44,19 @@ from .integral_constant_tags import (
 )
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
+from .method_struct_carriers import (
+    lower_late_member_functions,
+    method_struct_template_names,
+)
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
 from .overload_precedence import exact_template_outranks
+from .pending_receiver_structs import (
+    deferred_receiver_structs,
+    final_member_lowering,
+    reset_deferred_receiver_structs,
+)
 from .pointer_conversions import pointer_conversion_type
 from .preprocessing.access_type_inference import MetalAccessTypeInferenceMixin
 from .preprocessing.call_rewriting import MetalCallRewriteMixin
@@ -120,6 +130,7 @@ from .preprocessing.template_struct_arguments import MetalTemplateStructArgument
 from .preprocessing.temporary_functors import MetalTemporaryFunctorMixin
 from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
+from .reference_binding import member_call_result
 from .return_type_enablers import fold_concrete_enablers
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
@@ -128,7 +139,11 @@ from .simd_group_template_overloads import (
 )
 from .source_analysis_cache import SourceAnalysisCache
 from .specialized_member_types import specialized_member_type_template_names
-from .static_member_constants import materialized_struct_for_template_id
+from .static_member_constants import (
+    materialized_struct_for_template_id,
+    static_member_constant_substituter,
+)
+from .struct_homonyms import distinct_struct_homonyms
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
@@ -296,6 +311,7 @@ class MetalPreprocessor(
         self._const_for_loop_contract_verified = False
         self._const_for_loop_expansion_work = 0
         self._fail_closed_static_assertions = False
+        reset_deferred_receiver_structs(self)
         self._static_constexpr_helper_values = {}
         self._static_constexpr_helper_resolution_stack = []
         self._source_analysis_cache: SourceAnalysisCache[_MetalSourceAnalysis] = (
@@ -350,11 +366,13 @@ class MetalPreprocessor(
         self._const_for_loop_contract_verified = False
         self._const_for_loop_expansion_work = 0
         self._fail_closed_static_assertions = False
+        reset_deferred_receiver_structs(self)
         self._static_constexpr_helper_values = {}
         self._static_constexpr_helper_resolution_stack = []
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
         processed = self._canonicalize_metal_library_matrix_typedefs(processed)
+        processed = distinct_struct_homonyms(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -370,6 +388,9 @@ class MetalPreprocessor(
                 )
         self._configure_inferred_bitcast_ownership(processed)
         self._configure_integral_constant_contracts(processed)
+        # Generic-lambda callbacks of a Boolean dispatch helper become their two
+        # instantiations, so `p.value` is a constant for the passes below.
+        processed = expand_bool_dispatch_callbacks(self, processed)
         # Assertions over constexpr aggregates and operators, such as MLX's
         # `(complex_t<half>{1, 2} * complex_t<half>{3, 4}).real == -5`, are decided while the struct templates and
         # their operators are still spelled as in the source, as template materialization decides them; an
@@ -400,7 +421,15 @@ class MetalPreprocessor(
             self._materialize_explicit_template_struct_instantiations,
             MetalStructMethodError,
         )
+        lowered_source = processed
         processed = self._materialize_explicit_template_function_calls(processed)
+        if processed != lowered_source:
+            # A function template first called from a lowered member function (`combine<T, Op<T>>` in a member
+            # template) is instantiated only now; its body spells struct templates with the bound arguments
+            # (`apply_helper<uint, Add_uint> helper;`), which the late member lowering below needs as structs.
+            processed = self._materialize_explicit_template_struct_instantiations(
+                processed
+            )
         # This source reaches the CrossGL generic path, which cannot defer a SIMD-group
         # overload to each instantiation; the project materializer binds its own.
         constrained_source = processed
@@ -413,6 +442,12 @@ class MetalPreprocessor(
             processed = self._materialize_explicit_template_struct_instantiations(
                 processed
             )
+        if processed != constrained_source or deferred_receiver_structs(self):
+            # A carrier body that names a functor struct template (`Less<T> op; op(a, b)`) spells it concretely
+            # only now, and a struct a pending template call needed has kept its members until now
+            # (pending_receiver_structs.py); member lowering lowers both.
+            with final_member_lowering(self):
+                processed = lower_late_member_functions(self, processed)
         processed = self._prune_unreferenced_materialized_function_templates(processed)
         # A constrained overload nothing calls would reach CrossGL without its constraint.
         processed = prune_unreferenced_constrained_templates(self, processed)
@@ -487,10 +522,13 @@ class MetalPreprocessor(
             or (simd_group_overloads and overloads_simd_group_function(template))
         ]
         # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
-        # and so are templates that name a member type a specialization may redefine (specialized_member_types.py).
-        dependent_results = dependent_result_template_names(
-            self, code, templates
-        ) | specialized_member_type_template_names(self, code, templates)
+        # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
+        # or a struct template with member functions at their own arguments (method_struct_carriers.py).
+        dependent_results = (
+            dependent_result_template_names(self, code, templates)
+            | specialized_member_type_template_names(self, code, templates)
+            | method_struct_template_names(self, code, templates)
+        )
         if not constrained and not dependent_results:
             return code
 
@@ -1904,6 +1942,8 @@ class MetalPreprocessor(
             if struct_type is None:
                 if self._receiver_has_builtin_member_type_at(
                     code, ident, ident_start, receiver_declaration
+                ) or self._receiver_member_typedef_names_library_type(
+                    receiver_declaration, field_structs_by_name
                 ):
                     return None
                 arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
@@ -2435,6 +2475,13 @@ class MetalPreprocessor(
         if known_member_call is not None:
             return known_member_call
 
+        # `receiver.method(args)` on a tracked struct (reference_binding.py).
+        receiver_call = member_call_result(
+            self, expr, local_variable_types, structs_by_name
+        )
+        if receiver_call is not None:
+            return receiver_call[0]
+
         # A call to a source function whose declarations agree on one return type.
         call_result = infer_call_result_type(
             self, expr, self._call_result_scope, local_variable_types, structs_by_name
@@ -2755,6 +2802,10 @@ class MetalPreprocessor(
             local_type_aliases,
             constexpr_functions,
             include_file_scope=True,
+            # `constexpr short TM = Tile::kRows;` is a constant expression too.
+            static_member_constants=static_member_constant_substituter(
+                self, concrete_structs
+            ),
         )
         resolved_calls: List[Tuple[str, List[str], Tuple[int, int]]] = []
         for function_name, template_arguments, span in calls:
@@ -3429,6 +3480,7 @@ class MetalPreprocessor(
                 matching_partials: List[Tuple[_MetalTemplateStruct, Dict[str, str]]] = (
                     []
                 )
+                matching_patterns: List[List[str]] = []
                 has_unmaterializable_partial = False
                 for (
                     partial_template,
@@ -3464,8 +3516,14 @@ class MetalPreprocessor(
                         has_unmaterializable_partial = True
                     else:
                         matching_partials.append((partial_template, bindings))
-                self._require_unique_constrained_struct_partial(
-                    ident, resolved_arguments, matching_partials
+                        matching_patterns.append(canonical_specialization_arguments)
+                matching_partials = self._most_specialized_struct_partials(
+                    ident,
+                    resolved_arguments,
+                    matching_partials,
+                    matching_patterns,
+                    code=code,
+                    position=i,
                 )
                 if matching_partials or has_unmaterializable_partial:
                     resolved_constraint = len(matching_partials) == 1 and any(

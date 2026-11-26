@@ -25,8 +25,10 @@ from . import (
     integer_cases,
     libm_cases,
     pack_cases,
+    power_cases,
     rounding_cases,
     warp_cases,
+    workgroup_cases,
 )
 
 CASES_DIR = Path(__file__).resolve().parent / "cases"
@@ -1035,6 +1037,15 @@ def o_buffer_helper_parameters(inp):
     return np.array(out, dtype=np.int32)
 
 
+def o_workgroup_uniform_load(inp):
+    """Per 64-invocation workgroup: ``tile[63]``, the sum of the inputs, ``cells[2].w[1]`` and the rewritten ``tile[0]``."""
+    out = []
+    for group in inp.astype(np.int64).reshape(-1, 64):
+        loads = [group[63], group.sum(), group[2] + 2, group[0] * 2 + 1]
+        out.extend(loads * 64)
+    return np.array(out, dtype=np.int32)
+
+
 def _width_check(inp, out, group=64, divergent=False):
     """Parametric oracle for SIMD/wave reductions: the reported width w must be uniform and every lane's sum must
     equal the sum over its SIMD-group (consecutive chunks of w threads within each threadgroup); with
@@ -1058,6 +1069,74 @@ def _width_check(inp, out, group=64, divergent=False):
         else:
             want = x[g0:g1].sum()
         bad += int(out[i, 0] != want)
+    return bad == 0, {"width": int(w), "mismatches": bad, "n": len(x)}
+
+
+def _partition_check(inp, out, group=64):
+    """Oracle for GL_NV_shader_subgroup_partitioned over the partitions of the lanes whose keys ``x & 3`` agree.
+
+    Within each subgroup (consecutive chunks of the reported width w within each workgroup), the lanes whose inputs
+    agree in their low two bits form a partition. A reduction covers the lane's partition, an inclusive scan the
+    partition's lanes up to the lane and an exclusive one those below it; the exclusive max of the first lane is the
+    smallest int, the identity of max.
+    """
+    out = out.astype(np.int64).reshape(-1, 8)
+    widths = set(out[:, 7].tolist())
+    if len(widths) != 1:
+        return False, {"reason": f"non-uniform reported width {sorted(widths)[:5]}"}
+    w = widths.pop()
+    if w <= 0:
+        return False, {"reason": f"reported width {w}"}
+    x = inp.astype(np.int64)
+    bad = 0
+    for i in range(len(x)):
+        t0 = (i // group) * group
+        g0 = t0 + ((i - t0) // w) * w
+        g1 = min(g0 + w, t0 + group)
+        lanes = [j for j in range(g0, g1) if (x[j] & 3) == (x[i] & 3)]
+        part = [int(x[j]) for j in lanes]
+        below = [int(x[j]) for j in lanes if j < i]
+        upto = below + [int(x[i])]
+        xor = 0
+        for value in part:
+            xor ^= value
+        want = (
+            sum(part),
+            min(part),
+            max(part),
+            xor,
+            min(upto),
+            max(below) if below else -(2**31),
+            sum(upto),
+        )
+        bad += int(any(out[i, k] != want[k] for k in range(7)))
+    return bad == 0, {"width": int(w), "mismatches": bad, "n": len(x)}
+
+
+def _rotation_check(inp, out, group=64):
+    """Oracle for GL_KHR_shader_subgroup_rotate in subgroups of the reported width w within each workgroup.
+
+    Lane ``l`` of a subgroup reads lane ``(l + 3) % w`` for ``subgroupRotate(x, 3u)``, lane ``(l + w - 1) % w`` for
+    ``subgroupRotate(x, w - 1u)``, and lane ``(l & ~3) + ((l + 1) & 3)`` for ``subgroupClusteredRotate(x, 1u, 4u)``.
+    """
+    out = out.astype(np.int64).reshape(-1, 4)
+    widths = set(out[:, 3].tolist())
+    if len(widths) != 1:
+        return False, {"reason": f"non-uniform reported width {sorted(widths)[:5]}"}
+    w = widths.pop()
+    if w < 4 or w > group or w & (w - 1):
+        return False, {"reason": f"reported width {w}"}
+    x = inp.astype(np.int64)
+    bad = 0
+    for i in range(len(x)):
+        g0 = (i // w) * w
+        lane = i - g0
+        want = (
+            x[g0 + (lane + 3) % w],
+            x[g0 + (lane & ~3) + ((lane + 1) & 3)],
+            x[g0 + (lane + w - 1) % w],
+        )
+        bad += int(any(out[i, k] != want[k] for k in range(3)))
     return bad == 0, {"width": int(w), "mismatches": bad, "n": len(x)}
 
 
@@ -1515,6 +1594,16 @@ CASES = [
         np.float32,
         o_pow,
         compare="ulp:16",
+    ),
+    Case(
+        "x_integer_powers",
+        "H8",
+        "powi of binary32 scalars and vectors to int powers in [-9, 9], with zeros, infinities and a NaN",
+        "CrossGL powi: C17 F.10.4.4 for an integral exponent; repeated squaring bounded at 16 ulp, signed zeros",
+        power_cases.power_inputs(),
+        np.float32,
+        power_cases.power_reference,
+        compare="ulp:16+sign",
     ),
     Case(
         "u_sinf",
@@ -2162,6 +2251,30 @@ CASES = [
         threads=128,
     ),
     Case(
+        "x_workgroup_uniform_load",
+        "H13",
+        "workgroupUniformLoad of a shared array element, an atomically built sum and a structure member",
+        "CrossGL workgroupUniformLoad (WGSL workgroupUniformLoad): a workgroup barrier, the read every invocation of "
+        "the workgroup sees, and a barrier before any invocation writes the memory again",
+        SMALL,
+        np.int32,
+        o_workgroup_uniform_load,
+        threads=128,
+    ),
+    Case(
+        "x_workgroup_collectives",
+        "H13",
+        "Workgroup reductions, inclusive and exclusive scans, votes and a broadcast over int, uint, float and ivec2",
+        "CrossGL workgroup<Op>, workgroupInclusive<Op>, workgroupExclusive<Op>, workgroupAll, workgroupAny and "
+        "workgroupBroadcast (OpenCL C 3.0 section 6.15.15 work_group_* functions): every invocation of the "
+        "workgroup receives the combination in local invocation index order",
+        SMALL,
+        np.int32,
+        workgroup_cases.reference,
+        threads=128,
+        out_count=128 * workgroup_cases.RESULTS,
+    ),
+    Case(
         "x_bfloat16_arithmetic",
         "S13",
         "bfloat16 x * y, x + y and x - y, read as float and assigned to a float",
@@ -2207,6 +2320,30 @@ CASES = [
         out_count=256,
         check=lambda i, o: _width_check(i, o),
         readings=BOTH,
+    ),
+    Case(
+        "g_partitioned_waves",
+        "H13",
+        "partitioned add, min, max and xor reductions and min, max and add scans",
+        "GL_NV_shader_subgroup_partitioned: operations over the active lanes of the partition a ballot names",
+        SMALL,
+        np.int32,
+        None,
+        threads=128,
+        out_count=1024,
+        check=lambda i, o: _partition_check(i, o),
+    ),
+    Case(
+        "g_wave_rotations",
+        "H13",
+        "subgroup rotations over the subgroup and within clusters of four lanes",
+        "GL_KHR_shader_subgroup_rotate: lane (id + delta) mod the subgroup or cluster size",
+        SMALL,
+        np.int32,
+        None,
+        threads=128,
+        out_count=512,
+        check=lambda i, o: _rotation_check(i, o),
     ),
     Case(
         "m_simd_divergent",
@@ -2330,6 +2467,16 @@ CASES = [
         integer_cases.integer_pair_inputs(),
         np.uint32,
         integer_cases.extended_arithmetic_reference,
+    ),
+    Case(
+        "x_integer_combinatorics",
+        "integer",
+        "gcd, lcm, factorial, comb and perm of 8-, 16-, 32- and 64-bit integers, scalar and vector",
+        "CrossGL integer combinatorics: exact greatest common divisors, least common multiples, factorials, "
+        "binomial coefficients and permutation counts wherever the result fits the type",
+        integer_cases.combinatorics_inputs(),
+        np.uint32,
+        integer_cases.combinatorics_reference,
     ),
     Case(
         "s_extended_arithmetic",

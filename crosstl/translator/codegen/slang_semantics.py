@@ -7,8 +7,13 @@ from ..renames import renamed
 from ..semantics.builtin_names import is_crossgl_gl_builtin
 from .array_utils import split_array_type_suffix
 from .hlsl_image_formats import slang_image_format_prefix
+from .slang_conservative_depth import SLANG_DEPTH_SEMANTICS
 from .slang_exact_lookups import slang_semantic_spelling_is_valid
 from .slang_resource_memory import slang_resource_memory_prefix
+from .slang_view_shading_rate import (
+    SLANG_PRIMITIVE_SHADING_RATE_STAGES,
+    validate_slang_view_shading_rate_inputs,
+)
 
 
 class SlangSemanticsMixin:
@@ -437,8 +442,10 @@ class SlangSemanticsMixin:
             "gl_barycoordnoperspext",
             "gl_sampleid",
             "gl_samplemaskin",
+            "gl_shadingrateext",
             "gl_tesscoord",
             "gl_vertexid",
+            "gl_viewindex",
             "gl_workgroupid",
         }
         if lower_name in input_only_sources:
@@ -448,12 +455,14 @@ class SlangSemanticsMixin:
         mapped_upper = mapped_semantic.upper()
         if lower_name == "gl_position" or mapped_upper == "SV_POSITION":
             return "position"
-        if lower_name == "gl_fragdepth" or mapped_upper == "SV_DEPTH":
+        if lower_name == "gl_fragdepth" or mapped_upper in SLANG_DEPTH_SEMANTICS:
             return "depth"
         if lower_name == "gl_fragstencilrefext" or mapped_upper == "SV_STENCILREF":
             return "stencil_ref"
         if lower_name == "gl_samplemask" or mapped_upper == "SV_COVERAGE":
             return "coverage"
+        if lower_name == "gl_primitiveshadingrateext":
+            return "primitive_shading_rate"
         if lower_name == "gl_tesslevelouter" or mapped_upper == "SV_TESSFACTOR":
             return "tess_factor"
         if lower_name == "gl_tesslevelinner" or mapped_upper == "SV_INSIDETESSFACTOR":
@@ -492,6 +501,13 @@ class SlangSemanticsMixin:
             return False
         base_type, array_suffix = split_array_type_suffix(str(mapped_type))
         return not array_suffix and base_type == "float"
+
+    def is_slang_int_scalar_type(self, type_name):
+        mapped_type = self.convert_type(type_name)
+        if mapped_type is None:
+            return False
+        base_type, array_suffix = split_array_type_suffix(str(mapped_type))
+        return not array_suffix and base_type == "int"
 
     def is_slang_uint_scalar_type(self, type_name):
         mapped_type = self.convert_type(type_name)
@@ -546,6 +562,19 @@ class SlangSemanticsMixin:
                 "expected float type"
             )
 
+        if kind == "primitive_shading_rate":
+            if self.is_slang_int_scalar_type(
+                type_name
+            ) or self.is_slang_uint_scalar_type(type_name):
+                return
+            raise SlangRefusal(
+                f"Unsupported {semantic} {context} for Slang codegen; "
+                "expected int or uint type"
+            )
+        if kind == "stencil_ref" and self.is_slang_int_scalar_type(type_name):
+            # GLSL declares gl_FragStencilRefARB an int; slangc writes an int SV_StencilRef as the SPIR-V
+            # FragStencilRefEXT output, which takes a 32-bit integer of either signedness.
+            return
         if kind in {"coverage", "stencil_ref"} and not self.is_slang_uint_scalar_type(
             type_name
         ):
@@ -583,6 +612,7 @@ class SlangSemanticsMixin:
             "coverage": {"fragment"},
             "depth": {"fragment"},
             "stencil_ref": {"fragment"},
+            "primitive_shading_rate": SLANG_PRIMITIVE_SHADING_RATE_STAGES,
         }[kind]
         if shader_stage not in allowed_stages:
             allowed = ", ".join(sorted(allowed_stages))
@@ -684,8 +714,16 @@ class SlangSemanticsMixin:
             f"expected {expected_type} type"
         )
 
+    def slang_domain_location_type(self, function):
+        """SV_DomainLocation's type for a domain entry: float3 on a tri domain, float2 on quad and isoline."""
+        if function is None:
+            return "float3"
+        domain = self.normalized_slang_stage_attribute_argument(function, "domain")
+        domain = self.canonical_slang_tessellation_domain(domain) if domain else None
+        return "float2" if domain in {"quad", "isoline"} else "float3"
+
     def validate_slang_stage_parameter_semantics(
-        self, shader_type, parameters, stage_role=None
+        self, shader_type, parameters, stage_role=None, function=None
     ):
         if shader_type is None:
             return
@@ -693,6 +731,7 @@ class SlangSemanticsMixin:
         shader_stage = self.slang_shader_stage_name(shader_type)
         rules = self.slang_stage_input_semantic_rules().get(shader_stage, {})
         seen_system_semantics = {}
+        validate_slang_view_shading_rate_inputs(self, shader_type, parameters)
 
         for parameter in parameters or []:
             semantic = self.semantic_from_node(parameter)
@@ -721,6 +760,8 @@ class SlangSemanticsMixin:
             mapped_semantic = self.map_semantic(semantic, shader_type)
             mapped_upper = str(mapped_semantic).upper()
             expected_type = rules.get(mapped_upper)
+            if expected_type is not None and mapped_upper == "SV_DOMAINLOCATION":
+                expected_type = self.slang_domain_location_type(function)
             if expected_type is not None:
                 previous_name = seen_system_semantics.get(mapped_upper)
                 if previous_name is not None:

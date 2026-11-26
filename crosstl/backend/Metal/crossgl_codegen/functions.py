@@ -35,7 +35,10 @@ from ..MetalAst import (
     VectorConstructorNode,
     WhileNode,
 )
+from ..ordered_atomics import fenced_atomic_statement
+from ..pointer_return_handles import returns_whole_buffer_parameters
 from ..sparse_color import import_sparse_color_assignment
+from ..vote_masks import vote_mask_default_initializer
 
 
 class MetalFunctionMixin:
@@ -110,9 +113,9 @@ class MetalFunctionMixin:
         for child in self.iter_ast_children(node):
             self.collect_identifier_references(child, found)
 
-    def map_function_return_type(self, return_type, qualifiers=None):
+    def map_function_return_type(self, return_type, qualifiers=None, function=None):
         pointer_buffer_type = self.map_pointer_return_buffer_type(
-            return_type, qualifiers=qualifiers
+            return_type, qualifiers=qualifiers, function=function
         )
         if pointer_buffer_type:
             return pointer_buffer_type
@@ -121,7 +124,9 @@ class MetalFunctionMixin:
             return str(mapped_type).rstrip()[:-1].rstrip()
         return mapped_type
 
-    def map_pointer_return_buffer_type(self, return_type, qualifiers=None):
+    def map_pointer_return_buffer_type(
+        self, return_type, qualifiers=None, function=None
+    ):
         element_type = self.pointer_element_type(return_type)
         if not element_type:
             return None
@@ -143,6 +148,13 @@ class MetalFunctionMixin:
         if qualifier_names & {"thread", "threadgroup"}:
             const = "const " if "const" in qualifier_names else ""
             space = "threadgroup" if "threadgroup" in qualifier_names else "thread"
+            return f"{const}{space} {self.map_type(element_type)}*"
+        if function is not None and not returns_whole_buffer_parameters(
+            function, self.iter_ast_children
+        ):
+            # A buffer handle carries no offset: a function returning an interior pointer keeps its pointer type.
+            const = "const " if "const" in qualifier_names else ""
+            space = "constant" if "constant" in qualifier_names else "device"
             return f"{const}{space} {self.map_type(element_type)}*"
         buffer_type = (
             "StructuredBuffer"
@@ -462,6 +474,10 @@ class MetalFunctionMixin:
         code = ""
         for stmt in body:
             code += "    " * indent
+            fenced_atomic = fenced_atomic_statement(self, stmt, indent, is_main)
+            if fenced_atomic is not None:
+                code += fenced_atomic
+                continue
             if isinstance(stmt, TypeAliasNode):
                 # Register a block-local ``using`` or ``typedef`` so later
                 # declarations and expressions resolve it in lexical order. The
@@ -504,9 +520,9 @@ class MetalFunctionMixin:
                     code += f"const {decl} = sampler();\n"
                     continue
                 if not getattr(stmt, "is_metal_constructor_storage", False):
-                    initializer = self.generate_default_constructor_initializer(
-                        stmt, is_main
-                    )
+                    initializer = vote_mask_default_initializer(
+                        self, stmt
+                    ) or self.generate_default_constructor_initializer(stmt, is_main)
                     if initializer is not None:
                         decl += f" = {initializer}"
                 code += f"{decl};\n"

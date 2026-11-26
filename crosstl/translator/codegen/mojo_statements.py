@@ -1,11 +1,10 @@
 """Statements in the Mojo generator: assignments, dimension queries, increments, switches, branches and loops."""
 
-import re
-
 from ..ast import (
     ArrayAccessNode,
     ArrayNode,
     AssignmentNode,
+    BlockNode,
     BreakNode,
     CaseNode,
     ContinueNode,
@@ -50,7 +49,9 @@ class MojoStatementMixin:
 
         indent_str = "    " * indent
         self.validate_resource_write_access(node.left, "assignment")
-        left = self.generate_expression(node.left)
+        # The target's own side effects, as in ``vals[k++] = x``, run once, before the value is computed; C leaves
+        # the order of the two operands unsequenced.
+        left_prelude, left = self.generate_expression_with_prelude(node.left, indent)
         left_type = self.expression_result_type(node.left)
         self.validate_expression_target_shape(
             node.right, left_type, "assignment target"
@@ -63,7 +64,7 @@ class MojoStatementMixin:
         )
         op = self.map_operator(node.operator)
         self.register_resource_assignment_alias_metadata(node.left, node.right, op)
-        return f"{prelude}{indent_str}{left} {op} {right}\n"
+        return f"{left_prelude}{prelude}{indent_str}{left} {op} {right}\n"
 
     def generate_swizzle_assignment_statement(self, node, indent):
         target = getattr(node, "left", getattr(node, "target", None))
@@ -508,25 +509,12 @@ class MojoStatementMixin:
 
         if isinstance(stmt, VariableNode):
             var_type = self.variable_declared_type(stmt)
-            if getattr(stmt, "vtype", None) and var_type is not None:
-                # Old AST structure - check if this is actually an array declaration disguised as a variable
-                vtype_str = str(stmt.vtype)
-                if (
-                    "ArrayAccessNode" in vtype_str
-                    and "array=" in vtype_str
-                    and "index=" in vtype_str
-                ):
-                    # This is likely an array declaration
-                    array_match = re.search(r"array=(\w+).*?index=(\w+)", vtype_str)
-                    if array_match:
-                        array_match.group(1)
-                        size = array_match.group(2)
-                        base_type = "Float32"  # Default, could be improved
-                        return (
-                            f"{indent_str}var {self.mojo_identifier(stmt.name)} = "
-                            f"InlineArray[{base_type}, {size}]"
-                            "(unsafe_uninitialized=True)\n"
-                        )
+            if "ArrayAccessNode(" in str(getattr(stmt, "vtype", "")):
+                # A declared type that is an AST node has no Mojo spelling; guessing an element type from its
+                # repr would write a different program.
+                raise MojoRefusal(
+                    f"Mojo variable '{stmt.name}' has an unresolved array type expression as its type"
+                )
 
             if hasattr(stmt, "initial_value") and stmt.initial_value is not None:
                 effective_type = var_type or self.expression_result_type(
@@ -582,8 +570,12 @@ class MojoStatementMixin:
                     f"{indent_str}var {var_name} = "
                     f"{self.zero_value_for_type(var_type)}\n"
                 )
-            else:
-                return f"{indent_str}var {var_name}: {self.map_type(var_type)}\n"
+            # Mojo rejects a read, or a pass to a mut parameter, of a variable it cannot prove initialized, so a
+            # declaration without an initializer starts at zero; reading it before a store is undefined in C.
+            return (
+                f"{indent_str}var {var_name}: {self.map_type(var_type)} = "
+                f"{self.zero_value_for_type(var_type)}\n"
+            )
         elif isinstance(stmt, ArrayNode):
             return self.generate_array_declaration(stmt, indent)
         elif isinstance(stmt, AssignmentNode):
@@ -605,6 +597,8 @@ class MojoStatementMixin:
         elif isinstance(stmt, SwitchNode):
             return self.generate_switch(stmt, indent)
         elif isinstance(stmt, ReturnNode):
+            if stmt.value is None:
+                return f"{indent_str}return\n"
             if isinstance(stmt.value, list):
                 # Multiple return values
                 values = ", ".join(self.generate_expression(val) for val in stmt.value)
@@ -638,6 +632,8 @@ class MojoStatementMixin:
                 update = self.generate_for_update_statement(context["update"], indent)
                 return f"{update}{indent_str}continue\n"
             return f"{indent_str}continue\n"
+        elif isinstance(stmt, BlockNode):
+            return self.generate_block_statement(stmt, indent)
         elif isinstance(stmt, SyncNode):
             return self.generate_sync_node(stmt, indent)
         elif self.is_increment_or_decrement_node(stmt):
@@ -807,6 +803,17 @@ class MojoStatementMixin:
         )
 
     def generate_assignment(self, node):
+        """An assignment used as a value, as in ``a = b = c`` or ``(b = c + 1.0) * 2.0``.
+
+        Mojo assignment is a statement, so inside a statement the assignment is written to that statement's
+        prelude and its value is read back from the assigned target.
+        """
+        if self.expression_prelude_stack:
+            context = self.expression_prelude_stack[-1]
+            context["lines"].append(
+                self.generate_assignment_statement(node, context["indent"])
+            )
+            return self.generate_expression(node.left)
         self.validate_resource_write_access(node.left, "assignment")
         left = self.generate_expression(node.left)
         left_type = self.expression_result_type(node.left)
@@ -821,7 +828,14 @@ class MojoStatementMixin:
         return f"{left} {op} {right}"
 
     def generate_branch_statements(self, branch, indent):
+        """The statements of a C block, scoped like one, with ``pass`` for an empty block.
+
+        A Mojo ``var`` is local to the indented suite that declares it, as a C declaration is local to its block,
+        so the types of the block's own declarations are forgotten when it ends and an outer variable of the same
+        name keeps its type.
+        """
         code = ""
+        outer_variable_types = self.variable_types.copy()
         if hasattr(branch, "statements"):
             for stmt in branch.statements:
                 code += self.generate_statement(stmt, indent)
@@ -830,17 +844,42 @@ class MojoStatementMixin:
                 code += self.generate_statement(stmt, indent)
         elif branch is not None:
             code += self.generate_statement(branch, indent)
+        self.variable_types = outer_variable_types
+        if not code.strip():
+            code += f"{'    ' * indent}pass\n"
         return code
 
-    def generate_if(self, node, indent):
-        indent_str = "    " * indent
+    def generate_block_statement(self, block, indent):
+        """A nested C block ``{ ... }`` as ``if True:``, which gives its declarations their own scope."""
+        return f"{'    ' * indent}if True:\n" + self.generate_branch_statements(
+            block, indent + 1
+        )
+
+    def generate_if(self, node, indent, chained=False):
+        """An ``if`` statement; ``chained`` writes it as the ``elif`` of an enclosing ``if`` at ``indent``.
+
+        A condition with side effects, such as ``++j > 8``, writes them to a prelude before the test. The prelude
+        of a chained condition cannot precede an ``elif``, so that condition becomes an ``if`` nested in ``else:``.
+        """
         condition_expr = (
             node.condition if hasattr(node, "condition") else node.if_condition
         )
-        condition = self.generate_expression(condition_expr)
+        prelude, condition = self.generate_expression_with_prelude(
+            condition_expr, indent + 1 if chained else indent
+        )
         self.validate_condition_scalar(condition_expr, "if condition")
         entry_alias_state = self.resource_access_alias_state()
-        code = f"{indent_str}if {condition}:\n"
+        keyword = "if"
+        if chained and prelude:
+            code = f"{'    ' * indent}else:\n{prelude}"
+            indent += 1
+        elif chained:
+            code = ""
+            keyword = "elif"
+        else:
+            code = prelude
+        indent_str = "    " * indent
+        code += f"{indent_str}{keyword} {condition}:\n"
 
         if_body = getattr(node, "then_branch", getattr(node, "if_body", None))
         self.restore_resource_access_alias_state(entry_alias_state)
@@ -851,12 +890,8 @@ class MojoStatementMixin:
         else_branch = getattr(node, "else_branch", None)
         if else_branch:
             self.restore_resource_access_alias_state(entry_alias_state)
-            if hasattr(else_branch, "__class__") and "If" in str(else_branch.__class__):
-                remaining_code = self.generate_if(else_branch, indent)
-                remaining_lines = remaining_code.splitlines(keepends=True)
-                if remaining_lines and remaining_lines[0].strip().startswith("if "):
-                    remaining_lines[0] = remaining_lines[0].replace("if ", "elif ", 1)
-                code += "".join(remaining_lines)
+            if isinstance(else_branch, IfNode):
+                code += self.generate_if(else_branch, indent, chained=True)
             else:
                 code += f"{indent_str}else:\n"
                 code += self.generate_branch_statements(else_branch, indent + 1)
@@ -871,37 +906,52 @@ class MojoStatementMixin:
         return code
 
     def generate_for(self, node, indent):
+        """A C ``for`` loop as its init statements and a ``while`` loop.
+
+        A loop whose init declares a variable is nested in ``if True:``, so the variable is local to the loop as in
+        C, and a later loop or declaration may declare the same name again.
+        """
+        inits = node.init if isinstance(node.init, list) else [node.init]
+        inits = [item for item in inits if item is not None]
+        if not any(isinstance(item, VariableNode) for item in inits):
+            return self.generate_for_loop(node, inits, indent)
+        outer_variable_types = self.variable_types.copy()
+        try:
+            code = f"{'    ' * indent}if True:\n"
+            return code + self.generate_for_loop(node, inits, indent + 1)
+        finally:
+            self.variable_types = outer_variable_types
+
+    def generate_for_loop(self, node, inits, indent):
         indent_str = "    " * indent
-
-        if isinstance(node.init, list):
-            # ``int i = 0, j = 10`` and ``k = 0, m = 3`` run in source order before the loop.
-            code = "".join(
-                f"{indent_str}{self.generate_statement(item, 0).strip()}\n"
-                for item in node.init
-                if item is not None
-            )
+        # ``int i = 0, j = 10`` and ``k = 0, m = 3`` run in source order before the loop.
+        code = "".join(
+            f"{indent_str}{self.generate_statement(item, 0).strip()}\n"
+            for item in inits
+        )
+        if node.condition is None:
+            code += f"{indent_str}while True:\n"
         else:
-            init = self.generate_statement(node.init, 0).strip()
-            code = f"{indent_str}{init}\n"
-        condition = self.generate_expression(node.condition)
-        self.validate_condition_scalar(node.condition, "for condition")
+            code += self.generate_loop_header(node.condition, indent, "for condition")
         entry_alias_state = self.resource_access_alias_state()
-
-        code += f"{indent_str}while {condition}:\n"
 
         self.loop_depth += 1
         self.for_contexts.append({"loop_depth": self.loop_depth, "update": node.update})
         self.push_loop_exit_alias_state_scope()
         loop_exit_alias_states = []
         try:
-            for stmt in self.statement_list(node.body):
-                code += self.generate_statement(stmt, indent + 1)
+            body = self.generate_branch_statements(
+                self.statement_list(node.body), indent + 1
+            )
         finally:
             loop_exit_alias_states = self.pop_loop_exit_alias_state_scope()
             self.for_contexts.pop()
             self.loop_depth -= 1
 
-        code += self.generate_for_update_statement(node.update, indent + 1)
+        update = self.generate_for_update_statement(node.update, indent + 1)
+        if update and body.strip() == "pass":
+            body = ""
+        code += body + update
         update_alias_state = self.resource_access_alias_state()
         self.restore_resource_access_alias_state(
             self.merge_resource_access_alias_states(
@@ -985,21 +1035,37 @@ class MojoStatementMixin:
         iterable = self.generate_expression(iterable_node)
         return f"range({iterable})"
 
-    def generate_while(self, node, indent):
-        indent_str = "    " * indent
-        condition = self.generate_expression(node.condition)
-        self.validate_condition_scalar(node.condition, "while condition")
-        entry_alias_state = self.resource_access_alias_state()
+    def generate_loop_header(self, condition_expr, indent, context):
+        """The ``while`` line of a loop that tests ``condition_expr`` before each iteration.
 
-        code = f"{indent_str}while {condition}:\n"
+        A condition with side effects, such as ``k++ < n`` or ``(t -= 3) > 0``, is tested inside ``while True:``
+        after its prelude, so the side effects run before every test, including the one that ends the loop, and
+        a ``continue`` reaches them again.
+        """
+        indent_str = "    " * indent
+        prelude, condition = self.generate_expression_with_prelude(
+            condition_expr, indent + 1
+        )
+        self.validate_condition_scalar(condition_expr, context)
+        if not prelude:
+            return f"{indent_str}while {condition}:\n"
+        return (
+            f"{indent_str}while True:\n{prelude}"
+            f"{indent_str}    if not ({condition}):\n{indent_str}        break\n"
+        )
+
+    def generate_while(self, node, indent):
+        code = self.generate_loop_header(node.condition, indent, "while condition")
+        entry_alias_state = self.resource_access_alias_state()
 
         self.loop_depth += 1
         self.push_loop_exit_alias_state_scope()
         body_alias_state = entry_alias_state
         loop_exit_alias_states = []
         try:
-            for stmt in self.statement_list(node.body):
-                code += self.generate_statement(stmt, indent + 1)
+            code += self.generate_branch_statements(
+                self.statement_list(node.body), indent + 1
+            )
             body_alias_state = self.resource_access_alias_state()
         finally:
             loop_exit_alias_states = self.pop_loop_exit_alias_state_scope()
@@ -1024,8 +1090,9 @@ class MojoStatementMixin:
         body_alias_state = self.resource_access_alias_state()
         loop_exit_alias_states = []
         try:
-            for stmt in self.statement_list(node.body):
-                code += self.generate_statement(stmt, indent + 1)
+            code += self.generate_branch_statements(
+                self.statement_list(node.body), indent + 1
+            )
             body_alias_state = self.resource_access_alias_state()
         finally:
             loop_exit_alias_states = self.pop_loop_exit_alias_state_scope()
@@ -1043,7 +1110,10 @@ class MojoStatementMixin:
         indent_str = "    " * indent
         break_flag = f"__cgl_do_break_{self.do_while_counter}"
         self.do_while_counter += 1
-        condition = self.generate_expression(node.condition)
+        # The test follows the body; a prelude of its side effects runs just before it.
+        condition_prelude, condition = self.generate_expression_with_prelude(
+            node.condition, indent + 1
+        )
         self.validate_condition_scalar(node.condition, "do-while condition")
 
         code = f"{indent_str}var {break_flag}: Bool = False\n"
@@ -1070,6 +1140,7 @@ class MojoStatementMixin:
             code += f"{indent_str}        break\n"
         code += f"{indent_str}    if {break_flag}:\n"
         code += f"{indent_str}        break\n"
+        code += condition_prelude
         code += f"{indent_str}    if not {condition}:\n"
         code += f"{indent_str}        break\n"
 
