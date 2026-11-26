@@ -1604,6 +1604,12 @@ class SlangCodeGen(
         if func_name in {"mix", "mod"}:
             return self.expression_result_type(args[0]) if args else None
 
+        if func_name == "select" and len(args) == 3:
+            # CrossGL select(a, b, c) has the type of its value operands, so a matrix select is a matrix (#5191).
+            return self.expression_result_type(args[0]) or self.expression_result_type(
+                args[1]
+            )
+
         boolean_type = boolean_builtin_result_type(
             func_name,
             [self.type_name_string(self.expression_result_type(a)) for a in args],
@@ -1986,6 +1992,13 @@ class SlangCodeGen(
             "imageCubeArray": "RWTexture2DArray<float4>",
             "image2DMS": "RWTexture2DMS<float4>",
             "image2DMSArray": "RWTexture2DMSArray<float4>",
+            # Texel buffers: Slang's Buffer<T> and RWBuffer<T> are SPIR-V's uniform and storage texel buffers.
+            "samplerBuffer": "Buffer<float4>",
+            "isamplerBuffer": "Buffer<int4>",
+            "usamplerBuffer": "Buffer<uint4>",
+            "imageBuffer": "RWBuffer<float4>",
+            "iimageBuffer": "RWBuffer<int4>",
+            "uimageBuffer": "RWBuffer<uint4>",
             "accelerationStructureEXT": "RaytracingAccelerationStructure",
             "AccelerationStructure": "RaytracingAccelerationStructure",
             "acceleration_structure": "RaytracingAccelerationStructure",

@@ -21145,7 +21145,7 @@ def test_slang_multisample_storage_backlog_load_store_queries_and_diagnostics():
     )
     assert "uint rejectedAtomic = 0u;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "imageLoad(" not in generated_code
@@ -22037,12 +22037,12 @@ def test_unsupported_image_atomics_emit_slang_diagnostic_stubs():
     assert "RWTexture2D<uint2> vectorCounters : register(u2);" in generated_code
     assert "return 0u;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "return 0;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicCompSwap requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicCompSwap requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "imageAtomicAdd(image" not in generated_code
@@ -22074,12 +22074,12 @@ def test_float_image_atomics_emit_slang_diagnostic_stubs():
     assert "RWTexture2D<float> floats : register(u0);" in generated_code
     assert "return 0;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "float oldValue = 0;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicExchange requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicExchange requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "imageAtomicAdd(image" not in generated_code
