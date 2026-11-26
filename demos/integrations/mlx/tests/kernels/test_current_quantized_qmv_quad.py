@@ -1,10 +1,11 @@
-"""Natively prove quantized.metal's 216 affine_qmv_quad kernels.
+"""Natively prove quantized.metal's 252 affine_qmv_quad kernels.
 
 ``quantized.cpp``'s ``dispatch_qmv`` sends every matrix-vector product whose
-``K`` is 64 or 128 and whose width is a power of two to ``qmv_quad``.
-``quantized.metal`` instantiates ``affine_qmv_quad`` for float, float16_t and
-bfloat16_t, group sizes 128, 64 and 32, 2, 3, 4, 5, 6 and 8 bits and ``D`` of
-64 and 128, with and without batching: 216 of its 2,052 entries. Each is
+width is a power of two and whose ``K`` is 128, or 64 from 2 bits, to
+``qmv_quad``. ``quantized.metal`` instantiates ``affine_qmv_quad`` for float,
+float16_t and bfloat16_t, group sizes 32, 64 and 128, 1, 2, 3, 4, 5, 6 and 8
+bits and ``D`` of 64 and 128, with and without batching: 252 of its 3,060
+entries. Each is
 translated, pinned and validated per target, except where the upstream body
 is undefined. For 3, 5 and 6 bits, ``qmv_quad_impl``'s ``32 / bits`` pack
 factor misplaces each lane's codes and ``qdot``'s cumulative ``x_thread``
@@ -13,11 +14,13 @@ steps: 3 and 5 bits at ``D`` 128 and 6 bits at both widths, 72 entries.
 ``dispatch_qmv`` routes only power-of-two widths there. DirectX and OpenGL
 refuse those 72 with their private-pointer bounds diagnostic, which the gate
 derives from the same pointer steps; Metal keeps the upstream arithmetic.
-The 90 entries the host can dispatch, power-of-two widths whose group
-size divides ``D``, then run ``qmv_quad``'s ``(32, 1, 1)`` threadgroups over
-an ``(M, ceil(N / 64), B)`` grid. The other 126 have no runtime case.
-``quantize`` requires ``K`` to be a multiple of the group size, so no weight
-reaches ``D`` 64 with groups of 128.
+The 108 entries the host can dispatch, power-of-two widths whose group
+size divides ``D``, except 1 bit at ``D`` 64, then run ``qmv_quad``'s
+``(32, 1, 1)`` threadgroups over an ``(M, ceil(N / 64), B)`` grid. The other
+144 have no runtime case. ``quantize`` requires ``K`` to be a multiple of the
+group size, so no weight reaches ``D`` 64 with groups of 128; at ``D`` 64 a
+1-bit lane's 16 codes are less than one word, so its ``packs_per_thread`` is
+0 and the host routes 1 bit at ``K`` 64 elsewhere.
 
 ``qmv_quad_impl`` gives each of a simdgroup's eight quads eight output rows,
 eight apart, and each lane of a quad a quarter of ``K``. A row past ``N``
@@ -67,20 +70,16 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized import (
     SOURCE,
     SOURCE_SHA256,
     UNIT_ENTRY_COUNT,
-    _macro,
     _to_type,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    BITS,
     DTYPES,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     ENTRIES as QMV_FAST_ENTRIES,
 )
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    EXCLUDED_KERNELS,
-    GATHER_QMM_ENTRY_COUNT,
-    GROUP_SIZES,
     GUARD_COUNT,
     INDEX_BOUND,
 )
@@ -90,17 +89,8 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     OPENGL_INDEX_RANGE_ASSERTIONS,
     POISON,
-    QMM_N_ENTRY_COUNT,
-    QMM_T_ENTRY_COUNT,
-    QMM_T_SPLITK_ENTRY_COUNT,
     QMV_HEADERS,
     QMV_PARAMETERS,
-    QMV_QUAD_ENTRY_COUNT,
-    QMV_UNALIGNED_ENTRY_COUNT,
-    QMV_WIDE_ENTRY_COUNT,
-    QUANTIZE_ENTRY_COUNT,
-    QVM_ENTRY_COUNT,
-    QVM_SPLIT_K_ENTRY_COUNT,
     SIMD_SIZE,
     UNBATCHED_BOUND,
     _adjust,
@@ -135,9 +125,9 @@ CONTRACT_PATH = (
 )
 TARGETS = ("metal", "opengl", "directx")
 KERNEL = "affine_qmv_quad"
-# instantiate_quantized_all_quad's (D, batched) pairs, in order.
-QUAD_VARIANTS = ((64, 1), (64, 0), (128, 1), (128, 0))
-VARIANTS = ("batch_1", "batch_0")
+VARIANTS = ("batch_0", "batch_1")
+# Kernels of quantized.metal this gate does not cover.
+EXCLUDED_KERNELS = quantized_source.excluded(KERNEL)
 QUAD_SIZE = 4
 QUADS_PER_SIMD = SIMD_SIZE // QUAD_SIZE
 RESULTS_PER_QUADGROUP = 8
@@ -179,7 +169,9 @@ LAYOUTS = {
 
 def _dispatched(bits, group_size, d):
     """Whether the host can send a weight to this instantiation at all."""
-    return bits & (bits - 1) == 0 and d % group_size == 0
+    # dispatch_qmv: K == 128 || (K == 64 && bits >= 2), power-of-two bits.
+    routed = d == 128 or (d == 64 and bits >= 2)
+    return routed and bits & (bits - 1) == 0 and d % group_size == 0
 
 
 # qdot's 3-, 5- and 6-bit loops advance x_thread by ``step * i`` before
@@ -221,25 +213,19 @@ def _overruns(bits, d):
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for d, batched in QUAD_VARIANTS:
-                    entry = (
-                        f"{KERNEL}_{itype}_gs_{group_size}_b_{bits}"
-                        f"_d_{d}_batch_{batched}"
-                    )
-                    yield entry, {
-                        "kernel": KERNEL,
-                        "variant": f"batch_{batched}",
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                        "D": d,
-                        "dispatched": _dispatched(bits, group_size, d),
-                        "overruns": _overruns(bits, d),
-                    }
+    for name, info in quantized_source.entries(KERNEL).items():
+        bits, group_size, d = info["bits"], info["groupSize"], info["d"]
+        yield name, {
+            "kernel": KERNEL,
+            "variant": "batch_1" if info["batched"] else "batch_0",
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": group_size,
+            "bits": bits,
+            "D": d,
+            "dispatched": _dispatched(bits, group_size, d),
+            "overruns": _overruns(bits, d),
+        }
 
 
 INFO = dict(_instantiations())
@@ -577,40 +563,14 @@ def _expected_validation_contract():
     }
 
 
-def _covered_entry_count():
-    return (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + len(ENTRIES)
-    )
-
-
 def _expected_scope():
     return {
         "instantiatedEntryCount": UNIT_ENTRY_COUNT,
         "coveredEntryCount": len(ENTRIES),
-        "quantizeGateEntryCount": QUANTIZE_ENTRY_COUNT,
-        "qmvFastGateEntryCount": len(QMV_FAST_ENTRIES),
-        "qmvUnalignedGateEntryCount": QMV_UNALIGNED_ENTRY_COUNT,
-        "qmvWideGateEntryCount": QMV_WIDE_ENTRY_COUNT,
-        "qvmGateEntryCount": QVM_ENTRY_COUNT,
-        "qvmSplitKGateEntryCount": QVM_SPLIT_K_ENTRY_COUNT,
-        "qmmTGateEntryCount": QMM_T_ENTRY_COUNT,
-        "qmmNGateEntryCount": QMM_N_ENTRY_COUNT,
-        "qmmTSplitKGateEntryCount": QMM_T_SPLITK_ENTRY_COUNT,
-        "gatherQmmGateEntryCount": GATHER_QMM_ENTRY_COUNT,
         "excludedEntries": {
             "kernels": list(EXCLUDED_KERNELS),
-            "count": UNIT_ENTRY_COUNT - _covered_entry_count(),
-            "reason": "the gather_qmm_rhs matrix-matrix kernels are not gated yet",
+            "count": UNIT_ENTRY_COUNT - len(ENTRIES),
+            "reason": "the other quantized.metal kernels have their own gates",
         },
         "runtimeCoveredEntryCount": len(RUNTIME_ENTRIES),
         "artifactCountByTarget": {
@@ -711,35 +671,39 @@ def test_quantized_qmv_quad_refusals_are_the_overrunning_qdots():
 def test_quantized_qmv_quad_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "quantized_qmv_quad.current-tree.translation.json" in readme
-    assert len(ENTRIES) == 216 == len(set(ENTRIES)) == QMV_QUAD_ENTRY_COUNT
+    assert len(ENTRIES) == 252 == len(set(ENTRIES))
     assert Counter(info["variant"] for info in INFO.values()) == {
-        "batch_1": 108,
-        "batch_0": 108,
+        "batch_0": 126,
+        "batch_1": 126,
     }
     assert ENTRIES[:4] == (
-        "affine_qmv_quad_float_gs_128_b_2_d_64_batch_1",
-        "affine_qmv_quad_float_gs_128_b_2_d_64_batch_0",
-        "affine_qmv_quad_float_gs_128_b_2_d_128_batch_1",
-        "affine_qmv_quad_float_gs_128_b_2_d_128_batch_0",
+        "affine_qmv_quad_float_gs_32_b_1_d_64_batch_0",
+        "affine_qmv_quad_float_gs_32_b_1_d_64_batch_1",
+        "affine_qmv_quad_float_gs_32_b_1_d_128_batch_0",
+        "affine_qmv_quad_float_gs_32_b_1_d_128_batch_1",
     )
-    assert ENTRIES[-1] == "affine_qmv_quad_bfloat16_t_gs_32_b_8_d_128_batch_0"
+    assert ENTRIES[-1] == "affine_qmv_quad_bfloat16_t_gs_128_b_8_d_128_batch_1"
     assert KERNEL not in EXCLUDED_KERNELS
     assert not set(ENTRIES) & set(QMV_FAST_ENTRIES)
     assert set(SHAPES) == set(LAYOUTS) == {c for cs in CASES.values() for c in cs}
-    # The rest of quantized.metal: affine_gather_qmm_rhs_nt and _nn.
-    assert _covered_entry_count() + 108 == UNIT_ENTRY_COUNT
 
 
 def test_quantized_qmv_quad_runtime_entries_are_the_dispatchable_ones():
-    assert len(RUNTIME_ENTRIES) == 90
+    assert len(RUNTIME_ENTRIES) == 108
     skipped = Counter(
-        "width" if INFO[entry]["bits"] in (3, 5, 6) else "group"
+        (
+            "width"
+            if INFO[entry]["bits"] in (3, 5, 6)
+            else "one-bit" if INFO[entry]["bits"] == 1 and INFO[entry]["D"] == 64
+            else "group"
+        )
         for entry in ENTRIES
         if entry not in RUNTIME_ENTRIES
     )
-    # Three widths x 3 group sizes x 3 types x 4 variants, and groups of 128
-    # at D 64 for the other three widths, types and both batchings.
-    assert skipped == {"width": 108, "group": 18}
+    # Three widths x 3 group sizes x 3 types x 4 variants; 1 bit at D 64 for
+    # every group size, type and batching; and groups of 128 at D 64 for 2,
+    # 4 and 8 bits, every type and both batchings.
+    assert skipped == {"width": 108, "one-bit": 18, "group": 18}
     for entry in RUNTIME_ENTRIES:
         info = INFO[entry]
         geometry = _geometry(info["bits"], info["groupSize"], info["D"])
@@ -758,11 +722,12 @@ def test_quantized_qmv_quad_shards_partition_the_entries(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert [len(shard) for shard in shards] == [72, 72, 72]
+    assert [len(shard) for shard in shards] == [84, 84, 84]
     for shard in shards:
         counts = Counter(INFO[entry]["variant"] for entry in shard)
-        assert counts == {"batch_1": 36, "batch_0": 36}, counts
-        assert sum(INFO[entry]["dispatched"] for entry in shard) == 30
+        assert counts == {"batch_0": 42, "batch_1": 42}, counts
+    dispatched = [sum(INFO[entry]["dispatched"] for entry in shard) for shard in shards]
+    assert dispatched == [33, 39, 36]
     monkeypatch.delenv(SHARD_COUNT_ENV)
     with pytest.raises(RuntimeError):
         _selected_entries()
@@ -778,7 +743,8 @@ def test_quantized_qmv_quad_cases_follow_mlx_dispatch(entry):
         batches = len(layout["batches"])
         assert (m, n) == SHAPES[case] and k == info["D"]
         # dispatch_qmv's qmv_quad route; M stays below every vector limit.
-        assert k in (64, 128) and info["bits"] in (2, 4, 8) and m < 4
+        assert k == 128 or (k == 64 and info["bits"] >= 2)
+        assert info["bits"] in (1, 2, 4, 8) and m < 4
         assert k % info["groupSize"] == 0
         assert (batches > 1) == (info["variant"] == "batch_1")
         assert data["grid"] == (m, -(-n // TILE_ROWS), batches)
@@ -852,9 +818,10 @@ def test_quantized_qmv_quad_mutations_apply_where_they_are_defects():
         for mutation in MUTATIONS
         if not _mutation_applies(entry, mutation)
     )
-    # 45 unbatched entries, and one group per quad at D 64 with groups of 64
-    # and at D 128 with groups of 128: 2 x 3 widths x 3 types x 2 batchings.
-    assert skipped == {"batch": 45, "scale-step": 36}
+    # 54 unbatched entries, and one group per quad at D 64 with groups of 64
+    # for 2, 4 and 8 bits and at D 128 with groups of 128 for 1, 2, 4 and 8
+    # bits: 7 x 3 types x 2 batchings.
+    assert skipped == {"batch": 54, "scale-step": 42}
 
 
 @pytest.mark.parametrize("dtype", [dtype for _, dtype in DTYPES])
@@ -946,26 +913,9 @@ def current_mlx():
     for header, digest in {**QMV_HEADERS, HOST_SOURCE: HOST_SHA256}.items():
         assert hashlib.sha256((root / header).read_bytes()).hexdigest() == digest
     # ENTRIES follow quantized.metal's own instantiation macros.
-    text = source.decode("utf-8")
-    quads = re.findall(
-        r"instantiate_quantized_quad\((\w+), type, group_size, bits, (\d+), (\d)\)",
-        _macro(text, "instantiate_quantized_all_quad"),
-    )
-    assert quads == [(KERNEL, str(d), str(b)) for d, b in QUAD_VARIANTS]
-    funcs = _macro(text, "instantiate_quantized_funcs")
-    assert "instantiate_quantized_all_quad(type, group_size, bits)" in funcs
-    types = _macro(text, "instantiate_quantized_types")
-    assert re.findall(r"instantiate_quantized_funcs\((\w+),", types) == [
-        itype for itype, _ in DTYPES
-    ]
-    groups = _macro(text, "instantiate_quantized_groups")
-    assert re.findall(r"instantiate_quantized_types\((\d+),", groups) == [
-        str(size) for size in GROUP_SIZES
-    ]
-    widths = _macro(text, "instantiate_quantized_all")
-    assert re.findall(r"instantiate_quantized_groups\((\d+)\)", widths) == [
-        str(bits) for bits in BITS
-    ]
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )
@@ -1008,9 +958,7 @@ def current_mlx():
         "add_strides_and_shapes(compute_encoder, B <= 1, x, w, scales, biases, c++);",
     ):
         assert required in quad_host, required
-    assert (
-        "if ((K == 128 || K == 64) && is_power_of_2(bits) && !global_scale) {" in host
-    )
+    assert "if ((K == 128 || (K == 64 && bits >= 2)) && is_power_of_2(bits) &&" in host
     return root, target
 
 
