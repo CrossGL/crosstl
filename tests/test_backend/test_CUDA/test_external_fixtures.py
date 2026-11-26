@@ -1675,7 +1675,8 @@ def test_cuda_samples_monte_carlo_reserved_in_parameter_codegen_reparse():
     crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert reduce_sum.params[0].name == "in"
-    assert "Real reduce_sum(Real in_, cooperative_groups_thread_block cta)" in crossgl
+    # The block parameter is left out: the helper reads the block from the invocation built-ins.
+    assert "Real reduce_sum(Real in_)" in crossgl
     assert "sdata[ltid] = in_;" in crossgl
     assert "Real in," not in crossgl
     assert_crossgl_reparse(crossgl)
@@ -1816,7 +1817,8 @@ def test_cuda_samples_scan_cooperative_group_parameter_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert_crossgl_reparse(crossgl)
-    assert "cooperative_groups_thread_block cta" in crossgl
+    assert "u32 scan1Inclusive(u32 idata, ptr<u32> s_Data, u32 size)" in crossgl
+    assert "scan1Inclusive(idata4.x, s_Data, size)" in crossgl
     assert "cg::thread_block" not in crossgl
     assert "workgroupBarrier();" in crossgl
     assert "array<vec4<u32> >" in crossgl
