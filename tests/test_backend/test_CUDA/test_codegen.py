@@ -321,9 +321,7 @@ class TestCudaCodeGen:
         assert (
             "@group(0) @binding(3) var<storage, read_write> out: array<f32>" in result
         )
-        assert (
-            "@group(0) @binding(4) var<storage, read_write> input: array<f32>" in result
-        )
+        assert "@group(0) @binding(4) var<storage, read> input: array<f32>" in result
         assert result.count("@group(0) @binding(0)") == 1
         assert "__constant__" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
@@ -402,10 +400,7 @@ class TestCudaCodeGen:
             "@group(0) @binding(0) var<storage, read_write> d_output: array<u32>"
             in result
         )
-        assert (
-            "@group(0) @binding(1) var<storage, read_write> d_input: array<u32>"
-            in result
-        )
+        assert "@group(0) @binding(1) var<storage, read> d_input: array<u32>" in result
         assert "var d_local: ptr<u32>;" in result
         assert "var d_shadow: ptr<u32>;" in result
         assert "d_output[0] = ((d_input[0] & 0xf00) >> 8);" in result
@@ -431,9 +426,9 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var<storage, read_write> kernel_: array<T>" in result
+        assert "var<storage, read> kernel_: array<T>" in result
         assert "output[idx] = (input[idx] + kernel_[idx]);" in result
-        assert "var<storage, read_write> kernel: array<T>" not in result
+        assert "kernel: array<T>" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
 
     def test_enum_class_declaration_conversion(self):
@@ -10113,7 +10108,7 @@ class TestCudaCodeGen:
         # The pointer parameters are rust-gpu storage-buffer slices of the compute entry point.
         assert (
             "pub fn kernel(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] data: &mut [f32], "
-            "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &mut [i32])"
+            "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &[i32])"
             in result
         )
         assert "data[indices[0] as usize] = 1.0;" in result
