@@ -455,19 +455,22 @@ python -m pytest -q -n auto demos/integrations/mlx/tests/kernels/test_current_ge
 
 #### Implicit-GEMM convolution
 
-`test_current_steel_conv.py` executes all 108 `implicit_gemm_conv_2d` entries
+`test_current_steel_conv.py` executes all 117 `implicit_gemm_conv_2d` entries
 of `steel_conv.metal` and all 36 `implicit_gemm_conv_3d` entries of
 `steel_conv_3d.metal`: three element types and six block shapes, with the
 general-channel input loader for small or large filters and, in 2-D, the
-loaders for one to four channels per group. `steel_conv_model.py` names every
+loaders for one to four channels per group, plus the 8-channel loader on the
+three 64-row blocks. `steel_conv_model.py` names every
 entry, models the threadgroup slots each loader writes and `BlockMMA` reads,
 and rebuilds the `MLXConvParams<N>` and `ImplicitGemmConv{2,3}DParams` that
 `implicit_gemm_conv_{2,3}D_gpu` encode; the test checks the entry lists
 against entry discovery. Each entry runs three convolutions that meet its
 loader preconditions: padded with a full output tile, strided, dilated and
 flipped with a partial column tile and several row tiles, and grouped with a
-surplus threadgroup in each tile axis. The host never selects the `bm64_bn32`
-entries or the 64-row entries for four or fewer channels; the gate executes
+surplus threadgroup in each tile axis. Every 2-D loader tests bounds at the
+flipped tap, so the flipped case is padded too. The host never selects the
+general-channel `bm64_bn32` entries or the 64-row entries for one to four
+channels, and always selects 64 rows for eight channels; the gate executes
 them all the same. Every output word, guards included, is compared with an
 exact reference, and on macOS with the original source too. The current-tree
 native parity job runs the entries in six shards per operating system:

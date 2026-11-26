@@ -8011,7 +8011,7 @@ jobs:
               --junitxml=mlx-current-results/${{ matrix.group }}.xml \
               demos/integrations/mlx/tests/kernels/test_current_gemm_segmented.py
 
-      # The 144 implicit-GEMM convolution entries of steel_conv.metal and
+      # The 153 implicit-GEMM convolution entries of steel_conv.metal and
       # steel_conv_3d.metal, each with three convolutions, in six shards.
       - name: Prove current MLX steel_conv native parity
         if: matrix.family == 'steel-conv'

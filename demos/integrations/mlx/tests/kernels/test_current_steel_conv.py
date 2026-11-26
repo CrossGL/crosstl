@@ -125,9 +125,8 @@ RECORD_HELPERS = {
 def _cases(entry):
     """Convolutions and surplus threadgroups that exercise ``entry``.
 
-    Each convolution meets the entry's loader preconditions. The 2-D
-    large-filter loader tests bounds at the unflipped tap, so its flipped case
-    keeps every tap inside the input.
+    Each convolution meets the entry's loader preconditions. Every 2-D loader
+    tests bounds at the flipped tap, so each flipped case pads the input.
     """
     if entry.rank == 3:
         return _cases_3d(entry)
@@ -149,7 +148,7 @@ def _cases(entry):
         channels=entry.channels or 32,
         outputs=partial,
         stride=(2, 1),
-        padding=(0, 0) if large else (1, 1),
+        padding=(1, 1),
         dilation=(1, 2),
         flip=True,
     )
@@ -372,9 +371,9 @@ def _dispatch_values(bindings, entry, conv, extra, target):
 
 
 def test_steel_conv_model_names_every_entry():
-    assert len(ENTRIES) == 3 * 6 * (6 + 2) == len(model.BY_NAME)
+    assert len(ENTRIES) == 3 * (6 * (6 + 2) + 3) == len(model.BY_NAME)
     assert Counter(entry.dtype for entry in ENTRIES) == {
-        dtype: 48 for dtype, _, _ in model.TYPES
+        dtype: 51 for dtype, _, _ in model.TYPES
     }
     for rank in model.SOURCES:
         kinds = Counter(
@@ -382,9 +381,10 @@ def test_steel_conv_model_names_every_entry():
             for entry in ENTRIES
             if entry.rank == rank
         )
-        assert kinds == {
-            (channel, name): 18 for channel, _, name, _ in model.FILTERS[rank]
-        }
+        expected = {(channel, name): 18 for channel, _, name, _ in model.FILTERS[rank]}
+        if rank == 2:
+            expected[("8", "l")] = 3 * len(model.CHANNEL_8_BLOCKS)
+        assert kinds == expected
     entry = model.BY_NAME[
         "implicit_gemm_conv_2d_bfloat16_bm64_bn32_bk16_wm2_wn2_channel_3_filter_l"
     ]
@@ -401,12 +401,13 @@ def test_steel_conv_host_selection():
     """``implicit_gemm_conv_{2,3}D_gpu`` select every entry but two groups.
 
     They widen a 64-row block to 64 columns unless the output fits 8, and
-    pick 64 rows only for 64 or more channels per group. The gate executes
-    the unselected entries too: their loaders take the same preconditions.
+    pick 64 rows only for 64 or more channels per group or for exactly 8,
+    which the 8-channel loader needs. The gate executes the unselected
+    entries too: their loaders take the same preconditions.
     """
     reached = set()
     shapes = (
-        ((16, 24), ((3, 3), (1, 17)), (64, 1, 2, 3, 4)),
+        ((16, 24), ((3, 3), (1, 17)), (64, 1, 2, 3, 4, 8)),
         ((6, 6, 24), ((3, 3, 3), (1, 1, 17)), (64,)),
     )
     for dtype, _, _ in model.TYPES:
@@ -421,7 +422,9 @@ def test_steel_conv_host_selection():
     unselected = {
         entry.name
         for entry in ENTRIES
-        if entry.bm == 64 and (entry.bn == 32 or entry.channels)
+        if entry.bm == 64
+        and entry.channels != 8
+        and (entry.bn == 32 or entry.channels)
     }
     assert len(unselected) == 3 * (6 + 2 * 4 + 2)
     assert reached == set(model.BY_NAME) - unselected
@@ -438,8 +441,9 @@ def test_steel_conv_shards_partition_the_entries(monkeypatch):
     assert sorted(entry.name for shard in shards for entry in shard) == sorted(
         model.BY_NAME
     )
+    # 153 entries: three shards of 26 and three of 25.
+    assert sorted(len(shard) for shard in shards) == [25] * 3 + [26] * 3
     for shard in shards:
-        assert len(shard) == 24
         assert {entry.dtype for entry in shard} == {d for d, _, _ in model.TYPES}
         assert {entry.rank for entry in shard} == set(model.SOURCES)
     monkeypatch.setenv(SHARD_INDEX_ENV, str(CI_SHARD_COUNT))
@@ -595,7 +599,8 @@ def test_steel_conv_references_are_exact_and_guarded(dtype):
             assert any(expected[:-8]) and guard not in expected[:-8]
             assert geometry["workgroupCount"][2] == conv.groups
             assert gemm["N"] * conv.groups == params["O"]
-    assert len(seen) == 3 * (6 + 2)
+    # Per block width: six 2-D loaders, the 8-channel loader and two 3-D ones.
+    assert len(seen) == 3 * (6 + 1 + 2)
 
 
 @pytest.fixture(scope="module")

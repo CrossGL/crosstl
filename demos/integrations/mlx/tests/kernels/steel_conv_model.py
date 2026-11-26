@@ -1,7 +1,8 @@
 """Geometry and arithmetic of the pinned MLX ``steel_conv`` kernels.
 
 ``steel_conv.metal`` instantiates ``implicit_gemm_conv_2d`` for three element
-types, six block shapes and six loader selections, and ``steel_conv_3d.metal``
+types, six block shapes and six loader selections, plus the 8-channel loader
+on the three 64-row blocks, and ``steel_conv_3d.metal``
 instantiates ``implicit_gemm_conv_3d`` for the same types and shapes with a
 small- or large-filter input loader. ``conv.cpp`` turns a convolution into an
 implicit GEMM: ``M`` output pixels, ``N`` output channels per group and ``K``
@@ -45,9 +46,17 @@ FILTERS = {
     ),
     3: (("l", 0, "s", True), ("l", 0, "l", False)),
 }
+# The 8-channel loader reads one row per thread, so steel_conv.metal
+# instantiates it only on the 64-row blocks, after each type's other entries.
+CHANNEL_8_BLOCKS = (
+    (64, 8, 16, 4, 1),
+    (64, 32, 16, 2, 2),
+    (64, 64, 16, 2, 2),
+)
+CHANNEL_8 = ("8", 8, "l", False)
 SIMD_WIDTH = 32
-# ``ChannelHelper`` widens 3 channels to 4 and keeps 1, 2 and 4.
-CHANNEL_VECTORS = {1: 1, 2: 2, 3: 4, 4: 4}
+# ``ChannelHelper`` widens 3 channels to 4 and keeps 1, 2, 4 and 8.
+CHANNEL_VECTORS = {1: 1, 2: 2, 3: 4, 4: 4, 8: 8}
 # The small-filter loaders keep one ``short`` bit per tap and axis.
 SMALL_FILTER_TAPS = 16
 
@@ -193,12 +202,19 @@ class ConvEntry:
 
 def entries(rank=2):
     """Every instantiated entry of one rank, in source order."""
-    return tuple(
-        ConvEntry(rank, dtype, metal_type, size, *block, *selection)
-        for dtype, metal_type, size in TYPES
-        for block in BLOCKS
-        for selection in FILTERS[rank]
-    )
+    result = []
+    for dtype, metal_type, size in TYPES:
+        result.extend(
+            ConvEntry(rank, dtype, metal_type, size, *block, *selection)
+            for block in BLOCKS
+            for selection in FILTERS[rank]
+        )
+        if rank == 2:
+            result.extend(
+                ConvEntry(rank, dtype, metal_type, size, *block, *CHANNEL_8)
+                for block in CHANNEL_8_BLOCKS
+            )
+    return tuple(result)
 
 
 BY_NAME = {entry.name: entry for rank in SOURCES for entry in entries(rank)}
@@ -302,6 +318,8 @@ class Conv:
             return -(-taps * self.per_group // bk)
         if self.rank == 2 and self.per_group <= 4:
             return -(-(taps * 4) // bk)
+        if self.rank == 2 and self.per_group == 8:
+            return -(-(taps * 8) // bk)
         return taps * -(-self.per_group // bk)
 
     def gemm_params(self, entry):
@@ -350,7 +368,11 @@ class Conv:
         bn = 64 if bm == 64 or implicit_n >= 64 else 32
         if implicit_n <= 16:
             bn, wm, wn = 8, 4, 1
-        channels = self.per_group if self.rank == 2 and self.per_group <= 4 else 0
+        small_channels = self.per_group <= 4 or self.per_group == 8
+        channels = self.per_group if self.rank == 2 and small_channels else 0
+        if channels == 8:
+            # The 8-channel loader reads one row per thread and needs 64 rows.
+            bm = 64
         small = not channels and max(self.kernel) <= SMALL_FILTER_TAPS
         channel = "" if self.rank == 3 else f"_channel_{channels or 'l'}"
         return BY_NAME[
