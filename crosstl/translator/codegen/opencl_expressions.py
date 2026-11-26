@@ -371,6 +371,11 @@ class OpenCLExpressionMixin:
                 return f"{base}.s{constant}", t.scalar()
         return f"{base}[{self._index(index_node)}]", self._element(t)
 
+    def _expr_WaveOpNode(self, node):
+        from .opencl_subgroups import lower_wave_operation
+
+        return lower_wave_operation(self, node.operation, list(node.arguments or []))
+
     # Calls --------------------------------------------------------------------------------------------------------
     def _expr_FunctionCallNode(self, node):
         name = _call_name(node)

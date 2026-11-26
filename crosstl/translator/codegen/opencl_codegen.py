@@ -30,6 +30,9 @@ from .opencl_rules import (  # noqa: F401  (registers the rule-table entries)
     OPENCL_RULE_ENTRIES,
 )
 from .opencl_statements import OpenCLStatementMixin
+from .opencl_subgroups import (  # noqa: F401  (registers the native rotations)
+    lower_wave_operation,
+)
 from .opencl_types import VOID, CLType, convert_type, declaration, literal_int, spell
 
 __all__ = ["OpenCLCodeGen", "OpenCLLoweringRefused"]
@@ -194,6 +197,13 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         key = (name, spell(t))
         if key not in self.helpers:
             self.helpers[key] = helper_definition(name, t)
+            self.helper_order.append(key)
+        return self.helpers[key][0]
+
+    def require_built_helper(self, key, build):
+        """The name of the helper ``key``; ``build()`` returns its ``(name, definition)`` the first time."""
+        if key not in self.helpers:
+            self.helpers[key] = build()
             self.helper_order.append(key)
         return self.helpers[key][0]
 
