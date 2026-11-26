@@ -1,4 +1,4 @@
-"""Native parity of the 224 pinned MLX GEMV kernels outside the wide family.
+"""Native parity of the 256 pinned MLX GEMV kernels outside the wide family.
 
 ``gemv.metal`` instantiates ``gemv`` and ``gemv_t`` for float32, float16,
 bfloat16 and complex64 over every tile shape ``matmul.cpp`` selects, each
@@ -109,8 +109,10 @@ GEMV_T_BLOCKS = (
     (1, 4, 8, 4, 4, 4),
     (1, 16, 8, 4, 4, 4),
     (1, 16, 4, 8, 4, 4),
+    (1, 8, 8, 4, 4, 4),
+    (4, 2, 8, 4, 4, 4),
 )
-GEMV_T_GATHER_BLOCKS = GEMV_T_BLOCKS
+GEMV_T_GATHER_BLOCKS = GEMV_T_BLOCKS[:5]
 # (kDoNCBatch, kDoAxpby) of instantiate_gemv and instantiate_gemv_t.
 NC_AXPBY = ((0, 0), (0, 1), (1, 0), (1, 1))
 WIDE_ENTRY_COUNT = 32
@@ -917,7 +919,6 @@ def _gemv_t_group(ctx, gx):
     """GEMVTKernel::run for threadgroup ``gx``: ``(column, value)`` stores."""
     info = ctx.info
     bm_, bn_, sm, sn, tm_, tn_ = (info[k] for k in ("bm", "bn", "sm", "sn", "tm", "tn"))
-    assert bm_ == 1  # gemv.metal never instantiates a threadgroup reduction
     block_m, block_n = bm_ * sm * tm_, bn_ * sn * tn_
     columns, size, ld = ctx.out_size, ctx.in_size, ctx.ld
     n_iter = size // block_m
@@ -970,24 +971,44 @@ def _gemv_t_group(ctx, gx):
                 ctx.paths.add("divergent-skip")
             lanes[simd_gid, lane] = {
                 "thr_m": thr_m,
+                "sg_m": sg_m,
+                "bn": bn,
                 "cm": cm,
                 "out_col": out_col,
                 "result": result,
             }
-    stores = []
+    leaders = []
     for (simd_gid, lane), state in sorted(lanes.items()):
         if state["thr_m"] != 0:
             continue
         # simd_shuffle_down(SN * sm) sums the lanes of one column block.
         group = [lanes[simd_gid, lane + sn * m] for m in range(sm)]
         assert all(item["out_col"] == state["out_col"] for item in group)
-        total = [
+        state["sum"] = [
             _sum(ctx.dtype, [item["result"][k] for item in group]) for k in range(tn_)
         ]
+        leaders.append(state)
+    if bm_ > 1 and ctx.mutation != "reduction":
+        # Every thrM == 0 lane stores at sgM * (blockN + TN) + bn, a barrier,
+        # then sgM == 0 adds the other row groups' sums of its columns.
+        ctx.paths.add("threadgroup-reduction")
+        memory = {}
+        for state in leaders:
+            for k in range(tn_):
+                memory[state["sg_m"] * (block_n + tn_) + state["bn"] + k] = state["sum"][k]
+        for state in leaders:
+            if state["sg_m"] == 0:
+                for sgm in range(1, bm_):
+                    for k in range(tn_):
+                        state["sum"][k] = _add(
+                            state["sum"][k], memory[sgm * (block_n + tn_) + state["bn"] + k]
+                        )
+    stores = []
+    for state in leaders:
         if state["cm"] == 0 and state["out_col"] < columns:
             for k in range(tn_):
                 column = state["out_col"] + k
-                stores.append((column, ctx.finish(total[k], column)))
+                stores.append((column, ctx.finish(state["sum"][k], column)))
     return stores
 
 
@@ -1033,6 +1054,8 @@ def _expected_paths(entry):
             paths.add("threadgroup-reduction")
     else:
         paths.add("divergent-skip")
+        if info["bm"] > 1:
+            paths.add("threadgroup-reduction")
     return paths
 
 
@@ -1194,12 +1217,12 @@ def test_current_mlx_gemv_contract_is_exact():
 def test_gemv_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "gemv.current-tree.translation.json" in readme
-    assert len(ENTRIES) == len(set(ENTRIES)) == 224
+    assert len(ENTRIES) == len(set(ENTRIES)) == 256
     kinds = {}
     for info in INFO.values():
         key = info["kind"] + ("_gather" if info["gather"] else "")
         kinds[key] = kinds.get(key, 0) + 1
-    assert kinds == {"gemv": 112, "gemv_gather": 12, "gemv_t": 80, "gemv_t_gather": 20}
+    assert kinds == {"gemv": 112, "gemv_gather": 12, "gemv_t": 112, "gemv_t_gather": 20}
     assert ENTRIES[0] == "gemv_float32_bm1_bn8_sm1_sn32_tm4_tn4_nc0_axpby0"
     assert ENTRIES[-1] == "gemv_t_gather_complex64_bm1_bn16_sm4_sn8_tm4_tn4"
     for entry, info in INFO.items():
@@ -1338,6 +1361,8 @@ MUTATIONS = {
         ("gemv_t_bfloat16_bm1_bn2_sm8_sn4_tm4_tn4_nc1_axpby1", "shift"),
         ("gemv_t_float16_bm1_bn4_sm8_sn4_tm4_tn4_nc1_axpby1", "bias"),
         ("gemv_t_gather_float32_bm1_bn2_sm8_sn4_tm4_tn1", "batch"),
+        ("gemv_t_float32_bm4_bn2_sm8_sn4_tm4_tn4_nc1_axpby1", "reduction"),
+        ("gemv_t_complex64_bm4_bn2_sm8_sn4_tm4_tn4_nc0_axpby0", "reduction"),
     ),
 )
 def test_gemv_expectations_reject_defects(entry, mutation):

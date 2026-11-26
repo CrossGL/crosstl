@@ -171,10 +171,11 @@ SCALES = (1, -1, 2)
 MASK_POISON = 3
 # An absent mask still binds a small buffer that is never read.
 NOMASK_COUNT = 4
-# The gemv kernel reads output mask blocks at mask_strides[1]; gemv_t ignores
-# its output mask strides and the stride of the operand mask it does not use.
+# The gemv kernel reads output mask blocks at mask_strides[1] and gemv_t at
+# mask_strides[0]; each ignores the other output stride and the stride of the
+# operand mask it does not use.
 GEMV_OUT_MASK_STRIDES = (1, 2)
-GEMV_T_OUT_MASK_STRIDES = (1, 1)
+GEMV_T_OUT_MASK_STRIDES = (2, 1)
 UNUSED_VECTOR_MASK_STRIDE = 3
 
 # Expressions OpenGL may evaluate in 32 bits: the batch prologue's pointer
@@ -354,7 +355,7 @@ def _mask_sizes(entry, case):
     """Elements of one output, matrix and vector mask, gaps included."""
     outputs, inputs = _mask_blocks(entry, case)
     strides = _mask_strides(entry, case)
-    out_pitch = strides["out"][1] if INFO[entry]["kind"] == "gemv" else 1
+    out_pitch = strides["out"][1] if INFO[entry]["kind"] == "gemv" else strides["out"][0]
     return {
         "out": outputs * out_pitch + MASK_GAP,
         "mat": outputs * (inputs + 1) + MASK_GAP,
@@ -540,7 +541,7 @@ def _case_data(entry, case):
             positions[inputs - 1] = False
         return positions
 
-    out_pitch = layout["out"][1] if info["kind"] == "gemv" else 1
+    out_pitch = layout["out"][1] if info["kind"] == "gemv" else layout["out"][0]
     out_mask, out_masks = mask_storage(
         info["out_mask"],
         "out",
@@ -837,7 +838,10 @@ def _gemv_t_group(ctx, gx):
             bm, bn = cm * tm_, cn * tn_
             out_col = gx * block_n + bn
             n_block = out_col // block_m if block_m > block_n else gx
-            zeros, out_scale = ctx.output_mask(n_block, n_block)
+            out_offset = n_block * ctx.out_strides[0] if ctx.out_strides else 0
+            if ctx.mutation == "outstride":
+                out_offset = n_block
+            zeros, out_scale = ctx.output_mask(n_block, out_offset)
             if zeros:
                 if cm == 0 and out_col < columns:
                     stores += [
@@ -1265,6 +1269,7 @@ MUTATIONS = {
     "shift": "does not shift the tail block inwards",
     "batch": "addresses every batch as the first",
     "maskbatch": "addresses every batch's masks as the first's",
+    "outstride": "reads gemv_t output mask blocks at a unit stride",
 }
 
 
@@ -1326,6 +1331,14 @@ MUTATIONS = {
         (
             "gemv_t_outmask_float32_opmask_float32_float32_bm1_bn1_sm8_sn4_tm4_tn1_nc1",
             "maskbatch",
+        ),
+        (
+            "gemv_t_outmask_float16_opmask_nomask_float16_bm1_bn1_sm8_sn4_tm4_tn1_nc0",
+            "outstride",
+        ),
+        (
+            "gemv_t_outmask_bool__opmask_float32_float32_bm1_bn2_sm8_sn4_tm4_tn4_nc1",
+            "outstride",
         ),
     ),
 )
