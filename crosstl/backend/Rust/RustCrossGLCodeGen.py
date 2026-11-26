@@ -8,6 +8,7 @@ from .closures import RustClosureMixin
 from .control_flow import RustControlFlowMixin
 from .declarations import RustDeclarationMixin
 from .default_values import RustDefaultValueMixin
+from .entry_resources import RustEntryResourceMixin
 from .enums import RustEnumMixin
 from .exact_methods import RustExactMethodMixin
 from .execution_modes import RustExecutionModeMixin
@@ -39,6 +40,7 @@ from .value_types import RustValueTypeMixin
 
 
 class RustToCrossGLConverter(
+    RustEntryResourceMixin,
     RustValueTypeMixin,
     RustDefaultValueMixin,
     RustOperatorSpellingMixin,
@@ -425,6 +427,8 @@ class RustToCrossGLConverter(
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
         self.local_callable_scopes = []
+        self.entry_program_constants = {}
+        self.reset_entry_resource_declarations()
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -667,11 +671,15 @@ class RustToCrossGLConverter(
                 # A `&mut T` parameter writes the caller's place. Safe Rust lets nothing else reach that place
                 # during the call, so CrossGL's copy-in/copy-out `inout` observes the same values.
                 qualifier = "inout"
+            param_types.append((name, param_type))
+            if shader_type is not None and self.declare_entry_resource_parameter(
+                param, param_type, name, semantic
+            ):
+                continue
             declaration = self.format_typed_declarator(param_type, name)
             if qualifier:
                 declaration = f"{qualifier} {declaration}"
             declarations.append(f"{declaration}{semantic}")
-            param_types.append((name, param_type))
 
         return ", ".join(declarations), param_types, aliases
 

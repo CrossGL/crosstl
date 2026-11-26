@@ -1,0 +1,160 @@
+"""rust-gpu entry-point resource parameters, as the CrossGL declarations every generator binds.
+
+rust-gpu declares every resource of a shader as a parameter of its entry point. CrossGL declares them as variables
+of the program, as GLSL, HLSL and Metal programs do, and the generators bind declarations; they do not take a
+texture, a uniform block or workgroup memory as a parameter of a stage's ``main``. The importer therefore declares
+these parameters beside the stage and leaves the built-in inputs and storage buffers in the parameter list:
+
+- ``#[spirv(workgroup)] tile: &mut [f32; 64]`` is workgroup memory, ``shared float tile[64];`` in the stage;
+- a ``descriptor_set``/``binding`` image, sampler, acceleration structure or subpass input
+  (``&Image!(2D, type=f32, sampled)``, ``&Sampler``) is the resource of the same type and bindings
+  (``sampler2D tex @ set(0) @ binding(3);``); a storage image keeps its ``format =`` as CrossGL's format attribute
+  (``image2D img @ rgba32f @ ...``);
+- ``#[spirv(uniform, ...)] params: &Params`` is the uniform value ``uniform Params params @ set(0) @ binding(3);``;
+- ``#[spirv(push_constant)] pc: &Constants`` is ``uniform Constants pc @ push_constant;``;
+- ``#[spirv(spec_constant(id = N, default = D))] scale: u32`` is the specialization constant
+  ``const uint scale @ constant_id(N) = Du;``, declared in the program, where the generators look for
+  specialization constants. rust-gpu's constant is 32 bits (``u32``), and ``D`` defaults to 0.
+
+The body keeps the parameter's name (``sampler`` is renamed as it is for a parameter), so its reads resolve to the
+declaration. Two entries that declare one specialization constant differently keep it a parameter, which the
+generators refuse, instead of sharing one value.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .import_tables import BARRIER_SEQUENCES
+from .RustAst import AttributeNode, DereferenceNode, ReferenceNode, VariableNode
+
+__all__ = ["RustEntryResourceMixin"]
+
+_OPAQUE_TYPE = re.compile(
+    r"^(?:[iu]?sampler\w*|sampler|[iu]?image\w*|[iu]?texture\w*|[iu]?subpassInput\w*|"
+    r"accelerationStructure\w*|AccelerationStructure\w*|samplerShadow|samplerComparison)(?:\[\d*\])?$"
+)
+# The GLSL image format layout qualifiers (GLSL 4.60 section 4.4.7), which CrossGL spells as attributes. rust-gpu's
+# ``Image!`` macro names the same formats in lower case.
+_IMAGE_FORMATS = frozenset("""
+    rgba32f rgba16f rg32f rg16f r11f_g11f_b10f r32f r16f rgba16 rgb10_a2 rgba8 rg16 rg8 r16 r8 rgba16_snorm
+    rgba8_snorm rg16_snorm rg8_snorm r16_snorm r8_snorm rgba32i rgba16i rgba8i rg32i rg16i rg8i r32i r16i r8i
+    rgba32ui rgba16ui rgb10_a2ui rgba8ui rg32ui rg16ui rg8ui r32ui r16ui r8ui r64ui r64i
+    """.split())
+_SPEC_CONSTANT_TYPES = frozenset({"uint"})
+
+
+class RustEntryResourceMixin:
+    """Declares the resource parameters of rust-gpu entry points beside their stage."""
+
+    def reset_entry_resource_declarations(self):
+        self.entry_stage_declarations = []
+        self.entry_program_declarations = []
+        self.entry_workgroup_names = set()
+
+    def refuse_workgroup_helper_arguments(self, function_name, args):
+        """Refuse passing an entry's workgroup memory to a function the program declares.
+
+        rust-gpu passes ``&mut`` workgroup memory by reference, so a helper reads and writes the memory every
+        invocation of the workgroup shares. A CrossGL ``inout`` parameter copies its argument in and out instead,
+        which hides the other invocations' writes from the helper and overwrites them when it returns.
+        """
+        names = getattr(self, "entry_workgroup_names", None)
+        if not names or not self.is_user_defined_function(function_name):
+            return
+        for arg in args or []:
+            while isinstance(arg, (ReferenceNode, DereferenceNode)):
+                arg = arg.expression
+            name = arg.name if isinstance(arg, VariableNode) else arg
+            if isinstance(name, str) and name in names:
+                self.refuse_import(
+                    f"workgroup memory '{name}' passed to '{function_name}': CrossGL passes it as an inout copy, "
+                    "which neither sees nor keeps the other invocations' writes",
+                    placeholder="0",
+                )
+                return
+
+    def barrier_sequence(self, call):
+        """The CrossGL barrier statements of a ``*_memory_barrier_with_group_sync()`` statement, else ``None``."""
+        if getattr(call, "args", None) or not isinstance(call.name, str):
+            return None
+        return BARRIER_SEQUENCES.get(self.map_function(call.name))
+
+    def spirv_attribute_args(self, param):
+        """The arguments of ``param``'s ``#[spirv(...)]`` attributes, in order."""
+        args = []
+        for attr in self.effective_attributes(getattr(param, "attributes", None) or []):
+            if isinstance(attr, AttributeNode) and attr.name == "spirv":
+                args.extend(str(arg) for arg in attr.args)
+        return args
+
+    def declare_entry_resource_parameter(self, param, param_type, name, semantic):
+        """Declare the resource parameter ``param`` of an entry point beside its stage; ``False`` keeps it a parameter.
+
+        ``param_type`` is its CrossGL type, ``name`` the CrossGL name the body uses and ``semantic`` the
+        ``@ set(..) @ binding(..)`` attributes the importer writes for it.
+        """
+        args = self.spirv_attribute_args(param)
+        if not args or "storage_buffer" in args:
+            return False
+        declarator = self.format_typed_declarator(param_type, name)
+        if "workgroup" in args:
+            self.entry_stage_declarations.append(f"shared {declarator};")
+            self.entry_workgroup_names.add(name)
+            return True
+        if "spec_constant" in args:
+            return self.declare_entry_spec_constant(args, param_type, name)
+        if "push_constant" in args:
+            self.entry_stage_declarations.append(
+                f"uniform {declarator} @ push_constant;"
+            )
+            return True
+        if "uniform" in args:
+            self.entry_stage_declarations.append(f"uniform {declarator}{semantic};")
+            return True
+        if "binding" not in args and "descriptor_set" not in args:
+            return False
+        mapped = str(self.map_type(param_type)).strip()
+        if not _OPAQUE_TYPE.match(mapped.replace(" ", "")):
+            return False
+        image_format = self.entry_image_format(param)
+        format_attribute = f" @ {image_format}" if image_format else ""
+        self.entry_stage_declarations.append(
+            f"{declarator}{format_attribute}{semantic};"
+        )
+        return True
+
+    def declare_entry_spec_constant(self, args, param_type, name):
+        type_name = str(self.map_type(param_type)).strip()
+        spec_id = self.attribute_arg_value(args, "id")
+        if type_name not in _SPEC_CONSTANT_TYPES or spec_id is None:
+            return False
+        default = self.attribute_arg_value(args, "default")
+        spec_id = self.normalize_attribute_metadata_value(str(spec_id))
+        default = self.normalize_attribute_metadata_value(str(default or "0"))
+        if not re.fullmatch(r"\d+", str(spec_id)) or not re.fullmatch(
+            r"\d+", str(default)
+        ):
+            return False
+        declaration = f"const uint {name} @ constant_id({spec_id}) = {default}u;"
+        declared = getattr(self, "entry_program_constants", None)
+        if declared is None:
+            declared = self.entry_program_constants = {}
+        previous = declared.get(name)
+        if previous is not None and previous != declaration:
+            return False
+        if previous is None:
+            declared[name] = declaration
+            self.entry_program_declarations.append(declaration)
+        return True
+
+    def entry_image_format(self, param):
+        """The CrossGL format attribute of a storage image parameter (``rgba32f``), else ``None``."""
+        raw_type = str(getattr(param, "vtype", "") or "").strip()
+        raw_type = re.sub(r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", raw_type)
+        config = self.parse_image_macro_type(raw_type)
+        if not config or config.get("sampled") is not False:
+            return None
+        image_format = str(config.get("format") or "").rsplit("::", 1)[-1].strip()
+        image_format = image_format.lower()
+        return image_format if image_format in _IMAGE_FORMATS else None

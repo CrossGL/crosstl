@@ -125,6 +125,11 @@ BARRIERS = {
     "groupMemoryBarrier": "spirv_std::arch::workgroup_memory_barrier()",
     "allMemoryBarrier": "spirv_std::arch::all_memory_barrier()",
     "deviceMemoryBarrier": "spirv_std::arch::device_memory_barrier()",
+    # An execution barrier that orders no memory: OpControlBarrier(Workgroup, Workgroup, None).
+    "workgroupExecutionBarrier": (
+        "spirv_std::arch::control_barrier::<{ spirv_std::memory::Scope::Workgroup as u32 }, "
+        "{ spirv_std::memory::Scope::Workgroup as u32 }, { spirv_std::memory::Semantics::NONE.bits() }>()"
+    ),
 }
 
 # spirv_std::arch::Derivative methods (crates/spirv-std/src/arch/derivative.rs), implemented for f32 and the f32
