@@ -116,6 +116,7 @@ from .wgsl_multisampled_textures import WGSLMultisampledTextureMixin
 from .wgsl_nan_aware_min_max import (
     is_nan_aware_min_max_call,
     wgsl_nan_aware_min_max_call,
+    wgsl_nan_aware_min_max_type,
 )
 from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
@@ -1991,6 +1992,8 @@ class WGSLCodeGen(
                 # The signed arguments are written as u32 (wgsl_mixed_integer_call_arguments), so the call is u32.
                 # A float argument picks the float overload instead (generate_clamp_call).
                 return mixed_integer_call_type(self, expr.arguments)
+            if is_nan_aware_min_max_call(self, expr):
+                return wgsl_nan_aware_min_max_type(self, expr)
             math_call_type = self.builtin_math_call_type(function_name, expr.arguments)
             if math_call_type is not None:
                 return math_call_type
