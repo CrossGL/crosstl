@@ -1,0 +1,1 @@
+The CUDA importer makes a kernel's `const T*` parameter a read-only storage buffer, as the HIP importer already did, so Metal writes `const device T*`, HLSL a `StructuredBuffer` and GLSL a `readonly` block. The HIP importer no longer makes a `T* const` parameter read-only: only the pointer is const there, and the kernel may write through it.

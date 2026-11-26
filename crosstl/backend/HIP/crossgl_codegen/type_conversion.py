@@ -292,11 +292,12 @@ class HipTypeConversionMixin:
         return mapped_type
 
     def is_readonly_pointer_type(self, hip_type):
-        base_type, pointer_depth = self.split_pointer_declarators(hip_type)
-        if pointer_depth <= 0:
+        """Whether a one-level pointer's pointee is ``const`` (``readonly``): ``T* const`` is not read-only."""
+        _, pointer_depth = self.split_pointer_declarators(hip_type)
+        if pointer_depth != 1:
             return False
-        qualifiers = set(re.findall(r"\b(?:const|readonly)\b", str(base_type)))
-        return bool(qualifiers)
+        pointee = str(hip_type).rsplit("*", 1)[0]
+        return bool(re.search(r"\b(?:const|readonly)\b", pointee))
 
     def strip_function_pointer_parameter_list(self, type_name):
         """Keep imported C++ function-pointer types reparsable in CrossGL."""
