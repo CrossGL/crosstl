@@ -1334,6 +1334,25 @@ class OpenGLResourceBindingMixin:
             return "r32ui"
         return None
 
+    def image_declaration_memory_qualifiers(self, vtype, node, names):
+        """Memory qualifiers of an opaque resource declaration, with the access its image needs added.
+
+        An image without a format that is only written is ``writeonly``, and a GLSL ES image gets the access
+        qualifier its format requires (``glsl_es_image_access_qualifier``).
+        """
+        qualifiers = self.resource_memory_qualifiers(node).split()
+        if (
+            names & self.glsl_write_only_unknown_format_images
+            and "writeonly" not in qualifiers
+        ):
+            qualifiers.append("writeonly")
+        es_access = self.glsl_es_image_access_qualifier(
+            vtype, node, " ".join(qualifiers)
+        )
+        if es_access:
+            qualifiers.append(es_access)
+        return " ".join(qualifiers)
+
     GLSL_ES_READ_WRITE_IMAGE_FORMATS = frozenset({"r32f", "r32i", "r32ui"})
 
     def glsl_es_image_access_qualifier(self, vtype, node, memory_qualifiers):
