@@ -1618,21 +1618,26 @@ def test_spirv_assembly_vertex_position_output_lowers_to_wgsl(tmp_path):
 # the write is lowered to a @builtin(position) field of a synthesized output
 # struct, whatever shape the reference takes.
 _VULKAN_POSITION_WRITE_CASES = {
-    "whole_write": """
+    "whole_write": (
+        """
         #version 450
         layout(location = 0) in vec3 pos;
         layout(set = 0, binding = 0) uniform U { mat4 mvp; } u;
         void main() { gl_Position = u.mvp * vec4(pos, 1.0); }
-    """,
-    "component_write": """
+    """
+    ),
+    "component_write": (
+        """
         #version 450
         layout(location = 0) in vec3 pos;
         void main() {
             gl_Position = vec4(pos, 1.0);
             gl_Position.y = -gl_Position.y;
         }
-    """,
-    "read_back": """
+    """
+    ),
+    "read_back": (
+        """
         #version 450
         layout(location = 0) in vec3 pos;
         layout(location = 0) out float depth;
@@ -1640,8 +1645,10 @@ _VULKAN_POSITION_WRITE_CASES = {
             gl_Position = vec4(pos, 1.0);
             depth = gl_Position.z / gl_Position.w;
         }
-    """,
-    "early_return": """
+    """
+    ),
+    "early_return": (
+        """
         #version 450
         layout(location = 0) in vec3 pos;
         void main() {
@@ -1651,8 +1658,10 @@ _VULKAN_POSITION_WRITE_CASES = {
             }
             gl_Position = vec4(pos, 1.0);
         }
-    """,
-    "switch_return": """
+    """
+    ),
+    "switch_return": (
+        """
         #version 450
         layout(location = 0) in vec3 pos;
         layout(location = 1) in int mode;
@@ -1667,7 +1676,8 @@ _VULKAN_POSITION_WRITE_CASES = {
             }
             gl_Position.y = 1.0;
         }
-    """,
+    """
+    ),
 }
 
 

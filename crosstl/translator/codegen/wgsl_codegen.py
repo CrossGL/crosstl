@@ -1272,7 +1272,7 @@ class WGSLCodeGen(
                 for case in statement.cases:
                     rewritten_case = copy.copy(case)
                     rewritten_case.statements = [
-                        rewrite(child) for child in (case.statements or [])
+                        rewrite(child) for child in case.statements or []
                     ]
                     rewritten_cases.append(rewritten_case)
                 rewritten.cases = rewritten_cases
