@@ -401,7 +401,17 @@ class OpenGLStageMemberMixin:
             "gl_SampleMaskIn",
         }:
             return fragment_member_builtin_alias(self, semantic, mapped_semantic)
-        return self.stage_input_builtin_alias(semantic, "fragment")
+        alias = self.stage_input_builtin_alias(semantic, "fragment")
+        # GLSL declares gl_SampleMaskIn as int[] and gl_SampleID / gl_PrimitiveID as int, so a struct
+        # member declared uint reads the built-in converted, matching the entry-parameter alias in
+        # stage_builtin_parameter_local_alias_expression. Without the conversion an expression such as
+        # input.mask & 1u becomes gl_SampleMaskIn[0] & 1u, which glslang rejects (no int & uint).
+        if (
+            mapped_semantic in {"gl_PrimitiveID", "gl_SampleID", "gl_SampleMaskIn"}
+            and self.member_type_name(member) == "uint"
+        ):
+            return f"uint({alias})"
+        return alias
 
     def combined_fragment_input_member_name(self, input_name):
         # Guarded stage sections are compiled one stage at a time, and a varying without a location links to the
