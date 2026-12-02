@@ -391,6 +391,20 @@ class RustCallMixin:
         if mapped_resource_type is None:
             return None
 
+        components = self.image_texel_components(obj, receiver_type)
+        if method_name == "write" and args:
+            texel = self.widen_image_texel(args[-1], components, mapped_resource_type)
+            args = args[:-1] + [texel]
+        call = self.format_mapped_resource_method_call(
+            method_name, obj, args, mapped_resource_type
+        )
+        if call is None:
+            return None
+        return self.narrow_image_texel(method_name, call, components)
+
+    def format_mapped_resource_method_call(
+        self, method_name, obj, args, mapped_resource_type
+    ):
         sample_with_call = self.format_rust_gpu_sample_with_method_call(
             method_name,
             obj,

@@ -107,6 +107,63 @@ def test_storage_image_keeps_its_format(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("image_type", "texel_type", "declaration", "read", "store"),
+    [
+        # r32f texels are one f32 (spirv-std Image! macro: the format's component count).
+        (
+            "Image!(2D, format = r32f, sampled = false)",
+            "f32",
+            "image2D img @ r32f",
+            "imageLoad(img, uvec2(id.x, 0)).x",
+            "imageStore(img, uvec2(id.x, 0), vec4((c * 2.0)));",
+        ),
+        (
+            "Image!(2D, format = rg32f, sampled = false)",
+            "Vec2",
+            "image2D img @ rg32f",
+            "imageLoad(img, uvec2(id.x, 0)).xy",
+            "imageStore(img, uvec2(id.x, 0), vec4((c * 2.0), 0.0, 0.0));",
+        ),
+        (
+            "Image!(2D, format = r32ui, sampled = false)",
+            "u32",
+            "uimage2D img @ r32ui",
+            "imageLoad(img, uvec2(id.x, 0)).x",
+            "imageStore(img, uvec2(id.x, 0), uvec4((c * 2)));",
+        ),
+    ],
+)
+def test_storage_image_texels_take_the_format_width(
+    image_type, texel_type, declaration, read, store, tmp_path
+):
+    two = "2" if texel_type == "u32" else "2.0"
+    first = "c" if texel_type in ("f32", "u32") else "c.x"
+    value = f"{first} as f32" if texel_type == "u32" else first
+    source = kernel(
+        f"    #[spirv(descriptor_set = 1, binding = 2)] img: &{image_type},",
+        f"""    let c: {texel_type} = img.read(UVec2::new(id.x, 0));
+    unsafe {{ img.write(UVec2::new(id.x, 0), c * {two}); }}
+    outp[i] = {value};""",
+    )
+    crossgl, rust = round_trip(source, tmp_path)
+    assert f"{declaration} @ set(1) @ binding(2);" in crossgl
+    assert read in crossgl
+    assert store in crossgl
+    assert "img.read(" in rust and "img.write(" in rust
+
+
+def test_sampled_texture_with_one_component_narrows_its_sample(tmp_path):
+    source = kernel(
+        """    #[spirv(descriptor_set = 0, binding = 3)] tex: &Image!(2D, type=f32, sampled, components = 1),
+    #[spirv(descriptor_set = 0, binding = 4)] sampler: &Sampler,""",
+        """    let c: f32 = tex.sample_by_lod(*sampler, Vec2::new(fin[i], 0.5), 0.0);
+    outp[i] = c;""",
+    )
+    crossgl = translate(source, "cgl")
+    assert "textureLod(tex, sampler_, vec2(fin[i], 0.5), 0.0).x" in crossgl
+
+
+@pytest.mark.parametrize(
     ("attribute", "declaration"),
     [
         (

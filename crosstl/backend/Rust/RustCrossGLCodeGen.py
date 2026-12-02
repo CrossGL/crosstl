@@ -14,6 +14,7 @@ from .exact_methods import RustExactMethodMixin
 from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
+from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
     CROSSGL_RESERVED_IDENTIFIERS,
@@ -41,6 +42,7 @@ from .value_types import RustValueTypeMixin
 
 class RustToCrossGLConverter(
     RustEntryResourceMixin,
+    RustImageTexelMixin,
     RustValueTypeMixin,
     RustDefaultValueMixin,
     RustOperatorSpellingMixin,
