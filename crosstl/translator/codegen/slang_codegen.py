@@ -1987,6 +1987,13 @@ class SlangCodeGen(
             "imageCubeArray": "RWTexture2DArray<float4>",
             "image2DMS": "RWTexture2DMS<float4>",
             "image2DMSArray": "RWTexture2DMSArray<float4>",
+            # Texel buffers: Slang's Buffer<T> and RWBuffer<T> are SPIR-V's uniform and storage texel buffers.
+            "samplerBuffer": "Buffer<float4>",
+            "isamplerBuffer": "Buffer<int4>",
+            "usamplerBuffer": "Buffer<uint4>",
+            "imageBuffer": "RWBuffer<float4>",
+            "iimageBuffer": "RWBuffer<int4>",
+            "uimageBuffer": "RWBuffer<uint4>",
             "accelerationStructureEXT": "RaytracingAccelerationStructure",
             "AccelerationStructure": "RaytracingAccelerationStructure",
             "acceleration_structure": "RaytracingAccelerationStructure",
