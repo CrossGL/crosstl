@@ -35,6 +35,10 @@ EVERY_LEG = None
 # deeper one, such as ``tests/kernels``, is usually a whole directory handed to
 # a tool, so it names every file below it.
 DEEP = "deep"
+# Strategy keys that only pace a job's legs. ``max-parallel`` caps how many
+# legs run at once; it changes no step, runner or input of any leg.
+# ``fail-fast`` is not one of them: it cancels running legs.
+SCHEDULING = ("max-parallel",)
 
 _MATRIX_TEST = re.compile(r"matrix\.([A-Za-z_][\w-]*)\s*==\s*'([^']*)'")
 _MATRIX_ANY = re.compile(r"matrix\.")
@@ -613,13 +617,15 @@ def workflow_legs(workflow):
     A leg is a heavy job, or one group of a heavy job whose matrix has a
     ``group`` axis. A group's definition holds its matrix entry, the steps that
     run for it and the rest of its job, so comparing two definitions shows
-    whether a workflow change can alter what the leg runs.
+    whether a workflow change can alter what the leg runs. A definition leaves
+    out the ``SCHEDULING`` keys, which only pace the legs.
     """
     legs = {}
     for name, job in (workflow.get("jobs") or {}).items():
         condition = str(job.get("if", "")).strip()
         if condition != HEAVY and JOBS_OUTPUT not in condition:
             continue
+        job = _unscheduled(job)
         strategy = job.get("strategy") or {}
         matrix = strategy.get("matrix")
         groups = matrix.get("group") if isinstance(matrix, dict) else None
@@ -650,6 +656,16 @@ def workflow_legs(workflow):
                 "steps": steps,
             }
     return legs
+
+
+def _unscheduled(job):
+    """Return ``job`` without the strategy keys that only pace its legs."""
+    strategy = job.get("strategy")
+    if not isinstance(strategy, dict) or not any(key in strategy for key in SCHEDULING):
+        return job
+    kept = {key: value for key, value in strategy.items() if key not in SCHEDULING}
+    job = {key: value for key, value in job.items() if key != "strategy"}
+    return {**job, "strategy": kept} if kept else job
 
 
 def _runs_for(step, entry):
