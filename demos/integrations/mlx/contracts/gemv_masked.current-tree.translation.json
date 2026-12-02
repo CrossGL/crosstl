@@ -6964,7 +6964,7 @@
         },
         "gemv_t": {
           "output": [
-            1,
+            2,
             1
           ],
           "matrix": "[input blocks + 1, 1]",
