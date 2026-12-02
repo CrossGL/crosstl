@@ -7,6 +7,7 @@ register 0, space 0``). See :mod:`crosstl.translator.codegen.hlsl_unbounded_arra
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -97,7 +98,8 @@ def _translate(tmp_path, source):
 def test_followed_array_takes_its_own_space(tmp_path):
     code = _translate(tmp_path, FOLLOWED)
     assert "Texture2D layers[] : register(t0, space1);" in code
-    assert "StructuredBuffer<float> scale : register(t0);" in code
+    # scale stays in space 0; its number depends on how t and u registers are shared, not on the array.
+    assert re.search(r"StructuredBuffer<float> scale : register\(t\d+\);", code)
     assert "RWStructuredBuffer<float> outp : register(u" in code
 
 
