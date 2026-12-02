@@ -58,16 +58,88 @@ SKIPPED_FIELDS = frozenset(
 
 # The field kinds that hold replaceable children: tuples, sets and plain values hold none.
 _SLOT_KINDS = frozenset({A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT})
+_NODE, _LIST, _STAGES, _DICT = A.FIELD_NODE, A.FIELD_LIST, A.FIELD_STAGES, A.FIELD_DICT
+
+# The fields a node with a given attribute layout (its attribute names, in order) may hold children in: every
+# attribute but the :data:`SKIPPED_FIELDS`. A program's nodes have a few dozen layouts, and most of a node's
+# attributes are types and metadata the walk skips, so one lookup of the layout replaces a test per attribute.
+_FIELD_PLANS: dict[tuple, tuple] = {}
+
+
+def _field_plan(attributes):
+    layout = tuple(attributes)
+    plan = _FIELD_PLANS.get(layout)
+    if plan is None:
+        plan = _FIELD_PLANS[layout] = tuple(
+            field for field in layout if field not in SKIPPED_FIELDS
+        )
+    return plan
+
+
+def child_slot_list(node):
+    """:func:`child_slots` as a list, read at once: for a caller that takes every slot before changing the node.
+
+    It is the cheaper form for the walks that visit every node of a program once per pass.
+    """
+    attributes = node.__dict__
+    plan = _FIELD_PLANS.get(tuple(attributes))
+    if plan is None:
+        plan = _field_plan(attributes)
+    slots = []
+    if not plan:
+        return slots
+    append = slots.append
+    kinds = A.FIELD_KINDS
+    node_type = A.ASTNode
+    seen = ()
+    for field in plan:
+        value = attributes[field]
+        kind = kinds.get(type(value))
+        if kind is None:
+            kind = A.field_kind(value)
+        if kind == _NODE:
+            value_id = id(value)
+            if value_id in seen:
+                continue
+            seen += (value_id,)
+            append((field, None))
+        elif kind == _LIST:
+            value_id = id(value)
+            if value_id in seen:
+                continue
+            seen += (value_id,)
+            index = 0
+            for item in value:
+                if isinstance(item, node_type):
+                    append((field, index))
+                index += 1
+        elif kind == _STAGES or kind == _DICT:
+            value_id = id(value)
+            if value_id in seen:
+                continue
+            seen += (value_id,)
+            slots.extend(_container_slots(field, kind, value))
+    return slots
 
 
 def child_slots(node):
-    """Yield ``(field, key)`` once per distinct structural child; ``key`` is ``None`` for a direct attribute."""
-    seen = set()
+    """Yield ``(field, key)`` once per distinct structural child; ``key`` is ``None`` for a direct attribute.
+
+    A list field is read as the walk reaches each item, so an item the caller puts in the list before the walk
+    reaches its index is the one visited; :func:`child_slot_list` reads every slot first.
+    """
+    attributes = node.__dict__
+    plan = _FIELD_PLANS.get(tuple(attributes))
+    if plan is None:
+        plan = _field_plan(attributes)
+    if not plan:
+        return
+    # The values are read first, as the attributes were: a replacement during the walk does not change them.
+    values = [attributes[field] for field in plan]
     kinds = A.FIELD_KINDS
     node_type = A.ASTNode
-    for field, value in list(vars(node).items()):
-        if field in SKIPPED_FIELDS:
-            continue
+    seen = ()
+    for field, value in zip(plan, values):
         kind = kinds.get(type(value))
         if kind is None:
             kind = A.field_kind(value)
@@ -76,29 +148,40 @@ def child_slots(node):
         value_id = id(value)
         if value_id in seen:
             continue
-        seen.add(value_id)
-        if kind == A.FIELD_NODE:
+        seen += (value_id,)
+        if kind == _NODE:
             yield field, None
-        elif kind == A.FIELD_LIST:
+        elif kind == _LIST:
             for index, item in enumerate(value):
                 if isinstance(item, node_type):
                     yield field, index
-        elif kind == A.FIELD_STAGES:
-            for stage in list(value.keys()):
-                for index, item in enumerate(value.all_for_stage(stage)):
-                    if isinstance(item, node_type):
-                        yield field, StageSlot(stage, index)
         else:
-            for key, item in list(value.items()):
-                if isinstance(item, node_type):
-                    yield field, key
+            yield from _container_slots(field, kind, value)
+
+
+
+def _container_slots(field, kind, value):
+    """The slots of a stage map or dictionary field, read at once."""
+    node_type = A.ASTNode
+    if kind == _STAGES:
+        return [
+            (field, StageSlot(stage, index))
+            for stage in list(value.keys())
+            for index, item in enumerate(value.all_for_stage(stage))
+            if isinstance(item, node_type)
+        ]
+    return [
+        (field, key) for key, item in list(value.items()) if isinstance(item, node_type)
+    ]
 
 
 def get_child(node, field, key):
     value = getattr(node, field)
-    if isinstance(key, StageSlot):
+    if key is None:
+        return value
+    if key.__class__ is StageSlot:
         return value.all_for_stage(key.stage)[key.index]
-    return value if key is None else value[key]
+    return value[key]
 
 
 def field_slots(node, field):
