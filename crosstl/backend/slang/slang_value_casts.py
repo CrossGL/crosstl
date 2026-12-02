@@ -1,0 +1,221 @@
+"""CrossGL forms of Slang's core-module casts and of its no-op marker functions.
+
+Slang's core module (``core.meta.slang``, Slang v2026.20) declares:
+
+* ``T bit_cast<T, U>(U value)``: the bits of ``value`` read as ``T``, which has the same size;
+* ``T reinterpret<T, U>(U value)``: ``value`` reinterpreted as ``T``, which for scalars and vectors of one size is the
+  same bit cast;
+* ``T floatCast<T, U>(U val)``: a conversion between two floating-point types;
+* ``void unused<T>(inout T)`` and ``void unmodified<T>(out T)``: empty functions that only silence slangc's warnings
+  about an unused value or an ``out`` parameter that is never written.
+
+The importer writes a bit cast between 32-bit scalars or vectors of the same length as GLSL's
+``floatBitsToInt``/``floatBitsToUint``/``intBitsToFloat``/``uintBitsToFloat``, as a conversion between ``int`` and
+``uint`` (which keeps the two's-complement bits), and as the value itself between equal types; a float conversion as a
+CrossGL constructor; and the marker functions as no statement at all. Any other operand, such as a 16- or 64-bit value,
+a structure or an operand whose type the importer does not know, is refused.
+"""
+
+from __future__ import annotations
+
+import re
+
+from ..common_ast import (
+    ArrayAccessNode,
+    BinaryOpNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    UnaryOpNode,
+    VariableNode,
+)
+from ..import_refusals import SlangImportRefused
+
+__all__ = [
+    "SLANG_MARKER_FUNCTIONS",
+    "crossgl_slang_cast_call",
+    "is_slang_marker_statement",
+    "operand_type",
+]
+
+# The empty core-module functions that only silence a warning.
+SLANG_MARKER_FUNCTIONS = frozenset({"unused", "unmodified"})
+
+_CAST_CALL = re.compile(r"^(bit_cast|reinterpret|floatCast)\s*<\s*(.+?)\s*>$")
+_SCALARS = {
+    "float": "float",
+    "float32_t": "float",
+    "half": "half",
+    "float16_t": "half",
+    "double": "double",
+    "float64_t": "double",
+    "int": "int",
+    "int32_t": "int",
+    "uint": "uint",
+    "uint32_t": "uint",
+    "bool": "bool",
+    "int16_t": "int16_t",
+    "uint16_t": "uint16_t",
+    "int64_t": "int64_t",
+    "uint64_t": "uint64_t",
+}
+_CROSSGL_VECTORS = {
+    "vec": "float",
+    "dvec": "double",
+    "ivec": "int",
+    "uvec": "uint",
+    "bvec": "bool",
+    "f16vec": "half",
+}
+_GENERIC_VECTOR = re.compile(r"^vector\s*<\s*(\w+)\s*,\s*([1-4])\s*>$")
+_SIZED_VECTOR = re.compile(r"^([a-z]+(?:\d+_t)?)([1-4])$")
+# The GLSL bit casts between 32-bit floats and integers, by (source scalar, target scalar).
+_BIT_CASTS = {
+    ("float", "int"): "floatBitsToInt",
+    ("float", "uint"): "floatBitsToUint",
+    ("int", "float"): "intBitsToFloat",
+    ("uint", "float"): "uintBitsToFloat",
+}
+_FLOAT_SCALARS = frozenset({"float", "half", "double"})
+# Unary operators without an effect: sign, negation, logical and bitwise not.
+_PURE_UNARY_OPERATORS = frozenset({"+", "-", "!", "~"})
+# Resources whose element ``r[i]`` has the type of their one generic argument.
+_ELEMENT_CONTAINERS = frozenset(
+    {"StructuredBuffer", "RWStructuredBuffer", "Buffer", "RWBuffer"}
+)
+
+
+def slang_value_shape(type_name):
+    """``(scalar, count)`` of a Slang or CrossGL scalar or vector type, with ``count`` 1 for a scalar, else ``None``."""
+    text = re.sub(r"\s+", " ", str(type_name or "")).strip()
+    if text in _SCALARS:
+        return _SCALARS[text], 1
+    generic = _GENERIC_VECTOR.fullmatch(text)
+    if generic and generic.group(1) in _SCALARS:
+        return _SCALARS[generic.group(1)], int(generic.group(2))
+    sized = _SIZED_VECTOR.fullmatch(text)
+    if sized and sized.group(1) in _SCALARS:
+        return _SCALARS[sized.group(1)], int(sized.group(2))
+    for prefix, scalar in _CROSSGL_VECTORS.items():
+        if re.fullmatch(rf"{prefix}[2-4]", text):
+            return scalar, int(text[-1])
+    return None
+
+
+def operand_type(codegen, expr):
+    """The Slang type of a cast operand, or ``None`` when the importer does not know it.
+
+    An element of a structured or typed buffer has the buffer's element type, and a swizzle of a vector has the
+    swizzle's type. The importer records an array variable by its element type, so an index into a vector-typed
+    variable could be a component or an array element; that case is unknown rather than guessed.
+    """
+    if isinstance(expr, ArrayAccessNode):
+        container = operand_type(codegen, expr.array)
+        if container is None:
+            return None
+        base = str(container).split("<", 1)[0].strip()
+        arguments = codegen.generic_type_arguments(container)
+        if base in _ELEMENT_CONTAINERS and len(arguments) == 1:
+            return arguments[0].strip()
+        shape = slang_value_shape(container)
+        # Only an array of scalars is indexed to a scalar; nothing else is certain.
+        return container if shape is not None and shape[1] == 1 else None
+    if isinstance(expr, MemberAccessNode):
+        object_type = operand_type(codegen, expr.object)
+        shape = slang_value_shape(object_type)
+        if shape is not None and shape[1] > 1:
+            return codegen.vector_swizzle_type(object_type, expr.member)
+    return codegen.expression_type(expr)
+
+
+def crossgl_slang_cast_call(codegen, function_name, args, rendered_args):
+    """The CrossGL form of a ``bit_cast<T>``, ``reinterpret<T>`` or ``floatCast<T>`` call, else ``None``.
+
+    ``codegen`` is the Slang importer, whose ``expression_type`` gives the operand's Slang type. A cast the importer
+    cannot write exactly raises :class:`SlangImportRefused`.
+    """
+    match = _CAST_CALL.fullmatch(str(function_name).strip())
+    if match is None or len(args) != 1:
+        return None
+    kind, target_text = match.groups()
+    target = slang_value_shape(target_text)
+    source = slang_value_shape(operand_type(codegen, args[0]))
+    value = rendered_args[0]
+    construct = f"Slang {kind}<{target_text}>"
+    if target is None or source is None:
+        raise SlangImportRefused(
+            [
+                f"{construct}: CrossTL writes a cast only between scalars or vectors whose types it knows, and "
+                f"the operand '{value}' is not one"
+            ]
+        )
+    if kind == "floatCast":
+        if target[0] not in _FLOAT_SCALARS or source[0] not in _FLOAT_SCALARS:
+            raise SlangImportRefused(
+                [f"{construct}: floatCast converts between floating-point types"]
+            )
+        if source[1] != target[1]:
+            raise SlangImportRefused(
+                [f"{construct}: the operand has {source[1]} components"]
+            )
+        return (
+            value if source == target else f"{codegen.map_type(target_text)}({value})"
+        )
+    if source[1] != target[1]:
+        raise SlangImportRefused(
+            [
+                f"{construct}: the operand has {source[1]} components, and CrossTL writes a bit cast only "
+                "between values with the same number of components"
+            ]
+        )
+    if source == target:
+        return value
+    pair = (source[0], target[0])
+    if pair in _BIT_CASTS:
+        return f"{_BIT_CASTS[pair]}({value})"
+    if set(pair) == {"int", "uint"}:
+        # A conversion between int and uint keeps the two's-complement bits, as the bit cast does.
+        return f"{codegen.map_type(target_text)}({value})"
+    raise SlangImportRefused(
+        [
+            f"{construct}: CrossTL writes a bit cast only between 32-bit int, uint and float values, "
+            f"not from {source[0]}"
+        ]
+    )
+
+
+def _has_effects(expr):
+    """Whether evaluating ``expr`` could have an effect: a call, an assignment, or an increment or decrement."""
+    if isinstance(expr, (str, int, float)) or expr is None:
+        return False
+    if isinstance(expr, VariableNode):
+        return False
+    if isinstance(expr, ArrayAccessNode):
+        return _has_effects(expr.array) or _has_effects(expr.index)
+    if isinstance(expr, MemberAccessNode):
+        return _has_effects(expr.object)
+    if isinstance(expr, BinaryOpNode):
+        return _has_effects(expr.left) or _has_effects(expr.right)
+    if isinstance(expr, UnaryOpNode):
+        # The parser names increments and decrements PRE_/POST_INCREMENT and PRE_/POST_DECREMENT.
+        return expr.op not in _PURE_UNARY_OPERATORS or _has_effects(expr.operand)
+    return True
+
+
+def is_slang_marker_statement(stmt, user_function_names):
+    """Whether ``stmt`` is a call of ``unused`` or ``unmodified``, which writes no CrossGL statement.
+
+    An argument whose evaluation could have an effect is refused rather than dropped.
+    """
+    if not isinstance(stmt, FunctionCallNode):
+        return False
+    name = str(stmt.name).strip()
+    if name not in SLANG_MARKER_FUNCTIONS or name in user_function_names:
+        return False
+    if len(stmt.args) != 1 or _has_effects(stmt.args[0]):
+        raise SlangImportRefused(
+            [
+                f"Slang {name}(...): CrossTL drops this empty marker function only for one argument "
+                "that is a variable, an element or a member"
+            ]
+        )
+    return True
