@@ -30,12 +30,16 @@ from crosstl.project import (
     build_runtime_package,
     translate_project,
 )
+from crosstl.project.runtime_verification import RuntimeAdapterDispatchError
 from tests.ci_helpers import assert_native_step_prerequisites, assert_paths_covered
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
 REQUIRE_ENV = "CROSTL_REQUIRE_MPP_MATMUL2D_RUNTIME"
+# Set where the Metal device executes MPP tensor operations (Apple silicon
+# hardware, not a hosted runner's paravirtual GPU).
+ORIGINAL_REQUIRE_ENV = "CROSTL_REQUIRE_MPP_DEVICE_EXECUTION"
 TARGETS = ("directx", "opengl", "metal")
 SHAPES = (
     (16, 16, 32),
@@ -344,10 +348,43 @@ def test_portable_kernel_matches_the_reference_natively(tmp_path, case):
         request,
         expected,
         tmp_path,
-        original_source=source if target == "metal" else None,
-        original_entry="tile_mma",
         metal_language_version="4.0" if target == "metal" else None,
     )
+
+
+@pytest.mark.parametrize("case", PORTABLE_CASES, ids=_ids(PORTABLE_CASES))
+def test_original_kernel_matches_the_reference_natively(tmp_path, case):
+    """The MetalPerformancePrimitives source agrees with the translation's reference.
+
+    The control needs a Metal device that executes MPP tensor operations. The
+    paravirtual GPU of a hosted macOS runner does not: its worker fails on the
+    original kernel, while the same CI-built library matches the reference on an
+    Apple M2 Max. Without ORIGINAL_REQUIRE_ENV, that worker failure skips with
+    the worker's error; any value mismatch still fails.
+    """
+    if _native_target() != "metal":
+        pytest.skip("the original MetalPerformancePrimitives kernel runs on Metal")
+    shape, left, right, mode = case
+    source = _portable_kernel(*shape, left, right, mode)
+    request, expected = _request(tmp_path, "metal", source, case, "float32")
+    try:
+        _execute(
+            request,
+            expected,
+            tmp_path,
+            original_source=source,
+            original_entry="tile_mma",
+            metal_language_version="4.0",
+        )
+    except RuntimeAdapterDispatchError as exc:
+        # _execute compiles the original into work/original only after the
+        # translated kernel ran, so this failure is the original's dispatch.
+        details = exc.details or {}
+        error = str(details.get("stderr") or exc).strip()[-1000:]
+        original_ran = (tmp_path / "original").is_dir()
+        if not original_ran or os.environ.get(ORIGINAL_REQUIRE_ENV) == "1":
+            raise AssertionError(f"{exc} {json.dumps(details, sort_keys=True)}")
+        pytest.skip(f"this Metal device cannot execute the MPP kernel: {error}")
 
 
 @pytest.mark.parametrize("case", FRAGMENT_CASES, ids=_ids(FRAGMENT_CASES))
@@ -495,7 +532,8 @@ def test_native_dispatch_gate_is_required():
     )
     assert "-k natively" in step and "test_metal_mpp_matmul2d.py" in step
     assert f'{REQUIRE_ENV}: "1"' in step
-    # Twelve native cases ran in 96 s on six local workers (translation about 7 s each).
+    # 14 native tests ran in 39 s on a hosted macOS runner's two workers (run
+    # 46792154376); the four original-source controls add four more.
     assert "--timeout-seconds 150" in step
     assert_native_step_prerequisites(step, job="portable-host")
     assert "continue-on-error" not in step
