@@ -225,12 +225,31 @@ def _hlsl(text, group, constants, input_count):
     return found
 
 
+def _glsl_group(text):
+    """The work-group size of a GLSL compute shader's ``local_size`` input layouts.
+
+    GLSL 4.60 section 4.4.1.1 allows the local size to be declared more than once in a shader when every
+    declaration sets the same size; a generator repeats it so that a helper above ``main`` can read
+    ``gl_WorkGroupSize``. Consistent redeclarations describe one entry point; differing ones are refused.
+    """
+    sizes = set()
+    for found in re.finditer(ENTRY_PATTERNS["glsl"], text):
+        size = {
+            axis: int(value)
+            for axis, value in re.findall(
+                r"local_size_([xyz])\s*=\s*(\d+)", found.group(1)
+            )
+        }
+        sizes.add(tuple(size.get(axis, 1) for axis in "xyz"))
+    if len(sizes) != 1:
+        raise InterfaceChanged(
+            f"Expected one compute entry point, found {len(sizes)} local sizes"
+        )
+    return sizes.pop()
+
+
 def _glsl(text, _group, constants, input_count):
-    layout = _single(ENTRY_PATTERNS["glsl"], text).group(1)
-    size = {
-        axis: int(value)
-        for axis, value in re.findall(r"local_size_([xyz])\s*=\s*(\d+)", layout)
-    }
+    size = dict(zip("xyz", _glsl_group(text)))
     blocks = re.findall(r"layout\s*\(([^)]*)\)\s*(?:\w+\s+)*buffer\b", text)
     slots = []
     for qualifiers in blocks:
