@@ -738,7 +738,7 @@ EXTERNAL_FIXTURES = [
         "contains": [
             "cbuffer tbuf @register(t0)",
             "cbuffer tbuf2 @register(t1)",
-            "sampler2D texture2D;",
+            "texture2D texture2D;",
         ],
     },
     {
@@ -824,7 +824,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2D gTex;",
+            "texture2D gTex;",
             "texelFetch(gTex, ivec2(0, 0), 0)",
         ],
         "not_contains": ["gTex.Load"],
@@ -935,7 +935,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2D texUnorm;",
+            "texture2D texUnorm;",
             (
                 "result[threadId.x] = "
                 "{floatBitsToUint(f.x), u.x, uint(f.x * 255.0), v.x};"
@@ -964,7 +964,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2DArray tex;",
+            "texture2DArray tex;",
             "texelFetch(tex, ivec3(int(tid.x), int(tid.y), 0), 0)",
         ],
         "not_contains": [
@@ -992,7 +992,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler3D tex;",
+            "texture3D tex;",
             "texelFetch(tex, ivec3(int(tid.x), int(tid.y), int(tid.z)), 0)",
         ],
         "not_contains": [
@@ -1019,7 +1019,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler1D tex;",
+            "texture1D tex;",
             "texelFetch(tex, int(tid.x), 0)",
         ],
         "not_contains": [
@@ -1051,7 +1051,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "samplerCubeArray tex;",
+            "textureCubeArray tex;",
             "sampler samp;",
             "textureLod(tex, samp, vec4(1.0, 0.0, 0.0, 0.0), 0.0)",
         ],
@@ -1081,7 +1081,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2DArray tex;",
+            "texture2DArray tex;",
             "sampler samp;",
             "textureGather(tex, samp, vec3(0.5, 0.5, 0.0), 0)",
         ],
@@ -1218,7 +1218,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2D tex;",
+            "texture2D tex;",
             "ivec2 _cgl_getDimensionsSize0 = textureSize(tex, 0);",
             "w = uint(_cgl_getDimensionsSize0.x);",
             "h = uint(_cgl_getDimensionsSize0.y);",
@@ -1641,8 +1641,8 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "import PixelStatsShared;",
-            "sampler2D gStatsRayCount[uint(PixelStatsRayType::Count)];",
-            "uimage2D gStatsRayCountTotal @format(unknown) @texel(uint);",
+            "texture2D gStatsRayCount[uint(PixelStatsRayType::Count)];",
+            "uimage2D gStatsRayCountTotal @format(r32ui);",
             "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
             "totalRays += gStatsRayCount[i][pixel];",
         ],
@@ -1689,7 +1689,7 @@ EXTERNAL_FIXTURES = [
         "contains": [
             "ConstantBuffer<Global> global_ @register(b0);",
             "ConstantBuffer<Light> light @register(b1);",
-            "sampler2D positionBuffer @register(t2);",
+            "texture2D positionBuffer @register(t2);",
             "sampler sampler_;",
             "vec3 worldPos = texture(positionBuffer, sampler_, input.uv).rgb;",
             "vec3 lit = calcLighting(global_, light, worldPos);",
