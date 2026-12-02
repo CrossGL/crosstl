@@ -9,6 +9,7 @@ have bindings"). Slang output of a Metal post-tessellation vertex function (a do
 """
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -69,6 +70,12 @@ def translate(tmp_path, source, suffix, backend):
     return crosstl.translate(str(path), backend=backend)
 
 
+def is_decorated(assembly, name, decoration):
+    """Whether the variable named ``name`` has ``decoration``, with or without spirv-dis's friendly ids."""
+    ids = re.findall(rf'OpName (%\S+) "{re.escape(name)}"', assembly)
+    return any(f"OpDecorate {ident} {decoration}" in assembly for ident in ids)
+
+
 def run(command, cwd, env=None):
     result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -101,7 +108,7 @@ def test_spirv_writes_an_unsemantic_vertex_vec4_result_to_the_position(
     tmp_path, source, suffix
 ):
     assembly = translate(tmp_path, source, suffix, "vulkan")
-    assert "OpDecorate %gl_Position BuiltIn Position" in assembly
+    assert is_decorated(assembly, "gl_Position", "BuiltIn Position")
     assert "CrossGL_vertex_output_" not in assembly
     check_spirv(tmp_path, assembly)
 
@@ -109,7 +116,7 @@ def test_spirv_writes_an_unsemantic_vertex_vec4_result_to_the_position(
 def test_spirv_writes_a_tessellated_vertex_vec4_result_to_the_position(tmp_path):
     assembly = translate(tmp_path, METAL_POST_TESSELLATION_VERTEX, ".metal", "vulkan")
     assert "OpEntryPoint TessellationEvaluation" in assembly
-    assert "OpDecorate %gl_Position BuiltIn Position" in assembly
+    assert is_decorated(assembly, "gl_Position", "BuiltIn Position")
     assert "CrossGL_tessellationevaluation_output_" not in assembly
     check_spirv(tmp_path, assembly)
 
@@ -117,7 +124,7 @@ def test_spirv_writes_a_tessellated_vertex_vec4_result_to_the_position(tmp_path)
 def test_spirv_keeps_a_vec3_vertex_result_a_user_output(tmp_path):
     assembly = translate(tmp_path, CROSSGL_VEC3_VERTEX, ".cgl", "vulkan")
     assert "BuiltIn Position" not in assembly
-    assert "OpDecorate %CrossGL_vertex_output_main Location 0" in assembly
+    assert is_decorated(assembly, "CrossGL_vertex_output_main", "Location 0")
 
 
 @pytest.mark.parametrize(
