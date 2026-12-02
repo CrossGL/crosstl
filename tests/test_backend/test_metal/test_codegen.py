@@ -12355,10 +12355,11 @@ def test_codegen_canonicalizes_qualified_rint_stdlib_wrapper(namespace):
     hlsl = TranslatorHLSLCodeGen().generate(ast)
     glsl = GLSLCodeGen().generate(ast)
 
-    assert "bfloat16 wrapper_result = bfloat16(rint(float(value)));" in normalize(
+    # Metal rint rounds halfway cases to even, which is CrossGL roundEven.
+    assert "bfloat16 wrapper_result = bfloat16(roundEven(float(value)));" in normalize(
         crossgl
     )
-    assert "vec4 vector_result = rint(values);" in normalize(crossgl)
+    assert "vec4 vector_result = roundEven(values);" in normalize(crossgl)
     assert (
         "uint wrapper_result = __crossgl_bfloat16_from_float("
         "float(round(__crossgl_bfloat16_to_float(uint(value)))));" in normalize(hlsl)
