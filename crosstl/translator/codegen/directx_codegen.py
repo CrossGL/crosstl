@@ -661,6 +661,7 @@ class HLSLCodeGen(
         self.hlsl_temp_variable_index = 0
         self.glsl_buffer_block_struct_names = set()
         self.lowered_glsl_buffer_blocks = {}
+        self.hlsl_rasterizer_ordered_block_names = frozenset()
         self.unsupported_glsl_buffer_block_variables = set()
         self.unsupported_glsl_buffer_block_variable_types = {}
         self.current_glsl_buffer_block_parameters = {}
@@ -1576,6 +1577,13 @@ class HLSLCodeGen(
         self.lowered_glsl_buffer_block_struct_names = {
             block["type_name"] for block in self.lowered_glsl_buffer_blocks.values()
         }
+        # Writable blocks a fragment interlock section reaches are RasterizerOrderedByteAddressBuffer views.
+        self.hlsl_rasterizer_ordered_block_names = frozenset(
+            node.name
+            for node in global_vars
+            if getattr(node, "name", None) in self.lowered_glsl_buffer_blocks
+            and self.is_rasterizer_ordered_resource(node)
+        )
         self.unsupported_glsl_buffer_block_struct_names = set(
             self.glsl_buffer_block_struct_lowering_failures
         )
@@ -1937,7 +1945,9 @@ class HLSLCodeGen(
                 mapped_type = (
                     "ByteAddressBuffer"
                     if lowered_block["readonly"]
-                    else "RWByteAddressBuffer"
+                    else self.rasterizer_ordered_resource_type(
+                        "RWByteAddressBuffer", node
+                    )
                 )
                 if lowered_block["readonly"]:
                     space = self.explicit_resource_register_space(node)

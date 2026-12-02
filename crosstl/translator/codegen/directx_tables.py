@@ -296,6 +296,9 @@ class DirectXTableMixin:
         "interpolateAtSample": "EvaluateAttributeAtSample",
         "interpolateAtOffset": "EvaluateAttributeSnapped",
         "interpolateAtCentroid": "EvaluateAttributeCentroid",
+        "interpolate_at_sample": "EvaluateAttributeAtSample",
+        "interpolate_at_offset": "EvaluateAttributeSnapped",
+        "interpolate_at_centroid": "EvaluateAttributeCentroid",
     }
     HLSL_SYNCHRONIZATION_INTRINSICS = {
         "atomicThreadFence": "GroupMemoryBarrier",
