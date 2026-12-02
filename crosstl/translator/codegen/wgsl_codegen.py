@@ -56,6 +56,7 @@ from .wgsl_array_constructors import (
 from .wgsl_bindings import WGSLBindingMixin
 from .wgsl_boolean_xor import wgsl_boolean_xor
 from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
+from .wgsl_buffer_dereferences import buffer_dereference_access
 from .wgsl_buffer_resources import WGSLBufferResourceMixin
 from .wgsl_builtin_options import WGSLBuiltinOptionMixin
 from .wgsl_call_lowering import WGSLCallLoweringMixin
@@ -112,10 +113,17 @@ from .wgsl_matrix_inverse import (
     wgsl_matrix_inverse_call,
 )
 from .wgsl_matrix_resize import wgsl_matrix_resize
+from .wgsl_mixed_float_operands import (
+    MIXED_FLOAT_ARITHMETIC_OPERATORS,
+    MIXED_FLOAT_OPERATORS,
+    mixed_float_common_type,
+    wgsl_mixed_float_operands,
+)
 from .wgsl_multisampled_textures import WGSLMultisampledTextureMixin
 from .wgsl_nan_aware_min_max import (
     is_nan_aware_min_max_call,
     wgsl_nan_aware_min_max_call,
+    wgsl_nan_aware_min_max_type,
 )
 from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
@@ -898,6 +906,7 @@ class WGSLCodeGen(
         self._used_access_mode_identifiers = set()
         self._read_only_module_names = set()
         self._addressable_module_names = set()
+        self._buffer_pointer_module_names = set()
         self._module_storage_texture_access_modes = {}
         self._inferred_storage_texture_access_modes = {}
         self._module_resource_bindings = {}
@@ -1321,6 +1330,12 @@ class WGSLCodeGen(
                 return f"({left} {expr.operator} {right})"
             if expr.operator in MIXED_INTEGER_OPERATORS:
                 left, right = wgsl_mixed_integer_operands(self, expr.left, expr.right)
+                if expr.operator in MIXED_FLOAT_OPERATORS:
+                    # A float operand converts the integer one to f32, as the
+                    # C-style languages do implicitly (see wgsl_mixed_float_operands).
+                    left, right = wgsl_mixed_float_operands(
+                        self, expr.left, expr.right, left, right
+                    )
                 return f"({left} {expr.operator} {right})"
             return (
                 f"({self.generate_expression(expr.left)} {expr.operator} "
@@ -1329,6 +1344,9 @@ class WGSLCodeGen(
         if isinstance(expr, UnaryOpNode):
             if is_increment(expr):
                 self.reject_unordered_side_effect(expr)
+            element_access = buffer_dereference_access(self, expr)
+            if element_access is not None:
+                return self.generate_expression(element_access)
             operand = self.generate_expression(expr.operand)
             if expr.is_postfix:
                 return f"{operand}{expr.operator}"
@@ -1991,6 +2009,8 @@ class WGSLCodeGen(
                 # The signed arguments are written as u32 (wgsl_mixed_integer_call_arguments), so the call is u32.
                 # A float argument picks the float overload instead (generate_clamp_call).
                 return mixed_integer_call_type(self, expr.arguments)
+            if is_nan_aware_min_max_call(self, expr):
+                return wgsl_nan_aware_min_max_type(self, expr)
             math_call_type = self.builtin_math_call_type(function_name, expr.arguments)
             if math_call_type is not None:
                 return math_call_type
@@ -2078,6 +2098,13 @@ class WGSLCodeGen(
                 return left_type
             if right_matrix is not None and left_scalar is not None:
                 return right_type
+        if expr.operator in MIXED_FLOAT_ARITHMETIC_OPERATORS:
+            # A float operand promotes an integer one to f32, so a nested
+            # expression such as `(x / 4) + u` keeps its float type instead
+            # of losing it to None.
+            common_float = mixed_float_common_type(self, expr.left, expr.right)
+            if common_float is not None:
+                return common_float
         if left_vector is not None and right_vector is not None:
             if left_vector == right_vector:
                 return left_type

@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from tests.fake_commands import write_python_command
+from tests.workflow_text import expand_item_aliases
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
@@ -42,6 +43,9 @@ QUEUE_TESTED_WORKFLOWS = {
     "examples-test.yml": "python-versions",
 }
 RUN_GROUP = "${{ github.event.pull_request.number || github.run_id }}"
+# Jobs that a planner-gated workflow also skips for another reason: a dispatch that checks a published release
+# (examples-test.yml's release input) tests the package from PyPI, not the checkout's examples.
+ALSO_SKIPPED = {("examples-test.yml", "test-examples"): " && !inputs.release"}
 MAIN_PUSH_GROUP = (
     "${{ github.event.pull_request.number"
     " || (github.event_name == 'push' && github.ref)"
@@ -311,7 +315,10 @@ def test_pushes_to_main_skip_a_commit_the_merge_queue_already_passed(filename, p
             continue
         needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         assert plan in needs, (filename, name)
-        assert job["if"] == condition, (filename, name)
+        assert job["if"] == condition + ALSO_SKIPPED.get((filename, name), ""), (
+            filename,
+            name,
+        )
 
 
 @pytest.mark.skipif(
@@ -681,9 +688,10 @@ def test_apt_installer_saves_only_new_downloads():
 
 
 def _workflow_job_section(workflow, job_id):
+    # A step shared through a YAML anchor is written out in every job that reuses it.
     match = re.search(
         rf"^  {re.escape(job_id)}:\n(?P<body>.*?)(?=^  [a-z0-9-]+:\n|\Z)",
-        workflow,
+        expand_item_aliases(workflow),
         flags=re.MULTILINE | re.DOTALL,
     )
     assert match is not None, f"workflow job {job_id!r} is missing"

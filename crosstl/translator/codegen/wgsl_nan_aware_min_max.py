@@ -33,6 +33,7 @@ __all__ = [
     "is_nan_aware_min_max_call",
     "wgsl_nan_aware_min_max_call",
     "wgsl_nan_aware_min_max_helpers",
+    "wgsl_nan_aware_min_max_type",
 ]
 
 # Each function, with the two-operand function it applies and its operand count.
@@ -108,6 +109,19 @@ def wgsl_nan_aware_min_max_call(codegen, call):
     for operand in rendered[2:]:
         value = f"{helper}({value}, {operand})"
     return value
+
+
+def wgsl_nan_aware_min_max_type(codegen, call):
+    """The WGSL type of the value :func:`wgsl_nan_aware_min_max_call` writes for ``call``, or ``None``.
+
+    An enclosing ``fmin``/``fmax`` call, such as the outer call of ``fminf(fminf(x, y), z)``, types its operands
+    with this, so a nested call is an ``f32`` or ``vecN<f32>`` operand rather than one of unknown type.
+    """
+    operation, arity = _FUNCTIONS[call.function.name]
+    if len(call.arguments) != arity:
+        return None
+    types = [codegen.expression_type(operand) for operand in call.arguments]
+    return _result_type(codegen, types)[0]
 
 
 def wgsl_nan_aware_min_max_helpers(codegen):

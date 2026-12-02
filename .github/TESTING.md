@@ -10,8 +10,9 @@ touches Metal or Direct3D.
 - **Pull request tier.** Runs on every push.
   - Translator and backend tests for every component on Python 3.11 and
     3.15 on Ubuntu, plus sharded macOS and Windows jobs that run every
-    component on Python 3.13.
-  - The complete core suite.
+    component on Python 3.13. The 3.11 run is the complete core suite's, so
+    the translator and backend workflows add only the 3.15 legs.
+  - The complete core suite, on Python 3.11.
   - Shader validators and runtime parity on all three platforms.
   - Native Direct3D and Metal smoke checks.
   - The example matrix.
@@ -21,7 +22,7 @@ touches Metal or Direct3D.
 - **Merge queue tier.** The `merge_group` event runs each gating workflow once
   more on the exact commit that will land on `main`. That run covers every
   supported Python version (3.11 through 3.15) once: the Complete Test Suite
-  runs every test on Python 3.12, and the translator and backend workflows run
+  runs every test on Python 3.11, and the translator and backend workflows run
   their whole suites on the other versions. It also runs the MLX smoke job.
   The full MLX native, parity, corpus and host tier runs in the queue only
   when the group changes `demos/integrations/mlx/**` or the MLX workflow, as
@@ -41,7 +42,10 @@ touches Metal or Direct3D.
   the merge queue: conformance and ComputeSharp test the push to `main`, and
   the corpus tests `main` nightly.
   The MLX tier, the Complete Test Suite, conformance, the corpus and
-  coverage also run nightly, and fuzzing runs weekly.
+  coverage also run nightly, and fuzzing runs weekly. The nightly coverage
+  run also measures the translation matrix; because GitHub starts it hours
+  late, a push to `main` that finds the published matrix more than six hours
+  old starts a manual coverage run, which measures it as well.
 
 A maintainer can request the merge-queue tier on a pull request before
 queueing it. The `ci:full` label applies from the next push, and
@@ -108,7 +112,7 @@ toolchain pins and timeouts.
 
 | Workload | Ubuntu | Windows | macOS |
 | --- | --- | --- | --- |
-| Backend and translator tests | Python 3.11, 3.13, 3.14 and 3.15, with 3.12 in the complete suite (pull requests: 3.11 and 3.15) | Python 3.13 | Python 3.13 |
+| Backend and translator tests | Python 3.12, 3.13, 3.14 and 3.15, with 3.11 in the complete suite (pull requests: 3.11 in the complete suite and 3.15) | Python 3.13 | Python 3.13 |
 | Example tests | Python 3.11 through 3.15 (pull requests: 3.11 and 3.15) | Python 3.13 | Python 3.13 |
 | Complete core and demo unit suite | Required | Covered by focused platform jobs | Covered by focused platform jobs |
 | Complete DirectX demo corpus compilation | Pinned Linux DXC | Native execution | Not required |
