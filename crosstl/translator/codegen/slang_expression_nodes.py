@@ -42,14 +42,21 @@ class SlangExpressionNodeMixin:
         matrix_access = self.hlsl_matrix_orientation.subscript(array_expr, index_expr)
         if matrix_access is not None:
             return matrix_access
-        index = self.format_array_access_index(index_expr)
-        if (
-            isinstance(array_expr, IdentifierNode)
-            and array_expr.name == HIT_TRIANGLE_VERTEX_POSITIONS
-        ):
-            # GL_EXT_ray_tracing_position_fetch's array; Slang reads one vertex position at a time.
-            return f"HitTriangleVertexPosition({index})"
-        array = postfix_operand(self.generate_expression(array_expr))
+        # The type the context expects is the element's, not the array's or the index's: a target float does not
+        # make the float4 that textureLod(...)[0] indexes, or the index, a float.
+        previous_expected_type = self.current_expression_expected_type
+        self.current_expression_expected_type = None
+        try:
+            index = self.format_array_access_index(index_expr)
+            if (
+                isinstance(array_expr, IdentifierNode)
+                and array_expr.name == HIT_TRIANGLE_VERTEX_POSITIONS
+            ):
+                # GL_EXT_ray_tracing_position_fetch's array; Slang reads one vertex position at a time.
+                return f"HitTriangleVertexPosition({index})"
+            array = postfix_operand(self.generate_expression(array_expr))
+        finally:
+            self.current_expression_expected_type = previous_expected_type
         return f"{array}[{index}]"
 
     def generate_slang_array_literal_expression(
