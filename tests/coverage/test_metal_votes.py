@@ -25,6 +25,11 @@ def votes():
             " | (uint64(WaveActiveBallot(true).y) << 32));",
         ),
         (
+            "simd_ballot",
+            "uint64_t r = (uint64(WaveActiveBallot(a0).x)"
+            " | (uint64(WaveActiveBallot(a0).y) << 32));",
+        ),
+        (
             "quad_active_threads_mask",
             "uint r = ((WaveActiveBallot(true)[WaveGetLaneIndex() >> 5u]"
             " >> (WaveGetLaneIndex() & 28u)) & 0xFu);",
@@ -46,17 +51,28 @@ def test_crossgl_reads_a_vote_mask_as_its_vote_t_integer(name, stored):
     assert "static_cast<" in native and "::vote_t>(" in native
 
 
-def test_simd_ballot_keeps_its_uvec4_counterpart():
-    feature = votes()["simd_ballot"]
-    assert feature.counterpart is not None
-    assert "uvec4 r = subgroupBallot(a0);" in probes.build(feature, "crossgl").source
+def test_the_crossgl_probe_stores_the_word_the_metal_probe_stores():
+    # simd_ballot's CrossGL probe once stored subgroupBallot's uvec4, which the Metal probe's one word never matched,
+    # so the probe could not run.
+    for name in ("simd_active_threads_mask", "simd_ballot", "quad_ballot"):
+        feature = votes()[name]
+        assert (
+            probes.build(feature, "crossgl").reads
+            == probes.build(feature, "metal").reads
+        ), name
 
 
 @pytest.mark.skipif(
     not validators.available("metal"), reason="the Metal toolchain is not installed"
 )
 @pytest.mark.parametrize(
-    "name", ["simd_active_threads_mask", "quad_active_threads_mask", "quad_ballot"]
+    "name",
+    [
+        "simd_active_threads_mask",
+        "simd_ballot",
+        "quad_active_threads_mask",
+        "quad_ballot",
+    ],
 )
 def test_vote_mask_probe_translates_to_valid_metal(tmp_path, name):
     import crosstl
