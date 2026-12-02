@@ -8,8 +8,10 @@ object and mesh pipeline, so the generator refuses the stage instead of writing 
 Metal tessellation is structured differently from HLSL's and GLSL's (MSL section 5.1.5, "Post-tessellation vertex
 functions"): tessellation factors and per-patch data are written to buffers by a compute kernel, and the
 post-tessellation ``[[patch(...)]] vertex`` function reads them with the control points through ``[[stage_in]]``.
-A tessellation evaluation (domain) stage becomes that function (:mod:`.metal_post_tessellation`); until the hull
-stage is lowered to the compute kernel it is refused too.
+A tessellation evaluation (domain) stage becomes that function (:mod:`.metal_post_tessellation`) and a hull stage in
+the HLSL form, with a patch-constant function, becomes that kernel (:mod:`.metal_tessellation_control`). A control
+stage in the GLSL form, whose invocations each write their element of ``gl_out`` and synchronise with ``barrier()``,
+is refused: running its invocations in one kernel thread needs its body split at every barrier.
 """
 
 from __future__ import annotations
@@ -24,22 +26,12 @@ _REASONS = {
     ),
     "tessellation_control": (
         "Metal computes tessellation factors in a compute kernel that writes them to a buffer (Metal Shading "
-        "Language Specification 5.1.5); lowering a tessellation control (hull) stage to that kernel is not "
-        "implemented"
+        "Language Specification 5.1.5); lowering a GLSL-form tessellation control stage, whose invocations "
+        "write gl_out and synchronise with barrier(), to that kernel is not implemented"
     ),
 }
 
 METAL_REFUSED_STAGES = frozenset(_REASONS)
-
-# A stage Metal writes in one form and refuses in another (:mod:`.metal_post_tessellation`).
-_FORM_REASONS = {
-    "tessellation_evaluation": (
-        "Metal evaluates tessellated patches in a [[patch]] post-tessellation vertex function that reads its "
-        "control points and per-patch data through [[stage_in]] (Metal Shading Language Specification 5.1.5); "
-        "a tessellation evaluation stage that reads gl_in, gl_TessCoord and per-vertex input arrays, as GLSL "
-        "writes it, is not lowered to that function yet, only one that takes an OutputPatch and @domain"
-    ),
-}
 
 
 class MetalStageUnsupportedError(TranslationDiagnostic):
@@ -49,7 +41,7 @@ class MetalStageUnsupportedError(TranslationDiagnostic):
 
     def __init__(self, stage: str):
         self.stage = stage
-        reason = _REASONS.get(stage) or _FORM_REASONS[stage]
+        reason = _REASONS[stage]
         super().__init__(f"{reason} (stage {stage})", target="metal")
 
 

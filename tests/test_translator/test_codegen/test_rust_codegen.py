@@ -18648,7 +18648,8 @@ def test_rust_invalid_shader_struct_only_no_stage(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
-def test_rust_mesh_task_stages_lower_to_metadata_and_intrinsic_placeholders(tmp_path):
+def test_rust_task_stage_local_payload_is_refused(tmp_path):
+    """A payload that is a local of the task entry, not the module-scope task payload, is refused by name."""
     code = """
     shader RustMeshTaskPipeline {
         struct MeshPayload {
@@ -18700,7 +18701,7 @@ def test_rust_mesh_task_stages_lower_to_metadata_and_intrinsic_placeholders(tmp_
 
     with pytest.raises(
         RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex and fragment entry points",
+        match="hands on a payload that is not the task payload variable",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -18784,7 +18785,7 @@ def test_rust_mesh_task_stages_validate_metadata_and_intrinsics():
         generate_code(parse_code(tokenize_code(bad_count_type)))
 
 
-def test_rust_qualified_mesh_stage_uses_deterministic_entry_name(tmp_path):
+def test_rust_stage_qualified_mesh_function_is_refused(tmp_path):
     ast = ShaderNode(
         name="QualifiedRustMeshStage",
         execution_model=ExecutionModel.GRAPHICS_PIPELINE,
@@ -18802,23 +18803,21 @@ def test_rust_qualified_mesh_stage_uses_deterministic_entry_name(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex and fragment entry points",
+        match="is a stage-qualified function; rust-gpu output writes mesh and task entry points from stage blocks",
     ):
         generate_code(ast)
 
 
-def test_direct_mesh_ir_node_lowers_to_rust_helper_without_ast_repr():
+def test_direct_mesh_ir_node_lowers_to_spirv_std_calls():
     codegen = RustCodeGen()
 
     codegen.current_shader_type = "mesh"
     counts_expr = codegen.generate_expression(MeshOpNode("SetMeshOutputCounts", [1, 1]))
-    assert counts_expr == "_crossgl_set_mesh_output_counts(1, 1)"
-    assert "set_mesh_output_counts" in codegen.required_mesh_helpers
+    assert counts_expr == "unsafe { spirv_std::arch::set_mesh_outputs_ext(1, 1) }"
 
     codegen.current_shader_type = "task"
     dispatch_expr = codegen.generate_expression(MeshOpNode("DispatchMesh", [1, 1, 1]))
-    assert dispatch_expr == "_crossgl_dispatch_mesh_without_payload(1, 1, 1)"
-    assert "dispatch_mesh" in codegen.required_mesh_helpers
+    assert dispatch_expr == "unsafe { spirv_std::arch::emit_mesh_tasks_ext(1, 1, 1) }"
 
 
 def test_rust_tessellation_stages_lower_with_metadata_and_patch_placeholders(tmp_path):
@@ -18867,7 +18866,7 @@ def test_rust_tessellation_stages_lower_with_metadata_and_patch_placeholders(tmp
 
     with pytest.raises(
         RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex and fragment entry points",
+        match="stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh and task entry points",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -18950,7 +18949,7 @@ def test_rust_tessellation_stages_validate_metadata_and_patch_shapes():
         generate_code(parse_code(tokenize_code(invalid_patch_shape)))
 
 
-def test_rust_geometry_stage_lowers_with_metadata_and_stream_placeholders(tmp_path):
+def test_rust_geometry_stage_in_hlsl_stream_form_is_refused(tmp_path):
     code = """
     shader RustGeometryExpansion {
         struct GSInput {
@@ -18978,7 +18977,7 @@ def test_rust_geometry_stage_lowers_with_metadata_and_stream_placeholders(tmp_pa
 
     with pytest.raises(
         RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex and fragment entry points",
+        match="geometry entry point 'main' takes parameters or returns a value",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -19117,7 +19116,7 @@ def test_rust_ray_tracing_stages_emit_metadata_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex and fragment entry points",
+        match="stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh and task entry points",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -20408,6 +20407,151 @@ def test_rust_generic_operator_function_emits_copy_bound_and_compiles(tmp_path):
         in generated_code
     )
     assert "return (x + x);" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
+
+
+def test_rust_generic_uninitialized_local_array_emits_default_bound_and_compiles(
+    tmp_path,
+):
+    """An uninitialised local array of a type parameter is filled with Default::default(), so T needs Default (#5192)."""
+    code = """
+    shader S {
+        generic<T> T pick(T a, T b, int k) {
+            T arr[2];
+            arr[0] = a;
+            arr[1] = b;
+            return arr[k];
+        }
+        generic<T> T forward(T a, T b) {
+            return pick(a, b, 1);
+        }
+        generic<T> T grid(T a) {
+            T g[2][3];
+            g[1][2] = a;
+            return g[1][2];
+        }
+        generic<T> T one(T a) {
+            T x;
+            x = a;
+            return x;
+        }
+        compute {
+            layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+            buffer float* fin;
+            buffer float* outp;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                outp[i] = pick(fin[i], 2.0, int(i & 1u)) + forward(fin[i], 1.0) + grid(fin[i]) + one(fin[i]);
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert "pub fn pick<T: Copy + Default>(a: T, b: T, k: i32) -> T" in generated_code
+    assert "let mut arr: [T; 2] = [Default::default(); 2];" in generated_code
+    # A caller passes its own T on, so it needs the bound too.
+    assert "pub fn forward<T: Copy + Default>(a: T, b: T) -> T" in generated_code
+    assert "pub fn grid<T: Copy + Default>(a: T) -> T" in generated_code
+    # A scalar local is assigned before use and is not filled, so it needs no Default.
+    assert "pub fn one<T: Copy>(a: T) -> T" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
+
+
+def test_rust_generic_bitwise_shift_compound_operators_emit_bounds_and_compile(
+    tmp_path,
+):
+    """Generic functions using &, |, ^, <<, >>, ~ and += need operator bounds (#4909)."""
+    code = """
+    shader Bits {
+        generic<T> T mix_bits(T a, T b) {
+            return (a & b) | (a ^ b);
+        }
+        generic<T> T shifted(T a, T b) {
+            return a << b;
+        }
+        generic<T> T shifted_not(T a, T b) {
+            return (a >> b) | ~a;
+        }
+        generic<T> T accumulate(T a, T b) {
+            T s = a;
+            s += b;
+            return s;
+        }
+        generic<T> T shift_lit(T a) {
+            return a << 1u;
+        }
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer uint* values;
+            void main() {
+                uint a = values[0];
+                uint b = values[1];
+                values[2] = mix_bits(a, b) + shifted(a, b) + accumulate(a, b);
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert (
+        "pub fn mix_bits<T: Copy + core::ops::BitAnd<Output = T> "
+        "+ core::ops::BitXor<Output = T> + core::ops::BitOr<Output = T>>"
+        "(a: T, b: T) -> T" in generated_code
+    )
+    assert (
+        "pub fn shifted<T: Copy + core::ops::Shl<Output = T>>(a: T, b: T) -> T"
+        in generated_code
+    )
+    assert (
+        "pub fn shifted_not<T: Copy + core::ops::Shr<Output = T> "
+        "+ core::ops::Not<Output = T> + core::ops::BitOr<Output = T>>"
+        "(a: T, b: T) -> T" in generated_code
+    )
+    assert (
+        "pub fn accumulate<T: Copy + core::ops::AddAssign>(a: T, b: T) -> T"
+        in generated_code
+    )
+    assert (
+        "pub fn shift_lit<T: Copy + core::ops::Shl<u32, Output = T>>(a: T) -> T"
+        in generated_code
+    )
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
+
+
+def test_rust_generic_compound_assignments_emit_bounds_and_compile(tmp_path):
+    """Every compound assignment needs its *Assign bound on a generic (#4909)."""
+    code = """
+    shader Compound {
+        generic<T> T compound_all(T a, T b) {
+            T s = a;
+            s -= b;
+            s *= b;
+            s /= b;
+            s %= b;
+            s &= b;
+            s |= b;
+            s ^= b;
+            s <<= b;
+            s >>= b;
+            return s;
+        }
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer uint* values;
+            void main() {
+                uint a = values[0];
+                uint b = values[1];
+                values[0] = compound_all(a, b);
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert (
+        "pub fn compound_all<T: Copy + core::ops::SubAssign + core::ops::MulAssign "
+        "+ core::ops::DivAssign + core::ops::RemAssign + core::ops::BitAndAssign "
+        "+ core::ops::BitOrAssign + core::ops::BitXorAssign + core::ops::ShlAssign "
+        "+ core::ops::ShrAssign>(a: T, b: T) -> T" in generated_code
+    )
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 

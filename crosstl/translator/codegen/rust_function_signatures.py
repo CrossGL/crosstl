@@ -3,6 +3,8 @@
 from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
+    ArrayNode,
+    ArrayType,
     AssignmentNode,
     BinaryOpNode,
     BlockNode,
@@ -18,6 +20,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     PointerAccessNode,
+    RayQueryOpNode,
     ReturnNode,
     SwitchNode,
     TernaryOpNode,
@@ -31,6 +34,7 @@ from .host_workgroup_size_ids import is_host_sized_workgroup
 from .rust_exact_lookups import call_names_resolving_to
 from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_math_calls import rust_gpu_math_mutated_roots
+from .rust_gpu_ray_queries import rust_gpu_ray_query_mutated_roots
 from .rust_memory_atomics import rust_memory_atomic_location_roots
 from .specialized_workgroup_size import require_fixed_workgroup_size
 from .stage_utils import compute_local_size
@@ -335,6 +339,12 @@ class RustFunctionSignatureMixin:
                 collect(current.right)
                 return
 
+            if isinstance(current, RayQueryOpNode):
+                names.update(rust_gpu_ray_query_mutated_roots(self, current))
+                collect(current.query_expr)
+                collect(current.arguments)
+                return
+
             if isinstance(current, TernaryOpNode):
                 collect(current.condition)
                 collect(current.true_expr)
@@ -354,6 +364,7 @@ class RustFunctionSignatureMixin:
                 names.update(self.rust_output_argument_roots(func_name, args))
                 names.update(rust_memory_atomic_location_roots(self, func_name, args))
                 names.update(rust_gpu_math_mutated_roots(self, func_name, args))
+                names.update(rust_gpu_ray_query_mutated_roots(self, current))
                 collect(current.function)
                 collect(args)
                 return
@@ -466,6 +477,21 @@ class RustFunctionSignatureMixin:
         finally:
             self.assignment_lhs_depth -= 1
 
+    def uninitialized_array_element_name(self, node):
+        """Return the innermost element type name of a local array declaration, or None."""
+        if isinstance(node, ArrayNode):
+            element_type = node.element_type
+        else:
+            element_type = getattr(node, "var_type", None)
+            if not isinstance(element_type, ArrayType):
+                return None
+        while isinstance(element_type, ArrayType):
+            element_type = element_type.element_type
+        name = getattr(element_type, "name", None)
+        if name is None and element_type is not None:
+            name = str(self.convert_type_node_to_string(element_type)).split("[", 1)[0]
+        return name.strip() if isinstance(name, str) else None
+
     def collect_generic_operator_constraints(self, node, generic_names, constraints):
         if node is None:
             return
@@ -489,6 +515,11 @@ class RustFunctionSignatureMixin:
             self.collect_generic_operator_constraints(
                 initial_value, generic_names, constraints
             )
+            if initial_value is None:
+                # An uninitialised local array is filled with Default::default() (#5192).
+                element_base = self.uninitialized_array_element_name(node)
+                if element_base in generic_names:
+                    self.add_generic_constraint(constraints, element_base, "Default")
             declared_type = self.get_variable_type(node)
             variable_type = declared_type or self.expression_result_type(initial_value)
             if variable_type is not None:
@@ -514,6 +545,18 @@ class RustFunctionSignatureMixin:
             self.collect_generic_operator_constraints(
                 node.value, generic_names, constraints
             )
+            operator = self.map_operator(
+                getattr(node, "operator", getattr(node, "op", None))
+            )
+            target_type = self.expression_result_type(node.target)
+            if target_type in generic_names:
+                bound = self.generic_compound_assignment_bound(
+                    operator,
+                    target_type,
+                    self.expression_result_type(node.value),
+                )
+                if bound is not None:
+                    self.add_generic_constraint(constraints, target_type, bound)
             return
 
         if isinstance(node, IfNode):
@@ -623,6 +666,12 @@ class RustFunctionSignatureMixin:
                     constraints,
                     operand_type,
                     f"core::ops::Neg<Output = {operand_type}>",
+                )
+            if operator == "~" and operand_type in generic_names:
+                self.add_generic_constraint(
+                    constraints,
+                    operand_type,
+                    f"core::ops::Not<Output = {operand_type}>",
                 )
             return
 
@@ -827,11 +876,15 @@ class RustFunctionSignatureMixin:
                 generic_types.append(type_name)
 
         for generic_type in generic_types:
-            bound = self.generic_operator_bound(operator, generic_type)
+            bound = self.generic_operator_bound(
+                operator,
+                generic_type,
+                right_type if generic_type == left_type else None,
+            )
             if bound is not None:
                 self.add_generic_constraint(constraints, generic_type, bound)
 
-    def generic_operator_bound(self, operator, generic_name):
+    def generic_operator_bound(self, operator, generic_name, rhs_type=None):
         if operator in {"==", "!="}:
             return "PartialEq"
         if operator in {"<", ">", "<=", ">="}:
@@ -843,11 +896,48 @@ class RustFunctionSignatureMixin:
             "*": "Mul",
             "/": "Div",
             "%": "Rem",
+            "&": "BitAnd",
+            "|": "BitOr",
+            "^": "BitXor",
+            "<<": "Shl",
+            ">>": "Shr",
         }
         trait = operator_traits.get(operator)
         if trait is None:
             return None
+        if (
+            operator in {"<<", ">>"}
+            and rhs_type is not None
+            and rhs_type != generic_name
+        ):
+            # The shift operand's type is the trait's parameter when it differs
+            # from the shifted value's type, e.g. ``a << 1u`` needs ``Shl<u32>``.
+            return (
+                f"core::ops::{trait}<{self.map_type(rhs_type)}, "
+                f"Output = {generic_name}>"
+            )
         return f"core::ops::{trait}<Output = {generic_name}>"
+
+    def generic_compound_assignment_bound(self, operator, generic_name, rhs_type=None):
+        """The ``*Assign`` bound for a compound assignment on a generic value."""
+        operator_traits = {
+            "+=": "AddAssign",
+            "-=": "SubAssign",
+            "*=": "MulAssign",
+            "/=": "DivAssign",
+            "%=": "RemAssign",
+            "&=": "BitAndAssign",
+            "|=": "BitOrAssign",
+            "^=": "BitXorAssign",
+            "<<=": "ShlAssign",
+            ">>=": "ShrAssign",
+        }
+        trait = operator_traits.get(operator)
+        if trait is None:
+            return None
+        if rhs_type is not None and rhs_type != generic_name:
+            return f"core::ops::{trait}<{self.map_type(rhs_type)}>"
+        return f"core::ops::{trait}"
 
     def add_generic_constraint(self, constraints, generic_name, bound):
         if generic_name not in constraints:

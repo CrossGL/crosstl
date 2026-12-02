@@ -180,9 +180,7 @@ HLSL = {
         "outp[i] = fin[i] * scale;",
         "cbuffer Params : register(b3) {\n    float scale;\n};",
     ),
-    "read-only-buffer": Template(
-        "outp[i] = rin[i];", "StructuredBuffer<float> rin : register(t0);"
-    ),
+    "read-only-buffer": Template("outp[i] = fin[i];", read_only=True),
     "sampled-texture": Template(
         "outp[i] = tex.SampleLevel(smp, float2(fin[i], 0.5), 0.0).x;",
         "Texture2D<float4> tex : register(t1);\nSamplerState smp : register(s0);",
@@ -222,13 +220,7 @@ HLSL = {
         "    ControlPoint output;\n    output.position = patch[id].position * 2.0;\n    return output;\n}\n",
         entry="main",
     ),
-    "tessellation-evaluation": Template(
-        program=_HLSL_PATCH
-        + '[domain("tri")]\nfloat4 main(PatchConstants constants, float3 coord : SV_DomainLocation,\n'
-        "            const OutputPatch<ControlPoint, 3> patch) : SV_Position {\n"
-        "    return patch[0].position * coord.x + patch[1].position * coord.y + patch[2].position * coord.z;\n}\n",
-        entry="main",
-    ),
+    "tessellation-evaluation": tessellation.hlsl_domain_stage(slang=False),
     "mesh": Template(
         program="struct Vertex {\n    float4 position : SV_Position;\n};\n\n"
         '[numthreads(1, 1, 1)]\n[outputtopology("triangle")]\n'
