@@ -25,7 +25,8 @@ and every access to it into word accesses at the declared offsets:
 * a vector, struct or multi-component swizzle is read and written through generated helper functions that take the
   element's first word, so the index is evaluated once;
 * an atomic on an ``int`` or ``uint`` scalar operates on its word;
-* ``buffer_dimensions`` reports elements and the declared stride.
+* ``buffer_dimensions`` reports elements and the declared stride, and so do the method forms ``b.length()`` (an
+  ``int``) and ``b.GetDimensions(count, stride)``, which become ``buffer_dimensions``.
 
 An append or consume buffer cannot be indexed, and its hidden counter counts elements, so it keeps its kind and
 holds a struct of the element's words instead (``struct __cgl_words3 { uint w[3]; }``, which every rule set lays
@@ -100,6 +101,8 @@ _ATOMICS = frozenset(
 )
 _SIGNED_ORDER_ATOMICS = frozenset({"atomicMin", "atomicMax"})
 _OUT_PARAMETER_BUILTINS = frozenset({"modf", "frexp", "buffer_dimensions"})
+# Methods of a buffer that report its size: GLSL's runtime-array length() and HLSL's GetDimensions(count, stride).
+_DIMENSION_METHODS = frozenset({"length", "GetDimensions"})
 # Fields that hold a statement, where a block may replace it (the slot of a loop header holds an expression).
 _STATEMENT_SLOTS = frozenset(
     {
@@ -957,6 +960,9 @@ class _Rewriter:
             and arguments[0].name in self.buffers
         ):
             return self.queue_call(node, name, self.buffers[arguments[0].name])
+        method = self.dimension_method(node, arguments)
+        if method is not None:
+            return method
         if name == "buffer_dimensions" and arguments:
             selected = self.selected_buffer(arguments[0])
             if selected is not None:
@@ -983,6 +989,38 @@ class _Rewriter:
             arguments[index] = self.expression(argument)
         node.arguments[:] = arguments
         return node
+
+    def dimension_method(self, node, arguments):
+        """``b.length()`` or ``b.GetDimensions(count, stride)`` on a lowered buffer, rewritten as
+        ``buffer_dimensions`` so it counts elements rather than words; ``None`` for any other call.
+        """
+        callee = node.name
+        if not (
+            isinstance(callee, A.MemberAccessNode)
+            and callee.member in _DIMENSION_METHODS
+        ):
+            return None
+        target, selector = callee.object_expr, None
+        selected = self.selected_buffer(target)
+        if selected is not None:
+            buffer, selector = selected
+            selector = self.expression(selector)
+        elif isinstance(target, A.IdentifierNode) and target.name in self.buffers:
+            buffer = self.buffers[target.name]
+            if buffer.array:
+                # The length of an array of buffers counts buffers, not words.
+                return None
+        else:
+            return None
+        if callee.member == "length":
+            if arguments:
+                self.refuse(f"{buffer.name}.length() takes no arguments")
+            return call("int", [self.dimensions(buffer, [target], selector)])
+        if len(arguments) != 2:
+            self.refuse(
+                f"{buffer.name}.GetDimensions takes an element count and a stride output"
+            )
+        return self.dimensions(buffer, [target, *arguments], selector)
 
     def passed_buffer(self, name, index, argument):
         """The argument that passes a lowered buffer, or a pointer into it, to buffer parameter ``index`` of the
