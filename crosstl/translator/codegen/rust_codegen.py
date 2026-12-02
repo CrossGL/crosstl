@@ -642,6 +642,8 @@ class RustCodeGen(
                 for variable in getattr(stage, "local_variables", []) or []:
                     if self.is_rust_shared_variable(variable):
                         continue
+                    if variable.name in self.rust_spec_constant_infos:
+                        continue
                     self.register_variable_type(
                         variable.name,
                         self.get_variable_type(variable),
