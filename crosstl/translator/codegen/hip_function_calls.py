@@ -12,6 +12,7 @@ from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_pointer_operands import hip_pointer_operand_call
+from .cuda_subgroup_barriers import subgroup_barrier_call
 from .cuda_type_reinterpretation import (
     as_type_result_type,
     is_as_type_call,
@@ -22,6 +23,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
 from .hip_cuda_warps import hip_cuda_warp_call
@@ -73,6 +75,8 @@ class HipFunctionCallMixin:
 
         specialized_func_name = generic_function_call_name(self, func_name, raw_args)
         if specialized_func_name is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            raw_args = generic_function_value_arguments(self, func_name, raw_args)
             func_name = specialized_func_name
             callee = specialized_func_name
         else:
@@ -110,6 +114,11 @@ class HipFunctionCallMixin:
             )
             if warp_sync_builtin_call is not None:
                 return warp_sync_builtin_call
+            subgroup_barrier = subgroup_barrier_call(
+                self, func_name, raw_args, HipRefusal, "HIP"
+            )
+            if subgroup_barrier is not None:
+                return subgroup_barrier
             pointer_operand_call = hip_pointer_operand_call(
                 self, func_name, raw_args, args, HipRefusal
             )
