@@ -121,6 +121,7 @@ from .glsl_exact_lookups import glsl_call_names_resolving_to
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_fragment_depth_layout import entry_depth_redeclarations
 from .glsl_fragment_interlock import plan_fragment_interlock, wrap_fragment_interlock
+from .glsl_global_qualifiers import global_variable_qualifier
 from .glsl_guarded_offsets import call_offset_relation
 from .glsl_helper_stage_guards import (
     glsl_helper_stage_macros,
@@ -9770,59 +9771,7 @@ class GLSLCodeGen(
         }
 
     def global_variable_qualifier(self, node):
-        qualifier_prefix = self.glsl_variable_qualifier_prefix(node)
-        qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", []) or []}
-        runtime_storage_qualifiers = {
-            "buffer",
-            "device",
-            "global",
-            "groupshared",
-            "in",
-            "inout",
-            "input",
-            "out",
-            "output",
-            "shared",
-            "storage",
-            "threadgroup",
-            "uniform",
-            "workgroup",
-        }
-        is_compile_time = (
-            "const" in qualifiers or id(node) in self.glsl_compile_time_global_node_ids
-        ) and not qualifiers & runtime_storage_qualifiers
-        if qualifier_prefix:
-            storage_qualifiers = {
-                "in",
-                "out",
-                "shared",
-                "taskPayloadSharedEXT",
-                "rayPayloadEXT",
-                "rayPayloadInEXT",
-                "hitAttributeEXT",
-                "callableDataEXT",
-                "callableDataInEXT",
-            }
-            if is_compile_time and not (
-                set(qualifier_prefix.split()) & storage_qualifiers
-            ):
-                return f"const {qualifier_prefix} "
-            return f"{qualifier_prefix} "
-
-        if qualifiers & {"shared", "groupshared", "workgroup", "threadgroup"}:
-            return "shared "
-        if is_compile_time:
-            return "const "
-        if qualifiers & {"private", "static", "thread"}:
-            # Static and thread-address-space globals are private to each
-            # invocation, which is what a GLSL global without a storage
-            # qualifier is.
-            return ""
-        if id(node) in self.glsl_written_global_node_ids and not (
-            self.type_contains_opaque_resource(getattr(node, "var_type", None))
-        ):
-            return ""  # a uniform is read-only (glsl_written_globals)
-        return "uniform "
+        return global_variable_qualifier(self, node)
 
     def generate_glsl_cooperative_matrix_rounding_support(self):
         from ..fused_math import binary32_fma_support
