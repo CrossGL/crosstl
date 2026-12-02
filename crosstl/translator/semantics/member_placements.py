@@ -95,8 +95,6 @@ _STRUCTURED_BUFFERS = frozenset(
         "RasterizerOrderedStructuredBuffer",
     }
 )
-# The block rules that place a storage element like its declared layout does.
-_STORAGE_RULES = {HLSL_STRUCTURED_LAYOUT: SCALAR_BLOCK_LAYOUT}
 
 
 class MemberPlacementError(TranslationDiagnostic):
@@ -465,7 +463,8 @@ def _check_storage_elements(structs, program, target):
         if (name, layout, block) in checked:
             continue
         checked.add((name, layout, block))
-        rules = _STORAGE_RULES.get(layout, layout)
+        # A structured buffer places its elements like a scalar block, and a GLSL block by its own layout.
+        rules = SCALAR_BLOCK_LAYOUT if layout == HLSL_STRUCTURED_LAYOUT else layout
         if structs.storage_placements_move(name, struct.members, rules, block):
             raise MemberPlacementError(
                 f"storage buffer '{getattr(declaration, 'name', '')}': the members of struct '{name}' carry "
