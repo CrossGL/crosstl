@@ -17,6 +17,7 @@ from .hlsl_alias_offsets import (
     hlsl_alias_offset_for_source,
     hlsl_source_identifier_name,
 )
+from .hlsl_pointer_buffer_calls import hlsl_pointer_buffer_call
 
 
 class DirectXWaveIntrinsicMixin:
@@ -1063,6 +1064,15 @@ class DirectXWaveIntrinsicMixin:
             return None
 
         self.validate_buffer_call_access(func_name, args)
+        pointer_call = hlsl_pointer_buffer_call(
+            self,
+            func_name,
+            args,
+            rendered_value=rendered_value,
+            statement_context=statement_context,
+        )
+        if pointer_call is not None:
+            return pointer_call
 
         vector_load_methods = {
             "buffer_load2": "Load2",
@@ -1224,13 +1234,20 @@ class DirectXWaveIntrinsicMixin:
                 rendered_resource=buffer,
                 resource_type=resource_type,
             )
-            resource_name = self.hlsl_resource_type_name(resource_type)
-            if resource_name in {
+            typed_buffers = {
                 "RWBuffer",
                 "RWStructuredBuffer",
                 "RasterizerOrderedBuffer",
                 "RasterizerOrderedStructuredBuffer",
-            }:
+            }
+            resource_name = self.hlsl_resource_type_name(resource_type)
+            if resource_type is None and binding is not None:
+                # A helper's ``device T*`` parameter is the buffer its binding
+                # declares; a typed or structured buffer has no Store method.
+                resource_name = self.hlsl_resource_type_name(
+                    binding.get("resource_type")
+                )
+            if resource_name in typed_buffers:
                 return f"{buffer}[{index}] = {value}"
             return f"{buffer}.Store({index}, {value})"
         if func_name == "buffer_append" and len(args) >= 2:
