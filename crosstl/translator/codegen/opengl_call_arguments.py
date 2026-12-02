@@ -39,6 +39,7 @@ from .for_in_utils import validate_range_reference_argument
 from .generic_function_utils import generic_function_call_name
 from .glsl_buffer_array_elements import refuse_dynamic_buffer_array_argument
 from .glsl_buffer_layout import glsl_buffer_block_node_type
+from .glsl_expression_type_cache import cached_glsl_source_expression_type
 from .glsl_shared_array_values import (
     allow_shared_array_value,
     shared_array_value_root,
@@ -68,6 +69,11 @@ class OpenGLCallArgumentMixin:
     """Call argument members of ``GLSLCodeGen``."""
 
     def glsl_source_expression_type(self, expression):
+        return cached_glsl_source_expression_type(
+            self, expression, self.glsl_source_expression_type_uncached
+        )
+
+    def glsl_source_expression_type_uncached(self, expression):
         if expression is None:
             return None
         if isinstance(expression, RayTracingOpNode) and expression.operation in {
