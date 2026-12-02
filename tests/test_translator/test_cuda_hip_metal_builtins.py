@@ -1,8 +1,8 @@
 """CUDA and HIP output of the Metal built-ins CUDA and HIP do not declare.
 
 A Metal kernel's sequentially consistent atomics import as relaxed atomics between two ``atomicThreadFence`` calls,
-its weak compare-exchange as ``atomicCompareExchangeWeak``, and ``max3``, ``min3`` and the two-operand ``sincos`` as
-themselves. CUDA and HIP output wrote each call as it stands and was refused, and atomics on 64-bit integers, which
+its weak compare-exchange as ``atomicCompareExchangeWeak``, and ``max3`` and ``min3`` as themselves (its two-operand
+``sincos`` imports as a CrossGL helper of ``sin`` and ``cos``). CUDA and HIP output wrote each call as it stands and was refused, and atomics on 64-bit integers, which
 both declare, and the bitwise compare-and-swap of a float were refused as well.
 """
 
@@ -164,13 +164,8 @@ def test_metal_max3_min3_and_sincos(tmp_path, backend):
 
     assert "max3" not in code and "min3" not in code
     assert "cgl_float3_max(a, cgl_float3_max(s, c))" in code
-    assert (
-        "__device__ inline float3 cgl_sincos_returning_sine_float3(float3 x, float3& cosine) "
-        "{ float3 sine; sincosf(x.x, &sine.x, &cosine.x); sincosf(x.y, &sine.y, &cosine.y); "
-        "sincosf(x.z, &sine.z, &cosine.z); return sine; }" in code
-    )
-    assert "float3 s = cgl_sincos_returning_sine_float3(a, c);" in code
-    assert "float ss = cgl_sincos_returning_sine_float(fin[i], cs);" in code
+    # The Metal importer writes the two-operand sincos as a CrossGL helper of sin and cos.
+    assert "sincos" not in code.replace("__crossgl_metal_sincos_default", "")
 
 
 REFUSED = [
@@ -190,7 +185,11 @@ REFUSED = [
         "atomicThreadFence(7, memory_order_seq_cst, thread_scope_device);",
         "the memory flags are not mem_* constants",
     ),
-    ("int c; int s = sincos(vals[i], c);", "sincos: the value is not a float"),
+    # CrossGL's sincos takes one value and two outputs; the two-operand form is Metal's alone.
+    (
+        "int c; int s = sincos(vals[i], c);",
+        "sincos: it takes 1 value and 2 output operands",
+    ),
 ]
 
 
@@ -210,7 +209,7 @@ def test_calls_without_a_faithful_lowering_are_refused(
 
 def test_other_calls_are_left_to_the_generator():
     assert generate_metal_builtin_call(None, "max", [], Exception, None) is None
-    # CrossGL's three-operand sincos keeps the lowering of c_pointer_math.
+    # CrossGL's sincos keeps the lowering of c_pointer_math.
     assert (
         generate_metal_builtin_call(None, "sincos", [1, 2, 3], Exception, None) is None
     )

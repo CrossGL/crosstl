@@ -1,6 +1,6 @@
-"""CUDA and HIP output of the CrossGL built-ins that come from Metal: fences, weak compare-exchange, ``max3``, ``sincos``.
+"""CUDA and HIP output of the CrossGL built-ins that come from Metal: fences, weak compare-exchange, ``max3``.
 
-The Metal importer carries four Metal Shading Language functions into CrossGL that CUDA and HIP do not declare, so
+The Metal importer carries three Metal Shading Language functions into CrossGL that CUDA and HIP do not declare, so
 the generators wrote them as they stand and refused the program:
 
 - ``atomicThreadFence(flags, order, scope)`` is MSL's ``atomic_thread_fence`` (MSL 3.2 section 6.15.2). The importer
@@ -26,13 +26,10 @@ the generators wrote them as they stand and refused the program:
 - ``max3(x, y, z)`` and ``min3(x, y, z)`` are ``max(x, max(y, z))`` and ``min(x, min(y, z))`` (MSL section 6.2 and
   6.5), and are generated as those calls, so every operand is evaluated once and each type keeps its ``min`` and
   ``max`` lowering.
-- ``sincos(x, cosval)``, MSL's two-operand form, returns the sine and writes the cosine to ``cosval``. CUDA and HIP
-  declare ``sincosf(float, float*, float*)`` and ``sincos(double, double*, double*)``; a helper calls the one for
-  the component type once per component. CrossGL's three-operand form keeps its lowering in :mod:`.c_pointer_math`.
 
 An operand the call cannot take (an unknown fence flag, order or scope, a compare-exchange object of a type CUDA has
-no ``atomicCAS`` for, an ``expected`` of another type or one that is not assignable, a half or integer ``sincos``
-value) is refused rather than written as a call that does not compile.
+no ``atomicCAS`` for, or an ``expected`` of another type or one that is not
+assignable) is refused rather than written as a call that does not compile.
 """
 
 from __future__ import annotations
@@ -54,7 +51,7 @@ __all__ = [
 ]
 
 METAL_BUILTIN_FUNCTIONS = frozenset(
-    {"atomicThreadFence", "atomicCompareExchangeWeak", "max3", "min3", "sincos"}
+    {"atomicThreadFence", "atomicCompareExchangeWeak", "max3", "min3"}
 )
 
 _MEMORY_FLAGS = frozenset(
@@ -98,8 +95,6 @@ _COMPARE_EXCHANGE_TYPES = {
     "float": ("float", "int", "__float_as_int({})", "__int_as_float({})"),
 }
 _INT64_NAMES = frozenset({"int64", "int64_t", "i64", "long long", "long long int"})
-
-_SINCOS_FUNCTIONS = {"float": "sincosf", "double": "sincos"}
 
 
 def _identifier(node):
@@ -276,46 +271,12 @@ def _three_operand(codegen, func_name, raw_args, refusal):
     )
 
 
-def _sincos(codegen, raw_args, args, refusal):
-    value_info = codegen.vector_type_info(codegen.expression_result_type(raw_args[0]))
-    if value_info is not None:
-        component = value_info["component_type"]
-        lanes = tuple(value_info["components"])
-        value_type = value_info["type"]
-    else:
-        component = codegen.map_type(_type_text(codegen, raw_args[0]))
-        lanes = ()
-        value_type = component
-    if component not in _SINCOS_FUNCTIONS:
-        raise refusal(["sincos: the value is not a float or double scalar or vector"])
-    if codegen.map_type(_type_text(codegen, raw_args[1])) != value_type:
-        raise refusal(["sincos: the cosine operand does not have the value's type"])
-    if not _assignable(codegen, raw_args[1]):
-        raise refusal(["sincos: the cosine operand is not a single assignable value"])
-    function = _SINCOS_FUNCTIONS[component]
-    name = f"cgl_sincos_returning_sine_{value_type}"
-    if name not in codegen.helper_functions:
-        parts = [f".{lane}" for lane in lanes] or [""]
-        calls = "".join(
-            f"    {function}(x{part}, &sine{part}, &cosine{part});\n" for part in parts
-        )
-        codegen.helper_functions[name] = (
-            f"__device__ inline {value_type} {name}({value_type} x, {value_type}& cosine)\n"
-            "{\n"
-            f"    {value_type} sine;\n"
-            f"{calls}"
-            "    return sine;\n"
-            "}"
-        )
-    return f"{name}({args[0]}, {args[1]})"
-
-
 def generate_metal_builtin_call(codegen, func_name, raw_args, refusal, atomic_kind):
     """The CUDA or HIP spelling of a call to one of :data:`METAL_BUILTIN_FUNCTIONS`; ``None`` for any other call.
 
     ``refusal`` is the target's refusal class, raised with the reason when the call has no faithful lowering, and
     ``atomic_kind`` the generator's map from a scalar type name to its atomic kind (``"int"``, ``"uint"``,
-    ``"uint64"``, ``"float"`` or ``None``). The three-operand ``sincos`` is left to :mod:`.c_pointer_math`.
+    ``"uint64"``, ``"float"`` or ``None``).
     """
     if func_name not in METAL_BUILTIN_FUNCTIONS:
         return None
@@ -323,9 +284,5 @@ def generate_metal_builtin_call(codegen, func_name, raw_args, refusal, atomic_ki
         return _fence(raw_args, refusal)
     if func_name in {"max3", "min3"}:
         return _three_operand(codegen, func_name, raw_args, refusal)
-    if func_name == "sincos" and len(raw_args) != 2:
-        return None
     args = [codegen.visit(arg) for arg in raw_args]
-    if func_name == "sincos":
-        return _sincos(codegen, raw_args, args, refusal)
     return _compare_exchange(codegen, raw_args, args, refusal, atomic_kind)
