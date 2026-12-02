@@ -392,8 +392,7 @@ def test_slang_matrix_select_keeps_matrix_type_in_vector_product():
 
     slang = SlangCodeGen().generate(parse(source))
 
-    # A matrix times a vector is mul() in Slang; slangc has no '*' for (float3x3, float3).
-    assert "return mul((flag ? m0 : m1), value);" in slang
+    assert "return (flag ? m0 : m1) * value;" in slang
 
 
 def test_wgsl_boolean_mix_with_an_inline_comparison_selector(tmp_path):
