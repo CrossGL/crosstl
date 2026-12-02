@@ -12,7 +12,9 @@ import subprocess
 
 import pytest
 
+import crosstl
 from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from crosstl.translator.semantics.shader_records import ShaderRecordStageError
 from tools.coverage import rustgpu
 
 from .test_codegen.test_rust_codegen import generate_code, parse_code, tokenize_code
@@ -289,3 +291,85 @@ def test_ray_stage_constructs_without_a_rust_gpu_form_are_refused(
     source = _program(stage, parameters, f"uint i = 0u; {body}")
     with pytest.raises(RustLoweringRefused, match=reason):
         _rust(source)
+
+
+_RECORD = "struct Record { vec4 color; float scale; }"
+
+
+def _record_program(
+    declaration, stage="ray_miss", parameters="Payload payload @ payload"
+):
+    return _program(
+        stage,
+        parameters,
+        "payload.color = tinted(record.color);",
+        structs=f"""{_PAYLOAD}
+            {_RECORD}
+            {declaration}
+            vec4 tinted(vec4 c) {{
+                return c * record.scale;
+            }}""",
+    )
+
+
+def test_shader_record_buffer_is_an_entry_parameter(tmp_path):
+    code = _rust(
+        _record_program("Record record @glsl_buffer_block(shaderRecordEXT, std430);")
+    )
+    assert "#[spirv(shader_record_buffer)] record: &mut Record" in code
+    _assert_crate_compiles(code, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "declaration, reason",
+    [
+        pytest.param(
+            "struct Skewed { vec3 p; vec3 v; }\n"
+            "Skewed record @glsl_buffer_block(shaderRecordEXT, std430);",
+            "rust-gpu lays it out at offset 12",
+            id="std430-mismatch",
+        ),
+        pytest.param(
+            "Record record @glsl_buffer_block(shaderRecordEXT, scalar);",
+            "scalar layout against no Rust layout",
+            id="scalar-layout",
+        ),
+        pytest.param(
+            "Record record @glsl_buffer_block(shaderRecordEXT, std430);\n"
+            "Record other @glsl_buffer_block(shaderRecordEXT, std430);",
+            "a stage reads one shaderRecordEXT block",
+            id="two-records",
+        ),
+    ],
+)
+def test_shader_records_without_a_rust_gpu_form_are_refused(declaration, reason):
+    source = _record_program(declaration)
+    if "Skewed" in declaration:
+        source = source.replace("record.color", "vec4(record.v, 1.0)").replace(
+            "record.scale", "record.p.x"
+        )
+    if "other" in declaration:
+        source = source.replace("record.scale", "other.scale")
+    with pytest.raises(RustLoweringRefused, match=reason):
+        _rust(source)
+
+
+def test_a_compute_stage_that_reads_a_shader_record_is_refused(tmp_path):
+    source = """
+        shader Probe {
+            struct Record { vec4 color; }
+            Record record @glsl_buffer_block(shaderRecordEXT, std430);
+            compute {
+                layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+                buffer vec4* o;
+                void main() {
+                    o[gl_GlobalInvocationID.x] = record.color;
+                }
+            }
+        }
+        """
+    path = tmp_path / "probe.cgl"
+    path.write_text(source, encoding="utf-8")
+    with pytest.raises(ShaderRecordStageError) as raised:
+        crosstl.translate(str(path), backend="rust")
+    assert raised.value.code.endswith("rust-shader-record-stage-unsupported")

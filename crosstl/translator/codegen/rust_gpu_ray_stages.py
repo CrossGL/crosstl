@@ -26,7 +26,9 @@ instructions. :func:`lower_rust_ray_stages` therefore rewrites each ray stage en
 - the local a stage passes to ``TraceRay``, ``CallShader`` or ``ReportHit`` becomes the record of a ``ray_payload``,
   ``callable_data`` or ``hit_attribute`` parameter, and its declaration an assignment of its initializer, if any.
   DXR copies such a local in and out of the call; SPIR-V passes the variable itself, which every read and write of
-  the local then is.
+  the local then is;
+- a ``shaderRecordEXT`` buffer block becomes a ``#[spirv(shader_record_buffer)]`` entry parameter
+  (:func:`_shader_record_records`).
 
 :func:`generate_rust_ray_call` writes the calls: ``TraceRay`` reads the ``RayDesc`` fields in its operand order,
 ``CallShader`` takes the shader index as ``execute_callable``'s constant generic parameter, ``ReportHit`` and
@@ -56,8 +58,13 @@ from ..ast import (
     VectorType,
 )
 from ..semantics.rewrite import child_slots, get_child, set_child
+from ..semantics.shader_records import (
+    is_shader_record_buffer,
+    shader_record_memory_layout,
+)
 from .rust_gpu_geometry import STAGE_OUTPUT_KIND
 from .rust_gpu_interface import BUILTIN_INPUT_KIND, workgroup_type_name
+from .rust_gpu_layouts import STD140, STD430, layout_mismatch
 from .rust_gpu_subset import generator_stage_name
 
 __all__ = [
@@ -581,6 +588,49 @@ def lower_rust_ray_stages(generator, ast) -> None:
         generator.rust_ray_modes[id(func)] = RAY_STAGES[name]
     generator.rust_stage_values.update(builtins)
     generator.rust_stage_values.update(records)
+    generator.rust_stage_values.update(_shader_record_records(generator, ast))
+
+
+def _shader_record_records(generator, ast):
+    """The ``#[spirv(shader_record_buffer)]`` entry-parameter record of the ``shaderRecordEXT`` block, by name.
+
+    rust-gpu binds the ShaderRecordBufferKHR storage class (rustc_codegen_spirv/src/symbols.rs) to an entry parameter
+    ``&mut T`` of the record's structure, laid out by its ``#[repr(C)]`` Rust rules: a record whose std430 or std140
+    layout those rules do not reproduce (:mod:`.rust_gpu_layouts`), a ``scalar`` record, which they are not checked
+    against, an array of records and a second record (GL_EXT_ray_tracing: one shaderRecordEXT block per stage) are
+    refused. :mod:`..semantics.shader_records` has already refused a record that a stage without one reads.
+    """
+    declarations = list(getattr(ast, "global_variables", None) or [])
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        declarations += list(getattr(stage, "local_variables", None) or [])
+    referenced = getattr(generator, "rust_referenced_names", ()) or ()
+    records = {}
+    for node in declarations:
+        name = getattr(node, "name", None)
+        if not is_shader_record_buffer(node) or name in records:
+            continue
+        records[name] = node
+    if len(records) > 1:
+        generator.refuse_lowering(
+            f"ray tracing: shader records {', '.join(sorted(records))}: a stage reads one shaderRecordEXT block"
+        )
+    result = {}
+    for name, node in records.items():
+        type_name = generator.type_name_string(
+            generator.rust_variable_source_type(node)
+        )
+        layout = shader_record_memory_layout(node)
+        reason = None
+        if generator.is_array_type_name(type_name):
+            reason = "an array of shader records has no rust-gpu entry parameter"
+        elif layout not in (STD430, STD140):
+            reason = f"rust-gpu output checks a record's {layout} layout against no Rust layout"
+        else:
+            reason = layout_mismatch(generator, type_name, layout, False)
+        if reason is not None and name in referenced:
+            generator.refuse_lowering(f"ray tracing: shader record '{name}': {reason}")
+        result[name] = _record(node, type_name, "shader_record_buffer")
+    return result
 
 
 def rust_ray_stage_attribute(generator, func) -> str:
