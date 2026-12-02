@@ -1,4 +1,4 @@
-"""Natively prove quantized.metal's 162 affine gather_qmm matrix-matrix kernels.
+"""Natively prove quantized.metal's 189 affine gather_qmm matrix-matrix kernels.
 
 ``quantized.cpp``'s ``GatherQMM`` multiplies, per output batch, the
 activation matrix ``lhs_indices`` selects by the weight matrix
@@ -7,9 +7,9 @@ above the vector limit (33 for transposed weights up to 2,048 by 2,048, 4
 otherwise) and no sorted single-row batch for ``gather_qmm_rhs``, its
 ``gather_qmm`` picks ``affine_gather_qmm_t`` for transposed weights and
 ``affine_gather_qmm_n`` otherwise. ``quantized.metal`` instantiates both for
-float, float16_t and bfloat16_t, group sizes 128, 64 and 32 and 2, 3, 4, 5, 6
-and 8 bits, ``affine_gather_qmm_t`` with aligned and unaligned ``N``: 162 of
-its 2,052 entries. Each is translated and pinned per target, then runs
+float, float16_t and bfloat16_t, group sizes 32, 64 and 128 and 1, 2, 3, 4, 5,
+6 and 8 bits, ``affine_gather_qmm_t`` with unaligned and aligned ``N``: 189 of
+its 3,060 entries. Each is translated and pinned per target, then runs
 ``(32, 2, 2)`` threadgroups over a ``(ceil(N / 32), ceil(M / 32), B)`` grid.
 
 Both kernels first run ``adjust_matrix_offsets``: ``tid.z``'s lhs and rhs
@@ -47,6 +47,7 @@ import pytest
 
 from demos.integrations.mlx.tests.kernels import quantized_qmm_n_model as n_model
 from demos.integrations.mlx.tests.kernels import quantized_qmm_t_model as t_model
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels import test_current_quantized_qmm_n as n_gate
 from demos.integrations.mlx.tests.kernels import test_current_quantized_qmm_t as t_gate
 from demos.integrations.mlx.tests.kernels.current_gate import (
@@ -70,7 +71,6 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized import (
     SOURCE,
     SOURCE_SHA256,
     UNIT_ENTRY_COUNT,
-    _macro,
     _to_type,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmm_t import (
@@ -87,34 +87,18 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized_qmm_t import (
     qmm_config,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    BITS,
     BROADCAST_LHS,
     BROADCAST_RHS,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     CASES as QMV_FAST_CASES,
 )
-from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import DTYPES
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    ENTRIES as QMV_FAST_ENTRIES,
-)
-from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    EXCLUDED_KERNELS,
+    DTYPES,
     EXPERT_LHS,
     EXPERT_RHS,
     GATHER_PARAMETERS,
-    GATHER_QMM_ENTRY_COUNT,
-    GROUP_SIZES,
     GUARD_COUNT,
-    QMM_N_ENTRY_COUNT,
-    QMM_T_ENTRY_COUNT,
-    QMM_T_SPLITK_ENTRY_COUNT,
-    QMV_QUAD_ENTRY_COUNT,
-    QMV_UNALIGNED_ENTRY_COUNT,
-    QMV_WIDE_ENTRY_COUNT,
-    QUANTIZE_ENTRY_COUNT,
-    QVM_ENTRY_COUNT,
-    QVM_SPLIT_K_ENTRY_COUNT,
     _f32,
     _request,
     _translate,
@@ -135,14 +119,17 @@ CONTRACT_PATH = (
 )
 TARGETS = ("metal", "opengl", "directx")
 KERNELS = {True: "affine_gather_qmm_t", False: "affine_gather_qmm_n"}
-# Per (type, group size, bits), instantiate_quantized_all_single's
-# affine_gather_qmm_n precedes instantiate_quantized_all_aligned's two
-# affine_gather_qmm_t entries, aligned N first.
+# (label, transpose, aligned) in instantiate_qmm_all's order per type, group
+# size and width: affine_gather_qmm_t with unaligned, then aligned N, then
+# affine_gather_qmm_n, whose aligned_N is unused (alN_0): qmm_n_impl has no
+# unaligned-N path, and its shapes keep N a multiple of 32.
 VARIANTS = (
+    ("_alN_0", True, False),
+    ("_alN_1", True, True),
     ("", False, True),
-    ("_alN_true", True, True),
-    ("_alN_false", True, False),
 )
+# Kernels of quantized.metal this gate does not cover.
+EXCLUDED_KERNELS = quantized_source.excluded(*KERNELS.values())
 # gather_qmv's buffers with K, N and M in place of its two vector sizes, so
 # every later buffer moves up one. gather_qmm binds all of them.
 PARAMETERS = (
@@ -172,22 +159,21 @@ N_SHAPES = {
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for suffix, transpose, aligned in VARIANTS:
-                    kernel = KERNELS[transpose]
-                    entry = f"{kernel}_{itype}_gs_{group_size}_b_{bits}{suffix}"
-                    yield entry, {
-                        "kernel": kernel,
-                        "variant": "gather",
-                        "transpose": transpose,
-                        "aligned": aligned,
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                    }
+    for name, info in quantized_source.entries(*KERNELS.values()).items():
+        transpose = info["kernel"] == KERNELS[True]
+        # gather_qmm never batches; it sets aligned_n only for transposed weights.
+        assert info["tile"] == (BM, BN, BK) and not info["batched"], name
+        assert transpose or not info["alignedN"], name
+        yield name, {
+            "kernel": info["kernel"],
+            "variant": "gather",
+            "transpose": transpose,
+            "aligned": info["alignedN"] or not transpose,
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": info["groupSize"],
+            "bits": info["bits"],
+        }
 
 
 INFO = dict(_instantiations())
@@ -202,10 +188,10 @@ ENTRIES = tuple(INFO)
 def _sibling(entry):
     """The qmm gate and batched entry that share ``entry``'s tile code."""
     info = INFO[entry]
-    stem = f"{info['itype']}_gs_{info['groupSize']}_b_{info['bits']}"
+    stem = f"{info['itype']}_gs_{info['groupSize']}_b_{info['bits']}_hgs_0"
     if info["transpose"]:
-        return t_gate, f"affine_qmm_t_{stem}_alN_true_batch_1"
-    return n_gate, f"affine_qmm_n_{stem}_batch_1"
+        return t_gate, f"affine_qmm_t_{stem}_alN_1_batch_1_bm_32_bn_32"
+    return n_gate, f"affine_qmm_n_{stem}_alN_0_batch_1_bm_32_bn_32"
 
 
 def _workgroup_access_assertions(entry):
@@ -411,7 +397,8 @@ def _expected_validation_contract():
         "routing": (
             "GatherQMM with M at or above the vector limit, 33 for transposed "
             "weights and 4 otherwise, and no sorted M == 1 batch for "
-            "gather_qmm_rhs; alN_true exactly when N is a multiple of 32; on "
+            "gather_qmm_rhs; alN_1 exactly for transposed weights with N a "
+            "multiple of 32; on "
             "devices without NAX kernels"
         ),
         "indices": {
@@ -446,36 +433,13 @@ def _expected_validation_contract():
 
 
 def _expected_scope():
-    covered = (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMV_QUAD_ENTRY_COUNT
-    )
     return {
         "instantiatedEntryCount": UNIT_ENTRY_COUNT,
         "coveredEntryCount": len(ENTRIES),
-        "quantizeGateEntryCount": QUANTIZE_ENTRY_COUNT,
-        "qmvFastGateEntryCount": len(QMV_FAST_ENTRIES),
-        "qmvUnalignedGateEntryCount": QMV_UNALIGNED_ENTRY_COUNT,
-        "qmvWideGateEntryCount": QMV_WIDE_ENTRY_COUNT,
-        "qvmGateEntryCount": QVM_ENTRY_COUNT,
-        "qvmSplitKGateEntryCount": QVM_SPLIT_K_ENTRY_COUNT,
-        "qmmTGateEntryCount": QMM_T_ENTRY_COUNT,
-        "qmmNGateEntryCount": QMM_N_ENTRY_COUNT,
-        "qmmTSplitKGateEntryCount": QMM_T_SPLITK_ENTRY_COUNT,
-        "qmvQuadGateEntryCount": QMV_QUAD_ENTRY_COUNT,
         "excludedEntries": {
             "kernels": list(EXCLUDED_KERNELS),
-            "count": UNIT_ENTRY_COUNT - covered,
-            "reason": "the gather_qmm_rhs matrix-matrix kernels are not gated yet",
+            "count": UNIT_ENTRY_COUNT - len(ENTRIES),
+            "reason": "the other quantized.metal kernels have their own gates",
         },
         "runtimeCoveredEntryCount": len(ENTRIES),
         "artifactCountByTarget": len(ENTRIES),
@@ -529,36 +493,24 @@ def test_current_mlx_quantized_gather_qmm_contract_is_exact():
 def test_quantized_gather_qmm_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "quantized_gather_qmm.current-tree.translation.json" in readme
-    assert len(ENTRIES) == 162 == len(set(ENTRIES)) == GATHER_QMM_ENTRY_COUNT
+    assert len(ENTRIES) == 189 == len(set(ENTRIES))
     assert Counter((info["kernel"], info["aligned"]) for info in INFO.values()) == {
-        ("affine_gather_qmm_n", True): 54,
-        ("affine_gather_qmm_t", True): 54,
-        ("affine_gather_qmm_t", False): 54,
+        ("affine_gather_qmm_t", False): 63,
+        ("affine_gather_qmm_t", True): 63,
+        ("affine_gather_qmm_n", True): 63,
     }
     assert ENTRIES[:3] == (
-        "affine_gather_qmm_n_float_gs_128_b_2",
-        "affine_gather_qmm_t_float_gs_128_b_2_alN_true",
-        "affine_gather_qmm_t_float_gs_128_b_2_alN_false",
+        "affine_gather_qmm_t_float_gs_32_b_1_hgs_0_alN_0_batch_0_bm_32_bn_32",
+        "affine_gather_qmm_t_float_gs_32_b_1_hgs_0_alN_1_batch_0_bm_32_bn_32",
+        "affine_gather_qmm_n_float_gs_32_b_1_hgs_0_alN_0_batch_0_bm_32_bn_32",
     )
-    assert ENTRIES[-1] == "affine_gather_qmm_t_bfloat16_t_gs_32_b_8_alN_false"
+    assert (
+        ENTRIES[-1]
+        == "affine_gather_qmm_n_bfloat16_t_gs_128_b_8_hgs_0_alN_0_batch_0_bm_32_bn_32"
+    )
     assert not set(KERNELS.values()) & set(EXCLUDED_KERNELS)
     assert set(CASES) == set(QMV_FAST_CASES["gather"])
     assert set(T_SHAPES) == set(N_SHAPES) == set(CASES)
-    assert (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMV_QUAD_ENTRY_COUNT
-        + 108
-        == UNIT_ENTRY_COUNT
-    )
 
 
 def test_quantized_gather_qmm_shards_partition_the_entries(monkeypatch):
@@ -568,7 +520,7 @@ def test_quantized_gather_qmm_shards_partition_the_entries(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert [len(shard) for shard in shards] == [24] + [23] * 6
+    assert [len(shard) for shard in shards] == [27] * 7
     for shard in shards:
         for key in ("kernel", "aligned", "dtype", "groupSize"):
             counts = Counter(INFO[entry][key] for entry in shard)
@@ -733,7 +685,7 @@ def test_quantized_gather_qmm_mutations_apply_where_they_are_defects():
         for mutation in _mutations(entry)
         if not _mutation_applies(entry, mutation)
     )
-    assert skipped == {"order": 27, "group-steps": 36}
+    assert skipped == {"order": 27, "group-steps": 42}
 
 
 @pytest.mark.parametrize("dtype", [dtype for _, dtype in DTYPES])
@@ -821,11 +773,11 @@ def test_quantized_gather_qmm_opengl_assertions_name_buffer_elements(entry):
 
 @pytest.mark.parametrize("target", TARGETS)
 def test_quantized_gather_qmm_configs_scope_target_options(tmp_path, target):
-    for suffix, transpose, _ in VARIANTS:
+    for _, transpose, aligned in VARIANTS:
         entry = next(
             e
-            for e in ENTRIES
-            if e.startswith(KERNELS[transpose]) and e.endswith(suffix)
+            for e, info in INFO.items()
+            if (info["transpose"], info["aligned"]) == (transpose, aligned)
         )
         config = _config(tmp_path / "work", target, entry)
         assert config.entry_points == {SOURCE: (entry,)}
@@ -853,29 +805,16 @@ def test_quantized_gather_qmm_configs_scope_target_options(tmp_path, target):
 
 def _check_upstream_source(root, text):
     """Pin the instantiations, kernel parameters, offsets and host dispatch."""
-    single = _macro(text, "instantiate_quantized_all_single")
-    found = re.findall(
-        r"instantiate_quantized\((\w+), type, group_size, bits\)", single
-    )
-    assert found[-1] == "affine_gather_qmm_n", found
-    aligned = _macro(text, "instantiate_quantized_all_aligned")
-    found = re.findall(
-        r"instantiate_quantized_aligned\((\w+), type, group_size, bits, (true|false)\)",
-        aligned,
-    )
-    assert found == [("affine_gather_qmm_t", "true"), ("affine_gather_qmm_t", "false")]
-    funcs = _macro(text, "instantiate_quantized_funcs")
-    order = re.findall(r"(instantiate_quantized_all_\w+)\(", funcs)
-    assert order.index("instantiate_quantized_all_single") < order.index(
-        "instantiate_quantized_all_aligned"
-    )
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )
     calls = {
         # K_eff is K: the whole reduction.
         "affine_gather_qmm_t": (
-            "qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN>(\n"
+            "qmm_t_impl<T, group_size, bits, aligned_N, T, BM, BK, BN>(\n"
             "      w,\n      scales,\n      biases,\n      x,\n      y,\n      Xs,\n"
             "      Ws,\n      K,\n      N,\n      M,\n      K,\n      tid,"
         ),
@@ -917,9 +856,10 @@ def _check_upstream_source(root, text):
     for required in (
         "MTL::Size group_dims(32, wn, wm);",
         "MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, B);",
-        "bool aligned = N % 32 == 0;",
+        "bool aligned_n = transpose && (N % bn == 0);",
         'mode + (transpose ? "_gather_qmm_t_" : "_gather_qmm_n_"),',
-        'transpose ? (aligned ? "_alN_true" : "_alN_false") : "",',
+        'aligned_n ? "_alN_1" : "_alN_0",',
+        '"_batch_0",',
         "compute_encoder.set_input_array(lhs_indices, c++);",
         "compute_encoder.set_bytes(M, c++);",
         "c = add_strides_and_shapes(compute_encoder, false, x, w, scales, biases, c);",
