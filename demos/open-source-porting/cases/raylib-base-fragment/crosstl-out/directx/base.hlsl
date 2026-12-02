@@ -6,7 +6,7 @@ struct FragmentInput {
 Texture2D texture0 : register(t0);
 SamplerState texture0Sampler : register(s0);
 // Constant Buffers
-cbuffer Uniforms : register(b0) {
+cbuffer Uniforms : register(b1) {
     float4 colDiffuse;
 };
 // Fragment Shader
