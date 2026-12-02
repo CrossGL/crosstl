@@ -178,10 +178,16 @@ class OpenCLExpressionMixin:
         symbol = self.lookup(name)
         if symbol is not None:
             return symbol.text, symbol.type
-        name = self.work_item_aliases.get(name, name)
-        if name in WORK_ITEM_VALUES:
-            return self.work_item(name, None)
+        builtin = self.work_item_builtin(name)
+        if builtin is not None:
+            return self.work_item(builtin, None)
         refuse(f"identifier: '{node.name}' is not declared for OpenCL C")
+
+    def work_item_builtin(self, name):
+        """The work-item built-in an undeclared ``name`` reads, itself or through a stage input, or None."""
+        if name in self.work_item_aliases:
+            return self.work_item_aliases[name]
+        return name if name in WORK_ITEM_VALUES else None
 
     def work_item(self, name, components):
         if not self.in_compute:
@@ -330,12 +336,9 @@ class OpenCLExpressionMixin:
         if (
             isinstance(base_node, A.IdentifierNode)
             and self.lookup(base_node.name) is None
-            and self.work_item_aliases.get(base_node.name, base_node.name)
-            in WORK_ITEM_VALUES
+            and self.work_item_builtin(base_node.name) is not None
         ):
-            return self.work_item(
-                self.work_item_aliases.get(base_node.name, base_node.name), node.member
-            )
+            return self.work_item(self.work_item_builtin(base_node.name), node.member)
         text, t = self.expression(base_node)
         if t.kind == "struct":
             member, member_type = self.struct_member(t.name, node.member)
@@ -374,10 +377,10 @@ class OpenCLExpressionMixin:
             isinstance(base_node, A.IdentifierNode)
             and self.lookup(base_node.name) is None
         ):
-            builtin = self.work_item_aliases.get(base_node.name, base_node.name)
+            builtin = self.work_item_builtin(base_node.name)
             constant = self.constant_int(index_node)
             if (
-                builtin in WORK_ITEM_VALUES
+                builtin is not None
                 and WORK_ITEM_VALUES[builtin][1] == 3
                 and constant in (0, 1, 2)
             ):
