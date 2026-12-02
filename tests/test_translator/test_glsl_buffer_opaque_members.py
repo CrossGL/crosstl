@@ -1,8 +1,9 @@
 """GLSL output refuses a storage buffer whose element type holds an opaque type.
 
 GLSL interface blocks cannot hold opaque types (GLSL 4.60 section 4.3.9), so a buffer of structures that hold a
-texture or sampler, as a Metal argument buffer imports, has no GLSL declaration. The generator refuses it with a
-typed diagnostic instead of writing a block that glslang rejects.
+texture or sampler has no GLSL declaration. A Metal argument buffer that imports as one is flattened into separate
+resources first (:mod:`crosstl.translator.semantics.metal_argument_buffers`); a form that cannot be flattened is
+refused with a typed diagnostic instead of a block that glslang rejects.
 """
 
 import shutil
@@ -79,17 +80,22 @@ def _write(tmp_path, name, source):
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)
-def test_metal_argument_buffer_of_textures_is_refused(tmp_path, target):
-    with pytest.raises(TranslationDiagnostic) as raised:
-        crosstl.translate(
-            _write(tmp_path, "probe.metal", METAL_ARGUMENT_BUFFER), backend=target
-        )
+def test_metal_argument_buffer_of_textures_becomes_a_texture_array(tmp_path, target):
+    code = crosstl.translate(
+        _write(tmp_path, "probe.metal", METAL_ARGUMENT_BUFFER), backend=target
+    )
 
-    message = str(raised.value)
-    assert "project.translate.opengl-lowering-unsupported" in message
-    assert "storage buffer 'slots'" in message
-    assert "member 'tex'" in message
-    assert "section 4.3.9" in message
+    assert "Slot" not in code
+    assert "slots_tex[" in code
+    glslang = shutil.which("glslangValidator")
+    if glslang is None:
+        pytest.skip("glslangValidator is not installed")
+    shader = tmp_path / "probe.comp"
+    shader.write_text(code, encoding="utf-8")
+    result = subprocess.run(
+        [glslang, "-l", str(shader)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)
@@ -98,8 +104,9 @@ def test_opaque_member_of_a_nested_structure_is_refused(tmp_path, target):
         crosstl.translate(_write(tmp_path, "probe.cgl", NESTED_OPAQUE), backend=target)
 
     message = str(raised.value)
-    assert "storage buffer 'slots'" in message
-    assert "member 'inner.tex'" in message
+    assert "argument-buffer-unsupported" in message
+    assert "argument buffer 'slots'" in message
+    assert "member 'inner'" in message
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)

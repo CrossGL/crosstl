@@ -150,6 +150,7 @@ from .matrix_spellings import (
     refuse_ambiguous_matrix_spellings,
 )
 from .member_placements import refuse_unplaced_member_offsets
+from .metal_argument_buffers import legalize_metal_argument_buffers
 from .metal_math_spellings import lower_metal_math_spellings
 from .metal_ray_dispatch import (
     MetalRayDispatchUnsupportedError,
@@ -601,6 +602,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_hit_objects(program, report.target)
     refuse_shader_execution_reordering(program, report.target)
     refuse_metal_runtime_types(program, report.target)
+    legalize_metal_argument_buffers(program, report.target)
     refuse_device_variables(program, report.target)
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
