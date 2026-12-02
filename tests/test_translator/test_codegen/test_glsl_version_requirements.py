@@ -435,16 +435,14 @@ shader NoPerspective {{
 """
 
 
-def test_es_refuses_noperspective_qualifier():
+def test_es_enables_the_noperspective_extension():
     # GLSL ES reserves 'noperspective' at every version; only
     # GL_NV_shader_noperspective_interpolation provides it (#5060).
-    with pytest.raises(OpenGLLoweringRefused) as raised:
-        generate(NOPERSPECTIVE_SHADER.format(version="#version 300 es"), "fragment")
+    code = generate(NOPERSPECTIVE_SHADER.format(version="#version 300 es"), "fragment")
 
-    assert (
-        "the 'noperspective' qualifier requires "
-        "GL_NV_shader_noperspective_interpolation" in str(raised.value)
-    )
+    assert code.startswith("#version 300 es\n")
+    assert "#extension GL_NV_shader_noperspective_interpolation : require" in code
+    assert "noperspective" in code
 
 
 def test_webgl_refuses_noperspective_qualifier():
