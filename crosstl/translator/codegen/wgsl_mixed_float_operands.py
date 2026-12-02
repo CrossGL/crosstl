@@ -43,14 +43,20 @@ def is_abstract_float_literal(expr):
     return isinstance(expr, LiteralNode) and isinstance(expr.value, float)
 
 
-def _classify(codegen, expr):
+# The default of a type argument that the caller has not computed yet.
+_UNTYPED = object()
+
+
+def _classify(codegen, expr, vtype=_UNTYPED):
     """``(element, size)`` for a float or integer ``expr``.
 
     ``size`` is None for a scalar, the lane count for a vector, and
     ``"matrix"`` for a matrix, whose element type is all the conversion
-    needs: only the scalar beside it converts, to ``f32``.
+    needs: only the scalar beside it converts, to ``f32``. ``vtype`` is
+    ``expr``'s type when the caller already has it.
     """
-    vtype = codegen.expression_type(expr)
+    if vtype is _UNTYPED:
+        vtype = codegen.expression_type(expr)
     shape = codegen.vector_shape(vtype)
     if shape is not None:
         return shape
@@ -80,7 +86,9 @@ def _kind(element):
     return None
 
 
-def mixed_float_common_type(codegen, left, right):
+def mixed_float_common_type(
+    codegen, left, right, left_type=_UNTYPED, right_type=_UNTYPED
+):
     """The ``f32`` type a mixed integer/float ``left`` and ``right`` share, else None.
 
     Exactly one side must be floating point and the other integer; anything
@@ -89,10 +97,12 @@ def mixed_float_common_type(codegen, left, right):
     beside an integer operand shares that vector type — though the integer
     operand itself converts only to ``f32`` (see wgsl_mixed_float_operands).
     A float matrix beside an integer scalar shares ``f32``: the scalar is
-    the only side that converts.
+    the only side that converts. ``left_type`` and ``right_type`` are the
+    operands' types when the caller already has them, so that typing a long
+    chain such as ``a + b + c + ...`` types each operand once.
     """
-    left_element, left_size = _classify(codegen, left)
-    right_element, right_size = _classify(codegen, right)
+    left_element, left_size = _classify(codegen, left, left_type)
+    right_element, right_size = _classify(codegen, right, right_type)
     if _kind(left_element) is None or _kind(right_element) is None:
         return None
     if _kind(left_element) == _kind(right_element):

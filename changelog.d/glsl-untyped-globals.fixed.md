@@ -1,0 +1,1 @@
+GLSL output declares a shader-scope `let` written without a type with its initializer's type, as `uniform vec3 v = vec3(1.0, 2.0, 3.0);`, and refuses one whose initializer has no type it can infer. Before, every such declaration was a `float`, so a vector value was refused as a vector-to-scalar conversion and an initializer that names no declared value was written out unchanged.

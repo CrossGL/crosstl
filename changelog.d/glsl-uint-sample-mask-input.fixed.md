@@ -1,0 +1,1 @@
+GLSL and GLSL ES output read a fragment input struct member declared `uint` for `gl_SampleMaskIn`, `gl_SampleID` or `gl_PrimitiveID` converted with `uint(...)`, matching the existing entry-parameter alias. Without the conversion an expression such as `input.mask & 1u` became `gl_SampleMaskIn[0] & 1u`, which glslang rejects because GLSL has no `int & uint` operation (#5055).

@@ -5,6 +5,10 @@ import re
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
 from .stage_io_semantic_locations import semantic_location as shared_semantic_location
+from .wgsl_entry_resources import (
+    METAL_BINDING_CLASSES,
+    is_entry_opaque_resource_parameter,
+)
 from .wgsl_stage_io import is_system_semantic_key
 
 
@@ -290,9 +294,12 @@ class WGSLBindingMixin:
             arguments = getattr(attr, "arguments", []) or []
             if key in {"group", "set", "space"} and arguments:
                 group = self.generate_attribute_argument(arguments[0])
-            elif key in {"binding", "buffer"} and arguments:
+            elif key == "binding" and arguments:
                 binding = self.generate_attribute_argument(arguments[0])
                 register_class = None
+            elif key in METAL_BINDING_CLASSES and arguments:
+                binding = self.generate_attribute_argument(arguments[0])
+                register_class = METAL_BINDING_CLASSES[key]
             elif key == "register" and arguments:
                 binding, group, register_class = self.register_attribute_components(
                     arguments, group
@@ -460,4 +467,4 @@ class WGSLBindingMixin:
             return True
         if self.stage_uniform_parameter_type(parameter) is not None:
             return True
-        return False
+        return is_entry_opaque_resource_parameter(self, parameter)

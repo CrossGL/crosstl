@@ -49,6 +49,7 @@ from .function_templates import (
     generic_prefix,
     template_parameters,
 )
+from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default_suffix
 from .struct_methods import lower_struct_methods
@@ -284,6 +285,7 @@ class CudaToCrossGLConverter(
         self.struct_resource_member_hints = {}
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = None
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
@@ -336,6 +338,9 @@ class CudaToCrossGLConverter(
         self.cuda_record_names = self.collect_cuda_record_names(ast_node)
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = GroupParameters(
+            ast_node, self.cooperative_group_metadata_from_type
+        )
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
@@ -746,8 +751,14 @@ class CudaToCrossGLConverter(
         )
         self.push_identifier_name_scope()
         self.push_vector1_name_scope()
+        group_parameters = (
+            self.group_parameters.dropped(node) if self.group_parameters else {}
+        )
         try:
             for index, param in enumerate(node.params):
+                if index in group_parameters:
+                    # A block or tile handle: the body reads it from the invocation built-ins.
+                    continue
                 param_type = self.surface_declaration_type(
                     self.convert_cuda_variable_type_to_crossgl(param.vtype, param.name),
                     param.name,
@@ -790,6 +801,8 @@ class CudaToCrossGLConverter(
                 self.register_unique_ptr_name(param.name, param.vtype)
                 self.register_cooperative_group_parameter(param)
                 self.register_cuda_async_sync_parameter(param)
+            for index, metadata in group_parameters.items():
+                self.register_cooperative_group_name(node.params[index].name, metadata)
             try:
                 self.function_body_depth += 1
                 for stmt in node.body:
@@ -1053,12 +1066,13 @@ class CudaToCrossGLConverter(
             tile_size = group_metadata.get("tile_size")
             if member_name in {"size", "num_threads"} and tile_size:
                 return tile_size
-            if (
-                member_name == "thread_rank"
-                and tile_size
-                and group_metadata.get("parent_kind") == "thread_block"
-            ):
+            if member_name == "thread_rank" and tile_in_block(group_metadata):
                 return f"(gl_LocalInvocationIndex % {tile_size})"
+            meta_group = tile_meta_group(
+                group_metadata, member_name, self.format_thread_block_size_expression()
+            )
+            if meta_group is not None:
+                return meta_group
 
         if group_kind == "thread_block_tile" and args:
             tile_collective = self.format_thread_block_tile_collective_call(
@@ -1090,10 +1104,7 @@ class CudaToCrossGLConverter(
     def format_thread_block_tile_collective_call(
         self, group_metadata, member_name, args
     ):
-        if (
-            group_metadata.get("tile_size") != "32"
-            or group_metadata.get("parent_kind") != "thread_block"
-        ):
+        if group_metadata.get("tile_size") != "32" or not tile_in_block(group_metadata):
             return None
 
         # A 32-thread tile of a thread block is a warp (its threads are the warp's lanes in rank order), so each
