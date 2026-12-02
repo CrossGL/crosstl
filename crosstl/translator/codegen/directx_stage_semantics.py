@@ -772,7 +772,10 @@ class DirectXStageSemanticMixin:
         return self.hlsl_default_location_member_semantics(struct_node, first_texcoord)
 
     def default_hlsl_stage_return_semantic(self, shader_type, return_type):
-        if shader_type in {"vertex", "tessellation_evaluation"} and return_type == "float4":
+        if (
+            shader_type in {"vertex", "tessellation_evaluation"}
+            and return_type == "float4"
+        ):
             # A vertex or domain function's float4 value return is the clip-space position (MSL 5.2.3.1 and
             # 5.2.3.3 [[position]], GLSL 4.60 section 7.1 gl_Position for vertex and tessellation evaluation).
             return "gl_Position"
