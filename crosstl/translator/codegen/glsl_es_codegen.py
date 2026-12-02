@@ -40,6 +40,9 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
 
     GLSL_ES_OUTPUT = True
     GLSL_IMPLICIT_LITERAL_CONVERSIONS = False
+    # A program variable named like a built-in function (``mod``) hides it and is then refused where it is read
+    # (glslang: ``'mod' : undeclared identifier``), so every such name is renamed, as for WebGL 2.
+    GLSL_RESERVES_BUILTIN_FUNCTION_NAMES = True
     # OpenGL ES extensions WebGL 2 lacks (:mod:`.glsl_es_extensions`).
     GLSL_ES_VENDOR_EXTENSIONS = True
     GLSL_UNAVAILABLE_BUILTINS = {

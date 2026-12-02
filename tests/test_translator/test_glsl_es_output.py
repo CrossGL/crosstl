@@ -112,6 +112,40 @@ PARTITIONED_CGL = """shader Partitioned {
 """
 
 
+BUILTIN_NAMED_GLOBAL_CU = """__constant__ float mod[3] = {0.5f, 1.0f, 4.0f};
+extern "C" __global__ void probe(const int* iin, float* outp) {
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int k = iin[i] & 1;
+    outp[i] = mod[k] * 32.0f + mod[2 - k];
+}
+"""
+
+SIGNED_LANE_HLSL = """RWStructuredBuffer<float> values : register(u0);
+[numthreads(32, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    int lane = int(id.x) ^ 1;
+    values[id.x] = WaveReadLaneAt(values[id.x], lane);
+}
+"""
+
+BUFFER_DIMENSIONS_HLSL = """RWStructuredBuffer<float> values : register(u0);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint count;
+    uint stride;
+    values.GetDimensions(count, stride);
+    values[0] = float(count);
+}
+"""
+
+POPULATION_COUNT_HIP = """#include <hip/hip_runtime.h>
+__global__ void count_bits(unsigned int* values) {
+    unsigned int bits = __popc(values[threadIdx.x]);
+    values[threadIdx.x] = bits;
+}
+"""
+
+
 def _translate(tmp_path, name, text, backend):
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
@@ -231,3 +265,35 @@ def test_desktop_subgroup_helpers_keep_their_double_overloads(tmp_path):
     assert "uvec4 crossglWaveMatch(dvec3 value)" in translated
     if GLSLANG:
         _glslang(tmp_path, "partitioned.comp", translated)
+
+
+def test_gles_renames_a_global_named_like_a_builtin_function(tmp_path):
+    # A global ``mod`` hides the built-in and GLSL ES then refuses the name where it is read.
+    translated = _translate(tmp_path, "reserved.cu", BUILTIN_NAMED_GLOBAL_CU, "gles")
+
+    assert "float mod_[3]" in translated and "mod[" not in translated
+    if GLSLANG:
+        _glslang(tmp_path, "reserved.comp", translated)
+
+
+def test_gles_writes_a_signed_subgroup_lane_as_uint(tmp_path):
+    # GL_KHR_shader_subgroup declares the lane id uint, and GLSL ES does not convert an int argument to it.
+    translated = _translate(tmp_path, "lane.hlsl", SIGNED_LANE_HLSL, "gles")
+
+    assert "subgroupShuffle(values[gl_GlobalInvocationID.x], uint(lane))" in translated
+    if GLSLANG:
+        _glslang(tmp_path, "lane.comp", translated)
+
+
+def test_gles_converts_a_buffer_length_stored_to_a_uint_count(tmp_path):
+    translated = _translate(tmp_path, "dims.hlsl", BUFFER_DIMENSIONS_HLSL, "gles")
+
+    assert "count = uint(values.length());" in translated
+    if GLSLANG:
+        _glslang(tmp_path, "dims.comp", translated)
+
+
+def test_gles_converts_the_int_bit_count_of_a_uint(tmp_path):
+    translated = _translate(tmp_path, "popc.hip", POPULATION_COUNT_HIP, "gles")
+
+    assert "uint bits = uint(bitCount(values[gl_LocalInvocationID.x]));" in translated

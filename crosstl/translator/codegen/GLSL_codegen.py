@@ -421,14 +421,6 @@ class GLSLCodeGen(
         "dvec4",
     )
 
-    def __new__(cls, *args, target_profile=None, **kwargs):
-        # A GLSL ES profile selects the GLSL ES generator (:mod:`.glsl_es_codegen`).
-        if cls is GLSLCodeGen and glsl_target_profile_is_es(target_profile):
-            from .glsl_es_codegen import GLSLESCodeGen
-
-            cls = GLSLESCodeGen
-        return super().__new__(cls)
-
     def __init__(
         self,
         *,
@@ -10896,7 +10888,7 @@ class GLSLCodeGen(
                 diagnostic_operation, "is not recognized by the OpenGL backend"
             )
 
-        args = ", ".join(self.generate_expression(arg) for arg in arguments)
+        args = ", ".join(self.glsl_subgroup_call_operands(mapped, arguments))
         return f"{mapped}({args})"
 
     def texture_call_parts(self, args):

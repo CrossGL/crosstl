@@ -33,6 +33,7 @@ from .builtin_result_types import (
     GLSL_FAMILY,
     builtin_call_result_type,
     component_access_type,
+    type_shape,
 )
 from .for_in_utils import validate_range_reference_argument
 from .generic_function_utils import generic_function_call_name
@@ -351,9 +352,7 @@ class OpenGLCallArgumentMixin:
                 builtin_type = builtin_call_result_type(
                     function_name,
                     [
-                        self.type_name_string(
-                            self.glsl_source_expression_type(argument)
-                        )
+                        self.glsl_builtin_operand_type_name(argument)
                         for argument in expression.arguments or []
                     ],
                     GLSL_FAMILY,
@@ -361,6 +360,19 @@ class OpenGLCallArgumentMixin:
                 if builtin_type is not None:
                     return builtin_type
         return self.expression_result_type(expression)
+
+    def glsl_builtin_operand_type_name(self, argument):
+        """The source type of a built-in's operand, a WGSL-style ``u32`` or ``vec2<i32>`` spelled ``uint`` or ``ivec2``.
+
+        :func:`builtin_call_result_type` reads GLSL and C spellings only, so ``bitCount(a)`` of a ``var a: u32``
+        was untyped and its int result was stored to a uint without the conversion GLSL ES needs.
+        """
+        type_name = self.type_name_string(self.glsl_source_expression_type(argument))
+        if type_shape(type_name) is None:
+            info = self.glsl_value_type_info(type_name)
+            if info is not None and info["narrow"] is None:
+                return info["mapped"]
+        return type_name
 
     def glsl_addressed_element_type_match_score(
         self,
