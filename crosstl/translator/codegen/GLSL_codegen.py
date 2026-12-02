@@ -4147,14 +4147,9 @@ class GLSLCodeGen(
                 layout = self.opaque_resource_layout(
                     mapped_type, resource_binding, node
                 )
-                memory_qualifiers = self.resource_memory_qualifiers(node)
-                if (
-                    var_name in self.glsl_write_only_unknown_format_images
-                    or source_var_name in self.glsl_write_only_unknown_format_images
-                ) and "writeonly" not in memory_qualifiers.split():
-                    memory_qualifiers = " ".join(
-                        part for part in (memory_qualifiers, "writeonly") if part
-                    )
+                memory_qualifiers = self.image_declaration_memory_qualifiers(
+                    vtype, node, {var_name, source_var_name}
+                )
                 precision_qualifiers = self.resource_precision_qualifiers(node)
                 qualifier_parts = []
                 if layout:
