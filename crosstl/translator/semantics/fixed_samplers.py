@@ -138,7 +138,9 @@ def _ordered_nodes(node, owner=None, field=None, key=None):
         yield node, owner, field, key
         slots = child_slot_list(node)
         if slots:
-            children = [(_UNREAD, node, slot_field, slot_key) for slot_field, slot_key in slots]
+            children = [
+                (_UNREAD, node, slot_field, slot_key) for slot_field, slot_key in slots
+            ]
             children.reverse()
             extend(children)
 

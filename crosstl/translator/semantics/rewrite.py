@@ -159,7 +159,6 @@ def child_slots(node):
             yield from _container_slots(field, kind, value)
 
 
-
 def _container_slots(field, kind, value):
     """The slots of a stage map or dictionary field, read at once."""
     node_type = A.ASTNode
