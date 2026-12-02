@@ -77,7 +77,9 @@ _UNSUPPORTED = {
     "gl_DeviceIndex": (
         "Metal has no device groups: each MTLDevice runs its own command buffers, and a shader has no device index"
     ),
-    "gl_FullyCoveredEXT": "MSL has no input telling a fragment function that the primitive covers its whole pixel",
+    "gl_FullyCoveredEXT": (
+        "MSL has no input telling a fragment function that the primitive covers its whole pixel"
+    ),
     "gl_FragInvocationCountEXT": (
         "MSL has no fragment-density invocation count; Metal varies the shading rate with host rasterization rate maps"
     ),
