@@ -1,16 +1,16 @@
-"""Calls of the exponential, logarithmic, inverse trigonometric and hyperbolic functions on binary64 values become
-calls of the helpers.
+"""Calls of the exponential, logarithmic, trigonometric, inverse trigonometric and hyperbolic functions on binary64
+values become calls of the helpers.
 
-GLSL declares ``exp``, ``exp2``, ``log``, ``log2``, ``pow``, ``asin``, ``acos``, ``atan``, ``sinh``, ``cosh``,
-``tanh``, ``asinh``, ``acosh`` and ``atanh`` for ``genFType`` only (GLSL 4.60 sections 8.1 and 8.2), the matching
-GLSL.std.450 instructions take 16- and 32-bit floating-point operands only, and HLSL's take ``float`` (DXC converts
-a ``double`` operand to ``float``). A CrossGL program that calls them on ``double`` values, as CUDA, HIP and OpenCL C
-programs do, therefore had no correct form on the OpenGL, Vulkan and DirectX targets: GLSL and HLSL output computed
-in binary32 or failed to compile, and SPIR-V output was refused. :func:`lower_binary64_math` rewrites each such call
-on those targets into a call of the binary64 helper (:mod:`.exp_log`, :mod:`.power`, :mod:`.inverse_trig`,
-:mod:`.hyperbolic`), which it adds to the program once, ahead of the program's functions, with the support functions
-it calls (:mod:`.bits`, :mod:`.roots`). A vector operand calls a per-component lift of the helper, and GLSL's
-two-operand ``atan(y, x)`` is ``atan2(y, x)``.
+GLSL declares ``exp``, ``exp2``, ``log``, ``log2``, ``pow``, ``sin``, ``cos``, ``tan``, ``asin``, ``acos``,
+``atan``, ``sinh``, ``cosh``, ``tanh``, ``asinh``, ``acosh`` and ``atanh`` for ``genFType`` only (GLSL 4.60 sections
+8.1 and 8.2), the matching GLSL.std.450 instructions take 16- and 32-bit floating-point operands only, and HLSL's
+take ``float`` (DXC converts a ``double`` operand to ``float``). A CrossGL program that calls them on ``double``
+values, as CUDA, HIP and OpenCL C programs do, therefore had no correct form on the OpenGL, Vulkan and DirectX
+targets: GLSL and HLSL output computed in binary32 or failed to compile, and SPIR-V output was refused.
+:func:`lower_binary64_math` rewrites each such call on those targets into a call of the binary64 helper
+(:mod:`.exp_log`, :mod:`.power`, :mod:`.trig`, :mod:`.inverse_trig`, :mod:`.hyperbolic`), which it adds to the
+program once, ahead of the program's functions, with the support functions it calls (:mod:`.bits`, :mod:`.roots`). A
+vector operand calls a per-component lift of the helper, and GLSL's two-operand ``atan(y, x)`` is ``atan2(y, x)``.
 
 The helpers are ``precise`` (no contraction or reassociation: GLSL ``precise``, HLSL ``precise``, SPIR-V
 ``NoContraction``) and use only binary64 addition, subtraction, multiplication, division, comparison and
@@ -43,6 +43,7 @@ from . import (
     power,
     roots,
     rounding,
+    trig,
 )
 
 __all__ = [
@@ -74,6 +75,12 @@ FUNCTIONS = {
     "asinh": (hyperbolic.ASINH, 1),
     "acosh": (hyperbolic.ACOSH, 1),
     "atanh": (hyperbolic.ATANH, 1),
+    "sin": (trig.SIN, 1),
+    "cos": (trig.COS, 1),
+    "tan": (trig.TAN, 1),
+    # The libm rule family's hub intrinsics (rule_table.py), which lower.py keeps for binary64 operands.
+    "__cgl_libm_sin": (trig.SIN, 1),
+    "__cgl_libm_cos": (trig.COS, 1),
     # The round_away rule family's hub intrinsic (rule_table.py), which lower.py keeps for binary64 operands.
     "__cgl_round_away": (rounding.ROUND_AWAY, 1),
 }
@@ -101,6 +108,7 @@ def _definitions():
         + inverse_trig.sources()
         + hyperbolic.sources()
         + rounding.sources()
+        + trig.sources()
     )
 
 
