@@ -73,6 +73,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLWorkgroupPointerError,
     OpenGLWorkgroupSizeError,
 )
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
@@ -6735,18 +6736,15 @@ def test_structured_buffer_alias_helper_call_passes_ssbo_data_array():
     }
     """
 
-    generated = generate_code(parse_code(tokenize_code(code)))
+    # GLSL has no unsized array parameter (``uint localCounts[]`` is rejected with
+    # "array size required"), and the copy of readOne that reads one buffer of the
+    # array directly needs a constant index; counts[which] is selected at run time.
+    with pytest.raises(OpenGLLoweringRefused) as exc_info:
+        generate_code(parse_code(tokenize_code(code)))
 
-    assert (
-        "layout(std430, binding = 3) buffer countsBuffer { uint data[]; } counts[2];"
-        in generated
-    )
-    assert "uint readOne(uint localCounts[], uint index)" in generated
-    assert "return bitfieldExtract(localCounts[index], 0, 16);" in generated
-    assert "return readOne(counts[which].data, index);" in generated
-    assert "readOne(counts[which], index)" not in generated
-    assert "buffer_load" not in generated
-    assert "uint16_t" not in generated
+    message = str(exc_info.value)
+    assert "structured-buffer array 'counts' selected by a run-time index" in message
+    assert "'readOne.localCounts'" in message
 
 
 def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters():
