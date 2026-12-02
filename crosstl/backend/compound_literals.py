@@ -35,7 +35,7 @@ from .common_ast import (
     VariableNode,
 )
 
-__all__ = ["CompoundLiteralMixin", "CompoundLiteralRefusal"]
+__all__ = ["CompoundLiteralMixin"]
 
 _SCALARS = frozenset(
     {"bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f16", "f32", "f64"}
@@ -62,8 +62,11 @@ def _integer(text):
     return int(text, 0)
 
 
-class CompoundLiteralRefusal(Exception):
-    """A compound literal's brace list cannot be placed exactly; the message is the reason."""
+class _CompoundLiteralRefusal(Exception):
+    """A compound literal's brace list cannot be placed exactly; the message is the reason.
+
+    Raised and caught inside this module: ``format_compound_literal`` turns it into the importer's typed refusal.
+    """
 
 
 class _Slot:
@@ -126,7 +129,7 @@ class CompoundLiteralMixin:
             if slot.kind == "array":
                 return self.compound_literal_top_array(slot)
             return self.compound_literal_emit(slot)
-        except CompoundLiteralRefusal as refusal:
+        except _CompoundLiteralRefusal as refusal:
             return self.refuse_import(
                 f"compound literal ({source_type}){{...}}: {refusal}",
                 placeholder=f"{self.compound_literal_crossgl_type(source_type)}()",
@@ -151,7 +154,7 @@ class CompoundLiteralMixin:
                     else None
                 )
                 if index is None:
-                    raise CompoundLiteralRefusal(
+                    raise _CompoundLiteralRefusal(
                         "a designator in an array of unknown size is not an integer literal"
                     )
                 bound = max(bound, index + 1)
@@ -159,13 +162,13 @@ class CompoundLiteralMixin:
         self.compound_literal_fill_braced(probe, elements)
         placed = [index for index, child in enumerate(probe.children) if child.placed()]
         if not placed:
-            raise CompoundLiteralRefusal("an array of unknown size has no initializer")
+            raise _CompoundLiteralRefusal("an array of unknown size has no initializer")
         return f"array<{element}, {placed[-1] + 1}>"
 
     def compound_literal_slot(self, type_name, budget):
         budget[0] += 1
         if budget[0] > _MAX_SUBOBJECTS:
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"the object has more than {_MAX_SUBOBJECTS} subobjects"
             )
         crossgl = self.compound_literal_crossgl_type(type_name)
@@ -173,7 +176,7 @@ class CompoundLiteralMixin:
         if array is not None:
             extent = _integer(array.group("extent").strip())
             if extent is None:
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"the extent of array type '{crossgl}' is not an integer literal"
                 )
             element = array.group("element").strip()
@@ -182,7 +185,7 @@ class CompoundLiteralMixin:
             ]
             return _Slot("array", crossgl, children=children)
         if crossgl.startswith("array<"):
-            raise CompoundLiteralRefusal(f"array type '{crossgl}' has no extent")
+            raise _CompoundLiteralRefusal(f"array type '{crossgl}' has no extent")
         vector = _VECTOR.fullmatch(crossgl)
         if vector is not None:
             element = vector.group("element")
@@ -199,7 +202,7 @@ class CompoundLiteralMixin:
         if record is None and crossgl != type_name:
             record = self.compound_literal_record(crossgl)
         if record is None:
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"type '{crossgl}' is not a scalar, vector, array or declared structure"
             )
         self.compound_literal_check_record(record)
@@ -222,11 +225,11 @@ class CompoundLiteralMixin:
     def compound_literal_check_record(self, record):
         name = getattr(record, "name", None) or "anonymous"
         if getattr(record, "is_union", False):
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"'{name}' is a union, which CrossGL cannot represent"
             )
         if getattr(record, "base_classes", None):
-            raise CompoundLiteralRefusal(f"'{name}' has base classes")
+            raise _CompoundLiteralRefusal(f"'{name}' has base classes")
         for member in getattr(record, "members", None) or []:
             if isinstance(member, FunctionNode) and (
                 getattr(member, "is_record_constructor", False)
@@ -236,9 +239,9 @@ class CompoundLiteralMixin:
                     and not getattr(member, "return_type", "")
                 )
             ):
-                raise CompoundLiteralRefusal(f"'{name}' declares a constructor")
+                raise _CompoundLiteralRefusal(f"'{name}' declares a constructor")
             if isinstance(member, VariableNode) and hasattr(member, "bitfield_width"):
-                raise CompoundLiteralRefusal(f"'{name}' has a bit-field member")
+                raise _CompoundLiteralRefusal(f"'{name}' has a bit-field member")
 
     def compound_literal_record_members(self, record):
         return [
@@ -269,7 +272,7 @@ class CompoundLiteralMixin:
                 )
                 value = element.value
             if not cursor or cursor[0] >= len(slot.children):
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"more initializers than '{slot.type}' has subobjects"
                 )
             cursor = self.compound_literal_place(slot, cursor, value)
@@ -279,7 +282,7 @@ class CompoundLiteralMixin:
         path, current = [], slot
         for kind, target in designators or ():
             if current.value is not None:
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"a designator changes part of '{current.type}' after the whole value was given"
                 )
             if (
@@ -292,28 +295,28 @@ class CompoundLiteralMixin:
                 text = str(self.visit(target)).strip()
                 index = _integer(text)
                 if index is None:
-                    raise CompoundLiteralRefusal(
+                    raise _CompoundLiteralRefusal(
                         f"array designator [{text}] is not an integer literal"
                     )
                 if index >= len(current.children):
-                    raise CompoundLiteralRefusal(
+                    raise _CompoundLiteralRefusal(
                         f"array designator [{text}] is outside '{current.type}'"
                     )
             else:
                 spelled = f".{target}" if kind == "field" else f"[{target}]"
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"designator '{spelled}' names no subobject of '{current.type}'"
                 )
             path.append(index)
             current = current.children[index]
         if not path:
-            raise CompoundLiteralRefusal("a designated initializer has no designator")
+            raise _CompoundLiteralRefusal("a designated initializer has no designator")
         return path
 
     def compound_literal_at(self, slot, path):
         for index in path:
             if slot.value is not None:
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"an initializer changes part of '{slot.type}' after the whole value was given"
                 )
             slot = slot.children[index]
@@ -333,12 +336,12 @@ class CompoundLiteralMixin:
                 target.value = value
                 return cursor
             if kind is None:
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"cannot tell whether '{self.visit(value)}' initializes '{target.type}' "
                     "or its first member; write the member's braces"
                 )
             if not target.children:
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"'{target.type}' has no members to initialize"
                 )
             cursor.append(0)
@@ -353,7 +356,7 @@ class CompoundLiteralMixin:
             return
         if target.kind == "vector" and kind[0] == "vector":
             return
-        raise CompoundLiteralRefusal(
+        raise _CompoundLiteralRefusal(
             f"'{self.visit(value)}' cannot initialize '{target.type}'"
         )
 
@@ -364,14 +367,14 @@ class CompoundLiteralMixin:
         elif self.compound_literal_is_aggregate(target):
             self.compound_literal_fill(target, elements)
         elif len(elements) > 1:
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"more than one initializer for '{target.type}'"
             )
         elif elements:
             if isinstance(
                 elements[0], (InitializerListNode, DesignatedInitializerNode)
             ):
-                raise CompoundLiteralRefusal(f"nested braces for '{target.type}'")
+                raise _CompoundLiteralRefusal(f"nested braces for '{target.type}'")
             self.compound_literal_check_leaf(target, elements[0])
             target.value = elements[0]
 
@@ -381,7 +384,7 @@ class CompoundLiteralMixin:
             isinstance(element, (InitializerListNode, DesignatedInitializerNode))
             for element in elements
         ):
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"a brace list for '{target.type}' needs exactly one value per component"
             )
         for child, element in zip(target.children, elements):
@@ -499,7 +502,7 @@ class CompoundLiteralMixin:
             return f"{slot.type}({self.compound_literal_zero(slot.children[0].type)})"
         for name, child, has_default in zip(slot.names, slot.children, slot.defaults):
             if has_default and not child.placed():
-                raise CompoundLiteralRefusal(
+                raise _CompoundLiteralRefusal(
                     f"member '{name}' of '{slot.type}' is omitted and has a default member initializer"
                 )
         arguments = ", ".join(
@@ -509,12 +512,12 @@ class CompoundLiteralMixin:
 
     def compound_literal_top_array(self, slot):
         if slot.value is not None:
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"an array of type '{slot.type}' cannot be initialized from one value"
             )
         element = slot.children[0] if slot.children else None
         if element is None or element.kind == "array":
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"array type '{slot.type}' is empty or has more than one dimension"
             )
         arguments = ", ".join(
@@ -524,7 +527,7 @@ class CompoundLiteralMixin:
 
     def compound_literal_emit_value(self, slot, value):
         if isinstance(value, str) and value.lstrip().startswith('"'):
-            raise CompoundLiteralRefusal(
+            raise _CompoundLiteralRefusal(
                 f"string literal {value} initializes '{slot.type}'"
             )
         text = str(self.visit(value)).strip()
@@ -539,7 +542,7 @@ class CompoundLiteralMixin:
             return text
         if slot.kind == "vector":
             return f"{slot.type}({text})"
-        raise CompoundLiteralRefusal(f"'{text}' cannot initialize '{slot.type}'")
+        raise _CompoundLiteralRefusal(f"'{text}' cannot initialize '{slot.type}'")
 
     @staticmethod
     def compound_literal_literal_fits(type_name, text):
