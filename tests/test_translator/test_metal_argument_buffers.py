@@ -274,6 +274,63 @@ def test_apple_argument_buffer_fragment_shader_compiles(tmp_path):
     _validate_spirv(tmp_path, _translate(tmp_path, FRAGMENT, "vulkan"))
 
 
+# Issue #5273: argument buffers in the constant address space, by reference and by pointer.
+CONSTANT_FORMS = {
+    "reference": (
+        textwrap.dedent("""
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Slot {
+                texture2d<float> tex;
+                float scale;
+            };
+            kernel void probe(device float* fin [[buffer(0)]], device float* outp [[buffer(1)]],
+                              uint3 id [[thread_position_in_grid]], constant Slot& slot [[buffer(2)]],
+                              sampler smp [[sampler(0)]]) {
+                uint i = id.x;
+                outp[i] = slot.tex.sample(smp, float2(fin[i], 0.5), level(0.0)).x * slot.scale;
+            }
+            """),
+        "slot_tex",
+    ),
+    "pointer": (
+        textwrap.dedent("""
+            #include <metal_stdlib>
+            using namespace metal;
+            struct Slot {
+                texture2d<float> tex;
+            };
+            kernel void probe(device float* fin [[buffer(0)]], device float* outp [[buffer(1)]],
+                              uint3 id [[thread_position_in_grid]], constant Slot* slots [[buffer(2)]],
+                              sampler smp [[sampler(0)]]) {
+                uint i = id.x;
+                uint k = uint(fin[0]) & 1u;
+                outp[i] = slots[k].tex.sample(smp, float2(fin[i], 0.5), level(0.0)).x;
+            }
+            """),
+        "slots_tex[",
+    ),
+}
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+@pytest.mark.parametrize("form", sorted(CONSTANT_FORMS))
+def test_constant_argument_buffers_become_separate_resources(tmp_path, form, backend):
+    source, resource = CONSTANT_FORMS[form]
+    code = _translate(tmp_path, source, backend)
+    if backend == "directx":
+        assert resource in code
+        assert "StructuredBuffer<Slot>" not in code and "Texture2D tex" not in code
+        assert ".tex." not in code
+        _validate_hlsl(tmp_path, code, "cs_6_6", "CSMain")
+    elif backend == "opengl":
+        assert resource in code
+        assert "uniform Slot { sampler2D" not in code and ".tex" not in code
+        _validate_glsl(tmp_path, code, "comp")
+    else:
+        _validate_spirv(tmp_path, code)
+
+
 @pytest.mark.parametrize("backend", TARGETS)
 @pytest.mark.parametrize("case", sorted(REFUSED))
 def test_argument_buffer_forms_without_separate_resources_are_refused(
