@@ -33,7 +33,6 @@ from crosstl.translator.validation import IMAGE_FORMAT_METADATA_NAMES
 
 OPENCL_TARGET_UNSUPPORTED_CODE = "opencl.target.unsupported"
 OPENCL_TARGET_UNRESOLVED_HELPER_CODE = "opencl.target.unresolved-helper"
-OPENCL_TARGET_POINTER_HELPER_CODE = "opencl.target.pointer-helper-parameter"
 OPENCL_TARGET_BUILTIN_CODE = "opencl.target.unsupported-builtin"
 DIRECTX_BINDING_PROVENANCE_ANNOTATION = "directx.binding_provenance"
 DIRECTX_RELOCATABLE_BINDING_ANNOTATION = "directx.relocatable_binding"
@@ -160,15 +159,6 @@ def _is_pointer_named_type(type_node):
     return isinstance(type_node, NamedType) and type_node.name == "ptr"
 
 
-def _pointer_parameter_labels(function):
-    labels = []
-    for parameter in getattr(function, "parameters", []) or []:
-        param_type = getattr(parameter, "param_type", None)
-        if _is_pointer_named_type(param_type):
-            labels.append(f"{parameter.name}: {_type_label(param_type)}")
-    return labels
-
-
 def _function_signature_label(function):
     params = []
     for parameter in getattr(function, "parameters", []) or []:
@@ -246,28 +236,6 @@ def _opencl_target_contracts(cgl_ast):
             )
         )
 
-    for function in functions:
-        labels = _pointer_parameter_labels(function)
-        for label in labels:
-            contracts.append(
-                OpenCLTargetUnsupportedContract(
-                    code=OPENCL_TARGET_POINTER_HELPER_CODE,
-                    kind="pointer-helper-parameter",
-                    name=function.name,
-                    signature=f"{function.name}({label})",
-                    reason=(
-                        "helper pointer parameters do not preserve OpenCL "
-                        "address-space and local-memory aliasing semantics in "
-                        "target codegen"
-                    ),
-                    action=(
-                        "rewrite the helper as kernel-local logic, pass scalar "
-                        "values explicitly, or keep the source on an OpenCL path"
-                    ),
-                    missing_capabilities=("opencl.local-pointer-helper",),
-                )
-            )
-
     for builtin_name in sorted(called_names.intersection(_EVENT_LOCAL_MEMORY_BUILTINS)):
         contracts.append(
             OpenCLTargetUnsupportedContract(
@@ -333,17 +301,6 @@ def validate_opencl_intermediate_for_target(cgl_ast, target_backend=None):
         unsupported.append(
             "unresolved non-void helper declarations without bodies: "
             f"{_format_list(empty_helpers)}"
-        )
-
-    pointer_helpers = [
-        contract.signature
-        for contract in contracts
-        if contract.kind == "pointer-helper-parameter"
-    ]
-    if pointer_helpers:
-        unsupported.append(
-            "OpenCL pointer helper parameters are not representable in target "
-            f"codegen: {_format_list(pointer_helpers)}"
         )
 
     event_local_calls = [

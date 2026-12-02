@@ -56126,7 +56126,7 @@ def test_translate_project_opencl_reduce_get_num_groups_directx_uses_cbuffer_inp
     HLSLParser(HLSLLexer(output).tokenize()).parse()
 
 
-def test_translate_project_opencl_global_pointer_helper_reports_contract(
+def test_translate_project_opencl_global_pointer_helper_reads_the_buffer(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -56147,22 +56147,15 @@ def test_translate_project_opencl_global_pointer_helper_reports_contract(
 
     payload = translate_project(repo, targets=["opengl"], output_dir="out").to_json()
 
-    assert payload["artifacts"][0]["status"] == "failed"
-    assert not (repo / payload["artifacts"][0]["path"]).exists()
-    assert "read_global(values: ptr<i32>)" in payload["artifacts"][0]["error"]
-    assert payload["diagnosticCounts"] == {"note": 0, "warning": 0, "error": 1}
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "opencl.target.pointer-helper-parameter": 1
-    }
-
-    diagnostic = payload["diagnostics"][0]
-    assert diagnostic["code"] == "opencl.target.pointer-helper-parameter"
-    assert diagnostic["sourceBackend"] == "opencl"
-    assert diagnostic["target"] == "opengl"
-    assert diagnostic["location"]["file"] == "global_helper.cl"
-    assert diagnostic["missingCapabilities"] == ["opencl.local-pointer-helper"]
-    assert "read_global(values: ptr<i32>)" in diagnostic["message"]
-    assert "Suggested action:" in diagnostic["message"]
+    # The helper's global pointer becomes an offset into the buffer the kernel passes (OpenCL helpers once
+    # refused with opencl.target.pointer-helper-parameter).
+    (artifact,) = payload["artifacts"]
+    assert artifact["status"] == "translated"
+    glsl = (repo / artifact["path"]).read_text(encoding="utf-8")
+    assert "int read_global_glsl_values_values_int(uint i, int values_offset)" in glsl
+    assert "return values[(values_offset + int(i))];" in glsl
+    assert "out_[lid] = read_global_glsl_values_values_int(lid, int(0));" in glsl
+    assert payload["summary"]["diagnosticsByCode"] == {}
 
 
 def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(

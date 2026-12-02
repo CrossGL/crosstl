@@ -67,6 +67,7 @@ class CudaImportIntrinsicMixin:
         cooperative_call = self.format_cooperative_group_call(node)
         if cooperative_call is not None:
             return cooperative_call
+        node = self.without_group_arguments(node) or node
 
         raw_name = node.name if isinstance(node.name, str) else self.visit(node.name)
         runtime_expression = self.format_cuda_runtime_inline_expression(node)

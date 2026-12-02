@@ -123,6 +123,36 @@ def test_three_operand_forms_nest_the_helper_in_source_order(
     ) in output
 
 
+def test_nested_calls_are_operands_of_their_float_type(tmp_path):
+    output = wgsl(
+        tmp_path,
+        "values[i] = fmin(fmin(values[i], values[i + 1u]), 2.0);\n"
+        "vectors[i] = fmax(vectors[i], fmax(vectors[i + 1u], values[i]));",
+    )
+    assert (
+        "values[i] = crosstl_fmin_f32(crosstl_fmin_f32(values[i], values[(i + 1u)]), 2.0);"
+        in output
+    )
+    # The inner call is a vec3<f32> operand, and its scalar operand is splatted.
+    assert (
+        "vectors[i] = crosstl_fmax_vec3_f32(vectorsStorage.vectors[i], "
+        "crosstl_fmax_vec3_f32(vectorsStorage.vectors[(i + 1u)], vec3<f32>(values[i])));"
+    ) in output
+
+
+def test_cuda_nested_fminf_translates_to_wgsl(tmp_path):
+    source = tmp_path / "kernel.cu"
+    source.write_text(textwrap.dedent("""\
+        __global__ void k(float* x, const float* y) {
+            int i = blockIdx.x * blockDim.x + threadIdx.x;
+            x[i] = fminf(fminf(x[i], y[i]), 2.0f);
+        }
+    """))
+    output = crosstl.translate(str(source), backend="wgsl", format_output=False)
+    validate(tmp_path, output)
+    assert "crosstl_fmin_f32(crosstl_fmin_f32(x[i], y[i]), 2.0)" in output
+
+
 def test_metal_fmax_translates_to_wgsl(tmp_path):
     source = tmp_path / "kernel.metal"
     source.write_text(textwrap.dedent("""\
@@ -137,7 +167,8 @@ def test_metal_fmax_translates_to_wgsl(tmp_path):
     output = crosstl.translate(str(source), backend="wgsl", format_output=False)
     validate(tmp_path, output)
     assert "crosstl_fmax_f32(" in output
-    assert "crosstl_fmin_f32(crosstl_fmin_f32(" in output
+    # The Metal front end imports fmin3(x, y, z) as fmin(x, fmin(y, z)) (MSL 3.2 section 6.5).
+    assert "crosstl_fmin_f32(x[i], crosstl_fmin_f32(x[(i + 1)], 2.0))" in output
     assert "crosstl_fmin_vec2_f32(" in output
 
 
