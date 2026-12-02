@@ -51,6 +51,9 @@ stage block: its helpers are the program's other functions, and it is threaded t
 SPIR-V and HIP input declare a compute built-in as a stage variable (``uint3 gl_GlobalInvocationID @input
 @gl_GlobalInvocationID;``) that module-scope helpers read by name. The generators bind it in the entry point only,
 so a helper that reads it takes it as a trailing parameter, and the entry point passes the variable by its own name.
+
+For Metal, :mod:`..codegen.metal_builtin_reads` first writes the built-ins MSL reads with a query (``gl_SamplePosition``
+becomes ``get_sample_position`` of ``gl_SampleID``, which is then passed here) and refuses the ones MSL lacks.
 """
 
 from __future__ import annotations
@@ -58,6 +61,7 @@ from __future__ import annotations
 import copy
 
 from .. import ast as A
+from ..codegen.metal_builtin_reads import lower_metal_builtin_reads
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
 from .hub_types import call_name
@@ -458,6 +462,7 @@ def _passes(target, kind, builtin, helper_reads):
 def pass_builtin_inputs(program, target) -> int:
     """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed."""
     target = str(target or "").lower()
+    lower_metal_builtin_reads(program, target)
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)
