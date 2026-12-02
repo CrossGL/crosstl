@@ -72,7 +72,10 @@ persistent translation checkpoint.
 
 The next MLX kernel-tree increment is pinned independently at
 ``5996d291ee88db9535b33eec458ca241428c0d2b``. Entry discovery must report
-exactly 49 Metal units, 17,832 entries, and zero diagnostics. The compact
+exactly 50 Metal units, 19,723 entries, and zero diagnostics.
+The previous pin, ``9c3d3557``, had 49 units and 17,832 entries; the ``N/17,832``
+fractions below were stated against that census, and each gate's contract
+records its entry count at this pin. The compact
 ``arg_reduce.current-tree.translation.json`` contract pins all 24 discovered
 ``arg_reduce.metal`` entries and 72 deterministic Metal, OpenGL, and DirectX
 artifacts. Required macOS, Linux, and Windows CI compiles all 24 entries with

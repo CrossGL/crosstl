@@ -688,7 +688,7 @@ Reduction reference review found an alias-specialization error
 the primary `Limits` template instead of the explicit `half` specialization.
 The generic translator correction restores the positive/negative infinity
 initializers for `init_reduce_minfloat16` and `init_reduce_maxfloat16` at both
-the historical `846d1762` and current `9c3d3557` pins. All twelve regenerated
+the historical `846d1762` and previous `9c3d3557` pins. All twelve regenerated
 Metal/HLSL/GLSL artifacts compile; Metal and OpenGL each pass 68 exact output
 values and 64 guard values. Windows execution remains separate. This bounded
 check does not accept the complete reduction family's artifact references or
@@ -709,7 +709,7 @@ Eight byte-valued small-row artifacts exposed a writable-argument regression
 preserves the accumulator's storage location instead of narrowing it into a
 temporary. All eight historical artifacts now pass strict DXC compilation;
 their interfaces are unchanged and each body differs only at the writable
-`total_val` arguments. The same eight entries at the current `9c3d3557` pin
+`total_val` arguments. The same eight entries at the previous `9c3d3557` pin
 also pass strict DXC compilation. This does not accept the full reduction
 reference set or establish whole-kernel numerical parity. Upstream kernels are
 unchanged.
@@ -778,7 +778,10 @@ passes a target validator.
 
 The next corpus increment is separately pinned to
 `5996d291ee88db9535b33eec458ca241428c0d2b`. Its authoritative discovery census
-is 49 Metal units, 17,832 entries, and zero discovery diagnostics. The compact
+is 50 Metal units, 19,723 entries, and zero discovery diagnostics.
+The previous pin, `9c3d3557`, had 49 units and 17,832 entries; the `N/17,832`
+fractions below were stated against that census, and each gate's contract
+records its entry count at this pin. The compact
 `contracts/arg_reduce.current-tree.translation.json` contract pins all 24
 entries from `arg_reduce.metal` and all 72 deterministic Metal, OpenGL, and
 DirectX artifacts. Required CI compiles every entry with the applicable native
@@ -2602,7 +2605,7 @@ backward kernels. These files are included in discovery; they are not covered by
 the arg-reduce translation and numerical checks above.
 
 A separate native gate exercises all 15 discovered `Powercomplex64` entry
-shapes at the same `9c3d3557` pin. Its 873 complex outputs cover scalar/vector
+shapes at the current `5996d291` pin. Its 873 complex outputs cover scalar/vector
 broadcasting, multidimensional grids, non-contiguous inputs, zero strides,
 32/64-bit index variants, and partial final tiles in four-dimensional gathers.
 Every shape retains its random cases and tests both signed-zero sides of the
@@ -2978,7 +2981,7 @@ The current harness verifies:
   but whole-family source parity and other Metal corpus families remain open
   under [#1966](https://github.com/CrossGL/crosstl/issues/1966).
   The historical pin and complete entry selection are preserved.
-  At current pin `9c3d3557`, Abs and Sign use upstream's scaled `hypot`
+  At the previous pin `9c3d3557`, Abs and Sign use upstream's scaled `hypot`
   implementation rather than the historical sum-of-squares formula. A separate
   fresh-translation regression checks those same four layouts against the
   current original Metal source over the same bounded inputs and guards.
@@ -4044,7 +4047,7 @@ canonical lowering of materialized Metal `trunc` wrappers
 ([#2091](https://github.com/CrossGL/crosstl/issues/2091)). Reduced controls execute
 on original/generated Metal and OpenGL with exact finite bits; the corresponding
 Windows execution remains required. This does not establish full-tree parity.
-The same whole-file configuration at `9c3d3557` currently rejects bfloat vector
+The same whole-file configuration at `9c3d3557` rejected bfloat vector
 construction in all five units with `project.translate.directx-bfloat16-unsupported`
 for `bfloat16vec2`, under [#1488](https://github.com/CrossGL/crosstl/issues/1488).
 Selected-entry contracts and this whole-file boundary are separate coverage.
@@ -4726,7 +4729,7 @@ including on failure. No extra runner or relaxed tolerance is required.
 
 This bounded proof does not replace the historical 224-entry aggregate gates:
 it adds numerical execution for one host-valid entry at `846d1762`, not the
-current `9c3d3557` corpus. Gather, wide, batched, axpby, and the remaining host-named GEMV
+previous `9c3d3557` corpus. Gather, wide, batched, axpby, and the remaining host-named GEMV
 entries, MLX host redirection, the full MLX test suite, and selected-entry Metal
 compiler validation remain outside the claim. The separate native Metal
 aggregate baseline continues to cover the existing round-trip boundary.
@@ -4890,7 +4893,7 @@ FP4 alphabet and scale from the uploaded inputs rather than the saved expected
 outputs. Updated Windows execution remains required.
 
 This is one bounded float32 MXFP4/no-global-scale workload at `846d1762`, not
-the current `9c3d3557` corpus. It does not cover
+the previous `9c3d3557` corpus. It does not cover
 the remaining `fp_quantized` entries, global-scale variants, other group sizes,
 bit widths or dtypes, MLX host redirection, selected-entry Metal compilation,
 or the full MLX test suite. The separate native Metal aggregate baseline remains
@@ -5702,7 +5705,7 @@ removing only those declarations recovers the accepted source byte for byte.
 No executable statement changes.
 The pinned compiler produces byte-identical DXIL for each old/new pair;
 reflected resources, materialization and launch contracts are unchanged.
-The current MLX pin `9c3d3557` produces the same shaders, with 142
+The previous MLX pin `9c3d3557` produces the same shaders, with 142
 pruned candidates rather than the historical pin's 131. This is compiler and
 contract evidence, not a new Windows numerical result. Required native tests
 retain their original workloads and tolerances. CI preserves their project
@@ -5889,7 +5892,7 @@ source changes are a precise square-root helper and its call in the retained,
 unused complex overload. Removing exactly that helper change recovers each
 previous complete source hash. Reflected interfaces are unchanged; old and new
 sources compile to byte-identical Metal libraries with matching output names.
-The current ``9c3d3557`` pin changes the included complex implementation, but
+The previous ``9c3d3557`` pin changes the included complex implementation, but
 each selected unsigned entry still compiles to the same library.
 
 Original kernels at both pins and their translated counterparts return identical
@@ -6104,7 +6107,7 @@ The reflected interfaces and materialization contracts are unchanged.
 
 [`test_current_complex_logaddexp.py`](tests/kernels/test_current_complex_logaddexp.py)
 repeats these native comparisons after fresh project translation at the current
-`9c3d3557` integration pin. It runs in the existing macOS binary-math step,
+`5996d291` integration pin. It runs in the existing macOS binary-math step,
 without adding runners or extending its deadline. DirectX and OpenGL skip
 this original-Metal comparison; it does not establish their numerical parity,
 complete complex input coverage, MLX host redirection or full upstream-suite
@@ -6194,7 +6197,7 @@ versions passed GLSL compilation and module validation before updating the
 references. The generated source retains the arithmetic helpers' license notice.
 
 Native checks against unchanged upstream Metal passed at both the contract's
-`846d1762` revision and the goal's `9c3d3557` revision: 1,044 values across all
+`846d1762` revision and the previous `9c3d3557` revision: 1,044 values across all
 18 layouts, plus every binary16 input word against 12 fixed partners in the
 vector-vector kernel, for 787,476 results and 624 guards per revision.
 Inputs retain signed zero and NaN payload bits; result comparisons require exact
@@ -6244,7 +6247,7 @@ historical `846d1762` pin, native replay covers 133 cases, 792,992 values and
 the other changed binary references remain under review in #2073.
 
 `tests/kernels/test_current_floating_remainder.py` makes 4,475 float32 and 4,984
-bfloat pairs repeatable through generated packages at `9c3d3557`. The cases
+bfloat pairs repeatable through generated packages at `5996d291`. The cases
 include the cancellation regressions, signed zeros, subnormals and NaNs. Each
 dtype has eight exact guards; finite results and zero signs must match exactly,
 while NaNs compare by classification. The existing native jobs require Metal
@@ -6296,7 +6299,7 @@ or readback normalization. Saved input encodings, output bytes and unchanged inp
 buffers are independently replayed. This is not exhaustive pair coverage.
 
 `tests/kernels/test_current_extrema.py` supplies six vector-vector kernels at
-`9c3d3557` and checks 28,032 results and 48 guards through generated packages per
+`5996d291` and checks 28,032 results and 48 guards through generated packages per
 native target. Metal and OpenGL pass locally, with unchanged upstream Metal as
 an additional control. All six HLSL packages pass strict DXC compilation;
 Windows execution remains a required CI check, not an inferred result. The
@@ -6314,7 +6317,7 @@ decoded arithmetic and explicit rounding, checks unchanged input buffers, and
 retains raw NaN payload differences.
 
 `tests/kernels/test_current_additive.py` covers six vector-vector kernels at
-`9c3d3557`: 34,192 results and 48 guards per target, including cancellation,
+`5996d291`: 34,192 results and 48 guards per target, including cancellation,
 rounding midpoints, subnormal boundaries and seeded inputs. Finite results,
 infinities, signed zeros and guards require exact words. NaNs are compared by
 classification, with differing payload counts in the report; no readback is
@@ -6348,7 +6351,7 @@ their values. The integer `sizeof` inference correction tracked in #2115 keeps
 work-per-thread constants outside the floating arithmetic profile.
 
 `tests/kernels/test_current_division.py` supplies three vector-vector kernels at
-`9c3d3557`, covering 31,232 values and 24 guards per target. Metal and OpenGL
+`5996d291`, covering 31,232 values and 24 guards per target. Metal and OpenGL
 pass locally; all three HLSL packages compile with strict DXC. Native Windows
 execution remains a separate requirement. Finite values, infinities, signed
 zeros and guards use exact words; NaN payload differences are recorded rather
