@@ -11,6 +11,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .c_family_operands import prefix_unary_operand
 from .c_wide_integer_vectors import (
     WIDE_INTEGER_COMPONENT_C_TYPES,
     integer_vector_component_signedness,
@@ -221,7 +222,17 @@ class VectorArithmeticMixin:
                 return resource_result_type
             raw_args = getattr(node, "arguments", getattr(node, "args", []))
             if func_name == "normalize" and raw_args:
-                return self.expression_result_type(raw_args[0])
+                arg_type = self.expression_result_type(raw_args[0])
+                vector_info = self.vector_type_info(arg_type)
+                if vector_info is not None and is_integer_vector_component(
+                    vector_info["component_type"]
+                ):
+                    return self.vector_type_for_components(
+                        "float", len(vector_info["components"])
+                    )
+                if self.is_integer_scalar_type(arg_type):
+                    return "float"
+                return arg_type
             if func_name == "cross" and raw_args:
                 return self.expression_result_type(raw_args[0])
             if func_name in {"dot", "distance", "length"} and raw_args:
@@ -229,9 +240,16 @@ class VectorArithmeticMixin:
                     self.expression_result_type(raw_args[0])
                 )
                 if vector_info is not None:
+                    if func_name in {"distance", "length"}:
+                        return self.geometric_vector_scalar_return_type(
+                            vector_info["component_type"]
+                        )
                     return vector_info["component_type"]
                 if func_name == "length":
-                    return self.expression_result_type(raw_args[0])
+                    arg_type = self.expression_result_type(raw_args[0])
+                    if self.is_integer_scalar_type(arg_type):
+                        return "float"
+                    return arg_type
                 if func_name == "distance":
                     operand_types = self.scalar_distance_operand_types(raw_args)
                     if operand_types is not None:
@@ -411,6 +429,23 @@ class VectorArithmeticMixin:
                 "components": ("x", "y"),
                 "narrow_lanes": False,
             }
+        return None
+
+    def arithmetic_vector_type_info(self, type_name):
+        """Vector info for arithmetic helper generation, including native half2.
+
+        ``vector_type_info`` deliberately leaves native ``half2`` undescribed so
+        its arithmetic stays native. Binary ``%`` and ``mod`` cannot stay native
+        for half components, so use ``math_vector_type_info`` for that case. Its
+        constructor takes floats, while the helpers assemble already-converted
+        ``__half`` components, hence the constructor swap.
+        """
+        info = self.vector_type_info(type_name)
+        if info is not None:
+            return info
+        info = self.math_vector_type_info(type_name)
+        if info is not None and info.get("component_type") == "half":
+            return {**info, "constructor": "__halves2half2"}
         return None
 
     def is_repeat_safe_expression(self, expr):
@@ -1004,6 +1039,20 @@ class VectorArithmeticMixin:
         right_type = self.expression_result_type(right_node)
         left_info = self.vector_type_info(left_type)
         right_info = self.vector_type_info(right_type)
+        if operator in {"%", "mod"}:
+            # Native half2 is deliberately absent from vector_type_info. Only
+            # half2 combined with a half scalar needs a vector helper here;
+            # half2 against half2 is handled by the dedicated remainder helper.
+            left_mapped = (
+                self.map_vector_arithmetic_type(left_type) if left_type else None
+            )
+            right_mapped = (
+                self.map_vector_arithmetic_type(right_type) if right_type else None
+            )
+            if left_mapped == "half2" and right_mapped == "half":
+                left_info = self.arithmetic_vector_type_info(left_type)
+            elif right_mapped == "half2" and left_mapped == "half":
+                right_info = self.arithmetic_vector_type_info(right_type)
         if not left_info and not right_info:
             return None
         if left_info and right_info:
@@ -1054,6 +1103,10 @@ class VectorArithmeticMixin:
         right_expr,
     ):
         """Lower floating-point scalar modulo to CUDA/HIP math functions."""
+        half_type = self.half_remainder_type(left_node, right_node)
+        if half_type is not None:
+            helper_name = self.require_half_remainder_helper(half_type, glsl_mod=False)
+            return f"{helper_name}({left_expr}, {right_expr})"
         left_type = self.expression_result_type(left_node)
         right_type = self.expression_result_type(right_node)
         left_component = self.scalar_component_type(left_type)
@@ -1063,6 +1116,59 @@ class VectorArithmeticMixin:
         if left_component == "float" or right_component == "float":
             return f"fmodf({left_expr}, {right_expr})"
         return None
+
+    def half_remainder_type(self, left_node, right_node):
+        """Return ``half`` or ``half2`` when both operands of a remainder have that type.
+
+        ``__half`` and ``__half2`` define no ``%`` and ``fmodf`` takes ``float``
+        operands, so their remainders are computed on the values converted to
+        ``float`` and rounded back.
+        """
+        mapped_types = set()
+        for node in (left_node, right_node):
+            type_name = self.expression_result_type(node)
+            if type_name is None:
+                return None
+            if not isinstance(type_name, str):
+                type_name = self.convert_type_node_to_string(type_name)
+            mapped_types.add(self.map_vector_arithmetic_type(type_name))
+        if len(mapped_types) == 1 and mapped_types <= {"half", "half2"}:
+            return mapped_types.pop()
+        return None
+
+    def require_half_remainder_helper(self, half_type, glsl_mod):
+        """Helper for the truncated (``%``) or floored (``mod``) remainder of halves."""
+        suffix = "glsl_mod" if glsl_mod else "mod"
+        helper_name = f"cgl_{half_type}_{suffix}"
+        if helper_name in self.helper_functions:
+            return helper_name
+
+        def remainder(lhs, rhs):
+            if glsl_mod:
+                return f"({lhs} - {rhs} * floorf({lhs} / {rhs}))"
+            return f"fmodf({lhs}, {rhs})"
+
+        if half_type == "half":
+            body = (
+                "    float l = __half2float(lhs);\n"
+                "    float r = __half2float(rhs);\n"
+                f"    return __float2half({remainder('l', 'r')});\n"
+            )
+        else:
+            body = (
+                "    float lx = __low2float(lhs);\n"
+                "    float ly = __high2float(lhs);\n"
+                "    float rx = __low2float(rhs);\n"
+                "    float ry = __high2float(rhs);\n"
+                "    return __floats2half2_rn("
+                f"{remainder('lx', 'rx')}, {remainder('ly', 'ry')});\n"
+            )
+        self.helper_functions[helper_name] = (
+            f"__device__ inline {half_type} {helper_name}"
+            f"({half_type} lhs, {half_type} rhs)\n"
+            "{\n" + body + "}"
+        )
+        return helper_name
 
     def generate_min_max_call(self, func_name, raw_args, args):
         if len(raw_args) != 2 or len(args) != 2:
@@ -1839,6 +1945,10 @@ class VectorArithmeticMixin:
                 return f"{helper_name}({args[0]})"
 
             scalar_type = self.map_vector_arithmetic_type(arg_type)
+            arg_expr = args[0]
+            if self.is_integer_scalar_type(arg_type):
+                scalar_type = "float"
+                arg_expr = self.float_cast_expr(arg_expr)
             if (
                 func_name == "normalize"
                 and scalar_type in FLOAT_SCALARS
@@ -1846,21 +1956,21 @@ class VectorArithmeticMixin:
             ):
                 # x / |x| names its operand twice; the helper evaluates it once.
                 helper_name = self.require_scalar_normalize_helper(scalar_type)
-                return f"{helper_name}({args[0]})"
+                return f"{helper_name}({arg_expr})"
             if scalar_type == "float":
                 if func_name == "length":
-                    return f"fabsf({args[0]})"
-                return f"({args[0]} / fabsf({args[0]}))"
+                    return f"fabsf({arg_expr})"
+                return f"({arg_expr} / fabsf({arg_expr}))"
             if scalar_type == "double":
                 if func_name == "length":
-                    return f"fabs({args[0]})"
-                return f"({args[0]} / fabs({args[0]}))"
+                    return f"fabs({arg_expr})"
+                return f"({arg_expr} / fabs({arg_expr}))"
             if scalar_type == "half":
                 if func_name == "length":
-                    return f"__float2half(fabsf(__half2float({args[0]})))"
+                    return f"__float2half(fabsf(__half2float({arg_expr})))"
                 return (
-                    f"__float2half(__half2float({args[0]}) / "
-                    f"fabsf(__half2float({args[0]})))"
+                    f"__float2half(__half2float({arg_expr}) / "
+                    f"fabsf(__half2float({arg_expr})))"
                 )
             return None
 
@@ -1874,6 +1984,10 @@ class VectorArithmeticMixin:
                         f"__float2half(fabsf(__half2float({args[0]}) - "
                         f"__half2float({args[1]})))"
                     )
+                if all(scalar_type in INTEGER_SCALARS for scalar_type in operand_types):
+                    left_expr = self.float_cast_expr(args[0])
+                    right_expr = self.float_cast_expr(args[1])
+                    return f"fabsf({left_expr} - {right_expr})"
                 left_expr = (
                     f"__half2float({args[0]})" if left_scalar == "half" else args[0]
                 )
@@ -1894,6 +2008,7 @@ class VectorArithmeticMixin:
                 or right_info is None
                 or len(left_info["components"]) != len(right_info["components"])
                 or left_info["component_type"] != right_info["component_type"]
+                or (func_name == "distance" and left_info["type"] != right_info["type"])
             ):
                 return None
             if func_name == "dot":
@@ -2088,11 +2203,27 @@ class VectorArithmeticMixin:
         self.helper_functions[helper_name] = helper
         return helper_name
 
+    def is_integer_scalar_type(self, type_name):
+        """Return whether ``type_name`` is a non-boolean integer scalar type."""
+        if type_name is None or self.vector_type_info(type_name) is not None:
+            return False
+        mapped_type = self.map_vector_arithmetic_type(type_name)
+        if mapped_type in {"bool", "float", "double", "half"}:
+            return False
+        min_max_type = MIN_MAX_SCALAR_TYPES.get(mapped_type)
+        if min_max_type is not None:
+            return min_max_type not in {"bool", "float", "double"}
+        return self.scalar_component_type(type_name) in {"int", "uint"}
+
+    @staticmethod
+    def float_cast_expr(expr):
+        """Cast a scalar expression to ``float``, parenthesizing compound operands."""
+        return f"(float){prefix_unary_operand('(float)', expr)}"
+
     def scalar_distance_operand_types(self, raw_args):
         """Return the mapped scalar types of ``distance(a, b)``, or None.
 
-        None when an operand is a vector, unresolved or not numeric, or when both
-        are integers, which ``distance`` has no overload for.
+        None when an operand is a vector, unresolved or not numeric.
         """
         if len(raw_args) != 2:
             return None
@@ -2104,11 +2235,12 @@ class VectorArithmeticMixin:
             if arg_type is None or self.vector_type_info(arg_type) is not None:
                 return None
             scalar_type = self.map_vector_arithmetic_type(arg_type)
-            if scalar_type not in NUMERIC_SCALARS:
+            if scalar_type in FLOAT_SCALARS:
+                operand_types.append(scalar_type)
+            elif self.is_integer_scalar_type(arg_type):
+                operand_types.append(self.scalar_component_type(arg_type) or "int")
+            else:
                 return None
-            operand_types.append(scalar_type)
-        if all(scalar_type in INTEGER_SCALARS for scalar_type in operand_types):
-            return None
         return tuple(operand_types)
 
     def scalar_distance_result_type(self, operand_types):
@@ -2672,9 +2804,31 @@ class VectorArithmeticMixin:
         self.helper_functions[helper_name] = helper
         return helper_name
 
+    def geometric_vector_compute_type(self, component_type):
+        """Return the compute type for length/distance/normalize helpers."""
+        float_type = self.geometric_component_float_type(component_type)
+        if float_type is not None:
+            return float_type
+        if is_integer_vector_component(component_type):
+            return "float"
+        return None
+
+    def geometric_vector_component_read(self, component_type, expression):
+        """Read one vector lane in the compute type of a geometric helper."""
+        if is_integer_vector_component(component_type):
+            return f"(float){expression}"
+        return self.geometric_component_read(component_type, expression)
+
+    @staticmethod
+    def geometric_vector_scalar_return_type(component_type):
+        """Return the scalar return type for vector length and distance helpers."""
+        if is_integer_vector_component(component_type):
+            return "float"
+        return component_type
+
     def require_vector_length_helper(self, vector_info):
         component_type = vector_info["component_type"]
-        compute_type = self.geometric_component_float_type(component_type)
+        compute_type = self.geometric_vector_compute_type(component_type)
         if compute_type is None:
             return None
 
@@ -2685,14 +2839,17 @@ class VectorArithmeticMixin:
 
         squares = []
         for component in vector_info["components"]:
-            value = self.geometric_component_read(component_type, f"value.{component}")
+            value = self.geometric_vector_component_read(
+                component_type, f"value.{component}"
+            )
             squares.append(f"({value} * {value})")
+        return_type = self.geometric_vector_scalar_return_type(component_type)
         result = self.geometric_scalar_result(
             component_type,
             f"{self.geometric_sqrt_name(component_type)}({' + '.join(squares)})",
         )
         helper = (
-            f"__device__ inline {component_type} {helper_name}({vector_type} value)\n"
+            f"__device__ inline {return_type} {helper_name}({vector_type} value)\n"
             "{\n"
             f"    return {result};\n"
             "}"
@@ -2702,7 +2859,7 @@ class VectorArithmeticMixin:
 
     def require_vector_distance_helper(self, vector_info):
         component_type = vector_info["component_type"]
-        compute_type = self.geometric_component_float_type(component_type)
+        compute_type = self.geometric_vector_compute_type(component_type)
         if compute_type is None:
             return None
 
@@ -2714,16 +2871,21 @@ class VectorArithmeticMixin:
         declarations = []
         squares = []
         for component in vector_info["components"]:
-            lhs = self.geometric_component_read(component_type, f"lhs.{component}")
-            rhs = self.geometric_component_read(component_type, f"rhs.{component}")
+            lhs = self.geometric_vector_component_read(
+                component_type, f"lhs.{component}"
+            )
+            rhs = self.geometric_vector_component_read(
+                component_type, f"rhs.{component}"
+            )
             declarations.append(f"    {compute_type} d{component} = {lhs} - {rhs};\n")
             squares.append(f"(d{component} * d{component})")
+        return_type = self.geometric_vector_scalar_return_type(component_type)
         result = self.geometric_scalar_result(
             component_type,
             f"{self.geometric_sqrt_name(component_type)}({' + '.join(squares)})",
         )
         helper = (
-            f"__device__ inline {component_type} {helper_name}"
+            f"__device__ inline {return_type} {helper_name}"
             f"({vector_type} lhs, {vector_type} rhs)\n"
             "{\n"
             f"{''.join(declarations)}"
@@ -2735,7 +2897,7 @@ class VectorArithmeticMixin:
 
     def require_vector_normalize_helper(self, vector_info):
         component_type = vector_info["component_type"]
-        compute_type = self.geometric_component_float_type(component_type)
+        compute_type = self.geometric_vector_compute_type(component_type)
         if compute_type is None:
             return None
 
@@ -2744,12 +2906,22 @@ class VectorArithmeticMixin:
         if helper_name in self.helper_functions:
             return helper_name
 
+        if is_integer_vector_component(component_type):
+            return_info = self.vector_type_info(
+                self.vector_type_for_components("float", len(vector_info["components"]))
+            )
+            return_type = return_info["type"]
+            return_constructor = return_info["constructor"]
+        else:
+            return_type = vector_type
+            return_constructor = vector_info["constructor"]
+
         one_literal = "1.0" if compute_type == "double" else "1.0f"
         if component_type == "half":
             # Keep the length in float so a half vector is not rounded twice
             squares = []
             for component in vector_info["components"]:
-                value = self.geometric_component_read(
+                value = self.geometric_vector_component_read(
                     component_type, f"value.{component}"
                 )
                 squares.append(f"({value} * {value})")
@@ -2761,15 +2933,15 @@ class VectorArithmeticMixin:
             length_expression = f"{length_helper}(value)"
 
         components = [
-            f"({self.geometric_component_read(component_type, f'value.{component}')}"
+            f"({self.geometric_vector_component_read(component_type, f'value.{component}')}"
             " * inv_length)"
             for component in vector_info["components"]
         ]
         helper = (
-            f"__device__ inline {vector_type} {helper_name}({vector_type} value)\n"
+            f"__device__ inline {return_type} {helper_name}({vector_type} value)\n"
             "{\n"
             f"    {compute_type} inv_length = {one_literal} / {length_expression};\n"
-            f"    return {vector_info['constructor']}({', '.join(components)});\n"
+            f"    return {return_constructor}({', '.join(components)});\n"
             "}"
         )
         self.helper_functions[helper_name] = helper
