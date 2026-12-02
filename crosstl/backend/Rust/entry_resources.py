@@ -44,6 +44,18 @@ _IMAGE_FORMATS = frozenset("""
 _SPEC_CONSTANT_TYPES = frozenset({"uint"})
 
 
+def _integer_literal(value):
+    """The value of the Rust ``u32`` literal ``value`` (``0x5007`` -> 20487), else ``None``."""
+    text = str(value)
+    if re.fullmatch(r"\d+", text):
+        number = int(text)
+    elif re.fullmatch(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+", text):
+        number = int(text, 0)
+    else:
+        return None
+    return number if number <= 0xFFFFFFFF else None
+
+
 class RustEntryResourceMixin:
     """Declares the resource parameters of rust-gpu entry points beside their stage."""
 
@@ -114,7 +126,7 @@ class RustEntryResourceMixin:
             return True
         if "binding" not in args and "descriptor_set" not in args:
             return False
-        mapped = str(self.map_type(param_type)).strip()
+        mapped = str(self.map_type(self.entry_alias_target(param_type))).strip()
         if not _OPAQUE_TYPE.match(mapped.replace(" ", "")):
             return False
         image_format = self.entry_image_format(param)
@@ -130,11 +142,13 @@ class RustEntryResourceMixin:
         if type_name not in _SPEC_CONSTANT_TYPES or spec_id is None:
             return False
         default = self.attribute_arg_value(args, "default")
-        spec_id = self.normalize_attribute_metadata_value(str(spec_id))
-        default = self.normalize_attribute_metadata_value(str(default or "0"))
-        if not re.fullmatch(r"\d+", str(spec_id)) or not re.fullmatch(
-            r"\d+", str(default)
-        ):
+        spec_id = _integer_literal(
+            self.normalize_attribute_metadata_value(str(spec_id))
+        )
+        default = _integer_literal(
+            self.normalize_attribute_metadata_value(str(default or "0"))
+        )
+        if spec_id is None or default is None:
             return False
         declaration = f"const uint {name} @ constant_id({spec_id}) = {default}u;"
         declared = getattr(self, "entry_program_constants", None)
@@ -152,9 +166,20 @@ class RustEntryResourceMixin:
         """The CrossGL format attribute of a storage image parameter (``rgba32f``), else ``None``."""
         raw_type = str(getattr(param, "vtype", "") or "").strip()
         raw_type = re.sub(r"^&\s*(?:'\w+\s+)?(?:mut\s+)?", "", raw_type)
-        config = self.parse_image_macro_type(raw_type)
+        config = self.parse_image_macro_type(self.entry_alias_target(raw_type))
         if not config or config.get("sampled") is not False:
             return None
         image_format = str(config.get("format") or "").rsplit("::", 1)[-1].strip()
         image_format = image_format.lower()
         return image_format if image_format in _IMAGE_FORMATS else None
+
+    def entry_alias_target(self, type_name):
+        """``type_name`` with its ``type Name = ...;`` aliases resolved (``Image2d`` -> ``Image!(2D, ...)``)."""
+        seen = set()
+        while isinstance(type_name, str) and type_name not in seen:
+            seen.add(type_name)
+            target = self.resolve_type_alias_target(type_name.strip())
+            if not isinstance(target, str):
+                break
+            type_name = target
+        return type_name
