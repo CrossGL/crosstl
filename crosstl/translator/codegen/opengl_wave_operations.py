@@ -3,6 +3,7 @@
 from ..ast import (
     ArrayAccessNode,
     ExpressionStatementNode,
+    FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
     VariableNode,
@@ -1144,6 +1145,13 @@ class OpenGLWaveOperationMixin:
     def expression_name(self, expr):
         if isinstance(expr, str):
             return expr
+        if (
+            isinstance(expr, FunctionCallNode)
+            and self.function_call_name(expr) == "nonuniformEXT"
+            and len(expr.args or ()) == 1
+        ):
+            # ``nonuniformEXT(tex[i])`` (a SPIR-V NonUniform load) names the resource ``tex[i]`` names.
+            return self.expression_name(expr.args[0])
         if hasattr(expr, "name") and isinstance(expr.name, str):
             if expr.name in self.current_identifier_aliases:
                 return self.current_identifier_aliases[expr.name]
