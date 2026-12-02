@@ -32,9 +32,13 @@ from ..ast import (
 from .buffer_block_diagnostics import BufferBlockUnsupportedError
 from .directx_values import DirectXContextualConversionError
 from .glsl_buffer_block_arrays import glsl_buffer_matrix_column_access
+from .hlsl_buffer_block_atomic_values import (
+    generate_hlsl_buffer_block_atomic_value_assignment,
+)
 from .hlsl_buffer_component_stores import buffer_component_access
 
 __all__ = [
+    "generate_hlsl_buffer_block_assignment",
     "generate_hlsl_buffer_block_reference_assignment",
     "generate_hlsl_buffer_block_reference_call_statement",
     "generate_hlsl_buffer_block_reference_declaration",
@@ -214,6 +218,25 @@ def generate_hlsl_buffer_block_reference_assignment(codegen, stmt, indent):
         )
 
     return _lower(codegen, value, indent, render)
+
+
+def generate_hlsl_buffer_block_assignment(codegen, record_stmt, assignment, indent):
+    """HLSL for an assignment whose value copies buffer block elements or is a buffer block atomic, else None.
+
+    ``record_stmt`` is the statement whose integer constants an atomic assignment records: the assignment itself,
+    or the expression statement that holds it.
+    """
+    reference = generate_hlsl_buffer_block_reference_assignment(
+        codegen, assignment, indent
+    )
+    if reference is not None:
+        return reference
+    atomic = generate_hlsl_buffer_block_atomic_value_assignment(
+        codegen, assignment, indent
+    )
+    if atomic is None:
+        return None
+    return codegen.hlsl_record_generated_statement_int_constants(record_stmt, atomic)
 
 
 def generate_hlsl_buffer_block_reference_declaration(codegen, stmt, indent):
