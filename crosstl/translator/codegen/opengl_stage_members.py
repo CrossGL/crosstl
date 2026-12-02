@@ -401,22 +401,6 @@ class OpenGLStageMemberMixin:
             "gl_SampleMaskIn",
         }:
             return fragment_member_builtin_alias(self, semantic, mapped_semantic)
-        # A member declared ``uint`` reads an ``int`` built-in such as gl_SampleMaskIn as a uint value, as a ``uint``
-        # parameter does: GLSL ES has no implicit conversion, and an int would shift and convert with its sign.
-        member_type = getattr(member, "member_type", None)
-        if member_type is not None:
-            base_type, array_suffix = split_array_type_suffix(
-                str(self.map_type(member_type))
-            )
-            converted = (
-                None
-                if array_suffix
-                else self.stage_builtin_parameter_local_alias_expression(
-                    mapped_semantic, base_type
-                )
-            )
-            if converted is not None:
-                return converted
         return self.stage_input_builtin_alias(semantic, "fragment")
 
     def combined_fragment_input_member_name(self, input_name):

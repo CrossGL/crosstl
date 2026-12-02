@@ -2,17 +2,16 @@
 
 The generator writes the GLSL that desktop output writes, with the language rules GLSL ES 3.00 to 3.20 add:
 
-- no implicit conversions (ESSL 3.20 section 4.1.10): integer literals are written in the type the expression
-  needs and float built-ins called with integer arguments convert them (:mod:`.glsl_es_expression_forms`);
-- a storage image whose format is not ``r32f``, ``r32i`` or ``r32ui`` is ``readonly`` or ``writeonly`` (ESSL 3.20
-  section 4.10), and every image names its format (section 4.4.7);
+- no implicit conversions (ESSL 3.20 section 4.1.10): float built-ins called with integer arguments convert them
+  (:mod:`.glsl_es_expression_forms`), and subgroup operands, buffer lengths and bit counts that meet a ``uint``
+  are converted (:mod:`.glsl_subgroup_operands`);
+- every image names its format (ESSL 3.20 section 4.4.7);
 - the vertex, fragment, compute (3.10), geometry and tessellation (3.20) stages exist; ray tracing, mesh and task
   stages are refused (see ``UNSUPPORTED_STAGE_NAMES``).
 
 The ``#version`` line starts at ``#version 300 es`` and rises per construct (:mod:`.glsl_version_requirements`).
 """
 
-from ..ast import ArrayType
 from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
@@ -24,12 +23,6 @@ from .stage_utils import normalize_stage_name, requested_stage_name
 
 __all__ = ["GLSLESCodeGen"]
 
-# ESSL 3.20 section 4.10: images of these formats may be read and written; every other format is readonly or
-# writeonly.
-_READ_WRITE_IMAGE_FORMATS = frozenset({"r32f", "r32i", "r32ui"})
-_IMAGE_READS = frozenset({"load"})
-_IMAGE_WRITES = frozenset({"store"})
-
 
 def _refusal(construct, reason):
     return OpenGLLoweringRefused([f"GLSL ES {construct}: {reason}"])
@@ -39,7 +32,6 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     """Generate GLSL ES 3.00, 3.10 or 3.20 from CrossGL, at the lowest version that expresses the program."""
 
     GLSL_ES_OUTPUT = True
-    GLSL_IMPLICIT_LITERAL_CONVERSIONS = False
     # A program variable named like a built-in function (``mod``) hides it and is then refused where it is read
     # (glslang: ``'mod' : undeclared identifier``), so every such name is renamed, as for WebGL 2.
     GLSL_RESERVES_BUILTIN_FUNCTION_NAMES = True
@@ -118,48 +110,3 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
                 "the format to the bound image",
             )
         return image_format
-
-    def resource_memory_qualifiers(self, node):
-        qualifiers = super().resource_memory_qualifiers(node)
-        access = self.glsl_es_image_access_qualifier(node, qualifiers)
-        if access is None:
-            return qualifiers
-        return " ".join(part for part in (qualifiers, access) if part)
-
-    def glsl_es_image_access_qualifier(self, node, qualifiers):
-        """``readonly`` or ``writeonly`` for a storage image ESSL 3.20 section 4.10 requires it on, else ``None``.
-
-        The program's image calls decide it: an image that is only loaded from or queried is ``readonly``, one that
-        is only stored to is ``writeonly``. One that is both, or is passed to a function, cannot be declared.
-        """
-        if node is None or {"readonly", "writeonly"} & set(qualifiers.split()):
-            return None
-        vtype = self.resource_node_type(node)
-        while isinstance(vtype, ArrayType):
-            vtype = vtype.element_type
-        mapped = self.map_resource_type_with_format(vtype, node)
-        if not is_glsl_storage_image_type(mapped):
-            return None
-        name = self.resource_node_name(node, None)
-        names = {name, getattr(node, "name", None)}
-        if getattr(node, "name", None):
-            names.add(self.glsl_global_identifier_name(node.name))
-        usages = set()
-        for candidate in names - {None}:
-            usages |= self.glsl_image_usages.get(candidate, set())
-        if self.image_format_qualifier(mapped, node) in _READ_WRITE_IMAGE_FORMATS:
-            return None
-        if usages <= _IMAGE_READS:
-            return "readonly"
-        if usages <= _IMAGE_WRITES:
-            return "writeonly"
-        raise _refusal(
-            f"image '{name or '<unnamed>'}'",
-            "an image whose format is not r32f, r32i or r32ui is readonly or writeonly (ESSL 3.20 section 4.10), "
-            "and the program "
-            + (
-                "passes it to a function"
-                if "call" in usages
-                else "both reads and writes it"
-            ),
-        )

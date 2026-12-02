@@ -1,9 +1,8 @@
 """GLSL ES 3.x output (the ``gles`` target) follows the ESSL rules desktop GLSL does not have.
 
-ESSL 3.20 section 4.1.10 has no implicit conversions, section 4.10 makes every storage image whose format is not
-``r32f``, ``r32i`` or ``r32ui`` ``readonly`` or ``writeonly``, and GLSL ES has no ray tracing, mesh or task stages and
-no desktop-only extensions. ``noperspective`` needs GL_NV_shader_noperspective_interpolation, which OpenGL ES has
-and WebGL 2 does not.
+ESSL 3.20 section 4.1.10 has no implicit conversions, and GLSL ES has no ray tracing, mesh or task stages and no
+desktop-only extensions. ``noperspective`` needs GL_NV_shader_noperspective_interpolation, which OpenGL ES has and
+WebGL 2 does not.
 """
 
 from __future__ import annotations
@@ -25,37 +24,6 @@ needs_glslang = pytest.mark.skipif(
     GLSLANG is None, reason="glslangValidator is not installed"
 )
 
-IMAGES_COMP = """#version 450
-layout(local_size_x = 8) in;
-layout(rgba8, binding = 0) uniform image2D dst;
-layout(rgba8, binding = 1) uniform image2D src;
-layout(r32f, binding = 2) uniform image2D acc;
-void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    vec4 c = imageLoad(src, p);
-    imageStore(dst, p, c * 2.0);
-    imageStore(acc, p, imageLoad(acc, p) + vec4(1.0));
-}
-"""
-
-READ_WRITE_RGBA8_COMP = """#version 450
-layout(local_size_x = 8) in;
-layout(rgba8, binding = 0) uniform image2D img;
-void main() {
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    imageStore(img, p, imageLoad(img, p) * 2.0);
-}
-"""
-
-INTEGER_LITERALS_FRAG = """#version 450
-out vec4 color;
-void main() {
-    float s = sqrt(2);
-    float k = 3;
-    color = vec4(s, k, 0.0, 1.0);
-}
-"""
-
 NOPERSPECTIVE_FRAG = """#version 450
 noperspective in vec2 uv;
 out vec4 color;
@@ -72,12 +40,6 @@ STENCIL_EXPORT_FRAG = """#version 450
 #extension GL_ARB_shader_stencil_export : require
 out vec4 color;
 void main() { gl_FragStencilRefARB = 1; color = vec4(1.0); }
-"""
-
-SAMPLE_COVERAGE_HLSL = """
-float4 PSMain(float4 pos : SV_Position, uint mask : SV_Coverage) : SV_Target {
-    return float4(mask & 1u, 0, 0, 1);
-}
 """
 
 HALF_CGL = """shader HalfSquare {
@@ -161,41 +123,6 @@ def _glslang(tmp_path, name, text):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_gles_storage_images_take_their_access_from_their_use(tmp_path):
-    translated = _translate(tmp_path, "images.comp", IMAGES_COMP, "gles")
-
-    assert translated.startswith("#version 310 es\n")
-    assert "layout(rgba8, binding = 0) writeonly uniform image2D dst;" in translated
-    assert "layout(rgba8, binding = 1) readonly uniform image2D src;" in translated
-    # r32f images may be read and written (ESSL 3.20 section 4.10).
-    assert "layout(r32f, binding = 2) uniform image2D acc;" in translated
-    if GLSLANG:
-        _glslang(tmp_path, "images.comp", translated)
-
-
-def test_gles_refuses_a_read_write_image_of_another_format(tmp_path):
-    with pytest.raises(OpenGLLoweringRefused, match="both reads and writes it"):
-        _translate(tmp_path, "rw.comp", READ_WRITE_RGBA8_COMP, "gles")
-
-
-def test_desktop_output_keeps_a_read_write_image_of_any_format(tmp_path):
-    translated = _translate(tmp_path, "rw.comp", READ_WRITE_RGBA8_COMP, "opengl")
-
-    assert "readonly" not in translated and "writeonly" not in translated
-    if GLSLANG:
-        _glslang(tmp_path, "rw.comp", translated)
-
-
-def test_gles_writes_integer_literals_in_the_float_type_they_need(tmp_path):
-    translated = _translate(tmp_path, "lit.frag", INTEGER_LITERALS_FRAG, "gles")
-
-    assert translated.startswith("#version 300 es\n")
-    assert "sqrt(2.0)" in translated
-    assert "float k = 3.0;" in translated
-    if GLSLANG:
-        _glslang(tmp_path, "lit.frag", translated)
-
-
 def test_gles_enables_the_noperspective_extension(tmp_path):
     translated = _translate(tmp_path, "np.frag", NOPERSPECTIVE_FRAG, "gles")
 
@@ -230,14 +157,6 @@ def test_desktop_output_keeps_ray_tracing_stages(tmp_path):
 def test_gles_refuses_the_desktop_stencil_export(tmp_path):
     with pytest.raises(OpenGLLoweringRefused, match="GL_ARB_shader_stencil_export"):
         _translate(tmp_path, "stencil.frag", STENCIL_EXPORT_FRAG, "gles")
-
-
-@needs_glslang
-def test_an_hlsl_coverage_input_reads_the_int_sample_mask_as_uint(tmp_path):
-    translated = _translate(tmp_path, "coverage.hlsl", SAMPLE_COVERAGE_HLSL, "opengl")
-
-    assert "uint mask = uint(gl_SampleMaskIn[0]);" in translated
-    _glslang(tmp_path, "coverage.frag", translated)
 
 
 def test_gles_rounds_half_values_from_glsl_es_3_10(tmp_path):
