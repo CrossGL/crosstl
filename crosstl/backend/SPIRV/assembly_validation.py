@@ -17,7 +17,12 @@ that ``spirv-as`` or ``spirv-val`` (SPIRV-Tools) enforces:
 * a type declaration names only types and constants declared before it, except a pointer type announced by
   ``OpTypeForwardPointer`` (``spirv-val``: "Operand ... requires a previous definition"; SPIR-V 1.6 section 2.4,
   logical layout item 9). A type that refers to itself or to a later type would otherwise make the reader recurse
-  without end.
+  without end;
+* a scalar, vector or matrix type has the literal operands its grammar requires, with values ``spirv-val`` accepts
+  (``spirv-as``: "Expected operand for OpTypeInt instruction, but found the next instruction instead";
+  ``spirv-val``: "Invalid number of bits (N) used for OpTypeInt", "OpTypeInt has invalid signedness", "Illegal
+  number of components (N) for TypeVector", "Matrix types can only be parameterized with 2, 3, or 4 columns").
+  The reader would otherwise give such a type no name, or a guessed one.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ __all__ = [
     "check_control_flow_operands",
     "check_defined_ids",
     "check_type_declaration_order",
+    "check_type_literal_operands",
     "check_unique_result_ids",
 ]
 
@@ -173,3 +179,55 @@ def check_type_declaration_order(instructions):
                     )
         if result_id:
             declared.add(result_id)
+
+
+# The literal operands of each scalar, vector and matrix type declaration (SPIR-V specification, type-declaration
+# instructions), after the <id> operand that comes first: (count of leading <id> operands, then the values each
+# literal may take). Integer widths beyond 8, 16, 32 and 64 need SPV_INTEL_arbitrary_precision_integers, vectors of
+# 8 or 16 components need the Vector16 capability, and a matrix has 2, 3 or 4 columns. OpTypeFloat takes a width of
+# 16, 32 or 64 and may add one floating-point encoding operand, which this check does not interpret.
+_TYPE_LITERALS = {
+    "OpTypeVoid": (0, ()),
+    "OpTypeBool": (0, ()),
+    "OpTypeInt": (0, ({8, 16, 32, 64}, {0, 1})),
+    "OpTypeVector": (1, ({2, 3, 4, 8, 16},)),
+    "OpTypeMatrix": (1, ({2, 3, 4},)),
+}
+_FLOAT_WIDTHS = {16, 32, 64}
+
+
+def _literal_number(text):
+    """The value of a decimal or ``0x`` hexadecimal literal operand, or None for any other operand."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = int(text, 16) if text[:2] in ("0x", "0X") else int(text, 10)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
+def _type_literals_valid(opcode, operands):
+    if opcode == "OpTypeFloat":
+        return 1 <= len(operands) <= 2 and _literal_number(operands[0]) in _FLOAT_WIDTHS
+    ids, allowed = _TYPE_LITERALS[opcode]
+    if len(operands) != ids + len(allowed):
+        return False
+    return all(
+        _literal_number(text) in values for text, values in zip(operands[ids:], allowed)
+    )
+
+
+def check_type_literal_operands(instructions):
+    """Refuse a scalar, vector or matrix type whose literal operands are missing, extra or out of range.
+
+    ``instructions`` holds ``(result_id, opcode, operands, line)`` for each instruction in module order.
+    """
+    for _result_id, opcode, operands, line in instructions:
+        if opcode != "OpTypeFloat" and opcode not in _TYPE_LITERALS:
+            continue
+        if not _type_literals_valid(opcode, operands):
+            spelled = " ".join(str(operand) for operand in operands) or "no operands"
+            raise SpirvInvalidModuleError(
+                f"{opcode} on line {line} has the operands {spelled}, which its grammar does not allow"
+            )

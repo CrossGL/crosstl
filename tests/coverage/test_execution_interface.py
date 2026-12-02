@@ -289,7 +289,7 @@ def test_execution_passes_one_typed_array_per_declared_input(
         monkeypatch.setattr(
             execution,
             "as_spirv",
-            lambda language, text: "; lowered without input names",
+            lambda language, text, **_: "; lowered without input names",
         )
     captured = []
 

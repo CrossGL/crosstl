@@ -293,9 +293,10 @@ def runs_pair(source: str, target: str) -> bool:
     return source != target and source in spirv and target in spirv
 
 
-def as_spirv(language: str, source: str) -> str:
+def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
     """The SPIR-V assembly ``language``'s reference compiler writes for a compute ``source``, or an empty string when
-    it rejects the source. A SPIR-V ``source`` is its own assembly."""
+    it rejects the source. A SPIR-V ``source`` is its own assembly. ``dx_layout`` lowers HLSL with Direct3D's memory
+    layout (:data:`.lowering.DX_LAYOUT`)."""
     if language == "spirv":
         return source
     # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)].
@@ -304,7 +305,9 @@ def as_spirv(language: str, source: str) -> str:
         if language in ("glsl", "rust", "wgsl")
         else validators.hlsl_entry(source, "compute")
     )
-    assembly, _ = lowering.lower(language, source, entry, keep_bindings=True)
+    assembly, _ = lowering.lower(
+        language, source, entry, keep_bindings=True, dx_layout=dx_layout
+    )
     if language == "hlsl":
         return lowering.without_unused_counters(assembly)
     if language == "rust" and assembly:
@@ -521,9 +524,14 @@ def _execute(
     for index, result in chunk:
         data = tuple(inputs(buffer) for buffer in input_buffers(result.sources[0]))
         if via_spirv:
+            # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
+            # what its translation must keep; the probes of a row share a language and so a layout.
+            cell = _cell(result)
             texts = [
-                as_spirv(spoken, text)
-                for spoken, text in zip(languages(result), result.sources)
+                as_spirv(spoken, text, dx_layout=cell and role == "native")
+                for role, spoken, text in zip(
+                    ("native", "translated"), languages(result), result.sources
+                )
             ]
             if not all(texts):
                 failed = list(
@@ -536,7 +544,7 @@ def _execute(
                 verb = "writes" if len(failed) == 1 else "write"
                 skipped[index] = f"{' and '.join(failed)} {verb} no SPIR-V for it"
                 continue
-            mismatch = bound_inputs(texts) if _cell(result) else ""
+            mismatch = bound_inputs(texts) if cell else ""
             if mismatch:
                 skipped[index] = mismatch
                 continue

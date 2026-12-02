@@ -981,12 +981,25 @@ class OpenGLTextureCallMixin:
                 "textureGatherOffset",
                 texture_name,
                 coord,
-                self.generate_expression(offset_arg),
+                self.glsl_gather_offset_argument(offset_arg),
                 component,
             )
             component_values.append(f"{gather}.w")
         vector_type = self.texture_gather_result_vector_type(texture_type)
         return f"{vector_type}({', '.join(component_values)})"
+
+    def glsl_gather_offset_argument(self, offset_arg):
+        """The offset operand of one ``textureGatherOffset`` that a multi-offset gather lowers to.
+
+        Below the version that takes a non-constant offset, an offset the emitter knows the value of, such as an
+        element of a local array initialized with constants, is written as that value: a variable is a constant
+        expression only when it is declared ``const`` (GLSL 4.60 and GLSL ES 3.20 section 4.3.3).
+        """
+        if not self.glsl_version_supports_variable_gather_offsets():
+            value = self.glsl_integer_vector_literal_value(offset_arg)
+            if value is not None and len(value) in {2, 3, 4}:
+                return f"ivec{len(value)}({', '.join(str(item) for item in value)})"
+        return self.generate_expression(offset_arg)
 
     def texture_gather_result_vector_type(self, texture_type):
         texture_type = self.resource_base_type(texture_type) or ""
@@ -1012,7 +1025,7 @@ class OpenGLTextureCallMixin:
         """Lower a shadow ``textureGatherOffsets``; see ``texture_gather_offsets_expression``."""
         component_values = []
         for offset_arg in offset_args:
-            offset = self.generate_expression(offset_arg)
+            offset = self.glsl_gather_offset_argument(offset_arg)
             gather = (
                 f"textureGatherOffset({texture_name}, {coord}, {compare}, {offset})"
             )
@@ -1362,11 +1375,21 @@ class OpenGLTextureCallMixin:
             return texture_samples_query_expression("GLSL", texture_name)
         return None
 
-    def texture_size_query_expression(self, texture_arg):
+    def texture_size_query_expression(self, texture_arg, func_name=None, levels=()):
+        """``imageSize`` of an image, ``textureSize`` with an ``int`` level, or ``None`` for the generic call."""
         descriptor = self.texture_query_resource_descriptor(texture_arg)
         size_descriptor = descriptor["size_descriptor"]
         if size_descriptor and size_descriptor["function_name"] == "imageSize":
             return self.image_size_expression(texture_arg)
+        if (
+            func_name == "textureSize"
+            and len(levels) == 1
+            and self.glsl_expression_is_unsigned(levels[0])
+        ):
+            # GLSL declares the level ``int`` and converts no uint to int implicitly (GLSL 4.60 section 4.1.10).
+            texture_name = self.generate_expression(texture_arg)
+            level = self.glsl_signed_coordinate_expression(levels[0])
+            return f"textureSize({texture_name}, {level})"
         return None
 
     def unsupported_multisample_texel_fetch_offset_call(self, texture_type):
