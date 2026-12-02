@@ -139,8 +139,13 @@ the options, and [`demos/`](https://github.com/CrossGL/crosstl/blob/main/demos/R
 
 ## Documentation
 
-The user documentation is at [docs.crossgl.net](https://docs.crossgl.net/products/crossgl-translator/index.html).
-The Sphinx sources, including the architecture notes and decision records, are in [`docs/source`](https://github.com/CrossGL/crosstl/tree/main/docs/source).
+The documentation is in [`docs/source`](https://github.com/CrossGL/crosstl/tree/main/docs/source): start with the
+[quick start](https://github.com/CrossGL/crosstl/blob/main/docs/source/quickstart.rst) and the
+[project porting guide](https://github.com/CrossGL/crosstl/blob/main/docs/source/porting-guide.rst). The same
+directory has the architecture notes and decision records. CI writes the
+[language pages](https://github.com/CrossGL/crosstl/blob/coverage/languages/index.md) from each coverage run.
+docs.crossgl.net still serves a copy of these pages from May 2026
+([#5292](https://github.com/CrossGL/crosstl/issues/5292)).
 
 ## Contributing
 
