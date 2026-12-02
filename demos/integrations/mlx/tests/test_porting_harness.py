@@ -12364,7 +12364,7 @@ def test_unary_directx_translation_evidence_records_complete_family():
     assert status["contract"] == {
         "path": "demos/integrations/mlx/contracts/unary.directx-translation.json",
         "schema_version": 2,
-        "sha256": "8915dccb6ee55e897509e4a8a128a8e34a4d0c39ecc7504e671bd1857e83977e",
+        "sha256": "3d47c4869db123e0765099a2ae9c0baefb5b71e5c094c95a6c3bee3446ca55d6",
         "size_bytes": 322990,
         "entry_identity_fields": [
             "entryPoint",
@@ -14412,7 +14412,7 @@ def test_mxfp4_current_native_runtime_evidence_is_exact_and_bounded():
         "directx": {
             "target_entry_point": "CSMain",
             "sha256": (
-                "f9d0856e49b856d29a56a90d4e6870fb057d6ca414ed09344249724a2b124e94"
+                "926edf006cef3e2330ba025a4204632a78f49b404aae17746b1741afe67d7f74"
             ),
             "size_bytes": 10953,
             "workgroup_size": [32, 1, 1],
@@ -14539,7 +14539,7 @@ def test_mxfp4_current_native_runtime_evidence_is_exact_and_bounded():
         },
         "corrected_dxil_contract": {
             "artifact_sha256": (
-                "f9d0856e49b856d29a56a90d4e6870fb057d6ca414ed09344249724a2b124e94"
+                "926edf006cef3e2330ba025a4204632a78f49b404aae17746b1741afe67d7f74"
             ),
             "artifact_size_bytes": 10953,
             "source_bitcast": "integer-ieee754-binary16-to-float32",

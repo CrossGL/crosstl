@@ -1599,7 +1599,7 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/unary.directx-translation.json",
       "schema_version": 2,
-      "sha256": "8915dccb6ee55e897509e4a8a128a8e34a4d0c39ecc7504e671bd1857e83977e",
+      "sha256": "3d47c4869db123e0765099a2ae9c0baefb5b71e5c094c95a6c3bee3446ca55d6",
       "size_bytes": 322990,
       "entry_identity_fields": [
         "entryPoint",
@@ -1758,7 +1758,7 @@
         {
           "name": "CrossGLDispatchInfo",
           "kind": "constant-buffer",
-          "binding": 0,
+          "binding": 5,
           "access": "read"
         }
       ],
@@ -2359,7 +2359,7 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/binary.directx-translation.json",
       "schema_version": 2,
-      "sha256": "2cd7eacfbaf3ddaadd1cb86b1c4c59ece1df175db0dc8a20862521a3ef358945",
+      "sha256": "7ca766235e9fb0e2cae2d0a5ac54a44f4e1b622a8629a21e0173f0cab66795fd",
       "size_bytes": 1473797,
       "entry_identity_fields": [
         "entryPoint",
@@ -3675,7 +3675,7 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/copy.directx-translation.json",
       "schema_version": 2,
-      "sha256": "a5b1f0eee79911f461660f2480182a33234c1863b73aeff4d59ea360bcf3b303",
+      "sha256": "482e5de71af8ce02cbb935cc4caddd14abd3bb689cd6524d3ded1218a62dc998",
       "size_bytes": 876806,
       "entry_identity_fields": [
         "entryPoint",
@@ -5252,7 +5252,7 @@
     "artifacts": {
       "directx": {
         "target_entry_point": "CSMain",
-        "sha256": "f9d0856e49b856d29a56a90d4e6870fb057d6ca414ed09344249724a2b124e94",
+        "sha256": "926edf006cef3e2330ba025a4204632a78f49b404aae17746b1741afe67d7f74",
         "size_bytes": 10953,
         "workgroup_size": [
           32,
@@ -5357,7 +5357,7 @@
         "rejected_dxil_scale_bit_construction": "native-uint16-shift-23-truncated-to-shift-7-and-mask-0xffff"
       },
       "corrected_dxil_contract": {
-        "artifact_sha256": "f9d0856e49b856d29a56a90d4e6870fb057d6ca414ed09344249724a2b124e94",
+        "artifact_sha256": "926edf006cef3e2330ba025a4204632a78f49b404aae17746b1741afe67d7f74",
         "artifact_size_bytes": 10953,
         "source_bitcast": "integer-ieee754-binary16-to-float32",
         "subnormal_decode": "integer-ieee754-binary16-to-float32",

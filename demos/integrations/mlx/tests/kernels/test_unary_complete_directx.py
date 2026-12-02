@@ -40,7 +40,7 @@ UNARY_DIRECTX_CONTRACT_PATH = (
     / "unary.directx-translation.json"
 )
 UNARY_DIRECTX_CONTRACT_SHA256 = (
-    "8915dccb6ee55e897509e4a8a128a8e34a4d0c39ecc7504e671bd1857e83977e"
+    "3d47c4869db123e0765099a2ae9c0baefb5b71e5c094c95a6c3bee3446ca55d6"
 )
 UNARY_METAL_CONTRACT_PATH = (
     ROOT / "demos" / "integrations" / "mlx" / "contracts" / "unary.metal-roundtrip.json"

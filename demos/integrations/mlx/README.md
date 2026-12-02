@@ -3033,7 +3033,7 @@ The current harness verifies:
   and 1,243 materializations, with 3,912 reflected HLSL resources: three per
   `v_` and `vn_` artifact, four per `v2_` artifact, and six per gather artifact.
   Work-per-thread and gather forms include the generated `CrossGLDispatchInfo`
-  dispatch cbuffer at bindings `b3` and `b0`, respectively. DirectX bfloat
+  dispatch cbuffer at bindings `b3` and `b5`, respectively. DirectX bfloat
   lowering covers the
   complete unary intrinsic family, while `acosh`, `asinh`, and `atanh` decode
   through portable float helpers before exact bfloat reconstruction. Explicit
@@ -3191,7 +3191,7 @@ The current harness verifies:
   169 conversion pairs, and 6,566 exact materializations. Exact HLSL target
   reflection contains 10,036 resources; `g2`, `g2large`, `g3`, `g3large`,
   `gn2`, `gn4large`, `s2`, and `v2` receive generated
-  `CrossGLDispatchInfo` metadata at their shape-specific `b0`, `b6`, or `b3`
+  `CrossGLDispatchInfo` metadata at their shape-specific `b4`, `b6`, or `b3`
   binding. Registered `complex_t_float` representations project through the
   real field for the 150 complex-to-scalar entries only after exact ordered
   `real`/`imag` float-shape validation, while malformed registered shapes fail
@@ -4747,7 +4747,7 @@ and
 Entry-scoped translation materializes only the selected specialization with
 `T=float`, `group_size=32`, `bits=4`, and `has_global_scale=false`. The
 10,953-byte HLSL has SHA-256
-`f9d0856e49b856d29a56a90d4e6870fb057d6ca414ed09344249724a2b124e94`,
+`926edf006cef3e2330ba025a4204632a78f49b404aae17746b1741afe67d7f74`,
 retains `[numthreads(32, 1, 1)]` and `[WaveSize(32)]`, and passes DXC under
 `cs_6_6`, `-enable-16bit-types`, and warnings as errors. Its compiled DXIL is
 4,836 bytes. This artifact explicitly enables the DirectX-only
@@ -4863,8 +4863,8 @@ unsupported predicate types, writes, and receiver mutation remain fail-closed.
 The reflected data ABI is float32 input at binding 0, the retained but
 statically unread `global_scale` input at binding 1, and float32 read-write
 output at binding 2. DirectX additionally reflects generated dispatch input at
-`b0`; HLSL register namespaces make this legal beside input `t0`, while
-`global_scale` uses `t1` and output uses `u2`. The real no-global-scale host
+`b3`, the slot after input `t0`, `global_scale` `t1` and output `u2` in the
+shared `t`/`u`/`b` register sequence. The real no-global-scale host
 branch omits buffer 1. The generic reflected-resource loader instead supplies
 one inert allocation because it cannot omit a declared resource, and the test
 checks that the selected specialization contains no read of it.
