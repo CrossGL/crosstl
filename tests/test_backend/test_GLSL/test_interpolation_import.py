@@ -42,8 +42,14 @@ def test_crossgl_keeps_the_glsl_names(tmp_path):
 
 def test_spirv_lowers_the_interpolation_functions(tmp_path):
     assembly = _translate(tmp_path, "vulkan")
-    for instruction in ("InterpolateAtSample", "InterpolateAtOffset", "InterpolateAtCentroid"):
-        assert re.search(rf"= OpExtInst %\w+ %\w+ {instruction} ", assembly), instruction
+    for instruction in (
+        "InterpolateAtSample",
+        "InterpolateAtOffset",
+        "InterpolateAtCentroid",
+    ):
+        assert re.search(
+            rf"= OpExtInst %\w+ %\w+ {instruction} ", assembly
+        ), instruction
     if not (shutil.which("spirv-as") and shutil.which("spirv-val")):
         pytest.skip("SPIRV-Tools are not on PATH")
     source = tmp_path / "shader.spvasm"

@@ -30,7 +30,9 @@ _COMPONENT_BYTES = {
     "u8": 1,
 }
 _VECTOR = re.compile(r"(?P<prefix>[a-z0-9]*?)vec(?P<width>[234])")
-_MATRIX = re.compile(r"(?P<prefix>d|f16|f32|f64)?mat(?P<columns>[234])(?:x(?P<rows>[234]))?")
+_MATRIX = re.compile(
+    r"(?P<prefix>d|f16|f32|f64)?mat(?P<columns>[234])(?:x(?P<rows>[234]))?"
+)
 _MATRIX_COMPONENT_BYTES = {None: 4, "f32": 4, "d": 8, "f64": 8, "f16": 2}
 
 
