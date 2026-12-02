@@ -30,6 +30,7 @@ from .array_utils import evaluate_literal_int_expression
 from .comma_expressions import is_comma_expression, spirv_comma_expression
 from .spirv_access_chains import SpirvAccessChainMixin
 from .spirv_assignments import SpirvAssignmentMixin
+from .spirv_atomic_fences import SpirvAtomicFenceMixin
 from .spirv_bfloat16_math import SpirvBfloat16MathMixin
 from .spirv_binary_operations import SpirvBinaryOperationMixin
 from .spirv_boolean_reductions import BOOLEAN_REDUCTIONS, spirv_boolean_reduction
@@ -101,6 +102,7 @@ class VulkanSPIRVCodeGen(
     SpirvRayTracingMixin,
     SpirvMeshOutputMixin,
     SpirvGroupOperationMixin,
+    SpirvAtomicFenceMixin,
     SpirvBuiltinCallMixin,
     SpirvEntryPointParameterMixin,
     SpirvCooperativeMatrixMixin,
