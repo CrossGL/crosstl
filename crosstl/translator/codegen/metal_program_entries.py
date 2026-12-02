@@ -46,7 +46,10 @@ from .generic_pointer_spaces import (
     refuse_written_generic_pointers,
 )
 from .generic_struct_utils import generic_struct_specialized_fields
-from .metal_argument_tables import assign_metal_argument_tables
+from .metal_argument_tables import (
+    assign_metal_argument_tables,
+    drop_other_entry_arguments,
+)
 from .metal_combined_samplers import bind_combined_samplers
 from .metal_double_refusal import refuse_metal_double_values
 from .metal_draw_base_indices import offset_metal_draw_base_indices
@@ -76,6 +79,7 @@ from .metal_stage_input_builtins import (
     lower_metal_helper_invocation_reads,
     split_metal_stage_input_builtins,
 )
+from .metal_tessellation_control import lower_metal_tessellation_control
 from .metal_typed_buffers import lower_metal_typed_buffers
 from .metal_union_abi import NATIVE_UNION_ABIS, verify_foreign_union_layout
 from .metal_vertex_input_builtins import refuse_unbound_metal_vertex_inputs
@@ -115,6 +119,7 @@ class MetalProgramEntryMixin:
 
     def prune_entry_scoped_declarations(self, ast, entry_function):
         """Retain only module declarations reachable from one compute entry."""
+        drop_other_entry_arguments(ast, getattr(entry_function, "name", None))
         functions = self.entry_scoped_functions(ast, entry_function)
         function_names = {
             getattr(function, "name", None)
@@ -422,6 +427,7 @@ class MetalProgramEntryMixin:
         ast = bind_combined_samplers(ast)
         validate_pointer_reinterpretation_target(ast, "metal")
         validate_recursion_free(ast, "metal")
+        ast, target_stage = lower_metal_tessellation_control(ast, self, target_stage)
         self.validate_supported_stage_types(ast, target_stage)
         ast = lower_metal_fragment_interlocks(ast)
         ast = rename_metal_keyword_members(ast)
