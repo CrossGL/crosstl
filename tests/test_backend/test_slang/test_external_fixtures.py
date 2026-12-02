@@ -5,6 +5,7 @@ import pytest
 import crosstl.translator as cgl_translator
 from crosstl.backend.import_refusals import SlangImportRefused
 from crosstl.backend.slang import SlangCrossGLCodeGen, SlangLexer, SlangParser
+from crosstl.translator.refusals import CrossGLRefusal
 
 EXTERNAL_REPOS = {
     "shader-slang/slang": {
@@ -233,7 +234,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "T genericCalc(T val, T x)",
+            "T genericCalc<T: IDifferentiable + IFloat>(T val, T x)",
             "let result = fwd_diff(genericCalc<float>)",
             'printf("%f\\n", result.d);',
         ],
@@ -737,7 +738,7 @@ EXTERNAL_FIXTURES = [
         "contains": [
             "cbuffer tbuf @register(t0)",
             "cbuffer tbuf2 @register(t1)",
-            "sampler2D texture2D;",
+            "texture2D texture2D;",
         ],
     },
     {
@@ -823,7 +824,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2D gTex;",
+            "texture2D gTex;",
             "texelFetch(gTex, ivec2(0, 0), 0)",
         ],
         "not_contains": ["gTex.Load"],
@@ -934,7 +935,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2D texUnorm;",
+            "texture2D texUnorm;",
             (
                 "result[threadId.x] = "
                 "{floatBitsToUint(f.x), u.x, uint(f.x * 255.0), v.x};"
@@ -963,7 +964,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2DArray tex;",
+            "texture2DArray tex;",
             "texelFetch(tex, ivec3(int(tid.x), int(tid.y), 0), 0)",
         ],
         "not_contains": [
@@ -991,7 +992,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler3D tex;",
+            "texture3D tex;",
             "texelFetch(tex, ivec3(int(tid.x), int(tid.y), int(tid.z)), 0)",
         ],
         "not_contains": [
@@ -1018,7 +1019,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler1D tex;",
+            "texture1D tex;",
             "texelFetch(tex, int(tid.x), 0)",
         ],
         "not_contains": [
@@ -1050,7 +1051,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "samplerCubeArray tex;",
+            "textureCubeArray tex;",
             "sampler samp;",
             "textureLod(tex, samp, vec4(1.0, 0.0, 0.0, 0.0), 0.0)",
         ],
@@ -1080,7 +1081,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2DArray tex;",
+            "texture2DArray tex;",
             "sampler samp;",
             "textureGather(tex, samp, vec3(0.5, 0.5, 0.0), 0)",
         ],
@@ -1217,7 +1218,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "sampler2D tex;",
+            "texture2D tex;",
             "ivec2 _cgl_getDimensionsSize0 = textureSize(tex, 0);",
             "w = uint(_cgl_getDimensionsSize0.x);",
             "h = uint(_cgl_getDimensionsSize0.y);",
@@ -1363,18 +1364,9 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        "crossgl": True,
-        "contains": [
-            "int sumInts(T terms)",
-            "sumHelper(acc, terms);",
-            "outputBuffer[0] = sumInts(1, 2, 3);",
-        ],
-        "not_contains": [
-            "where T == int",
-            "expand sumHelper",
-            "each terms",
-            "Expected SEMICOLON",
-        ],
+        # CrossGL generic parameters each take one type or value, so a type pack is refused rather than
+        # imported as one parameter that the call passes three arguments to.
+        "refused": "variadic generic parameter 'each T' of function 'sumInts'",
     },
     {
         "id": "slang_generated_interface_constructor_requirement_codegen",
@@ -1649,8 +1641,8 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "import PixelStatsShared;",
-            "sampler2D gStatsRayCount[uint(PixelStatsRayType::Count)];",
-            "uimage2D gStatsRayCountTotal @format(unknown) @texel(uint);",
+            "texture2D gStatsRayCount[uint(PixelStatsRayType::Count)];",
+            "uimage2D gStatsRayCountTotal @format(r32ui);",
             "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
             "totalRays += gStatsRayCount[i][pixel];",
         ],
@@ -1697,7 +1689,7 @@ EXTERNAL_FIXTURES = [
         "contains": [
             "ConstantBuffer<Global> global_ @register(b0);",
             "ConstantBuffer<Light> light @register(b1);",
-            "sampler2D positionBuffer @register(t2);",
+            "texture2D positionBuffer @register(t2);",
             "sampler sampler_;",
             "vec3 worldPos = texture(positionBuffer, sampler_, input.uv).rgb;",
             "vec3 lit = calcLighting(global_, light, worldPos);",
@@ -1801,12 +1793,19 @@ EXTERNAL_FIXTURES = [
         """
         ),
         "crossgl": True,
+        # https://github.com/CrossGL/crosstl/issues/4552 tracks representing this nested stage interface.
+        "crossgl_refused": (
+            "Missing cross-stage interface output from vertex to fragment for "
+            "semantic normal0"
+        ),
         "contains": [
             "struct Vertex {",
-            "vec3 position @ in_Position;",
+            "vec3 position @ Position;",
             "vec4 svPosition @ gl_Position;",
             "vec3 barycentrics @ gl_BaryCoordEXT",
             "bool sierpinski = (xy.x & xy.y) == 0;",
+            "VsOutput vertexMain(Vertex input) @ stage_entry",
+            "vec4 fragmentMain(Vertex v,",
         ],
     },
     {
@@ -2459,7 +2458,12 @@ def test_external_fixture_codegen_crossgl_reparse(fixture):
         assert rejected not in generated
 
     if fixture.get("crossgl", False):
-        cgl_translator.parse(generated)
+        crossgl_refused = fixture.get("crossgl_refused")
+        if crossgl_refused is None:
+            cgl_translator.parse(generated)
+        else:
+            with pytest.raises(CrossGLRefusal, match=re.escape(crossgl_refused)):
+                cgl_translator.parse(generated)
 
 
 def test_structured_buffer_of_pointers_is_refused():

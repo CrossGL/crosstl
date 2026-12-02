@@ -33,9 +33,19 @@ from crosstl.translator.codegen.hip_codegen import (
     UnsupportedHIPAstNodeError,
 )
 from crosstl.translator.codegen.hip_refusals import HipLoweringRefused
+from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from tests.lowering_refusal_helpers import hip_partial_output
+
+
+def assert_kernel_only_refusal(codegen_class, source):
+    """A graphics or ray-tracing entry has no HIP form and is refused with a typed diagnostic."""
+    with pytest.raises(StageUnsupportedError) as raised:
+        codegen_class().generate(Parser(Lexer(source).tokens).parse())
+    assert raised.value.code == "project.translate.hip-stage-unsupported"
+    assert raised.value.stages
+    assert "compute" not in raised.value.stages
 
 
 def compile_hip_if_hipcc_available(hip_code, tmp_path):
@@ -274,7 +284,7 @@ class TestHipCodeGen:
     def test_simple_function_generation(self):
         source_code = """
         shader TestShader {
-            vertex {
+            compute {
                 void main() {
                     int x;
                 }
@@ -291,7 +301,7 @@ class TestHipCodeGen:
 
         assert "#include <hip/hip_runtime.h>" in hip_code
         assert "#include <hip/hip_runtime_api.h>" in hip_code
-        assert "__device__ void main()" in hip_code
+        assert "__global__ void compute_main()" in hip_code
 
     def test_global_constants_are_emitted(self):
         source_code = """
@@ -458,8 +468,8 @@ class TestHipCodeGen:
         if shutil.which("hipcc") is not None:
             compile_hip_if_hipcc_available(hip_code, tmp_path)
 
-    def test_mesh_task_stages_lower_to_hip_metadata_and_placeholder_hooks(self):
-        """Mesh/task stages lower to deterministic HIP helper representation."""
+    def test_mesh_task_stages_are_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         source_code = """
         shader HipMeshTaskPipeline {
             struct TaskPayload {
@@ -485,24 +495,11 @@ class TestHipCodeGen:
             }
         }
         """
+        for source in (source_code,):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-        hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
-
-        assert "__device__ inline void cgl_hip_set_mesh_output_counts" in hip_code
-        assert "__device__ inline void cgl_hip_dispatch_mesh" in hip_code
-        assert "// CrossGL mesh stage" in hip_code
-        assert "// CrossGL mesh/task numthreads: 4, 2, 1" in hip_code
-        assert "// CrossGL mesh output topology: triangle" in hip_code
-        assert "// CrossGL mesh max_vertices: 3" in hip_code
-        assert "// CrossGL mesh max_primitives: 1" in hip_code
-        assert "__device__ void mesh_main()" in hip_code
-        assert "cgl_hip_set_mesh_output_counts(3, 1);" in hip_code
-        assert "// CrossGL task stage" in hip_code
-        assert "// CrossGL mesh/task numthreads: 2, 1, 1" in hip_code
-        assert "__device__ void task_main()" in hip_code
-        assert "cgl_hip_dispatch_mesh(1, 2, 1, payload);" in hip_code
-
-    def test_mesh_task_stages_validate_hip_metadata_and_intrinsics(self):
+    def test_invalid_mesh_task_stages_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         invalid_topology = """
         shader BadHipMeshTopology {
             mesh {
@@ -510,11 +507,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(
-            ValueError, match="outputtopology.*point, line, or triangle"
-        ):
-            HipCodeGen().generate(Parser(Lexer(invalid_topology).tokens).parse())
-
         invalid_numthreads = """
         shader BadHipTaskNumThreads {
             task {
@@ -522,9 +514,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="numthreads y dimension.*positive"):
-            HipCodeGen().generate(Parser(Lexer(invalid_numthreads).tokens).parse())
-
         invalid_set_counts = """
         shader BadHipMeshCounts {
             mesh {
@@ -534,9 +523,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="SetMeshOutputCounts.*two arguments"):
-            HipCodeGen().generate(Parser(Lexer(invalid_set_counts).tokens).parse())
-
         wrong_dispatch_stage = """
         shader BadHipDispatchStage {
             compute {
@@ -546,11 +532,17 @@ class TestHipCodeGen:
             }
         }
         """
+        for source in (
+            invalid_topology,
+            invalid_numthreads,
+            invalid_set_counts,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
         with pytest.raises(ValueError, match="DispatchMesh.*task, object"):
             HipCodeGen().generate(Parser(Lexer(wrong_dispatch_stage).tokens).parse())
 
-    def test_geometry_stage_lowers_to_hip_metadata_and_stream_placeholders(self):
-        """Geometry stages lower to deterministic HIP helper representation."""
+    def test_geometry_stage_is_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         source_code = """
         shader HipGeometryExpansion {
             struct GSInput {
@@ -577,25 +569,11 @@ class TestHipCodeGen:
             }
         }
         """
+        for source in (source_code,):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-        hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
-
-        assert "template <typename T>" in hip_code
-        assert "struct CglHipTriangleStream" in hip_code
-        assert "// CrossGL geometry stage: maxvertexcount=3" in hip_code
-        assert "// CrossGL geometry input primitive: triangle:input" in hip_code
-        assert (
-            "// CrossGL geometry output stream: TriangleStream:stream->GSOutput"
-            in hip_code
-        )
-        assert "__device__ void geometry_main(" in hip_code
-        assert "GSInput input[3]" in hip_code
-        assert "CglHipTriangleStream<GSOutput>& stream" in hip_code
-        assert "stream.Append(output);" in hip_code
-        assert "stream.RestartStrip();" in hip_code
-
-    def test_tessellation_stages_lower_to_hip_metadata_and_patch_placeholders(self):
-        """Tessellation stages lower to deterministic HIP helper representation."""
+    def test_tessellation_stages_are_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         source_code = """
         shader HipTessellationPipeline {
             struct HSInput {
@@ -635,32 +613,11 @@ class TestHipCodeGen:
             }
         }
         """
+        for source in (source_code,):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-        hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
-
-        assert "template <typename T, int N>" in hip_code
-        assert "struct CglHipInputPatch" in hip_code
-        assert "struct CglHipOutputPatch" in hip_code
-        assert (
-            "// CrossGL tessellation control stage: outputcontrolpoints=3" in hip_code
-        )
-        assert "// CrossGL tessellation domain: tri" in hip_code
-        assert "// CrossGL tessellation partitioning: fractional_odd" in hip_code
-        assert "// CrossGL tessellation output topology: triangle_cw" in hip_code
-        assert "// CrossGL tessellation patch constant function: HSConst" in hip_code
-        assert "// CrossGL tessellation evaluation stage: domain=tri" in hip_code
-        assert (
-            "__device__ HSOutput tessellation_control_main"
-            "(CglHipInputPatch<HSInput, 3> patch)" in hip_code
-        )
-        assert (
-            "__device__ void tessellation_evaluation_main"
-            "(CglHipOutputPatch<HSOutput, 3> patch)" in hip_code
-        )
-        assert "output.position = patch[0].position;" in hip_code
-        assert "float3 position = patch[0].position;" in hip_code
-
-    def test_tessellation_stages_validate_hip_metadata(self):
+    def test_invalid_tessellation_stages_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         missing_control_points = """
         shader MissingHipTessControlPoints {
             tessellation_control {
@@ -668,9 +625,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="requires outputcontrolpoints"):
-            HipCodeGen().generate(Parser(Lexer(missing_control_points).tokens).parse())
-
         invalid_control_points = """
         shader BadHipTessControlPoints {
             tessellation_control {
@@ -678,9 +632,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="outputcontrolpoints.*positive"):
-            HipCodeGen().generate(Parser(Lexer(invalid_control_points).tokens).parse())
-
         missing_domain = """
         shader MissingHipTessDomain {
             tessellation_evaluation {
@@ -688,9 +639,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="requires domain"):
-            HipCodeGen().generate(Parser(Lexer(missing_domain).tokens).parse())
-
         invalid_domain = """
         shader BadHipTessDomain {
             tessellation_evaluation {
@@ -698,10 +646,16 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="domain.*must be tri"):
-            HipCodeGen().generate(Parser(Lexer(invalid_domain).tokens).parse())
+        for source in (
+            missing_control_points,
+            invalid_control_points,
+            missing_domain,
+            invalid_domain,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-    def test_geometry_stage_validates_maxvertexcount_and_input_shape_for_hip(self):
+    def test_invalid_geometry_stages_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         missing_attribute = """
         shader MissingHipGeometryMax {
             struct GSInput { vec4 position @ gl_Position; };
@@ -715,9 +669,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="requires maxvertexcount"):
-            HipCodeGen().generate(Parser(Lexer(missing_attribute).tokens).parse())
-
         invalid_max = """
         shader BadHipGeometryMax {
             struct GSInput { vec4 position @ gl_Position; };
@@ -731,9 +682,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="maxvertexcount.*positive"):
-            HipCodeGen().generate(Parser(Lexer(invalid_max).tokens).parse())
-
         wrong_arity = """
         shader BadHipGeometryInputArity {
             struct GSInput { vec4 position @ gl_Position; };
@@ -747,9 +695,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="triangle input primitive.*3 element"):
-            HipCodeGen().generate(Parser(Lexer(wrong_arity).tokens).parse())
-
         missing_stream = """
         shader BadHipGeometryStream {
             struct GSInput { vec4 position @ gl_Position; };
@@ -759,10 +704,15 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="must include a PointStream"):
-            HipCodeGen().generate(Parser(Lexer(missing_stream).tokens).parse())
+        for source in (
+            missing_attribute,
+            invalid_max,
+            wrong_arity,
+            missing_stream,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-    def test_mesh_function_stage_qualifier_lowers_hip_metadata(self):
+    def test_mesh_function_stage_qualifier_is_refused(self):
         ast = ShaderNode(
             name="QualifiedHipMeshStage",
             execution_model=ExecutionModel.GRAPHICS_PIPELINE,
@@ -782,13 +732,14 @@ class TestHipCodeGen:
             ],
         )
 
-        hip_code = HipCodeGen().generate(ast)
+        with pytest.raises(StageUnsupportedError) as raised:
 
-        assert "// CrossGL mesh stage" in hip_code
-        assert "// CrossGL mesh output topology: line" in hip_code
-        assert "__device__ void main()" in hip_code
+            HipCodeGen().generate(ast)
 
-    def test_ray_tracing_stages_emit_hip_metadata_and_hooks(self, tmp_path):
+        assert raised.value.stages == ("mesh",)
+
+    def test_ray_tracing_stages_are_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         source_code = """
         shader HipRayTracingStages {
             struct RayPayload {
@@ -865,43 +816,11 @@ class TestHipCodeGen:
             }
         }
         """
+        for source in (source_code,):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-        hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
-
-        assert (
-            "// CrossGL resource metadata: name=scene kind=acceleration_structure "
-            "set=2 binding=3 binding_source=explicit" in hip_code
-        )
-        assert "struct CglRayTracingAccelerationStructure" in hip_code
-        assert "struct CglRayDesc" in hip_code
-        assert "// CrossGL ray stage: ray_generation" in hip_code
-        assert "// CrossGL ray stage: closest_hit" in hip_code
-        assert "// CrossGL ray stage: any_hit" in hip_code
-        assert "// CrossGL ray stage: miss" in hip_code
-        assert "// CrossGL ray stage: callable" in hip_code
-        assert "// CrossGL ray stage: intersection" in hip_code
-        assert "__device__ void ray_generation_main()" in hip_code
-        assert "__device__ void ray_closest_hit_main(" in hip_code
-        assert "// CrossGL parameter semantic: payload: ray_payload" in hip_code
-        assert "// CrossGL parameter semantic: attributes: hit_attribute" in hip_code
-        assert "// CrossGL parameter semantic: data: callable_data" in hip_code
-        assert "uint3 launch = cgl_ray_launch_id();" in hip_code
-        assert "unsigned int launchWidth = cgl_ray_launch_size().x;" in hip_code
-        assert "cgl_trace_ray(scene, 0, 255, 0, 1, 0, ray, payload);" in hip_code
-        assert "cgl_call_shader(0, data);" in hip_code
-        assert "cgl_ignore_hit();" in hip_code
-        assert "cgl_accept_hit_and_end_search();" in hip_code
-        assert "bool accepted = cgl_report_hit(1.0f, 0, attributes);" in hip_code
-        assert (
-            "bool acceptedWithoutAttributes = cgl_report_hit"
-            "(2.0f, 1, CglBuiltInTriangleIntersectionAttributes{});" in hip_code
-        )
-
-        compile_hip_if_hipcc_available(hip_code, tmp_path)
-
-    def test_hip_ray_stage_parameter_semantics_validate_builtin_stage_type_and_duplicates(
-        self,
-    ):
+    def test_ray_stage_parameter_semantics_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         invalid_type = """
         shader InvalidHipRayBuiltinType {
             ray_generation {
@@ -910,9 +829,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_LaunchIDEXT.*expected uint3 type"):
-            HipCodeGen().generate(Parser(Lexer(invalid_type).tokens).parse())
-
         invalid_stage = """
         shader InvalidHipRayBuiltinStage {
             fragment {
@@ -921,9 +837,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_LaunchIDEXT.*fragment stage"):
-            HipCodeGen().generate(Parser(Lexer(invalid_stage).tokens).parse())
-
         duplicate = """
         shader DuplicateHipRayBuiltin {
             ray_generation {
@@ -935,10 +848,12 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(
-            ValueError, match="Duplicate HIP stage parameter semantic launch_id"
+        for source in (
+            invalid_type,
+            invalid_stage,
+            duplicate,
         ):
-            HipCodeGen().generate(Parser(Lexer(duplicate).tokens).parse())
+            assert_kernel_only_refusal(HipCodeGen, source)
 
     def test_ray_query_methods_lower_to_hip_hooks(self):
         source_code = """
@@ -1581,13 +1496,14 @@ class TestHipCodeGen:
 
         hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
-        assert "__device__ inline uint3 cgl_uint3_bitCount(uint3 value)" in hip_code
+        # bitCount returns int components (GLSL 4.60, 8.8).
+        assert "__device__ inline int3 cgl_uint3_bitCount(uint3 value)" in hip_code
         assert (
-            "return make_uint3(__popc(value.x), __popc(value.y), __popc(value.z));" in (
+            "return make_int3(__popc(value.x), __popc(value.y), __popc(value.z));" in (
                 hip_code
             )
         )
-        assert "__device__ inline uint3 cgl_int3_bitCount(int3 value)" in hip_code
+        assert "__device__ inline int3 cgl_int3_bitCount(int3 value)" in hip_code
         assert "__popc(static_cast<unsigned int>(value.x))" in hip_code
         assert (
             "__device__ inline uint3 cgl_uint3_bitfieldReverse(uint3 value)" in hip_code
@@ -1601,8 +1517,14 @@ class TestHipCodeGen:
         assert "__device__ inline int3 cgl_int3_findMSB(int3 value)" in hip_code
         assert "(31 - __clz(~(value.x)))" in hip_code
 
-        assert "uint3 counts = cgl_uint3_bitCount(mask);" in hip_code
-        assert "uint3 signedCounts = cgl_int3_bitCount(signedMask);" in hip_code
+        # The uvec3 locals take the int3 counts through an implicit conversion.
+        assert (
+            "uint3 counts = cgl_convert_to_uint3(cgl_uint3_bitCount(mask));" in hip_code
+        )
+        assert (
+            "uint3 signedCounts = cgl_convert_to_uint3(cgl_int3_bitCount(signedMask));"
+            in hip_code
+        )
         assert "uint3 reversed = cgl_uint3_bitfieldReverse(mask);" in hip_code
         assert "int3 signedReversed = cgl_int3_bitfieldReverse(signedMask);" in hip_code
         assert "uint3 lowBits = cgl_uint3_findLSB(mask);" in hip_code
@@ -2314,6 +2236,58 @@ class TestHipCodeGen:
         assert "return cgl_cgl_half3_glsl_mod(v, w);" in hip_code
         assert "(lhs.x % rhs.x)" not in hip_code
         assert "(lhs.x % rhs)" not in hip_code
+
+    def test_half_scalar_and_half2_remainder_take_the_float_helpers(self):
+        # https://github.com/CrossGL/crosstl/issues/3119
+        source_code = """
+        shader Mod {
+            half f(half a, half b) { return a % b; }
+            half g(half a, half b) { return mod(a, b); }
+            f16vec2 h(f16vec2 v, f16vec2 w) { return v % w; }
+            f16vec2 k(f16vec2 v, f16vec2 w) { return mod(v, w); }
+        }
+        """
+
+        ast = Parser(Lexer(source_code).tokens).parse()
+        hip_code = HipCodeGen().generate(ast)
+
+        # `%` is the truncated remainder (fmodf) of the values converted to float,
+        # mod() floors the quotient, as for float.
+        assert "return cgl_half_mod(a, b);" in hip_code
+        assert "return cgl_half_glsl_mod(a, b);" in hip_code
+        assert "return cgl_half2_mod(v, w);" in hip_code
+        assert "return cgl_half2_glsl_mod(v, w);" in hip_code
+        assert "return __float2half(fmodf(l, r));" in hip_code
+        assert "return __float2half((l - r * floorf(l / r)));" in hip_code
+        assert "__floats2half2_rn(fmodf(lx, rx), fmodf(ly, ry))" in hip_code
+        assert (
+            "__floats2half2_rn((lx - rx * floorf(lx / rx)), "
+            "(ly - ry * floorf(ly / ry)))"
+        ) in hip_code
+        assert "(a % b)" not in hip_code
+        assert "(v % w)" not in hip_code
+        assert "fmodf(a, b)" not in hip_code
+        assert "fmodf(v, w)" not in hip_code
+
+    def test_native_half2_remainder_with_half_scalar_uses_float_helpers(self):
+        source_code = """
+        shader Mod {
+            f16vec2 p(f16vec2 v, half s) { return v % s; }
+            f16vec2 q(f16vec2 v, half s) { return mod(v, s); }
+        }
+        """
+
+        ast = Parser(Lexer(source_code).tokens).parse()
+        hip_code = HipCodeGen().generate(ast)
+
+        # Native half2 has no % operator and cannot be passed to fmodf. Both
+        # lanes must be converted to float, reduced, and packed again.
+        assert "__float2half(fmodf(__half2float(lhs.x), __half2float(rhs)))" in hip_code
+        assert "return __halves2half2(" in hip_code
+        assert "return cgl_half2_mod_scalar(v, s);" in hip_code
+        assert "return cgl_half2_glsl_mod_scalar(v, s);" in hip_code
+        assert "return (v % s);" not in hip_code
+        assert "return fmodf(v, s);" not in hip_code
 
     def test_half_vector_with_half_scalar_uses_scalar_helpers(self):
         source_code = """
@@ -3868,6 +3842,118 @@ class TestHipCodeGen:
         for bare in ("length(a)", "distance(a, b)", "normalize(a)", "distance(h, k)"):
             assert f" = {bare};" not in code
 
+    def test_integer_scalar_and_vector_geometric_builtins_lower_through_float(self):
+        source_code = """
+        shader G {
+            int next_int(int x) {
+                return x + 1;
+            }
+            float f(int i, int j, uint u, uint v, ivec3 iv, ivec3 jv, uvec2 uv, uvec2 wv, i64vec2 lv, i64vec2 mw) {
+                float a = length(i);
+                float b = distance(i, j);
+                float c = normalize(i);
+                float d = length(u);
+                float du = distance(u, v);
+                float nu_s = normalize(u);
+                float dmu = distance(i, u);
+                float e = length(iv);
+                float g = distance(iv, jv);
+                vec3 n = normalize(iv);
+                float eu = length(uv);
+                float gu = distance(uv, wv);
+                vec2 nu = normalize(uv);
+                float el = length(lv);
+                float dl = distance(lv, mw);
+                vec2 nl = normalize(lv);
+                float cn = normalize(next_int(i));
+                float ce = length(i + j);
+                vec3 scaled = normalize(iv) * 2.0f;
+                return a + b + c + d + du + nu_s + dmu + e + g + n.x + eu + gu + nu.x + el + dl + nl.x + cn + ce + scaled.x;
+            }
+        }
+        """
+
+        code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert "float a = fabsf((float)i);" in code
+        assert "float b = fabsf((float)i - (float)j);" in code
+        assert "float c = ((float)i / fabsf((float)i));" in code
+        assert "float d = fabsf((float)u);" in code
+        assert "float du = fabsf((float)u - (float)v);" in code
+        assert "float nu_s = ((float)u / fabsf((float)u));" in code
+        assert "float dmu = fabsf((float)i - (float)u);" in code
+        assert "float e = cgl_int3_length(iv);" in code
+        assert "float g = cgl_int3_distance(iv, jv);" in code
+        assert "float3 n = cgl_int3_normalize(iv);" in code
+        assert "float eu = cgl_uint2_length(uv);" in code
+        assert "float gu = cgl_uint2_distance(uv, wv);" in code
+        assert "float2 nu = cgl_uint2_normalize(uv);" in code
+        assert "float el = cgl_longlong2_length(lv);" in code
+        assert "float dl = cgl_longlong2_distance(lv, mw);" in code
+        assert "float2 nl = cgl_longlong2_normalize(lv);" in code
+        assert "float cn = cgl_normalize_float((float)next_int(i));" in code
+        assert "float ce = fabsf((float)(i + j));" in code
+        assert (
+            "float3 scaled = cgl_float3_mul_scalar(cgl_int3_normalize(iv), 2.0f);"
+            in code
+        )
+        assert "__device__ inline float cgl_int3_length(int3 value)" in code
+        assert "__device__ inline float cgl_int3_distance(int3 lhs, int3 rhs)" in code
+        assert "__device__ inline float3 cgl_int3_normalize(int3 value)" in code
+        assert "__device__ inline float cgl_uint2_length(uint2 value)" in code
+        assert (
+            "__device__ inline float cgl_uint2_distance(uint2 lhs, uint2 rhs)" in code
+        )
+        assert "__device__ inline float2 cgl_uint2_normalize(uint2 value)" in code
+        assert "__device__ inline float cgl_longlong2_length(longlong2 value)" in code
+        assert (
+            "__device__ inline float cgl_longlong2_distance(longlong2 lhs, longlong2 rhs)"
+            in code
+        )
+        assert (
+            "__device__ inline float2 cgl_longlong2_normalize(longlong2 value)" in code
+        )
+        assert code.count("next_int(i)") == 1
+        for bare in (
+            "length(i)",
+            "distance(i, j)",
+            "normalize(i)",
+            "length(u)",
+            "normalize(u)",
+            "distance(i, u)",
+            "length(iv)",
+            "distance(iv, jv)",
+            "normalize(iv)",
+            "distance(lv, mw)",
+        ):
+            assert f" {bare}" not in code and f"({bare}" not in code
+
+    @pytest.mark.parametrize(
+        ("params", "expr", "call"),
+        [
+            ("bvec3 b", "length(b)", "length"),
+            ("bvec3 b", "distance(b, b)", "distance"),
+            ("bvec3 b", "normalize(b).x", "normalize"),
+            ("bool flag", "length(flag)", "length"),
+            ("bool flag", "normalize(flag)", "normalize"),
+            ("int i, bool flag", "distance(i, flag)", "distance"),
+            ("ivec3 iv, vec3<i8> cv", "distance(iv, cv)", "distance"),
+            ("vec3<i8> a, vec3<i16> b", "distance(a, b)", "distance"),
+        ],
+    )
+    def test_bool_vector_geometric_builtins_remain_refused(self, params, expr, call):
+        source_code = f"""
+        shader G {{
+            float f({params}) {{
+                return {expr};
+            }}
+        }}
+        """
+        ast = Parser(Lexer(source_code).tokens).parse()
+
+        with pytest.raises(HipLoweringRefused, match=f"call to '{call}'"):
+            HipCodeGen().generate(ast)
+
     def test_vector_atan2_builtin_lowers_componentwise(self):
         source_code = """
         shader TestShader {
@@ -5139,8 +5225,8 @@ class TestHipCodeGen:
         assert ")[1]" not in hip_code
         assert ")[2]" not in hip_code
 
-    def test_compute_builtin_subscripts_refuse_non_constant_index_and_writes(self):
-        non_constant_source = """
+    def test_compute_builtin_subscripts_read_runtime_index_and_refuse_writes(self):
+        runtime_index_source = """
         shader TestShader {
             compute {
                 void main(uint i) {
@@ -5149,8 +5235,16 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(HipLoweringRefused, match="non-constant index"):
-            HipCodeGen().generate(Parser(Lexer(non_constant_source).tokens).parse())
+        code = HipCodeGen().generate(Parser(Lexer(runtime_index_source).tokens).parse())
+        assert (
+            "cgl_builtin_component(i, (blockIdx.x * blockDim.x + threadIdx.x), "
+            "(blockIdx.y * blockDim.y + threadIdx.y), "
+            "(blockIdx.z * blockDim.z + threadIdx.z))"
+        ) in code
+
+        out_of_range_source = runtime_index_source.replace("[i]", "[3]")
+        with pytest.raises(HipLoweringRefused, match="with index 3"):
+            HipCodeGen().generate(Parser(Lexer(out_of_range_source).tokens).parse())
 
         write_source = """
         shader TestShader {
@@ -5701,7 +5795,7 @@ class TestHipCodeGen:
     def test_texture_operations(self):
         source_code = """
         shader TestShader {
-            fragment {
+            compute {
                 void main() {
                     sampler2D tex;
                     vec2 uv = vec2(0.5f, 0.5f);
@@ -8003,8 +8097,8 @@ class TestHipCodeGen:
         )
         assert "return tex2D<float4>(dynGrid[layer][slot], uv.x, uv.y);" in hip_code
         assert (
-            "float4 color = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 color = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "unsigned int count = cgl_surf2Dread<uint>"
@@ -8135,13 +8229,13 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 dynamicColor = cgl_surf2Dread<float4>"
-            "(dynamicImages[layer][slot], pixel.x * sizeof(float4), pixel.y);"
+            "float4 dynamicColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynamicImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));"
             in hip_code
         )
         assert (
-            "float4 fixedColor = cgl_surf2Dread<float4>"
-            "(fixedImages[slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 fixedColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImages[slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "int2 dynamicSize = cgl_textureSize_sampler2D"
@@ -8334,13 +8428,13 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 dynamicColor = cgl_surf2Dread<float4>"
-            "(dynImageGrid[layer][slot], pixel.x * sizeof(float4), pixel.y);"
+            "float4 dynamicColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImageGrid[layer][slot], pixel.x * sizeof(ushort4), pixel.y));"
             in hip_code
         )
         assert (
-            "float4 fixedColor = cgl_surf2Dread<float4>"
-            "(fixedImageRow[slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 fixedColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImageRow[slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "int2 dynSize = cgl_textureSize_sampler2D"
@@ -8652,8 +8746,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "int2 texSize = cgl_textureSize_sampler2D"
@@ -8672,8 +8766,9 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "accum = cgl_float4_add(accum, cgl_surf2Dread<float4>"
-            "(fixedImages[fixedSlot], pixel.x * sizeof(float4), pixel.y));" in hip_code
+            "accum = cgl_float4_add(accum, cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImages[fixedSlot], pixel.x * sizeof(ushort4), pixel.y)));"
+            in hip_code
         )
         assert (
             "int2 fixedTexSize = cgl_textureSize_sampler2D"
@@ -8759,12 +8854,12 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
-            "surf2Dwrite(loaded, dynImages[layer][slot], "
-            "pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "surf2Dwrite(cgl_rgba16f_element(loaded), dynImages[layer][slot], "
+            "pixel.x * sizeof(ushort4), pixel.y);" in hip_code
         )
         assert (
             "int2 texSize = cgl_textureSize_sampler2D"
@@ -8909,14 +9004,14 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 dynamicColor = cgl_surf2Dread<float4>"
+            "float4 dynamicColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
             "(dynImages[params.layer][params.slot], "
-            "params.pixel.x * sizeof(float4), params.pixel.y);" in hip_code
+            "params.pixel.x * sizeof(ushort4), params.pixel.y));" in hip_code
         )
         assert (
-            "float4 fixedColor = cgl_surf2Dread<float4>"
-            "(fixedImages[params.slot], params.pixel.x * sizeof(float4), "
-            "params.pixel.y);" in hip_code
+            "float4 fixedColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImages[params.slot], params.pixel.x * sizeof(ushort4), "
+            "params.pixel.y));" in hip_code
         )
         assert (
             "int2 dynSize = cgl_textureSize_sampler2D"
@@ -9058,8 +9153,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "result.texSize = cgl_textureSize_sampler2D"
@@ -9071,8 +9166,8 @@ class TestHipCodeGen:
         )
         assert (
             "return SampleResult{tex2D<float4>(dynTex[layer][slot], uv.x, uv.y), "
-            "cgl_surf2Dread<float4>(dynImages[layer][slot], "
-            "pixel.x * sizeof(float4), pixel.y), "
+            "cgl_rgba16f_texel(cgl_surf2Dread<ushort4>(dynImages[layer][slot], "
+            "pixel.x * sizeof(ushort4), pixel.y)), "
             "cgl_textureSize_sampler2D(dynTex_metadata[layer][slot], 0), "
             "cgl_imageSize_image2D(dynImages_metadata[layer][slot])};" in hip_code
         )
@@ -9179,8 +9274,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "envelope.result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "envelope.result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "envelope.result.texSize = cgl_textureSize_sampler2D"
@@ -9196,8 +9291,8 @@ class TestHipCodeGen:
         )
         assert (
             "envelope.bias = cgl_float4_add(tex2D<float4>(dynTex[layer][slot], uv.x, uv.y), "
-            "cgl_surf2Dread<float4>(dynImages[layer][slot], "
-            "pixel.x * sizeof(float4), pixel.y));" in hip_code
+            "cgl_rgba16f_texel(cgl_surf2Dread<ushort4>(dynImages[layer][slot], "
+            "pixel.x * sizeof(ushort4), pixel.y)));" in hip_code
         )
         assert (
             "SampleEnvelope envelope = buildNestedAssigned("
@@ -9307,8 +9402,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "envelope.results[slot].loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "envelope.results[slot].loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "envelope.results[slot].texSize = cgl_textureSize_sampler2D"
@@ -9453,16 +9548,16 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "envelope.result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "envelope.result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "envelope.result.sampled = tex2D<float4>(dynTex[fallback][slot], uv.x, uv.y);"
             in hip_code
         )
         assert (
-            "envelope.result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[fallback][slot], pixel.x * sizeof(float4), pixel.y);"
+            "envelope.result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[fallback][slot], pixel.x * sizeof(ushort4), pixel.y));"
             in hip_code
         )
         assert (
@@ -13141,12 +13236,12 @@ class TestHipCodeGen:
     def test_multiple_functions(self):
         source_code = """
         shader TestShader {
-            vertex {
+            compute {
                 void vertex_main() {
                     int x;
                 }
             }
-            fragment {
+            compute {
                 void fragment_main() {
                     float y;
                 }
@@ -13432,7 +13527,9 @@ class TestHipCodeGen:
         assert "WaveOpNode(" not in hip_code
         assert "Unsupported HIP wave intrinsic" not in hip_code
 
-    def test_direct_shfl_down_sync_lowers_to_guarded_hip_helper(self):
+    def test_direct_shfl_down_sync_lowers_to_a_32_lane_hip_shuffle(self):
+        # CUDA warps are 32 lanes; hipcc 5.7 declares no __shfl_down_sync, and HIP's __shfl_down with width 32
+        # keeps the source lane inside the caller's 32-lane segment of a 32- or 64-lane wavefront.
         source_code = """
         shader HipDirectShuffle {
             compute {
@@ -13447,28 +13544,24 @@ class TestHipCodeGen:
         hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
         assert (
-            "__device__ inline float "
-            "cgl_hip_shfl_down_sync_float(unsigned long long mask, float value, "
-            "int offset)" in hip_code
+            "__device__ inline T cgl_cuda_shfl_down_sync(unsigned int mask, T value, "
+            "unsigned int lane, int width = 32) {" in hip_code
         )
+        assert "    return __shfl_down(value, lane & 31u, width);" in hip_code
         assert (
-            "#if defined(__HIP_DEVICE_COMPILE__) && "
-            "defined(HIP_ENABLE_WARP_SYNC_BUILTINS)" in hip_code
+            "float reduced = cgl_cuda_shfl_down_sync(4294967295u, partial, 16);"
+            in hip_code
         )
-        assert (
-            "float reduced = cgl_hip_shfl_down_sync_float"
-            "(4294967295u, partial, 16);" in hip_code
-        )
+        assert "HIP_ENABLE_WARP_SYNC_BUILTINS" not in hip_code
+        assert "return value;" not in hip_code
 
-    def test_direct_shfl_down_sync_width_lowers_to_guarded_hip_helper(self):
-        # ROCm HIP documents __shfl_down_sync with optional width=warpSize.
-        # Source: https://rocm.docs.amd.com/projects/HIP/en/docs-7.0.1/reference/kernel_language.html#warp-shuffle-functions
+    def test_direct_shfl_down_sync_width_lowers_to_a_32_lane_hip_shuffle(self):
         source_code = """
         shader HipDirectShuffleWidth {
             compute {
                 void main() {
                     uint partial = 7u;
-                    uint reduced = __shfl_down_sync(0xffffffffffffffff, partial, 1, 32);
+                    uint reduced = __shfl_down_sync(0xffffffffu, partial, 1, 16);
                 }
             }
         }
@@ -13477,16 +13570,10 @@ class TestHipCodeGen:
         hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
         assert (
-            "__device__ inline unsigned int "
-            "cgl_hip_shfl_down_sync_width_uint(unsigned long long mask, "
-            "unsigned int value, int offset, int width)" in hip_code
+            "unsigned int reduced = cgl_cuda_shfl_down_sync(4294967295u, partial, 1, 16);"
+            in hip_code
         )
-        assert "return __shfl_down_sync(mask, value, offset, width);" in hip_code
-        assert "(void)width;" in hip_code
-        assert (
-            "unsigned int reduced = cgl_hip_shfl_down_sync_width_uint"
-            "(18446744073709551615, partial, 1, 32);" in hip_code
-        )
+        assert hip_code.count("cgl_cuda_shfl_down_sync(unsigned int mask") == 1
 
     def test_direct_shfl_down_sync_rejects_invalid_arity(self):
         source_code = """
@@ -13503,7 +13590,7 @@ class TestHipCodeGen:
 
         with pytest.raises(
             ValueError,
-            match=r"HIP warp sync builtin __shfl_down_sync requires 3 or 4 "
+            match=r"CUDA warp intrinsic __shfl_down_sync takes 3 or 4 "
             r"arguments, got 2",
         ):
             HipCodeGen().generate(ast)
@@ -13918,7 +14005,8 @@ class TestHipCodeGen:
         assert "VertexInput input;" in hip_code
         assert "VertexOutput output;" in hip_code
 
-    def test_struct_semantics_validate_builtin_types_and_stage_context_for_hip(self):
+    def test_graphics_struct_semantics_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         valid_code = """
         shader HipStructSemantics {
             struct FSOutput {
@@ -13935,12 +14023,6 @@ class TestHipCodeGen:
             }
         }
         """
-        hip_code = HipCodeGen().generate(Parser(Lexer(valid_code).tokens).parse())
-
-        assert "float4 color; // CrossGL semantic: target(1)" in hip_code
-        assert "float depth; // CrossGL semantic: depth(any)" in hip_code
-        assert "float2 uv; // CrossGL semantic: texcoord(0)" in hip_code
-
         invalid_type = """
         shader BadHipStructSemanticType {
             struct FSOutput {
@@ -13948,9 +14030,6 @@ class TestHipCodeGen:
             };
         }
         """
-        with pytest.raises(ValueError, match="gl_FragColor.*vec4-compatible"):
-            HipCodeGen().generate(Parser(Lexer(invalid_type).tokens).parse())
-
         invalid_stage = """
         shader BadHipStructSemanticStage {
             struct FSOutput {
@@ -13965,9 +14044,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_FragColor.*vertex stage"):
-            HipCodeGen().generate(Parser(Lexer(invalid_stage).tokens).parse())
-
         invalid_input_only = """
         shader BadHipStructInputOnlySemantic {
             struct VSOutput {
@@ -13982,10 +14058,17 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_VertexID.*input-only"):
-            HipCodeGen().generate(Parser(Lexer(invalid_input_only).tokens).parse())
+        for source in (
+            valid_code,
+            invalid_stage,
+            invalid_input_only,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
+        with pytest.raises(ValueError, match="gl_FragColor.*vec4-compatible"):
+            HipCodeGen().generate(Parser(Lexer(invalid_type).tokens).parse())
 
-    def test_return_semantics_validate_builtin_types_and_stage_context_for_hip(self):
+    def test_graphics_return_semantics_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         invalid_depth_type = """
         shader BadHipDepthType {
             fragment {
@@ -13995,9 +14078,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_FragDepth.*float type"):
-            HipCodeGen().generate(Parser(Lexer(invalid_depth_type).tokens).parse())
-
         invalid_stage = """
         shader BadHipStage {
             vertex {
@@ -14007,9 +14087,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_FragColor.*vertex stage"):
-            HipCodeGen().generate(Parser(Lexer(invalid_stage).tokens).parse())
-
         invalid_input_only = """
         shader BadHipInputOnlyReturn {
             vertex {
@@ -14019,10 +14096,15 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_VertexID.*input-only"):
-            HipCodeGen().generate(Parser(Lexer(invalid_input_only).tokens).parse())
+        for source in (
+            invalid_depth_type,
+            invalid_stage,
+            invalid_input_only,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-    def test_direct_return_semantics_emit_metadata_for_hip(self, tmp_path):
+    def test_direct_graphics_return_semantics_are_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         color_code = """
         shader HipDirectReturnSemantics {
             vertex {
@@ -14038,13 +14120,6 @@ class TestHipCodeGen:
             }
         }
         """
-        hip_code = HipCodeGen().generate(Parser(Lexer(color_code).tokens).parse())
-
-        assert "// CrossGL return semantic: position" in hip_code
-        assert "__device__ float4 vertexMain()" in hip_code
-        assert "// CrossGL return semantic: target(0)" in hip_code
-        assert "__device__ float4 fragmentMain()" in hip_code
-
         depth_code = """
         shader HipDepthReturnSemantics {
             fragment {
@@ -14054,16 +14129,14 @@ class TestHipCodeGen:
             }
         }
         """
-        depth_hip_code = HipCodeGen().generate(Parser(Lexer(depth_code).tokens).parse())
+        for source in (
+            color_code,
+            depth_code,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
-        assert "// CrossGL return semantic: depth(any)" in depth_hip_code
-        assert "__device__ float depthMain()" in depth_hip_code
-
-        if shutil.which("hipcc") is not None:
-            compile_hip_if_hipcc_available(hip_code, tmp_path)
-            compile_hip_if_hipcc_available(depth_hip_code, tmp_path)
-
-    def test_stage_parameter_semantics_emit_metadata_for_hip(self, tmp_path):
+    def test_graphics_stage_parameter_semantics_are_refused(self, tmp_path):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         vertex_code = """
         shader HipVertexStageParameterSemantics {
             vertex {
@@ -14076,12 +14149,6 @@ class TestHipCodeGen:
             }
         }
         """
-        vertex_hip = HipCodeGen().generate(Parser(Lexer(vertex_code).tokens).parse())
-
-        assert "// CrossGL parameter semantic: vertexId: vertex_id" in vertex_hip
-        assert "// CrossGL parameter semantic: instanceId: instance_id" in vertex_hip
-        assert "__device__ float4 main(unsigned int vertexId" in vertex_hip
-
         fragment_code = """
         shader HipFragmentStageParameterSemantics {
 
@@ -14095,14 +14162,6 @@ class TestHipCodeGen:
             }
         }
         """
-        fragment_hip = HipCodeGen().generate(
-            Parser(Lexer(fragment_code).tokens).parse()
-        )
-
-        assert "// CrossGL parameter semantic: fragCoord: position" in fragment_hip
-        assert "// CrossGL parameter semantic: front: front_facing" in fragment_hip
-        assert "__device__ float4 main(float4 fragCoord, bool front)" in fragment_hip
-
         compute_code = """
         shader HipComputeStageParameterSemantics {
 
@@ -14119,6 +14178,11 @@ class TestHipCodeGen:
             }
         }
         """
+        for source in (
+            vertex_code,
+            fragment_code,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
         compute_hip = HipCodeGen().generate(Parser(Lexer(compute_code).tokens).parse())
 
         assert (
@@ -14144,11 +14208,10 @@ class TestHipCodeGen:
             "threadIdx.y * blockDim.x + threadIdx.x);"
         ) in compute_hip
         if shutil.which("hipcc") is not None:
-            compile_hip_if_hipcc_available(vertex_hip, tmp_path)
-            compile_hip_if_hipcc_available(fragment_hip, tmp_path)
             compile_hip_if_hipcc_available(compute_hip, tmp_path)
 
-    def test_stage_parameter_semantics_validate_builtin_stage_type_for_hip(self):
+    def test_invalid_graphics_stage_parameters_are_refused_as_stages(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         invalid_stage = """
         shader BadHipStageParameterStage {
             fragment {
@@ -14157,9 +14220,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_VertexID.*fragment stage"):
-            HipCodeGen().generate(Parser(Lexer(invalid_stage).tokens).parse())
-
         invalid_type = """
         shader BadHipStageParameterType {
             fragment {
@@ -14168,9 +14228,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="gl_FragCoord.*expected float4 type"):
-            HipCodeGen().generate(Parser(Lexer(invalid_type).tokens).parse())
-
         output_only = """
         shader BadHipStageParameterOutputOnly {
             vertex {
@@ -14179,9 +14236,6 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="SV_Target0.*output-only"):
-            HipCodeGen().generate(Parser(Lexer(output_only).tokens).parse())
-
         duplicate_system_value = """
         shader BadHipStageParameterDuplicate {
             vertex {
@@ -14190,8 +14244,13 @@ class TestHipCodeGen:
             }
         }
         """
-        with pytest.raises(ValueError, match="Duplicate HIP stage parameter semantic"):
-            HipCodeGen().generate(Parser(Lexer(duplicate_system_value).tokens).parse())
+        for source in (
+            invalid_stage,
+            invalid_type,
+            output_only,
+            duplicate_system_value,
+        ):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
     def test_stage_parameter_semantics_thread_position_in_grid(self):
         source_code = """
@@ -14238,7 +14297,8 @@ class TestHipCodeGen:
         assert "gl_WorkGroupID" not in hip_code
         assert "gl_WorkGroupSize" not in hip_code
 
-    def test_vertex_stage_with_position_output(self):
+    def test_vertex_stage_is_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         source_code = """
         shader VertexPositionShader {
             vertex {
@@ -14250,20 +14310,8 @@ class TestHipCodeGen:
             }
         }
         """
-
-        lexer = Lexer(source_code)
-        parser = Parser(lexer.tokens)
-        ast = parser.parse()
-
-        hip_code = HipCodeGen().generate(ast)
-
-        assert "__device__ void main()" in hip_code
-        assert "float4 position = make_float4(1.0f, 2.0f, 3.0f, 1.0f);" in hip_code
-        assert "float3 normal = make_float3(0.0f, 1.0f, 0.0f);" in hip_code
-        assert "float2 uv = make_float2(0.5f, 0.5f);" in hip_code
-        assert "vec4" not in hip_code
-        assert "vec3" not in hip_code
-        assert "vec2(" not in hip_code
+        for source in (source_code,):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
     def test_texture_sampling_with_cubemap_and_1d_types(self):
         source_code = """
@@ -14456,7 +14504,8 @@ class TestHipCodeGen:
         assert "float mass;" in hip_code
         assert "__global__" not in hip_code
 
-    def test_invalid_mixed_stage_vertex_and_compute_still_generates(self):
+    def test_mixed_vertex_and_compute_stages_are_refused(self):
+        """HIP has no graphics or ray-tracing pipeline, so each program is refused."""
         source_code = """
         shader MixedStageShader {
             vertex {
@@ -14471,18 +14520,8 @@ class TestHipCodeGen:
             }
         }
         """
-
-        lexer = Lexer(source_code)
-        parser = Parser(lexer.tokens)
-        ast = parser.parse()
-
-        codegen = HipCodeGen()
-        hip_code = codegen.generate(ast)
-
-        assert "__device__" in hip_code
-        assert "__global__" in hip_code
-        assert "int a = 1;" in hip_code
-        assert "int b = 2;" in hip_code
+        for source in (source_code,):
+            assert_kernel_only_refusal(HipCodeGen, source)
 
     def test_match_literals_without_wildcard_emits_no_default(self):
         source_code = """
@@ -15018,3 +15057,32 @@ def test_hip_const_match_expression_local_stays_assignable():
     assert "int value;" in hip_code
     assert "value = 10;" in hip_code
     assert "value = -1;" in hip_code
+
+
+def test_hip_cbuffer_vector_member_uses_vector_helpers(tmp_path):
+    source_code = """
+    shader P {
+        buffer float* outp;
+        cbuffer Params {
+            vec3 scale;
+        };
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                vec3 v = vec3(outp[i]);
+                vec3 a = v - scale / 2.0;
+                outp[i] = a.x + dot(scale, v);
+            }
+        }
+    }
+    """
+
+    ast = Parser(Lexer(source_code).tokens).parse()
+    hip_code = HipCodeGen().generate(ast)
+
+    assert "__constant__ float3 scale;" in hip_code
+    assert "cgl_float3_sub(v, cgl_float3_div_scalar(scale, 2.0f))" in hip_code
+    assert "cgl_float3_sub_scalar" not in hip_code
+    assert "cgl_float3_dot(scale, v)" in hip_code
+    compile_hip_if_hipcc_available(hip_code, tmp_path)

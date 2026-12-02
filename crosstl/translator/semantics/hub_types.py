@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 
 from .. import ast as A
+from ..float_limit_constants import float_limit_constant
+from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -170,8 +172,29 @@ _SAME_AS_ARGUMENTS = frozenset(
         "reversebits",
         "bitfieldReverse",
         "roundEven",
+        "asin",
+        "acos",
+        "sinh",
+        "cosh",
+        "tanh",
+        "asinh",
+        "acosh",
+        "atanh",
+        "exp10",
+        "log10",
+        "degrees",
+        "radians",
+        "step",
+        "smoothstep",
+        "sinpi",
+        "cospi",
+        "fdim",
+        "nextafter",
+        "copysign",
     }
 )
+# Calls whose result has the first operand's type: ldexp(x, exponent) and frexp(x, out exponent).
+_SAME_AS_FIRST = frozenset({"ldexp", "frexp"})
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -362,6 +385,9 @@ class TypeScope:
             if declared is not None:
                 return type_from_node(declared)
             if not self.is_declared(expr.name):
+                if float_limit_constant(expr.name) is not None:
+                    # INFINITY, NAN, FLT_MAX, ...: binary32 constants of the source environments.
+                    return FLOAT32
                 return _BUILTIN_VARIABLES.get(expr.name)
             return None
         if isinstance(expr, A.BinaryOpNode):
@@ -456,6 +482,11 @@ class TypeScope:
         direct = type_from_name(name)
         if direct is not None:
             return direct
+        if name in WORKGROUP_COLLECTIVES and name not in self.functions:
+            # A workgroup vote is a bool; every other collective has its first operand's type.
+            if name in WORKGROUP_VOTES:
+                return BOOL
+            return self.infer(arguments[0]) if arguments else None
         if name in ("and", "or") and name not in self.functions:
             lanes = [value.lanes for value in map(self.infer, arguments) if value]
             return BOOL.with_lanes(max(lanes, default=1))
@@ -473,11 +504,18 @@ class TypeScope:
             return first.scalar if first is not None else None
         if name == "dot":
             return first.scalar if first is not None else None
+        if name in _SAME_AS_FIRST and name not in self.functions:
+            return first
+        if name == "ilogb" and name not in self.functions:
+            return INT32.with_lanes(lanes)
         if name in _SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name == "textureSamplePosition" and name not in self.functions:
+            # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
+            return FLOAT32.with_lanes(2)
         texel = self._infer_texel_call(name, arguments)
         if texel is not None:
             return texel
@@ -526,6 +564,7 @@ def is_pure_callee(name: str) -> bool:
         or name in ("asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint")
         or name in ("intBitsToFloat", "uintBitsToFloat", "dot", "length", "distance")
         or name in _SAME_AS_ARGUMENTS
+        or name in ("ldexp", "ilogb")
     )
 
 

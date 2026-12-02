@@ -1,6 +1,6 @@
-"""The dialect of each language a probe can be written in. GLSL, Metal, WGSL and WebGL are here. HLSL and Slang are
-in :mod:`.hlsl`, CUDA, HIP, Mojo and Rust in :mod:`.kernels`, OpenCL C in :mod:`.opencl` and CrossGL in
-:mod:`.crossgl`."""
+"""The dialect of each language a probe can be written in. GLSL, GLSL ES, Metal, WGSL and WebGL are here. HLSL and
+Slang are in :mod:`.hlsl`, CUDA, HIP and Mojo in :mod:`.kernels`, Rust in :mod:`.rust`, OpenCL C in :mod:`.opencl` and
+CrossGL in :mod:`.crossgl`."""
 
 from __future__ import annotations
 
@@ -8,9 +8,13 @@ from .crossgl import DIALECT as CROSSGL
 from .crossgl import ES_DIALECT as CROSSGL_ES
 from .dialect import UNIFORM_ARRAY_LENGTH, Buffer, Dialect, ProbeError, uniform_read
 from .hlsl import HLSL, Slang
-from .kernels import CUDA, HIP, Mojo, Rust
+from .kernels import CUDA, HIP, Mojo
 from .model import Type
 from .opencl import OpenCL
+from .rust import Rust
+from .templates.gles import PRECISION as ES_PRECISION
+from .templates.gles import VERSION as ES_VERSION
+from .templates.gles import with_precisions
 
 
 class GLSL(Dialect):
@@ -18,10 +22,19 @@ class GLSL(Dialect):
     suffix = ".comp"
     fragment_suffix = ".frag"
     geometry_suffix = ".geom"
+    version = "#version 460"
+    # Default precision statements, which follow the extensions a probe enables.
+    precision: tuple[str, ...] = ()
+
+    def _head(self, parts: dict) -> list[str]:
+        return [self.version, *parts.get("prelude", ()), *self.precision]
 
     def _globals(self, buffers: list[Buffer], parts: dict) -> list[str]:
+        read_only = parts.get("read_only", ())
         lines = [
-            f"layout(std430, binding = {binding}) buffer B{binding} {{ {kind} {name}[]; }};"
+            f"layout(std430, binding = {binding}) "
+            + ("readonly " if name in read_only else "")
+            + f"buffer B{binding} {{ {kind} {name}[]; }};"
             for binding, (kind, name) in enumerate(buffers)
         ]
         return lines + list(parts.get("declarations", ()))
@@ -33,13 +46,14 @@ class GLSL(Dialect):
         return f"layout({layout}) uniform {spelling} {name};"
 
     def enable(self, extension: str) -> list[str]:
-        return [f"#extension {extension} : require"]
+        # A feature may need several extensions, separated by spaces: subgroupQuadAll needs
+        # GL_KHR_shader_subgroup_vote and GL_EXT_shader_quad_control.
+        return [f"#extension {name} : require" for name in extension.split()]
 
     def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lanes = parts.get("lanes", 1)
         lines = [
-            "#version 460",
-            *parts.get("prelude", ()),
+            *self._head(parts),
             f"layout(local_size_x = {lanes}, local_size_y = 1, local_size_z = 1) in;",
             *self._globals(buffers, parts),
         ]
@@ -49,8 +63,7 @@ class GLSL(Dialect):
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lines = [
-            "#version 460",
-            *parts.get("prelude", ()),
+            *self._head(parts),
             *self._globals(buffers, parts),
             *(
                 f"layout(location = {location}) in {kind} {name};"
@@ -65,8 +78,7 @@ class GLSL(Dialect):
 
     def geometry(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lines = [
-            "#version 460",
-            *parts.get("prelude", ()),
+            *self._head(parts),
             "layout(points) in;",
             "layout(points, max_vertices = 1) out;",
             *self._globals(buffers, parts),
@@ -75,6 +87,37 @@ class GLSL(Dialect):
         ]
         lines += [f"    {line}" for line in body]
         return "\n".join(lines + ["}"]) + "\n"
+
+
+class GLES(GLSL):
+    """GLSL ES 3.20, the shading language of OpenGL ES 3.2. A probe is GLSL's under its version, with the default
+    precision of floats and integers declared, since a fragment shader has none for floats, and with a precision on
+    every opaque uniform, since most opaque types have no default (GLSL ES 3.20, section 4.7.4).
+    """
+
+    language = "gles"
+    version = ES_VERSION
+    precision = ES_PRECISION
+
+    def scalar(self, scalar: str) -> str:
+        if scalar == "double":
+            raise ProbeError("GLSL ES 3.20 has no double type")
+        return super().scalar(scalar)
+
+    def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
+        return with_precisions(super().kernel(buffers, body, **parts))
+
+    def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
+        return with_precisions(super().fragment(buffers, body, **parts))
+
+    def geometry(self, buffers: list[Buffer], body: list[str], **parts) -> str:
+        return with_precisions(super().geometry(buffers, body, **parts))
+
+    def uniform(self, spelling: str, name: str, binding: int, qualifier: str) -> str:
+        layout = (
+            f"{qualifier}, binding = {binding}" if qualifier else f"binding = {binding}"
+        )
+        return f"layout({layout}) uniform highp {spelling} {name};"
 
 
 class Metal(Dialect):
@@ -141,9 +184,11 @@ class Metal(Dialect):
             raise ProbeError(f"Metal has no {scalar} matrices")
         return f"{scalar}{columns}x{rows}"
 
-    def _params(self, buffers: list[Buffer]) -> list[str]:
+    def _params(self, buffers: list[Buffer], parts: dict) -> list[str]:
+        read_only = parts.get("read_only", ())
         return [
-            f"device {kind}* {name} [[buffer({binding})]]"
+            ("const " if name in read_only else "")
+            + f"device {kind}* {name} [[buffer({binding})]]"
             for binding, (kind, name) in enumerate(buffers)
         ]
 
@@ -157,7 +202,7 @@ class Metal(Dialect):
         ]
 
     def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
-        params = self._params(buffers)
+        params = self._params(buffers, parts)
         params.append("uint3 id [[thread_position_in_grid]]")
         params += parts.get("params", ())
         lines = [
@@ -169,7 +214,7 @@ class Metal(Dialect):
         return "\n".join(lines + ["}"]) + "\n"
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
-        params = [*self._params(buffers), *parts.get("params", ())]
+        params = [*self._params(buffers, parts), *parts.get("params", ())]
         lines = [
             *self._head(parts),
             f"fragment float4 probe({', '.join(params)}) {{",
@@ -225,6 +270,16 @@ class WGSL(Dialect):
     def buffer_element(self, kind: Type, atomic: bool) -> str:
         return f"atomic<{self.type(kind)}>" if atomic else self.type(kind)
 
+    def enable(self, extension: str) -> list[str]:
+        lines = [f"enable {extension};"]
+        if extension == "subgroups":
+            # A subgroup built-in computes over the active invocations wherever it is called, as the other
+            # languages' do, and the probes of reductions call it with some invocations inactive. So the probe turns
+            # off the subgroup_uniformity diagnostic (WGSL, "Filterable Triggering Rules"), whose default severity,
+            # error, requires subgroup-uniform control flow and lane arguments.
+            lines.append("diagnostic(off, subgroup_uniformity);")
+        return lines
+
     def keep(self, atomic: bool) -> str:
         # An atomic buffer element can only be used through atomic built-in functions.
         return "" if atomic else self.store("outp[i]")
@@ -234,9 +289,12 @@ class WGSL(Dialect):
         return f"_ = {expression};"
 
     def _globals(self, buffers: list[Buffer], parts: dict) -> list[str]:
+        read_only = parts.get("read_only", ())
         lines = list(parts.get("prelude", ()))
         lines += [
-            f"@group(0) @binding({binding}) var<storage, read_write> {name}: array<{kind}>;"
+            f"@group(0) @binding({binding}) var<storage, "
+            + ("read" if name in read_only else "read_write")
+            + f"> {name}: array<{kind}>;"
             for binding, (kind, name) in enumerate(buffers)
         ]
         return lines + list(parts.get("declarations", ()))
@@ -319,6 +377,7 @@ DIALECTS: dict[str, Dialect] = {
     for d in (
         CROSSGL,
         CUDA(),
+        GLES(),
         GLSL(),
         HIP(),
         HLSL(),

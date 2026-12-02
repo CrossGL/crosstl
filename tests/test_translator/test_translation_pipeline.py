@@ -12,9 +12,11 @@ import crosstl.translator
 import crosstl.translator.codegen as codegen
 from crosstl.project import translate_project
 from crosstl.translator.ast import ShaderStage
+from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
 )
+from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
     SourceSpec,
@@ -161,6 +163,18 @@ WEBGL_NATIVE_COMPUTE_SOURCE_DIAGNOSTICS = frozenset({"cuda", "hip", "opencl", "v
 WEBGL_NATIVE_COMPUTE_EXTENSION_ALIAS_DIAGNOSTICS = frozenset(
     {"cuda_header", "cuda_long", "opencl_long"}
 )
+# CUDA and HIP declare only __global__ kernels, so graphics entry points are refused there.
+KERNEL_ONLY_TARGETS = ("cuda", "hip")
+KERNEL_ONLY_GRAPHICS_SOURCE_STAGES = {
+    "directx": "fragment",
+    "metal": "fragment",
+    "opengl": "fragment",
+    "slang": "fragment",
+}
+KERNEL_ONLY_GRAPHICS_EXTENSION_ALIAS_STAGES = {
+    "metal_msl": "fragment",
+    "slang_header": "fragment",
+}
 NATIVE_SOURCE_TO_TARGET_PIPELINE_CASES = tuple(
     (source_name, target_backend)
     for source_name in sorted(NATIVE_SOURCE_SNIPPETS)
@@ -168,6 +182,10 @@ NATIVE_SOURCE_TO_TARGET_PIPELINE_CASES = tuple(
     if not (
         target_backend == "webgl"
         and source_name in WEBGL_NATIVE_COMPUTE_SOURCE_DIAGNOSTICS
+    )
+    and not (
+        target_backend in KERNEL_ONLY_TARGETS
+        and source_name in KERNEL_ONLY_GRAPHICS_SOURCE_STAGES
     )
 )
 NATIVE_SOURCE_EXTENSION_ALIAS_TO_TARGET_PIPELINE_CASES = tuple(
@@ -177,6 +195,10 @@ NATIVE_SOURCE_EXTENSION_ALIAS_TO_TARGET_PIPELINE_CASES = tuple(
     if not (
         target_backend == "webgl"
         and alias_name in WEBGL_NATIVE_COMPUTE_EXTENSION_ALIAS_DIAGNOSTICS
+    )
+    and not (
+        target_backend in KERNEL_ONLY_TARGETS
+        and alias_name in KERNEL_ONLY_GRAPHICS_EXTENSION_ALIAS_STAGES
     )
 )
 
@@ -718,8 +740,9 @@ def test_hip_bit_extract_kernel_body_survives_metal_and_spirv_targets(tmp_path):
     _assert_generated_output_is_usable(metal)
     assert "device uint* d_output [[buffer(0)]]" in metal
     assert "const device uint* d_input [[buffer(1)]]" in metal
-    assert "constant uint& size [[buffer(2)]]" in metal
-    assert "for (uint i = offset; i < size; i += stride)" in metal
+    # HIP's size_t is 64 bits wide, so the size, offset and loop index stay 64-bit.
+    assert "constant uint64_t& size [[buffer(2)]]" in metal
+    assert "for (uint64_t i = offset; i < size; i += stride)" in metal
     assert "d_output[i] = d_input[i] >> 8 & 15u;" in metal
 
     _assert_generated_output_is_usable(spirv)
@@ -1422,19 +1445,32 @@ def test_metal_multi_entry_resource_names_are_scoped_for_opengl(tmp_path):
         """,
     )
 
-    generated = crosstl.translate(
-        str(source_path), backend="opengl", format_output=False
+    # One GLSL compilation unit has one compute main, so the whole file is refused and each entry is its own
+    # artifact, with its own resources.
+    with pytest.raises(OpenGLRepeatedStageEntryError) as refusal:
+        crosstl.translate(str(source_path), backend="opengl", format_output=False)
+    assert refusal.value.stage_entries == (
+        ("compute", "read_kernel"),
+        ("compute", "write_kernel"),
     )
-
-    _assert_generated_output_is_usable(generated)
-    assert "readonly buffer CBuffer { float C[]; };" in generated
-    assert "readonly buffer inpBuffer { float inp[]; };" in generated
-    assert "buffer write_kernel_CBuffer { uint write_kernel_C[]; };" in generated
-    assert "buffer write_kernel_inpBuffer { uint write_kernel_inp[]; };" in generated
-    assert "float v = (C[index] + inp[index]);" in generated
-    assert "write_kernel_C[index] = write_kernel_inp[index];" in generated
-    assert "buffer CBuffer { uint C[]; };" not in generated
-    assert "Conflicting OpenGL resource declaration" not in generated
+    artifacts = crosstl.translate_entries(
+        str(source_path), "opengl", ["read_kernel", "write_kernel"], format_output=False
+    )
+    assert list(artifacts) == ["read_kernel", "write_kernel"]
+    for name, generated in artifacts.items():
+        _assert_generated_output_is_usable(generated)
+        assert generated.count("void main()") == 1
+        assert generated == crosstl.translate(
+            str(source_path), backend="opengl", format_output=False, entry_point=name
+        )
+    read, write = artifacts["read_kernel"], artifacts["write_kernel"]
+    assert "float v = (C[index] + inp[index]);" in read
+    assert "uint C[]" not in read and "float C[]" not in write
+    assert (
+        "C[index] = inp[index];" in write
+        and "float" not in write.split("void main()")[1]
+    )
+    assert "Conflicting OpenGL resource declaration" not in read + write
 
 
 def test_slang_non_main_compute_entry_lowers_dispatch_id_to_opengl(tmp_path):
@@ -1577,6 +1613,143 @@ def test_spirv_assembly_vertex_position_output_lowers_to_wgsl(tmp_path):
     assert_spirv_position_output_wgsl_contract(generated)
 
 
+# Importers such as Vulkan GLSL emit a void ``main`` that writes gl_Position
+# directly, with no output variable. WGSL has no writable position global, so
+# the write is lowered to a @builtin(position) field of a synthesized output
+# struct, whatever shape the reference takes.
+_VULKAN_POSITION_WRITE_CASES = {
+    "whole_write": (
+        """
+        #version 450
+        layout(location = 0) in vec3 pos;
+        layout(set = 0, binding = 0) uniform U { mat4 mvp; } u;
+        void main() { gl_Position = u.mvp * vec4(pos, 1.0); }
+    """
+    ),
+    "component_write": (
+        """
+        #version 450
+        layout(location = 0) in vec3 pos;
+        void main() {
+            gl_Position = vec4(pos, 1.0);
+            gl_Position.y = -gl_Position.y;
+        }
+    """
+    ),
+    "read_back": (
+        """
+        #version 450
+        layout(location = 0) in vec3 pos;
+        layout(location = 0) out float depth;
+        void main() {
+            gl_Position = vec4(pos, 1.0);
+            depth = gl_Position.z / gl_Position.w;
+        }
+    """
+    ),
+    "early_return": (
+        """
+        #version 450
+        layout(location = 0) in vec3 pos;
+        void main() {
+            if (pos.x > 0.0) {
+                gl_Position = vec4(1.0);
+                return;
+            }
+            gl_Position = vec4(pos, 1.0);
+        }
+    """
+    ),
+    "switch_return": (
+        """
+        #version 450
+        layout(location = 0) in vec3 pos;
+        layout(location = 1) in int mode;
+        void main() {
+            gl_Position = vec4(pos, 1.0);
+            switch (mode) {
+                case 0:
+                    gl_Position.x = 0.0;
+                    return;
+                default:
+                    break;
+            }
+            gl_Position.y = 1.0;
+        }
+    """
+    ),
+}
+
+
+def _assert_vertex_position_builtin_wgsl_contract(generated):
+    _assert_generated_output_is_usable(generated)
+    assert "struct VertexOutput {" in generated
+    assert "@builtin(position) position: vec4<f32>," in generated
+    # The entry point returns the synthesized struct. It may take a
+    # VertexInput parameter when the shader declares stage inputs, so match
+    # the signature without pinning the parameter list.
+    assert "fn vertex_main(" in generated
+    assert "-> VertexOutput" in generated
+    assert "output.position = " in generated
+    assert "return output;" in generated
+    # The position builtin must not leak as an undefined WGSL identifier.
+    assert "gl_Position" not in generated
+
+
+@pytest.mark.parametrize("case", sorted(_VULKAN_POSITION_WRITE_CASES))
+def test_vulkan_vertex_gl_position_write_lowers_to_wgsl_output(tmp_path, case):
+    source = textwrap.dedent(_VULKAN_POSITION_WRITE_CASES[case]).strip()
+    source_path = _write_source(tmp_path, f"{case}.vert", source)
+
+    generated = crosstl.translate(
+        str(source_path),
+        backend="wgsl",
+        source_backend="vulkan",
+        format_output=False,
+    )
+
+    _assert_vertex_position_builtin_wgsl_contract(generated)
+
+
+# The position builtin is lowered to the stage output. A vertex output
+# builtin with no WGSL modelling on this path, such as gl_PointSize, is
+# rejected with a typed error naming it rather than silently emitted as an
+# undefined identifier.
+_VULKAN_UNSUPPORTED_BUILTIN_CASES = {
+    "point_size": (
+        """
+        #version 450
+        layout(location = 0) in vec3 pos;
+        void main() {
+            gl_Position = vec4(pos, 1.0);
+            gl_PointSize = 2.0;
+        }
+        """,
+        "gl_PointSize",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_VULKAN_UNSUPPORTED_BUILTIN_CASES))
+def test_vulkan_vertex_unsupported_builtin_is_refused(tmp_path, case):
+    source_text, builtin = _VULKAN_UNSUPPORTED_BUILTIN_CASES[case]
+    source = textwrap.dedent(source_text).strip()
+    source_path = _write_source(tmp_path, f"{case}.vert", source)
+
+    with pytest.raises(ValueError) as excinfo:
+        crosstl.translate(
+            str(source_path),
+            backend="wgsl",
+            source_backend="vulkan",
+            format_output=False,
+        )
+
+    message = str(excinfo.value)
+    assert builtin in message
+    # The position builtin stays supported; it is not named among the refused.
+    assert "gl_Position" not in message
+
+
 @pytest.mark.parametrize(
     ("filename", "source", "stage", "expected_crossgl"),
     (
@@ -1649,9 +1822,8 @@ UNSUPPORTED_SOURCE_EXTENSION_DIAGNOSTICS = {
     "shader.spirv": "Binary SPIR-V input files",
     "shader.air": "Compiled Metal artifacts",
     "shader.metallib": "Compiled Metal artifacts",
-    "shader.wgsl": "WGSL/WebGPU source files",
-    "shader.wesl": "WGSL/WebGPU source files",
-    "shader.wgsl.json": "WGSL/WebGPU source files",
+    "shader.wesl": "provide the WGSL module (.wgsl) itself",
+    "shader.wgsl.json": "provide the WGSL module (.wgsl) itself",
     "shader.spv.json": "Binary SPIR-V input files",
     "shader.metallib.json": "Compiled Metal artifacts",
     "shader.dxil.json": "Compiled DirectX shader binaries",
@@ -2266,6 +2438,46 @@ def test_native_compute_extension_aliases_report_webgl_diagnostics(
         match="WebGL target does not support shader stage\\(s\\): compute",
     ):
         crosstl.translate(str(source_path), backend="webgl", format_output=False)
+
+
+def _assert_kernel_only_refusal(source_path, target_backend, stages):
+    with pytest.raises(StageUnsupportedError) as raised:
+        crosstl.translate(
+            str(source_path),
+            backend=target_backend,
+            format_output=False,
+            source_options=_host_size_options(source_path.name),
+        )
+    assert raised.value.code == f"project.translate.{target_backend}-stage-unsupported"
+    assert f"does not support shader stage(s): {stages}" in str(raised.value)
+
+
+@pytest.mark.parametrize("target_backend", KERNEL_ONLY_TARGETS)
+@pytest.mark.parametrize("source_name", sorted(KERNEL_ONLY_GRAPHICS_SOURCE_STAGES))
+def test_native_graphics_sources_are_refused_on_kernel_only_targets(
+    tmp_path, source_name, target_backend
+):
+    filename, source = NATIVE_SOURCE_SNIPPETS[source_name]
+    _assert_kernel_only_refusal(
+        _write_source(tmp_path, filename, source),
+        target_backend,
+        KERNEL_ONLY_GRAPHICS_SOURCE_STAGES[source_name],
+    )
+
+
+@pytest.mark.parametrize("target_backend", KERNEL_ONLY_TARGETS)
+@pytest.mark.parametrize(
+    "alias_name", sorted(KERNEL_ONLY_GRAPHICS_EXTENSION_ALIAS_STAGES)
+)
+def test_native_graphics_extension_aliases_are_refused_on_kernel_only_targets(
+    tmp_path, alias_name, target_backend
+):
+    filename, source = NATIVE_SOURCE_EXTENSION_ALIAS_SNIPPETS[alias_name]
+    _assert_kernel_only_refusal(
+        _write_source(tmp_path, filename, source),
+        target_backend,
+        KERNEL_ONLY_GRAPHICS_EXTENSION_ALIAS_STAGES[alias_name],
+    )
 
 
 def test_metal_template_placeholder_scan_ignores_comments():

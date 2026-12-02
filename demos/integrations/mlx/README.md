@@ -503,31 +503,31 @@ python -m pytest -q -n auto demos/integrations/mlx/tests/kernels/test_current_st
 
 ### Full-Entry Attention Execution
 
-`tests/kernels/test_current_attention.py` translates seventeen configurations
-of unchanged entries of `steel_attention.metal` at commit
-`9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8`. The float32 float-mask entries cover
-head dimensions 64, 72, 80, 96, 128 and 256 and the asymmetric query and value
-head dimensions (96, 64)
-(`steel_attention_float32_bq32_bk32_bd64_bv64_wm4_wn1_maskfloat32`, its `bd72`,
-`bd80`, `bd96_bv64` counterparts,
-`steel_attention_float32_bq32_bk16_bd128_bv128_wm4_wn1_maskfloat32` and
-`steel_attention_float32_bq32_bk16_bd256_bv256_wm4_wn2_maskfloat32`).
-The float16 and bfloat16 float-mask entries cover head dimension 64. The
-boolean-mask (`maskbool_`) entries cover float32 at 64 and 256, float16 at 96
-and 128 and bfloat16 at 80. Head dimension 256 uses the `wm4_wn2` entries:
-two simdgroups per query row each multiply half of the head dimension and add
+`tests/kernels/test_current_attention.py` translates 38 of the 52 entries of
+`steel_attention.metal` at commit
+`9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8`, unchanged: every `wm4_wn1` entry
+with head dimensions 64, 72, 80, 96 and 128 or the asymmetric query and value
+head dimensions (96, 64), for float32, float16 and bfloat16 and for float and
+boolean (`maskbool_`) masks, and the float32 `wm4_wn2` entries of head
+dimension 256
+(`steel_attention_float32_bq32_bk16_bd256_bv256_wm4_wn2_maskfloat32` and its
+`maskbool_` counterpart). Each entry takes the key block the host selects, 32
+below head dimension 128 and 16 from it. In the `wm4_wn2` entries, two
+simdgroups per query row each multiply half of the head dimension and add
 their partial scores through the K/V tile reinterpreted as float32. Each entry
-is dispatched through the native Metal, DirectX or OpenGL loader. These
-thirteen freeze the six function constants to the aligned, masked
-configuration. Four more freeze other sets the host selects: unaligned
+is dispatched through the native Metal, DirectX or OpenGL loader. All 38
+freeze the six function constants to the aligned, masked configuration. Four
+more configurations freeze other sets the host selects: unaligned
 sequences with attention sinks (float32 float mask at 64, float16 boolean mask
 at 128), an unaligned causal mask with the logsumexp (float32 at 80) and an
 aligned causal mask with sinks and the logsumexp (bfloat16 at 64). The host
-returns the logsumexp only without an array mask. Not yet covered: head
+returns the logsumexp only without an array mask. Not yet covered (the gate's
+`NOT_COVERED` lists them): the six entries of head
 dimension 192, whose 16-bit tiles the OpenGL and bfloat16 DirectX outputs
-widen past the 32 KiB workgroup limit (#2307), and the float16 and bfloat16
-`wn2` entries, which multiply a float32 score tile by a 16-bit value tile
-(#2306). `AttnParams` and
+widen past the 32 KiB workgroup limit (#2307), and the eight float16 and
+bfloat16 `wn2` entries, which add their partial scores through a float32 view
+of the 16-bit K/V tile; DirectX and OpenGL refuse that view (#4823).
+`AttnParams` and
 `AttnMaskParams` are filled as
 `scaled_dot_product_attention.cpp` fills them, and the grid is the upstream
 `(NQ, H, B)` grid of `(32, 4, WN)` threadgroups.
@@ -3649,8 +3649,22 @@ The current harness verifies:
   must emit with zero diagnostics and compile for OpenGL/SPIR-V 1.3 before
   `spirv-val`. Their project configuration supplies 24 source-qualified
   index-range assertions, and the portability report must reproduce the exact
-  assertion count and content. The other five sources must produce the same
-  exact fail-closed workgroup-size diagnostic and no target file. This is native
+  assertion count and content. The other five sources run as a second project
+  with 28 source-qualified index-range assertions. Each of their 94 kernels gets
+  its own artifact. The 14 looped kernels of `logsumexp.metal`, `rms_norm.metal`
+  and `softmax.metal`, which MLX dispatches with
+  `[maxTotalThreadsPerThreadgroup, 1, 1]`, receive that dispatch as 1024 threads
+  through `project.entry_workgroup_size_rules`. 1024 is the size the parity
+  suites use on Apple GPUs, and OpenGL 4.3 guarantees it for
+  `GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS`. The block kernels keep the
+  host-chosen size. 55 kernels translate and pass the same validators. The 39
+  that still consume an unconfigured `threads_per_threadgroup` (24 `arg_reduce`
+  and 15 attention kernels) produce the exact fail-closed workgroup-size
+  diagnostic and no target file. The translated kernels use hardware subgroups
+  and size their threadgroup partials for 32-lane SIMD groups, so they compute
+  the source result only on devices whose subgroup width is 32, which the
+  runtime contracts below check before dispatch
+  ([#4707](https://github.com/CrossGL/crosstl/issues/4707)). This is native
   artifact validation only; the gate does not run the kernels or establish
   runtime parity;
 - a separate bounded OpenGL dispatch-contract proof for the actual pinned
@@ -3833,6 +3847,17 @@ Clone MLX and check out the pinned revision:
 ```bash
 git clone https://github.com/ml-explore/mlx.git /tmp/mlx
 git -C /tmp/mlx checkout 4367c73b60541ddd5a266ce4644fd93d20223b6e
+```
+
+CI jobs check MLX out with `fetch_upstream.py` instead, which also works
+locally. It makes one shallow fetch of the full 40-digit commit, retries a
+failed attempt from an empty directory up to four times (waiting 15, 30 and
+60 s), and then fails unless `core.autocrlf` is off, `HEAD` is that commit and
+the tree is clean. `--sparse` limits the tree to the named directories:
+
+```bash
+python -m demos.integrations.mlx.fetch_upstream /tmp/mlx \
+  4367c73b60541ddd5a266ce4644fd93d20223b6e --sparse mlx/backend/metal/kernels
 ```
 
 Run the project-porting harness from the CrossTL repository:
@@ -5107,8 +5132,27 @@ inclusive bounds `[0, 2147483647]`. The expressions are `offset + i`, `a_idx`,
 `batch_idx * offset_stride`, `freq_stride * pos.x`, `in_index_1`, `in_index_2`,
 `out_index_1`, and `out_index_2` for `rope.metal`; and `offset + i`, `a_idx`,
 `b_idx`, `c_idx`, `bidx`, `cidx`, `out_idx`, `out_idx++`, `idx.x`, `idx.y`, and
-`idx.z` for `ternary.metal`. These records are explicit MLX host/runtime
-portability preconditions for OpenGL. They are not inferred guarantees, CrossTL
+`idx.z` for `ternary.metal`. The dynamic-workgroup frontier supplies 28 more,
+with the same bounds: `gid * uint64(axis_size) + lid * 4`, `in_ + i`,
+`gid * uint64(axis_size)`, and `in_ + offset + i` for `logsumexp.metal`;
+`gid * uint64(axis_size) + lid * RMS_N_READS`, `x + i`, `g + i`, `out_ + i`,
+`gx + i`, `gw + i`, `i + r`, `r + i`, `x + i + r`, `x + r + i`, `out_ + r + i`,
+`g + i + r`, `gx + i + r`, and `gw + i + r` for `rms_norm.metal`; the key and
+value rebases
+`kv_head_idx * k_head_stride + simd_gid * k_seq_stride + simd_lid * qk_per_thread`
+and
+`kv_head_idx * v_head_stride + simd_gid * v_seq_stride + simd_lid * v_per_thread`,
+`keys + j`, and `values + j` for `scaled_dot_product_attention.metal`; and
+`gid * uint64(axis_size) + lid * SOFTMAX_N_READS`, `in_ + i`, `out_ + i`,
+`gid * uint64(axis_size)`, `in_ + offset + i`, and `out_ + offset + i` for
+`softmax.metal`. Without them, OpenGL refuses 43 of those kernels: it indexes
+storage with `int`, and their `uint64_t` row and head offsets have no proven
+32-bit range. The looped row kernels rebase to the row start
+`gid * uint64(axis_size)` and walk the row with an `offset` or `r` stride, so
+their complete keys name the same element index and the relative `i + r` stays
+below `axis_size`. MLX dispatches these kernels over contiguous arrays, so each
+offset is an element index into one array. These records are explicit MLX
+host/runtime portability preconditions for OpenGL. They are not inferred guarantees, CrossTL
 does not enforce them at runtime, and they do not establish runtime integration
 or numerical parity.
 The eight-source OpenGL/SPIR-V gate includes `rms_norm.metal`, `rope.metal`, and

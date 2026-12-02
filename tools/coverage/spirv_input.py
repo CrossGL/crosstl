@@ -30,7 +30,7 @@ from __future__ import annotations
 import dataclasses
 import re
 
-from . import constructs, execution, lowering, probes, semantic, validators
+from . import constructs, lowering, probes, semantic, validators
 from .dialect import ProbeError
 from .features.spirv import NAN_AWARE, is_core
 from .model import Feature, Param, Signature, Type
@@ -128,10 +128,13 @@ def source_language(feature: Feature) -> str:
     return "glsl"
 
 
-def _lowered(feature: Feature, language: str) -> tuple[str, probes.Probe]:
-    """The disassembled SPIR-V of ``feature``'s probe in ``language``, and the probe; raises :class:`ProbeError`
-    when the reference compiler rejects it."""
-    probe = probes.build(feature, language)
+def _lowered(
+    feature: Feature, language: str, uniforms: bool = False
+) -> tuple[str, probes.Probe]:
+    """The disassembled SPIR-V of ``feature``'s probe in ``language``, uniform-shaped with ``uniforms``
+    (:mod:`.uniform_probes`), and the probe; raises :class:`ProbeError` when the reference compiler rejects it.
+    """
+    probe = probes.build(feature, language, uniforms=uniforms)
     # DXC and slangc drop the resources a shader never reads unless told to keep them, as the execution harness has
     # them do. slangc's debug instructions are no part of the SPIR-V a project ships.
     assembly, log = lowering.lower(
@@ -149,12 +152,13 @@ def _lowered(feature: Feature, language: str) -> tuple[str, probes.Probe]:
             f"{compiler} rejects the {language.upper()} probe: {validators.first_error(log)}"
         )
     if language == FALLBACK:
-        assembly = execution.without_unused_counters(assembly)
+        assembly = lowering.without_unused_counters(assembly)
     return assembly, probe
 
 
-def build(feature: Feature) -> probes.Probe:
-    """The SPIR-V input probe of ``feature``; raises :class:`ProbeError` when there is none."""
+def build(feature: Feature, *, uniforms: bool = False) -> probes.Probe:
+    """The SPIR-V input probe of ``feature``, lowered from a uniform-shaped probe with ``uniforms``
+    (:mod:`.uniform_probes`); raises :class:`ProbeError` when there is none."""
     language = source_language(feature)
     if language in FALLBACKS:
         if not lowering.can_lower(language):
@@ -162,7 +166,7 @@ def build(feature: Feature) -> probes.Probe:
                 f"{validators.TOOLS[language]} or spirv-dis is not installed"
             )
         assembly, probe = _lowered(
-            dataclasses.replace(feature, language=language), language
+            dataclasses.replace(feature, language=language), language, uniforms
         )
         return probes.Probe("spirv", assembly, probe.entry, ".spvasm")
     if not lowering.can_lower("glsl"):
@@ -182,9 +186,11 @@ def build(feature: Feature) -> probes.Probe:
             else feature.spelling or feature.crossgl
         )
         glsl = dataclasses.replace(glsl, spelling=spelling)
-    assembly, probe = _lowered(glsl, "glsl")
+    assembly, probe = _lowered(glsl, "glsl", uniforms)
     if instruction and is_core(feature):
-        if not _calls(feature, assembly):
+        # The probe must contain the instruction itself, not an instruction of the same meaning (semantic._ALIASES),
+        # so that each encoding the importer reads has a probe of its own.
+        if not _calls(feature, assembly, exact=True):
             raise ProbeError(f"glslang does not lower {glsl.spelling} to {instruction}")
         if _STREAMS.search(assembly) and "OpCapability GeometryStreams" not in assembly:
             assembly = _GEOMETRY.sub(
@@ -248,11 +254,15 @@ def _tests_nan_bits(assembly: str) -> bool:
     )
 
 
-def _calls(feature: Feature, assembly: str) -> bool:
+def _calls(feature: Feature, assembly: str, exact: bool = False) -> bool:
+    """Whether ``assembly`` calls ``feature``'s instruction. Unless ``exact``, a core instruction is also called by an
+    instruction of the same meaning, so a round trip may write OpSubgroupAllKHR as OpGroupNonUniformAll.
+    """
     if is_core(feature):
         # Semantic tokens carry constant operands and group operations after the opcode: OpControlBarrier(2,2,264).
-        tokens = semantic.instructions(assembly)
-        return any(re.match(rf"{feature.name}\b", token) for token in tokens)
+        tokens = semantic.instructions(assembly, aliases=not exact)
+        name = feature.name if exact else semantic.canonical(feature.name)
+        return any(re.match(rf"{name}\b", token) for token in tokens)
     called = {match[2] for match in _EXTENDED.finditer(assembly)}
     return any(
         encoding <= called

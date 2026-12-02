@@ -3,11 +3,14 @@
   "apple-metal": {
    "metal": "UUUUUUURUURUUUURUUUUUUUUUUUUUUUUUUUURUUUUIIRRURRRRRRRUURRRRRUUUUUUUURRURRUURUURUUUUUUUUUU"
   },
+  "candle-cuda": {
+   "metal": "RRRRRRRRRRRRRRRRRRRRRRRRRRR"
+  },
   "candle-metal": {
    "metal": "RRRUIRURURURRURR"
   },
   "ggml-metal": {
-   "metal": "RRRRRRRRRRRDRRRRRRRRRRRRUURURIURRRUU"
+   "metal": "RRRRRRRRRRRRRRRRRRRRRRRRUURURIURRRUU"
   },
   "mlx": {
    "metal": "RRRRRRRRURRRRRRRURRRRTRRRRRRRRRRRRRRRRRRRRRRRRRRR"
@@ -43,8 +46,15 @@
   "U": "usable",
   "V": "validator-timeout"
  },
- "manifestSHA256": "c6c6f54e18bf04208935e81390d6202d068a3643fb80ec6353ad06d8b086a55a",
+ "manifestSHA256": "73cc94fa2b68cc0c74f61258a9cfea0f499d995a1c421b070461e4dc3b893db8",
  "pairs": {
+  "cuda->metal": {
+   "feasible": 27,
+   "outcomes": {
+    "refused": 27
+   },
+   "usableShare": 0.0
+  },
   "glsl->metal": {
    "feasible": 578,
    "outcomes": {
@@ -67,9 +77,8 @@
   "metal->metal": {
    "feasible": 237,
    "outcomes": {
-    "degraded": 1,
     "invalid": 8,
-    "refused": 144,
+    "refused": 145,
     "timeout": 2,
     "usable": 82
    },

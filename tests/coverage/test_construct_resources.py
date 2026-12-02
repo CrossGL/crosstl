@@ -1,6 +1,8 @@
 """Probes for bindings, textures, images, memory qualifiers, specialization constants and subgroups."""
 
-from tools.coverage import constructs, probes
+from tests.conformance import metal_textures
+from tools.coverage import constructs, execution, probes, validators
+from tools.coverage.model import Result
 from tools.coverage.templates import (
     bindings,
     images,
@@ -136,7 +138,7 @@ def test_image_probes_pass_sample_and_index_textures_and_update_an_image_in_plac
         (
             "metal",
             "array-of-textures-nonuniform-index",
-            "uint k = uint(fin[i]) & 1u;\n",
+            "int k = int(fin[i]) & 1;\n",
         ),
         ("rust", "array-of-textures-loop-index", "for k in 0..2 {\n"),
         (
@@ -253,9 +255,10 @@ def test_subgroup_probes_read_each_languages_built_ins():
         assert line in probe.source, (language, name)
     crossgl = probes.build(construct_feature("glsl", "num-subgroups"), "crossgl").source
     assert "outp[i] = float(gl_NumSubgroups);" in crossgl
-    # naga accepts the subgroup built-ins only without the enable directive it has not implemented.
+    # WGSL's subgroup built-ins need the enable directive, which naga reads blanked out (validators.naga_source).
     wgsl = probes.build(construct_feature("wgsl", "subgroup-size"), "wgsl").source
-    assert "enable subgroups" not in wgsl
+    assert wgsl.startswith("enable subgroups;\n")
+    assert "enable subgroups" not in validators.naga_source(wgsl)
     # HLSL has no built-in for the waves in a group or the group's size, WGSL and Rust none for the group's size, and
     # WebGL 2 no compute stage.
     names = set(subgroups.NAMES)
@@ -390,6 +393,55 @@ def test_specialization_probes_declare_each_languages_pipeline_constants():
         assert listed & names == names - missing, language
 
 
+_READ_ONLY_INPUTS = {
+    "crossgl": "readonly buffer float* fin;\n        buffer float* outp;",
+    "glsl": (
+        "layout(std430, binding = 0) readonly buffer B0 { float fin[]; };\n"
+        "layout(std430, binding = 1) buffer B1 { float outp[]; };"
+    ),
+    "gles": "layout(std430, binding = 0) readonly buffer B0 { float fin[]; };",
+    "hlsl": (
+        "StructuredBuffer<float> fin : register(t0);\n"
+        "RWStructuredBuffer<float> outp : register(u1);"
+    ),
+    "slang": "StructuredBuffer<float> fin;\nRWStructuredBuffer<float> outp;",
+    "metal": "const device float* fin [[buffer(0)]], device float* outp [[buffer(1)]]",
+    "wgsl": (
+        "@group(0) @binding(0) var<storage, read> fin: array<f32>;\n"
+        "@group(0) @binding(1) var<storage, read_write> outp: array<f32>;"
+    ),
+    "rust": "binding = 0)] fin: &[f32],",
+    "cuda": "probe(const float* __restrict__ fin, float* outp)",
+    "hip": "probe(const float* __restrict__ fin, float* outp)",
+    "opencl": "probe(__global const float* restrict fin, __global float* outp)",
+    "mojo": (
+        "fin: UnsafePointer[Float32, ImmutAnyOrigin], outp: UnsafePointer[Float32, MutAnyOrigin]"
+    ),
+}
+
+
+def test_the_read_only_buffer_probe_reads_its_input_through_a_read_only_view_in_slot_0(
+    tmp_path,
+):
+    # The conformance harness binds the input at slot 0 and the output at 1, so the probe runs only if the buffer it
+    # reads read-only is that input, not one more buffer beside it.
+    from tests.conformance.interface import interface
+
+    for language, declared in _READ_ONLY_INPUTS.items():
+        origin = "glsl" if language == "crossgl" else language
+        feature = construct_feature(origin, "read-only-buffer")
+        source = probes.build(feature, language).source
+        assert declared in source, language
+        assert execution.input_buffers(source) == ("fin",), language
+        if language in execution.SUFFIXES:
+            path = tmp_path / f"probe{execution.SUFFIXES[language]}"
+            path.write_text(source)
+            assert interface(path, language, 1)["bindings"] == (0, 1), language
+            assert execution.executable(
+                Result(feature, "output", "supported", sources=(source, source))
+            )
+
+
 def test_qualifier_probes_give_their_buffers_each_languages_memory_qualifiers():
     feature = construct_feature("glsl", "coherent-buffer")
     assert (feature.category, feature.stage) == ("compute", "compute")
@@ -456,10 +508,10 @@ def test_texture_probes_read_each_shape_of_texture_per_language():
             "texture-cube-array",
             "textureLod(tex, vec4(fin[i], 0.5, 1.0, 1.0), 0.0)",
         ),
-        ("glsl", "texel-buffer", "texelFetch(tex, int(fin[i]))"),
+        ("glsl", "texel-buffer", "texelFetch(tex, int(fin[i]) & 7)"),
         ("webgl", "texture-2d-array", "uniform highp sampler2DArray tex;"),
         ("hlsl", "texture-cube", "TextureCube<float4> tex : register(t1);"),
-        ("hlsl", "texel-buffer", "tex.Load(int(fin[i]))"),
+        ("hlsl", "texel-buffer", "tex.Load(int(fin[i]) & 7)"),
         ("slang", "texture-3d", "Texture3D<float4> tex;"),
         ("metal", "texture-1d", "tex.sample(smp, fin[i]).x"),
         ("metal", "texture-2d-array", "texture2d_array<float> tex [[texture(0)]]"),
@@ -471,7 +523,7 @@ def test_texture_probes_read_each_shape_of_texture_per_language():
             "texture-2d-array",
             "tex2DLayeredLod<float4>(tex, fin[i], 0.5f, 1, 0.0f)",
         ),
-        ("hip", "texel-buffer", "tex1Dfetch<float4>(tex, int(fin[i]))"),
+        ("hip", "texel-buffer", "tex1Dfetch<float4>(tex, int(fin[i]) & 7)"),
         ("opencl", "texel-buffer", "__read_only image1d_buffer_t tex"),
         ("rust", "texture-cube-array", "&Image!(cube, type=f32, sampled, arrayed)"),
         ("rust", "texel-buffer", "OpImageFetch typeof*{color} %image %coordinate"),
@@ -508,6 +560,28 @@ def test_texture_probes_read_each_shape_of_texture_per_language():
     for language, missing in absent.items():
         listed = {f.name for f in constructs.features(language, GRAMMAR)}
         assert listed & names == names - missing, language
+
+
+def test_texel_buffer_probes_fetch_a_texel_inside_the_buffer():
+    # The float input is negative half the time, and a fetch outside a texel buffer is undefined in Metal (and in
+    # Vulkan without robust buffer access), so every dialect masks the fetch index into the first 8 texels.
+    fetches = {
+        "crossgl": "texelFetch(tex, int(fin[i]) & 7)",
+        "glsl": "texelFetch(tex, int(fin[i]) & 7)",
+        "hlsl": "tex.Load(int(fin[i]) & 7)",
+        "slang": "tex.Load(int(fin[i]) & 7)",
+        "metal": "tex.read(uint(int(fin[i]) & 7))",
+        "cuda": "tex1Dfetch<float4>(tex, int(fin[i]) & 7)",
+        "hip": "tex1Dfetch<float4>(tex, int(fin[i]) & 7)",
+        "opencl": "read_imagef(tex, (int)fin[i] & 7)",
+        "rust": "let coordinate = (fin[i] as i32) & 7;",
+    }
+    for language, fetch in fetches.items():
+        native = "glsl" if language == "crossgl" else language
+        probe = probes.build(construct_feature(native, "texel-buffer"), language)
+        assert fetch in probe.source, language
+    # Every runtime that binds a texel buffer for a probe binds at least the 8 texels the index can select.
+    assert metal_textures._SHAPES["texture_buffer"][1] >= 8
 
 
 def test_storage_probes_write_each_shape_of_storage_image_per_language():

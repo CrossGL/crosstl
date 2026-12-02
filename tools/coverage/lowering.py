@@ -1,5 +1,7 @@
 """How each language's reference compiler lowers a probe to SPIR-V, which :mod:`.semantic`, :mod:`.decorations`,
-:mod:`.execution` and :mod:`.spirv_input` compare and run."""
+:mod:`.execution` and :mod:`.spirv_input` compare and run, and the parts of that SPIR-V a host must not see: the
+capabilities rust-gpu declares and the counter buffers DXC declares that the module never uses.
+"""
 
 from __future__ import annotations
 
@@ -72,6 +74,19 @@ DEBUG_INFO = {"slang": ("-g2",)}
 # The flags that make a compiler keep the resources a shader declares but never reads, so its SPIR-V keeps the
 # bindings the source gives them. glslang and naga keep them without one.
 KEEP_BINDINGS = {"hlsl": ("-fspv-preserve-bindings",), "slang": ("-preserve-params",)}
+# The flag that lowers HLSL with Direct3D's memory layout rather than Vulkan's: a structured buffer's elements are
+# packed as Direct3D packs them, so a float3 element takes 12 bytes where Vulkan's std430 rules give it 16, and a
+# constant buffer's members are packed into Direct3D's 16-byte registers (DXC, docs/SPIR-V.rst, "Memory layout
+# rules"). Such a module needs Vulkan's scalar block layout, which it declares with :data:`SCALAR_LAYOUT`.
+DX_LAYOUT = {"hlsl": ("-fvk-use-dx-layout",)}
+# How a module says that its blocks rely on Vulkan's scalar block layout, as glslang writes it for
+# GL_EXT_scalar_block_layout; the conformance harness validates such a module with spirv-val --scalar-block-layout.
+SCALAR_LAYOUT = 'OpSourceExtension "GL_EXT_scalar_block_layout"'
+# The first debug or annotation instruction of a disassembled module, before which a source extension may go.
+_DEBUG_OR_ANNOTATION = re.compile(
+    r"^[ \t]*(?:%\S+ = )?Op(?:String|Source\w*|Name|MemberName|ModuleProcessed|Decorate\w*|MemberDecorate\w*)\b",
+    re.M,
+)
 # The flags that let glslang lower OpenGL GLSL, whose stage inputs and outputs may have no location, for Vulkan.
 AUTO_LOCATIONS = {"glsl": ("--auto-map-locations",)}
 # GLSL for Vulkan has no gl_VertexID or gl_InstanceID: it names the vertex and instance index gl_VertexIndex and
@@ -103,14 +118,17 @@ def lower(
     keep_bindings: bool = False,
     auto_locations: bool = False,
     debug: bool = True,
+    dx_layout: bool = False,
 ) -> tuple[str, str]:
     """Compile a probe to SPIR-V and disassemble it: ``(assembly, "")`` on success, ``("", log)`` if not.
 
     ``raw_ids`` numbers every id instead of naming it after its debug name, so assemblies compare by instruction.
     ``keep_bindings`` keeps the resources the probe never reads (:data:`KEEP_BINDINGS`), ``auto_locations``
-    numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), and ``debug`` adds the
-    compiler's debug information (:data:`DEBUG_INFO`). GLSL is lowered with the Vulkan names of its vertex and
-    instance index (:func:`vulkan_glsl`). Call only when :func:`can_lower` is true.
+    numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), ``debug`` adds the
+    compiler's debug information (:data:`DEBUG_INFO`), and ``dx_layout`` lays HLSL's resources out as Direct3D does
+    (:data:`DX_LAYOUT`). GLSL is lowered with the Vulkan names of its vertex and
+    instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). Call only when
+    :func:`can_lower` is true.
     """
     tool, arguments = SPIRV_COMPILERS[language]
     name = "probe" + (
@@ -126,9 +144,11 @@ def lower(
         ),
     }
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-") as scratch:
-        Path(scratch, name).write_text(
-            vulkan_glsl(source) if language == "glsl" else source
-        )
+        if language == "glsl":
+            source = vulkan_glsl(source)
+        elif language == "wgsl":
+            source = validators.naga_source(source)
+        Path(scratch, name).write_text(source)
         filled = [a.format(**fields) for a in arguments]
         if keep_bindings:
             filled += KEEP_BINDINGS.get(language, ())
@@ -136,6 +156,9 @@ def lower(
             filled += AUTO_LOCATIONS.get(language, ())
         if debug:
             filled += DEBUG_INFO.get(language, ())
+        relaxed = dx_layout and language in DX_LAYOUT
+        if relaxed:
+            filled += DX_LAYOUT[language]
         compiler = (
             rustgpu.command(rustgpu.target(stage))
             if tool == "rust-gpu"
@@ -160,4 +183,101 @@ def lower(
             return "", f"spirv-dis timed out after {TIMEOUT} s"
         if result.returncode != 0:
             return "", result.stderr.strip()[-2000:]
-        return result.stdout, ""
+        return (with_scalar_layout(result.stdout) if relaxed else result.stdout), ""
+
+
+def with_scalar_layout(assembly: str) -> str:
+    """``assembly`` declaring that its blocks rely on the scalar block layout (:data:`SCALAR_LAYOUT`).
+
+    The declaration is a debug instruction, so it goes before the module's first debug or annotation instruction.
+    """
+    if SCALAR_LAYOUT in assembly:
+        return assembly
+    found = _DEBUG_OR_ANNOTATION.search(assembly)
+    at = found.start() if found else len(assembly)
+    return f"{assembly[:at]}{SCALAR_LAYOUT}\n{assembly[at:]}"
+
+
+_CAPABILITY = re.compile(r"^[ \t]*OpCapability (\w+)[ \t]*\n", re.M)
+
+
+def without_unused_capabilities(assembly: str) -> str:
+    """``assembly`` without each capability that spirv-val accepts it without.
+
+    rust-gpu compiles every probe with all of ``rustgpu.CAPABILITIES`` enabled and removes only the ones it knows how
+    to prove unused. A Vulkan module may only declare capabilities the device enables (Vulkan 1.4,
+    VUID-VkShaderModuleCreateInfo-pCode-08740), and lavapipe will not create a pipeline from one that declares more.
+    spirv-val requires every capability an instruction, type, decoration or built-in of the module needs, so what it
+    accepts is what the module uses.
+    """
+    target = validators.spirv_environment([assembly])
+    assemble, validate = validators.command("spirv-as"), validators.command("spirv-val")
+    with tempfile.TemporaryDirectory(prefix="crosstl-coverage-") as scratch:
+
+        def valid(text: str) -> bool:
+            Path(scratch, "probe.spvasm").write_text(text)
+            steps = (
+                [*assemble, "--target-env", target, "probe.spvasm", "-o", "probe.spv"],
+                [*validate, "--target-env", target, "probe.spv"],
+            )
+            return all(validators.run(step, scratch).accepted for step in steps)
+
+        # Removing a later line leaves the offsets of the earlier ones in place.
+        for found in reversed(list(_CAPABILITY.finditer(assembly))):
+            trimmed = assembly[: found.start()] + assembly[found.end() :]
+            if found[1] != "Shader" and valid(trimmed):
+                assembly = trimmed
+    return assembly
+
+
+# DXC declares a counter buffer, of this type, for every RWStructuredBuffer a function takes as a parameter, and
+# -fspv-preserve-bindings keeps it, with a binding of its own, when nothing uses it.
+_COUNTER = re.compile(r'^\s*OpName (%\S+) "type\.ACSBuffer\.counter"$', re.M)
+# One instruction that defines an id: the id, the opcode and the operands.
+DEFINITION = re.compile(r"^\s*(%\S+) = (Op\w+)((?: \S+)*)\s*$")
+# Instructions that name or decorate an id without using it.
+_ANNOTATIONS = frozenset({"OpName", "OpDecorate"})
+
+
+def without_unused_counters(assembly: str) -> str:
+    """``assembly`` without the counter buffers DXC declares that nothing uses.
+
+    The source declares no such buffer and the shader never reads it, so it is no resource the host binds.
+    """
+    types = set(_COUNTER.findall(assembly))
+    if not types:
+        return assembly
+    lines = assembly.splitlines(keepends=True)
+    defined = [DEFINITION.match(line) for line in lines]
+    pointers = {
+        found[1]
+        for found in defined
+        if found and found[2] == "OpTypePointer" and found[3].split()[-1] in types
+    }
+    counters = {
+        found[1]
+        for found in defined
+        if found and found[2] == "OpVariable" and found[3].split()[0] in pointers
+    }
+    used = set()
+    for line, found in zip(lines, defined):
+        words = line.split()
+        if (found and found[1] in counters) or words[:1] == ["OpEntryPoint"]:
+            continue
+        used |= counters.intersection(words[2:] if _annotates(words) else words)
+    unused = counters - used
+    kept = []
+    for line, found in zip(lines, defined):
+        words = line.split()
+        if (found and found[1] in unused) or (_annotates(words) and words[1] in unused):
+            continue
+        if words[:1] == ["OpEntryPoint"]:
+            line = re.sub(
+                r"[ \t]+(%\S+)", lambda m: "" if m[1] in unused else m[0], line
+            )
+        kept.append(line)
+    return "".join(kept)
+
+
+def _annotates(words: list[str]) -> bool:
+    return bool(words) and words[0] in _ANNOTATIONS

@@ -45,6 +45,7 @@ from . import (
     pointers,
     portability,
     primitives,
+    promotion,
     qualifiers,
     rasterization,
     rays,
@@ -61,6 +62,7 @@ from . import (
     tasks,
     tessellation,
     textures,
+    unions,
     values,
     vectors,
     vertices,
@@ -191,6 +193,8 @@ MOJO = {
     **components.ELSEWHERE,
     **pointers.MOJO,
     **memory.ELSEWHERE,
+    **unions.ELSEWHERE,
+    **promotion.MOJO,
     **subgroups.MOJO,
     **specializations.KERNELS,
     **qualifiers.MOJO,
@@ -230,9 +234,7 @@ MOJO = {
     ),
     # A kernel's scalar arguments are its uniform values.
     "uniform-buffer": Template("outp[i] = fin[i] * scale", params="scale: Float32"),
-    "read-only-buffer": Template(
-        "outp[i] = rin[i]", params="rin: UnsafePointer[Float32, ImmutAnyOrigin]"
-    ),
+    "read-only-buffer": Template("outp[i] = fin[i]", read_only=True),
     **dict.fromkeys(
         (
             "switch",
