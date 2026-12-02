@@ -51,6 +51,12 @@ _PATH_WORD = re.compile(r"[\w./-]+")
 _SEPARATOR = re.compile(r"[/._-]")
 _SPACE = re.compile(r"\s")
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]+")
+# A Python string that is one word, without a separator or an extension, such
+# as a kernel family, a step name or the prefix ``entry.removeprefix('arange')``
+# strips, opens no file by itself: code that reads a file joins the word with a
+# directory or an extension, and that join or template names the files.
+_BARE_WORD = re.compile(r"[\w-]+")
+_MODULE_NAME = re.compile(r"[\w.]*")
 _GLOB_CHARACTER = re.compile(r"([*?\[])")
 _GLOB = re.compile(r"[*?\[]")
 # Calls that list a directory, which can read files that no string names.
@@ -141,9 +147,15 @@ class PathIndex:
         the family contracts and no other file below ``contracts``. A piece
         that spells the demo's own prefix starts the path after it. A template
         without a piece that says something about the path, such as
-        ``f"{name}.json"``, names nothing.
+        ``f"{name}.json"``, names nothing. A template that spells a dotted
+        module of the demo, such as
+        ``f"demos.integrations.mlx.tests.kernels.test_{family}_native_loader"``
+        handed to ``importlib.import_module``, names the modules it can import.
         """
         pieces = [piece for piece in pieces if piece]
+        for start, piece in enumerate(pieces):
+            if MODULE + "." in piece:
+                return self._modules(pieces[start:])
         if not any("/" in piece or self._extension(piece) for piece in pieces):
             return set()
         fixed = []
@@ -158,6 +170,31 @@ class PathIndex:
             return set()
         pattern = "*".join(_GLOB_CHARACTER.sub(r"[\1]", piece) for piece in fixed)
         return {path for path in self.paths if fnmatchcase(path, f"*{pattern}*")}
+
+    def _modules(self, pieces):
+        """Return the modules a formatted dotted name below the demo can import.
+
+        The first piece spells the demo's package; the name ends at the first
+        character a module name cannot hold, such as the space before a
+        command's next argument.
+        """
+        first = pieces[0]
+        names = []
+        for piece in (
+            first[first.index(MODULE + ".") + len(MODULE) + 1 :],
+            *pieces[1:],
+        ):
+            name = _MODULE_NAME.match(piece).group()
+            names.append(name.replace(".", "/"))
+            if name != piece:
+                break
+        pattern = "*".join(names)
+        return {
+            path
+            for path in self.paths
+            if fnmatchcase(path, f"{pattern}*.py")
+            or fnmatchcase(path, f"{pattern}*/__init__.py")
+        }
 
     def _extension(self, piece):
         return any(
@@ -283,7 +320,7 @@ def python_references(path, source, index):
         pieces = _FORMAT_FIELD.split(text)
         if len(pieces) > 1:
             found |= index.template(pieces)
-        else:
+        elif _BARE_WORD.fullmatch(text) is None:
             found |= index.complete(text, folders=DEEP)
     return found
 

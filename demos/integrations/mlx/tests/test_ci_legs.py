@@ -213,6 +213,53 @@ def test_a_formatted_family_path_names_every_family_file():
     }
 
 
+def test_a_python_word_without_a_separator_names_no_file():
+    # A family stripped from an entry name, a payload key and a step name spell
+    # the stems of demo files, but the module opens none of them.
+    tree = {
+        "portable_host/runtime.py": (
+            "def width(entry, payload):\n"
+            "    payload.get('project')\n"
+            "    return entry.removeprefix('arange'), 'packages'\n"
+        ),
+        "portable_host/packages.py": "",
+        "contracts/arange.current-tree.translation.json": "{}",
+        "project.toml": "",
+    }
+    closure = Closure(PathIndex(tree), tree.get)
+    assert closure.of({"portable_host/runtime.py"}) == {"portable_host/runtime.py"}
+    # A leg's matrix value still names a family's files by the bare family.
+    leg = {"matrix-entry": {"family": "arange"}}
+    assert leg_entries(leg, closure.index) == {
+        "contracts/arange.current-tree.translation.json"
+    }
+
+
+@pytest.mark.parametrize(
+    "call",
+    (
+        'importlib.import_module(f"demos.integrations.mlx.tests.kernels.test_{family}")',
+        'run(f"python -m demos.integrations.mlx.tests.kernels.test_{family} -v")',
+    ),
+)
+def test_a_formatted_module_name_names_the_modules_it_can_import(call):
+    tree = {
+        "tests/test_evidence.py": f"def load(family):\n    return {call}\n",
+        "tests/kernels/__init__.py": "",
+        "tests/kernels/test_sort.py": "",
+        "tests/kernels/test_scan.py": "",
+        "tests/kernels/helpers.py": "",
+        "contracts/sort.current-tree.translation.json": "{}",
+    }
+    closure = Closure(PathIndex(tree), tree.get)
+    assert closure.of({"tests/test_evidence.py"}) == {
+        "tests/test_evidence.py",
+        "tests/kernels/__init__.py",
+        "tests/kernels/test_sort.py",
+        "tests/kernels/test_scan.py",
+    }
+
+
 def test_workflow_changes_select_the_legs_they_alter():
     before = yaml.safe_load(DEMO_WORKFLOW)
     after = yaml.safe_load(DEMO_WORKFLOW.replace("echo shared", "echo changed"))
