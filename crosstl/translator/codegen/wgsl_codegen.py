@@ -2094,7 +2094,9 @@ class WGSLCodeGen(
             # A float operand promotes an integer one to f32, so a nested
             # expression such as `(x / 4) + u` keeps its float type instead
             # of losing it to None.
-            common_float = mixed_float_common_type(self, expr.left, expr.right)
+            common_float = mixed_float_common_type(
+                self, expr.left, expr.right, left_type, right_type
+            )
             if common_float is not None:
                 return common_float
         if left_vector is not None and right_vector is not None:
