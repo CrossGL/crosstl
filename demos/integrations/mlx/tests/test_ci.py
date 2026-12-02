@@ -187,7 +187,10 @@ def test_current_attention_runs_in_the_native_jobs_and_retains_evidence():
     assert path in step["run"]
     porting = [step.get("name") for step in jobs["mlx-metal-porting"]["steps"]]
     assert not [name for name in porting if "attention native" in name]
-    assert step["if"] == "matrix.family == 'steel-attention'"
+    # A leg the merge-queue plan did not select skips the proof.
+    assert step["if"] == (
+        "matrix.family == 'steel-attention' && env.MLX_LEG_SELECTED == 'true'"
+    )
     assert "continue-on-error" not in step
     for target, runner in (
         ("opengl", "Linux"),

@@ -8112,7 +8112,7 @@ jobs:
       # 38 of steel_attention.metal's 52 entries and four more frozen
       # constant sets, in three shards.
       - name: Prove current MLX steel attention native parity
-        if: matrix.family == 'steel-attention'
+        if: matrix.family == 'steel-attention' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
