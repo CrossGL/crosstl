@@ -245,6 +245,8 @@ class DirectXComputeBuiltinMixin:
             return "float4"
         if name == "gl_FragSizeEXT" and name in self.current_identifier_aliases:
             return "uint2"
+        if name == "gl_SamplePosition" and name in self.current_identifier_aliases:
+            return "float2"
         return None
 
     def hlsl_function_body_scan(self, func):

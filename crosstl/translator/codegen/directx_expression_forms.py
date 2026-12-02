@@ -20,6 +20,7 @@ from .enum_utils import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .hlsl_builtin_name_reads import refuse_unbound_hlsl_builtin_read
 from .hlsl_pointer_comparisons import (
     hlsl_pointer_comparison,
     refuse_hlsl_pointer_truth_value,
@@ -127,7 +128,9 @@ class DirectXExpressionFormMixin:
             return lane_mask
         self.hlsl_resource_pointer_array_bare_expression_error(expr)
         self.hlsl_workgroup_pointer_bare_expression_error(expr)
-        return self.hlsl_identifier_name(name)
+        return refuse_unbound_hlsl_builtin_read(
+            self, name, self.hlsl_identifier_name(name)
+        )
 
     def generate_hlsl_variable_expression(
         self,
@@ -152,7 +155,9 @@ class DirectXExpressionFormMixin:
             return lane_mask
         self.hlsl_resource_pointer_array_bare_expression_error(expr)
         self.hlsl_workgroup_pointer_bare_expression_error(expr)
-        return self.hlsl_identifier_name(expr.name)
+        return refuse_unbound_hlsl_builtin_read(
+            self, expr.name, self.hlsl_identifier_name(expr.name)
+        )
 
     def generate_hlsl_binary_expression(
         self,
