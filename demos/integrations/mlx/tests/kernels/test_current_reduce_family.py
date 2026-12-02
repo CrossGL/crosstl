@@ -1,11 +1,15 @@
 """Prove every current MLX reduce kernel natively on Metal, OpenGL and DirectX.
 
-``reduce.metal`` instantiates 2,396 kernels: ``init_reduce`` for 40 operator
-and type pairs, and for 62 operator, input and output type triples
+``reduce.metal`` instantiates 2,552 kernels: ``init_reduce`` for 44 operator
+and type pairs, and for 66 operator, input and output type triples
 ``all_reduce``, ``row_reduce_small``, ``row_reduce_simple``,
 ``row_reduce_looped``, ``col_reduce_small``, ``col_reduce_longcolumn``,
 ``col_reduce_looped`` and ``col_reduce_2pass`` with 32- and 64-bit indices
-over one, two and five reduction dimensions. Every entry translates with a
+over one, two and five reduction dimensions. Against the complete-family
+commit, ``init_reduce`` adds uint32 and uint64 sums and products and indexes
+a two-dimensional grid, And and Or add int8 and complex64 inputs, and the
+tiled column kernels take a ``column_offset`` for the host's sliced
+dispatches. Every entry translates with a
 threadgroup size MLX's host chooses for it and executes several geometries
 on Metal, Mesa EGL and Direct3D 12 WARP.
 
@@ -24,6 +28,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -41,6 +46,10 @@ from crosstl.project import (
 )
 from demos.integrations.mlx.tests.kernels import (
     test_reduce_complete_opengl as complete_opengl,
+)
+from demos.integrations.mlx.tests.kernels.current_gate import (
+    compact_contract_text,
+    parse_pin,
 )
 from demos.integrations.mlx.tests.kernels.test_current_arg_reduce import (
     _metal_library,
@@ -83,6 +92,10 @@ from tests.test_translator.test_native_loader_dispatch_integration import _execu
 
 SOURCE = "mlx/backend/metal/kernels/reduce.metal"
 SOURCE_SHA256 = "c40f06b54712f9ba71170d3ca775fb26b2936fb8f392a86ad51b63ef95b0d53e"
+# ``reduce.metal`` at the complete-family commit.
+COMPLETE_SOURCE_SHA256 = (
+    "f1e410ab635eaa940ec195461069cbb013ab88ab0d1f8d5dd8790d30b32c454a"
+)
 HEADERS = {
     f"mlx/backend/metal/kernels/{name}": digest
     for name, digest in (
@@ -150,7 +163,16 @@ INIT_PAIRS = (
     *(
         (op, dtype)
         for op in ("sum", "prod")
-        for dtype in ("int32", "int64", "float16", "bfloat16", "float32", "complex64")
+        for dtype in (
+            "int32",
+            "int64",
+            "uint32",
+            "uint64",
+            "float16",
+            "bfloat16",
+            "float32",
+            "complex64",
+        )
     ),
     *(
         (op, dtype)
@@ -179,12 +201,14 @@ REDUCTIONS = (
         for op in ("and", "or")
         for itype in (
             "bool_",
+            "int8",
             "int16",
             "int32",
             "int64",
             "float16",
             "bfloat16",
             "float32",
+            "complex64",
         )
     ),
     *(
@@ -303,6 +327,16 @@ INFO = {
 for _row in REDUCTIONS:
     INFO.update(_reduction_entries(*_row))
 ENTRIES = tuple(sorted(INFO))
+NEW_ENTRIES = frozenset(
+    entry
+    for entry, info in INFO.items()
+    if (
+        info["kind"] == "init"
+        and info["op"] in ("sum", "prod")
+        and info["itype"] in ("uint32", "uint64")
+    )
+    or (info["op"] in ("and", "or") and info["itype"] in ("int8", "complex64"))
+)
 
 
 def _workgroup(entry):
@@ -326,7 +360,8 @@ def _index_assertions(target):
 
     These are the complete-family assertions, except that the corpus commit
     widens ``col_reduce_longcolumn``'s lane offset: ``in += in_idx +
-    IdxT(lid.x)``.
+    IdxT(lid.x)``, and ``init_reduce`` adds a 64-bit row offset to its
+    two-dimensional grid index.
     """
     if target != "opengl":
         return []
@@ -342,6 +377,7 @@ def _index_assertions(target):
         )
         for expression, low, high in complete_opengl.INDEX_RANGE_ASSERTIONS
     ]
+    expressions.append(("index.x + grid_dim.x * int64(index.y)", 0, 2**31 - 1))
     assert len({expression for expression, *_ in expressions}) == len(expressions)
     return [
         dict(source=SOURCE, expression=expression, minimum=low, maximum=high)
@@ -424,6 +460,10 @@ def _convert(info, value):
         return value
     if info["itype"] in FLOAT_DTYPES:
         return bool(_is_nan(value) or value != 0)
+    if info["itype"] == "complex64":
+        # utils.h ``cast_to<bool, complex64_t>``: either part has a nonzero
+        # magnitude bit.
+        return any(bool(_is_nan(part) or part != 0) for part in value)
     return bool(value)
 
 
@@ -508,8 +548,10 @@ def _simd_total(op, lanes):
 # Gaps between rows and blocks hold decoys that no reduction may read.
 ROW_GAP, BLOCK_GAP = 2, 3
 GUARD_COUNT = 16
-# init_reduce writes three threadgroups of outputs.
+# init_reduce writes three threadgroups of outputs, as one row of the grid
+# and as three: reduce_init.h indexes ``index.x + grid_dim.x * index.y``.
 INIT_GROUPS = 3
+INIT_CASES = {"grid": [INIT_GROUPS, 1, 1], "rows": [1, INIT_GROUPS, 1]}
 # all_reduce: one threadgroup over 203 elements (MLX's single pass, whose last
 # active thread reads three), and the first pass of MLX's two-pass reduction
 # of 16,589 elements: 128 rows of 130, the last one cut to 79 by in_size.
@@ -582,16 +624,22 @@ COL_CASES = {
         "grid": [2, 64, 1],
     },
 }
+# The tiled column kernels also run the second slice of a dispatch that
+# ``dispatch_threadgroups_in_slices`` splits after its first threadgroup: the
+# grid starts at the second column tile and ``column_offset`` is 32. The
+# columns of the first tile are decoys, and their outputs must not change.
+SLICED_KINDS = ("col_looped", "col_2pass")
+SLICE_START = 1
 CASES = {
-    "init": ("grid",),
+    "init": tuple(INIT_CASES),
     "all": tuple(ALL_CASES),
     "row_small": tuple(ROW_CASES["row_small"]),
     "row_simple": ("rows",),
     "row_looped": tuple(ROW_CASES["row_looped"]),
     "col_small": ("columns",),
     "col_longcolumn": ("columns",),
-    "col_looped": ("columns",),
-    "col_2pass": ("columns",),
+    "col_looped": ("columns", "slice"),
+    "col_2pass": ("columns", "slice"),
 }
 
 
@@ -636,7 +684,7 @@ def _layout(entry, case):
     if kind == "init":
         count = INIT_GROUPS * WORKGROUPS["init"][0]
         return {
-            "grid": [INIT_GROUPS, 1, 1],
+            "grid": INIT_CASES[case],
             "metadata": {},
             "size": 0,
             "groups": [],
@@ -710,10 +758,12 @@ def _layout(entry, case):
     out_strides, size = _blocked_strides(spec["out"], block, BLOCK_GAP)
     total = math.prod(reduce)
     outer = math.prod(spec["out"])
+    start = SLICE_START if case == "slice" else 0
+    grid = [spec["grid"][0] - start, *spec["grid"][1:]]
     groups = {}
     for out in range(outer):
         base = _elem_to_loc(out, spec["out"], out_strides)
-        for column in range(stride):
+        for column in range(32 * start, stride):
             groups[out, column] = [
                 base + _elem_to_loc(r, reduce, reduce_strides) + column
                 for r in range(total)
@@ -732,8 +782,11 @@ def _layout(entry, case):
         "reduce_ndim": ("int32", [len(reduce)]),
         "non_col_reductions": ("uint64", [math.prod(reduce[:-1])]),
     }
+    if kind in SLICED_KINDS:
+        metadata["column_offset"] = ("int64", [32 * start])
     parts = {}
     if kind in ("col_small", "col_looped"):
+        extent = outer * stride
         for (out, column), indices in groups.items():
             parts[out * stride + column] = indices
     else:
@@ -741,6 +794,7 @@ def _layout(entry, case):
         # 1,024 rows, is its index.
         blocks = 32
         width = outer * stride
+        extent = blocks * width
         metadata["out_size"] = (
             "uint64",
             [width if kind == "col_longcolumn" else outer],
@@ -754,9 +808,10 @@ def _layout(entry, case):
                 ]
                 parts[block_index * width + out * stride + column] = rows
     return {
-        "grid": spec["grid"],
+        "grid": grid,
         "metadata": metadata,
         "size": size,
+        "extent": extent,
         "groups": list(groups.values()),
         "parts": parts,
     }
@@ -824,8 +879,12 @@ class _Run:
 
 
 def _model_init(run):
-    for index in range(INIT_GROUPS * WORKGROUPS["init"][0]):
-        run.store(index, run.init)
+    """reduce_init.h: ``out[index.x + grid_dim.x * index.y] = Op::init``."""
+    x, y, _ = run.layout["grid"]
+    width = x * WORKGROUPS["init"][0]
+    for row in range(y):
+        for column in range(width):
+            run.store(column + width * row, run.init)
 
 
 def _model_all(run):
@@ -1045,15 +1104,16 @@ def _model_col_tiles(run, two_pass):
             out = full
             rows = lambda y: range(y, total_rows, 32)  # noqa: E731
         base = run.out_location(out)
+        tile = 32 * gx + run.scalar("column_offset")
         # shared[offset.y * 32 + offset.x + i] for 8 x 4 columns by 32 rows.
         shared = {}
         for lid in range(256):
             offset_x, offset_y = (lid % 8) * 4, lid // 8
-            totals = _column_registers(run, base, 32 * gx + offset_x, rows(offset_y))
+            totals = _column_registers(run, base, tile + offset_x, rows(offset_y))
             for i, value in enumerate(totals):
                 shared[offset_y * 32 + offset_x + i] = value
         for group in range(8):
-            out_column = 32 * gx + group * 4
+            out_column = tile + group * 4
             totals = [
                 _simd_total(
                     run.op, [shared[lane * 32 + group * 4 + i] for lane in range(32)]
@@ -1162,9 +1222,16 @@ def _truth(itype, draws, value):
             _below(draws, 5)
         ]
         return choice or 1
+    pool = (NAN, INF, -INF, 1.0, -1.0, 2.0**-14, -2.5)
+    if itype == "complex64":
+        # A true value has a nonzero real part, imaginary part or both.
+        zero = np.float32(-0.0 if next(draws) & 1 else 0.0)
+        if not value:
+            return (zero, np.float32(-0.0 if next(draws) & 1 else 0.0))
+        part = np.float32(pool[_below(draws, len(pool))])
+        return ((part, zero), (zero, part), (part, part))[_below(draws, 3)]
     if not value:
         return _real(itype, -0.0 if next(draws) & 1 else 0.0)
-    pool = (NAN, INF, -INF, 1.0, -1.0, 2.0**-14, -2.5)
     return _real(itype, pool[_below(draws, len(pool))])
 
 
@@ -1411,6 +1478,9 @@ def _decoy(info):
             return op == "or"
         if itype in INTEGER_DTYPES:
             return int(op == "or")
+        if itype == "complex64":
+            # Or's decoy is true through its imaginary part alone.
+            return (0.0, 1.0) if op == "or" else (0.0, -0.0)
         return 1.0 if op == "or" else 0.0
     if op in ("sum", "prod"):
         if itype == "complex64":
@@ -1496,6 +1566,11 @@ def _unsigned_zeros(dtype, words):
     return tuple(0 if part in (0, 0x80000000) else part for part in words)
 
 
+def _extent(layout):
+    """Output elements a case checks before its trailing guards."""
+    return layout.get("extent", len(layout["parts"]))
+
+
 def _fold(info, values, indices):
     """An independent left fold of one output's elements."""
     op = _operator(info)
@@ -1513,9 +1588,7 @@ def _case_data(entry, case):
     layout = _layout(entry, case)
     values = _inputs(entry, case)
     run = _simulate(entry, case, values)
-    count = len(layout["parts"])
-    assert sorted(run.writes) == list(range(count)), entry
-    expected = [run.writes[index] for index in range(count)]
+    assert sorted(run.writes) == sorted(layout["parts"]), entry
     dtype = info["otype"]
     # The model reads exactly the reduced elements, never a gap or decoy,
     # and each output equals a left fold of the elements it covers.
@@ -1523,17 +1596,27 @@ def _case_data(entry, case):
     relaxed = info["op"] == "prod" and dtype == "complex64"
     for index, indices in layout["parts"].items():
         want = _words(dtype, _fold(info, values, indices))
-        got = _words(dtype, expected[index])
+        got = _words(dtype, run.writes[index])
         if relaxed:
             want, got = _unsigned_zeros(dtype, want), _unsigned_zeros(dtype, got)
         assert got == want, (entry, case, index, got, want)
-    initial = [_different(dtype, value) for value in expected] + _guards(dtype)
+    # Every written output starts different from its result; an output the
+    # case must not write holds a guard value.
+    held = _guards(dtype)
+    initial, expected = [], []
+    for index in range(_extent(layout)):
+        if index in run.writes:
+            expected.append(run.writes[index])
+            initial.append(_different(dtype, run.writes[index]))
+        else:
+            expected.append(held[index % GUARD_COUNT])
+            initial.append(held[index % GUARD_COUNT])
     return {
         "grid": layout["grid"],
         "metadata": layout["metadata"],
         "storage": values,
-        "initial": initial,
-        "expected": expected + _guards(dtype),
+        "initial": initial + held,
+        "expected": expected + held,
         "size": len(values),
     }
 
@@ -1548,8 +1631,13 @@ def test_reduce_entries_match_the_complete_family_classification():
     )
 
     entries = complete_metal.REDUCE_METAL_CONTRACT["entries"]
-    assert [item["entryPoint"] for item in entries] == list(ENTRIES)
-    assert len(ENTRIES) == 2396
+    # The complete family classifies every entry but the ones reduce.metal
+    # adds since: uint32 and uint64 init sums and products, and And and Or
+    # over int8 and complex64.
+    assert [item["entryPoint"] for item in entries] == [
+        entry for entry in ENTRIES if entry not in NEW_ENTRIES
+    ]
+    assert len(ENTRIES) == 2552 and len(NEW_ENTRIES) == 156
     names = complete_metal.REDUCE_METAL_CONTRACT["metalTypeNames"]
     dtypes = {
         "bool": "bool_",
@@ -1589,7 +1677,7 @@ def test_reduce_entries_match_the_complete_family_classification():
                     "row_simple": "row-simple",
                 }[info["kind"]]
             )
-    assert complete_metal.MLX_REDUCE_SHA256 == SOURCE_SHA256
+    assert complete_metal.MLX_REDUCE_SHA256 == COMPLETE_SOURCE_SHA256
 
 
 # ---------------------------------------------------------------------------
@@ -1621,7 +1709,7 @@ def _dispatch_count():
 def _element_count():
     """Checked output elements per target, trailing guards included."""
     return sum(
-        len(_layout(entry, case)["parts"]) + GUARD_COUNT
+        _extent(_layout(entry, case)) + GUARD_COUNT
         for entry in ENTRIES
         for case in _cases(entry)
     )
@@ -1667,12 +1755,17 @@ def _expected_validation_contract():
             for item in _index_assertions("opengl")
         ],
         "cases": {
-            "init": {"grid": [INIT_GROUPS, 1, 1]},
+            "init": INIT_CASES,
             "all": ALL_CASES,
             "row_small": ROW_CASES["row_small"],
             "row_simple": {"rows": ROW_SIMPLE},
             "row_looped": ROW_CASES["row_looped"],
             **{kind: {"columns": spec} for kind, spec in COL_CASES.items()},
+            "columnSlices": {
+                "kinds": list(SLICED_KINDS),
+                "firstColumnTile": SLICE_START,
+                "columnOffset": 32 * SLICE_START,
+            },
         },
         "layout": {
             "rowGap": ROW_GAP,
@@ -1744,8 +1837,8 @@ def expected_contract(artifacts=None):
         },
         "entries": list(ENTRIES),
         "artifacts": {
-            target: {entry: artifacts[target][entry] for entry in ENTRIES}
-            for target in TARGETS
+            entry: {target: artifacts[entry][target] for target in TARGETS}
+            for entry in ENTRIES
         },
         "validationContract": _expected_validation_contract(),
         "scope": _expected_scope(),
@@ -1760,13 +1853,14 @@ def expected_contract(artifacts=None):
 def test_current_mlx_reduce_contract_is_exact():
     contract = _contract()
     assert contract == json.loads(json.dumps(expected_contract()))
-    for target in TARGETS:
-        records = contract["artifacts"][target]
-        assert list(records) == list(ENTRIES)
-        for record in records.values():
-            assert set(record) == {"sha256", "sizeBytes"}
-            assert len(record["sha256"]) == 64 and record["sizeBytes"] > 0
-    assert contract["scope"]["dispatchCountByTarget"] == 2830
+    assert CONTRACT_PATH.read_text(encoding="utf-8") == compact_contract_text(contract)
+    artifacts = contract["artifacts"]
+    assert list(artifacts) == list(ENTRIES)
+    for pins in artifacts.values():
+        assert list(pins) == list(TARGETS)
+        for pin in pins.values():
+            assert re.fullmatch(r"[0-9a-f]{64}:[1-9][0-9]*", pin)
+    assert contract["scope"]["dispatchCountByTarget"] == 3850
 
 
 def _mlx_reduce_dims(reduce_ndim):
@@ -1837,7 +1931,16 @@ def test_reduce_cases_follow_mlx_dispatch(kind):
                     assert two_pass == (kind == "col_2pass"), (entry, total)
                     assert size == (256, 1, 1)
                     columns = -(-stride // 32)
-                    assert grid == [columns, outer * (32 if two_pass else 1), 1]
+                    # dispatch_threadgroups_in_slices binds each slice's
+                    # first column tile times BN as column_offset.
+                    start = SLICE_START if case == "slice" else 0
+                    assert 0 <= start < columns
+                    assert meta["column_offset"] == [32 * start]
+                    assert grid == [
+                        columns - start,
+                        outer * (32 if two_pass else 1),
+                        1,
+                    ]
                     if two_pass:
                         assert meta["out_size"][0] == outer
 
@@ -1856,9 +1959,10 @@ def test_reduce_configs_scope_subgroups_and_index_preconditions(tmp_path, target
         assert config.source_options["metal"]["preserve_resource_origins"] is True
         assertions = [item.to_json() for item in config.index_range_assertions]
         assert assertions == _index_assertions(target)
-    assert len(_index_assertions("opengl")) == 21
+    assert len(_index_assertions("opengl")) == 22
     assert {item["expression"] for item in _index_assertions("opengl")} >= {
-        "in_ + in_idx + int64(lid.x)"
+        "in_ + in_idx + int64(lid.x)",
+        "index.x + grid_dim.x * int64(index.y)",
     }
 
 
@@ -1868,12 +1972,15 @@ def test_reduce_model_matches_independent_fold(entry):
     for case in _cases(entry):
         data = _case_data(entry, case)
         assert len(data["expected"]) == len(data["initial"])
-        guards = _guards(INFO[entry]["otype"])
+        dtype = INFO[entry]["otype"]
+        guards = _guards(dtype)
         assert data["expected"][-GUARD_COUNT:] == guards
-        for initial, expected in zip(data["initial"], data["expected"][:-GUARD_COUNT]):
-            assert _words(INFO[entry]["otype"], initial) != _words(
-                INFO[entry]["otype"], expected
-            )
+        written = _layout(entry, case)["parts"]
+        pairs = zip(data["initial"], data["expected"][:-GUARD_COUNT])
+        for index, (initial, expected) in enumerate(pairs):
+            # Written outputs must change; the others must keep their value.
+            differ = _words(dtype, initial) != _words(dtype, expected)
+            assert differ == (index in written), (entry, case, index)
 
 
 def _sum_entries(dtype):
@@ -1934,6 +2041,9 @@ def test_reduce_inputs_cover_signed_zero_infinity_and_nan_results():
         "col_reduce_longcolumn_large_2_reduce_minfloat16",
         "col_reduce_looped_1_32_32_reduce_orint64",
         "col_reduce_2pass_large_5_32_32_reduce_produint16",
+        "row_reduce_small_5_reduce_orcomplex64",
+        "col_reduce_looped_large_2_32_32_reduce_andint8",
+        "col_reduce_2pass_1_32_32_reduce_orcomplex64",
     ],
 )
 def test_reduce_decoys_change_reductions_that_read_them(entry):
@@ -2052,7 +2162,7 @@ def metal_reference(current_mlx, tmp_path_factory):
 
 def _translate(root, work, target, entry):
     """Translate one entry and check it against its pinned artifact."""
-    record = _contract()["artifacts"][target][entry]
+    record = parse_pin(_contract()["artifacts"][entry][target])
     translation = translate_project(
         _config(work, target, entry),
         format_output=False,
