@@ -1950,10 +1950,16 @@ class MetalPreprocessor(
                 return None
             arg_open, explicit_template_arguments = call_suffix
             if struct_type is None:
-                if self._receiver_has_builtin_member_type_at(
-                    code, ident, ident_start, receiver_declaration
-                ) or self._receiver_member_typedef_names_library_type(
-                    receiver_declaration, field_structs_by_name
+                if (
+                    self._receiver_has_builtin_member_type_at(
+                        code, ident, ident_start, receiver_declaration
+                    )
+                    or self._receiver_member_typedef_names_library_type(
+                        receiver_declaration, field_structs_by_name
+                    )
+                    or self._receiver_alias_names_library_type(
+                        code, receiver_declaration
+                    )
                 ):
                     return None
                 arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
