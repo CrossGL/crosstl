@@ -1,12 +1,12 @@
-"""Natively prove quantized.metal's 108 affine qmm_n matrix-matrix kernels.
+"""Natively prove quantized.metal's 126 affine qmm_n matrix-matrix kernels.
 
 ``quantized.cpp``'s ``qmm`` multiplies ``M`` activation rows by weights that
 are not transposed, ``K`` rows of ``N`` codes quantized along ``N``. Without
 transposition the vector limit is 4 and there is no split-K fallback, so for
 ``M >= 4`` it picks ``affine_qmm_n``, batched for ``B > 1``. ``quantized.metal``
-instantiates it for float, float16_t and bfloat16_t, group sizes 128, 64 and
-32 and 2, 3, 4, 5, 6 and 8 bits, with and without batching: 108 of its 2,052
-entries. Each is translated and pinned per target, then runs ``(32, 2, 2)``
+instantiates it for float, float16_t and bfloat16_t, group sizes 32, 64 and
+128 and 1, 2, 3, 4, 5, 6 and 8 bits, with and without batching: 126 of its
+3,060 entries. Each is translated and pinned per target, then runs ``(32, 2, 2)``
 threadgroups over a ``(N / 32, ceil(M / 32), B)`` grid.
 
 ``qmm_n_impl`` gives each threadgroup a 32 by 32 output tile. Per block of 32
@@ -42,6 +42,7 @@ from pathlib import Path
 import pytest
 
 from demos.integrations.mlx.tests.kernels import quantized_qmm_n_model as model
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels.current_gate import (
     assert_identical,
     compact_contract_text,
@@ -76,7 +77,6 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized import (
     SOURCE,
     SOURCE_SHA256,
     UNIT_ENTRY_COUNT,
-    _macro,
     _to_type,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmm_t import (
@@ -98,24 +98,10 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     CASES as QMV_FAST_CASES,
 )
-from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import DTYPES
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    ENTRIES as QMV_FAST_ENTRIES,
-)
-from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    EXCLUDED_KERNELS,
-    GATHER_QMM_ENTRY_COUNT,
+    DTYPES,
     GROUP_SIZES,
     GUARD_COUNT,
-    QMM_N_ENTRY_COUNT,
-    QMM_T_ENTRY_COUNT,
-    QMM_T_SPLITK_ENTRY_COUNT,
-    QMV_QUAD_ENTRY_COUNT,
-    QMV_UNALIGNED_ENTRY_COUNT,
-    QMV_WIDE_ENTRY_COUNT,
-    QUANTIZE_ENTRY_COUNT,
-    QVM_ENTRY_COUNT,
-    QVM_SPLIT_K_ENTRY_COUNT,
     SIMD_SIZE,
     _f32,
     _request,
@@ -137,8 +123,10 @@ CONTRACT_PATH = (
 )
 TARGETS = ("metal", "opengl", "directx")
 KERNEL = "affine_qmm_n"
-# instantiate_quantized_batched_wrap's order: batched 1, then 0.
-VARIANTS = ("batch_1", "batch_0")
+# instantiate_qmm_batched's order: batched 0, then 1, both with unaligned N.
+VARIANTS = ("batch_0", "batch_1")
+# Kernels of quantized.metal this gate does not cover.
+EXCLUDED_KERNELS = quantized_source.excluded(KERNEL)
 # QuantizedMatmul::eval_gpu's vector limit without transposition.
 VECTOR_LIMIT = 4
 
@@ -171,19 +159,17 @@ LAYOUTS = {
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for variant in VARIANTS:
-                    entry = f"{KERNEL}_{itype}_gs_{group_size}_b_{bits}_{variant}"
-                    yield entry, {
-                        "kernel": KERNEL,
-                        "variant": variant,
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                    }
+    for name, info in quantized_source.entries(KERNEL).items():
+        # qmm sets aligned_n only for transposed weights.
+        assert info["tile"] == (BM, BN, BK) and not info["alignedN"], name
+        yield name, {
+            "kernel": KERNEL,
+            "variant": "batch_1" if info["batched"] else "batch_0",
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": info["groupSize"],
+            "bits": info["bits"],
+        }
 
 
 INFO = dict(_instantiations())
@@ -443,36 +429,13 @@ def _expected_validation_contract():
 
 
 def _expected_scope():
-    covered = (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-    )
     return {
         "instantiatedEntryCount": UNIT_ENTRY_COUNT,
         "coveredEntryCount": len(ENTRIES),
-        "quantizeGateEntryCount": QUANTIZE_ENTRY_COUNT,
-        "qmvFastGateEntryCount": len(QMV_FAST_ENTRIES),
-        "qmvUnalignedGateEntryCount": QMV_UNALIGNED_ENTRY_COUNT,
-        "qmvWideGateEntryCount": QMV_WIDE_ENTRY_COUNT,
-        "qvmGateEntryCount": QVM_ENTRY_COUNT,
-        "qvmSplitKGateEntryCount": QVM_SPLIT_K_ENTRY_COUNT,
-        "qmmTGateEntryCount": QMM_T_ENTRY_COUNT,
-        "qmmTSplitKGateEntryCount": QMM_T_SPLITK_ENTRY_COUNT,
-        "gatherQmmGateEntryCount": GATHER_QMM_ENTRY_COUNT,
-        "qmvQuadGateEntryCount": QMV_QUAD_ENTRY_COUNT,
         "excludedEntries": {
             "kernels": list(EXCLUDED_KERNELS),
-            "count": UNIT_ENTRY_COUNT - covered,
-            "reason": "the gather_qmm_rhs matrix-matrix kernels are not gated yet",
+            "count": UNIT_ENTRY_COUNT - len(ENTRIES),
+            "reason": "the other quantized.metal kernels have their own gates",
         },
         "runtimeCoveredEntryCount": len(ENTRIES),
         "artifactCountByTarget": len(ENTRIES),
@@ -526,34 +489,22 @@ def test_current_mlx_quantized_qmm_n_contract_is_exact():
 def test_quantized_qmm_n_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "quantized_qmm_n.current-tree.translation.json" in readme
-    assert len(ENTRIES) == 108 == len(set(ENTRIES)) == QMM_N_ENTRY_COUNT
+    assert len(ENTRIES) == 126 == len(set(ENTRIES))
     assert Counter(info["variant"] for info in INFO.values()) == {
-        "batch_1": 54,
-        "batch_0": 54,
+        "batch_0": 63,
+        "batch_1": 63,
     }
     assert ENTRIES[:2] == (
-        "affine_qmm_n_float_gs_128_b_2_batch_1",
-        "affine_qmm_n_float_gs_128_b_2_batch_0",
+        "affine_qmm_n_float_gs_32_b_1_hgs_0_alN_0_batch_0_bm_32_bn_32",
+        "affine_qmm_n_float_gs_32_b_1_hgs_0_alN_0_batch_1_bm_32_bn_32",
     )
-    assert ENTRIES[-1] == "affine_qmm_n_bfloat16_t_gs_32_b_8_batch_0"
+    assert (
+        ENTRIES[-1]
+        == "affine_qmm_n_bfloat16_t_gs_128_b_8_hgs_0_alN_0_batch_1_bm_32_bn_32"
+    )
     assert KERNEL not in EXCLUDED_KERNELS
     assert set(CASES) == {"batch_0", "batch_1"} <= set(QMV_FAST_CASES)
     assert set(SHAPES) == set(LAYOUTS)
-    assert (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + QVM_SPLIT_K_ENTRY_COUNT
-        + QMM_T_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-        + 108
-        == UNIT_ENTRY_COUNT
-    )
 
 
 def test_quantized_qmm_n_shards_partition_the_entries(monkeypatch):
@@ -563,7 +514,7 @@ def test_quantized_qmm_n_shards_partition_the_entries(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert [len(shard) for shard in shards] == [22] * 3 + [21] * 2
+    assert [len(shard) for shard in shards] == [26] + [25] * 4
     for shard in shards:
         for key in ("variant", "dtype", "groupSize", "bits"):
             counts = Counter(INFO[entry][key] for entry in shard)
@@ -709,7 +660,7 @@ def test_quantized_qmm_n_mutations_apply_where_they_are_defects():
         for mutation in model.MUTATIONS
         if not _mutation_applies(entry, mutation)
     )
-    assert skipped == {"order": 18, "batch": 54}
+    assert skipped == {"order": 18, "batch": 63}
 
 
 @pytest.mark.parametrize("dtype", [dtype for _, dtype in DTYPES])
@@ -793,7 +744,7 @@ def test_quantized_qmm_n_opengl_assertions_name_buffer_elements(entry):
 @pytest.mark.parametrize("target", TARGETS)
 def test_quantized_qmm_n_configs_scope_target_options(tmp_path, target):
     for variant in VARIANTS:
-        entry = next(e for e in ENTRIES if e.endswith(variant))
+        entry = next(e for e in ENTRIES if INFO[e]["variant"] == variant)
         config = _config(tmp_path / "work", target, entry)
         assert config.entry_points == {SOURCE: (entry,)}
         (rule,) = config.entry_workgroup_size_rules[SOURCE].values()
@@ -827,25 +778,9 @@ def test_quantized_qmm_n_configs_scope_target_options(tmp_path, target):
 
 def _check_upstream_source(root, text):
     """Pin the instantiations, kernel parameters, tile code and host dispatch."""
-    batched = re.findall(
-        r"instantiate_quantized_batched_wrap\((\w+),",
-        _macro(text, "instantiate_quantized_all_batched"),
-    )
-    assert batched[3] == KERNEL
-    wrap = _macro(text, "instantiate_quantized_batched_wrap")
-    assert re.findall(r"bits, (\d)\)", wrap) == ["1", "0"]
-    types = _macro(text, "instantiate_quantized_types")
-    assert re.findall(r"instantiate_quantized_funcs\((\w+),", types) == [
-        itype for itype, _ in DTYPES
-    ]
-    groups = _macro(text, "instantiate_quantized_groups")
-    assert re.findall(r"instantiate_quantized_types\((\d+),", groups) == [
-        str(size) for size in GROUP_SIZES
-    ]
-    widths = _macro(text, "instantiate_quantized_all")
-    assert re.findall(r"instantiate_quantized_groups\((\d+)\)", widths) == [
-        str(bits) for bits in BITS
-    ]
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )
@@ -880,14 +815,16 @@ def _check_upstream_source(root, text):
     host = (root / HOST_SOURCE).read_text(encoding="utf-8")
     for required in (
         "MTL::Size group_dims(32, wn, wm);",
-        "MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, B);",
+        "MTL::Size grid_dims(ceildiv(N, bn), ceildiv(M, bm), B);",
         'mode + (transpose ? "_qmm_t_" : "_qmm_n_"),',
+        "bool aligned_n = transpose && (N % bn == 0);",
+        'aligned_n ? "_alN_1" : "_alN_0",',
         'batched ? "_batch_1" : "_batch_0",',
-        'd, kname, "qmm_n", mode, type_string, group_size, bits, batched);',
+        'transpose ? "qmm_t" : "qmm_n",',
         "compute_encoder.set_bytes(M, c++);",
         "add_strides_and_shapes(compute_encoder, B <= 1, x, w, scales, biases, c);",
         "int vector_limit = transpose_ ? get_qmv_batch_limit(K, N, d) : 4;",
-        "if (transpose_ && B == 1) {",
+        "  // It is a matrix matrix product.\n  if (M >= 4) {\n    qmm(x,",
     ):
         assert required in host, required
 
