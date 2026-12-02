@@ -33,6 +33,8 @@ PROMOTING_BINARY = frozenset(
     {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"} | _RELATIONAL
 )
 PROMOTING_UNARY = frozenset({"-", "~", "+"})
+# Marks an operand type the caller has not computed (``None`` means "unknown type").
+_UNTYPED = object()
 # Compound assignments whose narrow-width result is not the promoted result reduced modulo 2^N.
 _REWRITTEN_COMPOUND = frozenset({"/=", "%=", "<<=", ">>="})
 
@@ -64,12 +66,18 @@ class SlangIntegerPromotionMixin:
             return True
         return bool(type_name) and self.is_scalar_value_type(type_name)
 
-    def slang_promoted_operands(self, node):
-        """``(left, right)`` flags of the operands of ``node`` written as ``int(...)``, or ``None``."""
+    def slang_promoted_operands(self, node, left_type=_UNTYPED, right_type=_UNTYPED):
+        """``(left, right)`` flags of the operands of ``node`` written as ``int(...)``, or ``None``.
+
+        A caller that already typed the operands passes ``left_type`` and ``right_type``; typing them again here
+        would double the work at every level of a binary chain.
+        """
         if not self.slang_narrow_scalars_promote or node.op not in PROMOTING_BINARY:
             return None
-        left_type = self.expression_result_type(node.left)
-        right_type = self.expression_result_type(node.right)
+        if left_type is _UNTYPED:
+            left_type = self.expression_result_type(node.left)
+        if right_type is _UNTYPED:
+            right_type = self.expression_result_type(node.right)
         flags = (
             self.slang_narrow_scalar_type(left_type) is not None,
             self.slang_narrow_scalar_type(right_type) is not None,
@@ -82,18 +90,20 @@ class SlangIntegerPromotionMixin:
             return None
         return flags
 
-    def slang_promotes_unary(self, node):
-        return (
+    def slang_promotes_unary(self, node, operand_type=_UNTYPED):
+        if not (
             self.slang_narrow_scalars_promote
             and node.op in PROMOTING_UNARY
             and not getattr(node, "is_postfix", False)
-            and self.slang_narrow_scalar_type(self.expression_result_type(node.operand))
-            is not None
-        )
+        ):
+            return False
+        if operand_type is _UNTYPED:
+            operand_type = self.expression_result_type(node.operand)
+        return self.slang_narrow_scalar_type(operand_type) is not None
 
     def slang_promoted_operand_types(self, expr, left_type, right_type):
         """The operand types C computes ``expr`` in: a promoted narrow scalar is ``int``."""
-        flags = self.slang_promoted_operands(expr)
+        flags = self.slang_promoted_operands(expr, left_type, right_type)
         if flags is None:
             return left_type, right_type
         return ("int" if flags[0] else left_type), ("int" if flags[1] else right_type)
