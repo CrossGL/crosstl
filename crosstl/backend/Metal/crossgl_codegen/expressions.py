@@ -9,6 +9,7 @@ from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_members import import_array_member_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
 from ..instance_static_members import render_instance_static_struct_member
 from ..matrix_columns import MetalMatrixColumnsError, matrix_columns_object
@@ -492,6 +493,9 @@ class MetalExpressionMixin:
         sparse_member = import_sparse_color_member(self, expr, is_main)
         if sparse_member is not None:
             return sparse_member
+        array_member = import_array_member_call(self, expr, is_main)
+        if array_member is not None:
+            return array_member
         wide_vector = self.wide_vector_expression_info(expr.object)
         if wide_vector is not None:
             raise MetalWideVectorLoweringError(
