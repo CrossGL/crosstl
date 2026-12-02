@@ -70,5 +70,10 @@ def _cached_type(generator, cache, expression, compute):
     ):
         return entry[3]
     result = compute(expression)
-    cache.entries[id(expression)] = (expression, local_types, local_source_types, result)
+    cache.entries[id(expression)] = (
+        expression,
+        local_types,
+        local_source_types,
+        result,
+    )
     return result
