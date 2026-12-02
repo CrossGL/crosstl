@@ -137,8 +137,11 @@ class RustOutputParameterMixin:
     # -- caller ---------------------------------------------------------------------------------------------
 
     def rust_function_output_indices(self, func_name):
-        """Positions of the ``out``/``inout`` parameters of user function ``func_name``."""
-        function = self.user_function_nodes.get(func_name)
+        """Positions of the ``out``/``inout`` parameters of user function ``func_name``, also when the call names
+        its type arguments (``bump<vec2>``)."""
+        function = self.user_function_nodes.get(
+            self.rust_user_function_of_call(func_name) or func_name
+        )
         if function is None:
             return []
         return [
