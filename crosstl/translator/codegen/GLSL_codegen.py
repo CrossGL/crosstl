@@ -10919,7 +10919,7 @@ class GLSLCodeGen(
             return self.texture_samples_expression(func_name, args[0])
 
         if is_resource_size_query_operation(func_name) and args:
-            return self.texture_size_query_expression(args[0])
+            return self.texture_size_query_expression(args[0], func_name, args[1:])
 
         if len(args) < 2:
             return None

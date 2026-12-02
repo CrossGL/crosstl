@@ -1362,11 +1362,21 @@ class OpenGLTextureCallMixin:
             return texture_samples_query_expression("GLSL", texture_name)
         return None
 
-    def texture_size_query_expression(self, texture_arg):
+    def texture_size_query_expression(self, texture_arg, func_name=None, levels=()):
+        """``imageSize`` of an image, ``textureSize`` with an ``int`` level, or ``None`` for the generic call."""
         descriptor = self.texture_query_resource_descriptor(texture_arg)
         size_descriptor = descriptor["size_descriptor"]
         if size_descriptor and size_descriptor["function_name"] == "imageSize":
             return self.image_size_expression(texture_arg)
+        if (
+            func_name == "textureSize"
+            and len(levels) == 1
+            and self.glsl_expression_is_unsigned(levels[0])
+        ):
+            # GLSL declares the level ``int`` and converts no uint to int implicitly (GLSL 4.60 section 4.1.10).
+            texture_name = self.generate_expression(texture_arg)
+            level = self.glsl_signed_coordinate_expression(levels[0])
+            return f"textureSize({texture_name}, {level})"
         return None
 
     def unsupported_multisample_texel_fetch_offset_call(self, texture_type):

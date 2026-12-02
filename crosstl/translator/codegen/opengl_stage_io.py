@@ -108,11 +108,21 @@ class OpenGLStageIoMixin:
         return declarations
 
     def stage_entry_constant_struct_parameter_type(self, param):
+        """The structure type of an entry parameter the host binds as a uniform block, or ``None``.
+
+        That is a Metal ``constant T& p [[buffer(n)]]`` and a CrossGL ``uniform T p @binding(n)`` (the Rust
+        ``#[spirv(uniform)] p: &T`` import), both of a structure ``T``.
+        """
         qualifiers = {str(q).lower() for q in getattr(param, "qualifiers", []) or []}
-        if "constant" not in qualifiers:
-            return None
-        if self.explicit_resource_binding_index(param) is None:
-            return None
+        push_constant = any(
+            str(getattr(attribute, "name", "")).lower() == "push_constant"
+            for attribute in getattr(param, "attributes", None) or []
+        )
+        if not push_constant:
+            if not qualifiers & {"constant", "uniform"}:
+                return None
+            if self.explicit_resource_binding_index(param) is None:
+                return None
 
         raw_type = self.resource_node_type(param)
         if isinstance(raw_type, ReferenceType):
