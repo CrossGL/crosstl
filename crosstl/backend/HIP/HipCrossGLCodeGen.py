@@ -1864,8 +1864,11 @@ class HipToCrossGLConverter(
                 return self.format_thread_block_size_expression()
             if member_name == "thread_index":
                 return "gl_LocalInvocationID"
-            if member_name == "dim_threads":
+            # group_dim() is the legacy name of dim_threads(); group_index() is blockIdx.
+            if member_name in {"dim_threads", "group_dim"}:
                 return "gl_WorkGroupSize"
+            if member_name == "group_index":
+                return "gl_WorkGroupID"
 
         if group_kind == "thread_block_tile" and not args:
             tile_size = group_metadata.get("tile_size")
