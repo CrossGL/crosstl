@@ -52,6 +52,7 @@ from .. import ast as A
 from ..codegen.buffer_member_layout import member_is_packed, member_is_row_major
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
+from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 
 __all__ = [
@@ -1529,6 +1530,8 @@ def legalize_structured_layouts(program, target) -> int:
     target = str(target or "")
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
+    # The word offsets below come from the buffers' rules alone, without member placements.
+    refuse_unplaced_storage_member_offsets(program, target)
     shapes = {
         source: _Shapes(program, source)
         for source in sorted(set(_SOURCE_RULES.values()))
