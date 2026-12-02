@@ -37,6 +37,7 @@ from .builtin_result_types import (
 )
 from .for_in_utils import validate_range_reference_argument
 from .generic_function_utils import generic_function_call_name
+from .glsl_buffer_array_elements import refuse_dynamic_buffer_array_argument
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .glsl_shared_array_values import (
     allow_shared_array_value,
@@ -602,6 +603,7 @@ class OpenGLCallArgumentMixin:
             and self.is_structured_buffer_type(param_type)
             and not self.is_array_type(param_type)
         ):
+            refuse_dynamic_buffer_array_argument(self, func_name, param_name, arg)
             data_arg = self.structured_buffer_data_argument(arg)
             if self.structured_buffer_requires_counter(param_type):
                 return [data_arg, self.structured_buffer_counter_data_argument(arg)]
