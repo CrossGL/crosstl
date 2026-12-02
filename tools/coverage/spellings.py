@@ -379,6 +379,15 @@ OTHER_NAMES = {
         "sinpi": "sin(3.14159274 * {})",
         "cospi": "cos(3.14159274 * {})",
         "tanpi": "tan(3.14159274 * {})",
+        # The core module's bit casts are CrossGL's as_type, with the result type the probe names
+        # (features.slang.explicit), and floatCast<T>(x) converts x to the floating-point type T, the probe's float.
+        "bit_cast": "as_type",
+        "reinterpret": "as_type",
+        "floatCast": "float({})",
+        # unused(x) and unmodified(x) only silence slangc's warnings about an out or inout parameter
+        # (core.meta.slang); they compute nothing, so CrossGL reads the variable.
+        "unused": "{}",
+        "unmodified": "{}",
     },
     # WGSL's quad operations are HLSL's. Its leading and trailing zero counts are Metal's clz and ctz, which count
     # every bit of a zero operand, as WGSL's do (MSL 4.1, "Integer Functions"). Mojo's are the same functions.
