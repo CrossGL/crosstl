@@ -1910,7 +1910,7 @@ def test_mlx_project_porting_workflow_runs_tracked_porting_harness():
     assert 'directx["bfloat16LoweringEvidence"]' in mlx_porting
     assert "DirectX bfloat16 lowering evidence is incomplete" in mlx_porting
     assert "DirectX workgroup blocker evidence changed" in mlx_porting
-    assert "expected 76 fail-closed DirectX compute entries" in mlx_porting
+    assert "expected no fail-closed DirectX compute entries" in mlx_porting
     assert "LayerNorm dispatch frontier evidence is incomplete" in mlx_porting
     assert "LogSumExp dispatch frontier evidence is incomplete" in mlx_porting
     assert "RMSNorm dispatch frontier evidence is incomplete" in mlx_porting

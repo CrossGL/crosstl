@@ -6391,8 +6391,8 @@ jobs:
                   raise SystemExit(
                       f"DirectX workgroup blocker evidence changed for {source}"
                   )
-          if directx_blocked_entry_point_count != 76:
-              raise SystemExit("expected 76 fail-closed DirectX compute entries")
+          if directx_blocked_entry_point_count:
+              raise SystemExit("expected no fail-closed DirectX compute entries")
           layer_norm = directx["layerNormDispatchEvidence"]
           expected_layer_norm_status = (
               "translated-dxc-validated"
