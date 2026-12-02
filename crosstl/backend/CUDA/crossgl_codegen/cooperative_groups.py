@@ -1,11 +1,14 @@
 """Cooperative groups and asynchronous copies in the CUDA to CrossGL converter."""
 
+import copy
+
 from ..CudaAst import (
     CastNode,
     FunctionCallNode,
     MemberAccessNode,
     UnaryOpNode,
 )
+from ..group_parameters import tile_in_block
 
 
 class CudaImportCooperativeGroupMixin:
@@ -43,6 +46,23 @@ class CudaImportCooperativeGroupMixin:
                     group_metadata, node.args[1:]
                 )
         return None
+
+    def without_group_arguments(self, node):
+        """``node`` without the block and tile arguments its callee leaves out (group_parameters), or ``None``."""
+        group_parameters = getattr(self, "group_parameters", None)
+        if group_parameters is None or not isinstance(node.name, str):
+            return None
+        narrowed = group_parameters.call_arguments(
+            node.name, list(node.args), self.resolve_cooperative_group_metadata
+        )
+        if narrowed is None:
+            return None
+        kept, refusals = narrowed
+        for refusal in refusals:
+            self.refuse_import(f"CUDA cooperative_groups {refusal}")
+        call = copy.copy(node)
+        call.args = kept
+        return call
 
     def cooperative_group_reduce_operator(self, expression):
         if not isinstance(expression, FunctionCallNode) or expression.args:
@@ -283,6 +303,10 @@ class CudaImportCooperativeGroupMixin:
                 parent = self.resolve_cooperative_group_metadata(value.args[0])
                 if parent is not None:
                     metadata["parent_kind"] = parent["kind"]
+                    if tile_in_block(parent):
+                        # A tile of an in-block tile is in the block too (group_parameters).
+                        metadata["parent_tile_size"] = parent["tile_size"]
+                        metadata["in_block"] = True
         return metadata
 
     def resolve_cooperative_group_expression(self, expression):
