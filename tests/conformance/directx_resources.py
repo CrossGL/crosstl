@@ -138,14 +138,14 @@ def declarations(text: str) -> list[dict]:
     return found
 
 
-def split(declared: list[dict], input_count: int) -> tuple[dict, list[dict]]:
+def split(declared: list[dict], slots: tuple[int, ...]) -> tuple[dict, list[dict]]:
     """The contract's buffers by slot and the other declarations.
 
-    Input ``k`` is the buffer at ``u<k>``, or at ``t<k>`` when no buffer takes ``u<k>``, and the output the buffer at
-    ``u<input_count>``; a slot no buffer takes stays empty, which :mod:`.interface` reports.
+    The buffer of storage slot ``k`` is the one at ``u<k>``, or at ``t<k>`` when no buffer takes ``u<k>``; the last
+    of ``slots`` is the output's. A slot no buffer takes stays empty, which :mod:`.interface` reports.
     """
     buffers = {}
-    for slot in range(input_count + 1):
+    for slot in slots:
         for register in ("u", "t"):
             match = next(
                 (
