@@ -41,22 +41,22 @@ from .hip_tables import (
 class HipFunctionCallMixin:
     """Function call members of ``HipCodeGen``."""
 
-    def visit_FunctionCallNode(self, node) -> str:
+    def _hip_call_target(self, node):
+        """Return the call's function expression, its name (or None) and the callee text."""
         func_expr = (
             node.function if hasattr(node, "function") else getattr(node, "name", None)
         )
-        func_name = None
         if isinstance(func_expr, MemberAccessNode):
             callee = self.visit(func_expr)
-            func_name = callee
-        elif hasattr(func_expr, "name") and getattr(func_expr, "name", None):
-            func_name = func_expr.name
-            callee = func_name
-        elif isinstance(func_expr, str):
-            func_name = func_expr
-            callee = func_expr
-        else:
-            callee = self.visit(func_expr)
+            return func_expr, callee, callee
+        if hasattr(func_expr, "name") and getattr(func_expr, "name", None):
+            return func_expr, func_expr.name, func_expr.name
+        if isinstance(func_expr, str):
+            return func_expr, func_expr, func_expr
+        return func_expr, None, self.visit(func_expr)
+
+    def visit_FunctionCallNode(self, node) -> str:
+        func_expr, func_name, callee = self._hip_call_target(node)
         raw_args = getattr(node, "args", getattr(node, "arguments", []))
 
         numeric_trait_call = generate_numeric_trait_method_call(
