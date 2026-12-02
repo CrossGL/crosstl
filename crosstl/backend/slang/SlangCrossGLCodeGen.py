@@ -43,6 +43,7 @@ from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
     texel_element_shape,
 )
+from .slang_value_casts import crossgl_slang_cast_call, is_slang_marker_statement
 from .slang_wave_import import crossgl_slang_wave_call
 from .SlangAst import *
 from .SlangLexer import *
@@ -1658,6 +1659,9 @@ class SlangToCrossGLConverter(
             if expanded_statement is not None:
                 code += expanded_statement
                 continue
+            if is_slang_marker_statement(stmt, self.user_function_names):
+                # unused(x) and unmodified(x) are empty functions that only silence slangc's warnings.
+                continue
             sincos_statement = self.generate_sincos_statement(stmt, indent, is_main)
             if sincos_statement is not None:
                 code += sincos_statement
@@ -2646,6 +2650,12 @@ class SlangToCrossGLConverter(
             )
             if bitcast_call is not None:
                 return bitcast_call
+            if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
+                cast_call = crossgl_slang_cast_call(
+                    self, function_name, expr.args, rendered_args
+                )
+                if cast_call is not None:
+                    return cast_call
             args = ", ".join(rendered_args)
             if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
                 wave_call = crossgl_slang_wave_call(function_name, rendered_args)
