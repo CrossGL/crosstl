@@ -1,15 +1,15 @@
-"""Natively prove quantized.metal's 108 affine qvm split-K kernels.
+"""Natively prove quantized.metal's 126 affine qvm split-K kernels.
 
 ``quantized.cpp``'s ``qvm`` routes vectors with ``K`` of 1,024 or more
 against weights that are not transposed, ``K`` rows of ``N`` codes, to
-``qvm_split_k``. It splits ``K`` into ``split_k`` parts of
+``qvm_splitk``. It splits ``K`` into ``split_k`` parts of
 ``split_D = ceil(K / split_k)`` rows, the last of
 ``final_block_size = K - (split_k - 1) * split_D``, adds a batch dimension of
 ``split_k`` to the activation, weight, scale and bias views and lets each
 ``tid.z`` write one part's partial products to an intermediate that a
-reduction then sums. ``quantized.metal`` instantiates ``affine_qvm_split_k``
-for float, float16_t and bfloat16_t, group sizes 128, 64 and 32, 2, 3, 4, 5,
-6 and 8 bits and ``split_k`` 8 and 32: 108 of its 2,052 entries. Each is
+reduction then sums. ``quantized.metal`` instantiates ``affine_qvm_splitk``
+for float, float16_t and bfloat16_t, group sizes 32, 64 and 128, 1, 2, 3, 4,
+5, 6 and 8 bits and ``split_k`` 8 and 32: 126 of its 3,060 entries. Each is
 translated and pinned per target, then runs ``(32, 2, 1)`` threadgroups over
 an ``(M, ceil(N / 64), B * split_k)`` grid.
 
@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 
+from demos.integrations.mlx.tests.kernels import quantized_source
 from demos.integrations.mlx.tests.kernels.current_gate import (
     assert_identical,
     compact_contract_text,
@@ -57,36 +58,23 @@ from demos.integrations.mlx.tests.kernels.test_current_quantized import (
     SOURCE,
     SOURCE_SHA256,
     UNIT_ENTRY_COUNT,
-    _macro,
     _to_type,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     ARRAY_TYPES,
-    BITS,
     DTYPES,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
     ENTRIES as QMV_FAST_ENTRIES,
 )
 from demos.integrations.mlx.tests.kernels.test_current_quantized_qmv import (
-    EXCLUDED_KERNELS,
-    GATHER_QMM_ENTRY_COUNT,
     GROUP_SIZES,
     GUARD_COUNT,
     INDEX_BOUND,
     NUM_SIMDGROUPS,
     OPENGL_INDEX_RANGE_ASSERTIONS,
-    QMM_N_ENTRY_COUNT,
-    QMM_T_ENTRY_COUNT,
-    QMM_T_SPLITK_ENTRY_COUNT,
     QMV_HEADERS,
     QMV_PARAMETERS,
-    QMV_QUAD_ENTRY_COUNT,
-    QMV_UNALIGNED_ENTRY_COUNT,
-    QMV_WIDE_ENTRY_COUNT,
-    QUANTIZE_ENTRY_COUNT,
-    QVM_ENTRY_COUNT,
-    QVM_SPLIT_K_ENTRY_COUNT,
     SCALAR_TYPES,
     SENTINEL,
     SIMD_SIZE,
@@ -132,8 +120,10 @@ CONTRACT_PATH = (
     "quantized_qvm_split_k.current-tree.translation.json"
 )
 TARGETS = ("metal", "opengl", "directx")
-KERNEL = "affine_qvm_split_k"
-SPLIT_KS = (8, 32)
+KERNEL = "affine_qvm_splitk"
+SPLIT_KS = quantized_source.QVM_SPLIT_K
+# Kernels of quantized.metal this gate does not cover.
+EXCLUDED_KERNELS = quantized_source.excluded(KERNEL)
 # The kernel's buffers: qvm's batched parameters and the final part's size.
 PARAMETERS = (*QMV_PARAMETERS, ("final_block_size", 15))
 # quantized.cpp's thresholds: qvm below K = 1024, split_k 32 above 8192.
@@ -186,20 +176,16 @@ MUTATIONS = {
 
 def _instantiations():
     """``(entry, info)`` in quantized.metal's instantiation order."""
-    for bits in BITS:
-        for group_size in GROUP_SIZES:
-            for itype, dtype in DTYPES:
-                for split_k in SPLIT_KS:
-                    entry = f"{KERNEL}_{itype}_gs_{group_size}_b_{bits}_spk_{split_k}"
-                    yield entry, {
-                        "kernel": KERNEL,
-                        "variant": "split_k",
-                        "itype": itype,
-                        "dtype": dtype,
-                        "groupSize": group_size,
-                        "bits": bits,
-                        "splitK": split_k,
-                    }
+    for name, info in quantized_source.entries(KERNEL).items():
+        yield name, {
+            "kernel": KERNEL,
+            "variant": "split_k",
+            "itype": info["itype"],
+            "dtype": info["dtype"],
+            "groupSize": info["groupSize"],
+            "bits": info["bits"],
+            "splitK": info["splitK"],
+        }
 
 
 INFO = dict(_instantiations())
@@ -467,36 +453,13 @@ def _expected_validation_contract():
 
 
 def _expected_scope():
-    covered = (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-    )
     return {
         "instantiatedEntryCount": UNIT_ENTRY_COUNT,
         "coveredEntryCount": len(ENTRIES),
-        "quantizeGateEntryCount": QUANTIZE_ENTRY_COUNT,
-        "qmvFastGateEntryCount": len(QMV_FAST_ENTRIES),
-        "qmvUnalignedGateEntryCount": QMV_UNALIGNED_ENTRY_COUNT,
-        "qmvWideGateEntryCount": QMV_WIDE_ENTRY_COUNT,
-        "qvmGateEntryCount": QVM_ENTRY_COUNT,
-        "qmmTGateEntryCount": QMM_T_ENTRY_COUNT,
-        "qmmNGateEntryCount": QMM_N_ENTRY_COUNT,
-        "qmmTSplitKGateEntryCount": QMM_T_SPLITK_ENTRY_COUNT,
-        "gatherQmmGateEntryCount": GATHER_QMM_ENTRY_COUNT,
-        "qmvQuadGateEntryCount": QMV_QUAD_ENTRY_COUNT,
         "excludedEntries": {
             "kernels": list(EXCLUDED_KERNELS),
-            "count": UNIT_ENTRY_COUNT - covered,
-            "reason": "the gather_qmm_rhs matrix-matrix kernels are not gated yet",
+            "count": UNIT_ENTRY_COUNT - len(ENTRIES),
+            "reason": "the other quantized.metal kernels have their own gates",
         },
         "runtimeCoveredEntryCount": len(ENTRIES),
         "artifactCountByTarget": len(ENTRIES),
@@ -550,31 +513,16 @@ def test_current_mlx_quantized_qvm_split_k_contract_is_exact():
 def test_quantized_qvm_split_k_entries_follow_mlx_instantiation():
     readme = (ROOT / "demos/integrations/mlx/README.md").read_text(encoding="utf-8")
     assert "quantized_qvm_split_k.current-tree.translation.json" in readme
-    assert len(ENTRIES) == 108 == len(set(ENTRIES)) == QVM_SPLIT_K_ENTRY_COUNT
-    assert Counter(info["splitK"] for info in INFO.values()) == {8: 54, 32: 54}
+    assert len(ENTRIES) == 126 == len(set(ENTRIES))
+    assert Counter(info["splitK"] for info in INFO.values()) == {8: 63, 32: 63}
     assert ENTRIES[:2] == (
-        "affine_qvm_split_k_float_gs_128_b_2_spk_8",
-        "affine_qvm_split_k_float_gs_128_b_2_spk_32",
+        "affine_qvm_splitk_float_gs_32_b_1_spk_8",
+        "affine_qvm_splitk_float_gs_32_b_1_spk_32",
     )
-    assert ENTRIES[-1] == "affine_qvm_split_k_bfloat16_t_gs_32_b_8_spk_32"
+    assert ENTRIES[-1] == "affine_qvm_splitk_bfloat16_t_gs_128_b_8_spk_32"
     assert KERNEL not in EXCLUDED_KERNELS
     assert not set(ENTRIES) & (set(QMV_FAST_ENTRIES) | set(QVM_ENTRIES))
     assert set(SHAPES) == set(LAYOUTS) == {c for cases in CASES.values() for c in cases}
-    assert (
-        QUANTIZE_ENTRY_COUNT
-        + len(QMV_FAST_ENTRIES)
-        + QMV_UNALIGNED_ENTRY_COUNT
-        + QMV_WIDE_ENTRY_COUNT
-        + QVM_ENTRY_COUNT
-        + len(ENTRIES)
-        + QMM_T_ENTRY_COUNT
-        + QMM_N_ENTRY_COUNT
-        + QMM_T_SPLITK_ENTRY_COUNT
-        + GATHER_QMM_ENTRY_COUNT
-        + QMV_QUAD_ENTRY_COUNT
-        + 108
-        == UNIT_ENTRY_COUNT
-    )
 
 
 def test_quantized_qvm_split_k_shards_partition_the_entries(monkeypatch):
@@ -584,12 +532,12 @@ def test_quantized_qvm_split_k_shards_partition_the_entries(monkeypatch):
         monkeypatch.setenv(SHARD_COUNT_ENV, str(CI_SHARD_COUNT))
         shards.append(_selected_entries())
     assert sorted(entry for shard in shards for entry in shard) == sorted(ENTRIES)
-    assert [len(shard) for shard in shards] == [27, 27, 27, 27]
+    assert [len(shard) for shard in shards] == [32, 32, 31, 31]
     # The two split sizes alternate, so the even shards run split_k 8 and the
     # odd shards split_k 32, each over half of the dtypes, groups and bits.
     for index, shard in enumerate(shards):
         counts = Counter(INFO[entry]["splitK"] for entry in shard)
-        assert counts == {SPLIT_KS[index % 2]: 27}, counts
+        assert counts == {SPLIT_KS[index % 2]: len(shard)}, counts
     monkeypatch.delenv(SHARD_COUNT_ENV)
     with pytest.raises(RuntimeError):
         _selected_entries()
@@ -810,26 +758,9 @@ def current_mlx():
     for header, digest in {**QMV_HEADERS, HOST_SOURCE: HOST_SHA256}.items():
         assert hashlib.sha256((root / header).read_bytes()).hexdigest() == digest
     # ENTRIES follow quantized.metal's own instantiation macros.
-    text = source.decode("utf-8")
-    splits = _macro(text, "instantiate_quantized_all_splitk")
-    assert re.findall(
-        r"instantiate_quantized_split_k\((\w+), type, group_size, bits, (\d+)\)",
-        splits,
-    ) == [(KERNEL, str(split_k)) for split_k in SPLIT_KS]
-    funcs = _macro(text, "instantiate_quantized_funcs")
-    assert "instantiate_quantized_all_splitk(type, group_size, bits)" in funcs
-    types = _macro(text, "instantiate_quantized_types")
-    assert re.findall(r"instantiate_quantized_funcs\((\w+),", types) == [
-        itype for itype, _ in DTYPES
-    ]
-    groups = _macro(text, "instantiate_quantized_groups")
-    assert re.findall(r"instantiate_quantized_types\((\d+),", groups) == [
-        str(size) for size in GROUP_SIZES
-    ]
-    widths = _macro(text, "instantiate_quantized_all")
-    assert re.findall(r"instantiate_quantized_groups\((\d+)\)", widths) == [
-        str(bits) for bits in BITS
-    ]
+    discovered = quantized_source.discovered_entries(root)
+    assert discovered == tuple(quantized_source.ALL)
+    assert tuple(name for name in discovered if name in INFO) == ENTRIES
     header = (root / "mlx/backend/metal/kernels/quantized.h").read_text(
         encoding="utf-8"
     )
@@ -851,7 +782,7 @@ def current_mlx():
     impl = impl[: impl.index("METAL_FUNC", 1)]
     assert "x += tid.x * in_vec_stride + simd_lid;" in impl
     host = (root / HOST_SOURCE).read_text(encoding="utf-8")
-    start = host.index("void qvm_split_k(")
+    start = host.index("void qvm_splitk(")
     host_split = host[start : host.index("void qvm(", start)]
     for required in (
         "int split_k = K > 8192 ? 32 : 8;",
