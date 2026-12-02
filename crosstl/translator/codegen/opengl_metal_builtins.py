@@ -1316,10 +1316,18 @@ class OpenGLMetalBuiltinMixin:
         }:
             reject("operand-shape-mismatch")
         value = max(infos, key=lambda info: info["width"])
-        minimum = 400 if value["bits"] == 64 else 330
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
-            self, f"a {value['bits']}-bit floating remainder", minimum
-        ):
+        # The binary32 helper needs only floatBitsToUint, uintBitsToFloat and 32-bit unsigned arithmetic, which
+        # GLSL 3.30 and GLSL ES 3.00 (so WebGL 2) declare (section 8.3 of both). The binary64 helper needs double
+        # and packDouble2x32, which only desktop GLSL 4.00 declares.
+        if value["bits"] == 64:
+            expressible = self.GLSL_TARGET_DISPLAY_NAME == "OpenGL" and (
+                glsl_version_reaches(self, "a 64-bit floating remainder", 400)
+            )
+        else:
+            expressible = glsl_version_reaches(
+                self, "a 32-bit floating remainder", 330, 300
+            )
+        if not expressible:
             reject("unsupported-profile")
         builtins = (
             {"floatBitsToUint", "uintBitsToFloat"}
