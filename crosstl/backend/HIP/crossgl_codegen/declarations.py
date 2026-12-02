@@ -5,6 +5,7 @@ import re
 from crosstl.translator.refusals import HipSourceRefusal
 
 from ...CUDA.array_extents import integral_constant_declaration_value
+from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.local_memory_spaces import crossgl_zero_value
 from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
@@ -60,11 +61,7 @@ class HipDeclarationMixin:
                 self.emit(
                     f"// cooperative_groups thread_block {output_name} maps to the current workgroup"
                 )
-            elif (
-                group_kind == "thread_block_tile"
-                and cooperative_group.get("tile_size")
-                and cooperative_group.get("parent_kind") == "thread_block"
-            ):
+            elif group_kind == "thread_block_tile" and tile_in_block(cooperative_group):
                 self.emit(
                     f"// cooperative_groups thread_block_tile<{cooperative_group['tile_size']}> "
                     f"{output_name} maps to a tiled partition of the current workgroup"

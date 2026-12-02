@@ -100,7 +100,8 @@ float even_value(float x) { return metal::rint(x); }
     assert "return __crossgl_metal_round_float(float(x));" in generated
     assert "return round__metal_overload_1(x);" in generated
     assert "return round__metal_overload_2(x);" in generated
-    assert "return rint(x);" in generated
+    # metal::rint rounds to the nearest even integer, CrossGL roundEven.
+    assert "return roundEven(x);" in generated
 
 
 def test_hlsl_round_is_not_metal_round(tmp_path):

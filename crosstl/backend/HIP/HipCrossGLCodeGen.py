@@ -18,6 +18,7 @@ from ..CUDA.function_templates import (
     generic_prefix,
     template_parameters,
 )
+from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_math_import import sine_cosine_statements
@@ -613,6 +614,7 @@ class HipToCrossGLConverter(
         self.global_surface_variable_types = {}
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = None
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
         self.device_property_source_scopes = [{}]
@@ -692,6 +694,9 @@ class HipToCrossGLConverter(
         )
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = GroupParameters(
+            ast_node, self.cooperative_group_metadata_from_type
+        )
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
         self.device_property_source_scopes = [{}]
@@ -1315,9 +1320,15 @@ class HipToCrossGLConverter(
             self.integer_constants.declare(parameter.name)
         try:
             params = []
+            group_parameters = (
+                self.group_parameters.dropped(node) if self.group_parameters else {}
+            )
 
             if hasattr(node, "params") and node.params:
                 for index, param in enumerate(node.params):
+                    if index in group_parameters:
+                        # A block or tile handle: the body reads it from the invocation built-ins.
+                        continue
                     param_name = (
                         param.get("name", "param")
                         if isinstance(param, dict)
@@ -1381,6 +1392,16 @@ class HipToCrossGLConverter(
                 for param in node.params:
                     self.register_unique_ptr_parameter(param)
                     self.register_cooperative_group_parameter(param)
+                for index, metadata in group_parameters.items():
+                    param = node.params[index]
+                    self.register_cooperative_group_name(
+                        (
+                            param.get("name", "")
+                            if isinstance(param, dict)
+                            else param.name
+                        ),
+                        metadata,
+                    )
             if hasattr(node, "body") and node.body:
                 try:
                     self.function_body_depth += 1
@@ -1850,12 +1871,13 @@ class HipToCrossGLConverter(
             tile_size = group_metadata.get("tile_size")
             if member_name in {"size", "num_threads"} and tile_size:
                 return tile_size
-            if (
-                member_name == "thread_rank"
-                and tile_size
-                and group_metadata.get("parent_kind") == "thread_block"
-            ):
+            if member_name == "thread_rank" and tile_in_block(group_metadata):
                 return f"(gl_LocalInvocationIndex % {tile_size})"
+            meta_group = tile_meta_group(
+                group_metadata, member_name, self.format_thread_block_size_expression()
+            )
+            if meta_group is not None:
+                return meta_group
 
         if group_kind == "thread_block_tile" and member_name in {
             "shfl",
