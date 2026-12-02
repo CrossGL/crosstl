@@ -18,6 +18,7 @@ from tools.coverage import (
     validators,
 )
 from tools.coverage.model import PAIR, Feature, Param, Signature, Type
+from tools.coverage.upstream import UpstreamError
 
 FLOAT = Type("float")
 DERIVATIVE = Signature(FLOAT, (Param(FLOAT),))
@@ -150,12 +151,48 @@ def test_a_function_into_webgl_is_translated_from_its_uniform_shaped_probe():
     assert not pairs.uniform_shaped(WEBGL_DFDX, "webgl", "webgl")
 
 
+# The group each source's feature list files its derivative under. With DERIVATIVES this gives the feature
+# features.load returns, so the probe-shape tests need no cached upstream sources;
+# test_the_derivative_features_are_the_pinned_ones checks the copies against the sources when they are cached.
+DERIVATIVE_GROUPS = {
+    "glsl": "fragment-processing-functions",
+    "gles": "fragment-processing-functions",
+    "hlsl": "intrinsics",
+    "slang": "hlsl",
+    "metal": "graphics",
+    "wgsl": "builtin functions",
+    "spirv": "core-derivative",
+}
+
+
+def _derivative(source):
+    vector = Type("float", (2,) if source in ("hlsl", "slang") else (3,))
+    return Feature(
+        source,
+        "function",
+        DERIVATIVES[source][0],
+        Signature(vector, (Param(vector),)),
+        group=DERIVATIVE_GROUPS[source],
+        crossgl="dFdx",
+        stage="fragment",
+        spelling="dFdx" if source == "spirv" else "",
+    )
+
+
+@pytest.mark.parametrize("source", sorted(DERIVATIVES))
+def test_the_derivative_features_are_the_pinned_ones(source):
+    try:
+        loaded = {f.name: f for f in features.load(source, offline=True)}
+    except UpstreamError:
+        pytest.skip(f"the {source} feature sources are not cached")
+    assert loaded[DERIVATIVES[source][0]] == _derivative(source)
+
+
 def _pinned(source):
     if source == "spirv" and not lowering.can_lower("glsl"):
         pytest.skip("SPIR-V probes are lowered from GLSL with glslangValidator")
-    name = DERIVATIVES[source][0]
-    feature = {f.name: f for f in features.load(source, offline=True)}[name]
-    assert feature.stage == "fragment" and not pairs.outside(feature, "webgl")
+    feature = _derivative(source)
+    assert not pairs.outside(feature, "webgl")
     return feature
 
 
