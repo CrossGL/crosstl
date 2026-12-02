@@ -17931,8 +17931,8 @@ def test_hlsl_fragment_coverage_rejects_wrong_crossgl_direction_and_type():
     type_code = """
     shader BadCoverageType {
         fragment {
-            vec4 main(int mask @ SV_Coverage) @ gl_FragColor {
-                return vec4(float(mask));
+            vec4 main(float mask @ SV_Coverage) @ gl_FragColor {
+                return vec4(mask);
             }
         }
     }
