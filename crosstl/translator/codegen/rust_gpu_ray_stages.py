@@ -234,7 +234,9 @@ def _walk(node):
 def _role(generator, parameter):
     semantic = generator.rust_stage_io_semantic(parameter)
     role = str(semantic).lower() if semantic else None
-    return _ROLE_ALIASES.get(role, role)
+    if role in _ROLE_ALIASES:
+        return _ROLE_ALIASES[role]
+    return role
 
 
 def _crossgl_type(type_name):
@@ -356,7 +358,9 @@ class _StagePlan:
                     f"'{node.name}' is not available in a {self.stage} entry point"
                 )
             else:
-                name = _BUILTIN_ALIASES.get(node.name, node.name)
+                name = node.name
+                if name in _BUILTIN_ALIASES:
+                    name = _BUILTIN_ALIASES[name]
                 self.builtins[name] = _builtin_record(name)
         # One variable per built-in: an entry point may not declare RayTmaxKHR twice.
         _rewrite_tree(
