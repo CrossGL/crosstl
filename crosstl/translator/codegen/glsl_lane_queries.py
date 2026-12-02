@@ -7,7 +7,7 @@ flow, so a function that only queries its lane needs no exchange record and
 reads the lane from the entry's ``gl_SubgroupInvocationID`` alias.
 """
 
-from ..ast import FunctionCallNode, WaveOpNode
+from ..ast import FunctionCallNode, IdentifierNode, WaveOpNode
 
 LANE_QUERY = "WaveGetLaneIndex"
 
@@ -20,6 +20,13 @@ def is_lane_query(codegen, node):
         name = codegen.function_call_name(node)
         return codegen.glsl_wave_operation_name(name) == LANE_QUERY
     return False
+
+
+def reads_system_input(codegen, node, inputs):
+    """Whether ``node`` names a subgroup system input or queries the lane."""
+    if isinstance(node, IdentifierNode) and node.name in inputs:
+        return True
+    return is_lane_query(codegen, node)
 
 
 def lane_query_expression(codegen, operation, arguments):

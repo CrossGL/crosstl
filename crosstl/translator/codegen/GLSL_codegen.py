@@ -133,7 +133,7 @@ from .glsl_hlsl_resources import GLSLHlslResourceMixin
 from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
-from .glsl_lane_queries import LANE_QUERY, is_lane_query, lane_query_expression
+from .glsl_lane_queries import LANE_QUERY, reads_system_input
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
@@ -161,6 +161,10 @@ from .glsl_stage_output_values import (
 )
 from .glsl_target_builtins import OPENGL_UNAVAILABLE_BUILTINS
 from .glsl_union_storage import UnionStorage
+from .glsl_version_floor import (
+    glsl_implicit_literal_conversion,
+    glsl_version_reaches,
+)
 from .glsl_vulkan_resources import VulkanResourceForms
 from .image_access_contracts import (
     collect_function_image_access_requirements,
@@ -537,6 +541,7 @@ class GLSLCodeGen(
         self.current_glsl_function_key = None
         self.current_glsl_source_function_id = None
         self.current_glsl_source_function_name = None
+        self.current_glsl_function_stage = None
         self.glsl_function_stage_contexts = {}
         self.glsl_stage_local_function_owners = {}
         self.glsl_stage_local_function_names = {}
@@ -614,6 +619,7 @@ class GLSLCodeGen(
         self.current_glsl_extensions = set()
         self.glsl_vulkan_memory_model = False
         self.current_glsl_version_line = None
+        self.glsl_version_line_is_default = False
         self.current_glsl_resource_binding_layouts_supported = True
         self.glsl_emission_requirements = []
         self.glsl_raised_version_line = None
@@ -1215,9 +1221,7 @@ class GLSLCodeGen(
                     records.append((name, node))
                     continue
                 operation = self.glsl_wave_operation_name(name)
-            if operation == LANE_QUERY:
-                continue
-            if operation in self.GLSL_WAVE_INTRINSIC_ARITIES:
+            if operation in self.GLSL_WAVE_INTRINSIC_ARITIES.keys() - {LANE_QUERY}:
                 records.append((operation, node))
         return records
 
@@ -1226,8 +1230,7 @@ class GLSLCodeGen(
         inputs = self.SOFTWARE_SUBGROUP_SYSTEM_INPUTS
         return any(
             self.semantic_from_node(node) in inputs
-            or (isinstance(node, IdentifierNode) and node.name in inputs)
-            or is_lane_query(self, node)
+            or reads_system_input(self, node, inputs)
             for node in self.walk_ast(root)
         )
 
@@ -2943,6 +2946,7 @@ class GLSLCodeGen(
         self.current_glsl_function_key = None
         self.current_glsl_source_function_id = None
         self.current_glsl_source_function_name = None
+        self.current_glsl_function_stage = None
         self.glsl_function_stage_contexts = {}
         self.glsl_stage_local_function_owners = {}
         self.glsl_stage_local_function_names = {}
@@ -8699,6 +8703,7 @@ class GLSLCodeGen(
         previous_glsl_function_key = self.current_glsl_function_key
         previous_glsl_source_function_id = self.current_glsl_source_function_id
         previous_glsl_source_function_name = self.current_glsl_source_function_name
+        previous_glsl_function_stage = self.current_glsl_function_stage
         emitted_function_name = (
             (entry_name or "main")
             if shader_type in stage_entry_types
@@ -8712,6 +8717,9 @@ class GLSLCodeGen(
             func,
             emitted_function_name,
             stage_context=stage_context,
+        )
+        self.current_glsl_function_stage = normalize_stage_name(
+            stage_context or shader_type
         )
         self.current_glsl_source_function_id = (
             getattr(func, "_glsl_resource_source_function_id", None)
@@ -9020,6 +9028,7 @@ class GLSLCodeGen(
         self.current_glsl_function_key = previous_glsl_function_key
         self.current_glsl_source_function_id = previous_glsl_source_function_id
         self.current_glsl_source_function_name = previous_glsl_source_function_name
+        self.current_glsl_function_stage = previous_glsl_function_stage
         self.current_glsl_private_pointer_function_name = (
             previous_private_pointer_function_name
         )
@@ -9933,12 +9942,12 @@ class GLSLCodeGen(
             and isinstance(getattr(expr, "value", expr), (int, float))
             and getattr(expr, "value", expr) >= 0
         ):
-            if (
-                self.GLSL_IMPLICIT_LITERAL_CONVERSIONS
-                or expected["family"] == actual["family"]
+            if glsl_implicit_literal_conversion(
+                self, actual["family"], expected["family"]
             ):
                 return generated
-            # GLSL ES has no implicit conversions (ESSL 3.00 section 4.1.10).
+            # GLSL ES has no implicit conversions (ESSL 3.00 section 4.1.10), and desktop GLSL converts an int
+            # to a uint only from GLSL 4.00.
             return self.glsl_explicit_literal_conversion(generated, expected)
         if (
             isinstance(expr, FunctionCallNode)
@@ -10725,9 +10734,8 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
-        version = re.match(r"#version\s+(\d+)\b", self.current_glsl_version_line or "")
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or (
-            version is not None and int(version.group(1)) < 400
+        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
+            self, f"the OpenGL form of '{func_name}'", 400
         ):
             reject("unsupported-profile")
         value = infos[0]
@@ -10784,9 +10792,6 @@ class GLSLCodeGen(
         diagnostic_operation=None,
         source_location=None,
     ):
-        lane = lane_query_expression(self, operation, arguments)
-        if lane is not None:
-            return lane
         if self.software_subgroup_width is not None:
             return self.generate_glsl_software_subgroup_operation(
                 operation,
