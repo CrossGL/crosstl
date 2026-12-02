@@ -139,6 +139,91 @@ def test_hlsl_kernels_share_a_threaded_helper(tmp_path):
     assert code.count(": SV_GroupThreadID") == 2, code
 
 
+@pytest.mark.parametrize("module_scope", [True, False], ids=["module", "stage"])
+def test_hlsl_compute_helpers_read_the_full_workgroup_size(tmp_path, module_scope):
+    helper = """
+        uint flat_id() {
+            return gl_WorkGroupID.x * gl_WorkGroupSize.x + gl_LocalInvocationIndex;
+        }
+    """
+    source = f"""
+    shader WgSize {{
+        RWStructuredBuffer<uint> outp @set(0) @binding(0);
+        {helper if module_scope else ""}
+        compute {{
+            layout(local_size_x = 16, local_size_y = 4, local_size_z = 2) in;
+            {"" if module_scope else helper}
+            void main(uint width @gl_WorkGroupSize) {{
+                outp[flat_id()] = width + gl_WorkGroupSize.y;
+            }}
+        }}
+    }}
+    """
+    code = _translate(tmp_path, source, "directx")
+
+    _dxc(tmp_path, code, "cs_6_2", "CSMain")
+    assert not re.search(r"\bgl_WorkGroupSize\b", code), code
+    assert "[numthreads(16, 4, 2)]" in code
+    assert re.search(r"uint3 (cgl_WorkGroupSize\w*) = uint3\(16, 4, 2\);", code), code
+    params, _ = _function(code, "flat_id")
+    assert re.search(r"uint3 cgl_WorkGroupSize\w*", params), code
+
+
+def test_hlsl_compute_helpers_read_the_host_selected_workgroup_size(tmp_path):
+    source = """
+    uint height() { return gl_WorkGroupSize.y; }
+    uint rows() { return height() + 1u; }
+    @compute
+    @host_workgroup_size
+    fn probe(@group(0) @binding(0) var<storage, read_write> outp: array<u32>) {
+        outp[0] = rows();
+    }
+    """
+    code = _translate(tmp_path, source, "directx")
+    macros = tuple(f"CROSSGL_WORKGROUP_SIZE_{axis}" for axis in "XYZ")
+
+    _dxc(
+        tmp_path,
+        code,
+        "cs_6_2",
+        "CSMain",
+        *(f"{name}={size}" for name, size in zip(macros, (8, 4, 2))),
+    )
+    dims = ", ".join(macros)
+    assert f"[numthreads({dims})]" in code
+    assert f"= uint3({dims});" in code
+    assert not re.search(r"\bgl_WorkGroupSize\b", code), code
+    _, rows_body = _function(code, "rows")
+    assert re.search(r"\bheight\(cgl_WorkGroupSize\w*\)", rows_body), code
+
+
+def test_hlsl_compute_entries_pass_their_own_workgroup_size(tmp_path):
+    source = """
+    uint height() { return gl_WorkGroupSize.y; }
+    @compute
+    @workgroup_size(16, 4, 1)
+    fn first(@group(0) @binding(0) var<storage, read_write> outp: array<u32>) {
+        outp[0] = height();
+    }
+    @compute
+    @workgroup_size(32, 2, 1)
+    fn second(@group(0) @binding(1) var<storage, read_write> outq: array<u32>) {
+        outq[0] = height();
+    }
+    """
+    code = _translate(tmp_path, source, "directx")
+
+    assert not re.search(r"\bgl_WorkGroupSize\b", code), code
+    assert len(re.findall(r"\buint height\(uint3 \w+\)\s*\{", code)) == 1, code
+    for dims in ("16, 4, 1", "32, 2, 1"):
+        entry = re.search(rf"\[numthreads\({dims}\)\]\s*void (\w+)\(", code)
+        assert entry, code
+        _, body = _function(code, entry.group(1))
+        size = re.search(rf"\buint3 (\w+) = uint3\({dims}\);", body)
+        assert size and f"height({size.group(1)})" in body, code
+        _dxc(tmp_path, code, "cs_6_2", entry.group(1))
+
+
 def test_hlsl_cuda_device_helper_reading_thread_index_compiles(tmp_path):
     code = _translate(tmp_path, CUDA, "directx", suffix="cu")
 
