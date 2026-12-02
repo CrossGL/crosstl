@@ -14464,8 +14464,9 @@ def test_pack_unpack_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
         generated_code
     )
     assert (
-        "let unpackedSnorm4: Vec4 = spirv_std::float::u8x4_to_vec4_snorm(packed4);"
-        in (generated_code)
+        "let unpackedSnorm4: Vec4 = spirv_std::float::u8x4_to_vec4_snorm(packed4);" in (
+            generated_code
+        )
     )
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
