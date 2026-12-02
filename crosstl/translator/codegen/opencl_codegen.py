@@ -638,8 +638,9 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         entry_ids = {id(entry) for entry in entries}
         nodes = [
             node
-            for node in list(getattr(ast, "functions", None) or [])
-            + list(getattr(stage, "local_functions", None) or [])
+            for node in list(getattr(ast, "functions", None) or []) + list(
+                getattr(stage, "local_functions", None) or []
+            )
             if id(node) not in entry_ids
         ]
         self.entry_names = set()
