@@ -18867,7 +18867,7 @@ def test_rust_tessellation_stages_lower_with_metadata_and_patch_placeholders(tmp
 
     with pytest.raises(
         RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh and task entry points",
+        match="tessellation_control entry points are not lowered for rust-gpu",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
