@@ -154,7 +154,9 @@ def test_the_code_digest_follows_the_installed_distributions(monkeypatch):
 # only the harness's tests read.
 SMALL_TREE = {
     "engine/__init__.py": "",
-    "engine/run.py": "from . import helper\n\n\ndef go():\n    from harness import loop\n",
+    "engine/run.py": (
+        "from . import helper\n\n\ndef go():\n    from harness import loop\n"
+    ),
     "engine/helper.py": "COMMAND = ['-m', 'harness.child']\n",
     "engine/report.py": "from . import helper\n",
     "harness/__init__.py": "",
