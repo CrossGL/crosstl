@@ -294,9 +294,7 @@ def test_opengl_names_the_combined_uniforms_of_each_fixed_sampler(tmp_path):
     glsl = _translate(tmp_path, SAMPLERS, "opengl")
     sampled = _opengl_compilation(glsl)
     records = _records(glsl)
-    units = dict(
-        re.findall(r"layout\(binding = (\d+)\) uniform \w+ (\w+);", sampled)
-    )
+    units = dict(re.findall(r"layout\(binding = (\d+)\) uniform \w+ (\w+);", sampled))
     units = {name: int(unit) for unit, name in units.items()}
 
     assert set(records) == {
