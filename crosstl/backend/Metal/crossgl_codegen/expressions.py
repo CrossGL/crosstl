@@ -23,6 +23,7 @@ from ..MetalAst import (
     TernaryOpNode,
     VariableNode,
 )
+from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
 from ..portable_builtins import render_portable_builtin_call
 from ..quad_lane_moves import render_quad_lane_move
@@ -643,6 +644,7 @@ class MetalExpressionMixin:
         index = self.generate_expression(expr.index, is_main)
         if wide_vector is not None:
             return f"{array}.lanes[{index}]"
+        index = mark_non_uniform_resource_index(self, expr.array, expr.index, index)
         return f"{array}[{index}]"
 
     def generate_unary_expression(self, expr, is_main=False):
