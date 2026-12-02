@@ -18,6 +18,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .ast_walk import walk_ast_values
+from .glsl_block_opaque_members import opaque_block_member_reason
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .glsl_zero_values import zero_array_value
 from .image_access_contracts import (
@@ -356,6 +357,11 @@ class OpenGLStructuredBufferMixin:
     ):
         element_type = self.structured_buffer_element_type(vtype)
         self.union_storage.validate_buffer(element_type)
+        opaque_reason = opaque_block_member_reason(
+            self, "storage buffer", name, element_type
+        )
+        if opaque_reason is not None:
+            self.refuse_lowering(opaque_reason)
         storage_declarations = ""
         if array_size is None:
             storage = self.glsl_hlsl_structured_storage_type(node, name, element_type)
