@@ -30,11 +30,8 @@ from .rust_gpu_ray_queries import (
     generate_rust_gpu_ray_query_member_call,
     rust_gpu_ray_query_constant,
 )
+from .rust_gpu_shader_clock import RUST_SHADER_CLOCKS, generate_rust_shader_clock_call
 from .rust_memory_atomics import generate_rust_memory_atomic_call
-from .shader_clock_refusals import (
-    SHADER_CLOCK_BUILTINS,
-    refuse_shader_clock_call,
-)
 
 
 class RustExpressionMixin:
@@ -137,11 +134,14 @@ class RustExpressionMixin:
                 callee = func_expr
             else:
                 callee = self.generate_expression(func_expr)
-            if (
-                func_name in SHADER_CLOCK_BUILTINS
-                and not self.is_user_defined_function(func_name)
+            if func_name in RUST_SHADER_CLOCKS and not self.is_user_defined_function(
+                func_name
             ):
-                return refuse_shader_clock_call("Rust", func_name)
+                return generate_rust_shader_clock_call(
+                    self,
+                    func_name,
+                    getattr(expr, "arguments", getattr(expr, "args", [])),
+                )
             args = getattr(expr, "arguments", getattr(expr, "args", []))
 
             if isinstance(func_expr, MemberAccessNode):

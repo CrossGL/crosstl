@@ -101,6 +101,8 @@ _BUILTINS = {
         "gl_barycoordext": _entry("bary_coord", ("vec3",)),
         "sv_barycentrics": _entry("bary_coord", ("vec3",)),
         "gl_barycoordnoperspext": _entry("bary_coord_no_persp", ("vec3",)),
+        "gl_samplemaskin": _entry("sample_mask", _INDEX),
+        "sv_coverage": _entry("sample_mask", _INDEX),
     },
     ("fragment", _OUT): {
         "gl_fragdepth": _entry("frag_depth", ("float",)),
@@ -109,6 +111,8 @@ _BUILTINS = {
         "sv_depthlessequal": _entry("frag_depth", ("float",)),
         "gl_fragstencilrefext": _entry("frag_stencil_ref_ext", _INDEX),
         "sv_stencilref": _entry("frag_stencil_ref_ext", _INDEX),
+        "gl_samplemask": _entry("sample_mask", _INDEX),
+        "sv_coverage": _entry("sample_mask", _INDEX),
     },
 }
 # Conservative depth: the attribute or semantic of a depth output, as the fragment execution mode it asks for.
@@ -119,7 +123,10 @@ _DEPTH_MODES = {
     "sv_depthgreaterequal": "depth_greater",
     "sv_depthlessequal": "depth_less",
 }
-_DISTANCE_BUILTINS = frozenset({"clip_distance", "cull_distance"})
+# Built-ins rust-gpu declares as an array, by the Rust type of its elements: a CrossGL scalar is element 0. The
+# SampleMask built-in is an array of 32-bit words (Vulkan, VUID-SampleMask-SampleMask-04359); GLSL declares
+# gl_SampleMask and gl_SampleMaskIn as ``int[]`` and HLSL SV_Coverage as a ``uint``.
+_ARRAY_BUILTINS = {"clip_distance": "f32", "cull_distance": "f32", "sample_mask": "u32"}
 _RESERVED_PREFIXES = ("gl_", "sv_")
 _FRAGMENT_TARGET = re.compile(r"(?:sv_target|gl_fragcolor|gl_fragdata|out_color)(\d*)")
 _FRAGMENT_COLOR = re.compile(r"color(\d*)")
@@ -490,7 +497,7 @@ class RustGpuStageIoMixin:
         if builtin is not None:
             base, _size = self.rust_stage_io_array_parts(value.type_name)
             if base not in builtin["types"] or (
-                _size is not None and builtin["attribute"] not in _DISTANCE_BUILTINS
+                _size is not None and builtin["attribute"] not in _ARRAY_BUILTINS
             ):
                 self.refuse_lowering(
                     f"stage: built-in {value.semantic} is declared {value.type_name}; rust-gpu delivers it as "
@@ -611,9 +618,11 @@ class RustGpuStageIoMixin:
         derived_param = ""
         if value.builtin is not None:
             attributes.append(value.builtin["attribute"])
-            if value.builtin["attribute"] in _DISTANCE_BUILTINS:
+            if value.builtin["attribute"] in _ARRAY_BUILTINS:
                 _base, size = self.rust_stage_io_array_parts(value.type_name)
-                rust_type = f"[f32; {size or 1}]"
+                rust_type = (
+                    f"[{_ARRAY_BUILTINS[value.builtin['attribute']]}; {size or 1}]"
+                )
             if value.derived_name:
                 derived_param = f", #[spirv({value.builtin['derived']})] {value.derived_name}: {rust_type}"
             if "invariant" in _attribute_names(value.node) and direction == _OUT:
@@ -648,7 +657,26 @@ class RustGpuStageIoMixin:
         """The expression that reads ``value`` as its CrossGL type."""
         if value.derived_name:
             return f"{value.name}.wrapping_sub({value.derived_name})"
+        if value.builtin is not None and value.builtin["attribute"] in _ARRAY_BUILTINS:
+            return self.rust_array_builtin_value(value.name, value.type_name, False)
         return value.name
+
+    def rust_array_builtin_value(self, source, type_name, to_builtin):
+        """``source`` converted between a CrossGL scalar or array and the array a rust-gpu built-in holds.
+
+        ``to_builtin`` writes the built-in's array from the CrossGL value; otherwise the CrossGL value is read from
+        the built-in. Integer elements change signedness with ``as``, which keeps their bits.
+        """
+        base, size = self.rust_stage_io_array_parts(type_name)
+        element = self.map_type(base)
+        builtin_element = {"int": "u32", "uint": "u32"}.get(base, element)
+        target = builtin_element if to_builtin else element
+        cast = "" if element == builtin_element else f" as {target}"
+        if size is None:
+            return f"[{source}{cast}]" if to_builtin else f"({source}[0]{cast})"
+        if not cast:
+            return source
+        return "[" + ", ".join(f"{source}[{i}]{cast}" for i in range(int(size))) + "]"
 
     def rust_stage_io_fragment_modes(self, func, outputs, stage_node):
         modes = []
@@ -678,13 +706,9 @@ class RustGpuStageIoMixin:
         lines = [f"{indent_str}let {temporary} = {return_expr};\n"]
         for name, path, builtin, _type_name in self.current_rust_stage_outputs:
             source = f"{temporary}{path}"
-            _base, size = self.rust_stage_io_array_parts(_type_name)
-            if (
-                builtin is not None
-                and builtin["attribute"] in _DISTANCE_BUILTINS
-                and size is None
-            ):
-                lines.append(f"{indent_str}*{name} = [{source}];\n")
+            if builtin is not None and builtin["attribute"] in _ARRAY_BUILTINS:
+                value = self.rust_array_builtin_value(source, _type_name, True)
+                lines.append(f"{indent_str}*{name} = {value};\n")
             else:
                 lines.append(f"{indent_str}*{name} = {source};\n")
         lines.append(f"{indent_str}return;\n")

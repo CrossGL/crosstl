@@ -20342,32 +20342,6 @@ def test_rust_turbofish_spells_nested_and_several_type_arguments(tmp_path):
     assert_generated_rust_smoke_compiles(generated, tmp_path)
 
 
-def test_shader_clock_builtins_are_refused_for_rust():
-    source_code = """
-    shader Clock {
-        compute {
-            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-            buffer uint64_t* out_buf;
-            buffer uvec2* pair_buf;
-            void main() {
-                out_buf[0] = clockARB() + clockRealtimeEXT();
-                pair_buf[0] = clock2x32ARB() + clockRealtime2x32EXT();
-            }
-        }
-    }
-"""
-    with pytest.raises(RustLoweringRefused) as refused:
-        generate_code(parse_code(tokenize_code(source_code)))
-    for name in (
-        "clockARB",
-        "clock2x32ARB",
-        "clockRealtimeEXT",
-        "clockRealtime2x32EXT",
-    ):
-        assert name in str(refused.value)
-    assert "shader clock builtin" in str(refused.value)
-
-
 def test_user_function_named_like_a_shader_clock_is_kept_for_rust():
     source_code = """
     shader Clock {
