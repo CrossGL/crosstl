@@ -20,6 +20,7 @@ from .glsl_buffer_layout import (
     std430_array_stride,
     std430_value_type_info,
 )
+from .glsl_subgroup_operands import subgroup_call_operands
 from .glsl_wave_extended import GLSL_QUAD_VOTE_FUNCTIONS
 from .image_access_contracts import operation_argument_type_error
 from .index_range_contracts import (
@@ -38,6 +39,13 @@ from .workgroup_access_contracts import parse_workgroup_access_assertions
 
 class OpenGLWaveOperationMixin:
     """Wave operation members of ``GLSLCodeGen``."""
+
+    def glsl_subgroup_call_operands(self, builtin, arguments):
+        """The rendered arguments of the GLSL subgroup built-in ``builtin``, its ``uint`` operands as uint in GLSL ES."""
+        if not self.glsl_es_target:
+            # Desktop GLSL from 4.00, which GL_KHR_shader_subgroup needs, converts an int argument to uint.
+            return [self.generate_expression(argument) for argument in arguments]
+        return subgroup_call_operands(self, builtin, arguments)
 
     def generate_glsl_software_subgroup_masked_if(
         self,
@@ -881,6 +889,17 @@ class OpenGLWaveOperationMixin:
             length_expr = self.structured_buffer_length_expression(args[0])
             if len(args) >= 2:
                 target = self.generate_expression(args[1])
+                # ``length()`` is an int, which GLSL ES (no implicit conversions) stores to a uint count only
+                # converted; desktop GLSL from 4.00, which every storage buffer needs, converts it implicitly.
+                count = self.glsl_value_type_info(
+                    self.glsl_source_expression_type(args[1])
+                )
+                if (
+                    self.glsl_es_target
+                    and count is not None
+                    and count["mapped"] != "int"
+                ):
+                    length_expr = f"{count['mapped']}({length_expr})"
                 return f"{target} = {length_expr}"
             return length_expr
         return None

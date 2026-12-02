@@ -39,6 +39,7 @@ from .entry_selection import entry_type_references
 from .glsl_compute_derivative_groups import compute_derivative_group_extension_lines
 from .glsl_fragment_interlock import fragment_interlock_extension_lines
 from .glsl_scalar_block_layout import scalar_block_layout_extension_line
+from .glsl_source_directives import glsl_target_profile_is_es
 from .glsl_tessellation_modes import remember_scoped_control_sources
 from .glsl_version_floor import (
     LOWEST_DESKTOP_VERSION_LINE,
@@ -73,6 +74,16 @@ from .texture_residency import (
 
 class OpenGLProgramOptionMixin:
     """Program option members of ``GLSLCodeGen``."""
+
+    def __new__(cls, *args, target_profile=None, **kwargs):
+        # A GLSL ES profile selects the GLSL ES generator (:mod:`.glsl_es_codegen`).
+        from .GLSL_codegen import GLSLCodeGen
+
+        if cls is GLSLCodeGen and glsl_target_profile_is_es(target_profile):
+            from .glsl_es_codegen import GLSLESCodeGen
+
+            cls = GLSLESCodeGen
+        return super().__new__(cls)
 
     def set_software_subgroup_width(self, width):
         """Configure the explicit, fail-closed OpenGL software subgroup mode."""
