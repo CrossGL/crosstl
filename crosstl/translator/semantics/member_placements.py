@@ -43,6 +43,7 @@ from ..codegen.glsl_block_layout import (
     STD140_LAYOUT,
     STD430_LAYOUT,
     block_alignment,
+    block_struct_placements,
     crossgl_struct_layout_type,
     declared_buffer_layout,
     member_explicit_alignment,
@@ -332,7 +333,8 @@ _SLANGC_MOVES_OFFSET = "slangc moves such a [[vk::offset]] to that alignment"
 
 
 def _check_slang_cbuffer(structs, block, target, name=None, moved=_SLANGC_MOVES_OFFSET):
-    """slangc keeps a push-constant member's [[vk::offset(N)]] only at a multiple of its std430 alignment."""
+    """slangc keeps a push-constant member's [[vk::offset(N)]] only at a multiple of its std430 alignment, and
+    only where it does not overlap the member before it."""
     name = block.name if name is None else name
     for member in block.members or []:
         if not isinstance(member, A.StructMemberNode):
@@ -364,6 +366,13 @@ def _check_slang_cbuffer(structs, block, target, name=None, moved=_SLANGC_MOVES_
                 f"member '{member_name}' is at byte {offset}, which is not a multiple of its std430 alignment "
                 f"{alignment}; {moved}",
             )
+    try:
+        # The loop above refuses a top-level offset that is not a multiple of its std430 alignment; this runs
+        # the same std430 placement check DirectX runs for a push-constant block, and refuses what it cannot
+        # place: overlapping offsets, and a misaligned member of a nested struct.
+        block_struct_placements(layout_type, STD430_LAYOUT)
+    except HlslLayoutError as exc:
+        _refuse(target, name, str(exc))
 
 
 def _check_slang_push_constant_struct(structs, variable, struct, target):

@@ -87,6 +87,8 @@ from .system_values import SystemValueError, lookup_system_value
 __all__ = ["TessellationPatchUnsupportedError", "lower_tessellation_patches"]
 
 _PATCH_TYPES = frozenset({"InputPatch", "OutputPatch"})
+# The Rust generator writes rust-gpu entry points from GLSL's tessellation interface (``rust_gpu_tessellation``).
+_RUST_GPU_TARGETS = frozenset({"rust"})
 # Built-in members of a control point, read from gl_in[i] and written to gl_out[gl_InvocationID].
 _POINT_BUILTINS = frozenset({"gl_Position", "gl_PointSize"})
 # Tessellation levels and the number of elements GLSL declares each with.
@@ -132,10 +134,15 @@ class TessellationPatchUnsupportedError(TranslationDiagnostic):
 
 
 def lower_tessellation_patches(program, target) -> int:
-    """Rewrite HLSL-style tessellation stages of ``program`` for GLSL or SPIR-V; returns how many stages changed."""
+    """Rewrite HLSL-style tessellation stages of ``program`` for GLSL, SPIR-V or rust-gpu; returns how many stages
+    changed.
+
+    rust-gpu (``target="rust"``) declares the same interface as SPIR-V, as entry-point parameters, so it takes the
+    SPIR-V form, except that a domain entry point that returns a value is rewritten as for GLSL.
+    """
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in (
-        GLSL_TARGETS | SPIRV_TARGETS
+        GLSL_TARGETS | SPIRV_TARGETS | _RUST_GPU_TARGETS
     ):
         return 0
     found = {}
@@ -149,13 +156,13 @@ def lower_tessellation_patches(program, target) -> int:
             # structure parameter takes the leading elements of the level built-ins and a Patch input per member.
             if _returns_struct(program, stage, entry) or (
                 name == "tessellation_evaluation"
-                and target in GLSL_TARGETS
+                and target in GLSL_TARGETS | _RUST_GPU_TARGETS
                 and _result_semantic(entry)
             ):
                 found[name] = stage
     if not found:
         return 0
-    _spell_system_values(program, found.values())
+    _spell_system_values(program, found.values(), target)
     lowering = _TessellationLowering(program, target)
     hull = None
     if "tessellation_control" in found:
@@ -167,13 +174,15 @@ def lower_tessellation_patches(program, target) -> int:
     return len(found)
 
 
-def _spell_system_values(program, found):
+def _spell_system_values(program, found, target):
     """Name the tessellation system values of ``program`` by the GLSL built-ins this lowering reads.
 
     CrossGL accepts ``@SV_TessFactor``, ``@SV_InsideTessFactor``, ``@SV_OutputControlPointID`` and
     ``@SV_DomainLocation`` as well as ``@gl_TessLevelOuter``, ``@gl_TessLevelInner``, ``@gl_InvocationID`` and
     ``@gl_TessCoord``. The structure members and the parameters of the tessellation stages' functions take the GLSL
-    spelling; a semantic index other than 0 keeps its spelling, so the lowering still refuses it.
+    spelling; a semantic index other than 0 keeps its spelling, so the lowering still refuses it. GLSL and SPIR-V
+    output have already named the other system values by their GLSL built-ins (:mod:`.builtin_values`); for rust-gpu
+    this lowering does, so ``@SV_Position`` is written to ``gl_Position``.
     """
     structs = list(getattr(program, "structs", None) or [])
     functions = list(getattr(program, "functions", None) or [])
@@ -193,6 +202,8 @@ def _spell_system_values(program, found):
             if found_value is None or found_value[1]:
                 continue
             spelling = _SYSTEM_VALUE_BUILTINS.get(found_value[0].name)
+            if spelling is None and target in _RUST_GPU_TARGETS:
+                spelling = found_value[0].glsl
             if spelling is not None:
                 attr.name = spelling
 

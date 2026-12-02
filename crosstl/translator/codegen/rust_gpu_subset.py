@@ -41,6 +41,8 @@ RUST_GPU_STAGES = frozenset(
         "vertex",
         "fragment",
         "geometry",
+        "tessellation_control",
+        "tessellation_evaluation",
         "mesh",
         "task",
         "amplification",
