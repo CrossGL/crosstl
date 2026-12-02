@@ -16,6 +16,12 @@ import pytest
 import yaml
 
 from demos.integrations.mlx.ci_conditions import job_condition
+from demos.integrations.mlx.ci_leg_guard import (
+    LEG_SELECTED,
+    leg_environment,
+    leg_runner,
+    unselected,
+)
 from demos.integrations.mlx.tests.upstream_checkouts import (
     KERNEL_TREE,
     fetches,
@@ -991,10 +997,16 @@ def test_current_tree_native_parity_job_runs_each_family_group_once():
         assert len(part_matrix["os"]) * len(part_matrix["group"]) <= MAX_MATRIX_LEGS
         # Every part runs the same steps on the same runners within one
         # deadline; a step runs only in the groups of its own part. Each part
-        # runs when the plan selects it.
-        for key in ("needs", "env", "runs-on", "timeout-minutes", "steps"):
+        # runs when the plan selects it, and each leg when the plan selects
+        # its group.
+        for key in ("needs", "timeout-minutes", "steps"):
             assert part[key] == job[key], (name, key)
         assert part["if"] == job_condition(name), name
+        assert part["runs-on"] == leg_runner(name), name
+        assert part["env"] == {
+            **job["env"],
+            LEG_SELECTED: leg_environment(name),
+        }, name
         for entry in part_matrix.get("include", []):
             assert entry["group"] in part_matrix["group"], (name, entry)
         assert part["name"].startswith("MLX current-tree ")
@@ -1152,7 +1164,7 @@ def test_current_tree_native_parity_job_runs_each_family_group_once():
         "gemm-segmented-5",
         "gemm-segmented-6",
     ]
-    assert job["runs-on"] == "${{ matrix.os }}"
+    assert job["runs-on"] == leg_runner(CURRENT_PARITY_JOB)
     assert job["if"] == job_condition(CURRENT_PARITY_JOB)
     assert job["name"] == (
         "MLX current-tree native parity (${{ matrix.os }}, ${{ matrix.group }})"
@@ -1161,7 +1173,9 @@ def test_current_tree_native_parity_job_runs_each_family_group_once():
         job["env"]["MLX_CURRENT_TREE_COMMIT"]
         == porting["env"]["MLX_CURRENT_TREE_COMMIT"]
     )
-    steps = job["steps"]
+    # The job also skips the legs the plan did not select
+    # (test_ci_leg_selection.py); these are the steps a selected leg runs.
+    steps = unselected(CURRENT_PARITY_JOB, job)["steps"]
     names = [step["name"] for step in steps]
     assert len(names) == len(set(names))
     # The setup steps match the porting job's, so a family sees the same
