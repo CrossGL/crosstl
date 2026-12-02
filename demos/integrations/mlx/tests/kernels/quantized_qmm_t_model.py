@@ -329,8 +329,9 @@ def simulate(
         return (word >> (8 * (index % 4))) & 0xFF
 
     def cast(value):
+        # BlockMMA stores T, or the output type a kernel instantiates it with.
         try:
-            return _to_type(info["dtype"], value)
+            return _to_type(info.get("outputDtype", info["dtype"]), value)
         except OverflowError:
             if strict:
                 raise
