@@ -128,10 +128,13 @@ def source_language(feature: Feature) -> str:
     return "glsl"
 
 
-def _lowered(feature: Feature, language: str) -> tuple[str, probes.Probe]:
-    """The disassembled SPIR-V of ``feature``'s probe in ``language``, and the probe; raises :class:`ProbeError`
-    when the reference compiler rejects it."""
-    probe = probes.build(feature, language)
+def _lowered(
+    feature: Feature, language: str, uniforms: bool = False
+) -> tuple[str, probes.Probe]:
+    """The disassembled SPIR-V of ``feature``'s probe in ``language``, uniform-shaped with ``uniforms``
+    (:mod:`.uniform_probes`), and the probe; raises :class:`ProbeError` when the reference compiler rejects it.
+    """
+    probe = probes.build(feature, language, uniforms=uniforms)
     # DXC and slangc drop the resources a shader never reads unless told to keep them, as the execution harness has
     # them do. slangc's debug instructions are no part of the SPIR-V a project ships.
     assembly, log = lowering.lower(
@@ -153,8 +156,9 @@ def _lowered(feature: Feature, language: str) -> tuple[str, probes.Probe]:
     return assembly, probe
 
 
-def build(feature: Feature) -> probes.Probe:
-    """The SPIR-V input probe of ``feature``; raises :class:`ProbeError` when there is none."""
+def build(feature: Feature, *, uniforms: bool = False) -> probes.Probe:
+    """The SPIR-V input probe of ``feature``, lowered from a uniform-shaped probe with ``uniforms``
+    (:mod:`.uniform_probes`); raises :class:`ProbeError` when there is none."""
     language = source_language(feature)
     if language in FALLBACKS:
         if not lowering.can_lower(language):
@@ -162,7 +166,7 @@ def build(feature: Feature) -> probes.Probe:
                 f"{validators.TOOLS[language]} or spirv-dis is not installed"
             )
         assembly, probe = _lowered(
-            dataclasses.replace(feature, language=language), language
+            dataclasses.replace(feature, language=language), language, uniforms
         )
         return probes.Probe("spirv", assembly, probe.entry, ".spvasm")
     if not lowering.can_lower("glsl"):
@@ -182,7 +186,7 @@ def build(feature: Feature) -> probes.Probe:
             else feature.spelling or feature.crossgl
         )
         glsl = dataclasses.replace(glsl, spelling=spelling)
-    assembly, probe = _lowered(glsl, "glsl")
+    assembly, probe = _lowered(glsl, "glsl", uniforms)
     if instruction and is_core(feature):
         # The probe must contain the instruction itself, not an instruction of the same meaning (semantic._ALIASES),
         # so that each encoding the importer reads has a probe of its own.

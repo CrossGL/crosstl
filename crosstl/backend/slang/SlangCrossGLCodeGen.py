@@ -19,7 +19,10 @@ from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
     crossgl_half_unpack_call,
+    crossgl_pi_function_call,
+    is_double_operand,
 )
+from .slang_image_format_inference import slang_inferred_image_format
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
 from .slang_rasterizer_ordered_import import (
@@ -43,6 +46,7 @@ from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
     texel_element_shape,
 )
+from .slang_value_casts import crossgl_slang_cast_call, is_slang_marker_statement
 from .slang_wave_import import crossgl_slang_wave_call
 from .SlangAst import *
 from .SlangLexer import *
@@ -523,15 +527,17 @@ class SlangToCrossGLConverter(
             "bool4": "bvec4",
             "float": "float",
             "double": "double",
-            "Texture1D": "sampler1D",
-            "Texture1DArray": "sampler1DArray",
-            "Texture2D": "sampler2D",
-            "Texture2DArray": "sampler2DArray",
-            "Texture2DMS": "sampler2DMS",
-            "Texture2DMSArray": "sampler2DMSArray",
-            "Texture3D": "sampler3D",
-            "TextureCube": "samplerCube",
-            "TextureCubeArray": "samplerCubeArray",
+            # Slang's Texture* types are images without a sampler, as HLSL's are: slangc declares an
+            # OpTypeImage for each and combines it with a SamplerState only where a call samples it.
+            "Texture1D": "texture1D",
+            "Texture1DArray": "texture1DArray",
+            "Texture2D": "texture2D",
+            "Texture2DArray": "texture2DArray",
+            "Texture2DMS": "texture2DMS",
+            "Texture2DMSArray": "texture2DMSArray",
+            "Texture3D": "texture3D",
+            "TextureCube": "textureCube",
+            "TextureCubeArray": "textureCubeArray",
             "SamplerState": "sampler",
             "SamplerComparisonState": "sampler",
             "Sampler1D": "sampler1D",
@@ -1658,6 +1664,9 @@ class SlangToCrossGLConverter(
             if expanded_statement is not None:
                 code += expanded_statement
                 continue
+            if is_slang_marker_statement(stmt, self.user_function_names):
+                # unused(x) and unmodified(x) are empty functions that only silence slangc's warnings.
+                continue
             sincos_statement = self.generate_sincos_statement(stmt, indent, is_main)
             if sincos_statement is not None:
                 code += sincos_statement
@@ -2646,6 +2655,12 @@ class SlangToCrossGLConverter(
             )
             if bitcast_call is not None:
                 return bitcast_call
+            if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
+                cast_call = crossgl_slang_cast_call(
+                    self, function_name, expr.args, rendered_args
+                )
+                if cast_call is not None:
+                    return cast_call
             args = ", ".join(rendered_args)
             if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
                 wave_call = crossgl_slang_wave_call(function_name, rendered_args)
@@ -2704,6 +2719,16 @@ class SlangToCrossGLConverter(
                 half_unpack = crossgl_half_unpack_call(function_name, rendered_args)
                 if half_unpack is not None:
                     return half_unpack
+                if len(expr.args) == 1:
+                    pi_call = crossgl_pi_function_call(
+                        function_name,
+                        self.maybe_parenthesize_expression(
+                            expr.args[0], rendered_args[0]
+                        ),
+                        is_double_operand(self, expr.args[0]),
+                    )
+                    if pi_call is not None:
+                        return pi_call
             generic_type_name = self.map_generic_vector_or_matrix_type(function_name)
             if not is_hlsl_namespace_builtin and expr.name in self.user_function_names:
                 name = self.format_function_name(expr.name)
@@ -2865,6 +2890,13 @@ class SlangToCrossGLConverter(
             )
         if not float_like:
             return crossgl_legacy_octal(value)
+        if integer_suffix.lower() == "l" and all(char in "lLfF" for char in suffix):
+            # slangc types a floating literal suffixed l, L or lf as double. CrossGL rounds an unsuffixed literal
+            # once to its context's type, and a double constructor's argument is a double context.
+            try:
+                return f"double({format(Decimal(body), 'f')})"
+            except InvalidOperation:
+                return value
         if integer_suffix:
             return value
 
@@ -3026,7 +3058,9 @@ class SlangToCrossGLConverter(
         """CrossGL ``@format`` (and ``@texel``) of a typed storage texture.
 
         Slang's ``[format(F)]`` and ``[[vk::image_format(F)]]`` name the format.
-        Without them the view bound at run time decides it, so the declaration
+        Without them slangc infers one from most element types
+        (``slang_image_format_inference``); otherwise, and for an explicit
+        ``unknown``, the view bound at run time decides it, so the declaration
         carries ``@format(unknown)`` and ``@texel(...)`` keeps an element type
         other than a four-component one, as the HLSL importer writes them.
         """
@@ -3049,6 +3083,19 @@ class SlangToCrossGLConverter(
                 )
             if image_format != "unknown":
                 return [f"@format({image_format})"]
+            break
+        else:
+            inferred = slang_inferred_image_format(storage_image_element_type(vtype))
+            if inferred is not None:
+                if crossgl_image_format(inferred) is None:
+                    raise SlangImportRefused(
+                        [
+                            f"Slang storage texture '{node.name}' of type '{vtype}': slangc "
+                            f"gives it format {inferred}, and CrossGL has no such storage "
+                            "image format"
+                        ]
+                    )
+                return [f"@format({inferred})"]
         metadata = ["@format(unknown)"]
         texel = texel_attribute_arguments(storage_image_element_type(vtype))
         if texel is not None:
