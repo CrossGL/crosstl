@@ -5,6 +5,9 @@ parameter in rust-gpu (``&mut [f32]``), and ``data.length()`` is its element cou
 section 5.9). rust-gpu lowers ``slice.len()`` to ``OpArrayLength``, so the call is ``(data.len() as i32)``. Sized
 arrays, vectors and matrices never reach this: :mod:`..semantics.array_length` folds their ``length()`` to a
 constant first.
+
+The one-operand ``buffer_dimensions(words)`` that :mod:`..semantics.byte_address_buffers` writes for a byte-address
+buffer's ``GetDimensions`` is the ``uint`` word count of the same slice, ``(words.len() as u32)``.
 """
 
 from __future__ import annotations
@@ -47,3 +50,16 @@ class RustGpuSliceLengthMixin:
         finally:
             self.member_object_depth -= 1
         return f"({slice_expr}.len() as i32)"
+
+    def generate_rust_gpu_buffer_word_count(self, func_name, args):
+        """``buffer_dimensions(words)`` of a storage slice as its ``uint`` length; ``None`` for any other call."""
+        if func_name != "buffer_dimensions" or len(args or []) != 1:
+            return None
+        if not self.is_rust_gpu_slice_type(self.expression_result_type(args[0])):
+            return None
+        self.member_object_depth += 1
+        try:
+            slice_expr = self.generate_expression(args[0])
+        finally:
+            self.member_object_depth -= 1
+        return f"({slice_expr}.len() as u32)"
