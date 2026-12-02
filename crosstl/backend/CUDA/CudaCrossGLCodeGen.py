@@ -18,6 +18,7 @@ from .array_extents import IntegerConstants
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
 from .buffer_memory_qualifiers import buffer_memory_attributes
+from .callee_resource_hints import CalleeResourceHintMixin
 from .crossgl_codegen.cooperative_groups import CudaImportCooperativeGroupMixin
 from .crossgl_codegen.declarations import CudaImportDeclarationMixin
 from .crossgl_codegen.intrinsics import CudaImportIntrinsicMixin
@@ -48,6 +49,7 @@ from .function_templates import (
     generic_prefix,
     template_parameters,
 )
+from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default_suffix
 from .struct_methods import lower_struct_methods
@@ -58,6 +60,10 @@ from .surface_formats import (
     is_address_of,
     surface_value_type,
 )
+from .texture_elements import (
+    TEXTURE_SAMPLE_COORDINATES as CUDA_TEXTURE_SAMPLE_COORDINATES,
+)
+from .texture_elements import TextureElementMixin, typed_texture_sampler
 from .union_layout_import import UnionLayoutContracts
 
 # Warp intrinsics CrossGL keeps as CUDA calls; __syncwarp is a statement (visit_SyncNode).
@@ -80,6 +86,8 @@ class CudaToCrossGLConverter(
     CudaImportStatementMixin,
     CudaImportTypeMixin,
     SurfaceAccessMixin,
+    TextureElementMixin,
+    CalleeResourceHintMixin,
     ImportRefusalMixin,
 ):
     """Serialize CUDA backend AST nodes back into CrossGL source.
@@ -277,6 +285,7 @@ class CudaToCrossGLConverter(
         self.struct_resource_member_hints = {}
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = None
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
@@ -320,12 +329,18 @@ class CudaToCrossGLConverter(
         self.global_resource_object_type_hints = (
             self.collect_global_resource_object_type_hints(ast_node)
         )
+        self.collect_callee_parameter_resource_hints(
+            [*getattr(ast_node, "functions", []), *getattr(ast_node, "kernels", [])]
+        )
         self.struct_resource_member_hints = self.collect_struct_resource_member_hints(
             ast_node
         )
         self.cuda_record_names = self.collect_cuda_record_names(ast_node)
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = GroupParameters(
+            ast_node, self.cooperative_group_metadata_from_type
+        )
         self.cuda_async_sync_scopes = [{}]
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
@@ -409,6 +424,7 @@ class CudaToCrossGLConverter(
                             ),
                             resource_type,
                         )
+                self.collect_callee_resource_hints(hints, current)
                 # A global surface's element is merged over the whole program instead.
                 self.collect_surface_element_hint(
                     hints, current, variable_types, declared_names
@@ -581,11 +597,15 @@ class CudaToCrossGLConverter(
 
     def get_resource_object_call_hint(self, function_name, args=None):
         """``(index of the resource argument, its CrossGL type)`` of a texture or surface call, or ``None``."""
-        base_name, _ = self.parse_cpp_template(function_name)
+        base_name, template_args = self.parse_cpp_template(function_name)
         if self.is_user_defined_function(base_name):
             return None
         if base_name in self.CUDA_TEXTURE_CALL_TYPE_HINTS:
-            return 0, self.CUDA_TEXTURE_CALL_TYPE_HINTS[base_name]
+            return 0, typed_texture_sampler(
+                base_name,
+                self.CUDA_TEXTURE_CALL_TYPE_HINTS[base_name],
+                self.texture_element_crossgl_type(template_args),
+            )
         if base_name in self.CUDA_SURFACE_CALL_TYPE_HINTS:
             # surf*write(value, surface, ...) and the pointer form surf*read(&value, surface, ...).
             if base_name.endswith("write") or (args and is_address_of(args[0])):
@@ -731,8 +751,14 @@ class CudaToCrossGLConverter(
         )
         self.push_identifier_name_scope()
         self.push_vector1_name_scope()
+        group_parameters = (
+            self.group_parameters.dropped(node) if self.group_parameters else {}
+        )
         try:
             for index, param in enumerate(node.params):
+                if index in group_parameters:
+                    # A block or tile handle: the body reads it from the invocation built-ins.
+                    continue
                 param_type = self.surface_declaration_type(
                     self.convert_cuda_variable_type_to_crossgl(param.vtype, param.name),
                     param.name,
@@ -775,6 +801,8 @@ class CudaToCrossGLConverter(
                 self.register_unique_ptr_name(param.name, param.vtype)
                 self.register_cooperative_group_parameter(param)
                 self.register_cuda_async_sync_parameter(param)
+            for index, metadata in group_parameters.items():
+                self.register_cooperative_group_name(node.params[index].name, metadata)
             try:
                 self.function_body_depth += 1
                 for stmt in node.body:
@@ -1038,12 +1066,13 @@ class CudaToCrossGLConverter(
             tile_size = group_metadata.get("tile_size")
             if member_name in {"size", "num_threads"} and tile_size:
                 return tile_size
-            if (
-                member_name == "thread_rank"
-                and tile_size
-                and group_metadata.get("parent_kind") == "thread_block"
-            ):
+            if member_name == "thread_rank" and tile_in_block(group_metadata):
                 return f"(gl_LocalInvocationIndex % {tile_size})"
+            meta_group = tile_meta_group(
+                group_metadata, member_name, self.format_thread_block_size_expression()
+            )
+            if meta_group is not None:
+                return meta_group
 
         if group_kind == "thread_block_tile" and args:
             tile_collective = self.format_thread_block_tile_collective_call(
@@ -1075,10 +1104,7 @@ class CudaToCrossGLConverter(
     def format_thread_block_tile_collective_call(
         self, group_metadata, member_name, args
     ):
-        if (
-            group_metadata.get("tile_size") != "32"
-            or group_metadata.get("parent_kind") != "thread_block"
-        ):
+        if group_metadata.get("tile_size") != "32" or not tile_in_block(group_metadata):
             return None
 
         # A 32-thread tile of a thread block is a warp (its threads are the warp's lanes in rank order), so each
@@ -1155,35 +1181,20 @@ class CudaToCrossGLConverter(
 
         value_type = template_args[0] if template_args else None
         if base_name == "tex1Dfetch":
-            return self.format_cuda_texture_fetch_call(args)
-        if base_name in {"tex1D", "tex1DLod", "tex1DGrad"}:
-            return self.format_cuda_texture_call(base_name, args, "vec1", 1)
-        if base_name in {"tex2D", "tex2DLod", "tex2DGrad"}:
-            return self.format_cuda_texture_call(base_name, args, "vec2", 2)
+            return self.format_typed_texture_result(
+                self.format_cuda_texture_fetch_call(args), value_type, raw_args
+            )
         if base_name == "tex2Dgather":
-            return self.format_cuda_texture_gather_call(args)
-        if base_name in {"tex3D", "tex3DLod", "tex3DGrad"}:
-            return self.format_cuda_texture_call(base_name, args, "vec3", 3)
-        if base_name in {"texCubemap", "texCubemapLod", "texCubemapGrad"}:
-            return self.format_cuda_texture_call(base_name, args, "vec3", 3)
-        if base_name in {
-            "tex1DLayered",
-            "tex1DLayeredLod",
-            "tex1DLayeredGrad",
-        }:
-            return self.format_cuda_texture_call(base_name, args, "vec2", 2)
-        if base_name in {
-            "tex2DLayered",
-            "tex2DLayeredLod",
-            "tex2DLayeredGrad",
-        }:
-            return self.format_cuda_texture_call(base_name, args, "vec3", 3)
-        if base_name in {
-            "texCubemapLayered",
-            "texCubemapLayeredLod",
-            "texCubemapLayeredGrad",
-        }:
-            return self.format_cuda_texture_call(base_name, args, "vec4", 4)
+            return self.format_typed_texture_result(
+                self.format_cuda_texture_gather_call(args), value_type, raw_args
+            )
+        if base_name in CUDA_TEXTURE_SAMPLE_COORDINATES:
+            vector_name, dimensions = CUDA_TEXTURE_SAMPLE_COORDINATES[base_name]
+            return self.format_typed_texture_result(
+                self.format_cuda_texture_call(base_name, args, vector_name, dimensions),
+                value_type,
+                raw_args,
+            )
 
         if base_name in {
             "surf1Dread",

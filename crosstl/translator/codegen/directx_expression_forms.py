@@ -20,6 +20,10 @@ from .enum_utils import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .hlsl_pointer_comparisons import (
+    hlsl_pointer_comparison,
+    refuse_hlsl_pointer_truth_value,
+)
 from .hlsl_wave_extended import (
     hlsl_subgroup_lane_mask_expression,
 )
@@ -189,12 +193,19 @@ class DirectXExpressionFormMixin:
                     reason="bare-pointer-expression",
                     source_location=getattr(expr, "source_location", None),
                 )
+        pointer_comparison = hlsl_pointer_comparison(self, expr, mapped_op)
+        if pointer_comparison is not None:
+            return pointer_comparison
         if mapped_op in {"==", "!=", "<", "<=", ">", ">=", "&&", "||", "<<", ">>"}:
             previous_expected_type = self.current_expression_expected_type
             self.current_expression_expected_type = None
             try:
-                left = self.generate_expression(getattr(expr, "left", ""))
-                right = self.generate_expression(getattr(expr, "right", ""))
+                left = self.generate_hlsl_comparison_or_logical_operand(
+                    getattr(expr, "left", ""), mapped_op
+                )
+                right = self.generate_hlsl_comparison_or_logical_operand(
+                    getattr(expr, "right", ""), mapped_op
+                )
             finally:
                 self.current_expression_expected_type = previous_expected_type
         else:
@@ -277,6 +288,23 @@ class DirectXExpressionFormMixin:
             return minimum_precision_integer
         return f"({left} {mapped_op} {right})"
 
+    def generate_hlsl_comparison_or_logical_operand(self, operand, operator):
+        """One operand of a comparison, shift or logical operator, generated without the enclosing context.
+
+        CrossGL ``&&`` and ``||`` take scalar ``bool`` operands, so an operand whose HLSL type would be a
+        ``bool`` vector or matrix (a whole-value ``WaveActiveAllEqual`` vote) is generated in a ``bool`` context.
+        """
+        if operator in {"&&", "||"}:
+            operand_type = self.type_name_string(self.expression_result_type(operand))
+            mapped = self.map_type(operand_type) if operand_type else ""
+            if mapped.startswith("bool") and mapped != "bool":
+                self.current_expression_expected_type = "bool"
+                try:
+                    return self.generate_expression(operand)
+                finally:
+                    self.current_expression_expected_type = None
+        return self.generate_expression(operand)
+
     def generate_hlsl_unary_expression(
         self,
         expr,
@@ -291,6 +319,12 @@ class DirectXExpressionFormMixin:
         self.generate_hlsl_resource_pointer_step(expr, statement_context=False)
         op = getattr(expr, "operator", getattr(expr, "op", "+"))
         mapped_op = self.map_operator(op)
+        if mapped_op == "!":
+            refused = refuse_hlsl_pointer_truth_value(
+                self, getattr(expr, "operand", None)
+            )
+            if refused is not None:
+                return refused
         if mapped_op in {"++", "--"}:
             self.hlsl_tall_matrix_rows.mark_chain(getattr(expr, "operand", None))
             self.hlsl_private_pointer_word_view_write_error(

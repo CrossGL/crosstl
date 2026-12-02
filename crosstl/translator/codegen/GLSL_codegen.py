@@ -121,6 +121,7 @@ from .glsl_exact_lookups import glsl_call_names_resolving_to
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_fragment_depth_layout import entry_depth_redeclarations
 from .glsl_fragment_interlock import plan_fragment_interlock, wrap_fragment_interlock
+from .glsl_global_qualifiers import global_variable_qualifier
 from .glsl_guarded_offsets import call_offset_relation
 from .glsl_helper_stage_guards import (
     glsl_helper_stage_macros,
@@ -160,7 +161,12 @@ from .glsl_stage_output_values import (
 )
 from .glsl_target_builtins import OPENGL_UNAVAILABLE_BUILTINS
 from .glsl_union_storage import UnionStorage
+from .glsl_version_floor import (
+    glsl_implicit_literal_conversion,
+    glsl_version_reaches,
+)
 from .glsl_vulkan_resources import VulkanResourceForms
+from .glsl_written_globals import written_unqualified_global_ids
 from .image_access_contracts import (
     collect_function_image_access_requirements,
     collect_function_parameter_names,
@@ -520,6 +526,7 @@ class GLSLCodeGen(
         self.glsl_compile_time_bitcast_substitutions = {}
         self.glsl_active_compile_time_bitcast_substitutions = set()
         self.glsl_runtime_global_initializer_node_ids = set()
+        self.glsl_written_global_node_ids = set()
         self.glsl_stage_runtime_global_initializers = {}
         self.global_type_aliases = {}
         self.current_type_aliases = {}
@@ -536,6 +543,7 @@ class GLSLCodeGen(
         self.current_glsl_function_key = None
         self.current_glsl_source_function_id = None
         self.current_glsl_source_function_name = None
+        self.current_glsl_function_stage = None
         self.glsl_function_stage_contexts = {}
         self.glsl_stage_local_function_owners = {}
         self.glsl_stage_local_function_names = {}
@@ -613,6 +621,7 @@ class GLSLCodeGen(
         self.current_glsl_extensions = set()
         self.glsl_vulkan_memory_model = False
         self.current_glsl_version_line = None
+        self.glsl_version_line_is_default = False
         self.current_glsl_resource_binding_layouts_supported = True
         self.glsl_emission_requirements = []
         self.glsl_raised_version_line = None
@@ -2912,6 +2921,7 @@ class GLSLCodeGen(
         self.glsl_runtime_global_initializer_node_ids = set()
         self.glsl_stage_runtime_global_initializers = {}
         self.glsl_unresolved_call_targets = {}
+        self.glsl_written_global_node_ids = written_unqualified_global_ids(ast)
         self.function_sampler_parameter_indices = (
             self.collect_function_sampler_parameter_indices(ast)
         )
@@ -2939,6 +2949,7 @@ class GLSLCodeGen(
         self.current_glsl_function_key = None
         self.current_glsl_source_function_id = None
         self.current_glsl_source_function_name = None
+        self.current_glsl_function_stage = None
         self.glsl_function_stage_contexts = {}
         self.glsl_stage_local_function_owners = {}
         self.glsl_stage_local_function_names = {}
@@ -8695,6 +8706,7 @@ class GLSLCodeGen(
         previous_glsl_function_key = self.current_glsl_function_key
         previous_glsl_source_function_id = self.current_glsl_source_function_id
         previous_glsl_source_function_name = self.current_glsl_source_function_name
+        previous_glsl_function_stage = self.current_glsl_function_stage
         emitted_function_name = (
             (entry_name or "main")
             if shader_type in stage_entry_types
@@ -8708,6 +8720,9 @@ class GLSLCodeGen(
             func,
             emitted_function_name,
             stage_context=stage_context,
+        )
+        self.current_glsl_function_stage = normalize_stage_name(
+            stage_context or shader_type
         )
         self.current_glsl_source_function_id = (
             getattr(func, "_glsl_resource_source_function_id", None)
@@ -9016,6 +9031,7 @@ class GLSLCodeGen(
         self.current_glsl_function_key = previous_glsl_function_key
         self.current_glsl_source_function_id = previous_glsl_source_function_id
         self.current_glsl_source_function_name = previous_glsl_source_function_name
+        self.current_glsl_function_stage = previous_glsl_function_stage
         self.current_glsl_private_pointer_function_name = (
             previous_private_pointer_function_name
         )
@@ -9755,55 +9771,7 @@ class GLSLCodeGen(
         }
 
     def global_variable_qualifier(self, node):
-        qualifier_prefix = self.glsl_variable_qualifier_prefix(node)
-        qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", []) or []}
-        runtime_storage_qualifiers = {
-            "buffer",
-            "device",
-            "global",
-            "groupshared",
-            "in",
-            "inout",
-            "input",
-            "out",
-            "output",
-            "shared",
-            "storage",
-            "threadgroup",
-            "uniform",
-            "workgroup",
-        }
-        is_compile_time = (
-            "const" in qualifiers or id(node) in self.glsl_compile_time_global_node_ids
-        ) and not qualifiers & runtime_storage_qualifiers
-        if qualifier_prefix:
-            storage_qualifiers = {
-                "in",
-                "out",
-                "shared",
-                "taskPayloadSharedEXT",
-                "rayPayloadEXT",
-                "rayPayloadInEXT",
-                "hitAttributeEXT",
-                "callableDataEXT",
-                "callableDataInEXT",
-            }
-            if is_compile_time and not (
-                set(qualifier_prefix.split()) & storage_qualifiers
-            ):
-                return f"const {qualifier_prefix} "
-            return f"{qualifier_prefix} "
-
-        if qualifiers & {"shared", "groupshared", "workgroup", "threadgroup"}:
-            return "shared "
-        if is_compile_time:
-            return "const "
-        if qualifiers & {"private", "static", "thread"}:
-            # Static and thread-address-space globals are private to each
-            # invocation, which is what a GLSL global without a storage
-            # qualifier is.
-            return ""
-        return "uniform "
+        return global_variable_qualifier(self, node)
 
     def generate_glsl_cooperative_matrix_rounding_support(self):
         from ..fused_math import binary32_fma_support
@@ -9929,12 +9897,12 @@ class GLSLCodeGen(
             and isinstance(getattr(expr, "value", expr), (int, float))
             and getattr(expr, "value", expr) >= 0
         ):
-            if (
-                self.GLSL_IMPLICIT_LITERAL_CONVERSIONS
-                or expected["family"] == actual["family"]
+            if glsl_implicit_literal_conversion(
+                self, actual["family"], expected["family"]
             ):
                 return generated
-            # GLSL ES has no implicit conversions (ESSL 3.00 section 4.1.10).
+            # GLSL ES has no implicit conversions (ESSL 3.00 section 4.1.10), and desktop GLSL converts an int
+            # to a uint only from GLSL 4.00.
             return self.glsl_explicit_literal_conversion(generated, expected)
         if (
             isinstance(expr, FunctionCallNode)
@@ -10721,9 +10689,8 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
-        version = re.match(r"#version\s+(\d+)\b", self.current_glsl_version_line or "")
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or (
-            version is not None and int(version.group(1)) < 400
+        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
+            self, f"the OpenGL form of '{func_name}'", 400
         ):
             reject("unsupported-profile")
         value = infos[0]
