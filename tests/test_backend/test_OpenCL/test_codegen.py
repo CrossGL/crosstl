@@ -518,11 +518,11 @@ def test_opencl_reduce_helpers_report_structured_target_contracts():
         "work_group_reduce_op(val: i32) -> i32",
         "sub_group_reduce_op(val: i32) -> i32",
     }
-    assert {
-        contract["signature"]
+    # A helper's pointer parameter is no contract of its own: the generators lower it or refuse it themselves.
+    assert not any(
+        contract["code"] == "opencl.target.pointer-helper-parameter"
         for contract in contracts
-        if contract["code"] == "opencl.target.pointer-helper-parameter"
-    } == {"read_local(shared_: ptr<i32>)"}
+    )
     assert {
         contract["signature"]
         for contract in contracts

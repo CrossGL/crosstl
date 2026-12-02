@@ -20,18 +20,38 @@ from .. import ast as A
 from .builtin_stages import _KNOWN_STAGES, _stage_name, _where, builtin_stage_rule
 from .builtin_values import _INPUT, _OUTPUT, BuiltinValueUnsupportedError, _stages
 from .hub_types import call_name
-from .rewrite import child_slots, get_child
+from .rewrite import child_slot_list, get_child
 
 __all__ = ["refuse_misplaced_builtin_identifiers"]
 
 
 def _walk(node, seen):
+    """Every node under ``node`` not in ``seen``, each once, parents first and children in order.
+
+    The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
+    a recursive generator would pass every node through one frame per level of nesting.
+    """
     if not isinstance(node, A.ASTNode) or id(node) in seen:
         return
     seen.add(id(node))
     yield node
-    for field, key in list(child_slots(node)):
-        yield from _walk(get_child(node, field, key), seen)
+    pending = [(node, field, key) for field, key in child_slot_list(node)]
+    pending.reverse()
+    pop = pending.pop
+    extend = pending.extend
+    node_type = A.ASTNode
+    while pending:
+        parent, field, key = pop()
+        child = get_child(parent, field, key)
+        if not isinstance(child, node_type) or id(child) in seen:
+            continue
+        seen.add(id(child))
+        yield child
+        slots = child_slot_list(child)
+        if slots:
+            children = [(child, slot_field, slot_key) for slot_field, slot_key in slots]
+            children.reverse()
+            extend(children)
 
 
 def _nodes(function):
