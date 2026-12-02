@@ -14599,7 +14599,7 @@ def test_mxfp4_current_native_runtime_evidence_is_exact_and_bounded():
             },
         ],
         "directx_binding_namespaces": {
-            "dispatch_info": "b0",
+            "dispatch_info": "b3",
             "input": "t0",
             "global_scale": "t1",
             "output": "u2",

@@ -5418,7 +5418,7 @@
         }
       ],
       "directx_binding_namespaces": {
-        "dispatch_info": "b0",
+        "dispatch_info": "b3",
         "input": "t0",
         "global_scale": "t1",
         "output": "u2"
