@@ -24,6 +24,7 @@ from ..MetalAst import (
     VariableNode,
 )
 from ..ordered_atomics import refuse_unfenced_atomic_call
+from ..portable_builtins import render_portable_builtin_call
 from ..quad_lane_moves import render_quad_lane_move
 from ..simdgroup_lane_queries import generate_simdgroup_lane_query
 from ..sparse_color import METAL_SPARSE_TEXTURE_METHODS, import_sparse_color_member
@@ -451,6 +452,11 @@ class MetalExpressionMixin:
             )
             if quad_call is not None:
                 return quad_call
+            portable_call = render_portable_builtin_call(
+                self, materialized_name, function_name, expr, rendered
+            )
+            if portable_call is not None:
+                return portable_call
             args = ", ".join(rendered)
         if metal_fast_math_operation(materialized_name) == function_name:
             # CrossGL keeps the namespace for the Metal backend; its parser

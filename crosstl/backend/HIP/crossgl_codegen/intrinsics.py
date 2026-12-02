@@ -1,11 +1,13 @@
 """Function calls, HIP intrinsics, warp functions and cooperative groups in the HIP to CrossGL converter."""
 
+import copy
 import re
 
 from ...CUDA.bit_intrinsics import format_bit_intrinsic
 from ...CUDA.directed_rounding import directed_rounding_call, refuse_directed_rounding
 from ...CUDA.float_classification import format_float_classification_intrinsic
 from ...CUDA.function_templates import generic_call_name
+from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.pointer_math_import import format_pointer_output_call
 from ..HipAst import FunctionCallNode, MemberAccessNode, UnaryOpNode
 
@@ -51,6 +53,9 @@ class HipIntrinsicMixin:
         cooperative_call = self.format_cooperative_group_call(node)
         if cooperative_call is not None:
             return cooperative_call
+        narrowed = self.without_group_arguments(node)
+        if narrowed is not None:
+            node, raw_args = narrowed, narrowed.args
 
         if not self.is_user_defined_function(func_name):
             pointer_output_call = format_pointer_output_call(
@@ -445,7 +450,29 @@ class HipIntrinsicMixin:
                 parent = self.resolve_cooperative_group_metadata(value.args[0])
                 if parent is not None:
                     metadata["parent_kind"] = parent["kind"]
+                    if tile_in_block(parent):
+                        # A tile of an in-block tile is in the block too (CUDA/group_parameters).
+                        metadata["parent_tile_size"] = parent["tile_size"]
+                        metadata["in_block"] = True
         return metadata
+
+    def without_group_arguments(self, node):
+        """``node`` without the block and tile arguments its callee leaves out (CUDA/group_parameters), or ``None``."""
+        group_parameters = getattr(self, "group_parameters", None)
+        args = getattr(node, "args", None)
+        if group_parameters is None or not isinstance(node.name, str) or not args:
+            return None
+        narrowed = group_parameters.call_arguments(
+            node.name, list(args), self.resolve_cooperative_group_metadata
+        )
+        if narrowed is None:
+            return None
+        kept, refusals = narrowed
+        for refusal in refusals:
+            self.refuse_import(f"HIP cooperative_groups {refusal}")
+        call = copy.copy(node)
+        call.args = kept
+        return call
 
     def convert_cooperative_group_type(self, hip_type):
         metadata = self.cooperative_group_metadata_from_type(hip_type)

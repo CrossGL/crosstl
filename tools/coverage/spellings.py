@@ -213,14 +213,13 @@ COUNTERPARTS = {
 }
 # Metal functions whose CrossGL operation takes other arguments. Compare-exchange takes the expected value through a
 # pointer and returns whether it swapped, where CrossGL's atomicCompSwap, like GLSL's, takes it by value and returns
-# the old value; a ballot returns a simd_vote mask, where CrossGL's returns a uvec4.
+# the old value.
 COUNTERPARTS["metal"].update(
     {
         "atomic_compare_exchange_weak": "int atomicCompSwap(inout int, int, int)",
         "atomic_compare_exchange_weak_explicit": (
             "int atomicCompSwap(inout int, int, int)"
         ),
-        "simd_ballot": "uvec4 subgroupBallot(bool)",
     }
 )
 # Metal's atomic functions, in forms with and without a memory order. CrossGL's, like GLSL's, are relaxed and take
@@ -524,10 +523,11 @@ OTHER_NAMES = {
     },
     "rust": rust_spellings.OTHER_NAMES,
 }
-# Metal's other ballots return a simd_vote or quad_vote mask, whose vote_t integer CrossGL computes from its wave
-# ballot (crossgl.dialect.CrossGLDialect.reading). A SIMD-group's mask has a bit per lane, which is the first 64 bits
-# of the ballot. A quad's mask keeps 4 bits (metal_quadgroup masks quad_vote's vote_t with 0xf), those of the 4
-# consecutive lanes of the lane's quad. An active-threads mask is the ballot of true.
+# Metal's ballots return a simd_vote or quad_vote mask, whose vote_t integer CrossGL computes from its wave ballot
+# (crossgl.dialect.CrossGLDialect.reading), so the CrossGL probe stores the word the Metal probe stores and the two
+# run on the same inputs. A SIMD-group's mask has a bit per lane, which is the first 64 bits of the ballot. A quad's
+# mask keeps 4 bits (metal_quadgroup masks quad_vote's vote_t with 0xf), those of the 4 consecutive lanes of the
+# lane's quad. An active-threads mask is the ballot of true.
 _SIMD_MASK = (
     "(uint64(WaveActiveBallot({0}).x) | (uint64(WaveActiveBallot({0}).y) << 32))"
 )
@@ -535,6 +535,7 @@ _QUAD_MASK = "((WaveActiveBallot({0})[WaveGetLaneIndex() >> 5u] >> (WaveGetLaneI
 OTHER_NAMES["metal"].update(
     {
         "simd_active_threads_mask": _SIMD_MASK.format("true"),
+        "simd_ballot": _SIMD_MASK,
         "quad_active_threads_mask": _QUAD_MASK.format("true"),
         "quad_ballot": _QUAD_MASK,
     }
