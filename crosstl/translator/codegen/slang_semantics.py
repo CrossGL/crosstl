@@ -375,7 +375,12 @@ class SlangSemanticsMixin:
             return ""
         base_type = self.resource_base_type(mapped_type)
         if not isinstance(base_type, str) or not base_type.startswith(
-            ("RWTexture", "RasterizerOrderedTexture")
+            (
+                "RWTexture",
+                "RasterizerOrderedTexture",
+                "RWBuffer",
+                "RasterizerOrderedBuffer",
+            )
         ):
             return ""
         return slang_image_format_prefix(self.explicit_image_format(node))

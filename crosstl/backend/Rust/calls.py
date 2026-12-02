@@ -1,6 +1,7 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
 from .exact_methods import EXACT_METHODS
+from .glam_api import is_glam_method_name
 from .RustAst import (
     ArrayNode,
     ClosureNode,
@@ -46,6 +47,13 @@ class RustCallMixin:
 
         if method_name == "len" and not args:
             return f"{obj}.length()"
+
+        if is_glam_method_name(method_name) or method_name in {"all", "any"}:
+            glam_call = self.format_glam_method_call(
+                method_name, obj, args, arg_nodes, receiver_type, receiver_node
+            )
+            if glam_call is not None:
+                return glam_call
 
         primitive_bitcast_call = self.format_primitive_float_bitcast_method_call(
             method_name,
@@ -261,6 +269,10 @@ class RustCallMixin:
         if base_method_name in self.RUST_GPU_DERIVATIVE_METHOD_MAP:
             return True
         if base_method_name in EXACT_METHODS:
+            return True
+        if is_glam_method_name(base_method_name):
+            return True
+        if base_method_name in {"all", "any"} and arg_count == 0:
             return True
         if base_method_name in self.SCALAR_ZERO_ARG_METHOD_MAP:
             return True
@@ -953,7 +965,9 @@ class RustCallMixin:
             return None
 
         type_name, constructor_name = function_name.rsplit("::", 1)
-        if constructor_name not in {"new", "splat", "from"}:
+        if constructor_name not in {"new", "splat", "from"} and not (
+            constructor_name.startswith("from_")
+        ):
             return None
 
         mapped_type = self.map_type(type_name)
@@ -965,6 +979,11 @@ class RustCallMixin:
             mapped_type = self.map_type(alias_target)
             if mapped_type == alias_target:
                 return None
+
+        if constructor_name not in {"new", "splat", "from"}:
+            return self.format_glam_associated_call(
+                mapped_type, constructor_name, args, arg_nodes or []
+            )
 
         if constructor_name == "from":
             return self.format_vector_from_constructor_call(
@@ -990,6 +1009,11 @@ class RustCallMixin:
             return None
 
         arg_node = arg_nodes[0]
+        if self.VECTOR_COMPONENT_COUNTS.get(
+            self.glam_operand_type(arg_node)
+        ) == self.VECTOR_COMPONENT_COUNTS.get(mapped_type):
+            # glam's From between vectors of one size (Vec3 from Vec3A, DVec3 from Vec3) converts each element.
+            return f"{mapped_type}({args[0]})"
         if isinstance(arg_node, TupleNode):
             values = self.split_wrapped_comma_values(args[0], "(", ")")
         elif isinstance(arg_node, ArrayNode) and arg_node.size is None:
