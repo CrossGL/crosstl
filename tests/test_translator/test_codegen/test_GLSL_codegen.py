@@ -5345,6 +5345,61 @@ def test_glsl_unsigned_sample_mask_input_alias_indexes_builtin_array():
     assert "uint value = coverage;" in generated
 
 
+def test_glsl_unsigned_sample_mask_struct_member_reads_as_uint():
+    code = """
+    shader SampleMaskStructInput {
+        struct FragmentInput {
+            vec2 uv;
+            uint mask @ gl_SampleMaskIn;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float(input.mask & 1u), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleMaskIn[0]) & 1u" in generated
+    assert "(gl_SampleMaskIn[0] & 1u)" not in generated
+
+
+def test_glsl_unsigned_integer_builtin_struct_members_read_as_uint():
+    code = """
+    shader IntegerBuiltinStructInputs {
+        struct FragmentInput {
+            vec2 uv;
+            uint sid @ gl_SampleID;
+            uint pid @ gl_PrimitiveID;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float((input.sid & 1u) + (input.pid & 1u)), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleID) & 1u" in generated
+    assert "uint(gl_PrimitiveID) & 1u" in generated
+    assert "(gl_SampleID & 1u)" not in generated
+    assert "(gl_PrimitiveID & 1u)" not in generated
+
+
 def test_glsl_vertex_index_identifier_lowers_to_vertex_id_builtin():
     code = """
     shader VertexIndexAlias {
