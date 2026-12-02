@@ -9977,9 +9977,11 @@ class GLSLCodeGen(
         by a compile-time integer constant, ``float[N](x)``, is read as the
         constant's value; a specialization constant is not one. A constructor
         with more arguments than elements is refused, since that section allows
-        no extra argument. A constructor that has exactly enough arguments, or
-        an extent that is unsized or not a compile-time integer at any level,
-        is left exactly as it was.
+        no extra argument. A scalar argument for a vector or matrix element is
+        written as the element type's constructor, also when the constructor
+        has exactly enough arguments (``glsl_array_constructor_element_argument``).
+        An extent that is unsized or not a compile-time integer at any level is
+        left exactly as it was.
         """
         if func_name is None:
             func_name = self.glsl_array_of_arrays_constructor_name(
@@ -10012,9 +10014,14 @@ class GLSLCodeGen(
                 reason="element-count-mismatch",
                 source_location=getattr(expr, "source_location", None),
             )
-        if extent <= 0 or len(call_args) >= extent:
+        if extent <= 0:
             return call_args
-        padded = list(call_args)
+        padded = [
+            self.glsl_array_constructor_element_argument(argument, element_type)
+            for argument in call_args
+        ]
+        if len(padded) >= extent:
+            return padded
         padded.extend(
             self.glsl_value_initialized_expression(expr, element_type)
             for _ in range(extent - len(padded))
