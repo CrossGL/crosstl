@@ -39,6 +39,7 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .compute_entry_values import _is_compute_entry
 from .hub_types import call_name, iter_structs
+from .metal_runtime_types import refuse_metal_runtime_types
 from .opaque_structs import _is_opaque, _literal_int, _split, _type_name
 from .rewrite import child_slots, get_child, set_child
 
@@ -46,6 +47,7 @@ __all__ = [
     "ArgumentBufferUnsupportedError",
     "TARGETS",
     "legalize_metal_argument_buffers",
+    "legalize_metal_resource_types",
 ]
 
 TARGETS = frozenset(
@@ -587,3 +589,11 @@ def legalize_metal_argument_buffers(program, target) -> int:
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     return _Flattener(program, target).run()
+
+
+def legalize_metal_resource_types(program, target) -> int:
+    """Refuse Metal-only runtime types for ``target`` (:mod:`.metal_runtime_types`), then flatten its argument
+    buffers (:func:`legalize_metal_argument_buffers`); returns how many argument buffers were flattened.
+    """
+    refuse_metal_runtime_types(program, target)
+    return legalize_metal_argument_buffers(program, target)
