@@ -48681,8 +48681,12 @@ def test_translate_project_cuda_pointer_parameters_lower_to_opengl_buffers(
     output = (repo / payload["artifacts"][0]["path"]).read_text(encoding="utf-8")
 
     # const float* parameters are only read, so they import as read-only buffers.
-    assert "layout(std430, binding = 0) readonly buffer ABuffer { float A[]; };" in output
-    assert "layout(std430, binding = 1) readonly buffer BBuffer { float B[]; };" in output
+    assert (
+        "layout(std430, binding = 0) readonly buffer ABuffer { float A[]; };" in output
+    )
+    assert (
+        "layout(std430, binding = 1) readonly buffer BBuffer { float B[]; };" in output
+    )
     assert "layout(std430, binding = 2) buffer CBuffer { float C[]; };" in output
     assert "uniform vectorAdd_numElements_Args" in output
     assert "int vectorAdd_numElements_Args_numElements;" in output

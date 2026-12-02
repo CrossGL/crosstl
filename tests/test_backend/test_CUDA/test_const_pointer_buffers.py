@@ -29,11 +29,9 @@ def _translate(tmp_path, suffix, backend):
 
 def _buffers(crossgl):
     return {
-        line.split("var<storage, ")[1]
-        .split(">")[1]
-        .split(":")[0]
-        .strip(): line.split("var<storage, ")[1]
-        .split(">")[0]
+        line.split("var<storage, ")[1].split(">")[1].split(":")[0].strip(): (
+            line.split("var<storage, ")[1].split(">")[0]
+        )
         for line in crossgl.splitlines()
         if "var<storage, " in line
     }
@@ -69,7 +67,8 @@ def test_const_pointer_parameters_import_as_read_buffers(tmp_path, suffix):
 
 @pytest.mark.parametrize("suffix", ["cu", "hip"])
 def test_read_buffers_are_read_only_on_the_targets(tmp_path, suffix):
-    metal = _translate(tmp_path, suffix, "metal")
+    # Spell every pointer declarator as "T *name", with or without clang-format.
+    metal = re.sub(r" ?\* ?", " *", _translate(tmp_path, suffix, "metal"))
     assert re.search(
         r"const device float \*(?:__restrict )?fin \[\[buffer\(0\)\]\]", metal
     )
