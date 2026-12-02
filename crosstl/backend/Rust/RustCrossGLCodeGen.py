@@ -13,6 +13,7 @@ from .exact_methods import RustExactMethodMixin
 from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
+from .glam_api import RustGlamApiMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
     CROSSGL_RESERVED_IDENTIFIERS,
@@ -48,6 +49,7 @@ class RustToCrossGLConverter(
     RustExpressionResultMixin,
     RustTryOperatorMixin,
     RustExactMethodMixin,
+    RustGlamApiMixin,
     RustReferenceLocalMixin,
     RustCallMixin,
     RustControlFlowMixin,
