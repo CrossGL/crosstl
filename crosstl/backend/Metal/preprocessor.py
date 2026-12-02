@@ -30,6 +30,7 @@ from .constrained_template_retention import (
 )
 from .defaulted_template_arguments import canonical_struct_template_arguments
 from .dependent_result_templates import dependent_result_template_names
+from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
 from .function_specialization import (
@@ -144,6 +145,7 @@ from .static_member_constants import (
     static_member_constant_substituter,
 )
 from .struct_homonyms import distinct_struct_homonyms
+from .struct_instance_parameters import struct_instance_parameter_template_names
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
@@ -526,8 +528,10 @@ class MetalPreprocessor(
         # or a struct template with member functions at their own arguments (method_struct_carriers.py).
         dependent_results = (
             dependent_result_template_names(self, code, templates)
+            | dependent_static_member_template_names(self, code, templates)
             | specialized_member_type_template_names(self, code, templates)
             | method_struct_template_names(self, code, templates)
+            | struct_instance_parameter_template_names(self, code, templates)
         )
         if not constrained and not dependent_results:
             return code
