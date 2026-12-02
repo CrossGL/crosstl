@@ -80,8 +80,18 @@ def test_system_scope_has_no_hlsl_fence():
 @pytest.mark.parametrize(
     ("flags", "order", "scope", "intrinsic"),
     [
-        ("mem_device", "memory_order_seq_cst", "thread_scope_device", "DeviceMemoryBarrier"),
-        ("mem_threadgroup", "memory_order_relaxed", "thread_scope_threadgroup", "GroupMemoryBarrier"),
+        (
+            "mem_device",
+            "memory_order_seq_cst",
+            "thread_scope_device",
+            "DeviceMemoryBarrier",
+        ),
+        (
+            "mem_threadgroup",
+            "memory_order_relaxed",
+            "thread_scope_threadgroup",
+            "GroupMemoryBarrier",
+        ),
         (
             "mem_device | mem_threadgroup",
             "memory_order_acquire",
@@ -118,7 +128,9 @@ def test_metal_sequentially_consistent_atomics_translate(tmp_path):
 @pytest.mark.parametrize("spirv", [False, True], ids=["dxil", "spirv"])
 def test_dxc_compiles_the_fenced_atomics(tmp_path, spirv):
     shader = tmp_path / "atomics.hlsl"
-    shader.write_text(_translate(tmp_path, "atomics.metal", METAL_ATOMICS), encoding="utf-8")
+    shader.write_text(
+        _translate(tmp_path, "atomics.metal", METAL_ATOMICS), encoding="utf-8"
+    )
     command = [shutil.which("dxc"), "-T", "cs_6_0", "-E", "CSMain", str(shader)]
     command += ["-spirv"] if spirv else []
     command += ["-Fo", str(tmp_path / "atomics.bin")]
