@@ -73,9 +73,10 @@ shader main {
 }
 """
 
-# CUDA and HIP declare only __global__ kernels: they refuse the graphics stages of
-# SMOKE_SHADER and ADVANCED_SMOKE_SHADER and are smoke-tested with a kernel.
-KERNEL_ONLY_BACKENDS = frozenset({"cuda", "hip"})
+# CUDA and HIP declare only __global__ kernels, and OpenCL C only __kernel functions:
+# they refuse the graphics stages of SMOKE_SHADER and ADVANCED_SMOKE_SHADER and are
+# smoke-tested with a kernel.
+KERNEL_ONLY_BACKENDS = frozenset({"cuda", "hip", "opencl"})
 
 KERNEL_SMOKE_SHADER = """
 shader main {
@@ -644,6 +645,8 @@ ADVANCED_SMOKE_REFUSALS = {
     "vulkan": (SPIRVBuiltinLoweringError, "no function pointers"),
     # rust-gpu has no function tables or indirect command buffers: the calls through them are refused by name.
     "rust": (LoweringRefused, r"'vft\[0\]' has no rust-gpu lowering"),
+    # OpenCL C has no function pointers, so a function table has no spelling there.
+    "opencl": (LoweringRefused, "visible_function_table has no OpenCL C spelling"),
     **{
         backend: (
             LoweringRefused,

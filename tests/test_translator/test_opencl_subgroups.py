@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from crosstl.translator.codegen.opencl_codegen import OpenCLLoweringRefused
-from tests.test_translator.test_opencl_codegen import _compiles, _kernel, _translate
+from tests.test_translator.test_codegen.test_opencl_codegen import (
+    _compiles,
+    _kernel,
+    _translate,
+)
 
 _DECLARATIONS = """        buffer uint* outp;
         buffer float* fin;

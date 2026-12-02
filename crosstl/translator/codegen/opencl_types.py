@@ -174,6 +174,8 @@ def literal_int(node, constants) -> int | None:
         return node
     if isinstance(node, str) and node.strip().isdigit():
         return int(node)
+    if isinstance(node, str) and node.strip() in constants:
+        return literal_int(constants[node.strip()], constants)
     if isinstance(node, A.LiteralNode):
         text = str(node.value).rstrip("uUlL")
         try:

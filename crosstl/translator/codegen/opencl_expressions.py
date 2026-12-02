@@ -113,6 +113,10 @@ class OpenCLExpressionMixin:
         if isinstance(node, A.ArrayAccessNode):
             base, base_type, space = self.lvalue(node.array_expr)
             index = self._index(node.index_expr)
+            if base_type.kind == "pointer":
+                if base_type.const:
+                    refuse("assignment: the buffer is read-only")
+                space = base_type.space
             return f"{base}[{index}]", self._element(base_type), space
         if isinstance(node, A.MemberAccessNode):
             base, base_type, space = self.lvalue(node.object_expr)
@@ -174,9 +178,10 @@ class OpenCLExpressionMixin:
         symbol = self.lookup(name)
         if symbol is not None:
             return symbol.text, symbol.type
+        name = self.work_item_aliases.get(name, name)
         if name in WORK_ITEM_VALUES:
             return self.work_item(name, None)
-        refuse(f"identifier: '{name}' is not declared for OpenCL C")
+        refuse(f"identifier: '{node.name}' is not declared for OpenCL C")
 
     def work_item(self, name, components):
         if not self.in_compute:
@@ -324,10 +329,13 @@ class OpenCLExpressionMixin:
         base_node = node.object_expr
         if (
             isinstance(base_node, A.IdentifierNode)
-            and base_node.name in WORK_ITEM_VALUES
             and self.lookup(base_node.name) is None
+            and self.work_item_aliases.get(base_node.name, base_node.name)
+            in WORK_ITEM_VALUES
         ):
-            return self.work_item(base_node.name, node.member)
+            return self.work_item(
+                self.work_item_aliases.get(base_node.name, base_node.name), node.member
+            )
         text, t = self.expression(base_node)
         if t.kind == "struct":
             member, member_type = self.struct_member(t.name, node.member)
@@ -361,8 +369,20 @@ class OpenCLExpressionMixin:
         return text
 
     def _expr_ArrayAccessNode(self, node):
-        base, t = self.expression(node.array_expr)
-        index_node = node.index_expr
+        base_node, index_node = node.array_expr, node.index_expr
+        if (
+            isinstance(base_node, A.IdentifierNode)
+            and self.lookup(base_node.name) is None
+        ):
+            builtin = self.work_item_aliases.get(base_node.name, base_node.name)
+            constant = self.constant_int(index_node)
+            if (
+                builtin in WORK_ITEM_VALUES
+                and WORK_ITEM_VALUES[builtin][1] == 3
+                and constant in (0, 1, 2)
+            ):
+                return self.work_item(builtin, "xyz"[constant])
+        base, t = self.expression(base_node)
         if t.is_vector:
             constant = self.constant_int(index_node)
             if constant is not None:

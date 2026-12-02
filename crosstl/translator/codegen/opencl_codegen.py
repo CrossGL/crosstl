@@ -20,6 +20,8 @@ gives otherwise than CrossGL's buffers (a 3-lane vector or a ``bool`` inside a b
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from .. import ast as A
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
 from .opencl_builtins import convert, helper_definition, needs_subgroups
@@ -34,10 +36,15 @@ from .opencl_subgroups import (  # noqa: F401  (registers the native rotations)
     lower_wave_operation,
 )
 from .opencl_types import VOID, CLType, convert_type, declaration, literal_int, spell
+from .stage_refusals import StageUnsupportedError
 
 __all__ = ["OpenCLCodeGen", "OpenCLLoweringRefused"]
 
 _INDENT = "    "
+_KERNEL_ONLY_REASON = (
+    "a __kernel enqueued over an NDRange is the only entry point, and there is no graphics or ray-tracing "
+    "pipeline to run another stage"
+)
 _RESOURCE_QUALIFIERS = ("buffer", "uniform", "shared", "storage", "workgroup")
 # The kind of kernel resource each declaration qualifier makes.
 _RESOURCE_KINDS = {
@@ -74,6 +81,26 @@ _BUILTIN_PARAMETERS = {
     "subgroup_id": "gl_SubgroupID",
 }
 _PARAMETER_MODES = {"in": "in", "out": "out", "inout": "inout", "const": "in"}
+# The address space of the memory a pointer parameter with each qualifier points into.
+_POINTER_SPACES = {
+    "buffer": "__global",
+    "storage": "__global",
+    "shared": "__local",
+    "workgroup": "__local",
+}
+
+
+@dataclass(frozen=True)
+class _Unit:
+    """What one compute stage contributes to the program: declarations as ``(name, text)`` pairs and kernels."""
+
+    structs: list
+    constants: list
+    helpers: list
+    functions: list
+    kernels: list
+    half: bool
+    double: bool
 
 
 class _Resource:
@@ -125,33 +152,87 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
     """Writes OpenCL C 3.0 kernels for CrossGL compute programs."""
 
     def generate(self, ast):
-        """The OpenCL C source of ``ast``, or :class:`OpenCLLoweringRefused`."""
+        """The OpenCL C source of ``ast``, or :class:`OpenCLLoweringRefused`.
+
+        Each compute stage is one ``__kernel`` of the program. A program without a compute stage is a library of
+        functions, which OpenCL C compiles as it is (``clCompileProgram`` needs no kernel).
+        """
+        stages, entries = self._entries(ast)
+        if len(stages) <= 1:
+            return self._assemble(
+                [self._unit(ast, stages[0] if stages else None, entries)]
+            )
+        return self._assemble([self._unit(ast, stage, ()) for stage in stages])
+
+    def _unit(self, ast, stage, entries):
+        """The declarations one compute stage (or the function-form entries) needs, and its kernels."""
         self._reset(ast)
-        stage, entries = self._entries(ast)
         self._collect_structs(ast, stage)
         self._collect_constants(ast)
+        if stage is not None:
+            self.workgroup_size = self._workgroup_size(stage)
         self._collect_resources(ast, stage)
         self._collect_functions(ast, stage, entries)
         self._compute_captures()
-        struct_lines = self._struct_lines()
-        constant_lines = self._constant_lines()
-        function_texts = [self._function_text(name) for name in self.function_order]
+        structs = self._struct_lines()
+        constants = self._constant_lines()
+        functions = [
+            (cl_name(name), self._prototype(name) + ";", self._function_text(name))
+            for name in self.function_order
+        ]
         if stage is not None:
-            kernel_texts = [self._kernel_text(stage)]
+            kernels = [self._kernel_text(stage)]
         else:
-            kernel_texts = [self._function_kernel_text(entry) for entry in entries]
-        prototypes = [self._prototype(name) + ";" for name in self.function_order]
+            kernels = [self._function_kernel_text(entry) for entry in entries]
+        return _Unit(
+            structs=structs,
+            constants=constants,
+            helpers=[(key, self.helpers[key][1]) for key in self.helper_order],
+            functions=functions,
+            kernels=kernels,
+            half=self.uses_half,
+            double=self.uses_double,
+        )
+
+    def _assemble(self, units):
+        """One OpenCL C program from the units: the declarations they share once, then every kernel."""
+        structs, functions, kernels, helpers, constants = {}, {}, {}, {}, {}
+        for unit in units:
+            for cl, text in unit.structs:
+                if structs.setdefault(cl, text) != text:
+                    refuse(
+                        f"structure: two compute stages declare the structure '{cl}' differently"
+                    )
+            for key, text in unit.helpers:
+                helpers.setdefault(key, text)
+            for line in unit.constants:
+                constants.setdefault(line, line)
+            for cl, prototype, text in unit.functions:
+                if functions.setdefault(cl, (prototype, text)) != (prototype, text):
+                    refuse(
+                        f"function: '{cl}' reads different resources in two compute stages, so it has no one "
+                        "OpenCL C definition"
+                    )
+            for name, text in unit.kernels:
+                if name in kernels:
+                    refuse(f"stage: two compute kernels are written '{name}'")
+                kernels[name] = text
+        clashes = sorted(set(kernels) & set(functions))
+        if clashes:
+            refuse(f"stage: the kernel name '{clashes[0]}' is also a function's")
+        self.uses_half = any(unit.half for unit in units)
+        self.uses_double = any(unit.double for unit in units)
         parts = [self._header()]
         for block in (
-            struct_lines,
-            constant_lines,
-            [self.helpers[key][1] for key in self.helper_order],
-            prototypes,
+            list(structs.values()),
+            list(constants.values()),
+            list(helpers.values()),
+            [prototype for prototype, _ in functions.values()],
         ):
             if block:
                 parts.append("\n".join(block))
-        parts.extend(function_texts)
-        parts.extend(kernel_texts)
+        parts.extend(text for _, text in functions.values())
+        parts.extend(kernels.values())
         return "\n\n".join(part for part in parts if part) + "\n"
 
     # State --------------------------------------------------------------------------------------------------------
@@ -177,6 +258,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         self.workgroup_size = None
         self.return_type = VOID
         self.current_function = None
+        self.work_item_aliases = {}
 
     def note_type(self, t):
         if t is not None and t.kind == "value" and t.value.kind == "f":
@@ -209,19 +291,23 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
 
     # Program shape ------------------------------------------------------------------------------------------------
     def _entries(self, ast):
-        """The program's compute stage, or its function-form compute entries (``@compute fn``)."""
+        """The program's compute stages, or its function-form compute entries (``@compute fn``).
+
+        OpenCL C has no graphics or ray-tracing pipeline: a ``__kernel`` enqueued over an NDRange is its only entry
+        point (OpenCL C 3.0 section 6.7.1), so every other stage is refused by name.
+        """
         stages = getattr(ast, "stages", None) or {}
         if isinstance(stages, dict):
             items = list(stages.items())
         else:
             items = [(getattr(s, "stage", None), s) for s in stages]
-        compute = []
+        compute, others = [], set()
         for key, stage in items:
-            kind = getattr(getattr(stage, "stage", key), "name", str(key))
-            if str(kind).upper() != "COMPUTE":
-                refuse(
-                    f"stage: OpenCL C has compute kernels only, not a {str(kind).lower()} stage"
-                )
+            kind = getattr(stage, "stage", key)
+            kind = str(getattr(kind, "value", kind)).split(".")[-1].lower()
+            if kind != "compute":
+                others.add(kind)
+                continue
             compute.append(stage)
         entries = []
         for function in getattr(ast, "functions", None) or []:
@@ -230,24 +316,16 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 for attribute in getattr(function, "attributes", None) or []
             }
             stage_names = names & _STAGE_ATTRIBUTES
-            if stage_names - {"compute", "kernel"}:
-                refuse(
-                    f"stage: OpenCL C has compute kernels only, not the {sorted(stage_names)[0]} entry "
-                    f"'{function.name}'"
-                )
-            if stage_names:
+            others |= stage_names - {"compute", "kernel"}
+            if stage_names & {"compute", "kernel"}:
                 entries.append(function)
+        if others:
+            raise StageUnsupportedError(
+                "opencl", "OpenCL C", sorted(others), _KERNEL_ONLY_REASON
+            )
         if compute and entries:
             refuse("stage: a program with both a compute stage and compute functions")
-        if entries:
-            return None, entries
-        if len(compute) != 1:
-            refuse(
-                f"stage: OpenCL C output writes one compute stage, the program has {len(compute)}"
-            )
-        stage = compute[0]
-        self.workgroup_size = self._workgroup_size(stage)
-        return stage, []
+        return compute, entries
 
     def _workgroup_size(self, stage):
         config = getattr(stage, "execution_config", None) or {}
@@ -261,7 +339,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                     else None
                 )
                 continue
-            size = literal_int(config[axis], {})
+            size = literal_int(config[axis], self.constant_values)
             if size is None or size <= 0:
                 refuse(f"stage: {axis} is not a positive integer literal")
             sizes.append(size)
@@ -381,6 +459,8 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             if _resource_kinds(node)
         ] + list(getattr(stage, "local_variables", None) or [])
         for node in nodes:
+            if self._work_item_input(node):
+                continue
             qualifiers = set(getattr(node, "qualifiers", None) or [])
             kinds = _resource_kinds(node)
             if len(kinds) != 1:
@@ -399,6 +479,35 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         )
         for block in blocks:
             self._constant_block(block)
+
+    def _work_item_input(self, node):
+        """Bind a stage input that names a compute built-in (``uint3 id @input @gl_GlobalInvocationID``) to it.
+
+        OpenCL C reads work-item values through functions (section 6.15.1), so the input is not a kernel argument:
+        each read of its name is the built-in's work-item function.
+        """
+        attributes = [a.name for a in getattr(node, "attributes", None) or []]
+        if "input" not in attributes:
+            return False
+        builtins = [name for name in attributes if name in _BUILTIN_VALUES]
+        if len(builtins) != 1:
+            return False
+        builtin = builtins[0]
+        lanes = _BUILTIN_VALUES[builtin][1]
+        t = convert_type(node.var_type, self.structs, self.constant_values)
+        if not (
+            t.kind == "value"
+            and t.value.kind == "u"
+            and t.value.bits == 32
+            and t.lanes == lanes
+        ):
+            refuse(
+                f"resource: the input '{node.name}' reads {builtin}, whose OpenCL C value is not a {spell(t)}"
+            )
+        if node.name in self.work_item_aliases:
+            refuse(f"resource: '{node.name}' is declared twice")
+        self.work_item_aliases[node.name] = builtin
+        return True
 
     def _constant_block(self, block):
         """A constant block: a structure of its members, passed to the kernel by value (OpenCL C 3.0 section 6.11)."""
@@ -529,9 +638,8 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         entry_ids = {id(entry) for entry in entries}
         nodes = [
             node
-            for node in list(getattr(ast, "functions", None) or []) + list(
-                getattr(stage, "local_functions", None) or []
-            )
+            for node in list(getattr(ast, "functions", None) or [])
+            + list(getattr(stage, "local_functions", None) or [])
             if id(node) not in entry_ids
         ]
         self.entry_names = set()
@@ -577,7 +685,16 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         for parameter in node.parameters or []:
             qualifiers = list(getattr(parameter, "qualifiers", None) or [])
             modes = [_PARAMETER_MODES[q] for q in qualifiers if q in _PARAMETER_MODES]
-            unknown = [q for q in qualifiers if q not in _PARAMETER_MODES]
+            spaces = sorted(
+                {_POINTER_SPACES[q] for q in qualifiers if q in _POINTER_SPACES}
+            )
+            unknown = [
+                q
+                for q in qualifiers
+                if q not in _PARAMETER_MODES
+                and q not in _POINTER_SPACES
+                and q != "readonly"
+            ]
             if unknown or getattr(parameter, "attributes", None):
                 refuse(
                     f"function: the parameter '{parameter.name}' of '{node.name}' has qualifiers {unknown}"
@@ -587,7 +704,11 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
                 if candidate != "in":
                     mode = candidate
             t = convert_type(parameter.param_type, self.structs, self.constant_values)
-            if t.kind in ("void", "pointer"):
+            if spaces:
+                t = self._pointer_parameter(
+                    node, parameter, t, spaces, mode, qualifiers
+                )
+            elif t.kind in ("void", "pointer"):
                 refuse(
                     f"function: the parameter '{parameter.name}' of '{node.name}' has type {t.kind}"
                 )
@@ -603,6 +724,34 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             self.note_declared(t)
             parameters.append((parameter.name, cl_name(parameter.name), t, mode))
         return return_type, parameters
+
+    def _pointer_parameter(self, node, parameter, t, spaces, mode, qualifiers):
+        """The OpenCL C pointer a ``buffer T*`` or ``shared T*`` parameter is: ``__global T*`` or ``__local T*``.
+
+        The address space is part of an OpenCL C pointer type (section 6.7), so the parameter keeps the space of
+        the memory it points into, and a call passes the kernel's buffer or workgroup pointer as it is.
+        """
+        where = f"the parameter '{parameter.name}' of '{node.name}'"
+        if t.kind != "pointer" or t.element.kind in ("void", "pointer", "array"):
+            refuse(
+                f"function: {where} is a {spaces[0]} variable but not a pointer to values"
+            )
+        if len(spaces) != 1:
+            refuse(f"function: {where} names two address spaces")
+        if mode != "in":
+            refuse(
+                f"function: {where} is an {mode} pointer, which OpenCL C output does not lower"
+            )
+        space = spaces[0]
+        if space == "__global":
+            self._check_buffer_layout(t.element, parameter.name)
+        self.note_declared(t.element)
+        return CLType(
+            "pointer",
+            element=t.element,
+            space=space,
+            const=t.const or "readonly" in qualifiers,
+        )
 
     def _compute_captures(self):
         direct, calls = {}, {}
@@ -694,6 +843,9 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             )
         texts = []
         for argument, (_, _, t, mode) in zip(arguments, parameters):
+            if t.kind == "pointer":
+                texts.append(self._pointer_argument(name, argument, t))
+                continue
             if mode == "in":
                 if t.kind == "array":
                     text, source = self.expression(argument)
@@ -737,6 +889,20 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             texts.append(self.resources[resource].cl)
         return f"{cl_name(name)}({', '.join(texts)})", return_type
 
+    def _pointer_argument(self, name, argument, t):
+        """A buffer or workgroup pointer passed to the pointer parameter ``t`` of ``name``, as it is."""
+        text, source = self.expression(argument)
+        if (
+            source.kind != "pointer"
+            or source.element != t.element
+            or source.space != t.space
+            or (source.const and not t.const)
+        ):
+            refuse(
+                f"function: a pointer argument of '{name}' does not point to {declaration(t, '').strip()} memory"
+            )
+        return text
+
     # Kernel -------------------------------------------------------------------------------------------------------
     def _kernel_text(self, stage):
         entry = stage.entry_point
@@ -774,7 +940,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         signature = (
             f"__kernel{attribute} void {name}({', '.join(parameters) or 'void'})"
         )
-        return "\n".join([signature + " {", *locals_, *body, "}"])
+        return name, "\n".join([signature + " {", *locals_, *body, "}"])
 
     def _function_kernel_text(self, entry):
         """The ``__kernel`` of a function-form compute entry: its parameters, then the resources it reads."""
@@ -838,7 +1004,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         signature = (
             f"__kernel{attribute} void {name}({', '.join(parameters) or 'void'})"
         )
-        return "\n".join([signature + " {", *locals_, *prelude, *body, "}"])
+        return name, "\n".join([signature + " {", *locals_, *prelude, *body, "}"])
 
     def _entry_parameter(self, entry, parameter):
         """The kernel argument and prelude line of one parameter of a function-form compute entry."""
@@ -922,7 +1088,9 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
             ]
             if not members:
                 refuse(f"structure: '{name}' has no members")
-            lines.append("\n".join([f"typedef struct {cl} {{", *members, f"}} {cl};"]))
+            lines.append(
+                (cl, "\n".join([f"typedef struct {cl} {{", *members, f"}} {cl};"]))
+            )
         return lines
 
     def _header(self):

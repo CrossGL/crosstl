@@ -11,6 +11,7 @@ import crosstl
 from crosstl.translator.codegen import get_backend
 from crosstl.translator.codegen.opencl_codegen import OpenCLLoweringRefused
 from crosstl.translator.codegen.opencl_names import cl_name
+from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 
 CLANG = shutil.which("clang")
 OPENCL_FLAGS = (
@@ -275,7 +276,149 @@ shader Probe {
     vertex {
         void main() { gl_Position = vec4(0.0); }
     }
+    fragment {
+        vec4 main() { return vec4(1.0); }
+    }
 }
 """
-    with pytest.raises(OpenCLLoweringRefused, match="compute kernels only"):
+    with pytest.raises(StageUnsupportedError) as raised:
+        _translate(tmp_path, source)
+    assert raised.value.stages == ("fragment", "vertex")
+    assert raised.value.missing_capabilities == (
+        "opencl.stage.fragment",
+        "opencl.stage.vertex",
+    )
+
+
+def test_a_program_without_a_kernel_is_a_library_of_functions(tmp_path):
+    code = _translate(
+        tmp_path,
+        """
+shader Library {
+    float twice(float value) {
+        return value * 2.0;
+    }
+}
+""",
+    )
+    assert "float twice(float value)" in code
+    assert "__kernel" not in code
+    _compiles(tmp_path, code)
+
+
+def test_every_compute_stage_is_a_kernel_of_the_program(tmp_path):
+    code = _translate(
+        tmp_path,
+        """
+shader Program {
+    const int GROUP = 4;
+    float scale(float value) {
+        return value * 3.0;
+    }
+    compute first {
+        layout(local_size_x = GROUP, local_size_y = 1, local_size_z = 1) in;
+        buffer float* data;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            data[i] = scale(data[i]);
+        }
+    }
+    compute second {
+        layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;
+        buffer float* data;
+        buffer int* counts;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            counts[i] = int(scale(data[i]));
+        }
+    }
+}
+""",
+    )
+    assert code.count("float scale(float value) {") == 1
+    assert (
+        "__kernel __attribute__((reqd_work_group_size(4, 1, 1))) void first(__global float* data)"
+        in code
+    )
+    assert (
+        "__kernel __attribute__((reqd_work_group_size(2, 1, 1))) void second(__global float* data, "
+        "__global int* counts)" in code
+    )
+    _compiles(tmp_path, code)
+
+
+def test_two_compute_stages_that_need_two_definitions_of_a_function_are_refused(
+    tmp_path,
+):
+    source = """
+shader Program {
+    compute first {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* data;
+        float load() { return data[0]; }
+        void main() { data[1] = load(); }
+    }
+    compute second {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer int* data;
+        float load() { return float(data[0]); }
+        void main() { data[1] = int(load()); }
+    }
+}
+"""
+    with pytest.raises(OpenCLLoweringRefused, match="two compute stages"):
+        _translate(tmp_path, source)
+
+
+def test_buffer_pointer_parameters_keep_their_address_space(tmp_path):
+    code = _translate(
+        tmp_path,
+        _kernel(
+            "            uint i = gl_GlobalInvocationID.x;\n"
+            "            store(outp, int(i), load(inp, int(i)) + 1.0);",
+            "        buffer float* inp;\n        buffer float* outp;",
+            program=(
+                "    float load(buffer float* values, int i) { return values[i]; }\n"
+                "    void store(buffer float* values, int i, float v) { values[i] = v; }"
+            ),
+        ),
+    )
+    assert "float load(__global float* values, int i)" in code
+    assert "void store(__global float* values, int i, float v)" in code
+    assert "store(outp, ((int)(i)), (load(inp, ((int)(i))) + 1.0f));" in code
+    _compiles(tmp_path, code)
+
+
+def test_a_read_only_buffer_is_not_passed_to_a_writable_pointer(tmp_path):
+    source = _kernel(
+        "            store(inp, 0, 1.0);",
+        "        readonly buffer float* inp;",
+        program="    void store(buffer float* values, int i, float v) { values[i] = v; }",
+    )
+    with pytest.raises(OpenCLLoweringRefused, match="pointer argument of 'store'"):
+        _translate(tmp_path, source)
+
+
+def test_stage_inputs_that_name_a_work_item_value_read_its_function(tmp_path):
+    code = _translate(
+        tmp_path,
+        _kernel(
+            "            outp[gl_GlobalInvocationID[0]] = float(tid.y);",
+            "        buffer float* outp;\n"
+            "        uint3 gl_GlobalInvocationID @input @gl_GlobalInvocationID;\n"
+            "        uint3 tid @input @gl_LocalInvocationID;",
+        ),
+    )
+    assert "void compute_main(__global float* outp)" in code
+    assert "outp[((uint)(get_global_id(0)))]" in code
+    assert "get_local_id(1)" in code
+    _compiles(tmp_path, code)
+
+
+def test_a_work_item_input_of_another_type_is_refused(tmp_path):
+    source = _kernel(
+        "            outp[0] = 1.0;",
+        "        buffer float* outp;\n        int3 tid @input @gl_GlobalInvocationID;",
+    )
+    with pytest.raises(OpenCLLoweringRefused, match="the input 'tid' reads"):
         _translate(tmp_path, source)
