@@ -4,6 +4,8 @@ import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
+from ..common_ast import InitializerListNode
+from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
@@ -124,6 +126,7 @@ class HipToCrossGLConverter(
     HipExpressionMixin,
     HipStatementMixin,
     HipTypeConversionMixin,
+    CompoundLiteralMixin,
     HipUnionLayoutMixin,
     ImportRefusalMixin,
 ):
@@ -2128,8 +2131,24 @@ class HipToCrossGLConverter(
             node.expression, node.target_type, "explicit conversion"
         )
         target_type = self.convert_hip_type_to_crossgl(node.target_type)
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_hip_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        return self.record_definition_from_type(type_name)
+
+    def compound_literal_member_type(self, record, member):
+        return self.resolve_record_member_type_alias(getattr(member, "vtype", ""))
+
+    def compound_literal_expression_record(self, expression):
+        if isinstance(expression, InitializerListNode):
+            return None
+        return self.infer_record_expression_definition(expression)
 
     def convert_hip_type_to_crossgl(self, hip_type):
         """Map a HIP type name to the closest CrossGL type name."""

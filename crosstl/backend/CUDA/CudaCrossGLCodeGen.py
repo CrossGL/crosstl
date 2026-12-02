@@ -5,6 +5,7 @@ from ...translator.semantics.warp import (
     OTHER_WARP_INTRINSICS,
     SHUFFLES,
 )
+from ..compound_literals import CompoundLiteralMixin
 from ..import_refusals import CudaImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -86,6 +87,7 @@ class CudaToCrossGLConverter(
     CudaImportResourceMixin,
     CudaImportStatementMixin,
     CudaImportTypeMixin,
+    CompoundLiteralMixin,
     SurfaceAccessMixin,
     TextureElementMixin,
     CalleeResourceHintMixin,
@@ -338,6 +340,7 @@ class CudaToCrossGLConverter(
             ast_node
         )
         self.cuda_record_names = self.collect_cuda_record_names(ast_node)
+        self.cuda_record_definitions = self.collect_cuda_record_definitions(ast_node)
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
         self.group_parameters = GroupParameters(
@@ -1379,8 +1382,22 @@ class CudaToCrossGLConverter(
 
     def visit_CastNode(self, node):
         target_type = self.convert_cuda_type_to_crossgl(node.target_type)
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_cuda_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        records = getattr(self, "cuda_record_definitions", None) or {}
+        return records.get(self.convert_cuda_type_to_crossgl(type_name))
+
+    def compound_literal_member_type(self, record, member):
+        return self.convert_cuda_struct_member_type_to_crossgl(
+            record.name, getattr(member, "vtype", ""), member.name
+        )
 
     def convert_cuda_type_to_crossgl(self, cuda_type):
         cuda_type = self.strip_dependent_template_disambiguators(cuda_type)
