@@ -12543,14 +12543,15 @@ def test_glsl_buffer_block_programs_are_refused():
     }
     """
 
-    # GLSL buffer blocks are not lowered to rust-gpu storage buffers yet; each block is refused by name.
+    # A block of one runtime-sized array is a storage slice (test_rust_gpu_buffer_blocks.py); blocks of one
+    # non-array member are not lowered to rust-gpu storage buffers yet, and each is refused by name.
     with pytest.raises(RustLoweringRefused) as refused:
         generate_code(parse_code(tokenize_code(readable)))
-    assert refused.value.reasons[:3] == (
-        "resource: 'particleBlock' (ParticleBlock) is not lowered to a rust-gpu resource binding",
+    assert refused.value.reasons[:2] == (
         "resource: 'readOnlyData' (Data) is not lowered to a rust-gpu resource binding",
         "resource: 'writeOnlyData' (Data) is not lowered to a rust-gpu resource binding",
     )
+    assert not any("particleBlock" in reason for reason in refused.value.reasons)
 
 
 def test_rust_refuses_synchronization_and_subgroup_operations_without_a_lowering():
@@ -12588,14 +12589,15 @@ def test_glsl_buffer_block_bindings_and_conflicts_are_refused():
     }
     """
 
-    # GLSL buffer blocks are not lowered to rust-gpu storage buffers yet; each block is refused by name.
+    # A block of one runtime-sized array is a storage slice (test_rust_gpu_buffer_blocks.py); blocks of one
+    # non-array member are not lowered to rust-gpu storage buffers yet, and each is refused by name.
     with pytest.raises(RustLoweringRefused) as refused:
         generate_code(parse_code(tokenize_code(code)))
-    assert refused.value.reasons[:3] == (
-        "resource: 'dataBlock' (DataBlock) is not lowered to a rust-gpu resource binding",
+    assert refused.value.reasons[:2] == (
         "resource: 'explicitData' (Data) is not lowered to a rust-gpu resource binding",
         "resource: 'automaticData' (Data) is not lowered to a rust-gpu resource binding",
     )
+    assert not any("dataBlock" in reason for reason in refused.value.reasons)
 
     duplicate_binding = """
     shader DuplicateRustGlslBufferBlockBinding {
