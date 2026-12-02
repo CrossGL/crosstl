@@ -34,7 +34,10 @@ def next_shared_resource_slot(allocator, register_prefix, cursors, space, start,
     When ``cursors`` is shared and ``register_prefix`` is one of :data:`SHARED_SLOT_CLASSES`, the slots must be free
     in each of those classes; otherwise only in ``register_prefix``.
     """
-    if not isinstance(cursors, SharedResourceSlots) or register_prefix not in SHARED_SLOT_CLASSES:
+    if (
+        not isinstance(cursors, SharedResourceSlots)
+        or register_prefix not in SHARED_SLOT_CLASSES
+    ):
         return allocator.next_available((register_prefix, space), start, count)
     binding = start
     while True:

@@ -69,7 +69,9 @@ shader Explicit {
 }
 """
 
-REGISTER = re.compile(r"^\S.*?\b(\w+)(?:\[[^\]]*\])? : register\((\w+)(?:, (space\d+))?\)", re.M)
+REGISTER = re.compile(
+    r"^\S.*?\b(\w+)(?:\[[^\]]*\])? : register\((\w+)(?:, (space\d+))?\)", re.M
+)
 
 
 def _registers(tmp_path, source):
