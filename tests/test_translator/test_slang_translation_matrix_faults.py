@@ -108,6 +108,35 @@ def test_two_operand_sincos_returns_the_sine_and_writes_the_cosine(tmp_path):
         "    outp[i] = s.x + c.y;"
     )
     output = translate(tmp_path, source, ".metal", entry="probe")
+    # The Metal importer writes Metal's sincos as a CrossGL helper that returns the sine and writes the cosine.
+    assert (
+        "float3 __crossgl_metal_sincos_default_vec3(float3 value, out float3 cosine)"
+        in output
+    )
+    assert "cosine = cos(value);" in output
+    assert "return sin(value);" in output
+    assert "float3 s = __crossgl_metal_sincos_default_vec3(a0, c);" in output
+
+
+CROSSGL_SINCOS = """shader S {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* fin;
+        buffer float* outp;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            vec3 a0 = vec3(fin[i], fin[i + 1], fin[i + 2]);
+            vec3 c;
+            vec3 s = sincos(a0, c);
+            outp[i] = s.x + c.y;
+        }
+    }
+}
+"""
+
+
+def test_crossgl_two_operand_sincos_returns_the_sine_and_writes_the_cosine(tmp_path):
+    output = translate(tmp_path, CROSSGL_SINCOS, ".cgl")
     assert "float3 cgl_sincos_float3(float3 x, out float3 cosval)" in output
     assert "sincos(x, sinval, cosval);" in output
     assert "cgl_sincos_float3(a0, c)" in output
@@ -210,16 +239,20 @@ def test_buffer_element_argument_with_a_side_effecting_index_is_refused(tmp_path
 
 
 def test_foreign_type_names_are_refused(tmp_path):
-    # The CUDA importer keeps the kernel's texture object as the raw type when a helper samples it.
-    source = """__device__ float lookup(cudaTextureObject_t t, float x) {
-    return tex2DLod<float4>(t, x, 0.5f, 0.0f).x;
-}
-extern "C" __global__ void probe(float* fin, float* outp, cudaTextureObject_t tex) {
-    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
-    outp[i] = lookup(tex, fin[i]) * 2.0f;
+    # A CUDA built-in type name carried through the IR reaches Slang output as a type of that name, which Slang lacks.
+    source = """shader S {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* o;
+        float pick(cudaTextureObject_t t, float x) { return x; }
+        void main() {
+            cudaTextureObject_t t;
+            o[0] = pick(t, 1.0);
+        }
+    }
 }
 """
-    message = refusal(tmp_path, source, ".cu")
+    message = refusal(tmp_path, source, ".cgl")
     assert "cudaTextureObject_t" in message
 
 
