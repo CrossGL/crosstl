@@ -12364,7 +12364,7 @@ def test_unary_directx_translation_evidence_records_complete_family():
     assert status["contract"] == {
         "path": "demos/integrations/mlx/contracts/unary.directx-translation.json",
         "schema_version": 2,
-        "sha256": "3108c872ad4657cfb1385da7d85b26c8ca32a94e0479eb64abb3f837117da3e6",
+        "sha256": "8915dccb6ee55e897509e4a8a128a8e34a4d0c39ecc7504e671bd1857e83977e",
         "size_bytes": 322990,
         "entry_identity_fields": [
             "entryPoint",

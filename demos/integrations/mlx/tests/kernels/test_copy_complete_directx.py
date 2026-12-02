@@ -47,7 +47,7 @@ COPY_DIRECTX_CONTRACT_PATH = (
     / "copy.directx-translation.json"
 )
 COPY_DIRECTX_CONTRACT_SHA256 = (
-    "126a418c5745015131000e1a594f0667e563df85446027530aefaf5caf101008"
+    "a5b1f0eee79911f461660f2480182a33234c1863b73aeff4d59ea360bcf3b303"
 )
 COPY_DIRECTX_CONTRACT_SIZE_BYTES = 876806
 COPY_DIRECTX_GENERATED_SIZE_BYTES_TOTAL = 6021332
@@ -95,10 +95,10 @@ TARGET_RESOURCE_NAMES = {
     "dst_offset": "{sanitizedEntryPoint}_dst_offset_Constants",
 }
 DISPATCH_BINDINGS = {
-    "g2": 0,
-    "g2large": 0,
-    "g3": 0,
-    "g3large": 0,
+    "g2": 4,
+    "g2large": 4,
+    "g3": 4,
+    "g3large": 4,
     "gn2": 6,
     "gn4large": 6,
     "s2": 3,

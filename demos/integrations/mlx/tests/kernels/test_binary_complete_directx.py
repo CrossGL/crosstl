@@ -45,7 +45,7 @@ BINARY_DIRECTX_CONTRACT_PATH = (
     / "binary.directx-translation.json"
 )
 BINARY_DIRECTX_CONTRACT_SHA256 = (
-    "8bf74ae277ee65e517451093186d877290eff2b0840e7937ac6b216038be0c44"
+    "2cd7eacfbaf3ddaadd1cb86b1c4c59ece1df175db0dc8a20862521a3ef358945"
 )
 BINARY_DIRECTX_CONTRACT_SIZE_BYTES = 1473797
 BINARY_DIRECTX_GENERATED_SIZE_BYTES_TOTAL = 16641371
@@ -159,10 +159,10 @@ def _target_shape_contracts() -> dict[str, object]:
         "sv2": 4,
         "vs2": 4,
         "vv2": 4,
-        "g2": 0,
-        "g2large": 0,
-        "g3": 0,
-        "g3large": 0,
+        "g2": 5,
+        "g2large": 5,
+        "g3": 5,
+        "g3large": 5,
         "gn2": 7,
         "gn4large": 7,
     }

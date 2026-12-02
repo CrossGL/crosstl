@@ -1599,7 +1599,7 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/unary.directx-translation.json",
       "schema_version": 2,
-      "sha256": "3108c872ad4657cfb1385da7d85b26c8ca32a94e0479eb64abb3f837117da3e6",
+      "sha256": "8915dccb6ee55e897509e4a8a128a8e34a4d0c39ecc7504e671bd1857e83977e",
       "size_bytes": 322990,
       "entry_identity_fields": [
         "entryPoint",
@@ -2359,7 +2359,7 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/binary.directx-translation.json",
       "schema_version": 2,
-      "sha256": "8bf74ae277ee65e517451093186d877290eff2b0840e7937ac6b216038be0c44",
+      "sha256": "2cd7eacfbaf3ddaadd1cb86b1c4c59ece1df175db0dc8a20862521a3ef358945",
       "size_bytes": 1473797,
       "entry_identity_fields": [
         "entryPoint",
@@ -3675,7 +3675,7 @@
     "contract": {
       "path": "demos/integrations/mlx/contracts/copy.directx-translation.json",
       "schema_version": 2,
-      "sha256": "126a418c5745015131000e1a594f0667e563df85446027530aefaf5caf101008",
+      "sha256": "a5b1f0eee79911f461660f2480182a33234c1863b73aeff4d59ea360bcf3b303",
       "size_bytes": 876806,
       "entry_identity_fields": [
         "entryPoint",

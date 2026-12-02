@@ -249,7 +249,7 @@
         {
           "name": "CrossGLDispatchInfo",
           "kind": "constant-buffer",
-          "binding": 0,
+          "binding": 5,
           "access": "read",
           "sourceName": "generated-dispatch-workgroup-count"
         }
@@ -327,7 +327,7 @@
         {
           "name": "CrossGLDispatchInfo",
           "kind": "constant-buffer",
-          "binding": 0,
+          "binding": 5,
           "access": "read",
           "sourceName": "generated-dispatch-workgroup-count"
         }
