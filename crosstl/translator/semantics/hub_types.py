@@ -89,6 +89,11 @@ _SCALARS = {
     "uint64_t": HubType("u", 64),
 }
 _GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+# Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
+# ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
+# columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
+# recognise the spelling itself.
+_GLSL_MATRIX = re.compile(r"[dbiu]?mat([234])(?:x[234])?")
 _GLSL_VECTOR_KIND = {
     "ivec": INT32,
     "uvec": UINT32,
@@ -560,6 +565,7 @@ def is_pure_callee(name: str) -> bool:
         return False
     return (
         type_from_name(name) is not None
+        or _GLSL_MATRIX.fullmatch(str(name or "")) is not None
         or name.startswith(("__cgl_", "cgl_rule_"))
         or name in ("asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint")
         or name in ("intBitsToFloat", "uintBitsToFloat", "dot", "length", "distance")
