@@ -9,6 +9,7 @@ from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_members import import_array_member_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
 from ..instance_static_members import render_instance_static_struct_member
 from ..matrix_columns import MetalMatrixColumnsError, matrix_columns_object
@@ -23,6 +24,7 @@ from ..MetalAst import (
     TernaryOpNode,
     VariableNode,
 )
+from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
 from ..portable_builtins import render_portable_builtin_call
 from ..quad_lane_moves import render_quad_lane_move
@@ -492,6 +494,9 @@ class MetalExpressionMixin:
         sparse_member = import_sparse_color_member(self, expr, is_main)
         if sparse_member is not None:
             return sparse_member
+        array_member = import_array_member_call(self, expr, is_main)
+        if array_member is not None:
+            return array_member
         wide_vector = self.wide_vector_expression_info(expr.object)
         if wide_vector is not None:
             raise MetalWideVectorLoweringError(
@@ -643,6 +648,7 @@ class MetalExpressionMixin:
         index = self.generate_expression(expr.index, is_main)
         if wide_vector is not None:
             return f"{array}.lanes[{index}]"
+        index = mark_non_uniform_resource_index(self, expr.array, expr.index, index)
         return f"{array}[{index}]"
 
     def generate_unary_expression(self, expr, is_main=False):

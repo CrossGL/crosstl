@@ -5,6 +5,7 @@ from ...translator.semantics.warp import (
     OTHER_WARP_INTRINSICS,
     SHUFFLES,
 )
+from ..compound_literals import CompoundLiteralMixin
 from ..import_refusals import CudaImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -65,6 +66,7 @@ from .texture_elements import (
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
 from .union_layout_import import UnionLayoutContracts
+from .unreferenced_functions import drop_unreferenced_functions
 
 # Warp intrinsics CrossGL keeps as CUDA calls; __syncwarp is a statement (visit_SyncNode).
 CUDA_WARP_INTRINSIC_CALLS = (frozenset(SHUFFLES) | OTHER_WARP_INTRINSICS) - {
@@ -85,6 +87,7 @@ class CudaToCrossGLConverter(
     CudaImportResourceMixin,
     CudaImportStatementMixin,
     CudaImportTypeMixin,
+    CompoundLiteralMixin,
     SurfaceAccessMixin,
     TextureElementMixin,
     CalleeResourceHintMixin,
@@ -311,6 +314,7 @@ class CudaToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        drop_unreferenced_functions(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
@@ -336,6 +340,7 @@ class CudaToCrossGLConverter(
             ast_node
         )
         self.cuda_record_names = self.collect_cuda_record_names(ast_node)
+        self.cuda_record_definitions = self.collect_cuda_record_definitions(ast_node)
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
         self.group_parameters = GroupParameters(
@@ -1059,8 +1064,11 @@ class CudaToCrossGLConverter(
                 return self.format_thread_block_size_expression()
             if member_name == "thread_index":
                 return "gl_LocalInvocationID"
-            if member_name == "dim_threads":
+            # group_dim() is the legacy name of dim_threads(); group_index() is blockIdx.
+            if member_name in {"dim_threads", "group_dim"}:
                 return "gl_WorkGroupSize"
+            if member_name == "group_index":
+                return "gl_WorkGroupID"
 
         if group_kind == "thread_block_tile" and not args:
             tile_size = group_metadata.get("tile_size")
@@ -1374,8 +1382,22 @@ class CudaToCrossGLConverter(
 
     def visit_CastNode(self, node):
         target_type = self.convert_cuda_type_to_crossgl(node.target_type)
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_cuda_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        records = getattr(self, "cuda_record_definitions", None) or {}
+        return records.get(self.convert_cuda_type_to_crossgl(type_name))
+
+    def compound_literal_member_type(self, record, member):
+        return self.convert_cuda_struct_member_type_to_crossgl(
+            record.name, getattr(member, "vtype", ""), member.name
+        )
 
     def convert_cuda_type_to_crossgl(self, cuda_type):
         cuda_type = self.strip_dependent_template_disambiguators(cuda_type)

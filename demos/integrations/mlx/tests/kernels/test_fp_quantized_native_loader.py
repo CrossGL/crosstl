@@ -63,7 +63,7 @@ MLX_MXFP4_VARIANT_ID = (
 )
 MLX_MXFP4_GENERATED_ARTIFACTS = {
     "directx": {
-        "sha256": "f9d0856e49b856d29a56a90d4e6870fb057d6ca414ed09344249724a2b124e94",
+        "sha256": "926edf006cef3e2330ba025a4204632a78f49b404aae17746b1741afe67d7f74",
         "sizeBytes": 10953,
     },
     "opengl": {
@@ -545,7 +545,7 @@ def _build_runtime_package(
             for resource in resources
             if resource["name"] == "CrossGLDispatchInfo"
         )
-        assert dispatch_info["binding"] == 0
+        assert dispatch_info["binding"] == 3
         assert dispatch_info["kind"] == "constant-buffer"
         assert dispatch_info["provenance"]["executionInput"]["valueSource"] == (
             "dispatch.workgroupCount"

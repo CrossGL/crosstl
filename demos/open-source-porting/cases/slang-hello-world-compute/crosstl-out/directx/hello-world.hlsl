@@ -1,7 +1,7 @@
 
 StructuredBuffer<float> buffer0 : register(t0);
 StructuredBuffer<float> buffer1 : register(t1);
-RWStructuredBuffer<float> result : register(u0);
+RWStructuredBuffer<float> result : register(u2);
 // Compute Shader
 [numthreads(1, 1, 1)]
 void CSMain(uint3 threadId : SV_DispatchThreadID) {

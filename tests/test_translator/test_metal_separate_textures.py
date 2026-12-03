@@ -179,10 +179,13 @@ def test_glsl_combines_msl_textures_with_their_samplers(tmp_path):
     glsl = _translate(tmp_path, MSL_SAMPLED, ".metal", "opengl")
     shadow = _translate(tmp_path, MSL_DEPTH, ".metal", "opengl")
 
+    # Under VULKAN the entry parameters stay a separate texture and sampler; the OpenGL compilation, where
+    # CROSSGL_SAMPLED(vulkan, opengl) is ``opengl``, samples the combined uniform.
+    combined = re.compile(r"CROSSGL_SAMPLED\(\s*\w+\([^()]*\),\s*(\w+)\s*\)")
     assert "uniform sampler2D albedo;" in glsl
-    assert "texture(albedo, uv)" in glsl
+    assert "texture(albedo, uv)" in combined.sub(r"\1", glsl)
     assert "uniform sampler2DShadow shadowMap;" in shadow
-    assert "texture(shadowMap, vec3(uv, 0.5))" in shadow
+    assert "texture(shadowMap, vec3(uv, 0.5))" in combined.sub(r"\1", shadow)
     glslang = shutil.which("glslangValidator")
     if glslang is None:
         return
