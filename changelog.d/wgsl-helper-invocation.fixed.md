@@ -1,0 +1,1 @@
+WGSL output refuses a read of `gl_HelperInvocation` (GLSL `gl_HelperInvocation`, MSL `quad_is_helper_thread()`, HLSL and Slang `IsHelperLane()`), which no WGSL built-in value delivers. The name was written verbatim, in entry points and helper functions, and naga rejected the module. A variable the shader declares under that name is unaffected.

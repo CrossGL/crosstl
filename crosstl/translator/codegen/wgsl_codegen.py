@@ -357,6 +357,12 @@ class WGSLCodeGen(
         }
     )
     WORKGROUP_SIZE_IDENTIFIER_ALIASES = {"gl_WorkGroupSize"}
+    # Built-in variables of other languages that no WGSL built-in value delivers (WGSL section 13.3.1). A read of
+    # one the shader does not declare itself was written verbatim, which no WGSL compiler resolves.
+    UNDELIVERED_BUILTIN_IDENTIFIERS = {
+        # GLSL gl_HelperInvocation, MSL quad_is_helper_thread(), HLSL and Slang IsHelperLane().
+        "gl_HelperInvocation": "whether the invocation is a helper invocation",
+    }
     INPUT_BUILTIN_TYPE_MAP = {
         "position": "vec4<f32>",
         "vertex_index": "u32",
@@ -1312,6 +1318,16 @@ class WGSLCodeGen(
         values += [f"{element}()"] * (size - len(values))
         return f"array<{element}, {size}>({', '.join(values)})"
 
+    def refuse_undelivered_builtin_identifier(self, name):
+        meaning = self.UNDELIVERED_BUILTIN_IDENTIFIERS.get(name)
+        if meaning is None or self.is_local_identifier(name):
+            return
+        if name in (getattr(self, "_module_identifier_names", None) or {}):
+            return
+        raise WGSLRefusal(
+            f"WGSL target cannot read {name}: no WGSL built-in value tells {meaning}"
+        )
+
     def generate_expression(self, expr):
         if expr is None:
             return ""
@@ -1342,6 +1358,7 @@ class WGSLCodeGen(
                 if expr.name in self.SIGNED_BUILTIN_IDENTIFIERS:
                     return f"i32({mapped_builtin})"
                 return mapped_builtin
+            self.refuse_undelivered_builtin_identifier(expr.name)
             if self.is_reference_parameter_name(expr.name):
                 return self.reference_parameter_expression(expr.name)
             if not self.is_local_identifier(expr.name):
