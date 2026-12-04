@@ -73,6 +73,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLWorkgroupPointerError,
     OpenGLWorkgroupSizeError,
 )
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
@@ -5345,6 +5346,61 @@ def test_glsl_unsigned_sample_mask_input_alias_indexes_builtin_array():
     assert "uint value = coverage;" in generated
 
 
+def test_glsl_unsigned_sample_mask_struct_member_reads_as_uint():
+    code = """
+    shader SampleMaskStructInput {
+        struct FragmentInput {
+            vec2 uv;
+            uint mask @ gl_SampleMaskIn;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float(input.mask & 1u), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleMaskIn[0]) & 1u" in generated
+    assert "(gl_SampleMaskIn[0] & 1u)" not in generated
+
+
+def test_glsl_unsigned_integer_builtin_struct_members_read_as_uint():
+    code = """
+    shader IntegerBuiltinStructInputs {
+        struct FragmentInput {
+            vec2 uv;
+            uint sid @ gl_SampleID;
+            uint pid @ gl_PrimitiveID;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float((input.sid & 1u) + (input.pid & 1u)), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleID) & 1u" in generated
+    assert "uint(gl_PrimitiveID) & 1u" in generated
+    assert "(gl_SampleID & 1u)" not in generated
+    assert "(gl_PrimitiveID & 1u)" not in generated
+
+
 def test_glsl_vertex_index_identifier_lowers_to_vertex_id_builtin():
     code = """
     shader VertexIndexAlias {
@@ -6735,18 +6791,15 @@ def test_structured_buffer_alias_helper_call_passes_ssbo_data_array():
     }
     """
 
-    generated = generate_code(parse_code(tokenize_code(code)))
+    # GLSL has no unsized array parameter (``uint localCounts[]`` is rejected with
+    # "array size required"), and the copy of readOne that reads one buffer of the
+    # array directly needs a constant index; counts[which] is selected at run time.
+    with pytest.raises(OpenGLLoweringRefused) as exc_info:
+        generate_code(parse_code(tokenize_code(code)))
 
-    assert (
-        "layout(std430, binding = 3) buffer countsBuffer { uint data[]; } counts[2];"
-        in generated
-    )
-    assert "uint readOne(uint localCounts[], uint index)" in generated
-    assert "return bitfieldExtract(localCounts[index], 0, 16);" in generated
-    assert "return readOne(counts[which].data, index);" in generated
-    assert "readOne(counts[which], index)" not in generated
-    assert "buffer_load" not in generated
-    assert "uint16_t" not in generated
+    message = str(exc_info.value)
+    assert "structured-buffer array 'counts' selected by a run-time index" in message
+    assert "'readOne.localCounts'" in message
 
 
 def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters():
@@ -47733,6 +47786,86 @@ def test_glsl_cube_storage_image_access_rejects_indexed_writeonly_load():
 
     with pytest.raises(ValueError, match="requires read-capable storage image access"):
         GLSLCodeGen().generate(ast)
+
+
+GLSL_ES_STORAGE_IMAGE_SHADER = """
+shader GLSLESStorageImageAccess {{
+    compute {{
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer vec4* outp;
+        layout({image_format}) uniform image2D img;
+        void main() {{
+            uint i = gl_GlobalInvocationID.x;
+            {body}
+        }}
+    }}
+}}
+"""
+
+
+def glsl_es_storage_image_code(body, image_format="rgba32f", target_profile="gles"):
+    shader = GLSL_ES_STORAGE_IMAGE_SHADER.format(image_format=image_format, body=body)
+    return GLSLCodeGen(target_profile=target_profile).generate(
+        crosstl.translator.parse(shader)
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "qualifier"),
+    [
+        pytest.param("outp[i] = imageLoad(img, ivec2(0, 0));", "readonly", id="load"),
+        pytest.param(
+            "outp[i] = vec4(float(imageSize(img).x));", "readonly", id="size-query"
+        ),
+        pytest.param("imageStore(img, ivec2(0, 0), outp[i]);", "writeonly", id="store"),
+    ],
+)
+def test_glsl_es_storage_image_gets_the_access_qualifier_its_format_requires(
+    tmp_path, body, qualifier
+):
+    # GLSL ES 3.10 section 4.10: only r32f, r32i and r32ui images may be both read and written.
+    generated_code = glsl_es_storage_image_code(body)
+
+    assert re.search(
+        rf"layout\(rgba32f, [^)]*\)\) {qualifier} uniform image2D img;", generated_code
+    )
+    glslang = shutil.which("glslangValidator")
+    if glslang is None:
+        pytest.skip("glslangValidator is not installed")
+    shader_path = tmp_path / "image.comp"
+    shader_path.write_text(generated_code, encoding="utf-8")
+    result = subprocess.run(
+        [glslang, str(shader_path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+GLSL_ES_READ_WRITE_IMAGE_BODY = (
+    "vec4 v = imageLoad(img, ivec2(0, 0)); imageStore(img, ivec2(0, 0), v + outp[i]);"
+)
+
+
+def test_glsl_es_refuses_a_read_write_storage_image_of_another_format():
+    with pytest.raises(
+        ValueError, match="read-write access only to r32f, r32i and r32ui images"
+    ):
+        glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+
+
+def test_glsl_es_read_write_storage_image_keeps_a_single_channel_format_unqualified():
+    generated_code = glsl_es_storage_image_code(
+        GLSL_ES_READ_WRITE_IMAGE_BODY, image_format="r32f"
+    )
+
+    assert re.search(r"layout\(r32f, [^)]*\)\) uniform image2D img;", generated_code)
+
+
+def test_desktop_glsl_storage_image_is_left_without_an_access_qualifier():
+    generated_code = glsl_es_storage_image_code(
+        "outp[i] = imageLoad(img, ivec2(0, 0));", target_profile=None
+    )
+
+    assert re.search(r"layout\(rgba32f, [^)]*\)\) uniform image2D img;", generated_code)
 
 
 def test_glsl_multisample_storage_images_lower_load_store_and_atomics():

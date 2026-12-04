@@ -265,7 +265,14 @@ def test_slang_stages_targets_and_explicit_generic_arguments():
     assert traversable.note == slang.OPTIX_NOTE
     # No argument fixes bit_cast's result type, so the probe names it.
     assert features["bit_cast"].spelling == "bit_cast<int>"
+    # CrossGL's bit cast is as_type, which keeps the generic argument the probe names.
+    assert features["bit_cast"].crossgl == "as_type<int>"
     assert features["sin"].spelling == ""
+    assert spellings.spelling("slang", "reinterpret", set()) == "as_type"
+    # floatCast converts, and unused and unmodified compute nothing.
+    assert spellings.spelling("slang", "floatCast", set()) == "float({})"
+    assert spellings.spelling("slang", "unused", set()) == "{}"
+    assert spellings.spelling("slang", "unmodified", set()) == "{}"
 
 
 SLANG_TARGETED = """

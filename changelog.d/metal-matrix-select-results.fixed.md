@@ -1,0 +1,1 @@
+Metal output gives a matrix `select` its matrix type, so a matrix select nested in another becomes nested conditional expressions and `q *= select(n, m, c)` becomes `q = q * (c ? m : n)`. Both kept forms the Metal compiler rejects (#5288).

@@ -564,6 +564,86 @@ def _round_away(x):
     return x.to_integral_value(rounding=decimal.ROUND_HALF_UP)
 
 
+# Trigonometric references. The operand is reduced by pi/2 at 560 digits, with pi to 1700 bits (Machin's formula
+# in integer arithmetic), which leaves the remainder of every finite binary64 operand, at least 2^-62 away from a
+# multiple of pi/2, with more than 150 correct digits; the reduced sine and cosine are Taylor series at 80 digits.
+_PI_BITS = 1700
+_REDUCTION = decimal.Context(
+    prec=560,
+    Emax=decimal.MAX_EMAX,
+    Emin=decimal.MIN_EMIN,
+    traps=[decimal.InvalidOperation, decimal.DivisionByZero],
+)
+
+
+def _arctan_inverse(n, bits):
+    """``floor(atan(1/n) * 2^bits)`` within a few units, in integer arithmetic."""
+    guard = 32
+    unit = 1 << (bits + guard)
+    total, power, k = 0, unit // n, 0
+    while power:
+        term = power // (2 * k + 1)
+        total += -term if k % 2 else term
+        power //= n * n
+        k += 1
+    return total >> guard
+
+
+@functools.lru_cache(maxsize=None)
+def pi_scaled(bits=_PI_BITS):
+    """``pi * 2^bits`` rounded down to an integer (Machin: pi = 16 atan(1/5) - 4 atan(1/239)), 64 bits of guard."""
+    return (
+        16 * _arctan_inverse(5, bits + 64) - 4 * _arctan_inverse(239, bits + 64)
+    ) >> 64
+
+
+@functools.lru_cache(maxsize=None)
+def _half_pi():
+    c = _REDUCTION
+    return c.divide(
+        decimal.Decimal(pi_scaled()), c.power(decimal.Decimal(2), _PI_BITS + 1)
+    )
+
+
+def _quadrant(x):
+    """``(r, k mod 4)`` with ``x = k pi/2 + r`` and ``|r| <= pi/4``."""
+    c = _REDUCTION
+    k = c.divide(x, _half_pi()).to_integral_value(rounding=decimal.ROUND_HALF_EVEN)
+    return c.subtract(x, c.multiply(k, _half_pi())), int(k) % 4
+
+
+def _taylor(r, start):
+    """``sum (-1)^n r^(2n + start) / (2n + start)!``: the sine (``start = 1``) or cosine (``start = 0``) of ``r``."""
+    c = _WIDE
+    square = c.multiply(r, r)
+    term = r if start else _ONE
+    total, n = term, start
+    limit = c.multiply(term.copy_abs(), decimal.Decimal(10) ** -(c.prec + 5))
+    while True:
+        term = c.divide(c.multiply(term, square), (n + 1) * (n + 2)).copy_negate()
+        n += 2
+        if term.copy_abs() < limit:
+            return total
+        total = c.add(total, term)
+
+
+def _sin(x):
+    r, k = _quadrant(x)
+    return (_taylor(r, 1), _taylor(r, 0), -_taylor(r, 1), -_taylor(r, 0))[k]
+
+
+def _cos(x):
+    r, k = _quadrant(x)
+    return (_taylor(r, 0), -_taylor(r, 1), -_taylor(r, 0), _taylor(r, 1))[k]
+
+
+def _tan(x):
+    r, k = _quadrant(x)
+    if k % 2:
+        return _WIDE.divide(_taylor(r, 0), _taylor(r, 1)).copy_negate()
+    return _WIDE.divide(_taylor(r, 1), _taylor(r, 0))
+
+
 _REFERENCES = {
     "__cgl_round_away": _round_away,
     "asin": _asin,
@@ -576,6 +656,11 @@ _REFERENCES = {
     "asinh": _asinh,
     "acosh": _acosh,
     "atanh": _atanh,
+    "sin": _sin,
+    "cos": _cos,
+    "tan": _tan,
+    "__cgl_libm_sin": _sin,
+    "__cgl_libm_cos": _cos,
 }
 
 
@@ -904,6 +989,70 @@ def _round_away_samples(rng, count):
     return (_signed(rng, np.concatenate([values, integers, _neighbours(halves, 1)])),)
 
 
+def _near_multiples_of_half_pi(exponents):
+    """For each binary exponent ``e``, the ``x = m 2^e`` (``2^52 <= m < 2^53``) closest to a multiple of pi/2 that the
+    continued fraction of ``2^e 2/pi mod 1`` gives: the operands whose reduction cancels the most bits.
+    """
+    import fractions
+
+    bits = _PI_BITS
+    # 2/pi to bits - 4 bits, as a fraction with a power-of-two denominator.
+    two_over_pi = fractions.Fraction(
+        (1 << (2 * bits - 3)) // pi_scaled(), 1 << (bits - 4)
+    )
+    values = []
+    for exponent in exponents:
+        alpha = (two_over_pi * fractions.Fraction(2) ** exponent) % 1
+        # Convergent denominators of alpha below 2^53.
+        best, previous, current, rest = 1, 0, 1, alpha
+        while rest:
+            rest = 1 / rest
+            quotient = int(rest)
+            rest -= quotient
+            previous, current = current, quotient * current + previous
+            if current >= 2**53:
+                break
+            best = current
+        m = best * -(-(2**52) // best)
+        if m < 2**53:
+            values.append(math.ldexp(float(m), exponent))
+    return np.asarray(values, F64)
+
+
+def _trig_samples(rng, count):
+    # The kernels switch formulas at 2^-28 and 2^-27, 0.3 (0x3FD33333), 0.6744 (0x3FE59428) and 0.78125
+    # (0x3FE90000); the reductions at pi/4, 2^19 pi/2 (high word 0x413921FB) and, in the Payne-Hanek one, every 24
+    # binary exponents from 2^50 on.
+    words = _from_words(
+        [0x3FD33333, 0x3FE59428, 0x3FE90000, 0x3FE921FB, 0x413921FB, 0x413921FC],
+        [0, 0, 0, 0x54442D18, 0xFFFFFFFF, 0],
+    )
+    boundaries = np.concatenate(
+        [
+            words,
+            [2.0**-28, 2.0**-27, 3 * math.pi / 4, 2.0**20, 2.0**23, 2.0**24],
+            np.ldexp(1.0, np.arange(50, 1024, 24)),
+            [np.finfo(F64).max],
+        ]
+    )
+    multiples = np.arange(1, 400) * (math.pi / 2)
+    with np.errstate(over="ignore"):
+        neighbours = _neighbours(boundaries)
+    values = np.concatenate(
+        [
+            _signed(rng, _magnitudes(rng, count, -1074, 1024)),
+            rng.uniform(-10.0, 10.0, count // 2),
+            rng.uniform(-1e6, 1e6, count // 4),
+            _signed(rng, neighbours),
+            _signed(rng, _neighbours(multiples, 1)),
+            _signed(rng, _near_multiples_of_half_pi(range(-52, 972, 7))),
+            # The binary64 operand closest to a multiple of pi/2 (Muller, Elementary Functions, section 11.3).
+            [6381956970095103 * 2.0**797, -6381956970095103 * 2.0**797],
+        ]
+    )
+    return (values[np.isfinite(values) & (values != 0.0)],)
+
+
 _SAMPLES = {
     "__cgl_round_away": _round_away_samples,
     "asin": _inverse_sine_samples,
@@ -916,6 +1065,11 @@ _SAMPLES = {
     "asinh": _asinh_samples,
     "acosh": _acosh_samples,
     "atanh": _atanh_samples,
+    "sin": _trig_samples,
+    "cos": _trig_samples,
+    "tan": _trig_samples,
+    "__cgl_libm_sin": _trig_samples,
+    "__cgl_libm_cos": _trig_samples,
 }
 
 

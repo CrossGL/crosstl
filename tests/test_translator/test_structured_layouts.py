@@ -198,3 +198,86 @@ def test_bool_members_are_stored_as_hlsl_words(tmp_path):
     binary = tmp_path / "shader.spv"
     _run(["spirv-as", "--target-env", "vulkan1.1", str(path), "-o", str(binary)])
     _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
+
+
+# The method forms of buffer_dimensions in CrossGL source (#3808): GLSL's length() and HLSL's GetDimensions(count,
+# stride) on a buffer stored as words counted words (3 per HLSL float3) and reported a 4-byte stride.
+METHODS = """
+shader Probe {
+    @buffer_layout(hlsl_structured) StructuredBuffer<vec3> values;
+    @buffer_layout(hlsl_structured) StructuredBuffer<vec3> many[2];
+    RWStructuredBuffer<float> outp;
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {
+            uint n = uint(values.length());
+            uint a;
+            uint s;
+            values.GetDimensions(a, s);
+            uint k = uint(outp.length()) & 1u;
+            uint c;
+            uint t;
+            many[k].GetDimensions(c, t);
+            outp[0] = float(n) + float(a) + float(s) + float(c) + float(t)
+                + float(many[1].length()) + float(many.length());
+        }
+    }
+}
+"""
+
+
+def _cgl(tmp_path, backend, source):
+    path = tmp_path / "shader.cgl"
+    path.write_text(source, encoding="utf-8")
+    return crosstl.translate(str(path), backend=backend, format_output=False)
+
+
+def test_length_and_get_dimensions_methods_count_elements(tmp_path):
+    glsl = _flat(_cgl(tmp_path, "opengl", METHODS))
+    assert "uint n = uint(int((uint(values.length()) / 3u)));" in glsl, glsl
+    assert "count = (uint(values.length()) / 3u); stride = 12u;" in glsl, glsl
+    assert "count = (uint(many[selector].data.length()) / 3u); stride = 12u;" in glsl
+    assert "int((uint(many[1].data.length()) / 3u))" in glsl, glsl
+    # The array of buffers keeps its own length, which counts buffers.
+    assert "float(many.length())" in glsl, glsl
+    # No length() of the word array reaches the shader undivided.
+    assert not re.search(r"uint\(values\.length\(\)\)(?! / 3u)", glsl), glsl
+    if shutil.which("glslangValidator"):
+        path = tmp_path / "shader.comp"
+        path.write_text(_cgl(tmp_path, "opengl", METHODS), encoding="utf-8")
+        _run(["glslangValidator", str(path)])
+
+
+def test_length_and_get_dimensions_methods_validate_on_spirv(tmp_path):
+    assembly = friendly_spirv(_cgl(tmp_path, "vulkan", METHODS))
+    assert len(re.findall(r"OpUDiv %uint %\w+ %uint_3", assembly)) >= 4, assembly
+    if not (shutil.which("spirv-as") and shutil.which("spirv-val")):
+        pytest.skip("SPIRV-Tools are not on PATH")
+    path = tmp_path / "shader.spvasm"
+    path.write_text(assembly, encoding="utf-8")
+    binary = tmp_path / "shader.spv"
+    _run(["spirv-as", "--target-env", "vulkan1.1", str(path), "-o", str(binary)])
+    _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
+
+
+def test_get_dimensions_method_on_hlsl_word_buffer_counts_std430_elements(tmp_path):
+    # Unmarked, the buffer has CrossGL's std430 layout: a vec3 element takes 16 bytes, which HLSL output stores as
+    # 4 words.
+    source = METHODS.replace("@buffer_layout(hlsl_structured) ", "")
+    hlsl = _flat(_cgl(tmp_path, "directx", source))
+    assert "StructuredBuffer<uint> values" in hlsl, hlsl
+    assert "count = (uint(cgl_buffer_count(values)) / 4u); stride = 16u;" in hlsl, hlsl
+    assert "values.GetDimensions(a, s)" not in hlsl, hlsl
+
+
+@pytest.mark.parametrize(
+    "call, reason",
+    (
+        ("values.GetDimensions(a);", "takes an element count and a stride output"),
+        ("uint m = uint(values.length(a));", "values.length() takes no arguments"),
+    ),
+)
+def test_malformed_dimension_methods_are_refused(tmp_path, call, reason):
+    source = METHODS.replace("values.GetDimensions(a, s);", call)
+    with pytest.raises(StructuredLayoutUnsupportedError, match=re.escape(reason)):
+        _cgl(tmp_path, "opengl", source)

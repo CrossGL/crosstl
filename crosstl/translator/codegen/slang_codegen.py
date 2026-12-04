@@ -29,6 +29,9 @@ from ..ast import (
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.structured_buffer_counters import (
+    materialize_structured_buffer_counters,
+)
 from .array_utils import (
     collect_literal_int_constants,
     collect_struct_member_types,
@@ -112,12 +115,17 @@ from .slang_expression_nodes import (
     SlangExpressionNodeMixin,
 )
 from .slang_expression_parts import SlangExpressionPartsMixin
+from .slang_foreign_types import (
+    record_slang_type_name,
+    refuse_written_slang_foreign_types,
+)
 from .slang_function_parts import SlangFunctionPartsMixin
 from .slang_geometry_stages import SlangGeometryStagesMixin
 from .slang_glsl_buffer_access import SlangGlslBufferAccessMixin
 from .slang_glsl_ray_interfaces import lower_slang_glsl_ray_interfaces
 from .slang_image_resources import SlangImageResourcesMixin
 from .slang_integer_promotion import (
+    PROMOTING_BINARY,
     SlangIntegerPromotionMixin,
     source_promotes_narrow_scalars,
 )
@@ -485,7 +493,15 @@ class SlangCodeGen(
         """Generate the program with its generic pointers specialized, refusing any the output still spells."""
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
         refuse_slang_pointer_declarations(ast, self.refuse_lowering)
-        code = self.generate_program(ast)
+        # Slang declares RWStructuredBuffer.IncrementCounter for its HLSL target only (hlsl.meta.slang
+        # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
+        ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        self.slang_foreign_type_names = set()
+        try:
+            code = self.generate_program(ast)
+            refuse_written_slang_foreign_types(self, code)
+        finally:
+            self.slang_foreign_type_names = None
         refuse_written_generic_pointers(code, self.refuse_lowering, "Slang")
         return code
 
@@ -1358,9 +1374,9 @@ class SlangCodeGen(
         if isinstance(expr, BinaryOpNode):
             return self.binary_expression_result_type(expr)
         if isinstance(expr, UnaryOpNode):
-            if self.slang_promotes_unary(expr):
-                return "int"
             operand_type = self.expression_result_type(expr.operand)
+            if self.slang_promotes_unary(expr, operand_type):
+                return "int"
             if expr.op == "&" and operand_type is not None:
                 operand_type = (
                     self.reference_referent_type_name(operand_type) or operand_type
@@ -1633,7 +1649,15 @@ class SlangCodeGen(
     def generate_binary_expression(self, node):
         left = self.generate_expression(node.left)
         right = self.generate_expression(node.right)
-        promoted = self.slang_promoted_operands(node) or (False, False)
+        # Type each operand at most once: typing it again per use doubles the work at every chain level.
+        typed = node.op == "*" or (
+            self.slang_narrow_scalars_promote and node.op in PROMOTING_BINARY
+        )
+        left_type = self.expression_result_type(node.left) if typed else None
+        right_type = self.expression_result_type(node.right) if typed else None
+        promoted = (
+            self.slang_promoted_operands(node, left_type, right_type) if typed else None
+        ) or (False, False)
         if promoted[0]:
             left = f"int({left})"
         elif self.binary_child_needs_parentheses(node.op, node.left):
@@ -1642,10 +1666,7 @@ class SlangCodeGen(
             right = f"int({right})"
         elif self.binary_child_needs_parentheses(node.op, node.right, True):
             right = f"({right})"
-        if node.op == "*" and self.binary_requires_slang_mul(
-            self.expression_result_type(node.left),
-            self.expression_result_type(node.right),
-        ):
+        if node.op == "*" and self.binary_requires_slang_mul(left_type, right_type):
             return f"mul({left}, {right})"
         return f"{left} {node.op} {right}"
 
@@ -1825,6 +1846,11 @@ class SlangCodeGen(
             "i64": "int64_t",
             "u64": "uint64_t",
             "int8": "int8_t",
+            # C and MSL's 8- and 16-bit integers; Slang has no char or short (CUDA and MSL char is signed).
+            "char": "int8_t",
+            "uchar": "uint8_t",
+            "short": "int16_t",
+            "ushort": "uint16_t",
             "uint8": "uint8_t",
             "int64": "int64_t",
             "uint64": "uint64_t",
@@ -1987,6 +2013,13 @@ class SlangCodeGen(
             "imageCubeArray": "RWTexture2DArray<float4>",
             "image2DMS": "RWTexture2DMS<float4>",
             "image2DMSArray": "RWTexture2DMSArray<float4>",
+            # Texel buffers: Slang's Buffer<T> and RWBuffer<T> are SPIR-V's uniform and storage texel buffers.
+            "samplerBuffer": "Buffer<float4>",
+            "isamplerBuffer": "Buffer<int4>",
+            "usamplerBuffer": "Buffer<uint4>",
+            "imageBuffer": "RWBuffer<float4>",
+            "iimageBuffer": "RWBuffer<int4>",
+            "uimageBuffer": "RWBuffer<uint4>",
             "accelerationStructureEXT": "RaytracingAccelerationStructure",
             "AccelerationStructure": "RaytracingAccelerationStructure",
             "acceleration_structure": "RaytracingAccelerationStructure",
@@ -2003,4 +2036,4 @@ class SlangCodeGen(
         if generic_resource_type is not None:
             return generic_resource_type
 
-        return type_name
+        return record_slang_type_name(self, type_name)

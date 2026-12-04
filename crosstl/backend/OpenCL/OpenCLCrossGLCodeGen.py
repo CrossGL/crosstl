@@ -203,6 +203,8 @@ class OpenCLToCrossGLConverter(
     SOURCE_LANGUAGE_NAME = "OpenCL"
     IMPORT_REFUSAL_TYPE = OpenCLImportRefused
     ERASE_CONCRETE_TYPE_ALIASES = False
+    # An OpenCL C vector is one value, not a structure: a scalar in a brace list initializes all of it.
+    COMPOUND_LITERAL_AGGREGATE_VECTORS = False
     RECORD_SEMANTIC_ERROR = OpenCLRecordSemanticError
 
     CROSSGL_RESERVED_IDENTIFIERS = {
@@ -548,7 +550,22 @@ class OpenCLToCrossGLConverter(
 
         fp_contract = FpContractState()
         self.fp_contract_file_scope_off = False
+        defined_functions = {
+            stmt.name
+            for stmt in node.statements
+            if isinstance(stmt, FunctionNode)
+            and getattr(stmt, "body", None) is not None
+        }
         for stmt in node.statements:
+            if (
+                isinstance(stmt, FunctionNode)
+                and getattr(stmt, "body", None) is None
+                and stmt.name in defined_functions
+            ):
+                # A prototype of a function the program defines: CrossGL declares each function once, at its
+                # definition, and the generators declare a function ahead of an earlier caller where the target
+                # needs it. A prototype with no definition stays, so the unresolved-helper refusal names it.
+                continue
             if fp_contract.update(stmt):
                 # Functions defined while the pragma is OFF are marked @precise.
                 self.fp_contract_file_scope_off = fp_contract.off

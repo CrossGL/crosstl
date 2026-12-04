@@ -1,0 +1,403 @@
+"""OpenCL C spellings of CrossGL's built-in values and functions.
+
+CrossGL names its built-ins as GLSL does. OpenCL C 3.0 has most of GLSL's common, geometric and exponential
+functions under the same names (sections 6.15.2 to 6.15.5), and its work-item functions (section 6.15.1) return the
+compute built-in values. The exceptions are spelled here:
+
+- GLSL's ``fract(x)`` is ``x - floor(x)`` and ``mod(x, y)`` is ``x - y * floor(x / y)`` (GLSL 4.60 section 8.3);
+  OpenCL C's ``fract`` clamps below 1 and takes a pointer, and its ``fmod`` truncates, so both are CrossGL helpers.
+  So are ``reflect``, ``refract`` and ``faceforward``, which OpenCL C lacks.
+- OpenCL C's integer ``abs`` returns the unsigned type (section 6.15.3), so a signed ``abs`` converts back, and
+  ``popcount`` keeps its operand's type where GLSL's ``bitCount`` returns ``int`` lanes.
+- A GLSL function of a vector and a scalar applies the scalar to every lane; the scalar is widened to the vector
+  first, which every OpenCL C overload accepts.
+"""
+
+from __future__ import annotations
+
+from ..semantics.hub_types import HubType
+from .opencl_refusals import refuse
+from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
+
+__all__ = [
+    "WORK_ITEM_VALUES",
+    "common_type",
+    "convert",
+    "lower_builtin_call",
+    "BUILTIN_FUNCTIONS",
+]
+
+# Compute built-in values: the work-item function that gives each lane, its lane count, and the type of a lane.
+WORK_ITEM_VALUES = {
+    "gl_GlobalInvocationID": ("get_global_id", 3),
+    "gl_LocalInvocationID": ("get_local_id", 3),
+    "gl_WorkGroupID": ("get_group_id", 3),
+    "gl_NumWorkGroups": ("get_num_groups", 3),
+    "gl_WorkGroupSize": ("get_local_size", 3),
+    "gl_LocalInvocationIndex": ("get_local_linear_id", 1),
+    "gl_SubgroupSize": ("get_sub_group_size", 1),
+    "gl_SubgroupInvocationID": ("get_sub_group_local_id", 1),
+    "gl_NumSubgroups": ("get_num_sub_groups", 1),
+    "gl_SubgroupID": ("get_sub_group_id", 1),
+}
+_SUBGROUP_VALUES = frozenset(
+    {"gl_SubgroupSize", "gl_SubgroupInvocationID", "gl_NumSubgroups", "gl_SubgroupID"}
+)
+
+# Floating-point functions of one operand with OpenCL C's name and GLSL's meaning (result: the operand's type).
+_FLOAT_UNARY = {
+    name: name
+    for name in (
+        "sin cos tan asin acos sinh cosh tanh asinh acosh atanh exp exp2 log log2 sqrt floor ceil trunc round "
+        "radians degrees normalize"
+    ).split()
+}
+_FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rint"})
+# Floating-point functions of several operands of one type (result: that type).
+_FLOAT_NARY = {
+    "pow": ("pow", 2),
+    "atan2": ("atan2", 2),
+    "fmod": ("fmod", 2),
+    "mix": ("mix", 3),
+    "lerp": ("mix", 3),
+    "step": ("step", 2),
+    "smoothstep": ("smoothstep", 3),
+    "fma": ("fma", 3),
+    "mad": ("fma", 3),
+}
+# Functions of integer or floating-point operands of one type.
+_GENERIC_NARY = {"min": ("min", 2), "max": ("max", 2), "clamp": ("clamp", 3)}
+# Bit reinterpretations: the CrossGL name, the element type of the result.
+_BITCASTS = {
+    "floatBitsToInt": INT,
+    "floatBitsToUint": UINT,
+    "intBitsToFloat": value("f", 32),
+    "uintBitsToFloat": value("f", 32),
+    "asint": INT,
+    "asuint": UINT,
+    "asfloat": value("f", 32),
+}
+_ATOMICS = {
+    "atomicAdd": ("atomic_add", 1),
+    "atomicMin": ("atomic_min", 1),
+    "atomicMax": ("atomic_max", 1),
+    "atomicAnd": ("atomic_and", 1),
+    "atomicOr": ("atomic_or", 1),
+    "atomicXor": ("atomic_xor", 1),
+    "atomicExchange": ("atomic_xchg", 1),
+    "atomicCompSwap": ("atomic_cmpxchg", 2),
+}
+# Barriers and memory fences (OpenCL C 3.0 section 6.15.8 and 6.15.9).
+_BARRIERS = {
+    "barrier": "barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
+    "groupMemoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
+    "memoryBarrierShared": "mem_fence(CLK_LOCAL_MEM_FENCE)",
+    "memoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
+    "memoryBarrierBuffer": "mem_fence(CLK_GLOBAL_MEM_FENCE)",
+    "workgroupBarrier": "barrier(CLK_LOCAL_MEM_FENCE)",
+    "storageBarrier": "barrier(CLK_GLOBAL_MEM_FENCE)",
+    "GroupMemoryBarrierWithGroupSync": "barrier(CLK_LOCAL_MEM_FENCE)",
+    "DeviceMemoryBarrierWithGroupSync": "barrier(CLK_GLOBAL_MEM_FENCE)",
+    "AllMemoryBarrierWithGroupSync": (
+        "barrier(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)"
+    ),
+    "GroupMemoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE)",
+    "DeviceMemoryBarrier": "mem_fence(CLK_GLOBAL_MEM_FENCE)",
+    "AllMemoryBarrier": "mem_fence(CLK_LOCAL_MEM_FENCE | CLK_GLOBAL_MEM_FENCE)",
+}
+BUILTIN_FUNCTIONS = frozenset(
+    {
+        *_FLOAT_UNARY,
+        *_FLOAT_NARY,
+        *_GENERIC_NARY,
+        *_BITCASTS,
+        *_ATOMICS,
+        *_BARRIERS,
+        "abs",
+        "sign",
+        "fract",
+        "mod",
+        "saturate",
+        "atan",
+        "length",
+        "distance",
+        "dot",
+        "cross",
+        "reflect",
+        "refract",
+        "faceforward",
+        "isnan",
+        "isinf",
+        "bitCount",
+        "ldexp",
+    }
+)
+_KIND_RANK = {"b": 0, "i": 1, "u": 2, "f": 3}
+
+
+def common_type(types, floating=False) -> CLType:
+    """The type GLSL's implicit conversions give operands of ``types``: the widest kind and lane count."""
+    values = [t for t in types if t is not None and t.is_value]
+    if len(values) != len([t for t in types if t is not None]) or not values:
+        refuse("function: an operand is not a scalar or vector value")
+    lanes = max(t.lanes for t in values)
+    if any(t.lanes not in (1, lanes) for t in values):
+        refuse("function: operands have different vector sizes")
+    kind = max((t.value.kind for t in values), key=_KIND_RANK.get)
+    if floating and kind != "f":
+        kind = "f"
+    bits = (
+        max(t.value.bits for t in values if t.value.kind == kind)
+        if any(t.value.kind == kind for t in values)
+        else 32
+    )
+    if kind == "b":
+        bits = 1
+    return CLType("value", HubType(kind, bits, lanes))
+
+
+def convert(text: str, source: CLType, target: CLType) -> str:
+    """``text`` (of type ``source``) converted to ``target`` as GLSL's constructors and implicit conversions do."""
+    if source == target:
+        return text
+    if target.kind == "struct" and source == target:
+        return text
+    if not (source.is_value and target.is_value):
+        refuse(
+            f"conversion: a {source.kind} value does not convert to a {target.kind} value in OpenCL C"
+        )
+    if target.is_scalar:
+        if source.is_vector:
+            refuse("conversion: a vector does not convert to a scalar")
+        if target.is_bool:
+            return f"(({text}) != 0)"
+        return f"(({spell(target)})({text}))"
+    if source.is_scalar:
+        element = target.scalar()
+        return f"(({spell(target)})({convert(text, source, element)}))"
+    if source.lanes != target.lanes:
+        refuse(
+            f"conversion: a {source.lanes}-lane vector does not convert to {target.lanes} lanes"
+        )
+    if source.is_bool or target.is_bool:
+        spell(BOOL.with_lanes(source.lanes))
+    return f"convert_{spell(target)}({text})"
+
+
+def _float_operand(text, t):
+    if not t.is_value:
+        refuse("function: a floating-point function takes a scalar or vector")
+    target = common_type([t], floating=True)
+    return convert(text, t, target), target
+
+
+def lower_builtin_call(gen, name, arguments):
+    """The OpenCL C text and type of a call of the CrossGL built-in ``name``, or ``None`` when it is not one.
+
+    ``arguments`` holds the argument nodes; ``gen`` renders them and keeps the helpers a lowering needs.
+    """
+    if name not in BUILTIN_FUNCTIONS:
+        return None
+    if name in _BARRIERS:
+        if arguments:
+            refuse(f"function: {name} takes no arguments")
+        return _BARRIERS[name], CLType("void")
+    if name in _ATOMICS:
+        return _atomic(gen, name, arguments)
+    rendered = [gen.expression(argument) for argument in arguments]
+    texts = [text for text, _ in rendered]
+    types = [t for _, t in rendered]
+    count = len(arguments)
+
+    def arity(expected):
+        if count != expected:
+            refuse(f"function: {name} takes {expected} arguments, not {count}")
+
+    if name == "atan":
+        if count == 2:
+            return _nary(gen, "atan2", texts, types, floating=True)
+        arity(1)
+        text, t = _float_operand(texts[0], types[0])
+        return f"atan({text})", t
+    if name in _FLOAT_UNARY:
+        arity(1)
+        text, t = _float_operand(texts[0], types[0])
+        return f"{_FLOAT_UNARY[name]}({text})", t
+    if name in _FLOAT_NARY:
+        cl, expected = _FLOAT_NARY[name]
+        arity(expected)
+        if name in ("mix", "lerp") and types[2].is_bool:
+            refuse("function: mix with a boolean selector has no OpenCL C lowering yet")
+        return _nary(gen, cl, texts, types, floating=True)
+    if name in _GENERIC_NARY:
+        cl, expected = _GENERIC_NARY[name]
+        arity(expected)
+        return _nary(gen, cl, texts, types, floating=False)
+    if name in _BITCASTS:
+        arity(1)
+        source = types[0]
+        if not source.is_value or source.value.bits != 32 or source.is_bool:
+            refuse(f"function: {name} takes 32-bit operands")
+        result = _BITCASTS[name].with_lanes(source.lanes)
+        return f"as_{spell(result)}({texts[0]})", result
+    if name == "abs":
+        arity(1)
+        t = types[0]
+        if not t.is_value or t.is_bool:
+            refuse("function: abs takes a numeric operand")
+        if t.is_float:
+            return f"fabs({texts[0]})", t
+        if t.value.kind == "u":
+            return texts[0], t
+        unsigned = CLType("value", HubType("u", t.value.bits, t.lanes))
+        return convert(f"abs({texts[0]})", unsigned, t), t
+    if name == "sign":
+        arity(1)
+        t = types[0]
+        if t.is_float:
+            return f"sign({texts[0]})", t
+        if not t.is_integer or t.value.kind != "i":
+            refuse("function: sign takes a signed or floating-point operand")
+        one = convert("1", INT, t)
+        minus = convert("-1", INT, t)
+        return f"clamp({texts[0]}, {minus}, {one})", t
+    if name in ("fract", "mod", "reflect", "refract", "faceforward"):
+        return _helper_call(gen, name, texts, types)
+    if name == "saturate":
+        arity(1)
+        text, t = _float_operand(texts[0], types[0])
+        zero, one = convert("0.0f", value("f", 32), t), convert(
+            "1.0f", value("f", 32), t
+        )
+        return f"clamp({text}, {zero}, {one})", t
+    if name in ("length", "distance", "dot"):
+        arity(1 if name == "length" else 2)
+        text, t = _nary(gen, name, texts, types, floating=True)
+        return text, t.scalar()
+    if name == "cross":
+        arity(2)
+        text, t = _nary(gen, "cross", texts, types, floating=True)
+        if t.lanes != 3:
+            refuse("function: cross takes 3-lane vectors")
+        return text, t
+    if name in ("isnan", "isinf"):
+        arity(1)
+        text, t = _float_operand(texts[0], types[0])
+        if t.is_vector:
+            refuse(
+                f"function: {name} of a vector gives a bool vector, which OpenCL C lacks"
+            )
+        return f"(({name}({text})) != 0)", BOOL
+    if name == "bitCount":
+        arity(1)
+        t = types[0]
+        if not t.is_integer:
+            refuse("function: bitCount takes an integer operand")
+        result = INT.with_lanes(t.lanes)
+        return convert(f"popcount({texts[0]})", t, result), result
+    if name == "ldexp":
+        arity(2)
+        text, t = _float_operand(texts[0], types[0])
+        exponent = INT.with_lanes(t.lanes)
+        if not types[1].is_integer:
+            refuse("function: ldexp takes an integer exponent")
+        return f"ldexp({text}, {convert(texts[1], types[1], exponent)})", t
+    refuse(f"function: {name} has no OpenCL C lowering")
+
+
+def _nary(gen, cl, texts, types, floating):
+    t = common_type(types, floating=floating)
+    if t.is_bool:
+        refuse(f"function: {cl} takes numeric operands")
+    operands = ", ".join(convert(text, source, t) for text, source in zip(texts, types))
+    return f"{cl}({operands})", t
+
+
+def _helper_call(gen, name, texts, types):
+    counts = {"fract": 1, "mod": 2, "reflect": 2, "refract": 3, "faceforward": 3}
+    if len(texts) != counts[name]:
+        refuse(f"function: {name} takes {counts[name]} arguments, not {len(texts)}")
+    if name == "refract":
+        t = common_type(types[:2], floating=True)
+        eta = t.scalar()
+        operands = [convert(texts[0], types[0], t), convert(texts[1], types[1], t)]
+        if not types[2].is_value or types[2].is_vector:
+            refuse("function: refract takes a scalar ratio")
+        operands.append(convert(texts[2], types[2], eta))
+    else:
+        t = common_type(types, floating=True)
+        operands = [convert(text, source, t) for text, source in zip(texts, types)]
+    helper = gen.require_helper(name, t)
+    return f"{helper}({', '.join(operands)})", t
+
+
+def helper_definition(name, t):
+    """The OpenCL C definition of the CrossGL helper ``name`` on operands of type ``t``, and its function name."""
+    T = spell(t)
+    S = scalar_name(t)
+    function = f"cgl_{name}_{T}"
+    if name == "fract":
+        body = f"{T} {function}({T} x) {{\n    return x - floor(x);\n}}"
+    elif name == "mod":
+        body = f"{T} {function}({T} x, {T} y) {{\n    return x - y * floor(x / y);\n}}"
+    elif name == "reflect":
+        body = f"{T} {function}({T} i, {T} n) {{\n    return i - ({S})2 * dot(n, i) * n;\n}}"
+    elif name == "refract":
+        body = (
+            f"{T} {function}({T} i, {T} n, {S} eta) {{\n"
+            f"    {S} d = dot(n, i);\n"
+            f"    {S} k = ({S})1 - eta * eta * (({S})1 - d * d);\n"
+            f"    if (k < ({S})0) {{\n        return ({T})(({S})0);\n    }}\n"
+            f"    return eta * i - (eta * d + sqrt(k)) * n;\n}}"
+        )
+    elif name == "faceforward":
+        body = f"{T} {function}({T} n, {T} i, {T} r) {{\n    return dot(r, i) < ({S})0 ? n : -n;\n}}"
+    else:
+        refuse(f"function: {name} has no OpenCL C helper")
+    return function, body
+
+
+def _atomic(gen, name, arguments):
+    cl, operands = _ATOMICS[name]
+    if len(arguments) != operands + 1:
+        refuse(f"function: {name} takes {operands + 1} arguments, not {len(arguments)}")
+    target, t, space = gen.lvalue(arguments[0])
+    if space not in ("__global", "__local"):
+        refuse(f"function: {name} of a value outside a buffer or workgroup variable")
+    if not (t.is_scalar and t.is_integer and t.value.bits == 32):
+        refuse(
+            f"function: {name} of a {spell(t) if t.is_value else t.kind} value has no OpenCL C atomic"
+        )
+    values = []
+    for argument in arguments[1:]:
+        text, source = gen.expression(argument)
+        values.append(convert(text, source, t))
+    return f"{cl}(&{target}, {', '.join(values)})", t
+
+
+def work_item_read(name, components, workgroup_size):
+    """The OpenCL C text and type of a read of the compute built-in ``name`` (``components`` its swizzle or None)."""
+    function, lanes = WORK_ITEM_VALUES[name]
+    if lanes == 1:
+        if components:
+            refuse(f"built-in: {name} is a scalar")
+        return f"((uint)({function}()))", UINT
+    order = components or "xyz"[:lanes]
+    indices = []
+    for component in order:
+        index = "xyzrgb".find(component) % 3 if component in "xyzrgb" else -1
+        if index < 0:
+            refuse(f"built-in: {name} has no component {component!r}")
+        indices.append(index)
+    if name == "gl_WorkGroupSize" and workgroup_size is not None:
+        lanes_text = [f"{workgroup_size[index]}u" for index in indices]
+    else:
+        lanes_text = [f"((uint)({function}({index})))" for index in indices]
+    if len(lanes_text) == 1:
+        return lanes_text[0], UINT
+    t = UINT.with_lanes(len(lanes_text))
+    return f"(({spell(t)})({', '.join(lanes_text)}))", t
+
+
+def needs_subgroups(name):
+    return name in _SUBGROUP_VALUES
