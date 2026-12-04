@@ -475,10 +475,10 @@ class RustResourceAttributeMixin:
             # One buffer or uniform block, whatever its type's shape.
             return 1
         if (
-            resource_kind == "sampler"
-            and count != 1
+            count != 1
             and self.rust_explicit_resource_binding_attribute(node) == "binding"
         ):
+            # A Vulkan binding holds a whole array of descriptors (descriptorCount), unlike an HLSL register range.
             return 1
         return count
 

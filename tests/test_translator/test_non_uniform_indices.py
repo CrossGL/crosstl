@@ -100,3 +100,24 @@ def test_hlsl_spells_glsl_non_uniform_indices_as_non_uniform_resource_index(
 
     assert "nonuniformEXT" not in hlsl
     assert "texs[NonUniformResourceIndex(input.idx)]" in hlsl
+
+
+HLSL_COMPUTE_TEXTURES = """Texture2D<float4> texs[3] : register(t0);
+RWStructuredBuffer<float> outp : register(u0);
+StructuredBuffer<uint> idx : register(t3);
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    outp[id.x] = texs[NonUniformResourceIndex(idx[id.x])].Load(int3(0, 0, 0)).x;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip", "mojo"])
+def test_texture_object_targets_index_resource_arrays_without_a_qualifier(
+    tmp_path, backend
+):
+    output = _translate(tmp_path, HLSL_COMPUTE_TEXTURES, backend, "shader.hlsl")
+
+    assert "NonUniformResourceIndex" not in output
+    assert "nonuniformEXT" not in output
+    assert "texs[" in output

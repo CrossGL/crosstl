@@ -65,6 +65,13 @@ from .rust_gpu_subset import (
     refuse_host_only_rust,
     refuse_outside_rust_gpu_subset,
 )
+from .rust_gpu_tessellation import (
+    TESSELLATION_STAGES,
+    lower_rust_tessellation_program,
+    plan_rust_tessellation_interface,
+    refuse_rust_tessellation_entry,
+    rust_tessellation_stage_attribute,
+)
 from .rust_match_lowering import RustMatchMixin
 from .rust_memory_atomics import rust_memory_atomic_result_type
 from .rust_narrow_integers import RUST_EXACT_WIDTH_INTEGER_TYPES
@@ -363,6 +370,7 @@ class RustCodeGen(
         self.rust_entry_resource_infos = {}
         self.rust_stage_values = {}
         self.rust_geometry_modes = []
+        self.rust_tessellation_modes = {}
         self.rust_mesh_modes = {}
         self.struct_member_types = {}
         self.struct_member_semantics = {}
@@ -422,6 +430,8 @@ class RustCodeGen(
         if program_stage_names(ast) & MESH_STAGES:
             # The mesh lowering rewrites the entry points it writes (rust_gpu_mesh), so it works on a copy.
             ast = copy.deepcopy(ast)
+        # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
+        ast = lower_rust_tessellation_program(ast)
         ast = canonicalize_separate_textures(ast)
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
@@ -440,6 +450,7 @@ class RustCodeGen(
         self.collect_rust_gpu_struct_nodes(ast)
         self.rust_stage_values = {}
         plan_rust_geometry_interface(self, ast, self.rust_gpu_program_stages)
+        plan_rust_tessellation_interface(self, ast, self.rust_gpu_program_stages)
         lower_rust_mesh_stages(self, ast)
         refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
@@ -525,8 +536,6 @@ class RustCodeGen(
             for name, params in self.rust_resource_capture_params.items()
         }
         code = RUST_GPU_PRELUDE
-        if self.has_tessellation_stage(ast):
-            code += self.generate_rust_tessellation_patch_helpers()
 
         structs = getattr(ast, "structs", [])
         for node in structs:
@@ -632,6 +641,8 @@ class RustCodeGen(
                 saved_variable_types = self.variable_types.copy()
                 for variable in getattr(stage, "local_variables", []) or []:
                     if self.is_rust_shared_variable(variable):
+                        continue
+                    if variable.name in self.rust_spec_constant_infos:
                         continue
                     self.register_variable_type(
                         variable.name,
@@ -812,8 +823,8 @@ class RustCodeGen(
                 # HLSL's form: its primitive and stream contracts are checked before the form is refused.
                 self.validate_rust_geometry_stage(func, param_list)
             refuse_rust_geometry_entry(self, func, param_list, return_type)
-        if shader_type in {"tessellation_control", "tessellation_evaluation"}:
-            self.validate_rust_tessellation_stage(func, param_list, shader_type)
+        if shader_type in TESSELLATION_STAGES:
+            refuse_rust_tessellation_entry(self, func, param_list, return_type)
         if shader_type in self.rust_mesh_stage_names() and (
             id(func) not in self.rust_mesh_modes
         ):
@@ -913,12 +924,8 @@ class RustCodeGen(
             code += self.generate_rust_compute_stage_attribute(func, stage_node)
         elif shader_type == GEOMETRY_STAGE:
             code += rust_geometry_stage_attribute(self)
-        elif shader_type in {"tessellation_control", "tessellation_evaluation"}:
-            code += self.generate_rust_tessellation_stage_comments(
-                func,
-                param_list,
-                shader_type,
-            )
+        elif shader_type in TESSELLATION_STAGES:
+            code += rust_tessellation_stage_attribute(self, shader_type)
         elif id(func) in self.rust_mesh_modes:
             code += rust_mesh_stage_attribute(self, func)
         elif shader_type in self.rust_ray_stage_names():

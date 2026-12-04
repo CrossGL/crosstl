@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes
+from . import constructs, execution, lanes, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
@@ -447,11 +447,23 @@ class _Builder:
         ]
 
 
-def build(feature: Feature, language: str, *, baseline: bool = False) -> Probe:
+def build(
+    feature: Feature, language: str, *, baseline: bool = False, uniforms: bool = False
+) -> Probe:
     """The probe for ``feature`` in ``language``, a key of :data:`DIALECTS`: CrossGL (``crossgl``, or for WebGL
     ``crossgl-es``) for the output direction, the feature's own language for input and for lowering to SPIR-V.
+
+    With ``uniforms``, the probe of a function or a method is uniform-shaped (:mod:`.uniform_probes`).
     """
     dialect = DIALECTS[language]
+    if uniforms:
+        if constructs.is_construct(feature) or feature.stage != uniform_probes.STAGE:
+            raise ProbeError(
+                f"a uniform-shaped probe is a {uniform_probes.STAGE} shader of a function or a method"
+            )
+        if language not in uniform_probes.DIALECTS:
+            raise ProbeError(f"no uniform-shaped {language} probe yet")
+        dialect = uniform_probes.DIALECTS[language]
     crossgl = dialect.language == "crossgl"
     if constructs.is_construct(feature):
         if baseline:

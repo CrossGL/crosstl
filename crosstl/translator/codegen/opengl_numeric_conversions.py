@@ -581,8 +581,9 @@ class OpenGLNumericConversionMixin:
             return value
         source_type = self.glsl_source_expression_type(source_node)
         info = self.glsl_value_type_info(source_type)
+        # The rounding helper needs findMSB: GLSL 4.00 or GLSL ES 3.10.
         if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
-            self, "a half conversion", 400
+            self, "a half conversion", 400, es=310
         ):
             self.glsl_scalar_conversion_error(
                 source_node, source_type, expected_type, "half-unsupported-profile"

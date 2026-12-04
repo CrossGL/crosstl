@@ -1,5 +1,5 @@
-"""Binary64 exponential, logarithmic, inverse trigonometric, hyperbolic and rounding functions on targets whose
-built-ins take binary32 at most.
+"""Binary64 exponential, logarithmic, trigonometric, inverse trigonometric, hyperbolic and rounding functions on
+targets whose built-ins take binary32 at most.
 
 The OpenGL, Vulkan and DirectX outputs call the CrossGL helpers of crosstl/translator/semantics/libm_binary64 instead
 of the built-ins, which have no binary64 form there; targets with binary64 math libraries keep the call. The helpers'
@@ -25,6 +25,9 @@ CUDA = """extern "C" __global__ void probe(const double* a, const double* b, dou
     o[i] = exp(a[i]) + exp2(a[i]) + log(b[i]) + log2(b[i]) + pow(a[i], b[i]);
     o[i] += asin(a[i]) + acos(a[i]) + atan(a[i]) + atan2(a[i], b[i]) + round(b[i]);
     o[i] += sinh(a[i]) + cosh(a[i]) + tanh(a[i]) + asinh(a[i]) + acosh(b[i]) + atanh(a[i]);
+    double s, c;
+    sincos(b[i], &s, &c);
+    o[i] += sin(a[i]) + cos(a[i]) + tan(a[i]) + s + c;
 }
 """
 
@@ -217,6 +220,32 @@ UNARY_SPECIAL_VALUES = {
         (-INF, NAN),
         (INF, INF),
     ],
+    # C99 F.9.1.5-7: sin and tan keep the sign of a zero, cos(+-0) = 1, and infinities give NaN.
+    "sin": [
+        (NAN, NAN),
+        (0.0, 0.0),
+        (-0.0, -0.0),
+        (INF, NAN),
+        (-INF, NAN),
+        (2.0**-1074, 2.0**-1074),
+        (-(2.0**-1074), -(2.0**-1074)),
+    ],
+    "cos": [
+        (NAN, NAN),
+        (0.0, 1.0),
+        (-0.0, 1.0),
+        (INF, NAN),
+        (-INF, NAN),
+        (2.0**-1074, 1.0),
+    ],
+    "tan": [
+        (NAN, NAN),
+        (0.0, 0.0),
+        (-0.0, -0.0),
+        (INF, NAN),
+        (-INF, NAN),
+        (-(2.0**-1074), -(2.0**-1074)),
+    ],
     "atanh": [
         (NAN, NAN),
         (0.0, 0.0),
@@ -400,6 +429,9 @@ def test_cuda_binary64_math_is_valid_spirv(tmp_path):
         "Acosh",
         "Atanh",
         "Round",
+        "Sin",
+        "Cos",
+        "Tan",
     ):
         assert f"%1 {name} " not in code
     assert "PackDouble2x32" in code and "UnpackDouble2x32" in code
@@ -425,6 +457,57 @@ def test_cuda_binary64_math_compiles_with_glslang(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stdout[-2000:]
+
+
+def test_trigonometric_tables_are_pi():
+    # The 24-bit chunks of 2/pi and of pi/2 the reductions use, recomputed from pi to 1700 bits.
+    from crosstl.translator.semantics.libm_binary64 import trig
+
+    bits = libm64_accuracy._PI_BITS
+    pi = libm64_accuracy.pi_scaled()
+    count = len(trig.TWO_OVER_PI)
+    two_over_pi = (1 << (bits + 1 + 24 * count)) // pi
+    assert list(trig.TWO_OVER_PI) == [
+        (two_over_pi >> (24 * (count - 1 - index))) & 0xFFFFFF for index in range(count)
+    ]
+    for index, words in enumerate(trig.PIO2_CHUNKS):
+        scale = 23 + 24 * index
+        chunk = ((pi << scale) >> (bits + 1)) & 0xFFFFFF
+        assert words == _words(chunk * 2.0**-scale)
+
+
+def _words(value):
+    raw = int(np.float64(value).view(np.uint64))
+    return (raw >> 32, raw & 0xFFFFFFFF)
+
+
+def test_trigonometric_reduction_keeps_the_hardest_cancellations():
+    # Operands within 2^-58 of a multiple of pi/2, where the reduction cancels the most leading bits, including the
+    # closest binary64 one; the medium-size reduction's second and third parts of pi/2, and the Payne-Hanek one.
+    operands = np.concatenate(
+        [
+            libm64_accuracy._near_multiples_of_half_pi(range(-52, 972, 3)),
+            [6381956970095103 * 2.0**797],
+        ]
+    )
+    for function in ("sin", "cos", "tan"):
+        worst, where = libm64_accuracy.max_error(function, operands)
+        assert worst < 1.0, (function, worst, where)
+
+
+@pytest.mark.parametrize("backend", ["opengl", "directx"])
+def test_trigonometric_lifts_and_libm_spellings_call_the_helpers(tmp_path, backend):
+    body = (
+        "var v: vec2<f64> = vec2<f64>(x, x * 3.0);\n"
+        "    var w: vec2<f64> = sin(v) + cos(v) + tan(v);\n"
+        "    data[i] = w.x + w.y + tan(x);"
+    )
+    code = crossgl(tmp_path, body, backend)
+    for name in ("sin_v2", "cos_v2", "tan_v2", "tan"):
+        assert _calls(code, f"cgl_rule_libm64_{name}"), (name, backend)
+    assert (
+        not _calls(code, "sin") and not _calls(code, "cos") and not _calls(code, "tan")
+    )
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
