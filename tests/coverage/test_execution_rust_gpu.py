@@ -1,0 +1,110 @@
+"""The exact words a translation of a Rust probe may write where rust-gpu computes another value than the function's
+definition: i32's saturating_add_unsigned and saturating_sub_unsigned, whose overflow flag rust-gpu sets when the
+unsigned operand is 0."""
+
+import numpy as np
+import pytest
+
+from tools.coverage import execution, probes
+from tools.coverage.model import Feature, Param, Signature, Type
+
+INT = Type("int")
+UINT = Type("uint")
+INT3 = Type("int", (3,))
+UINT3 = Type("uint", (3,))
+INT_MAX = np.iinfo(np.int32).max
+INT_MIN = np.iinfo(np.int32).min
+
+
+def method(name, result, *params, language="rust"):
+    signature = Signature(result, tuple(Param(param) for param in params))
+    return Feature(language, "function", name, signature)
+
+
+ADD = method("IVec3::saturating_add_unsigned", INT3, INT3, UINT3)
+SUB = method("IVec3::saturating_sub_unsigned", INT3, INT3, UINT3)
+
+
+def test_the_rust_probe_reads_both_operands_from_i_and_stores_a_4_vector():
+    source = probes.build(ADD, "rust").source
+    assert "let a0: IVec3 = IVec3::new(iin[i + 0], iin[i + 1], iin[i + 2]);" in source
+    assert "let a1: UVec3 = UVec3::new(uin[i + 0], uin[i + 1], uin[i + 2]);" in source
+    assert "outp: &mut [IVec4]" in source
+    assert "outp[i] = r.extend(0);" in source
+
+
+@pytest.mark.parametrize(("feature", "sign"), [(ADD, 1), (SUB, -1)])
+def test_the_exact_words_saturate_each_component_and_extend_it_with_0(
+    feature, sign
+):
+    words = execution.saturations(feature)
+    assert len(words) == 4 * execution.THREADS
+    values = words.view(np.int32).reshape(execution.THREADS, 4)
+    signed, unsigned = execution.inputs("iin"), execution.inputs("uin")
+    for i in (0, 17, 63):
+        for k in range(3):
+            exact = int(signed[i + k]) + sign * int(unsigned[i + k])
+            assert values[i, k] == min(max(exact, INT_MIN), INT_MAX)
+        assert values[i, 3] == 0
+    # The inputs hold zero operands, which is where rust-gpu's native probe writes another value.
+    assert (unsigned[: execution.THREADS + 2] == 0).any()
+
+
+def test_a_scalar_method_writes_one_word_per_invocation():
+    scalar = method("i32::saturating_sub_unsigned", INT, INT, UINT)
+    words = execution.saturations(scalar).view(np.int32)
+    signed, unsigned = execution.inputs("iin"), execution.inputs("uin")
+    assert len(words) == execution.THREADS
+    assert words[5] == int(signed[5]) - int(unsigned[5])
+
+
+def test_a_translation_may_write_the_exact_saturation_where_rust_gpu_overflows():
+    exact = execution.saturations(ADD)
+    translated = np.zeros(execution.THREADS * execution.WORDS, dtype=np.uint32)
+    translated[: len(exact)] = exact
+    # rust-gpu's native probe saturates every component whose unsigned operand is 0.
+    native = translated.copy()
+    unsigned = execution.inputs("uin")
+    zero = np.zeros((execution.THREADS, 4), dtype=bool)
+    elements = np.arange(execution.THREADS)[:, None] + np.arange(3)[None, :]
+    zero[:, :3] = unsigned[elements] == 0
+    native[: len(exact)][zero.reshape(-1)] = np.uint32(INT_MAX)
+    assert execution.difference(native, translated).startswith(execution.DIVERGED)
+    assert execution.difference(native, translated, exact) == ""
+    # The native probe's own words still match, and any other word still differs.
+    assert execution.difference(native, native, exact) == ""
+    other = translated.copy()
+    other[1] ^= 1
+    assert "1 output words differ" in execution.difference(native, other, exact)
+
+
+def test_only_a_rust_probe_lowered_to_spirv_has_exact_saturations():
+    native = "%r = OpIAdd %v3int %a0 %a1"
+    assert np.array_equal(
+        execution.exact_words(SUB, "spirv", native), execution.saturations(SUB)
+    )
+    assert execution.exact_words(SUB, "hlsl", native) is None
+    other = method("saturating_add_unsigned", INT3, INT3, UINT3, language="slang")
+    assert execution.exact_words(other, "spirv", native) is None
+
+
+@pytest.mark.parametrize(
+    "feature",
+    [
+        # i32::saturating_add takes rust-gpu's saturating lowering, which is exact.
+        method("IVec3::saturating_add", INT3, INT3, INT3),
+        method("UVec3::saturating_add_signed", UINT3, UINT3, INT3),
+        method("IVec3::saturating_add_unsigned", INT3, INT3, INT3),
+        method("IVec3::saturating_add_unsigned", INT3, INT3, Type("uint", (2,))),
+        method(
+            "IVec3::saturating_add_unsigned",
+            Type("int", (3, 3)),
+            Type("int", (3, 3)),
+            Type("uint", (3, 3)),
+        ),
+        Feature("rust", "function", "IVec3::saturating_sub_unsigned", None),
+    ],
+)
+def test_other_rust_methods_must_write_the_native_probe_s_words(feature):
+    assert execution.saturations(feature) is None
+    assert execution.exact_words(feature, "spirv", "") is None
