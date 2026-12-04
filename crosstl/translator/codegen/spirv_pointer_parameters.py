@@ -20,6 +20,7 @@ from ..ast import (
 from ..refusals import VulkanRefusal
 from .array_utils import evaluate_literal_int_expression
 from .buffer_length import BufferLengthUnsupportedError
+from .spirv_local_scalar_pointers import prepare_local_scalar_pointer_binding
 from .spirv_swizzle_reference_arguments import prepare_swizzle_reference_binding
 from .spirv_value_result_arguments import (
     prepare_value_result_binding,
@@ -72,6 +73,17 @@ class SpirvPointerParameterMixin:
                     raise self.unsupported_null_pointer_argument_error(arg)
                 pointer_arg = self.variable_pointer_from_expression(arg)
                 if pointer_arg is None:
+                    local_scalar_binding = prepare_local_scalar_pointer_binding(
+                        self,
+                        func_name,
+                        param,
+                        param_name,
+                        arg,
+                        storage_buffer_type_name,
+                    )
+                    if local_scalar_binding is not None:
+                        prepared.append(local_scalar_binding)
+                        continue
                     self.refuse_lowering(
                         f"function call '{func_name}' requires a "
                         f"storage buffer argument for parameter {param_name}"
@@ -1240,9 +1252,13 @@ class SpirvPointerParameterMixin:
 
     def dereference_pointer_from_expression(self, expression) -> Optional[SpirvId]:
         pointer = self.variable_pointer_from_expression(expression)
-        if pointer is None or not self.is_storage_buffer_pointer_arithmetic_base(
-            pointer
-        ):
+        if pointer is None:
+            return None
+        if self.expression_names_local_scalar_pointer(expression):
+            # A pointer parameter lowered to `inout` (see spirv_local_scalar_pointers) is bound
+            # to its own `Function` variable, so dereferencing it loads that variable directly.
+            return pointer
+        if not self.is_storage_buffer_pointer_arithmetic_base(pointer):
             return None
 
         offset_alias = self.storage_buffer_pointer_offset_aliases.get(
@@ -1276,6 +1292,17 @@ class SpirvPointerParameterMixin:
             return structured_access
 
         return None
+
+    def expression_names_local_scalar_pointer(self, expression) -> bool:
+        """Whether ``expression`` names a pointer parameter lowered to ``inout`` for this call."""
+        name = (
+            expression
+            if isinstance(expression, str)
+            else getattr(expression, "name", None)
+        )
+        return name is not None and name in getattr(
+            self, "spirv_local_scalar_pointer_names", set()
+        )
 
     def unsupported_pointer_dereference_error(self, expression):
         return UnsupportedSPIRVFeatureError(
