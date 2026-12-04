@@ -225,6 +225,10 @@ from .hlsl_exact_float_builtins import (
     emit_hlsl_exact_float_helpers,
     hlsl_exact_float_expression,
 )
+from .hlsl_expression_type_scope import (
+    expression_scoped_type_query,
+    expression_type_scope,
+)
 from .hlsl_extension_builtins import (
     HLSL_GLSL_SYSTEM_VALUES,
     hlsl_builtin_input_parameter,
@@ -5866,6 +5870,7 @@ class HLSLCodeGen(
             return True
         return str(getattr(attr, "name", "")).lower() in metadata
 
+    @expression_scoped_type_query
     @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
@@ -6919,6 +6924,7 @@ class HLSLCodeGen(
         )
         return "\n".join(lines)
 
+    @expression_type_scope
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into HLSL expression syntax."""
         storage_read = self.hlsl_half_storage.read(expr)
