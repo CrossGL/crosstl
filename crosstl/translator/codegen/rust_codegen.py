@@ -54,6 +54,11 @@ from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
     prepare_rust_gpu_ray_queries,
 )
+from .rust_gpu_ray_stages import (
+    RAY_STAGES,
+    lower_rust_ray_stages,
+    rust_ray_stage_attribute,
+)
 from .rust_gpu_slice_length import RustGpuSliceLengthMixin
 from .rust_gpu_spec_constants import spec_constant_infos
 from .rust_gpu_spelling import glam_spelling
@@ -370,6 +375,7 @@ class RustCodeGen(
         self.rust_entry_resource_infos = {}
         self.rust_stage_values = {}
         self.rust_geometry_modes = []
+        self.rust_ray_modes = {}
         self.rust_tessellation_modes = {}
         self.rust_mesh_modes = {}
         self.struct_member_types = {}
@@ -427,8 +433,9 @@ class RustCodeGen(
         # Rust GPU images are separate from their samplers: a separate CrossGL texture is the same image.
         refuse_cooperative_matrices(ast, label="Rust", target="rust")
         refuse_precise_evaluation(ast, label="Rust", target="rust")
-        if program_stage_names(ast) & MESH_STAGES:
-            # The mesh lowering rewrites the entry points it writes (rust_gpu_mesh), so it works on a copy.
+        if program_stage_names(ast) & (MESH_STAGES | set(RAY_STAGES)):
+            # The mesh and ray tracing lowerings rewrite the entry points they write (rust_gpu_mesh,
+            # rust_gpu_ray_stages), so they work on a copy.
             ast = copy.deepcopy(ast)
         # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
         ast = lower_rust_tessellation_program(ast)
@@ -452,6 +459,7 @@ class RustCodeGen(
         plan_rust_geometry_interface(self, ast, self.rust_gpu_program_stages)
         plan_rust_tessellation_interface(self, ast, self.rust_gpu_program_stages)
         lower_rust_mesh_stages(self, ast)
+        lower_rust_ray_stages(self, ast)
         refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
         self.local_variable_names = set()
@@ -928,6 +936,8 @@ class RustCodeGen(
             code += rust_tessellation_stage_attribute(self, shader_type)
         elif id(func) in self.rust_mesh_modes:
             code += rust_mesh_stage_attribute(self, func)
+        elif id(func) in self.rust_ray_modes:
+            code += rust_ray_stage_attribute(self, func)
         elif shader_type in self.rust_ray_stage_names():
             code += (
                 "// CrossGL ray stage: "

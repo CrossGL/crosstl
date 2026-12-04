@@ -144,7 +144,8 @@ def assert_generated_rust_smoke_compiles(generated_code: str, tmp_path):
     with an entry point, so such a crate is compiled as an ``rlib``, which still type-checks and lowers every function.
     """
     command = rust_gpu_command_or_skip()
-    if not re.search(r"#\[spirv\((?:compute|vertex|fragment)\b", generated_code):
+    entry = r"compute|vertex|fragment|ray_generation|closest_hit|any_hit|miss|intersection|callable"
+    if not re.search(rf"#\[spirv\((?:{entry})\b", generated_code):
         command = tuple(
             "--crate-type=rlib" if part == "--crate-type=dylib" else part
             for part in command
@@ -18986,11 +18987,32 @@ def test_rust_ray_tracing_stages_emit_metadata_and_compile(tmp_path):
     }
     """
 
-    with pytest.raises(
-        RustLoweringRefused,
-        match="stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh and task entry points",
+    generated = generate_code(parse_code(tokenize_code(code)))
+    for stage in (
+        "ray_generation",
+        "closest_hit",
+        "any_hit",
+        "miss",
+        "callable",
+        "intersection",
     ):
-        generate_code(parse_code(tokenize_code(code)))
+        assert f"#[spirv({stage})]" in generated
+    # Each stage's payload and callable data are their own variables, renamed where two stages share a name.
+    assert "#[spirv(ray_payload)] payload: &mut RayPayload" in generated
+    assert (
+        "#[spirv(incoming_ray_payload)] ray_closest_hit_payload: &mut RayPayload"
+        in generated
+    )
+    assert "#[spirv(callable_data)] data: &mut CallableData" in generated
+    assert (
+        "#[spirv(incoming_callable_data)] ray_callable_data: &mut CallableData"
+        in generated
+    )
+    assert "#[spirv(ray_tmax)] gl_RayTmaxEXT: f32" in generated
+    assert "#[spirv(hit_kind)] gl_HitKindEXT: u32" in generated
+    assert "#[spirv(launch_id)] gl_LaunchIDEXT: UVec3" in generated
+    assert "spirv_std::arch::report_intersection(2.0, 1)" in generated
+    assert_generated_rust_smoke_compiles(generated, tmp_path)
 
 
 def test_rust_ray_stage_parameter_semantics_validate_builtin_stage_type_and_duplicates():
