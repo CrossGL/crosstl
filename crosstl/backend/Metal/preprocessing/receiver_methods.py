@@ -157,6 +157,39 @@ class MetalReceiverMethodMixin:
             target, METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATE_RE
         )
 
+    def _receiver_alias_names_library_type(
+        self,
+        code: str,
+        receiver_declaration: Optional[_MetalReceiverDeclaration],
+    ) -> bool:
+        """Whether ``receiver_declaration`` spells an alias of a Metal library template.
+
+        ``using Triangle = metal::mesh<V, void, 3, 1, topology::triangle>; ... Triangle output`` declares a library
+        object, so its member calls are left to the frontend like those of a receiver spelled with the template
+        itself. The nearest ``using`` or ``typedef`` before the declaration decides; an alias of a struct already
+        resolved the receiver to that struct before this is asked.
+        """
+        if receiver_declaration is None:
+            return False
+        alias = (receiver_declaration.declared_type or "").strip()
+        if IDENTIFIER_RE.fullmatch(alias) is None:
+            return False
+        escaped = re.escape(alias)
+        pattern = re.compile(
+            rf"\busing\s+{escaped}\s*=\s*(?P<using>[^;{{}}]+?)\s*;"
+            rf"|\btypedef\s+(?P<typedef>[^;{{}}]+?)\s+{escaped}\s*;",
+            re.DOTALL,
+        )
+        ignored_spans = self._find_comment_and_literal_spans(code)
+        target = None
+        for match in pattern.finditer(code, 0, receiver_declaration.type_position):
+            if self._containing_span(match.start(), ignored_spans) is not None:
+                continue
+            target = match.group("using") or match.group("typedef")
+        return target is not None and names_library_template(
+            target.strip(), METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATE_RE
+        )
+
     def _builtin_member_receiver_template_references(
         self, code: str
     ) -> Tuple[List[Tuple[int, int]], List[int]]:

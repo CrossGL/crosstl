@@ -27,6 +27,17 @@ SPIR-V output decorates every struct type's members with their ``Offset`` (SPIR-
 the members of a block, of the structs it holds at any depth and of the ``T`` of a ``ConstantBuffer<T>`` or an array
 of them at the bytes they declare (:mod:`..codegen.spirv_placed_blocks`), and refuses a placement its layout rules
 reject with its own typed diagnostic.
+
+No generator reproduces placements in storage: every one declares the element struct of a storage buffer
+(``StructuredBuffer<S>``, ``buffer S* b``, a ``device S*`` parameter) and the struct of a buffer block
+(``S b @glsl_buffer_block(std430)``) by the buffer's rules alone, so HLSL ``[[vk::offset(16)]]`` on a structured-buffer
+member, or GLSL ``layout(offset = 16)`` in a buffer block, was read 12 bytes early on every target. For every target
+but CrossGL, :func:`refuse_unplaced_member_offsets` raises :class:`MemberPlacementError` when a storage struct's
+placements, at any depth, move a scalar of one element, or of the element after it, from where the buffer's rules
+put it: its ``@ buffer_layout``, else its ``@ glsl_buffer_block`` layout, else std430 (ADR 0005). An HLSL structured
+buffer aligns every value to its scalar and packs arrays and structs without padding (D3D11.3 functional
+specification section 5.3.7), which are the scalar block layout's rules (GL_EXT_scalar_block_layout), so its
+placements are measured under those.
 """
 
 from __future__ import annotations
@@ -40,6 +51,7 @@ from ..codegen.buffer_member_layout import (
 from ..codegen.glsl_block_layout import (
     GLSL_BLOCK_LAYOUTS,
     METAL_LAYOUT,
+    SCALAR_BLOCK_LAYOUT,
     STD140_LAYOUT,
     STD430_LAYOUT,
     block_alignment,
@@ -49,17 +61,23 @@ from ..codegen.glsl_block_layout import (
     member_explicit_alignment,
 )
 from ..codegen.glsl_hlsl_cbuffer import layout_scalar_offsets
-from ..codegen.hlsl_buffer_layout import HLSL_CBUFFER_LAYOUT, HlslLayoutError
+from ..codegen.hlsl_buffer_layout import (
+    HLSL_CBUFFER_LAYOUT,
+    HLSL_STRUCTURED_LAYOUT,
+    HlslLayoutError,
+    array_type,
+)
 from ..codegen.push_constant_blocks import is_push_constant
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .constant_buffer_layouts import TARGET_LAYOUTS
 from .constant_buffers import constant_buffer_element
-from .hub_types import iter_structs
+from .hub_types import iter_functions, iter_structs
 
 __all__ = [
     "ConstantBufferArrayLayoutError",
     "MemberPlacementError",
     "refuse_unplaced_member_offsets",
+    "refuse_unplaced_storage_member_offsets",
 ]
 
 METAL_TARGETS = frozenset({"metal"})
@@ -67,6 +85,17 @@ SLANG_TARGETS = frozenset({"slang"})
 SPIRV_TARGETS = frozenset({"vulkan", "spirv"})
 # Declared layouts the Metal generator plans, placing explicit offsets with padding and packed storage.
 METAL_PLANNED_LAYOUTS = frozenset({HLSL_CBUFFER_LAYOUT, *GLSL_BLOCK_LAYOUTS})
+# Targets that keep every member placement as written.
+KEEPING_TARGETS = frozenset({"cgl", "crossgl"})
+_STRUCTURED_BUFFERS = frozenset(
+    {
+        "StructuredBuffer",
+        "RWStructuredBuffer",
+        "AppendStructuredBuffer",
+        "ConsumeStructuredBuffer",
+        "RasterizerOrderedStructuredBuffer",
+    }
+)
 
 
 class MemberPlacementError(TranslationDiagnostic):
@@ -141,6 +170,32 @@ class _Structs:
             return True
         return placed != plain
 
+    def storage_placements_move(self, name, members, layout, block):
+        """Whether the placements in a storage struct put a scalar where ``layout`` alone would not.
+
+        An element of a buffer is compared with the element after it, so a placement that changes the stride
+        counts; a buffer block's struct is one value. A trailing runtime-sized array is measured by its first
+        element.
+        """
+        try:
+            offsets = []
+            for placed in (True, False):
+                value = crossgl_struct_layout_type(
+                    name,
+                    [
+                        (item[0], _sized(item[1]), *item[2:])
+                        for item in self.tuples(members, placed)
+                    ],
+                    lambda inner, placed=placed: self.members(inner, placed),
+                    (name,),
+                )
+                if not block:
+                    value = array_type(value, 2)
+                offsets.append(layout_scalar_offsets(value, layout))
+        except HlslLayoutError:
+            return True
+        return offsets[0] != offsets[1]
+
     def nested_placements_move(self, name, members, layout):
         """Whether placements inside the structs ``members`` hold put a scalar where ``layout`` alone would not.
 
@@ -209,6 +264,13 @@ def _struct_name(type_node):
     if isinstance(type_node, A.NamedType) and not type_node.generic_args:
         return type_node.name
     return None
+
+
+def _sized(type_node):
+    """A runtime-sized array as an array of one element, which places its start like the array."""
+    if isinstance(type_node, A.ArrayType) and type_node.size is None:
+        return A.ArrayType(type_node.element_type, 1)
+    return type_node
 
 
 def _refuse(target, name, reason):
@@ -329,6 +391,90 @@ def _check_elements(structs, program, target, native, skip):
             )
 
 
+def _names(items):
+    return {str(item).lower() for item in items or []}
+
+
+def _storage_element(declaration):
+    """``(type, is_block)`` of the value a storage declaration holds: the element of a buffer, or the struct of
+    a buffer block or ``device`` reference; ``None`` for any other declaration."""
+    type_node = getattr(declaration, "var_type", None) or getattr(
+        declaration, "param_type", None
+    )
+    qualifiers = _names(getattr(declaration, "qualifiers", None))
+    attributes = _names(
+        getattr(attribute, "name", "")
+        for attribute in getattr(declaration, "attributes", None) or []
+    )
+    if isinstance(type_node, A.ArrayType) and type_node.size is None:
+        return (type_node.element_type, False) if "buffer" in qualifiers else None
+    while isinstance(type_node, A.ArrayType):
+        type_node = type_node.element_type
+    if isinstance(type_node, (A.PointerType, A.ReferenceType)):
+        space = str(getattr(type_node, "address_space", None) or "").lower()
+        if "buffer" not in qualifiers and space != "device":
+            return None
+        if isinstance(type_node, A.PointerType):
+            return type_node.pointee_type, False
+        return type_node.referenced_type, True
+    if not isinstance(type_node, A.NamedType):
+        return None
+    if type_node.generic_args:
+        if type_node.name in _STRUCTURED_BUFFERS and len(type_node.generic_args) == 1:
+            return type_node.generic_args[0], False
+        return None
+    if "glsl_buffer_block" in attributes or "buffer" in qualifiers:
+        return type_node, True
+    return None
+
+
+def _storage_layout(declaration):
+    """The layout a storage declaration's elements are laid out by."""
+    attributes = getattr(declaration, "attributes", None) or []
+    layout = declared_buffer_layout(attributes)
+    for attribute in attributes:
+        if layout is not None:
+            break
+        if str(getattr(attribute, "name", "")).lower() == "glsl_buffer_block":
+            for argument in getattr(attribute, "arguments", None) or []:
+                layout = str(getattr(argument, "name", argument)).strip().lower()
+                break
+    return layout or STD430_LAYOUT
+
+
+def _storage_declarations(program):
+    yield from _variables(program)
+    for function in iter_functions(program):
+        yield from getattr(function, "parameters", None) or []
+
+
+def _check_storage_elements(structs, program, target):
+    """Refuse a storage buffer or buffer block whose struct carries placements that move a scalar."""
+    checked = set()
+    for declaration in _storage_declarations(program):
+        found = _storage_element(declaration)
+        if found is None:
+            continue
+        element, block = found
+        name = _struct_name(element)
+        struct = structs.structs.get(name) if name is not None else None
+        if struct is None or not structs.holds_placements(struct.members):
+            continue
+        layout = _storage_layout(declaration)
+        if (name, layout, block) in checked:
+            continue
+        checked.add((name, layout, block))
+        # A structured buffer places its elements like a scalar block, and a GLSL block by its own layout.
+        rules = SCALAR_BLOCK_LAYOUT if layout == HLSL_STRUCTURED_LAYOUT else layout
+        if structs.storage_placements_move(name, struct.members, rules, block):
+            raise MemberPlacementError(
+                f"storage buffer '{getattr(declaration, 'name', '')}': the members of struct '{name}' carry "
+                f"@offset or @align that place them where the {layout} layout does not, and {target} output "
+                f"declares '{name}' by that layout without them",
+                target=target,
+            )
+
+
 _SLANGC_MOVES_OFFSET = "slangc moves such a [[vk::offset]] to that alignment"
 
 
@@ -424,12 +570,28 @@ def _check_slang(structs, program, target):
     )
 
 
+def refuse_unplaced_storage_member_offsets(program, target) -> None:
+    """Raise :class:`MemberPlacementError` for placements in a storage struct, which no target reproduces.
+
+    :func:`.structured_layouts.legalize_structured_layouts` calls this before it stores buffers as words, at
+    offsets its own planner computes without placements; :func:`refuse_unplaced_member_offsets` calls it for the
+    buffers every generator declares.
+    """
+    target = str(target or "").lower()
+    if target in KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    _check_storage_elements(_Structs(program), program, target)
+
+
 def refuse_unplaced_member_offsets(program, target) -> None:
     """Raise :class:`MemberPlacementError` for member placements the target's declarations would drop."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode):
         return
+    if target in KEEPING_TARGETS:
+        return
     structs = _Structs(program)
+    _check_storage_elements(structs, program, target)
     if target in METAL_TARGETS:
         native = (METAL_LAYOUT,)
         # Metal output plans push-constant blocks and buffers with their push-constant layout, and the structs a

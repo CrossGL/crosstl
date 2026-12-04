@@ -1,0 +1,1 @@
+The README and the package's Documentation link on PyPI point to the documentation sources in this repository and to the language pages that CI writes from each coverage run. docs.crossgl.net still serves a copy of the translator pages from May 2026 (#5292).

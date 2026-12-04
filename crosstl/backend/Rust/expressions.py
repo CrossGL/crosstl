@@ -401,6 +401,7 @@ class RustExpressionMixin:
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
                 func_name = self.map_function(expr.name)
+                self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:
                 func_name = self.generate_expression(expr.name)

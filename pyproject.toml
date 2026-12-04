@@ -28,7 +28,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://crossgl.net/"
-Documentation = "https://docs.crossgl.net/products/crossgl-translator/index.html"
+Documentation = "https://github.com/CrossGL/crosstl/tree/main/docs/source"
 Source = "https://github.com/CrossGL/crosstl"
 Issues = "https://github.com/CrossGL/crosstl/issues"
 Changelog = "https://github.com/CrossGL/crosstl/blob/main/CHANGELOG.md"
