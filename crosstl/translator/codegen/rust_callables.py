@@ -742,6 +742,8 @@ class RustCallableMixin:
         return self.normalize_typed_expression_value(arg, generated_arg, param_type)
 
     def user_function_param_type(self, func_name, index):
+        # ``bump<vec2>`` names the parameters of ``bump``.
+        func_name = self.rust_user_function_of_call(func_name) or func_name
         param_types = self.user_function_param_types.get(func_name, [])
         return param_types[index] if index < len(param_types) else None
 
