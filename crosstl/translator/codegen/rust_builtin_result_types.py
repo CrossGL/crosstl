@@ -111,6 +111,10 @@ class RustBuiltinResultTypeMixin:
         if mapped_name == "buffer_consume" and arg_types:
             return self.buffer_element_result_type(arg_types[0])
 
+        if mapped_name == "buffer_dimensions" and len(arg_types) == 1:
+            # The word count of a storage slice (RustGpuSliceLengthMixin.generate_rust_gpu_buffer_word_count).
+            return "uint"
+
         if mapped_name in {
             "image_store",
             "image_store_sample",
