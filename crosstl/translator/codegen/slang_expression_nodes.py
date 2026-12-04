@@ -44,7 +44,13 @@ class SlangExpressionNodeMixin:
         matrix_access = self.hlsl_matrix_orientation.subscript(array_expr, index_expr)
         if matrix_access is not None:
             return matrix_access
-        index = self.format_array_access_index(index_expr)
+        # The index is not the element either: a float target does not make the index a float.
+        previous_expected_type = self.current_expression_expected_type
+        self.current_expression_expected_type = None
+        try:
+            index = self.format_array_access_index(index_expr)
+        finally:
+            self.current_expression_expected_type = previous_expected_type
         if (
             isinstance(array_expr, IdentifierNode)
             and array_expr.name == HIT_TRIANGLE_VERTEX_POSITIONS

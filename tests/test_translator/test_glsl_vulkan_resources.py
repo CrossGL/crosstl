@@ -124,6 +124,19 @@ FRAGMENT = """shader Web {
 }
 """
 
+# Metal passes a kernel's textures and sampler as entry parameters, which the host binds like module resources.
+METAL_ENTRY = """#include <metal_stdlib>
+using namespace metal;
+
+kernel void probe(device float* fin [[buffer(0)]], device float* outp [[buffer(1)]],
+                  uint3 id [[thread_position_in_grid]], texture2d<float> texa [[texture(0)]],
+                  texture2d<float> texb [[texture(1)]], sampler smp [[sampler(0)]]) {
+    uint i = id.x;
+    outp[i] = texa.sample(smp, float2(fin[i], 0.5), level(0.0)).x
+        + texb.sample(smp, float2(fin[i], 0.5), level(0.0)).y;
+}
+"""
+
 VULKAN_GLSL = """#version 460
 #extension GL_EXT_nonuniform_qualifier : require
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -302,6 +315,25 @@ def test_vulkan_glsl_round_trips_its_separate_resources(tmp_path):
         int(value) for value in re.findall(r"OpDecorate %\w+ Binding (\d+)", assembly)
     )
     assert bindings == [0, 1, 3, 4, 5, 6]
+
+
+def test_entry_parameter_textures_stay_separate_for_vulkan(tmp_path):
+    glsl = translate(tmp_path, METAL_ENTRY, "probe.metal")
+    # Vulkan gives the textures and the sampler set 0 bindings past the buffers'; OpenGL keeps texture units 0 and 1.
+    assert (
+        "#ifdef VULKAN\nlayout(binding = 2) uniform texture2D texa;\n#else\n"
+        "layout(binding = 0) uniform sampler2D texa;\n#endif\n"
+    ) in glsl
+    assert "#ifdef VULKAN\nlayout(binding = 4) uniform sampler smp;\n#endif\n" in glsl
+    assert "textureLod(CROSSGL_SAMPLED(sampler2D(texa, smp), texa)," in glsl
+    assert "textureLod(CROSSGL_SAMPLED(sampler2D(texb, smp), texb)," in glsl
+    assembly = compile_both(tmp_path, glsl)
+    assert re.search(r"= OpTypeSampler$", assembly, re.M)
+    assert assembly.count("OpSampledImage") == 2
+    bindings = sorted(
+        int(value) for value in re.findall(r"OpDecorate %\w+ Binding (\d+)", assembly)
+    )
+    assert bindings == [0, 1, 2, 3, 4]
 
 
 def test_webgl_and_versions_without_bindings_keep_one_form(tmp_path):

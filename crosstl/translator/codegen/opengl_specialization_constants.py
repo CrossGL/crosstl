@@ -44,6 +44,23 @@ from .stage_utils import (
 )
 
 
+def refuse_specialization_constant_parameter(parameter):
+    """Refuse a stage entry parameter marked ``@constant_id(n)``.
+
+    GLSL declares a specialization constant at global scope with its default value,
+    ``layout(constant_id = n) const T name = default;`` (GL_KHR_vulkan_glsl), and the CrossGL form is the matching
+    global ``const T name @constant_id(n) = default;``. An entry parameter carries no default, so the generator
+    cannot declare it, and it must not drop it and leave its reads undeclared.
+    """
+    for attribute in getattr(parameter, "attributes", None) or []:
+        if str(getattr(attribute, "name", "")).lower() == "constant_id":
+            raise OpenGLRefusal(
+                f"OpenGL specialization constant '{getattr(parameter, 'name', '?')}' is a stage entry "
+                "parameter; GLSL declares one at global scope with its default value, the CrossGL global "
+                "'const T name @constant_id(n) = default;'"
+            )
+
+
 class OpenGLSpecializationConstantMixin:
     """Specialization constant members of ``GLSLCodeGen``."""
 
@@ -1195,6 +1212,7 @@ class OpenGLSpecializationConstantMixin:
         )
         for _entry_id, stage_name, func in stage_entry_records:
             for parameter in getattr(func, "parameters", getattr(func, "params", [])):
+                refuse_specialization_constant_parameter(parameter)
                 explicit_value_type = self.stage_entry_constant_value_parameter_type(
                     parameter
                 )

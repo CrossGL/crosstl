@@ -92,7 +92,11 @@ _GUARD = "#ifdef VULKAN\n"
 
 
 def _type_of(node):
-    return getattr(node, "var_type", None) or getattr(node, "vtype", None)
+    return (
+        getattr(node, "var_type", None)
+        or getattr(node, "vtype", None)
+        or getattr(node, "param_type", None)
+    )
 
 
 def _base_name(type_node):
@@ -103,10 +107,17 @@ def _base_name(type_node):
 
 
 def _roots(ast):
-    """The module and stage-scope variable declarations of ``ast``, in declaration order."""
+    """The module and stage-scope variable declarations of ``ast`` and its stage entry parameters, in order.
+
+    The host binds a stage entry point's texture and sampler parameters, as Metal and rust-gpu declare them, like
+    module resources, and GLSL output declares them as module uniforms.
+    """
     nodes = list(getattr(ast, "global_variables", None) or [])
     for stage in (getattr(ast, "stages", None) or {}).values():
         nodes.extend(getattr(stage, "local_variables", None) or [])
+    for stage in (getattr(ast, "stages", None) or {}).values():
+        entry = getattr(stage, "entry_point", None)
+        nodes.extend(getattr(entry, "parameters", None) or [])
     return [node for node in nodes if isinstance(getattr(node, "name", None), str)]
 
 

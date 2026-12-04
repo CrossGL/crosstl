@@ -16,6 +16,7 @@ from ..templates.aggregates import FAMILY as AGGREGATES
 from ..templates.bindings import CROSSGL as BINDINGS
 from ..templates.blocks import CROSSGL as BLOCKS_CROSSGL
 from ..templates.booleans import CROSSGL as BOOLEANS_CROSSGL
+from ..templates.builtin_helpers import in_helper
 from ..templates.columns import CROSSGL as COLUMNS_CROSSGL
 from ..templates.components import CROSSGL as COMPONENTS
 from ..templates.draws import CROSSGL as DRAWS
@@ -397,6 +398,7 @@ CONSTRUCTS: dict[str, Template] = {
         )
     ),
 }
+CONSTRUCTS |= in_helper(CONSTRUCTS, "crossgl")
 
 # The CrossGL probes of one language's constructs that differ from :data:`CONSTRUCTS`, as ``{language: {name:
 # template}}``. Direct3D rounds a float converted to a 16-bit float toward zero, where CrossGL rounds it to nearest, so

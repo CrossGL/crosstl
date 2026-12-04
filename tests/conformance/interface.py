@@ -2,7 +2,8 @@
 
 Every conformance kernel reads storage buffers at slots 0 through n-1 and writes one at slot n, in the binding
 namespace of its language: ``[[buffer(n)]]`` in Metal, ``register(tN)``/``register(uN)`` in HLSL, ``binding = N``
-in GLSL and ``Binding N`` in descriptor set 0 in SPIR-V.
+in GLSL and ``Binding N`` in descriptor set 0 in SPIR-V. A case whose source fixes another ABI, such as a kernel
+whose output parameter precedes its inputs, gives the ordered slots of its inputs and output instead.
 
 A case may also give the host one constants block, which it uploads byte for byte in the source's layout. The
 artifact declares it as a ``constant``-address-space reference argument in Metal, a ``cbuffer`` or
@@ -68,12 +69,38 @@ def _parameter_list(text, start):
     return text[start : index - 1]
 
 
-def _slots(found, what, input_count):
-    slots = sorted(found)
-    expected = list(range(input_count + 1))
-    if slots != expected:
-        raise InterfaceChanged(f"Expected {what} slots {expected}, found {slots}")
-    return tuple(expected)
+def _slots(found, what, slots):
+    """``slots``, the inputs' and the output's, when the artifact declares exactly those storage slots."""
+    if sorted(found) != sorted(slots):
+        raise InterfaceChanged(
+            f"Expected {what} slots {sorted(slots)}, found {sorted(found)}"
+        )
+    return tuple(slots)
+
+
+def _ordered_slots(input_count, slots):
+    """The storage slots of the inputs, in order, followed by the output's."""
+    if (
+        not isinstance(input_count, int)
+        or isinstance(input_count, bool)
+        or input_count < 1
+    ):
+        raise InterfaceChanged("Expected a positive input-buffer count")
+    if slots is None:
+        return tuple(range(input_count + 1))
+    slots = tuple(slots)
+    if (
+        len(slots) != input_count + 1
+        or len(set(slots)) != len(slots)
+        or not all(
+            isinstance(slot, int) and not isinstance(slot, bool) and slot >= 0
+            for slot in slots
+        )
+    ):
+        raise InterfaceChanged(
+            f"Expected {input_count + 1} distinct non-negative storage slots, found {slots}"
+        )
+    return slots
 
 
 def _split_parameters(text):
@@ -101,7 +128,7 @@ def _constants(found, expected, what):
     return found[0]
 
 
-def _metal(text, group, constants, input_count):
+def _metal(text, group, constants, slots):
     entry = _single(ENTRY_PATTERNS["metal"], text)
     from . import metal_textures
 
@@ -126,14 +153,14 @@ def _metal(text, group, constants, input_count):
         else:
             storage.append(slot)
     block = _constants(blocks, constants, "Metal constant buffers")
-    if block is not None and block["slot"] in range(input_count + 1):
+    if block is not None and block["slot"] in slots:
         raise InterfaceChanged(
             "The Metal constants block shares a storage-buffer index"
         )
     return {
         "entry": entry.group(1),
         "group": group,
-        "bindings": _slots(storage, "Metal buffer", input_count),
+        "bindings": _slots(storage, "Metal buffer", slots),
         "constants": block,
         **metal_textures.resources(textures),
     }
@@ -181,7 +208,7 @@ def _hlsl_constant_buffers(text):
     return blocks
 
 
-def _hlsl(text, group, constants, input_count):
+def _hlsl(text, group, constants, slots):
     entry = _single(ENTRY_PATTERNS["hlsl"], text)
     from . import directx_resources
 
@@ -193,7 +220,7 @@ def _hlsl(text, group, constants, input_count):
     ):
         raise InterfaceChanged(f"Unexpected HLSL registers: {registers}")
     # The kernel's other resources bind as :mod:`.directx_resources` describes.
-    buffers, extras = directx_resources.split(declared, input_count)
+    buffers, extras = directx_resources.split(declared, slots)
     resources = {}
     for slot, record in buffers.items():
         kind, register, name = record["type"], record["register"], record["name"]
@@ -209,10 +236,10 @@ def _hlsl(text, group, constants, input_count):
             "kind": "structured" if kind.endswith("StructuredBuffer") else "raw",
             "stride": _hlsl_stride(element, text) if element else 0,
         }
-    bindings = _slots(list(resources), "HLSL register", input_count)
-    # The inputs take slots 0 through n-1 and the output, which the shader writes, the UAV u<n>.
-    if resources[input_count]["register"] != f"u{input_count}":
-        raise InterfaceChanged(f"The output buffer must be the UAV u{input_count}")
+    bindings = _slots(list(resources), "HLSL register", slots)
+    # The output, which the shader writes, is the UAV of the last slot.
+    if resources[slots[-1]]["register"] != f"u{slots[-1]}":
+        raise InterfaceChanged(f"The output buffer must be the UAV u{slots[-1]}")
     found = {
         "entry": entry.group(4),
         "group": tuple(int(entry.group(i)) for i in (1, 2, 3)),
@@ -225,12 +252,31 @@ def _hlsl(text, group, constants, input_count):
     return found
 
 
-def _glsl(text, _group, constants, input_count):
-    layout = _single(ENTRY_PATTERNS["glsl"], text).group(1)
-    size = {
-        axis: int(value)
-        for axis, value in re.findall(r"local_size_([xyz])\s*=\s*(\d+)", layout)
-    }
+def _glsl_group(text):
+    """The work-group size of a GLSL compute shader's ``local_size`` input layouts.
+
+    GLSL 4.60 section 4.4.1.1 allows the local size to be declared more than once in a shader when every
+    declaration sets the same size; a generator repeats it so that a helper above ``main`` can read
+    ``gl_WorkGroupSize``. Consistent redeclarations describe one entry point; differing ones are refused.
+    """
+    sizes = set()
+    for found in re.finditer(ENTRY_PATTERNS["glsl"], text):
+        size = {
+            axis: int(value)
+            for axis, value in re.findall(
+                r"local_size_([xyz])\s*=\s*(\d+)", found.group(1)
+            )
+        }
+        sizes.add(tuple(size.get(axis, 1) for axis in "xyz"))
+    if len(sizes) != 1:
+        raise InterfaceChanged(
+            f"Expected one compute entry point, found {len(sizes)} local sizes"
+        )
+    return sizes.pop()
+
+
+def _glsl(text, _group, constants, storage):
+    size = dict(zip("xyz", _glsl_group(text)))
     blocks = re.findall(r"layout\s*\(([^)]*)\)\s*(?:\w+\s+)*buffer\b", text)
     slots = []
     for qualifiers in blocks:
@@ -258,7 +304,7 @@ def _glsl(text, _group, constants, input_count):
     return {
         "entry": "main",
         "group": (size.get("x", 1), size.get("y", 1), size.get("z", 1)),
-        "bindings": _slots(slots, "GLSL storage binding", input_count),
+        "bindings": _slots(slots, "GLSL storage binding", storage),
         "constants": _constants(uniform_blocks, constants, "GLSL uniform blocks"),
         **glsl_resources.resources(opaque, text),
     }
@@ -285,7 +331,7 @@ def _spirv_constant_blocks(text):
     return found
 
 
-def _spirv(text, _group, constants, input_count):
+def _spirv(text, _group, constants, slots):
     entry = _single(ENTRY_PATTERNS["spirv"], text)
     size = re.search(
         r"OpExecutionMode\s+%\S+\s+LocalSize\s+(\d+)\s+(\d+)\s+(\d+)", text
@@ -314,7 +360,7 @@ def _spirv(text, _group, constants, input_count):
         "bindings": _slots(
             [int(value) for name, value in bound if name not in uniform],
             "SPIR-V binding",
-            input_count,
+            slots,
         ),
         "constants": _constants(blocks, constants, "SPIR-V constant blocks"),
     }
@@ -323,23 +369,21 @@ def _spirv(text, _group, constants, input_count):
 DISCOVER = {"metal": _metal, "hlsl": _hlsl, "glsl": _glsl, "spirv": _spirv}
 
 
-def interface(path, target, source_group, constants=False, *, input_count=1):
+def interface(
+    path, target, source_group, constants=False, *, input_count=1, slots=None
+):
     """Entry point, one-dimensional workgroup size, ordered storage slots and constants block of an artifact.
 
     ``input_count`` storage inputs occupy slots 0 through n-1, followed by the output at slot n; HLSL's are the
-    registers of those numbers.
+    registers of those numbers. ``slots``, when given, are instead the ``input_count + 1`` distinct slots of the
+    inputs, in order, and of the output, and the result's ``bindings`` keep that order.
 
     ``constants`` says whether the case gives the host a constants block; the result's ``constants`` is then the
     block's ``slot`` (``None`` for push constants) and ``kind`` (``uniform`` or ``push``), and ``None`` otherwise.
     """
-    if (
-        not isinstance(input_count, int)
-        or isinstance(input_count, bool)
-        or input_count < 1
-    ):
-        raise InterfaceChanged("Expected a positive input-buffer count")
+    slots = _ordered_slots(input_count, slots)
     text = _strip_comments(Path(path).read_text())
-    found = DISCOVER[target](text, (source_group, 1, 1), constants, input_count)
+    found = DISCOVER[target](text, (source_group, 1, 1), constants, slots)
     block = found["constants"]
     if target == "spirv" and block is not None and block["slot"] in found["bindings"]:
         raise InterfaceChanged(
