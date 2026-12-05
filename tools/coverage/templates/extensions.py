@@ -4,12 +4,16 @@ from extensions.
 Each probe is the fragment probe of the language's module with one built-in added: it reads the fragment's barycentric
 coordinates, its shading rate or the index of the view it renders into the colour it writes, or writes a stencil
 reference next to the colour. GLSL uses ``gl_BaryCoordEXT`` (GL_EXT_fragment_shader_barycentric),
-``gl_ShadingRateEXT`` (GL_EXT_fragment_shading_rate), ``gl_ViewIndex`` (GL_EXT_multiview) and ``gl_FragStencilRefARB``
-(GL_ARB_shader_stencil_export). HLSL and Slang use the ``SV_Barycentrics``, ``SV_ShadingRate``, ``SV_ViewID`` and
+``gl_ShadingRateEXT`` (GL_EXT_fragment_shading_rate), ``gl_ViewID_OVR`` (GL_OVR_multiview2) and
+``gl_FragStencilRefARB`` (GL_ARB_shader_stencil_export). GLSL, GLSL ES 3.20 and WebGL's GLSL ES 3.00 read the view
+index through GL_OVR_multiview2, the multiview extension the Khronos registry (``xml/gl.xml``) lists for OpenGL and
+OpenGL ES, so an OpenGL or OpenGL ES driver can compile and link each native probe; glslang lowers ``gl_ViewID_OVR``
+to the same ``BuiltIn ViewIndex`` and ``MultiView`` capability as GL_EXT_multiview's ``gl_ViewIndex``, which Mesa's
+OpenGL drivers do not take. HLSL and Slang use the ``SV_Barycentrics``, ``SV_ShadingRate``, ``SV_ViewID`` and
 ``SV_StencilRef`` semantics. Metal uses the ``[[barycentric_coord]]`` and ``[[stencil]]`` attributes and renders views
 through vertex amplification, whose ``[[amplification_id]]`` names the view. Rust uses the ``bary_coord``,
-``view_index`` and ``frag_stencil_ref_ext`` attributes, and GLSL ES 3.00 reads ``gl_ViewID_OVR`` (OVR_multiview2).
-CrossGL uses the GLSL names as member semantics.
+``view_index`` and ``frag_stencil_ref_ext`` attributes. CrossGL uses the GLSL names as member semantics, and
+``gl_ViewIndex`` for the view index.
 
 Metal has no shading-rate input and rust-gpu no shading-rate built-in. WGSL has none of the four built-ins, and GLSL
 ES 3.00 only the view index. The kernel languages have no fragment stage.
@@ -34,8 +38,8 @@ _GLSL_PARTS = {
         "color = vec4(uv, float(gl_ShadingRateEXT), 1.0);",
     ),
     "view-index": (
-        "GL_EXT_multiview",
-        "color = vec4(uv, float(gl_ViewIndex), 1.0);",
+        "GL_OVR_multiview2",
+        "color = vec4(uv, float(gl_ViewID_OVR), 1.0);",
     ),
     "stencil-export": (
         "GL_ARB_shader_stencil_export",
