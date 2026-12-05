@@ -312,6 +312,9 @@ def test_vulkan_passes_all_storage_files_and_constants(tmp_path, monkeypatch, co
         if block:
             prefix = "push" if block["kind"] == "push" else f"{count + 1}:uniform"
             assert seen[-1][-1] == f"{prefix}:{tmp_path / native.CONSTANTS}"
+    # A constants block in another descriptor set names the set before the binding.
+    native.execute_vulkan(dict(job, constants={"slot": 2, "set": 3, "kind": "uniform"}))
+    assert seen[-1][-1] == f"3.2:uniform:{tmp_path / native.CONSTANTS}"
 
 
 def test_opengl_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
