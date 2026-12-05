@@ -63,6 +63,7 @@ from .hlsl_entry_arguments import (
     drop_other_entry_arguments,
     separate_entry_argument_names,
 )
+from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
@@ -626,6 +627,7 @@ class DirectXProgramOptionMixin:
         ast = legalize_hlsl_keyword_names(ast)
         ast = rename_hlsl_intrinsic_functions(ast)
         ast = lower_hlsl_builtin_input_members(ast)
+        ast = lower_hlsl_fragment_interlocks(ast)
         lower_relational_builtins(ast)
         select_narrowing_constructor_components(ast)
         return merge_adjacent_hlsl_barriers(
