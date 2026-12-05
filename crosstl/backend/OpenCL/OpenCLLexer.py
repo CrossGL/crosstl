@@ -6,6 +6,7 @@ from typing import Dict, List, Optional
 from crosstl.backend.HIP.HipLexer import SKIP_TOKENS
 from crosstl.backend.HIP.HipLexer import TOKENS as HIP_TOKENS
 from crosstl.backend.HIP.HipLexer import Token
+from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.refusals import OpenCLSyntaxError
 
 from .preprocessor import OpenCLPreprocessor
@@ -170,6 +171,7 @@ class OpenCLLexer:
         self.reserved_keywords = KEYWORDS
         self.line = 1
         self.column = 1
+        self.file_path = file_path
 
     def _unwrap_cpp_raw_opencl_literal(self, code: str) -> str:
         match = re.search(r'R"([^\s()\\]{0,16})\(', code)
@@ -231,8 +233,13 @@ class OpenCLLexer:
         while pos < self._length:
             token = self._next_token(pos)
             if token is None:
+                lines = self.code.splitlines()
                 raise OpenCLSyntaxError(
-                    f"Illegal character '{self.code[pos]}' at position {pos}"
+                    f"Illegal character '{self.code[pos]}'",
+                    span=SourceSpan(self.file_path, self.line, self.column),
+                    source_line=(
+                        lines[self.line - 1] if self.line <= len(lines) else None
+                    ),
                 )
             new_pos, token_type, text = token
 
@@ -270,11 +277,11 @@ class OpenCLLexer:
         return None
 
 
-def parse_opencl_code(code: str):
+def parse_opencl_code(code: str, file_path=None):
     """Parse OpenCL source text and return the backend AST."""
     from .OpenCLParser import OpenCLParser
 
     lexer = OpenCLLexer(code)
     tokens = lexer.tokenize()
-    parser = OpenCLParser(tokens)
+    parser = OpenCLParser(tokens, file_path=file_path, source=code)
     return parser.parse()

@@ -253,7 +253,7 @@ class HipControlFlowMixin:
                 ordered_cases.append(case)
             elif self.match("DEFAULT"):
                 if seen_default:
-                    raise self.syntax_error("duplicate default label in switch")
+                    self.error("duplicate default label in switch")
                 seen_default = True
                 self.advance()
                 self.consume("COLON")

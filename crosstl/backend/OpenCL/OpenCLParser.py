@@ -228,8 +228,8 @@ class OpenCLParser(HipParser):
         "SEMICOLON",
     }
 
-    def __init__(self, tokens):
-        super().__init__(tokens)
+    def __init__(self, tokens, file_path=None, source=None):
+        super().__init__(tokens, file_path=file_path, source=source)
         self.opencl_type_alias_targets = {}
 
     def reject_disallowed_local_memory_space(self, qualifiers, name):
