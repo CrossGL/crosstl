@@ -99,6 +99,19 @@ class SpirvFunctionPhaseMixin:
             self.classify_spirv_function_parameter(signature, source_param_index, param)
         return has_mesh_output_parameters, signature
 
+    def default_entry_return_semantic(self, execution_model, return_type):
+        """``gl_Position`` for a vertex or tessellation-evaluation entry whose result is a ``vec4`` without a semantic.
+
+        GLSL, HLSL, Metal and Slang output read that result as the position (a Metal vertex function's ``float4``
+        result is its position, and the Metal importer writes no semantic for it), so SPIR-V output writes it to
+        ``BuiltIn Position`` rather than to a user output at location 0.
+        """
+        if execution_model not in {"Vertex", "TessellationEvaluation"}:
+            return None
+        if getattr(getattr(return_type, "type", None), "base_type", None) != "v4float":
+            return None
+        return "gl_Position"
+
     def register_spirv_function(
         self,
         function_node,
