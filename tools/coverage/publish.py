@@ -58,15 +58,22 @@ def _executed_cell(row: dict) -> str:
     from the output rows."""
     if row["language"] == ir.LANGUAGE:
         return ""
+    linked = (
+        f"{row['linked']} linked in {row['linker']}"
+        if row.get("linker")
+        else ("0 linked" if "linked" in row else "")
+    )
     if row.get("executes") is False:
-        return "compile-only"
+        return linked or "compile-only"
     if "executed" not in row:
         return "not run"
     if len(row.get("executions", {})) > 1:
-        return ", ".join(f"{n} on {name}" for name, n in row["executions"].items())
-    if row.get("runtime"):
-        return f"{row['executed']} on {row['runtime']}"
-    return str(row["executed"])
+        ran = ", ".join(f"{n} on {name}" for name, n in row["executions"].items())
+    elif row.get("runtime"):
+        ran = f"{row['executed']} on {row['runtime']}"
+    else:
+        ran = str(row["executed"])
+    return f"{ran}; {linked}" if linked else ran
 
 
 def _table(report: dict) -> list[str]:
@@ -168,7 +175,10 @@ def _executed() -> list[str]:
         "also run as HLSL on Direct3D 12 WARP, and a row that ran on more than one runtime counts its probes per "
         "runtime; a probe that diverges on either is wrong. The "
         "harness has no runtime for the language of a compile-only row, so the reference tool alone decides its "
-        "score; 0 means that no supported probe of the row could run.",
+        "score; 0 means that no supported probe of the row could run. A linked count is of the GLSL graphics probes "
+        "and of every GLSL ES and WebGL probe whose native probe and translation Mesa's llvmpipe compiled and linked, "
+        "each stage alone as a separable program, in an OpenGL 4.5 or OpenGL ES 3.2 context; a translation the driver "
+        "rejects or cannot link where the native probe links is wrong.",
         "",
     ]
 

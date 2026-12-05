@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from . import chart, decorations, execution, ir, placeholders, publish
+from . import chart, decorations, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, ROUND_TRIPS, kept_folder
 
@@ -350,8 +350,16 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
             f"{rejects}."
         )
     first = features[0]
-    executed = execution.found(first.get("detail") or "")
-    if executed:
+    linked = linking.found(first.get("detail") or "")
+    executed = linked or execution.found(first.get("detail") or "")
+    if linked:
+        probe = "CrossGL probe" if direction == "output" else "probe"
+        native = f"native {chart.name(language)} probe"
+        what = (
+            f"CrossTL translates the generated {probe} and {tool} accepts the result, but Mesa's OpenGL driver "
+            f"rejects it or cannot link it, where it links the {native}."
+        )
+    elif executed:
         probe = "CrossGL probe" if direction == "output" else "probe"
         native = f"native {chart.name(language)} probe"
         ran = (first.get("detail") or "").partition("\n")[0]

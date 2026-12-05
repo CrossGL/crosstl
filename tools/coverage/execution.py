@@ -123,6 +123,9 @@ _GROUP_VOTE = re.compile(
 _COUNTER_OPS = re.compile(
     r"\b(atomicCounter(?:Add|Subtract|Min|Max|And|Or|Xor|Exchange|CompSwap))(?=\s*\()"
 )
+# Its vertex shader draw parameters came from ARB_shader_draw_parameters, which llvmpipe implements and which also names
+# them with an ARB suffix.
+_DRAW_PARAMETERS = re.compile(r"\b(gl_DrawID|gl_BaseVertex|gl_BaseInstance)\b")
 # lavapipe drops a conversion of a 32-bit float to 16 bits that is converted straight back, so a native probe that
 # rounds through a 16-bit float writes its unrounded input there. Probes whose SPIR-V declares a 16-bit float keep
 # their validation result on every Vulkan runtime, so a verdict does not depend on the runtime that ran it.
@@ -237,7 +240,11 @@ def executable(result: Result) -> bool:
     inputs the two modules bind there (:func:`bound_inputs`) instead of the names in the sources. A translation need
     not keep the probe's names: SPIR-V names a storage buffer after its variable, which glslang leaves unnamed.
     """
-    if result.outcome != "supported" or len(result.sources) != 2:
+    if (
+        result.outcome != "supported"
+        or len(result.sources) != 2
+        or result.feature.stage != "compute"
+    ):
         return False
     native = input_buffers(result.sources[0])
     if not native or not set(_SCALAR_INPUTS.values()).issuperset(native):
@@ -272,6 +279,7 @@ def runnable(language: str, source: str) -> str:
     for functions, extension in (
         (_GROUP_VOTE, "GL_ARB_shader_group_vote"),
         (_COUNTER_OPS, "GL_ARB_shader_atomic_counter_ops"),
+        (_DRAW_PARAMETERS, "GL_ARB_shader_draw_parameters"),
     ):
         if functions.search(source):
             version += f"\n#extension {extension} : require"

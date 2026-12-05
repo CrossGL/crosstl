@@ -336,8 +336,11 @@ class Result:
     # for a row's result, whose translation is in the feature's own language.
     into: str = ""
     # Why :mod:`.execution` did not run a supported compute probe on the runtime it selected, starting with
-    # ``on <runtime>``; empty when the probe ran, or when no runtime was there to run it.
+    # ``on <runtime>``; empty when the probe ran, or when no runtime was there to run it. For a probe :mod:`.linking`
+    # links, why it did not link.
     unrun: str = ""
+    # The OpenGL or OpenGL ES context :mod:`.linking` linked the native probe and the translation in, when it did.
+    linked: str = ""
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:
