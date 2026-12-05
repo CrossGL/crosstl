@@ -45,7 +45,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
-from .rewrite import call, child_slots, clone, get_child, set_child
+from .rewrite import call, child_slot_list, clone, get_child, set_child
 
 __all__ = [
     "SPIRV_SOURCES",
@@ -102,7 +102,7 @@ def _parents(program):
     stack = [program]
     while stack:
         node = stack.pop()
-        for field, key in child_slots(node):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if id(child) not in parents:
                 parents[id(child)] = (node, field, key)
@@ -126,7 +126,7 @@ def _walk(node):
         elif isinstance(item, A.ASTNode) and id(item) not in seen:
             seen.add(id(item))
             yield item
-            stack.extend(get_child(item, f, k) for f, k in child_slots(item))
+            stack.extend(get_child(item, f, k) for f, k in child_slot_list(item))
 
 
 def _declared_names(program):
@@ -394,7 +394,7 @@ class StorageBlockNormalizer:
                     return True
             if isinstance(node, A.IdentifierNode) and node.name == name:
                 return True
-            stack.extend(get_child(node, f, k) for f, k in child_slots(node))
+            stack.extend(get_child(node, f, k) for f, k in child_slot_list(node))
             for field in ("structs", "local_structs", "global_variables"):
                 stack.extend(getattr(node, field, None) or [])
         return False

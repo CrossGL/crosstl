@@ -365,6 +365,11 @@ class RustExpressionMixin:
                 constructor = self.format_path_constructor_call(expr.name, expr.args)
                 if constructor is not None:
                     return constructor
+                float_constant = self.format_float_trait_constant_call(
+                    self.resolve_imported_module_path(expr.name), expr.args
+                )
+                if float_constant is not None:
+                    return float_constant
                 arg_values = [self.generate_expression(arg) for arg in expr.args]
                 associated_call = self.format_associated_impl_function_call(
                     expr.name,
@@ -396,6 +401,7 @@ class RustExpressionMixin:
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
                 func_name = self.map_function(expr.name)
+                self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:
                 func_name = self.generate_expression(expr.name)
@@ -403,6 +409,9 @@ class RustExpressionMixin:
             return f"{func_name}({args})"
         elif isinstance(expr, MemberAccessNode):
             obj = self.generate_expression(expr.object)
+            axis = self.format_glam_matrix_axis(expr.object, obj, expr.member)
+            if axis is not None:
+                return axis
             member_name = self.resolve_member_access_name(obj, expr.member)
             return f"{obj}.{member_name}"
         elif isinstance(expr, AwaitNode):

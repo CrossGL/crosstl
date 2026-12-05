@@ -8,6 +8,7 @@ from ..ast import (
 )
 from ..refusals import SlangRefusal
 from .array_utils import split_array_type_suffix
+from .slang_atomic_fences import slang_atomic_fence_call
 from .slang_core_functions import SLANG_CORE_FUNCTION_RENAMES
 from .slang_cull_distance import slang_cull_distance_argument
 from .slang_exact_lookups import (
@@ -281,13 +282,15 @@ class SlangExpressionPartsMixin:
         )
         if call is None:
             return None
-        return f"{call};"
+        return f"{call};" if call else ""
 
     def generate_slang_synchronization_call(
         self, callee, args, statement_context=False
     ):
         if not isinstance(callee, str) or callee in self.user_function_names:
             return None
+        if callee == "atomicThreadFence":
+            return slang_atomic_fence_call(self, list(args or []), statement_context)
 
         intrinsic = self.slang_synchronization_intrinsic_name(callee)
         if intrinsic is None:

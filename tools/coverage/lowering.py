@@ -74,6 +74,19 @@ DEBUG_INFO = {"slang": ("-g2",)}
 # The flags that make a compiler keep the resources a shader declares but never reads, so its SPIR-V keeps the
 # bindings the source gives them. glslang and naga keep them without one.
 KEEP_BINDINGS = {"hlsl": ("-fspv-preserve-bindings",), "slang": ("-preserve-params",)}
+# The flag that lowers HLSL with Direct3D's memory layout rather than Vulkan's: a structured buffer's elements are
+# packed as Direct3D packs them, so a float3 element takes 12 bytes where Vulkan's std430 rules give it 16, and a
+# constant buffer's members are packed into Direct3D's 16-byte registers (DXC, docs/SPIR-V.rst, "Memory layout
+# rules"). Such a module needs Vulkan's scalar block layout, which it declares with :data:`SCALAR_LAYOUT`.
+DX_LAYOUT = {"hlsl": ("-fvk-use-dx-layout",)}
+# How a module says that its blocks rely on Vulkan's scalar block layout, as glslang writes it for
+# GL_EXT_scalar_block_layout; the conformance harness validates such a module with spirv-val --scalar-block-layout.
+SCALAR_LAYOUT = 'OpSourceExtension "GL_EXT_scalar_block_layout"'
+# The first debug or annotation instruction of a disassembled module, before which a source extension may go.
+_DEBUG_OR_ANNOTATION = re.compile(
+    r"^[ \t]*(?:%\S+ = )?Op(?:String|Source\w*|Name|MemberName|ModuleProcessed|Decorate\w*|MemberDecorate\w*)\b",
+    re.M,
+)
 # The flags that let glslang lower OpenGL GLSL, whose stage inputs and outputs may have no location, for Vulkan.
 AUTO_LOCATIONS = {"glsl": ("--auto-map-locations",)}
 # GLSL for Vulkan has no gl_VertexID or gl_InstanceID: it names the vertex and instance index gl_VertexIndex and
@@ -105,13 +118,15 @@ def lower(
     keep_bindings: bool = False,
     auto_locations: bool = False,
     debug: bool = True,
+    dx_layout: bool = False,
 ) -> tuple[str, str]:
     """Compile a probe to SPIR-V and disassemble it: ``(assembly, "")`` on success, ``("", log)`` if not.
 
     ``raw_ids`` numbers every id instead of naming it after its debug name, so assemblies compare by instruction.
     ``keep_bindings`` keeps the resources the probe never reads (:data:`KEEP_BINDINGS`), ``auto_locations``
-    numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), and ``debug`` adds the
-    compiler's debug information (:data:`DEBUG_INFO`). GLSL is lowered with the Vulkan names of its vertex and
+    numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), ``debug`` adds the
+    compiler's debug information (:data:`DEBUG_INFO`), and ``dx_layout`` lays HLSL's resources out as Direct3D does
+    (:data:`DX_LAYOUT`). GLSL is lowered with the Vulkan names of its vertex and
     instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). Call only when
     :func:`can_lower` is true.
     """
@@ -141,6 +156,9 @@ def lower(
             filled += AUTO_LOCATIONS.get(language, ())
         if debug:
             filled += DEBUG_INFO.get(language, ())
+        relaxed = dx_layout and language in DX_LAYOUT
+        if relaxed:
+            filled += DX_LAYOUT[language]
         compiler = (
             rustgpu.command(rustgpu.target(stage))
             if tool == "rust-gpu"
@@ -165,7 +183,19 @@ def lower(
             return "", f"spirv-dis timed out after {TIMEOUT} s"
         if result.returncode != 0:
             return "", result.stderr.strip()[-2000:]
-        return result.stdout, ""
+        return (with_scalar_layout(result.stdout) if relaxed else result.stdout), ""
+
+
+def with_scalar_layout(assembly: str) -> str:
+    """``assembly`` declaring that its blocks rely on the scalar block layout (:data:`SCALAR_LAYOUT`).
+
+    The declaration is a debug instruction, so it goes before the module's first debug or annotation instruction.
+    """
+    if SCALAR_LAYOUT in assembly:
+        return assembly
+    found = _DEBUG_OR_ANNOTATION.search(assembly)
+    at = found.start() if found else len(assembly)
+    return f"{assembly[:at]}{SCALAR_LAYOUT}\n{assembly[at:]}"
 
 
 _CAPABILITY = re.compile(r"^[ \t]*OpCapability (\w+)[ \t]*\n", re.M)

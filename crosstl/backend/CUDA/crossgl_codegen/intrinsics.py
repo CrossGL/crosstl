@@ -8,6 +8,7 @@ from ..CudaAst import UnaryOpNode
 from ..directed_rounding import directed_rounding_call, refuse_directed_rounding
 from ..float_classification import format_float_classification_intrinsic
 from ..function_templates import generic_call_name
+from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
 from ..sizeof_operands import sizeof_type_operand
 
@@ -67,6 +68,7 @@ class CudaImportIntrinsicMixin:
         cooperative_call = self.format_cooperative_group_call(node)
         if cooperative_call is not None:
             return cooperative_call
+        node = self.without_group_arguments(node) or node
 
         raw_name = node.name if isinstance(node.name, str) else self.visit(node.name)
         runtime_expression = self.format_cuda_runtime_inline_expression(node)
@@ -96,6 +98,9 @@ class CudaImportIntrinsicMixin:
         classification = format_float_classification_intrinsic(raw_name, args)
         if classification is not None:
             return classification
+        half_intrinsic = format_half_intrinsic(self, raw_name, node.args, args, "CUDA")
+        if half_intrinsic is not None:
+            return half_intrinsic
         if raw_name == "sizeof" and len(args) == 1 and isinstance(node.args[0], str):
             # The type operand of ``sizeof(let)`` names the struct as its declaration does.
             args = [

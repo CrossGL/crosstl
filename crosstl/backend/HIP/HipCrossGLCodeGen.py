@@ -4,6 +4,8 @@ import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
+from ..common_ast import InitializerListNode
+from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
@@ -18,11 +20,13 @@ from ..CUDA.function_templates import (
     generic_prefix,
     template_parameters,
 )
+from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
+from ..CUDA.unreferenced_functions import drop_unreferenced_functions
 from ..import_refusals import HipImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -122,6 +126,7 @@ class HipToCrossGLConverter(
     HipExpressionMixin,
     HipStatementMixin,
     HipTypeConversionMixin,
+    CompoundLiteralMixin,
     HipUnionLayoutMixin,
     ImportRefusalMixin,
 ):
@@ -613,6 +618,7 @@ class HipToCrossGLConverter(
         self.global_surface_variable_types = {}
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = None
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
         self.device_property_source_scopes = [{}]
@@ -656,6 +662,7 @@ class HipToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        drop_unreferenced_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
@@ -692,6 +699,9 @@ class HipToCrossGLConverter(
         )
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = GroupParameters(
+            ast_node, self.cooperative_group_metadata_from_type
+        )
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
         self.device_property_source_scopes = [{}]
@@ -1315,9 +1325,15 @@ class HipToCrossGLConverter(
             self.integer_constants.declare(parameter.name)
         try:
             params = []
+            group_parameters = (
+                self.group_parameters.dropped(node) if self.group_parameters else {}
+            )
 
             if hasattr(node, "params") and node.params:
                 for index, param in enumerate(node.params):
+                    if index in group_parameters:
+                        # A block or tile handle: the body reads it from the invocation built-ins.
+                        continue
                     param_name = (
                         param.get("name", "param")
                         if isinstance(param, dict)
@@ -1381,6 +1397,16 @@ class HipToCrossGLConverter(
                 for param in node.params:
                     self.register_unique_ptr_parameter(param)
                     self.register_cooperative_group_parameter(param)
+                for index, metadata in group_parameters.items():
+                    param = node.params[index]
+                    self.register_cooperative_group_name(
+                        (
+                            param.get("name", "")
+                            if isinstance(param, dict)
+                            else param.name
+                        ),
+                        metadata,
+                    )
             if hasattr(node, "body") and node.body:
                 try:
                     self.function_body_depth += 1
@@ -1843,19 +1869,23 @@ class HipToCrossGLConverter(
                 return self.format_thread_block_size_expression()
             if member_name == "thread_index":
                 return "gl_LocalInvocationID"
-            if member_name == "dim_threads":
+            # group_dim() is the legacy name of dim_threads(); group_index() is blockIdx.
+            if member_name in {"dim_threads", "group_dim"}:
                 return "gl_WorkGroupSize"
+            if member_name == "group_index":
+                return "gl_WorkGroupID"
 
         if group_kind == "thread_block_tile" and not args:
             tile_size = group_metadata.get("tile_size")
             if member_name in {"size", "num_threads"} and tile_size:
                 return tile_size
-            if (
-                member_name == "thread_rank"
-                and tile_size
-                and group_metadata.get("parent_kind") == "thread_block"
-            ):
+            if member_name == "thread_rank" and tile_in_block(group_metadata):
                 return f"(gl_LocalInvocationIndex % {tile_size})"
+            meta_group = tile_meta_group(
+                group_metadata, member_name, self.format_thread_block_size_expression()
+            )
+            if meta_group is not None:
+                return meta_group
 
         if group_kind == "thread_block_tile" and member_name in {
             "shfl",
@@ -2101,8 +2131,24 @@ class HipToCrossGLConverter(
             node.expression, node.target_type, "explicit conversion"
         )
         target_type = self.convert_hip_type_to_crossgl(node.target_type)
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_hip_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        return self.record_definition_from_type(type_name)
+
+    def compound_literal_member_type(self, record, member):
+        return self.resolve_record_member_type_alias(getattr(member, "vtype", ""))
+
+    def compound_literal_expression_record(self, expression):
+        if isinstance(expression, InitializerListNode):
+            return None
+        return self.infer_record_expression_definition(expression)
 
     def convert_hip_type_to_crossgl(self, hip_type):
         """Map a HIP type name to the closest CrossGL type name."""

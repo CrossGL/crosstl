@@ -9,6 +9,7 @@ from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_members import import_array_member_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
 from ..instance_static_members import render_instance_static_struct_member
 from ..matrix_columns import MetalMatrixColumnsError, matrix_columns_object
@@ -23,8 +24,11 @@ from ..MetalAst import (
     TernaryOpNode,
     VariableNode,
 )
+from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
+from ..portable_builtins import render_portable_builtin_call
 from ..quad_lane_moves import render_quad_lane_move
+from ..simdgroup_lane_queries import generate_simdgroup_lane_query
 from ..sparse_color import METAL_SPARSE_TEXTURE_METHODS, import_sparse_color_member
 from ..static_member_calls import (
     refuse_dependent_member_call,
@@ -228,6 +232,9 @@ class MetalExpressionMixin:
         )
         if cooperative_matrix_call is not None:
             return cooperative_matrix_call
+        lane_query = generate_simdgroup_lane_query(self, expr)
+        if lane_query is not None:
+            return lane_query
         constructor_arguments = expr.args
         if (
             getattr(expr, "is_braced_constructor", False)
@@ -447,6 +454,11 @@ class MetalExpressionMixin:
             )
             if quad_call is not None:
                 return quad_call
+            portable_call = render_portable_builtin_call(
+                self, materialized_name, function_name, expr, rendered
+            )
+            if portable_call is not None:
+                return portable_call
             args = ", ".join(rendered)
         if metal_fast_math_operation(materialized_name) == function_name:
             # CrossGL keeps the namespace for the Metal backend; its parser
@@ -486,6 +498,9 @@ class MetalExpressionMixin:
         sparse_member = import_sparse_color_member(self, expr, is_main)
         if sparse_member is not None:
             return sparse_member
+        array_member = import_array_member_call(self, expr, is_main)
+        if array_member is not None:
+            return array_member
         wide_vector = self.wide_vector_expression_info(expr.object)
         if wide_vector is not None:
             raise MetalWideVectorLoweringError(
@@ -637,6 +652,7 @@ class MetalExpressionMixin:
         index = self.generate_expression(expr.index, is_main)
         if wide_vector is not None:
             return f"{array}.lanes[{index}]"
+        index = mark_non_uniform_resource_index(self, expr.array, expr.index, index)
         return f"{array}[{index}]"
 
     def generate_unary_expression(self, expr, is_main=False):

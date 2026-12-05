@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from demos.integrations.mlx import ci_leg_guard
+
 ROOT = Path(__file__).resolve().parents[4]
 WORKFLOW = ROOT / ".github" / "workflows" / "demo-project-testing.yml"
 ACTION_REF = "./demos/integrations/mlx/actions/upload-evidence"
@@ -179,8 +181,13 @@ def test_mlx_artifact_names_are_unique_per_leg():
     owners = {}
     for job_name, job, step in _upload_steps(_workflow()):
         allowed = set(re.findall(r"runner\.os == '(\w+)'", str(step.get("if", ""))))
+        runner = str(job["runs-on"])
+        if runner == ci_leg_guard.leg_runner(job_name):
+            # A selected leg runs on its matrix runner; an unselected one skips
+            # every upload.
+            runner = "${{ matrix.os }}"
         for leg in _matrix_legs(job):
-            runs_on = _render(str(job["runs-on"]), leg, "")
+            runs_on = _render(runner, leg, "")
             runner_os = _runner_os(runs_on)
             if allowed and runner_os not in allowed:
                 continue

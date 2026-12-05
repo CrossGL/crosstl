@@ -73,9 +73,10 @@ shader main {
 }
 """
 
-# CUDA and HIP declare only __global__ kernels: they refuse the graphics stages of
-# SMOKE_SHADER and ADVANCED_SMOKE_SHADER and are smoke-tested with a kernel.
-KERNEL_ONLY_BACKENDS = frozenset({"cuda", "hip"})
+# CUDA and HIP declare only __global__ kernels, and OpenCL C only __kernel functions:
+# they refuse the graphics stages of SMOKE_SHADER and ADVANCED_SMOKE_SHADER and are
+# smoke-tested with a kernel.
+KERNEL_ONLY_BACKENDS = frozenset({"cuda", "hip", "opencl"})
 
 KERNEL_SMOKE_SHADER = """
 shader main {
@@ -639,11 +640,18 @@ def test_backend_codegen_smoke(backend):
 # Backends that refuse ADVANCED_SMOKE_SHADER's call through a Metal visible
 # function table: Vulkan SPIR-V has no function pointers (SPV_INTEL_function_pointers
 # requires the Kernel execution model).
-# HLSL, GLSL, CUDA, HIP and Mojo have no function tables, so `visible_function_table vft;` must not be copied into their output.
+# HLSL, GLSL, CUDA, HIP, Mojo and WGSL have no function tables, so `visible_function_table vft;` must not be copied into their output.
 ADVANCED_SMOKE_REFUSALS = {
     "vulkan": (SPIRVBuiltinLoweringError, "no function pointers"),
     # rust-gpu has no function tables or indirect command buffers: the calls through them are refused by name.
     "rust": (LoweringRefused, r"'vft\[0\]' has no rust-gpu lowering"),
+    # OpenCL C has no function pointers, so a function table has no spelling there.
+    "opencl": (LoweringRefused, "visible_function_table has no OpenCL C spelling"),
+    # Slang has no function tables either; its output refuses the foreign type by name instead of copying it.
+    "slang": (
+        LoweringRefused,
+        "the built-in type 'visible_function_table' of another language has no Slang spelling",
+    ),
     **{
         backend: (
             LoweringRefused,
@@ -656,6 +664,7 @@ ADVANCED_SMOKE_REFUSALS = {
             ("cuda", "CUDA"),
             ("hip", "HIP"),
             ("mojo", "Mojo"),
+            ("wgsl", "WGSL"),
         )
     },
 }

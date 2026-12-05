@@ -10,6 +10,7 @@ from ..CudaAst import (
     InitializerListNode,
     UnaryOpNode,
 )
+from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
 from ..parameter_defaults import merge_declared_defaults
 from ..reference_parameters import ReferenceParameters
@@ -219,11 +220,7 @@ class CudaImportDeclarationMixin:
                 self.emit(
                     f"// cooperative_groups thread_block {node.name} maps to the current workgroup"
                 )
-            elif (
-                group_kind == "thread_block_tile"
-                and cooperative_group.get("tile_size")
-                and cooperative_group.get("parent_kind") == "thread_block"
-            ):
+            elif group_kind == "thread_block_tile" and tile_in_block(cooperative_group):
                 self.emit(
                     f"// cooperative_groups thread_block_tile<{cooperative_group['tile_size']}> "
                     f"{node.name} maps to a tiled partition of the current workgroup"

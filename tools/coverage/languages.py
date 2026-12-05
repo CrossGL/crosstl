@@ -4,6 +4,8 @@ CrossGL in :mod:`.crossgl`."""
 
 from __future__ import annotations
 
+import re
+
 from .crossgl import DIALECT as CROSSGL
 from .crossgl import ES_DIALECT as CROSSGL_ES
 from .dialect import UNIFORM_ARRAY_LENGTH, Buffer, Dialect, ProbeError, uniform_read
@@ -269,6 +271,23 @@ class WGSL(Dialect):
 
     def buffer_element(self, kind: Type, atomic: bool) -> str:
         return f"atomic<{self.type(kind)}>" if atomic else self.type(kind)
+
+    # The predeclared structures frexp, modf and atomicCompareExchangeWeak return (WGSL sections 17.5.18, 17.5.31
+    # and 17.8.7), as :mod:`.features.wgsl` names them. A probe keeps the fraction frexp and modf compute, which the
+    # other languages' functions return; an atomic probe keeps the buffer element and drops the structure.
+    _RESULTS = re.compile(
+        r"__(frexp|modf|atomic_compare_exchange)_result(?:_vec([2-4]))?_(f32|i32|u32)"
+    )
+
+    def reading(self, opaque: str) -> tuple[Type, str] | None:
+        structure = self._RESULTS.fullmatch(opaque)
+        if not structure:
+            return None
+        function, width, scalar = structure.groups()
+        scalars = {spelling: name for name, spelling in self._SCALARS.items()}
+        kind = Type(scalars[scalar], (int(width),) if width else ())
+        member = "old_value" if function == "atomic_compare_exchange" else "fract"
+        return kind, f"{{}}.{member}"
 
     def enable(self, extension: str) -> list[str]:
         lines = [f"enable {extension};"]

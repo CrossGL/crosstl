@@ -5,7 +5,9 @@ forbids it locally:
 
 - CUDA and HIP ``__fadd_rn``, ``__fsub_rn``, ``__fmul_rn`` and their binary64 forms ``__dadd_rn``, ``__dsub_rn``
   and ``__dmul_rn`` are "never merged into a single multiply-add instruction" (CUDA Math API, single and double
-  precision intrinsics; HIP documents the same intrinsics).
+  precision intrinsics; HIP documents the same intrinsics), and the half and bfloat16 forms ``__hadd_rn``,
+  ``__hsub_rn``, ``__hmul_rn`` and their ``half2`` forms "prevent floating-point contractions" (CUDA Math API,
+  half and bfloat16 precision intrinsics).
 - ``#pragma OPENCL FP_CONTRACT OFF`` (OpenCL C 6.15.2.1) and ``#pragma STDC FP_CONTRACT OFF`` (C11 7.12.2) forbid
   contraction from the pragma to the next ``FP_CONTRACT`` pragma, or to the end of the compound statement that
   contains it.
@@ -35,6 +37,12 @@ NO_CONTRACTION_INTRINSICS = frozenset(
         "__dadd_rn",
         "__dsub_rn",
         "__dmul_rn",
+        "__hadd_rn",
+        "__hsub_rn",
+        "__hmul_rn",
+        "__hadd2_rn",
+        "__hsub2_rn",
+        "__hmul2_rn",
     }
 )
 

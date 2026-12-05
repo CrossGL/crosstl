@@ -41,6 +41,12 @@ _DECLARATION = re.compile(
 )
 _MATCHER = re.compile(r"match\s+(\w+)\s*:\s*(.+)")
 _GENERIC = re.compile(r"(\w+)\s*<(.*)>")
+# The structures frexp, modf and atomicCompareExchangeWeak return, which Tint declares generically
+# (``__frexp_result_vec<N, T>``). A feature names the predeclared structure of its concrete types instead, as WGSL
+# section 17.5 spells it (``__frexp_result_vec3_f32``), so that a probe can read its members.
+_RESULT_STRUCTURE = re.compile(
+    r"__(?:frexp|modf|atomic_compare_exchange)_result(_vec)?"
+)
 
 
 class _Types:
@@ -109,6 +115,13 @@ class _Types:
             if element.opaque or element.scalar != "float":
                 return Type.other(spelling)
             return Type(element.scalar, shape)
+        structure = _RESULT_STRUCTURE.fullmatch(base)
+        if structure and len(arguments) == (2 if structure.group(1) else 1):
+            element = self.type(arguments[-1], order)
+            if element.opaque or element.shape:
+                return Type.other(spelling)
+            width = str(self._size(arguments[0])) if structure.group(1) else ""
+            return Type.other(f"{base}{width}_{_wgsl(element)}")
         return Type.other(spelling)
 
     def param(self, text: str) -> Param:

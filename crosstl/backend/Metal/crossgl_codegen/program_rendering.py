@@ -22,6 +22,7 @@ from ..MetalParser import (
     TypeAliasNode,
     VariableNode,
 )
+from ..portable_builtins import generate_portable_builtin_support_code
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
@@ -50,6 +51,7 @@ class MetalProgramRenderingMixin:
         self.wide_vector_reserved_names = set()
         self.metal_precise_math_helper_names = {}
         self.required_metal_vote_masks = set()
+        self.required_metal_median_types = set()
         self.required_metal_precise_acos_widths = set()
         self.required_metal_precise_asin_widths = set()
         self.required_metal_precise_acosh_widths = set()
@@ -164,6 +166,10 @@ class MetalProgramRenderingMixin:
         self.prepare_alias_template_resolution(ast, typedefs)
         self.prepare_metal_source_overload_transport(ast)
         self.prepare_metal_atomic_fence_transport_constants(ast)
+        # Only fragment functions have helper threads (..portable_builtins).
+        self.metal_program_has_fragment_entry = any(
+            getattr(function, "qualifier", None) == "fragment" for function in functions
+        )
         return typedefs, functions
 
     def render_program_header(
@@ -332,6 +338,13 @@ class MetalProgramRenderingMixin:
                 code += "    };\n\n"
         for struct_node in structs:
             if isinstance(struct_node, StructNode):
+                if getattr(struct_node, "template_parameters", None) and "<" in str(
+                    struct_node.name or ""
+                ):
+                    # A partial specialization such as ``Limits<complex_t<T>>`` has no CrossGL form: CrossGL
+                    # generics never select one, so its generic declaration would only carry dependent
+                    # initializers no target can check.  Each use is materialized from it as a concrete struct.
+                    continue
                 previous_type_resolution_context = self.current_type_resolution_context
                 self.current_type_resolution_context = struct_node
                 is_union = getattr(struct_node, "aggregate_kind", None) == "union"
@@ -673,7 +686,8 @@ class MetalProgramRenderingMixin:
             + self.generate_metal_additive_support_code(indent=1)
             + self.generate_metal_multiplication_support_code(indent=1)
             + self.generate_metal_precise_math_support_code(indent=1)
-            + generate_vote_mask_support_code(self, indent=1),
+            + generate_vote_mask_support_code(self, indent=1)
+            + generate_portable_builtin_support_code(self, indent=1),
             1,
         )
         code = code.replace(

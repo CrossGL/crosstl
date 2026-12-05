@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import TypeScope
-from .rewrite import child_slots, get_child
+from .rewrite import child_slot_list, get_child
 
 __all__ = ["ScopedWalker", "parameter_type", "program_stages"]
 
@@ -79,7 +79,7 @@ class ScopedWalker:
         scoped = isinstance(node, (A.BlockNode, A.ForNode))
         if scoped:
             self.scope.push()
-        for field, key in list(child_slots(node)):
+        for field, key in child_slot_list(node):
             self._walk(get_child(node, field, key))
         if isinstance(node, A.VariableNode):
             self.scope.declare(node.name, node.var_type)

@@ -79,11 +79,18 @@ def _default_bits(value, type_name: str) -> int | None:
 
 def spec_constant_infos(generator, ast) -> dict:
     """An entry-parameter record, keyed by name, for every specialization constant of ``ast``; refuses the rest."""
+    stages = getattr(ast, "stages", None)
+    stage_nodes = [
+        node
+        for stage in (stages.values() if isinstance(stages, dict) else [])
+        for node in getattr(stage, "local_variables", None) or []
+    ]
     nodes = [
         node
         for node in (
             *(getattr(ast, "constants", None) or []),
             *(getattr(ast, "global_variables", None) or []),
+            *stage_nodes,
         )
         if isinstance(node, (ConstantNode, VariableNode))
         and declares_specialization_id(node)
