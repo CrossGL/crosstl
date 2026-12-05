@@ -72,6 +72,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
+from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_match_lowering import RustMatchMixin
 from .rust_memory_atomics import rust_memory_atomic_result_type
 from .rust_narrow_integers import RUST_EXACT_WIDTH_INTEGER_TYPES
@@ -440,6 +441,7 @@ class RustCodeGen(
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
         self.validate_supported_stage_types(ast)
+        split_rust_leading_type_arguments(ast)
         normalize_rust_gpu_buffers(self, ast)
         ast = prepare_rust_gpu_images(self, ast)
         lower_rust_gpu_constant_blocks(self, ast)
