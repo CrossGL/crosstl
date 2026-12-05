@@ -25,7 +25,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from . import execution, ir, lowering, upstream, validators
+from . import execution, ir, linking, lowering, upstream, validators
 from .features import metal
 from .model import DIRECTIONS, OUTCOMES, PAIR, Result, Score
 
@@ -78,21 +78,28 @@ def _sources(languages: list[str]) -> dict[str, dict[str, str]]:
     return dict(sorted(sources.items()))
 
 
-def _execution(executes: bool, group: list[Result], execute: bool) -> dict:
+def _execution(
+    executes: bool, group: list[Result], execute: bool, links: bool = False
+) -> dict:
     """What a row or a cell records about running its probes.
 
     ``executes`` says whether the conformance harness can run the row's language, or the cell's probes and
     translations (:func:`.execution.runs_pair`), at all; a row without a runtime is compile-only. ``executed`` counts
     the probes that ran, 0 included, once ``execute`` asked for them to run, and ``runtime`` names the runtimes they
-    ran on.
+    ran on. ``links`` says whether :mod:`.linking` links the row's probes; ``linked`` then counts those it linked, 0
+    included once ``execute`` asked for it, and ``linker`` names the contexts.
     """
     runtimes = Counter(r.runtime for r in group if r.runtime)
     executed = sum(runtimes.values())
+    # The probes :mod:`.linking` linked in an OpenGL or OpenGL ES context, counted like the executed ones.
+    linkers = Counter(r.linked for r in group if r.linked)
     return {
         "executes": executes,
         **({"executed": executed} if executed or (execute and executes) else {}),
         **({"runtime": ", ".join(sorted(runtimes))} if runtimes else {}),
         **({"executions": dict(sorted(runtimes.items()))} if runtimes else {}),
+        **({"linked": sum(linkers.values())} if linkers or (execute and links) else {}),
+        **({"linker": ", ".join(sorted(linkers))} if linkers else {}),
     }
 
 
@@ -185,7 +192,12 @@ def build(
                     "direction": direction,
                     "offered": True,
                     "validator": validators.TOOLS[language],
-                    **_execution(execution.runs(language), group, execute),
+                    **_execution(
+                        execution.runs(language),
+                        group,
+                        execute,
+                        links=language in linking.CONTEXTS,
+                    ),
                     **_score(group),
                     "features": [
                         {
@@ -195,6 +207,7 @@ def build(
                             "outcome": r.outcome,
                             **({"detail": r.detail} if r.detail else {}),
                             **({"runtime": r.runtime} if r.runtime else {}),
+                            **({"linked": r.linked} if r.linked else {}),
                             **({"unrun": [r.unrun]} if r.unrun else {}),
                             **({"semantic": r.semantic} if r.semantic else {}),
                             **({"expressed": r.expressed} if r.expressed else {}),

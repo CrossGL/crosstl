@@ -30,6 +30,7 @@ from . import (
     features,
     github,
     issues,
+    linking,
     lowering,
     pairs,
     publish,
@@ -84,7 +85,7 @@ def _parser() -> argparse.ArgumentParser:
         "--execute",
         action="store_true",
         help="also run supported compute probes on the conformance harness's runtimes and compare them with the "
-        "native probe",
+        "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(
         "--runtimes",
@@ -319,6 +320,17 @@ def _run(args: argparse.Namespace) -> int:
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
+        # An execution-only report is read only for its runtimes' verdicts, so it links nothing.
+        if not args.execution_only:
+            results, contexts, unlinked = linking.run(results)
+            linked = sum(1 for r in results if r.linked)
+            print(f"linked {linked} probes in {', '.join(contexts) or 'no context'}")
+            if args.strict and unlinked:
+                print(
+                    f"error: no OpenGL context to link the {', '.join(unlinked)} probes in",
+                    file=sys.stderr,
+                )
+                return 2
     data = report.build(
         results,
         languages,

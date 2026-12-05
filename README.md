@@ -16,8 +16,9 @@ CI rebuilds this chart on every push to `main` and every night. Each language ha
 pinned upstream specifications and compiler tables. Every feature gets a probe: CrossTL translates it, and the
 language's reference compiler or validator checks the result. Where CI has a runtime for the language, on a GPU, on
 Mesa's software drivers or on Direct3D 12 WARP, the translated compute probes also run and must compute what the
-native probes compute.
-CI has no runtime for CUDA, HIP, OpenCL C, Mojo, GLSL ES or WebGL, so the chart marks those rows compile-only. The
+native probes compute. The GLSL graphics probes and every GLSL ES and WebGL probe are also linked in Mesa's OpenGL
+and OpenGL ES, and a translation must link wherever the native probe links.
+CI has no runtime for CUDA, HIP, OpenCL C or Mojo, so the chart marks those rows compile-only. The
 score is supported / (supported + refused + wrong). [COVERAGE.md](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md)
 defines each outcome and lists every gap behind each bar.
 

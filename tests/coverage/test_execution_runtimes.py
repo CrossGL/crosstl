@@ -52,6 +52,17 @@ def test_glsl_460_counter_ops_run_through_arb_shader_atomic_counter_ops():
     )
 
 
+def test_glsl_460_draw_parameters_run_through_arb_shader_draw_parameters():
+    source = "#version 460\nvoid main() { int r = gl_DrawID + gl_BaseVertex + gl_BaseInstance + gl_VertexID; }\n"
+    assert execution.runnable("glsl", source) == (
+        "#version 450 core\n#extension GL_ARB_shader_draw_parameters : require\n"
+        "void main() { int r = gl_DrawIDARB + gl_BaseVertexARB + gl_BaseInstanceARB + gl_VertexID; }\n"
+    )
+    # A name already spelled with the suffix keeps it.
+    written = "#version 460\nvoid main() { int r = gl_DrawIDARB; }\n"
+    assert "gl_DrawIDARBARB" not in execution.runnable("glsl", written)
+
+
 def _glsl(declared="#version 460"):
     feature = Feature("glsl", "function", "sin", SIN.signature, crossgl="sin")
     native = probes.build(feature, "glsl").source
