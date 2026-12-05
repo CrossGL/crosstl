@@ -135,6 +135,7 @@ from .glsl_hlsl_resources import GLSLHlslResourceMixin
 from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
+from .glsl_lane_queries import LANE_QUERY, reads_system_input
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
@@ -1224,7 +1225,7 @@ class GLSLCodeGen(
                     records.append((name, node))
                     continue
                 operation = self.glsl_wave_operation_name(name)
-            if operation in self.GLSL_WAVE_INTRINSIC_ARITIES:
+            if operation in self.GLSL_WAVE_INTRINSIC_ARITIES.keys() - {LANE_QUERY}:
                 records.append((operation, node))
         return records
 
@@ -1233,7 +1234,7 @@ class GLSLCodeGen(
         inputs = self.SOFTWARE_SUBGROUP_SYSTEM_INPUTS
         return any(
             self.semantic_from_node(node) in inputs
-            or (isinstance(node, IdentifierNode) and node.name in inputs)
+            or reads_system_input(self, node, inputs)
             for node in self.walk_ast(root)
         )
 

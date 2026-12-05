@@ -19,6 +19,7 @@ from .array_utils import (
 )
 from .directx_values import DirectXMappedOverloadError
 from .enum_utils import sanitize_type_name
+from .hlsl_expression_type_scope import expression_scoped_type_query
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
 from .hlsl_sample_positions import (
     HLSL_SAMPLE_POSITION,
@@ -655,6 +656,7 @@ class DirectXEntryFunctionMixin:
             return 1
         return None
 
+    @expression_scoped_type_query
     @scoped_type_query
     def hlsl_source_expression_type(self, expression):
         if expression is None:
