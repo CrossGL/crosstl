@@ -25,6 +25,7 @@ from ..ast import (
 )
 from ..explicit_specializations import explicit_specializations
 from ..refusals import WGSLRefusal
+from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
 from .enum_utils import (
     generic_type_parts,
     sanitize_type_name,
@@ -143,6 +144,14 @@ class WGSLGenericFunctionSpecializer:
         if not generics:
             return node
         arguments = list(getattr(node, "arguments", None) or [])
+        leading_count = 0
+        if not explicit_args:
+            leading = self._leading_type_arguments(generics, arguments)
+            if leading:
+                # ``bump(vec2, w, w)`` names ``T`` with its first argument; the specialization takes ``(w, w)``.
+                explicit_args = leading
+                leading_count = len(leading)
+                arguments = arguments[leading_count:]
         if not explicit_args and self._concrete_overload_matches(base_name, arguments):
             return node
 
@@ -177,7 +186,41 @@ class WGSLGenericFunctionSpecializer:
         rewritten.function = rewritten_callee
         if hasattr(rewritten, "name"):
             rewritten.name = rewritten_callee
+        if leading_count:
+            rewritten.arguments = arguments
+            rewritten.args = arguments
         return rewritten
+
+    def _leading_type_arguments(self, generics, arguments):
+        """The type names that lead a call such as ``bump(vec2, w, w)``, or ``None``.
+
+        A call may name every type parameter of a generic with its first arguments, as the C-style generators accept
+        (``generic_function_value_arguments``). An argument counts as a type only when it is an identifier that names
+        a type and no value in scope, so ``inc(w, w)`` keeps ``w`` as a value.
+        """
+        for func in generics:
+            count = len(generic_parameter_names(func))
+            parameters = getattr(func, "parameters", None) or []
+            if not count or len(arguments) != len(parameters) + count:
+                continue
+            names = [self._type_argument_name(arg) for arg in arguments[:count]]
+            if all(names):
+                return names
+        return None
+
+    def _type_argument_name(self, argument):
+        if not isinstance(argument, IdentifierNode):
+            return None
+        name = argument.name
+        if not isinstance(name, str) or self.generator.expression_type(argument):
+            return None
+        generator = self.generator
+        known = (
+            name in BUILTIN_TYPE_NAMES
+            or name in (getattr(generator, "_structs_by_name", None) or {})
+            or name in (getattr(generator, "_generic_struct_definitions", None) or {})
+        )
+        return name if known else None
 
     def generate_pending(self):
         """Emit every pending specialization, including ones they request."""

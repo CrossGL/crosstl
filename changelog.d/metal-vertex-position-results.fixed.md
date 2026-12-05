@@ -1,0 +1,1 @@
+Metal input marks the `float4` result of a vertex function, post-tessellation vertex functions included, as the vertex position (MSL 5.2.3.3). SPIR-V output now writes it to the `Position` built-in instead of an output at location 0, and an HLSL domain shader translated from a Metal patch function returns `SV_Position`.

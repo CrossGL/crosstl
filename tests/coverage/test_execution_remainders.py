@@ -94,7 +94,7 @@ def _harness(monkeypatch, native_spirv: str, translated_words):
     monkeypatch.setattr(
         execution,
         "as_spirv",
-        lambda language, source: (
+        lambda language, source, **_: (
             "OpFDiv" if "crosstl_fmod" in source else native_spirv
         ),
     )

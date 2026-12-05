@@ -482,7 +482,14 @@ def test_metal_entry_textures_split_into_opengl_pairs(tmp_path):
 
     assert "uniform sampler2D albedo;" in glsl
     assert "uniform sampler2D albedo_linearSampler;" in glsl
-    assert "texture(albedo_linearSampler, uv)" in glsl
+    # The OpenGL compilation reads the second pair's uniform; a Vulkan one keeps the texture and both samplers.
+    assert (
+        "texture(CROSSGL_SAMPLED(sampler2D(albedo, linearSampler), albedo_linearSampler), uv)"
+        in glsl
+    )
+    assert "uniform texture2D albedo;" in glsl
+    assert "uniform sampler pointSampler;" in glsl
+    assert "uniform sampler linearSampler;" in glsl
     _validate_glsl(glsl)
 
 

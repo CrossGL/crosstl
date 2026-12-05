@@ -249,7 +249,7 @@
         {
           "name": "CrossGLDispatchInfo",
           "kind": "constant-buffer",
-          "binding": 0,
+          "binding": 5,
           "access": "read",
           "sourceName": "generated-dispatch-workgroup-count"
         }
@@ -327,7 +327,7 @@
         {
           "name": "CrossGLDispatchInfo",
           "kind": "constant-buffer",
-          "binding": 0,
+          "binding": 5,
           "access": "read",
           "sourceName": "generated-dispatch-workgroup-count"
         }
@@ -510,7 +510,7 @@
       "inputType": "bfloat16_t",
       "outputType": "bfloat16_t",
       "family": "bfloat16-same-type",
-      "sha256": "05058c1289d1411be4d7714398976459bdd20caedcf4b0c1d512aa0db2dea41a",
+      "sha256": "0f56d639e41e4a1a458ddb5a121775e1e34669624203b7a8efae565f87525ded",
       "sizeBytes": 5396
     },
     {
@@ -521,7 +521,7 @@
       "inputType": "bool",
       "outputType": "bool",
       "family": "boolean-same-type",
-      "sha256": "e39565ef03190a55a3f5879be830313a258d4cc8b9f6acff164e3c8c615a7132",
+      "sha256": "b3780d6b37df95c02c7f3c3a8757a08147387163af1c55fa3ed982556adb4996",
       "sizeBytes": 4737
     },
     {
@@ -2523,7 +2523,7 @@
       "inputType": "bfloat16_t",
       "outputType": "bfloat16_t",
       "family": "bfloat16-same-type",
-      "sha256": "b4961fa6196ffd1e1895799863024f371f09d2eccaa3b41c374fd86fcccb55bd",
+      "sha256": "0d5fb097dafaa41dc1b440833421a3aba553d1caafc57f1afa1b85100107cecd",
       "sizeBytes": 5522
     },
     {
@@ -2534,7 +2534,7 @@
       "inputType": "bool",
       "outputType": "bool",
       "family": "boolean-same-type",
-      "sha256": "1f415e8d32a234d8f6c1eef033e110eae6a2063fe6edd43f0b0c63e655bf6093",
+      "sha256": "35e06d6d66fa8b53b24433c3dad38be1222bfd87cd776c95683f1aa065773da2",
       "sizeBytes": 4863
     },
     {

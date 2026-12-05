@@ -16,6 +16,12 @@ import pytest
 import yaml
 
 from demos.integrations.mlx.ci_conditions import job_condition
+from demos.integrations.mlx.ci_leg_guard import (
+    LEG_SELECTED,
+    leg_environment,
+    leg_runner,
+    unselected,
+)
 from demos.integrations.mlx.tests.upstream_checkouts import (
     KERNEL_TREE,
     fetches,
@@ -172,36 +178,55 @@ def test_pinned_binary_step_selects_every_native_case_without_portable_duplicate
 
 def test_current_attention_runs_in_the_native_jobs_and_retains_evidence():
     workflow = _workflow_texts()["demo-project-testing.yml"]
-    job = yaml.safe_load(workflow)["jobs"]["mlx-metal-porting"]
+    jobs = yaml.safe_load(workflow)["jobs"]
+    job = jobs["mlx-current-gemm-parity"]
     names = [step.get("name") for step in job["steps"]]
-    step = job["steps"][names.index("Prove current MLX attention native execution")]
+    step = job["steps"][names.index("Prove current MLX steel attention native parity")]
     path = "demos/integrations/mlx/tests/kernels/test_current_attention.py"
     assert workflow.count(path) == 1
     assert path in step["run"]
-    assert "if" not in step and "continue-on-error" not in step
-    assert step["env"]["CROSTL_MLX_CURRENT_TARGET"] == (
-        "${{ runner.os == 'Windows' && 'directx' || runner.os == 'Linux' && 'opengl'"
-        " || 'metal' }}"
+    porting = [step.get("name") for step in jobs["mlx-metal-porting"]["steps"]]
+    assert not [name for name in porting if "attention native" in name]
+    # A leg the merge-queue plan did not select skips the proof.
+    assert step["if"] == (
+        "matrix.family == 'steel-attention' && env.MLX_LEG_SELECTED == 'true'"
     )
+    assert "continue-on-error" not in step
+    for target, runner in (
+        ("opengl", "Linux"),
+        ("directx", "Windows"),
+        ("metal", "macOS"),
+    ):
+        assert f"{runner}) export CROSTL_MLX_CURRENT_TARGET={target} ;;" in step["run"]
     assert step["env"]["CROSTL_REQUIRE_MLX_CURRENT_ATTENTION"] == "1"
     assert step["env"]["CROSTL_MLX_CURRENT_ROOT"].endswith("/mlx-current-tree-upstream")
+    assert (
+        step["env"]["CROSTL_MLX_CURRENT_ATTENTION_SHARD_INDEX"] == "${{ matrix.shard }}"
+    )
+    assert step["env"]["CROSTL_MLX_CURRENT_ATTENTION_SHARD_COUNT"] == "3"
     assert step["env"]["EGL_PLATFORM"] == "surfaceless"
     assert step["env"]["LIBGL_ALWAYS_SOFTWARE"] == "1"
     assert step["env"]["PYOPENGL_PLATFORM"] == "egl"
-    # Entries translate in parallel groups; Windows runners take several
-    # minutes for each one.
-    assert "--timeout-seconds 1800" in step["run"]
+    # Each worker translates the entries of its xdist groups once.
     assert "-n auto --dist loadgroup" in step["run"]
-    assert "--junitxml=mlx-attention-results/results.xml" in step["run"]
-    upload = job["steps"][names.index("Upload current MLX attention native evidence")]
-    assert names.index("Upload current MLX attention native evidence") == (
-        names.index("Prove current MLX attention native execution") + 1
-    )
-    assert upload["if"] == "always()"
-    assert upload["with"]["name"] == "mlx-attention-${{ runner.os }}"
-    assert upload["with"]["path"] == "mlx-attention-results"
-    assert upload["with"]["if-no-files-found"] == "error"
-    assert upload["with"]["include-hidden-files"] is True
+    assert "--junitxml=mlx-current-results/${{ matrix.group }}.xml" in step["run"]
+    groups = [
+        item
+        for item in job["strategy"]["matrix"]["include"]
+        if item["family"] == "steel-attention"
+    ]
+    assert groups == [
+        {
+            "group": f"steel-attention-{index}",
+            "family": "steel-attention",
+            "shard": index,
+        }
+        for index in range(3)
+    ]
+    # The job's last step retains every group's results.
+    from tests.ci_helpers import CURRENT_PARITY_UPLOAD
+
+    assert names[-1] == CURRENT_PARITY_UPLOAD
     _assert_workflow_triggers(workflow, path)
 
 
@@ -429,6 +454,7 @@ def test_independent_native_batches_require_setup_not_other_numerical_results():
         "Validate generic vector constructors",
         "Validate mixed-width integer arithmetic",
         "Validate Metal argument inference",
+        "Validate MetalPerformancePrimitives matmul2d lowering",
         "Validate native scalar math",
         "Validate DirectX half conversions",
         "Validate DirectX float atomics",
@@ -991,10 +1017,16 @@ def test_current_tree_native_parity_job_runs_each_family_group_once():
         assert len(part_matrix["os"]) * len(part_matrix["group"]) <= MAX_MATRIX_LEGS
         # Every part runs the same steps on the same runners within one
         # deadline; a step runs only in the groups of its own part. Each part
-        # runs when the plan selects it.
-        for key in ("needs", "env", "runs-on", "timeout-minutes", "steps"):
+        # runs when the plan selects it, and each leg when the plan selects
+        # its group.
+        for key in ("needs", "timeout-minutes", "steps"):
             assert part[key] == job[key], (name, key)
         assert part["if"] == job_condition(name), name
+        assert part["runs-on"] == leg_runner(name), name
+        assert part["env"] == {
+            **job["env"],
+            LEG_SELECTED: leg_environment(name),
+        }, name
         for entry in part_matrix.get("include", []):
             assert entry["group"] in part_matrix["group"], (name, entry)
         assert part["name"].startswith("MLX current-tree ")
@@ -1151,8 +1183,11 @@ def test_current_tree_native_parity_job_runs_each_family_group_once():
         "gemm-segmented-4",
         "gemm-segmented-5",
         "gemm-segmented-6",
+        "steel-attention-0",
+        "steel-attention-1",
+        "steel-attention-2",
     ]
-    assert job["runs-on"] == "${{ matrix.os }}"
+    assert job["runs-on"] == leg_runner(CURRENT_PARITY_JOB)
     assert job["if"] == job_condition(CURRENT_PARITY_JOB)
     assert job["name"] == (
         "MLX current-tree native parity (${{ matrix.os }}, ${{ matrix.group }})"
@@ -1161,7 +1196,9 @@ def test_current_tree_native_parity_job_runs_each_family_group_once():
         job["env"]["MLX_CURRENT_TREE_COMMIT"]
         == porting["env"]["MLX_CURRENT_TREE_COMMIT"]
     )
-    steps = job["steps"]
+    # The job also skips the legs the plan did not select
+    # (test_ci_leg_selection.py); these are the steps a selected leg runs.
+    steps = unselected(CURRENT_PARITY_JOB, job)["steps"]
     names = [step["name"] for step in steps]
     assert len(names) == len(set(names))
     # The setup steps match the porting job's, so a family sees the same
@@ -1910,7 +1947,7 @@ def test_mlx_project_porting_workflow_runs_tracked_porting_harness():
     assert 'directx["bfloat16LoweringEvidence"]' in mlx_porting
     assert "DirectX bfloat16 lowering evidence is incomplete" in mlx_porting
     assert "DirectX workgroup blocker evidence changed" in mlx_porting
-    assert "expected 76 fail-closed DirectX compute entries" in mlx_porting
+    assert "expected no fail-closed DirectX compute entries" in mlx_porting
     assert "LayerNorm dispatch frontier evidence is incomplete" in mlx_porting
     assert "LogSumExp dispatch frontier evidence is incomplete" in mlx_porting
     assert "RMSNorm dispatch frontier evidence is incomplete" in mlx_porting
@@ -1981,7 +2018,9 @@ def test_mlx_project_porting_workflow_runs_tracked_porting_harness():
     assert "expected 8 OpenGL attempted frontier sources" in mlx_porting
     assert "expected 3 OpenGL toolchain frontier sources" in mlx_porting
     assert "OpenGL target-split frontier accounting is incomplete" in mlx_porting
-    assert "OpenGL workgroup blocker evidence changed" in mlx_porting
+    assert "OpenGL dynamic-workgroup evidence changed" in mlx_porting
+    assert "OpenGL dynamic-workgroup source join is incomplete" in mlx_porting
+    assert "MLX_OPENGL_WORKGROUP_BLOCKED_FRONTIER_SOURCES" in mlx_porting
     assert "OpenGL frontier toolchain must validate every emitted source" in (
         mlx_porting
     )

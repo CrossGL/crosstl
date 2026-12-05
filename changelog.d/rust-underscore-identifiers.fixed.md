@@ -1,0 +1,1 @@
+Rust output renames a CrossGL name spelled `_`, such as the SPIR-V importer's name for an anonymous block instance, to `__`, since Rust reads `_` as the wildcard pattern and rejects it in an expression.

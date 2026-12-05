@@ -330,6 +330,9 @@ class SlangImageResourcesMixin:
             "image2DMSArray": "RWTexture2DMSArray",
             "iimage2DMSArray": "RWTexture2DMSArray",
             "uimage2DMSArray": "RWTexture2DMSArray",
+            "imageBuffer": "RWBuffer",
+            "iimageBuffer": "RWBuffer",
+            "uimageBuffer": "RWBuffer",
         }
         texture_type = texture_types.get(base_type)
         declared_texel = (
@@ -428,6 +431,9 @@ class SlangImageResourcesMixin:
             "image2DMSArray",
             "iimage2DMSArray",
             "uimage2DMSArray",
+            "imageBuffer",
+            "iimageBuffer",
+            "uimageBuffer",
         }
 
     def image_resource_type(self, image_arg):
@@ -486,6 +492,9 @@ class SlangImageResourcesMixin:
             "image1D": 1,
             "iimage1D": 1,
             "uimage1D": 1,
+            "imageBuffer": 1,
+            "iimageBuffer": 1,
+            "uimageBuffer": 1,
             "image1DArray": 2,
             "iimage1DArray": 2,
             "uimage1DArray": 2,

@@ -146,7 +146,9 @@ def test_a_cell_whose_lowered_translation_binds_other_inputs_does_not_run(
     monkeypatch, tmp_path
 ):
     modules = {"spirv": _module(("fin",), True), "glsl": _module(("iin",), True)}
-    monkeypatch.setattr(execution, "as_spirv", lambda language, _: modules[language])
+    monkeypatch.setattr(
+        execution, "as_spirv", lambda language, _, **__: modules[language]
+    )
     spirv = Feature("spirv", "function", "Ceil", SIN.signature)
     cell = Result(
         spirv, PAIR, "supported", sources=(modules["spirv"], "glsl"), into="glsl"

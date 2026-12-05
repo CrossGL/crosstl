@@ -178,9 +178,7 @@ def test_cross_of_four_component_vectors_is_refused(tmp_path):
     assert "vec3 and dvec3" in str(error)
 
 
-@pytest.mark.parametrize(
-    "call", ["log10(x)", "sin(x)", "cos(x)", "tan(x)", "radians(x)", "degrees(x)"]
-)
+@pytest.mark.parametrize("call", ["log10(x)", "radians(x)", "degrees(x)"])
 def test_double_operands_of_float_only_functions_are_refused(tmp_path, call):
     with pytest.raises(OpenGLBuiltinOperandError) as caught:
         translate(tmp_path, DOUBLE_CALL.replace("CALL", call))
@@ -191,7 +189,18 @@ def test_double_operands_of_float_only_functions_are_refused(tmp_path, call):
 
 
 @pytest.mark.parametrize(
-    "call", ["acos(x)", "sinh(x)", "asin(x)", "atan2(y, x)", "atan(y, x)", "tanh(x)"]
+    "call",
+    [
+        "acos(x)",
+        "sinh(x)",
+        "asin(x)",
+        "atan2(y, x)",
+        "atan(y, x)",
+        "tanh(x)",
+        "sin(x)",
+        "cos(x)",
+        "tan(x)",
+    ],
 )
 def test_double_operands_of_binary64_helpers_call_the_helpers(tmp_path, call):
     # crosstl/translator/semantics/libm_binary64 computes these in binary64 arithmetic.

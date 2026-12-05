@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 
+from .glsl_es_extensions import NOPERSPECTIVE_EXTENSION
 from .glsl_version_requirements import GLSLRequirement
 
 __all__ = [
@@ -78,6 +79,10 @@ _BUILTIN_VARIABLES = {
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
     "gl_HelperInvocation": {"fragment": (450, 310)},
+    # GL_NV_conservative_raster_underestimation is a desktop extension; glslang declares its variable from 4.30.
+    "gl_FragFullyCoveredNV": {"fragment": (430, None)},
+    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance.
+    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), ("GL_EXT_clip_cull_distance",))},
     "gl_CullDistance": {_ANY_STAGE: (450, None, (), ("GL_EXT_clip_cull_distance",))},
     "gl_InvocationID": {"geometry": (400, 320, _GPU_SHADER5, _ES_GEOMETRY)},
     "gl_BaseVertexARB": {_ANY_STAGE: (440, None)},
@@ -120,8 +125,19 @@ _QUALIFIER_REQUIREMENTS = {
         _GPU_SHADER5,
         ("GL_OES_shader_multisample_interpolation",),
     ),
+    # Every desktop version this generator writes has noperspective; GLSL ES reserves the word (ESSL 3.20 section
+    # 3.8) and only GL_NV_shader_noperspective_interpolation defines it.
+    "noperspective": GLSLRequirement(
+        "the noperspective interpolation qualifier",
+        130,
+        None,
+        (),
+        (NOPERSPECTIVE_EXTENSION,),
+    ),
 }
-_QUALIFIER_USE = re.compile(r"(?:^|[\s(])(precise|sample)\s+(?=[A-Za-z_])")
+_QUALIFIER_USE = re.compile(
+    r"(?:^|[\s(])(precise|sample|noperspective)\s+(?=[A-Za-z_])"
+)
 _LAYOUT_ID_REQUIREMENTS = (
     (
         frozenset({"early_fragment_tests"}),

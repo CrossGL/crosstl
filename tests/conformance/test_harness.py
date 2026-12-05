@@ -379,6 +379,26 @@ RWByteAddressBuffer dst : register(u1, space0);
         )
 
 
+def test_glsl_interface_accepts_only_consistent_local_size_redeclarations(tmp_path):
+    # GLSL 4.60 section 4.4.1.1: the local size may be redeclared when every declaration matches, which lets
+    # a helper above main read gl_WorkGroupSize.
+    head = "#version 450\nlayout(local_size_x = 4, local_size_y = 1, local_size_z = 1) in;\n"
+    blocks = (
+        "layout(std430, binding = 0) readonly buffer In { float a[]; };\n"
+        "layout(std430, binding = 1) buffer Out { float o[]; };\n"
+        "float width() { return float(gl_WorkGroupSize.x); }\n"
+    )
+    repeated = head + blocks + "layout(local_size_x = 4) in;\nvoid main() {}\n"
+    found = interface(write(tmp_path, "a.comp", repeated), "glsl", 4)
+    assert found["group"] == (4, 1, 1)
+    assert found["bindings"] == (0, 1)
+    differing = head + blocks + "layout(local_size_x = 8) in;\nvoid main() {}\n"
+    with pytest.raises(InterfaceChanged, match="found 2 local sizes"):
+        interface(write(tmp_path, "b.comp", differing), "glsl", 4)
+    with pytest.raises(InterfaceChanged, match="found 0 local sizes"):
+        interface(write(tmp_path, "c.comp", blocks + "void main() {}\n"), "glsl", 4)
+
+
 def test_glsl_and_spirv_interfaces_refuse_extra_host_state(tmp_path):
     glsl = """#version 450
 layout(local_size_x = 64) in;

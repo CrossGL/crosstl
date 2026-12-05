@@ -4,6 +4,11 @@ from typing import List
 
 from crosstl.translator.refusals import HipSyntaxError
 
+from ..CUDA.namespace_qualifiers import (
+    refuse_namespace_member_collisions,
+    step_declarations,
+    strip_namespace_qualifiers,
+)
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
 from .parsing.aliases import HipAliasMixin
@@ -441,6 +446,11 @@ class HipParser(
     }
 
     def __init__(self, tokens: List[Token]):
+        # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
+        tokens, self.namespace_scopes = strip_namespace_qualifiers(
+            tokens, kind=lambda token: token.type, value=lambda token: token.value
+        )
+        self.namespace_declarations = []
         self.tokens = tokens
         self.pos = 0
         self.current_token = self.tokens[0] if tokens else None
@@ -451,6 +461,19 @@ class HipParser(
         self.pragma_pack_alignment = None
         self.pragma_pack_stack = []
         self.user_function_names = self.collect_user_function_names()
+
+    def record_namespace_declarations(self, start, stmt):
+        """Note the namespace of each declaration ``stmt``, parsed from token ``start``, declares.
+
+        A namespace block notes its own members, so ``stmt`` is skipped when it is one.
+        """
+        if not stmt or not self.namespace_scopes.has_namespaces:
+            return
+        if start < len(self.tokens) and self.tokens[start].type == "NAMESPACE":
+            return
+        self.namespace_declarations.extend(
+            step_declarations(self.namespace_scopes, start, self.pos, stmt)
+        )
 
     def error(self, message: str):
         token_info = (
@@ -498,13 +521,16 @@ class HipParser(
                 self.advance()
                 continue
 
+            start = self.pos
             stmt = self.parse_statement()
+            self.record_namespace_declarations(start, stmt)
             if stmt:
                 if isinstance(stmt, list):
                     statements.extend(stmt)
                 else:
                     statements.append(stmt)
 
+        refuse_namespace_member_collisions(self.namespace_declarations)
         program = HipProgramNode(statements)
         program.namespace_aliases = dict(self.namespace_aliases)
         return program

@@ -21,6 +21,9 @@ import posixpath
 import re
 from fnmatch import fnmatchcase
 
+import yaml
+
+from demos.integrations.mlx import ci_leg_guard
 from demos.integrations.mlx.ci_conditions import JOBS_OUTPUT
 
 MLX = "demos/integrations/mlx"
@@ -48,12 +51,19 @@ _PATH_WORD = re.compile(r"[\w./-]+")
 _SEPARATOR = re.compile(r"[/._-]")
 _SPACE = re.compile(r"\s")
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]+")
+# A Python string that is one word, without a separator or an extension, such
+# as a kernel family, a step name or the prefix ``entry.removeprefix('arange')``
+# strips, opens no file by itself: code that reads a file joins the word with a
+# directory or an extension, and that join or template names the files.
+_BARE_WORD = re.compile(r"[\w-]+")
+_MODULE_NAME = re.compile(r"[\w.]*")
 _GLOB_CHARACTER = re.compile(r"([*?\[])")
 _GLOB = re.compile(r"[*?\[]")
 # Calls that list a directory, which can read files that no string names.
 _ENUMERATORS = frozenset({"glob", "iterdir", "listdir", "rglob", "scandir", "walk"})
 # Prose documents name files without reading them.
 _PROSE = (".md", ".rst", ".txt")
+_YAML = (".yml", ".yaml")
 _PREFIX_PARTS = frozenset({"", ".", "demos", "integrations", "mlx"})
 
 
@@ -137,9 +147,15 @@ class PathIndex:
         the family contracts and no other file below ``contracts``. A piece
         that spells the demo's own prefix starts the path after it. A template
         without a piece that says something about the path, such as
-        ``f"{name}.json"``, names nothing.
+        ``f"{name}.json"``, names nothing. A template that spells a dotted
+        module of the demo, such as
+        ``f"demos.integrations.mlx.tests.kernels.test_{family}_native_loader"``
+        handed to ``importlib.import_module``, names the modules it can import.
         """
         pieces = [piece for piece in pieces if piece]
+        for start, piece in enumerate(pieces):
+            if MODULE + "." in piece:
+                return self._modules(pieces[start:])
         if not any("/" in piece or self._extension(piece) for piece in pieces):
             return set()
         fixed = []
@@ -154,6 +170,31 @@ class PathIndex:
             return set()
         pattern = "*".join(_GLOB_CHARACTER.sub(r"[\1]", piece) for piece in fixed)
         return {path for path in self.paths if fnmatchcase(path, f"*{pattern}*")}
+
+    def _modules(self, pieces):
+        """Return the modules a formatted dotted name below the demo can import.
+
+        The first piece spells the demo's package; the name ends at the first
+        character a module name cannot hold, such as the space before a
+        command's next argument.
+        """
+        first = pieces[0]
+        names = []
+        for piece in (
+            first[first.index(MODULE + ".") + len(MODULE) + 1 :],
+            *pieces[1:],
+        ):
+            name = _MODULE_NAME.match(piece).group()
+            names.append(name.replace(".", "/"))
+            if name != piece:
+                break
+        pattern = "*".join(names)
+        return {
+            path
+            for path in self.paths
+            if fnmatchcase(path, f"{pattern}*.py")
+            or fnmatchcase(path, f"{pattern}*/__init__.py")
+        }
 
     def _extension(self, piece):
         return any(
@@ -279,7 +320,7 @@ def python_references(path, source, index):
         pieces = _FORMAT_FIELD.split(text)
         if len(pieces) > 1:
             found |= index.template(pieces)
-        else:
+        elif _BARE_WORD.fullmatch(text) is None:
             found |= index.complete(text, folders=DEEP)
     return found
 
@@ -497,6 +538,36 @@ def data_references(text, index):
     return found
 
 
+def yaml_references(text, index):
+    """Return the MLX files that a YAML file, such as a composite action, names.
+
+    Its comments and ``description`` values are prose: an action can describe
+    the test that checks it without running that test. Every other key and
+    string counts, words separated by whitespace included, because a ``run``
+    script names the files it runs. A file that does not parse is read whole.
+    """
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return _named_files(text, index)
+    found = set()
+    stack = [document]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            found |= _named_files(value, index)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key == "description":
+                    continue
+                if isinstance(key, str):
+                    found |= _named_files(key, index)
+                stack.append(item)
+        elif isinstance(value, list):
+            stack.extend(value)
+    return found
+
+
 def _named_files(text, index):
     found = set()
     for token in set(_PATH_WORD.findall(text)):
@@ -552,6 +623,8 @@ class Closure:
                 found = set()
             elif path.endswith(".py"):
                 found = python_references(path, text, self.index)
+            elif path.endswith(_YAML):
+                found = yaml_references(text, self.index)
             else:
                 found = data_references(text, self.index)
             self._edges[path] = frozenset(
@@ -576,13 +649,17 @@ def workflow_legs(workflow):
     A leg is a heavy job, or one group of a heavy job whose matrix has a
     ``group`` axis. A group's definition holds its matrix entry, the steps that
     run for it and the rest of its job, so comparing two definitions shows
-    whether a workflow change can alter what the leg runs.
+    whether a workflow change can alter what the leg runs. A definition leaves
+    out how a grouped job selects its legs (``ci_leg_guard``): that only lets a
+    leg the plan did not select skip its steps, and a selected leg runs the
+    same steps as before.
     """
     legs = {}
     for name, job in (workflow.get("jobs") or {}).items():
         condition = str(job.get("if", "")).strip()
         if condition != HEAVY and JOBS_OUTPUT not in condition:
             continue
+        job = ci_leg_guard.unselected(name, job)
         strategy = job.get("strategy") or {}
         matrix = strategy.get("matrix")
         groups = matrix.get("group") if isinstance(matrix, dict) else None

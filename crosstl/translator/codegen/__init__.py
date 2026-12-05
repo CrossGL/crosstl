@@ -6,6 +6,7 @@ from .GLSL_codegen import GLSLCodeGen
 from .hip_codegen import HipCodeGen
 from .metal_codegen import MetalCodeGen
 from .mojo_codegen import MojoCodeGen
+from .opencl_codegen import OpenCLCodeGen
 from .registry import (
     BackendSpec,
     backend_names,
@@ -80,6 +81,14 @@ register_backend(
         aliases=("mojo",),
         file_extensions=(".mojo",),
         format_backend="mojo",
+    )
+)
+register_backend(
+    BackendSpec(
+        name="opencl",
+        codegen_class=OpenCLCodeGen,
+        aliases=("cl", "opencl-c"),
+        file_extensions=(".cl",),
     )
 )
 register_backend(

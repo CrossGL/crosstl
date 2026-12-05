@@ -529,14 +529,24 @@ def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verd
 
 # The function a ``[shader("...")]`` attribute marks, past any other attributes before its return type.
 _SLANG_ATTRIBUTED_ENTRY = re.compile(
-    r"\[shader\(\s*\"\w+\"\s*\)\]\s*(?:\[[^\]]*\]\s*)*[\w<>:, ]*?\b(\w+)\s*\("
+    r"\[shader\(\s*\"(?P<kind>\w+)\"\s*\)\]\s*(?:\[[^\]]*\]\s*)*[\w<>:, ]*?\b(?P<name>\w+)\s*\("
 )
+# The other ``[shader(...)]`` kinds slangc accepts for a stage.
+_SLANG_STAGE_KINDS = {"fragment": ("pixel",)}
 
 
-def slang_entry(source: str) -> str:
-    """The entry point of a Slang shader: the first function a ``[shader(...)]`` attribute marks, or ``main``."""
-    match = _SLANG_ATTRIBUTED_ENTRY.search(source)
-    return match.group(1) if match else "main"
+def slang_entry(source: str, stage: str = "") -> str:
+    """The entry point of a Slang shader: the function a ``[shader(...)]`` attribute marks for ``stage``, else the
+    first function such an attribute marks, or ``main``.
+
+    A translation keeps every stage of its source, so the translation of a domain probe, which declares its hull
+    stage first, marks ``hull_main`` ahead of the domain entry ``main``."""
+    entries = list(_SLANG_ATTRIBUTED_ENTRY.finditer(source))
+    kinds = {stage, SLANG_STAGES.get(stage, stage), *_SLANG_STAGE_KINDS.get(stage, ())}
+    for match in entries:
+        if match["kind"] in kinds:
+            return match["name"]
+    return entries[0]["name"] if entries else "main"
 
 
 def _slang(
@@ -547,7 +557,7 @@ def _slang(
     # name of its source (a Metal probe's ``probe``), so the attributed function is the entry. For a source target
     # the output must follow the entry point it holds.
     attributed = "[shader(" in source
-    entry = entry or slang_entry(source)
+    entry = entry or slang_entry(source, stage)
     entry_point = [
         *(["-entry", entry] if target or not attributed else []),
         *([] if attributed else ["-stage", SLANG_STAGES.get(stage, stage)]),

@@ -804,7 +804,7 @@ def test_reserved_function_name_and_register_space_from_parameter_block_sample()
     assert "ParameterBlock<A> a @set(2) @binding(0);" in generated_code
     assert "@register(space2)" not in generated_code
     assert "vec4 use_(vec4 val)" in generated_code
-    assert "vec4 use_(sampler2D t, sampler s)" in generated_code
+    assert "vec4 use_(texture2D t, sampler s)" in generated_code
     assert "return use_(a.au) + use_(a.at1, a.as_);" in generated_code
     cgl_translator.parse(generated_code)
 
@@ -2276,7 +2276,7 @@ def test_generic_resource_global_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D albedo;" in generated_code
+    assert "texture2D albedo;" in generated_code
     assert "sampler linearSampler;" in generated_code
 
 
@@ -2347,7 +2347,7 @@ def test_line_texture_resource_global_codegen():
     generated_code = generate_code(ast)
 
     assert ast.global_vars[0].vtype == "Texture1D<float4>"
-    assert "sampler1D line;" in generated_code
+    assert "texture1D line;" in generated_code
     assert "Texture1D<float4> line;" not in generated_code
 
 
@@ -2360,7 +2360,7 @@ def test_volume_texture_resource_global_codegen():
     generated_code = generate_code(ast)
 
     assert ast.global_vars[0].vtype == "Texture3D<float4>"
-    assert "sampler3D volume;" in generated_code
+    assert "texture3D volume;" in generated_code
     assert "Texture3D<float4> volume;" not in generated_code
 
 
@@ -2373,7 +2373,7 @@ def test_array_texture_resource_global_codegen():
     generated_code = generate_code(ast)
 
     assert ast.global_vars[0].vtype == "Texture2DArray<float4>"
-    assert "sampler2DArray layers;" in generated_code
+    assert "texture2DArray layers;" in generated_code
     assert "Texture2DArray<float4> layers;" not in generated_code
 
 
@@ -2386,7 +2386,7 @@ def test_cube_array_texture_resource_global_codegen():
     generated_code = generate_code(ast)
 
     assert ast.global_vars[0].vtype == "TextureCubeArray<float4>"
-    assert "samplerCubeArray probes;" in generated_code
+    assert "textureCubeArray probes;" in generated_code
     assert "TextureCubeArray<float4> probes;" not in generated_code
 
 
@@ -2399,7 +2399,7 @@ def test_multisample_texture_resource_global_codegen():
     generated_code = generate_code(ast)
 
     assert ast.global_vars[0].vtype == "Texture2DMS<float4>"
-    assert "sampler2DMS msTex;" in generated_code
+    assert "texture2DMS msTex;" in generated_code
     assert "Texture2DMS<float4> msTex;" not in generated_code
 
 
@@ -2414,7 +2414,7 @@ def test_bound_generic_resource_global_codegen():
 
     assert ast.global_vars[0].register == "t0"
     assert ast.global_vars[1].register == "s0"
-    assert "sampler2D albedo @register(t0);" in generated_code
+    assert "texture2D albedo @register(t0);" in generated_code
     assert "sampler linearSampler @register(s0);" in generated_code
 
 
@@ -2429,7 +2429,7 @@ def test_resource_binding_metadata_round_trips_to_crossgl_attributes():
     generated_code = generate_code(ast)
 
     assert "sampler2D sourceTexture @set(2) @binding(7);" in generated_code
-    assert "sampler2D albedo @register(t3);" in generated_code
+    assert "texture2D albedo @register(t3);" in generated_code
     assert "sampler linearSampler @register(s4);" in generated_code
 
 
@@ -2488,7 +2488,7 @@ def test_vulkan_binding_attribute_global_resource_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D albedo @set(1) @binding(0) @register(t0);" in generated_code
+    assert "texture2D albedo @set(1) @binding(0) @register(t0);" in generated_code
     assert "sampler linearSampler @binding(2);" in generated_code
 
 
@@ -2584,7 +2584,7 @@ def test_global_resource_array_codegen():
     generated_code = generate_code(ast)
 
     assert "StructuredBuffer<float> inputs[2];" in generated_code
-    assert "sampler2D textures[3] @register(t0);" in generated_code
+    assert "texture2D textures[3] @register(t0);" in generated_code
     assert "sampler samplers[];" in generated_code
 
 
@@ -2692,11 +2692,11 @@ def test_local_and_parameter_generic_resource_type_codegen():
     generated_code = generate_code(ast)
 
     assert (
-        "vec4 sample(sampler2D tex, sampler2D image, sampler state, vec2 uv)"
+        "vec4 sample(sampler2D tex, texture2D image, sampler state, vec2 uv)"
         in generated_code
     )
     assert "sampler2D localTex;" in generated_code
-    assert "sampler2D localImage;" in generated_code
+    assert "texture2D localImage;" in generated_code
     assert "sampler localState;" in generated_code
     assert "return texture(tex, uv);" in generated_code
     assert "Sampler2D<float4>" not in generated_code
@@ -2736,7 +2736,7 @@ def test_texture_method_call_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D albedo;" in generated_code
+    assert "texture2D albedo;" in generated_code
     assert "sampler linearSampler;" in generated_code
     assert "return texture(albedo, linearSampler, uv);" in generated_code
     assert "return albedo.Sample(linearSampler, uv);" not in generated_code
@@ -2755,7 +2755,7 @@ def test_texture_sample_cmp_method_call_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D shadowMap;" in generated_code
+    assert "texture2D shadowMap;" in generated_code
     assert "sampler cmpSampler;" in generated_code
     assert "return textureCompare(shadowMap, cmpSampler, uv, depth);" in generated_code
     assert "shadowMap.SampleCmp" not in generated_code
@@ -2816,7 +2816,7 @@ def test_texture_offset_method_call_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D albedo;" in generated_code
+    assert "texture2D albedo;" in generated_code
     assert "sampler linearSampler;" in generated_code
     assert (
         "vec4 offsetColor = textureOffset(albedo, linearSampler, uv, offset);"
@@ -2884,7 +2884,7 @@ def test_texture_load_method_call_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D albedo;" in generated_code
+    assert "texture2D albedo;" in generated_code
     assert "return texelFetch(albedo, pixel, mip);" in generated_code
     assert "albedo.Load" not in generated_code
 
@@ -2933,7 +2933,7 @@ def test_texture_load_offset_method_call_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D albedo;" in generated_code
+    assert "texture2D albedo;" in generated_code
     assert "return texelFetchOffset(albedo, pixel, mip, offset);" in generated_code
     assert "albedo.Load" not in generated_code
 
@@ -2957,7 +2957,7 @@ def test_texture2dms_load_sample_index_codegen_from_current_slang_core_module():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2DMS tex;" in generated_code
+    assert "texture2DMS tex;" in generated_code
     assert (
         "outBuf[tid.x] = texelFetch(tex, "
         "ivec2(int(tid.x), int(tid.y)), 0);" in generated_code
@@ -2986,7 +2986,7 @@ def test_texture2dms_array_load_sample_index_preserves_array_coord_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2DMSArray tex;" in generated_code
+    assert "texture2DMSArray tex;" in generated_code
     assert "outBuf[tid.x] = texelFetch(tex, ivec3(0, 0, 0), 0);" in generated_code
     assert "texelFetchOffset(tex" not in generated_code
     assert "texelFetch(tex, ivec2(0, 0), 0, 0)" not in generated_code
@@ -3013,9 +3013,9 @@ def test_array_and_3d_texture_load_split_packed_location_mip_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler1DArray strip;" in generated_code
-    assert "sampler2DArray atlas;" in generated_code
-    assert "sampler3D volume;" in generated_code
+    assert "texture1DArray strip;" in generated_code
+    assert "texture2DArray atlas;" in generated_code
+    assert "texture3D volume;" in generated_code
     assert "texelFetch(strip, stripLocation.xy, stripLocation.z)" in generated_code
     assert "texelFetch(atlas, atlasLocation.xyz, atlasLocation.w)" in generated_code
     assert "texelFetch(atlas, ivec3(pixel, layer), mip)" in generated_code
@@ -3148,7 +3148,7 @@ def test_texture_compare_offset_method_call_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D shadowMap;" in generated_code
+    assert "texture2D shadowMap;" in generated_code
     assert "sampler cmpSampler;" in generated_code
     assert (
         "float offsetDepth = textureCompareOffset("
@@ -3294,7 +3294,7 @@ def test_texture_gather_cmp_method_call_codegen_from_core_module_docs():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D shadowMap;" in generated_code
+    assert "texture2D shadowMap;" in generated_code
     assert "sampler cmpSampler;" in generated_code
     assert "sampler2DShadow combinedShadow;" in generated_code
     assert (
@@ -3347,7 +3347,7 @@ def test_texture_gather_cmp_four_offsets_codegen_from_upstream_texturegather_tes
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D t;" in generated_code
+    assert "texture2D t;" in generated_code
     assert "sampler sc;" in generated_code
     assert "sampler2DShadow combinedShadow;" in generated_code
     assert (
@@ -3387,7 +3387,7 @@ def test_texture_lod_query_method_codegen_from_current_slang_intrinsic_test():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler2D t;" in generated_code
+    assert "texture2D t;" in generated_code
     assert "sampler s;" in generated_code
     assert "sampler sc;" in generated_code
     assert "result += textureQueryLod(t, s, vec2(0, 0)).x;" in generated_code
@@ -4419,7 +4419,7 @@ def test_generic_struct_member_and_uniform_parameter_codegen_from_official_sampl
     )
     assert "StructuredBuffer<float4> lookupTable;" in generated_code
     assert "uvec3 threadID @ gl_GlobalInvocationID" in generated_code
-    assert "sampler2D inputImage" in generated_code
+    assert "texture2D inputImage" in generated_code
     assert "image2D outputImage" in generated_code
     assert "ImageProcessingOptions options" in generated_code
 

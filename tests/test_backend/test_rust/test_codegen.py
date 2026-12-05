@@ -874,8 +874,8 @@ def test_vulkan_shader_examples_emboss_2d_compute_image_macro_codegen():
 
     assert "compute main_cs {" in result
     assert "uvec3 global_id @ gl_GlobalInvocationID" in result
-    assert "image2D input_image @ set(0) @ binding(0)" in result
-    assert "image2D result_image @ set(0) @ binding(1)" in result
+    assert "image2D input_image @ rgba8 @ set(0) @ binding(0);" in result
+    assert "image2D result_image @ rgba8 @ set(0) @ binding(1);" in result
     assert "@numthreads(16, 16, 1)" in result
     assert "let coord = ivec2(int(global_id.x), int(global_id.y));" in result
     assert "vec4 rgb = imageLoad(input_image, coord);" in result
@@ -1182,7 +1182,8 @@ def test_rust_gpu_uniform_descriptor_parameter_keeps_storage_class_from_dev_guid
     result = parse_and_generate(code)
 
     assert "fragment {" in result
-    assert "void main(uniform vec4 var_ @ set(2) @ binding(5))" in result
+    assert "uniform vec4 var_ @ set(2) @ binding(5);" in result
+    assert "void main() {" in result
     assert "void main(vec4 var_ @ set(2) @ binding(5))" not in result
     crosstl.translator.parse(result)
 
@@ -1353,9 +1354,9 @@ def test_rust_gpu_image_macro_types_drive_resource_parameters():
 
     assert "typedef sampler2D Image2d;" in result
     assert "fragment main_fs {" in result
-    assert "Image2d sampled_tex @ set(2) @ binding(5)" in result
-    assert "image2D storage_tex @ set(3) @ binding(1)" in result
-    assert "sampler2D direct_tex @ set(4) @ binding(2)" in result
+    assert "Image2d sampled_tex @ set(2) @ binding(5);" in result
+    assert "image2D storage_tex @ rgba16f @ set(3) @ binding(1);" in result
+    assert "sampler2D direct_tex @ set(4) @ binding(2);" in result
 
 
 def test_rust_gpu_typed_buffer_resource_parameters_codegen_from_upstream():
@@ -1620,7 +1621,8 @@ def test_rust_gpu_vector_splat_codegen_from_image_components_compiletest():
     result = parse_and_generate(code)
 
     assert "sampler2D image1 @ set(0) @ binding(0)" in result
-    assert "float t1 = texelFetch(image1, coords);" in result
+    # components=1: rust-gpu's fetch returns the f32 texel, CrossGL's texelFetch the vec4 one.
+    assert "float t1 = texelFetch(image1, coords).x;" in result
     assert "output = vec4(t1);" in result
     assert "::splat" not in result
     crosstl.translator.parse(result)
@@ -2191,10 +2193,10 @@ def test_rust_gpu_reduce_subgroup_builtins_codegen_from_upstream_example():
     assert "uint num_subgroups @ gl_NumSubgroups" in result
     assert "StructuredBuffer<uint> input @ set(0) @ binding(0)" in result
     assert "RWStructuredBuffer<uint> output @ set(0) @ binding(1)" in result
-    assert "uint shared_[256] @ groupshared" in result
+    assert "shared uint shared_[256];" in result
     assert "@numthreads(256, 1, 1)" in result
     assert "sum = subgroup_add(sum);" in result
-    assert "GroupMemoryBarrierWithGroupSync();" in result
+    assert "workgroupBarrier();" in result
     assert "workgroup_memory_barrier_with_group_sync" not in result
     assert "output[workgroup_id_x] = sum_;" in result
     crosstl.translator.parse(result)
@@ -3761,7 +3763,7 @@ def test_absolute_rust_gpu_derivative_paths_codegen_reparseable():
 
     assert "dx = dFdx(value);" in result
     assert "wide = fwidth(value);" in result
-    assert "GroupMemoryBarrierWithGroupSync();" in result
+    assert "workgroupBarrier();" in result
     assert "::spirv_std" not in result
     crosstl.translator.parse(result)
 
@@ -11138,11 +11140,12 @@ def test_spirv_specialization_and_workgroup_attribute_codegen_from_dev_guide():
 
     result = parse_and_generate(code)
 
-    assert "uint x_u64_lo @ constant_id(100)" in result
-    assert "uint x_u64_hi @ constant_id(101)" in result
+    assert "const uint x_u64_lo @ constant_id(100) = 0u;" in result
+    assert "const uint x_u64_hi @ constant_id(101) = 0u;" in result
     assert "let x_u64 = ((uint64_t(x_u64_hi) << 32) | uint64_t(x_u64_lo));" in result
     assert "compute shared_" in result
-    assert "void main(vec4 tile[4] @ groupshared) @numthreads(32, 1, 1)" in result
+    assert "shared vec4 tile[4];" in result
+    assert "void main() @numthreads(32, 1, 1)" in result
     crosstl.translator.parse(result)
 
 
@@ -11171,7 +11174,10 @@ def test_rust_gpu_sky_shader_hex_default_spec_constant_codegen():
     assert "fragment main_fs {" in result
     assert "vec4 in_frag_coord @ gl_FragCoord" in result
     assert "ShaderConstants constants @ push_constant" in result
-    assert "uint sun_intensity_extra_spec_const_factor @ constant_id(0x5007)" in result
+    assert (
+        "const uint sun_intensity_extra_spec_const_factor @ constant_id(20487) = 100u;"
+        in result
+    )
     assert (
         "output = fs(constants, frag_coord, sun_intensity_extra_spec_const_factor);"
         in result
@@ -11197,7 +11203,10 @@ def test_rust_gpu_spec_constant_numeric_separator_metadata_codegen():
 
     result = parse_and_generate(code)
 
-    assert "uint max_id_and_default @ constant_id(0xffffffff)" in result
+    assert (
+        "const uint max_id_and_default @ constant_id(4294967295) = 4294967295u;"
+        in result
+    )
     assert "0xffff_ffff" not in result
     crosstl.translator.parse(result)
 
