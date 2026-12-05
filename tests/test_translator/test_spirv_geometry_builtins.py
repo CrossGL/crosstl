@@ -17,7 +17,9 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.hlsl_refusals import DirectXStageAttributesMissingError
+from crosstl.translator.codegen.hlsl_glsl_tessellation import (
+    HlslTessellationStageError,
+)
 
 # glslang 15 output, comments and the debug names of locals trimmed, for:
 #   layout(triangles, invocations = 2) in;  layout(triangle_strip, max_vertices = 3) out;
@@ -327,8 +329,9 @@ shader main {
 
 
 def test_tessellation_stage_without_hlsl_attributes_is_a_typed_refusal(tmp_path):
-    with pytest.raises(DirectXStageAttributesMissingError) as error:
+    # The GLSL-form stage's layout names the domain, but an HLSL domain shader also repeats the hull's patch size
+    # and control-point structure, and a stage that reads no control point without its control stage has neither.
+    with pytest.raises(HlslTessellationStageError) as error:
         _translate(tmp_path, TESSELLATION_EVALUATION_CGL, "directx", suffix=".cgl")
-    assert error.value.stage == "tessellation_evaluation"
-    assert error.value.missing == ("domain",)
-    assert error.value.code.endswith("directx-stage-attributes-missing")
+    assert error.value.reason_code == "patch-size"
+    assert error.value.code.endswith("directx-glsl-tessellation-unsupported")

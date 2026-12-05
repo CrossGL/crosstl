@@ -52,6 +52,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .. import ast as A
+from ..codegen.hlsl_glsl_tessellation import raise_glsl_tessellation_stages
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
 from .rewrite import get_child, set_child
@@ -142,11 +143,11 @@ class HlslGeometryStreamUnsupportedError(TranslationDiagnostic):
 
 
 def raise_glsl_geometry_streams(program, target) -> int:
-    """Rewrite GLSL-style geometry stages of ``program`` for HLSL; returns how many stages changed."""
+    """Rewrite GLSL-style geometry and tessellation stages of ``program`` for HLSL; returns how many changed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in _HLSL_TARGETS:
         return 0
-    changed = 0
+    changed = raise_glsl_tessellation_stages(program, target)
     for stage in _stages(program):
         if _stage_name(stage) != "geometry":
             continue
