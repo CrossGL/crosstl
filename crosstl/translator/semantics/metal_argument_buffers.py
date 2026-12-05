@@ -201,6 +201,14 @@ class _Flattener:
             self._moved[name] = found or None
         return self._moved[name]
 
+    def resource_path(self, member):
+        """The dotted path from ``member`` to the first resource it holds, through nested structs."""
+        path = [member.name]
+        while member.pointer is None:
+            member = self.moved(_type_name(member.base))[0]
+            path.append(member.name)
+        return ".".join(path)
+
     def data_members(self, name):
         moved = {m.name for m in self.moved(name) or []}
         return [
@@ -301,8 +309,12 @@ class _Flattener:
         for member in self.moved(origin.struct):
             where = f"member '{member.name}' of struct {origin.struct} (argument buffer '{origin.name}')"
             if member.pointer is None:
+                nested = (
+                    f"member '{self.resource_path(member)}' of struct {origin.struct} "
+                    f"(argument buffer '{origin.name}')"
+                )
                 self.refuse(
-                    f"{where} is a struct that holds resources", origin.parameter
+                    f"{nested} is a resource inside a nested struct", origin.parameter
                 )
             if member.pointer:
                 if member.sizes:

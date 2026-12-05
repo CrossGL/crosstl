@@ -106,7 +106,7 @@ def test_opaque_member_of_a_nested_structure_is_refused(tmp_path, target):
     message = str(raised.value)
     assert "argument-buffer-unsupported" in message
     assert "argument buffer 'slots'" in message
-    assert "member 'inner'" in message
+    assert "member 'inner.tex'" in message
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)
