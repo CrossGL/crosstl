@@ -35,6 +35,7 @@ from crosstl.backend.HIP.HipAst import (
 )
 from crosstl.backend.HIP.HipLexer import HipLexer
 from crosstl.backend.HIP.HipParser import HipParser, HipProgramNode
+from crosstl.translator.refusals import HipSyntaxError
 
 
 class TestHipParser:
@@ -57,6 +58,65 @@ class TestHipParser:
 
         with pytest.raises(SyntaxError, match="Expected SEMICOLON"):
             self.parse_code(code)
+
+    def test_missing_semicolon_error_reports_location_and_source_excerpt(self):
+        code = "__global__ void k(float* x) {\n" "  x[0] = 1.0f\n" "}\n"
+        tokens = HipLexer(code).tokenize()
+        parser = HipParser(tokens, file_path="bad.hip", source=code)
+
+        with pytest.raises(HipSyntaxError) as excinfo:
+            parser.parse()
+
+        error = excinfo.value
+        assert error.span is not None
+        assert (error.span.file, error.span.line, error.span.column) == (
+            "bad.hip",
+            2,
+            14,
+        )
+        lines = str(error).splitlines()
+        assert lines[0] == "bad.hip:2:14: Parse error: Expected SEMICOLON, got RBRACE"
+        assert lines[1] == "2 |   x[0] = 1.0f"
+        assert lines[2] == "  | " + " " * 13 + "^"
+        assert error.to_json()["span"] == {
+            "file": "bad.hip",
+            "line": 2,
+            "column": 14,
+        }
+
+    def test_unexpected_token_on_the_same_line_points_at_the_token(self):
+        code = "__global__ void k(float* x) { x[0] = 1.0f }"
+        tokens = HipLexer(code).tokenize()
+        parser = HipParser(tokens, file_path="k.hip", source=code)
+
+        with pytest.raises(HipSyntaxError) as excinfo:
+            parser.parse()
+
+        error = excinfo.value
+        assert error.span is not None
+        assert (error.span.file, error.span.line, error.span.column) == (
+            "k.hip",
+            1,
+            code.index("}") + 1,
+        )
+        lines = str(error).splitlines()
+        assert lines[0].startswith("k.hip:1:")
+        assert lines[1] == f"1 | {code}"
+        assert lines[2].rstrip().endswith("^")
+
+    def test_unterminated_template_error_is_located_at_end_of_input(self):
+        code = "template <typename T\n"
+        tokens = HipLexer(code).tokenize()
+        parser = HipParser(tokens, file_path="t.hip", source=code)
+
+        with pytest.raises(HipSyntaxError) as excinfo:
+            parser.parse()
+
+        error = excinfo.value
+        assert "Unterminated template argument list" in str(error)
+        assert error.span is not None
+        assert (error.span.file, error.span.line) == ("t.hip", 1)
+        assert error.span.column == len("template <typename T") + 1
 
     def test_namespace_alias_metadata_is_preserved_for_codegen(self):
         code = """

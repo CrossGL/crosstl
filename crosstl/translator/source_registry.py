@@ -117,6 +117,9 @@ class SourceSpec:
         lexer = lexer_cls(code, **lexer_kwargs)
         tokens = _extract_tokens(lexer)
         parser_kwargs = {}
+        if _accepts_keyword(parser_cls, "source"):
+            # The lexer's text is the preprocessed text the token lines refer to.
+            parser_kwargs["source"] = getattr(lexer, "code", code)
         if (
             file_path is not None
             and self.shader_type_from_path is not None
