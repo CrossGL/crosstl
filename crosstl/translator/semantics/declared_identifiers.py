@@ -2,8 +2,9 @@
 
 A plain name in a function body (``r`` in ``dst[0] = r;``) is a parameter, a local declared earlier in an enclosing
 block, a stage or module variable, a constant, a constant-buffer member, an enumerator, a function, a generic
-parameter, a type name, or a value CrossGL defines: a ``gl_`` built-in (GLSL reserves the prefix, GLSL 4.60 section
-3.7, "Identifiers"), a standard mathematical or floating-point limit constant, or a ray-tracing constant. Any other
+parameter, a type name, or a value CrossGL defines: a ``gl_`` name of :mod:`.gl_identifiers` (GLSL reserves the
+prefix, GLSL 4.60 section 3.7, "Identifiers"; one neither GLSL nor CrossGL defines is undeclared), a standard
+mathematical or floating-point limit constant, or a ray-tracing constant. Any other
 name has no meaning. The HLSL, GLSL and Metal importers kept such a name, and the generators then copied it into the
 target, where it is at best a compile error and at worst a different variable of the same spelling (a target
 built-in or one of the generator's own helpers). :func:`refuse_undeclared_identifiers` raises
@@ -38,6 +39,7 @@ from ..refusals import supersedes_pending_refusals
 from ..standard_constants import standard_math_constant
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .declared_types import declared_type_names, entry_dropped_function_ids
+from .gl_identifiers import is_gl_identifier
 from .rewrite import child_slots, get_child
 from .work_graph_nodes import BARRIER_FLAGS
 
@@ -115,7 +117,7 @@ def _is_builtin_value(name):
         or name in _FENCE_ARGUMENTS
         or name in RAY_FLAG_CONSTANTS
         or name in BARRIER_FLAGS
-        or name.startswith("gl_")
+        or (name.startswith("gl_") and is_gl_identifier(name))
         or standard_math_constant(name) is not None
         or float_limit_constant(name) is not None
         or ray_query_constant(name) is not None

@@ -10,6 +10,12 @@ program-scope functions the entry point reaches through calls. An identifier tha
 :data:`~.builtin_stages.BUILTIN_STAGE_RULES` and is not declared by the program, the stage or the function is refused
 with :class:`~.builtin_values.BuiltinValueUnsupportedError` when GLSL declares that built-in in neither direction for
 the stage. Whether a read or write fits the built-in's direction is left to the generators, which already check it.
+
+The rules are GLSL's, without the CrossGL conventions that only an attribute can use: a fragment input
+``@gl_Position`` is the window position and a fragment input ``@gl_PointSize`` a member no generator reads
+(:mod:`.builtin_stages`), but GLSL declares neither in the fragment language (GLSL 4.60 section 7.1.5). A fragment
+body that names them read a variable no target declares, and the HLSL, MSL, Slang, WGSL and Mojo generators copied
+the name into their output.
 """
 
 from __future__ import annotations
@@ -23,6 +29,20 @@ from .hub_types import call_name
 from .rewrite import child_slot_list, get_child
 
 __all__ = ["refuse_misplaced_builtin_identifiers"]
+
+# Inputs CrossGL gives a stage only as attributes (see the module docstring), by lowercase name.
+_ATTRIBUTE_ONLY_INPUTS = {
+    "gl_position": frozenset({"fragment"}),
+    "gl_pointsize": frozenset({"fragment"}),
+}
+
+
+def _named_rule(name, rule):
+    """The stages GLSL declares built-in ``name`` in, as a function body may name it."""
+    excluded = _ATTRIBUTE_ONLY_INPUTS.get(name.lower())
+    if not excluded:
+        return rule
+    return {**rule, _INPUT: rule[_INPUT] - excluded}
 
 
 def _walk(node, seen):
@@ -125,6 +145,7 @@ def refuse_misplaced_builtin_identifiers(program, target) -> int:
                 rule = builtin_stage_rule(node.name)
                 if rule is None or not node.name.lower().startswith("gl_"):
                     continue
+                rule = _named_rule(node.name, rule)
                 checked += 1
                 if stage_name in rule[_INPUT] or stage_name in rule[_OUTPUT]:
                     continue
