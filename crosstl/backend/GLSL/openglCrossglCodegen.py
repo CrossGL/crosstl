@@ -64,6 +64,7 @@ from .sparse_textures import import_sparse_texture_call
 from .std140_element_strides import std140_stride_is_std430_stride
 from .subgroup_import import import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
+from .view_index_import import import_view_index
 
 try:
     from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
@@ -2960,6 +2961,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             ssbo_member = self.anonymous_ssbo_member_reference(node.name)
             if ssbo_member is not None:
                 return ssbo_member
+            view_index = import_view_index(node.name)
+            if view_index is not None:
+                return view_index
             return node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)
