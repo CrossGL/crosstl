@@ -440,6 +440,54 @@ def test_slang_matrix_select_times_vector_compiles(tmp_path):
     _slangc_compiles(slang, tmp_path)
 
 
+@pytest.mark.parametrize(
+    "product, expected",
+    [
+        ("m * select(v, w, flag)", "mul(m, select(flag, w, v))"),
+        ("select(v, w, flag) * m", "mul(select(flag, w, v), m)"),
+        ("r * select(q, p, flag)", "mul(r, select(flag, p, q))"),
+        ("select(x, y, flag) * m * v", "mul(select(flag, y, x) * m, v)"),
+    ],
+)
+def test_slang_vector_select_products_use_mul(product, expected):
+    source = f"""shader VectorSelectProduct {{
+        vec3 choose(mat3 m, mat4x3 r, bool flag, vec3 v, vec3 w, vec4 p, vec4 q, float x, float y) {{
+            return {product};
+        }}
+    }}"""
+
+    slang = SlangCodeGen().generate(parse(source))
+
+    assert f"return {expected};" in slang
+
+
+def test_slang_matrix_times_vector_select_compiles(tmp_path):
+    source = """shader M {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer vec4* o;
+        uniform mat3 m;
+        uniform mat3 n;
+        uniform mat4x3 r;
+        uniform float a;
+        void main() {
+            vec3 v = o[0].xyz;
+            vec3 s = select(n, m, a > 0.5) * select(o[2].xyz, v, a > 0.1);
+            vec3 t = r * select(o[2], o[3], a > 0.5);
+            o[1] = vec4(s + t, 1.0);
+        }
+    }
+}"""
+    path = tmp_path / "vector_select_product.cgl"
+    path.write_text(source, encoding="utf-8")
+
+    slang = crosstl.translate(str(path), backend="slang", format_output=False)
+
+    assert "mul((a > 0.5 ? m : n), select(a > 0.1, v, o[2].xyz))" in slang
+    assert "mul(r, select(a > 0.5, o[3], o[2]))" in slang
+    _slangc_compiles(slang, tmp_path)
+
+
 def test_hlsl_mul_of_matrix_select_keeps_mul_in_slang(tmp_path):
     path = tmp_path / "select_product.hlsl"
     path.write_text(

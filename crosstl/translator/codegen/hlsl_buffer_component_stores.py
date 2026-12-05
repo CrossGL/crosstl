@@ -27,7 +27,11 @@ from .glsl_buffer_layout import (
     glsl_buffer_compound_binary_operator,
 )
 
-__all__ = ["buffer_component_store", "slang_buffer_component_store"]
+__all__ = [
+    "buffer_component_access",
+    "buffer_component_store",
+    "slang_buffer_component_store",
+]
 
 _COMPONENTS = {
     **{name: index for index, name in enumerate("xyzw")},
@@ -93,12 +97,10 @@ def _component_offsets(codegen, target):
     return None, None
 
 
-def _component_store(codegen, target, value, op, backend):
-    """Statements storing the components ``target`` writes through ``backend``, or ``None``."""
+def _stored_components(codegen, target):
+    """``(access, offsets)`` for the components of a buffer vector ``target`` names, or ``(None, None)``."""
     access, offsets = _component_offsets(codegen, target)
-    if access is None:
-        return None
-    if (
+    if access is None or (
         access.get("members")
         or access.get("matrix_columns")
         or access.get("is_array")
@@ -106,6 +108,19 @@ def _component_store(codegen, target, value, op, backend):
         or access.get("component_type") not in _WORD_TYPES
         or access.get("layout_type") != access.get("type")
     ):
+        return None, None
+    return access, offsets
+
+
+def buffer_component_access(codegen, target):
+    """The buffer vector access whose components ``target`` names and :func:`buffer_component_store` writes, or None."""
+    return _stored_components(codegen, target)[0]
+
+
+def _component_store(codegen, target, value, op, backend):
+    """Statements storing the components ``target`` writes through ``backend``, or ``None``."""
+    access, offsets = _stored_components(codegen, target)
+    if access is None:
         return None
     if access.get("readonly"):
         return backend.readonly(access)

@@ -19,8 +19,18 @@ member and stage or module variable:
   ``gl_CullDistanceN`` (HLSL ``SV_ClipDistanceN``), Metal's quad-group indices ``gl_QuadGroupID`` and
   ``gl_QuadGroupInvocationID``, and Direct3D's base-exclusive vertex ID ``gl_RelativeVertexID`` (HLSL
   ``SV_VertexID``, see :mod:`.relative_vertex_ids`). Names are matched without regard to case, as the generators match them;
-* the aliases ``gl_IsFrontFace`` and ``gl_FragStencilRefARB`` are rewritten to ``gl_FrontFacing`` and
-  ``gl_FragStencilRefEXT``, the spellings every generator reads.
+* the aliases take the spellings every generator reads: ``gl_IsFrontFace`` becomes ``gl_FrontFacing``,
+  ``gl_FragStencilRefARB`` becomes ``gl_FragStencilRefEXT``, and GL_ARB_shader_draw_parameters'
+  ``gl_BaseVertexARB``, ``gl_BaseInstanceARB`` and ``gl_DrawIDARB`` become GLSL 4.60's ``gl_BaseVertex``,
+  ``gl_BaseInstance`` and ``gl_DrawID``, which have the same values ("New Built-in Variables" of the
+  extension). The GLSL generator writes the suffixed names again before version 4.60
+  (:mod:`~crosstl.translator.codegen.glsl_draw_parameters`).
+
+The aliases but ``gl_FragStencilRefARB`` are rewritten where a function body names them too
+(``bool f = gl_IsFrontFace;``). Only attributes were rewritten, so a body that read an alias by name reached each
+generator in its alias spelling, which every generator but Metal's copied into its output, where no target declares
+it. ``gl_FragStencilRefARB`` keeps its spelling in a body because the GLSL generators look a body's name up only in
+that spelling (to refuse it in GLSL ES); they write ``gl_FragStencilRefEXT`` named in a body as it is.
 
 Whether the target can express a known built-in is left to the generators and to
 :func:`~.builtin_values.canonicalize_builtin_values`.
@@ -93,6 +103,14 @@ _INDEXED = re.compile(
 _ALIASES = {
     "gl_isfrontface": "gl_FrontFacing",
     "gl_fragstencilrefarb": "gl_FragStencilRefEXT",
+    "gl_basevertexarb": "gl_BaseVertex",
+    "gl_baseinstancearb": "gl_BaseInstance",
+    "gl_drawidarb": "gl_DrawID",
+}
+_IDENTIFIER_ALIASES = {
+    alias: canonical
+    for alias, canonical in _ALIASES.items()
+    if alias != "gl_fragstencilrefarb"
 }
 
 
@@ -132,6 +150,27 @@ def resolve_builtin_names(program, target) -> int:
                     canonical, list(getattr(attribute, "arguments", None) or [])
                 )
                 rewritten += 1
+    return rewritten + _rewrite_alias_identifiers(program)
+
+
+def _rewrite_alias_identifiers(program):
+    """Give every identifier that names an alias of ``_IDENTIFIER_ALIASES`` its canonical spelling.
+
+    Returns how many identifiers changed.
+    """
+    rewritten = 0
+    for node in program.walk():
+        if not isinstance(node, A.IdentifierNode):
+            continue
+        name = node.name
+        if not isinstance(name, str) or not name[:3].lower() == "gl_":
+            continue
+        canonical = _IDENTIFIER_ALIASES.get(name.lower())
+        if canonical is None:
+            continue
+        node.name = canonical
+        node.identifier = canonical
+        rewritten += 1
     return rewritten
 
 

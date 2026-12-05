@@ -148,3 +148,28 @@ def test_checker_counts_builtins_and_ignores_user_names():
         FRAGMENT_READ.replace("float(BUILTIN)", "1.0").replace("@ gl_FragColor", "")
     )
     assert refuse_misplaced_builtin_identifiers(plain, "opengl") == 0
+
+
+@pytest.mark.parametrize("backend", GRAPHICS_TARGETS + ["wgsl", "mojo"])
+@pytest.mark.parametrize("builtin", ["gl_Position.x", "gl_PointSize"])
+def test_vertex_output_named_in_fragment_is_refused(tmp_path, backend, builtin):
+    # CrossGL's fragment input @gl_Position (the window position) is an attribute only: GLSL 4.60 section 7.1.5
+    # declares neither gl_Position nor gl_PointSize in the fragment language, and generators copied the name.
+    source = FRAGMENT_READ.replace("float(BUILTIN)", builtin)
+    name = builtin.split(".")[0]
+    with pytest.raises(BuiltinValueUnsupportedError) as raised:
+        _translate(tmp_path, source, backend)
+    assert f"{name} in 'main' of the fragment stage" in str(raised.value)
+
+
+@pytest.mark.parametrize("backend", ["opengl", "vulkan", "metal", "directx"])
+def test_fragment_position_attribute_is_still_accepted(tmp_path, backend):
+    source = """shader Probe {
+    fragment {
+        vec4 main(vec4 position @ gl_Position) @ gl_FragColor {
+            return vec4(position.x);
+        }
+    }
+}
+"""
+    assert _translate(tmp_path, source, backend)
