@@ -28,10 +28,12 @@ OpDecorate %11 Binding 3
 OpDecorate %12 ArrayStride 4
 OpDecorate %13 BufferBlock
 OpMemberDecorate %13 0 Offset 0
+OpMemberDecorate %13 0 NonWritable
 OpDecorate %15 DescriptorSet 0
 OpDecorate %15 Binding 0
 OpDecorate %16 BufferBlock
 OpMemberDecorate %16 0 Offset 0
+OpMemberDecorate %16 0 NonWritable
 OpDecorate %18 DescriptorSet 0
 OpDecorate %18 Binding 1
 OpDecorate %19 BufferBlock
