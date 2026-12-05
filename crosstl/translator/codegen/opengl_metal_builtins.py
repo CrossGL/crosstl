@@ -159,6 +159,10 @@ class OpenGLMetalBuiltinMixin:
         return self.generate_expression(init).strip().rstrip(";")
 
     def glsl_target_builtin_identifier(self, name):
+        if name == "gl_FragStencilRefEXT":
+            # CrossGL's stencil reference output; GLSL declares it only as GL_ARB_shader_stencil_export's
+            # ``out int gl_FragStencilRefARB``, which the extension scan requires and GLSL ES refuses.
+            return "gl_FragStencilRefARB"
         stage_name = normalize_stage_name(
             getattr(self, "current_stage_entry_type", None)
         )
