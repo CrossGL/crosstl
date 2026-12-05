@@ -994,8 +994,9 @@ class DirectXStageFeatureMixin:
 
         if "[" in vtype_str and "]" in vtype_str:
             base_type, array_suffix = split_array_type_suffix(vtype_str)
-            base_mapped = self.map_type(base_type)
-            return f"{base_mapped}{array_suffix}"
+            if array_suffix:
+                base_mapped = self.map_type(base_type)
+                return f"{base_mapped}{array_suffix}"
 
         generic_enum_type = generic_enum_specialized_type_name(self, vtype_str)
         if generic_enum_type is not None:

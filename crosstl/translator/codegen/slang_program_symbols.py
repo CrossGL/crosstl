@@ -89,8 +89,14 @@ class SlangProgramSymbolsMixin:
         helpers = self.generate_slang_glsl_buffer_aggregate_load_helpers()
         helpers += self.generate_slang_byteaddress_atomic_helpers()
         array_values = self.slang_array_values.declarations()
+        storage_arrays = self.slang_storage_array_elements.declarations()
         # Generated last: the helpers above call the three-component accessors too.
-        return array_values + self.slang_three_component_access.declarations() + helpers
+        return (
+            storage_arrays
+            + array_values
+            + self.slang_three_component_access.declarations()
+            + helpers
+        )
 
     def collect_user_function_names(self, node):
         names = set()
@@ -374,7 +380,10 @@ class SlangProgramSymbolsMixin:
     def slang_stage_parameter_dependency_declaration(self, parameter):
         param_type_name = self.slang_parameter_type_name(parameter) or "float"
         param_type = self.map_resource_type_with_format(param_type_name, parameter)
-        declaration = format_c_style_array_declaration(param_type, parameter.name)
+        declaration = format_c_style_array_declaration(
+            self.slang_storage_array_elements.wrapped_resource_type(param_type),
+            parameter.name,
+        )
         return self.slang_parameter_qualifier_prefix(parameter) + declaration
 
     def collect_user_structs(self, node):

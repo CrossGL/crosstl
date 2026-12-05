@@ -256,6 +256,7 @@ from .hlsl_ray_queries import hlsl_ray_query_expression, hlsl_ray_query_helpers
 from .hlsl_register_slots import SharedResourceSlots
 from .hlsl_resource_access_variants import HLSLResourceAccessVariantsMixin
 from .hlsl_shader_records import HlslShaderRecords, is_shader_record_buffer
+from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .hlsl_tall_matrix_rows import HlslTallMatrixRows
 from .hlsl_tessellation_varyings import collect_hlsl_tessellation_struct_names
 from .hlsl_texel_buffers import HLSL_TEXEL_BUFFER_TYPES, HLSLTexelBuffers
@@ -468,6 +469,7 @@ class HLSLCodeGen(
         self.required_texture_query_helpers = set()
         self.hlsl_buffer_length = HlslBufferLength()
         self.hlsl_array_value_arguments = HlslArrayValueArguments(self)
+        self.hlsl_storage_array_elements = HlslStorageArrayElements(self)
         self.hlsl_texel_buffers = HLSLTexelBuffers(self)
         self.hlsl_tall_matrix_rows = HlslTallMatrixRows(self)
         self.hlsl_atomic_resources = HLSLAtomicResources(self)
@@ -1135,6 +1137,7 @@ class HLSLCodeGen(
         self.required_texture_query_helpers = set()
         self.hlsl_buffer_length = HlslBufferLength()
         self.hlsl_array_value_arguments = HlslArrayValueArguments(self)
+        self.hlsl_storage_array_elements = HlslStorageArrayElements(self)
         self.hlsl_texel_buffers = HLSLTexelBuffers(self)
         self.hlsl_tall_matrix_rows = HlslTallMatrixRows(self)
         self.hlsl_atomic_resources = HLSLAtomicResources(self)
@@ -2051,8 +2054,8 @@ class HLSLCodeGen(
                 or self.is_hlsl_readonly_buffer_type(mapped_type)
                 or mapped_type in ["SamplerState", "SamplerComparisonState"]
             )
-            declaration_type = self.directx_resource_declaration_type(
-                f"{mapped_type}{array_suffix}"
+            declaration_type = self.hlsl_storage_array_elements.wrapped_resource_type(
+                self.directx_resource_declaration_type(f"{mapped_type}{array_suffix}")
             )
             declaration = format_c_style_array_declaration(declaration_type, var_name)
             register = ""
@@ -2694,6 +2697,7 @@ class HLSLCodeGen(
         code = (
             code[:storage_helper_offset]
             + self.hlsl_half_storage.declarations()
+            + self.hlsl_storage_array_elements.declarations()
             + self.hlsl_array_value_arguments.declarations()
             + self.generate_hlsl_struct_constructor_helpers()
             + self.hlsl_tall_matrix_rows.declarations()
@@ -4595,7 +4599,8 @@ class HLSLCodeGen(
             declaration = (
                 "\n" + vk_location if vk_location else ""
             ) + format_c_style_array_declaration(
-                param_type, self.hlsl_declaration_identifier_name(p.name)
+                self.hlsl_storage_array_elements.wrapped_resource_type(param_type),
+                self.hlsl_declaration_identifier_name(p.name),
             )
             emit_semantic = semantic
             if (
@@ -6068,8 +6073,9 @@ class HLSLCodeGen(
             if array_type and "[" in array_type and "]" in array_type:
                 # Indexing removes the outermost extent only: g[i] of int[3][2] is int[2].
                 base_type, array_suffix = split_array_type_suffix(array_type)
-                inner = re.fullmatch(r"\[[^\]]*\](.*)", array_suffix or "")
-                return f"{base_type}{inner.group(1)}" if inner else base_type
+                if array_suffix:
+                    inner = re.fullmatch(r"\[[^\]]*\](.*)", array_suffix)
+                    return f"{base_type}{inner.group(1)}" if inner else base_type
             buffer_element_type = self.hlsl_typed_buffer_element_type(
                 array_type,
                 {"Buffer", "RWBuffer", "StructuredBuffer", "RWStructuredBuffer"},
