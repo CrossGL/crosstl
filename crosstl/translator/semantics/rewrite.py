@@ -289,7 +289,7 @@ def pure_user_function_names(functions) -> frozenset:
     """Names of the user functions whose bodies have no observable side effects.
 
     A function is pure when its body contains no assignment, no ``++``/``--``,
-    and no call except to a pure built-in (:func:`is_pure_callee`) or to another
+    no ``discard``, and no call except to a pure built-in (:func:`is_pure_callee`) or to another
     pure user function. Overloads share a name, so a name is pure only when
     every function with that name is pure; a recursive call is impure, as is a
     call to a function with no body here. Reading memory is fine: skipping a
@@ -321,6 +321,10 @@ def pure_user_function_names(functions) -> frozenset:
             return False
         for node in _iter_subtree_nodes(body):
             if isinstance(node, A.AssignmentNode):
+                return False
+            # ``discard`` ends the invocation, so a call that may discard cannot
+            # move under a condition.
+            if isinstance(node, A.IdentifierNode) and node.name == "discard":
                 return False
             if isinstance(node, A.UnaryOpNode) and str(
                 getattr(node, "op", getattr(node, "operator", ""))

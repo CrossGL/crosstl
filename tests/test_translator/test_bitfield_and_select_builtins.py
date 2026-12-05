@@ -408,6 +408,31 @@ def test_matrix_select_with_a_pure_call_still_lowers():
     assert "select(" not in glsl
 
 
+MATRIX_SELECT_DISCARDING_CALL = """shader MatrixSelectDiscardingCall {
+    fragment {
+        mat3 kill(float x) { if (x < 0.5) { discard; } return mat3(x); }
+        vec4 main(vec4 p @ gl_FragCoord) @ gl_FragColor {
+            float x = p.x;
+            mat3 m1 = mat3(x + 1.0);
+            mat3 a = select(m1, kill(x), x > 1.0);
+            return vec4(a[0][0], a[1][1], 0.0, 1.0);
+        }
+    }
+}"""
+
+
+@pytest.mark.parametrize(
+    "generator",
+    [GLSLCodeGen, MetalCodeGen, SlangCodeGen, WGSLCodeGen],
+)
+def test_matrix_select_with_a_discarding_call_is_refused(generator):
+    # select() evaluates both values, so kill(x) discards for x < 0.5 whatever
+    # the condition is. A conditional would call it only when x > 1.0.
+    with pytest.raises(ValueError) as raised:
+        generator().generate(parse(MATRIX_SELECT_DISCARDING_CALL))
+    assert hasattr(raised.value, "project_diagnostic_code")
+
+
 def test_matrix_select_assignment_lowers_to_if_else_on_wgsl():
     source = MATRIX_SELECTS.replace(
         "mat3 a = select(m1, m0, x > 1.0);",
