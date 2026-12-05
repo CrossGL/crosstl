@@ -11,6 +11,7 @@ from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
+from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
 from .cuda_type_reinterpretation import (
     as_type_result_type,
@@ -41,22 +42,22 @@ from .hip_tables import (
 class HipFunctionCallMixin:
     """Function call members of ``HipCodeGen``."""
 
-    def visit_FunctionCallNode(self, node) -> str:
+    def _hip_call_target(self, node):
+        """Return the call's function expression, its name (or None) and the callee text."""
         func_expr = (
             node.function if hasattr(node, "function") else getattr(node, "name", None)
         )
-        func_name = None
         if isinstance(func_expr, MemberAccessNode):
             callee = self.visit(func_expr)
-            func_name = callee
-        elif hasattr(func_expr, "name") and getattr(func_expr, "name", None):
-            func_name = func_expr.name
-            callee = func_name
-        elif isinstance(func_expr, str):
-            func_name = func_expr
-            callee = func_expr
-        else:
-            callee = self.visit(func_expr)
+            return func_expr, callee, callee
+        if hasattr(func_expr, "name") and getattr(func_expr, "name", None):
+            return func_expr, func_expr.name, func_expr.name
+        if isinstance(func_expr, str):
+            return func_expr, func_expr, func_expr
+        return func_expr, None, self.visit(func_expr)
+
+    def visit_FunctionCallNode(self, node) -> str:
+        func_expr, func_name, callee = self._hip_call_target(node)
         raw_args = getattr(node, "args", getattr(node, "arguments", []))
 
         numeric_trait_call = generate_numeric_trait_method_call(
@@ -81,6 +82,17 @@ class HipFunctionCallMixin:
         enum_constructor = generate_enum_constructor_call(self, func_name, raw_args)
         if enum_constructor is not None:
             return enum_constructor
+
+        if not self.is_user_defined_function(func_name):
+            metal_builtin_call = generate_metal_builtin_call(
+                self,
+                func_name,
+                raw_args,
+                HipLoweringRefused,
+                self.hip_atomic_scalar_kind,
+            )
+            if metal_builtin_call is not None:
+                return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
 

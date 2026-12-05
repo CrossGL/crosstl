@@ -7,6 +7,7 @@ from .c_vector_reductions import generate_vector_reduction_call
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_integer_powers import integer_power_call
+from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
 from .cuda_refusals import CudaLoweringRefused
 from .cuda_tables import (
@@ -62,6 +63,17 @@ class CudaFunctionCallMixin:
             func_name = specialized_func_name
         else:
             reject_unresolved_generic_function_call(self, func_name, "CUDA")
+
+        if not self.is_user_defined_function(func_name):
+            metal_builtin_call = generate_metal_builtin_call(
+                self,
+                func_name,
+                raw_args,
+                CudaLoweringRefused,
+                self.cuda_atomic_scalar_kind,
+            )
+            if metal_builtin_call is not None:
+                return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
 

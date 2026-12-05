@@ -10696,12 +10696,17 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
-            self, f"the OpenGL form of '{func_name}'", 400
-        ):
-            reject("unsupported-profile")
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
+        # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit
+        # operand needs double precision (GLSL 4.00, which GLSL ES lacks).
+        if any(info["bits"] == 64 for info in values) and (
+            self.GLSL_TARGET_DISPLAY_NAME != "OpenGL"
+            or not glsl_version_reaches(
+                self, f"the double-precision OpenGL form of '{func_name}'", 400
+            )
+        ):
+            reject("unsupported-profile")
         if any(
             info["family"] != "bool" and info["bits"] not in {32, 64} for info in values
         ):

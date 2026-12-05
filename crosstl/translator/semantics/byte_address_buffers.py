@@ -8,8 +8,9 @@ words, and the address must be a multiple of four (the HLSL reference pages for 
 ``buffer_dimensions(b, bytes)``, and the ``Interlocked*`` methods ``atomicAdd(b, a, v)`` and
 ``atomicCompareExchange(b, a, compare, v)``.
 
-GLSL and Metal have no byte-addressed view, but a storage buffer of ``uint`` words binds the same memory: an
-``std430`` runtime array of ``uint`` in GLSL, a ``device uint*`` in Metal. :func:`lower_byte_address_buffers`
+GLSL, Metal and rust-gpu have no byte-addressed view, but a storage buffer of ``uint`` words binds the same memory:
+an ``std430`` runtime array of ``uint`` in GLSL, a ``device uint*`` in Metal, a ``&[u32]`` slice in rust-gpu (the slice
+spirv-std's ``ByteAddressableBuffer`` views). :func:`lower_byte_address_buffers`
 rewrites every byte-address buffer declaration and parameter into the matching ``StructuredBuffer<uint>`` or
 ``RWStructuredBuffer<uint>`` and each access into word indexing at ``uint(a) >> 2u``:
 

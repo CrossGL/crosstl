@@ -1,0 +1,1 @@
+The WGSL output refuses a shader that reads `gl_HelperInvocation` with a diagnostic naming the built-in, since WGSL has no helper-invocation value. Before, the name was written unchanged and WGSL validation rejected the module.

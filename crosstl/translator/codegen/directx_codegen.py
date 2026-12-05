@@ -211,8 +211,12 @@ from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_atomic_resources import HLSLAtomicResources
 from .hlsl_bfloat16_vectors import HLSLBfloat16Vectors
 from .hlsl_buffer_block_atomic_values import (
-    generate_hlsl_buffer_block_atomic_value_assignment,
     generate_hlsl_buffer_block_interlocked_statement,
+)
+from .hlsl_buffer_block_reference_arguments import (
+    generate_hlsl_buffer_block_assignment,
+    generate_hlsl_buffer_block_reference_call_statement,
+    generate_hlsl_buffer_block_reference_declaration,
 )
 from .hlsl_byte_address_atomics import (
     emit_hlsl_byte_address_atomic_helpers,
@@ -5283,6 +5287,11 @@ class HLSLCodeGen(
                     self.generate_statement(statement, indent)
                     for statement in (*effects, declaration)
                 )
+            reference_declaration = generate_hlsl_buffer_block_reference_declaration(
+                self, stmt, indent
+            )
+            if reference_declaration is not None:
+                return reference_declaration
             source_vtype = self.hlsl_source_variable_declared_type(stmt)
             vtype = self.local_variable_declared_type(stmt)
             self.local_variable_types[stmt.name] = self.type_name_string(vtype)
@@ -5491,13 +5500,11 @@ class HLSLCodeGen(
                 return self.hlsl_record_generated_statement_int_constants(
                     stmt, aggregate_assignment
                 )
-            block_atomic_assignment = (
-                generate_hlsl_buffer_block_atomic_value_assignment(self, stmt, indent)
+            block_assignment = generate_hlsl_buffer_block_assignment(
+                self, stmt, stmt, indent
             )
-            if block_atomic_assignment is not None:
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt, block_atomic_assignment
-                )
+            if block_assignment is not None:
+                return block_assignment
             ternary_assignment = (
                 self.generate_hlsl_typed_buffer_atomic_ternary_assignment_statement(
                     stmt, indent
@@ -5686,15 +5693,11 @@ class HLSLCodeGen(
                         return self.hlsl_record_generated_statement_int_constants(
                             stmt, aggregate_assignment
                         )
-                    block_atomic_assignment = (
-                        generate_hlsl_buffer_block_atomic_value_assignment(
-                            self, stmt.expression, indent
-                        )
+                    block_assignment = generate_hlsl_buffer_block_assignment(
+                        self, stmt, stmt.expression, indent
                     )
-                    if block_atomic_assignment is not None:
-                        return self.hlsl_record_generated_statement_int_constants(
-                            stmt, block_atomic_assignment
-                        )
+                    if block_assignment is not None:
+                        return block_assignment
                     ternary_assignment = self.generate_hlsl_typed_buffer_atomic_ternary_assignment_statement(
                         stmt.expression, indent
                     )
@@ -5734,6 +5737,11 @@ class HLSLCodeGen(
                 )
                 if interlocked_block is not None:
                     return interlocked_block
+                reference_call = generate_hlsl_buffer_block_reference_call_statement(
+                    self, stmt.expression, indent
+                )
+                if reference_call is not None:
+                    return reference_call
                 atomic_statement = self.generate_hlsl_typed_buffer_atomic_statement(
                     stmt.expression
                 )

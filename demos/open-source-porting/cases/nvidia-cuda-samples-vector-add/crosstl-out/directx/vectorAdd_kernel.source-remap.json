@@ -6,9 +6,9 @@
         "column": 1,
         "endColumn": 1,
         "endLine": 17,
-        "endOffset": 414,
+        "endOffset": 410,
         "file": "crosstl-out/directx/vectorAdd_kernel.hlsl",
-        "length": 414,
+        "length": 410,
         "line": 1,
         "offset": 0
       },
