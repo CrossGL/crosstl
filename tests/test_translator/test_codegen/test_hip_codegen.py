@@ -2283,6 +2283,89 @@ class TestHipCodeGen:
         assert "(lhs.x % rhs.x)" not in hip_code
         assert "(lhs.x % rhs)" not in hip_code
 
+    @pytest.mark.parametrize("spelling", ["f16vec2", "half2", "vec2<f16>"])
+    def test_native_half2_math_builtins_compute_each_lane_in_float(
+        self, spelling, tmp_path
+    ):
+        # https://github.com/CrossGL/crosstl/issues/5297
+        source_code = f"""
+        shader M {{
+            compute {{
+                {spelling} f({spelling} a, {spelling} b, {spelling} c, half s) {{
+                    {spelling} r0 = abs(a) + sign(a) + fract(a);
+                    {spelling} r1 = min(a, b) + max(a, b) + clamp(a, b, c);
+                    {spelling} r2 = step(a, b) + atan(a, b) + smoothstep(a, b, c);
+                    {spelling} r3 = fma(a, b, c) + min(a, s) + clamp(a, s, s);
+                    {spelling} r4 = mix(a, b, s) + step(s, a) + clamp(a, 0.0, 1.0);
+                    {spelling} r5 = mix(a, b, c);
+                    return r0 + r1 + r2 + r3 + r4 + r5;
+                }}
+            }}
+        }}
+        """
+
+        hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert (
+            "half2 r0 = ((cgl_half2_abs(a) + cgl_half2_sign(a)) + cgl_half2_fract(a));"
+            in hip_code
+        )
+        assert (
+            "half2 r1 = ((cgl_half2_min(a, b) + cgl_half2_max(a, b)) + "
+            "cgl_half2_clamp(a, b, c));" in hip_code
+        )
+        assert (
+            "half2 r2 = ((cgl_half2_step(a, b) + cgl_half2_atan(a, b)) + "
+            "cgl_half2_smoothstep(a, b, c));" in hip_code
+        )
+        assert (
+            "half2 r3 = ((__hfma2(a, b, c) + cgl_half2_min_vh(a, s)) + "
+            "cgl_half2_clamp_vhh(a, s, s));" in hip_code
+        )
+        assert (
+            "half2 r4 = ((cgl_half2_mix_vvh(a, b, s) + cgl_half2_step_hv(s, a)) + "
+            "cgl_half2_clamp_vff(a, 0.0f, 1.0f));" in hip_code
+        )
+        # A half2 weight keeps the native arithmetic, which compiles.
+        assert "half2 r5 = (a + ((b - a) * c));" in hip_code
+        # Each lane is compared on its own: HIP's operator< on two __half2 is one
+        # bool that is true only when both lanes compare true.
+        assert (
+            "return __floats2half2_rn(((__low2float(x)) > 0.0f ? 1.0f : "
+            "((__low2float(x)) < 0.0f ? -1.0f : 0.0f)), "
+            "((__high2float(x)) > 0.0f ? 1.0f : "
+            "((__high2float(x)) < 0.0f ? -1.0f : 0.0f)));" in hip_code
+        )
+        assert (
+            "__device__ inline half2 cgl_half2_step_hv(__half edge, half2 x)"
+            in hip_code
+        )
+        assert "((__high2float(x)) < (__half2float(edge)) ? 0.0f : 1.0f)" in hip_code
+        assert (
+            "fminf(fmaxf(__low2float(x), __low2float(minVal)), __low2float(maxVal))"
+            in hip_code
+        )
+        assert (
+            "cgl_smoothstep_float(__high2float(edge0), __high2float(edge1), "
+            "__high2float(x))" in hip_code
+        )
+        for bare in ("fabsf(a)", "fminf(a, b)", "fmaxf(a, b)", "atan2f(a, b)"):
+            assert bare not in hip_code
+        assert "fmaf(a, b, c)" not in hip_code
+        assert "cgl_fract_float(a)" not in hip_code
+        assert "(a) > 0.0f" not in hip_code
+        helpers = re.findall(
+            r"__device__ inline half2 cgl_half2_\w+\(.*?\n}", hip_code, re.S
+        )
+        for helper in helpers:
+            if "_sin(" in helper or "_pow_" in helper:
+                continue
+            assert not re.search(
+                r"\b(?:x|y|a|edge|minVal|maxVal)\.[xy]\b", helper
+            ), helper
+        if shutil.which("hipcc") is not None:
+            compile_hip_if_hipcc_available(hip_code, tmp_path)
+
     def test_half_scalar_and_half2_remainder_take_the_float_helpers(self):
         # https://github.com/CrossGL/crosstl/issues/3119
         source_code = """
