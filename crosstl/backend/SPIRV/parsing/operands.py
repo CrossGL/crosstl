@@ -1,10 +1,32 @@
 """Operand expressions, value names, storage classes, resource block access and function signatures in the SPIR-V parser."""
 
 from ..import_exact_lookups import keyword_safe_identifier
+from ..sampled_images import sampled_image_arguments
 from ..VulkanAst import (
+    ArrayAccessNode,
     FunctionCallNode,
     VariableNode,
 )
+
+
+def _is_non_uniform_call(expression):
+    return (
+        isinstance(expression, FunctionCallNode) and expression.name == "nonuniformEXT"
+    )
+
+
+def _selects_with_non_uniform_index(expression):
+    """Whether ``expression`` is ``a[nonuniformEXT(i)]``, or combines such an element with a sampler.
+
+    glslang and DXC decorate the resource that a non-uniform index selects, and the image and sampled image loaded
+    from it, ``NonUniform`` as well as the index. CrossGL's qualifier marks the index (see
+    ``crosstl/translator/semantics/non_uniform_indices.py``), so once the index carries it the selected value needs
+    no second one: ``nonuniformEXT(a[nonuniformEXT(i)])`` is not an index qualifier any generator reads.
+    """
+    for operand in sampled_image_arguments(expression):
+        if isinstance(operand, ArrayAccessNode) and _is_non_uniform_call(operand.index):
+            return True
+    return False
 
 
 class VulkanOperandMixin:
@@ -57,9 +79,8 @@ class VulkanOperandMixin:
             return expression
         if not self.spirv_has_decoration(decorations.get(operand, []), "NonUniform"):
             return expression
-        if (
-            isinstance(expression, FunctionCallNode)
-            and expression.name == "nonuniformEXT"
+        if _is_non_uniform_call(expression) or _selects_with_non_uniform_index(
+            expression
         ):
             return expression
         return FunctionCallNode("nonuniformEXT", [expression])

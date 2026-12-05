@@ -10,6 +10,7 @@ from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
+from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
 from .cuda_type_reinterpretation import (
@@ -215,6 +216,10 @@ class HipFunctionCallMixin:
         )
         if reduction_call is not None:
             return reduction_call
+
+        half_math_call = generate_scalar_half_math_call(self, func_name, raw_args, args)
+        if half_math_call is not None:
+            return half_math_call
 
         if func_name == "abs":
             if len(args) == 1:

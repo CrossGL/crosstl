@@ -512,7 +512,17 @@ class MetalStageIOStructMixin:
             # through [[stage_in]], where a vertex input location is its attribute index (MSL 5.2.3.1), so the
             # struct keeps the index whichever way an entry later reads it.
             semantic = self.metal_vertex_input_location_semantic(member) or semantic
-        return self.map_semantic(semantic) if semantic else ""
+        attribute = self.map_semantic(semantic) if semantic else ""
+        if attribute.strip().startswith("[[attribute(") and str(
+            self.struct_member_raw_type(member)
+        ).endswith("]"):
+            # Metal rejects [[attribute(n)]] on an array (``type 'float[10]' is not valid for attribute
+            # 'attribute'``), and after the extent it would appertain to the type. A [[stage_in]] structure
+            # splits an array member into one attribute per element (metal_stage_io_member_lowering), so a
+            # structure no entry reads as stage input, such as a hull kernel's control-point record, keeps
+            # the array without one.
+            return ""
+        return attribute
 
     def metal_struct_member_declaration(
         self,

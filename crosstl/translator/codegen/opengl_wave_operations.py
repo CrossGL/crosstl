@@ -20,6 +20,7 @@ from .glsl_buffer_layout import (
     std430_array_stride,
     std430_value_type_info,
 )
+from .glsl_lane_queries import lane_query_expression
 from .glsl_subgroup_operands import subgroup_call_operands
 from .glsl_wave_extended import GLSL_QUAD_VOTE_FUNCTIONS
 from .image_access_contracts import operation_argument_type_error
@@ -268,6 +269,9 @@ class OpenGLWaveOperationMixin:
         *,
         source_location=None,
     ):
+        lane = lane_query_expression(self, operation, arguments)
+        if lane is not None:
+            return lane
         if operation not in self.GLSL_SOFTWARE_SUBGROUP_OPERATIONS:
             raise self.glsl_software_subgroup_error(
                 f"OpenGL software subgroup lowering does not support '{operation}'",

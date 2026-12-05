@@ -79,6 +79,8 @@ _BUILTIN_VARIABLES = {
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
     "gl_HelperInvocation": {"fragment": (450, 310)},
+    # GL_NV_conservative_raster_underestimation is a desktop extension; glslang declares its variable from 4.30.
+    "gl_FragFullyCoveredNV": {"fragment": (430, None)},
     # GLSL ES declares the distances only through GL_EXT_clip_cull_distance.
     "gl_ClipDistance": {_ANY_STAGE: (130, None, (), ("GL_EXT_clip_cull_distance",))},
     "gl_CullDistance": {_ANY_STAGE: (450, None, (), ("GL_EXT_clip_cull_distance",))},
