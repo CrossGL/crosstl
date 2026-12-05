@@ -7,6 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
 
 # The system-scoped atomics HIP does not declare, and the helper that performs each.
 HIP_SYSTEM_WRAPPING_ATOMICS = {
@@ -316,21 +317,39 @@ class HipBufferCallMixin:
 
     def structured_buffer_atomic_operations(self):
         """Return generic atomic mappings for RWStructuredBuffer element targets."""
+        # HIP's atomic functions (amd_hip_atomic.h) also take unsigned long long for atomicAdd, atomicExch,
+        # atomicCAS, atomicAnd, atomicOr and atomicXor, and long long and unsigned long long for atomicMin and
+        # atomicMax, as CUDA's do.
         integer_kinds = {"int", "uint"}
-        add_exchange_kinds = {*integer_kinds, "float"}
+        word_kinds = {*integer_kinds, "uint64"}
+        min_max_kinds = {*word_kinds, "int64"}
+        # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
+        # float_compare_swap runs it on the int overload.
+        compare_kinds = {*word_kinds, "float"}
+        add_exchange_kinds = {*word_kinds, "float"}
         operations = {
-            "atomicAdd": ("atomicAdd", 2, add_exchange_kinds, "int/uint/float"),
+            "atomicAdd": ("atomicAdd", 2, add_exchange_kinds, "int/uint/u64/float"),
             "atomicSub": ("atomicSub", 2, integer_kinds, "int/uint"),
-            "atomicMin": ("atomicMin", 2, integer_kinds, "int/uint"),
-            "atomicMax": ("atomicMax", 2, integer_kinds, "int/uint"),
-            "atomicAnd": ("atomicAnd", 2, integer_kinds, "int/uint"),
-            "atomicOr": ("atomicOr", 2, integer_kinds, "int/uint"),
-            "atomicXor": ("atomicXor", 2, integer_kinds, "int/uint"),
+            "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64"),
+            "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64"),
+            "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/u64"),
+            "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/u64"),
+            "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/u64"),
             "atomicInc": ("atomicInc", 2, {"uint"}, "uint"),
             "atomicDec": ("atomicDec", 2, {"uint"}, "uint"),
-            "atomicExchange": ("atomicExch", 2, add_exchange_kinds, "int/uint/float"),
-            "atomicCompareExchange": ("atomicCAS", 3, integer_kinds, "int/uint"),
-            "atomicCompSwap": ("atomicCAS", 3, integer_kinds, "int/uint"),
+            "atomicExchange": (
+                "atomicExch",
+                2,
+                add_exchange_kinds,
+                "int/uint/u64/float",
+            ),
+            "atomicCompareExchange": (
+                "atomicCAS",
+                3,
+                compare_kinds,
+                "int/uint/u64/float",
+            ),
+            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/u64/float"),
         }
         # HIP's system-scoped atomics (atomicAdd_system, atomicCAS_system, ...)
         # take the same operands as the device-wide intrinsic they are named
@@ -403,10 +422,15 @@ class HipBufferCallMixin:
                 fallback,
             )
 
-        target_expr = args[0]
+        target_pointer = wide_atomic_pointer(
+            f"&{args[0]}",
+            self.map_type(self.type_name_string(target_type)),
+            scalar_kind,
+        )
         value_args = ", ".join(args[1:])
         self.require_hip_system_wrapping_atomic_helper(intrinsic)
-        return f"{intrinsic}(&{target_expr}, {value_args})"
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
+        return f"{intrinsic}({target_pointer}, {value_args})"
 
     def generate_plain_atomic_call(self, func_name, raw_args, args):
         """Lower HIP atomics on ordinary scalar lvalues to pointer operands."""
@@ -492,8 +516,14 @@ class HipBufferCallMixin:
             target_pointer = target_code
         else:
             target_pointer = f"&{target_code}"
+        target_pointer = wide_atomic_pointer(
+            target_pointer,
+            self.map_type(self.type_name_string(atomic_type)),
+            scalar_kind,
+        )
         value_args = ", ".join(args[1:])
         self.require_hip_system_wrapping_atomic_helper(intrinsic)
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
         return f"{intrinsic}({target_pointer}, {value_args})"
 
     def require_hip_system_wrapping_atomic_helper(self, intrinsic):
@@ -705,6 +735,16 @@ class HipBufferCallMixin:
         mapped_type = self.map_type(type_name)
         if type_name in {"uint", "u32"} or mapped_type in {"uint", "unsigned int"}:
             return "uint"
+        if type_name in {"u64", "uint64", "uint64_t"} or mapped_type in {
+            "unsigned long long",
+            "unsigned long long int",
+        }:
+            return "uint64"
+        if type_name in {"i64", "int64", "int64_t"} or mapped_type in {
+            "long long",
+            "long long int",
+        }:
+            return "int64"
         if type_name in {"int", "i32"} or mapped_type == "int":
             return "int"
         if type_name in {"float", "f32"} or mapped_type == "float":
