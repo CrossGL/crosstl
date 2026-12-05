@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 import crosstl
@@ -121,14 +123,16 @@ def test_metal_spells_storage_array_elements_as_metal_array(tmp_path):
     readonly_output = _translate_text(
         tmp_path, "storage-array-elements.cgl", CGL_READONLY_STORAGE_ARRAY, "metal"
     )
-    assert "const device array<float, 8>* a [[buffer(0)]]" in readonly_output
+    assert re.search(
+        r"const device array<float, 8>\s*\*\s*a \[\[buffer\(0\)\]\]", readonly_output
+    )
     assert "const device float[8]*" not in readonly_output
     assert "o[i] = v[7] + a[i][2];" in readonly_output
 
     rw_output = _translate_text(
         tmp_path, "storage-array-rw.cgl", CGL_READWRITE_STORAGE_ARRAY, "metal"
     )
-    assert "device array<float, 8>* a [[buffer(0)]]" in rw_output
+    assert re.search(r"device array<float, 8>\s*\*\s*a \[\[buffer\(0\)\]\]", rw_output)
     assert "a[i][2] = v[7];" in rw_output
 
 
@@ -151,7 +155,10 @@ def test_opencl_wide_vector_buffers_translate_to_hlsl_slang_metal(
         assert "a[i].v[2].v" not in output
 
     metal_output = _translate_text(tmp_path, filename, source, "metal")
-    assert f"const device array<float, {count}>* a [[buffer(0)]]" in metal_output
+    assert re.search(
+        rf"const device array<float, {count}>\s*\*\s*a \[\[buffer\(0\)\]\]",
+        metal_output,
+    )
     assert f"const device float[{count}]*" not in metal_output
 
 
@@ -168,5 +175,8 @@ def test_nested_storage_array_elements_translate_to_hlsl_slang_metal(tmp_path):
     metal_output = _translate_text(
         tmp_path, "storage-array-nested.cgl", CGL_NESTED_STORAGE_ARRAY, "metal"
     )
-    assert "const device array<array<float, 4>, 2>* a [[buffer(0)]]" in metal_output
+    assert re.search(
+        r"const device array<array<float, 4>, 2>\s*\*\s*a \[\[buffer\(0\)\]\]",
+        metal_output,
+    )
     assert "a[i][1][3]" in metal_output

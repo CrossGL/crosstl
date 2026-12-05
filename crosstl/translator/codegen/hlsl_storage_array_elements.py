@@ -111,9 +111,7 @@ class HlslStorageArrayElements:
                 f"structured buffer element '{element_type}' is an unsized array "
                 "and cannot be represented as a fixed-size structured buffer element"
             )
-            if hasattr(self.codegen, "refuse_lowering"):
-                return self.codegen.refuse_lowering(message, resource_type)
-            raise ValueError(message)
+            return self.codegen.refuse_lowering(message, resource_type)
         struct_name = self.wrapper_struct(element_type)
         return f"{prefix}{kind}<{struct_name}>{outer_suffix}"
 
