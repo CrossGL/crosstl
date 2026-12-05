@@ -9,6 +9,8 @@ refusals.
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -157,6 +159,29 @@ outp[lane] = float(workgroupUniformLoad(counter));
     helper = _helper_body(code, PREFIX + "0_counter")
     assert re.search(rf"{PREFIX}value = counter;", helper)
     assert "atomic" not in helper.lower() and "Interlocked" not in helper
+
+
+def test_wgsl_passes_an_atomic_variable_to_the_call_by_reference(tmp_path):
+    # WGSL declares counter as atomic<u32>, and workgroupUniformLoad takes a pointer to
+    # it directly; &atomicLoad(&counter) is not a reference, which naga rejects.
+    body = """
+if (lane == 0u) { counter = 0u; }
+workgroupBarrier();
+atomicAdd(counter, 1u);
+outp[lane] = float(workgroupUniformLoad(counter));
+"""
+    code = _translate(tmp_path, _program(body, "shared uint counter;"), "wgsl")
+
+    assert "var<workgroup> counter: atomic<u32>;" in code
+    assert "workgroupUniformLoad(&counter)" in code
+    assert "workgroupUniformLoad(&atomicLoad" not in code
+    naga = shutil.which("naga")
+    if naga is not None:
+        (tmp_path / "out.wgsl").write_text(code, encoding="utf-8")
+        result = subprocess.run(
+            [naga, str(tmp_path / "out.wgsl")], capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stdout + result.stderr + code
 
 
 def test_a_pointer_operand_reads_the_same_memory(tmp_path):

@@ -8,6 +8,7 @@ from .wgsl_entry_resources import (
     is_entry_opaque_resource_parameter,
 )
 from .wgsl_uniform_registers import wgsl_register_block_lines
+from .wgsl_variable_initializers import initialized_buffer_variable_declaration
 from .wgsl_workgroup_locals import WORKGROUP_QUALIFIERS
 
 
@@ -111,6 +112,17 @@ class WGSLGlobalDeclarationMixin:
                 f"{unsupported_storage_type} resources yet"
             )
         storage_buffer_access = self.structured_buffer_access(node.var_type)
+        if storage_buffer_access:
+            buffer_space = "storage"
+        elif "uniform" in qualifier_names:
+            buffer_space = "uniform"
+        elif qualifier_names & {"buffer", "storage"}:
+            buffer_space = "storage"
+        else:
+            buffer_space = None
+        initialized = initialized_buffer_variable_declaration(self, node, buffer_space)
+        if initialized is not None:
+            return initialized
         if storage_buffer_access:
             address_space = "storage"
             access = f", {storage_buffer_access}"

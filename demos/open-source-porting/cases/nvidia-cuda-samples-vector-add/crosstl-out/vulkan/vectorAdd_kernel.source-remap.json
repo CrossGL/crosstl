@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 101,
-        "endOffset": 2494,
+        "endLine": 103,
+        "endOffset": 2564,
         "file": "crosstl-out/vulkan/vectorAdd_kernel.spvasm",
-        "length": 2494,
+        "length": 2564,
         "line": 1,
         "offset": 0
       },

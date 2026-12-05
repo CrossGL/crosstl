@@ -125,6 +125,7 @@ from .slang_glsl_buffer_access import SlangGlslBufferAccessMixin
 from .slang_glsl_ray_interfaces import lower_slang_glsl_ray_interfaces
 from .slang_image_resources import SlangImageResourcesMixin
 from .slang_integer_promotion import (
+    PROMOTING_BINARY,
     SlangIntegerPromotionMixin,
     source_promotes_narrow_scalars,
 )
@@ -1373,9 +1374,9 @@ class SlangCodeGen(
         if isinstance(expr, BinaryOpNode):
             return self.binary_expression_result_type(expr)
         if isinstance(expr, UnaryOpNode):
-            if self.slang_promotes_unary(expr):
-                return "int"
             operand_type = self.expression_result_type(expr.operand)
+            if self.slang_promotes_unary(expr, operand_type):
+                return "int"
             if expr.op == "&" and operand_type is not None:
                 operand_type = (
                     self.reference_referent_type_name(operand_type) or operand_type
@@ -1490,11 +1491,9 @@ class SlangCodeGen(
                 # CrossGL select(falseValue, trueValue, condition).
                 false_type = self.expression_result_type(raw_args[0])
                 true_type = self.expression_result_type(raw_args[1])
-                if (
-                    false_type is not None
-                    and self.convert_type(false_type) == self.convert_type(true_type)
-                    and self.is_matrix_value_type(false_type)
-                ):
+                if false_type is not None and self.convert_type(
+                    false_type
+                ) == self.convert_type(true_type):
                     return false_type
             ray_transform_type = self.slang_ray_transform_call_type(func_name, raw_args)
             if ray_transform_type is not None:
@@ -1648,7 +1647,15 @@ class SlangCodeGen(
     def generate_binary_expression(self, node):
         left = self.generate_expression(node.left)
         right = self.generate_expression(node.right)
-        promoted = self.slang_promoted_operands(node) or (False, False)
+        # Type each operand at most once: typing it again per use doubles the work at every chain level.
+        typed = node.op == "*" or (
+            self.slang_narrow_scalars_promote and node.op in PROMOTING_BINARY
+        )
+        left_type = self.expression_result_type(node.left) if typed else None
+        right_type = self.expression_result_type(node.right) if typed else None
+        promoted = (
+            self.slang_promoted_operands(node, left_type, right_type) if typed else None
+        ) or (False, False)
         if promoted[0]:
             left = f"int({left})"
         elif self.binary_child_needs_parentheses(node.op, node.left):
@@ -1657,10 +1664,7 @@ class SlangCodeGen(
             right = f"int({right})"
         elif self.binary_child_needs_parentheses(node.op, node.right, True):
             right = f"({right})"
-        if node.op == "*" and self.binary_requires_slang_mul(
-            self.expression_result_type(node.left),
-            self.expression_result_type(node.right),
-        ):
+        if node.op == "*" and self.binary_requires_slang_mul(left_type, right_type):
             return f"mul({left}, {right})"
         return f"{left} {node.op} {right}"
 

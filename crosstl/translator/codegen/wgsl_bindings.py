@@ -17,12 +17,6 @@ class WGSLBindingMixin:
 
     def stage_return_attributes(self, stage_name, function):
         attributes = getattr(function, "attributes", []) or []
-        if not attributes and stage_name == "vertex":
-            # A vertex entry that returns a bare float4, as MSL's ``vertex float4 f(...)`` does, returns the
-            # clip-space position (MSL section 5.2.3.3), the HLSL output's SV_Position.
-            if self.vector_shape(getattr(function, "return_type", None)) == ("f32", 4):
-                return ("@builtin(position)",)
-            return ()
         if not attributes and stage_name == "fragment":
             return_type = getattr(function, "return_type", None)
             if (
@@ -33,6 +27,11 @@ class WGSLBindingMixin:
         return_attributes = self.wgsl_attributes(
             attributes, direction="target" if stage_name == "fragment" else "out"
         )
+        if not return_attributes and stage_name == "vertex":
+            # A vertex entry's vec4 result without a semantic is its position, as the GLSL, HLSL, Metal and Slang
+            # generators write it (a Metal vertex function's float4 result is the position); WGSL needs the binding.
+            if self.vector_shape(getattr(function, "return_type", None)) == ("f32", 4):
+                return ("@builtin(position)",)
         return (return_attributes,) if return_attributes else ()
 
     def wgsl_attributes(self, attributes, direction="generic"):

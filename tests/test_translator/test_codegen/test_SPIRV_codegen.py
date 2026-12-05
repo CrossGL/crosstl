@@ -7820,11 +7820,11 @@ class TestVulkanSPIRVCodeGen:
             "spirv.atomic-thread-fence-contract-lowering",
         )
 
-    def test_atomic_thread_fence_rejects_known_contract_while_lowering_is_deferred(
-        self,
+    def test_atomic_thread_fence_lowers_known_contract_to_memory_barrier(
+        self, tmp_path
     ):
         source_code = """
-        shader AtomicThreadFenceDeferred {
+        shader AtomicThreadFenceLowered {
             compute {
                 void main() {
                     atomicThreadFence(
@@ -7837,14 +7837,26 @@ class TestVulkanSPIRVCodeGen:
         }
         """
 
-        with pytest.raises(SPIRVAtomicFenceLoweringError) as exc_info:
-            VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+        spv_code = VulkanSPIRVCodeGen().generate(
+            Parser(Lexer(source_code).tokens).parse()
+        )
 
-        diagnostic = exc_info.value
-        assert diagnostic.reason == "atomic-fence-lowering-deferred"
-        assert diagnostic.memory_flags == "mem_threadgroup | mem_texture"
-        assert diagnostic.memory_order == "memory_order_acq_rel"
-        assert diagnostic.thread_scope == "thread_scope_threadgroup"
+        # Workgroup scope; AcquireRelease | WorkgroupMemory | ImageMemory = 0x908.
+        uint_type = re.search(r"(%\d+) = OpTypeInt 32 0", spv_code)
+        assert uint_type is not None
+        workgroup_scope = re.search(
+            rf"(%\d+) = OpConstant {re.escape(uint_type.group(1))} 2\n", spv_code
+        )
+        semantics = re.search(
+            rf"(%\d+) = OpConstant {re.escape(uint_type.group(1))} 2312\n", spv_code
+        )
+        assert workgroup_scope is not None and semantics is not None
+        assert (
+            f"OpMemoryBarrier {workgroup_scope.group(1)} {semantics.group(1)}"
+            in spv_code
+        )
+        assert "OpControlBarrier" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
 
     def test_user_defined_atomic_thread_fence_is_not_rejected_or_lowered(self):
         source_code = """

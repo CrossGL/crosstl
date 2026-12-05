@@ -1058,7 +1058,7 @@ def test_tiny_cuda_nn_precision_parameter_keyword_codegen_reparse():
 
     crossgl = cuda_to_crossgl(source)
 
-    assert "var<storage, read_write> precision_: array<T>" in crossgl
+    assert "@binding(1) var<storage, read> precision_: array<T>" in crossgl
     assert "full_precision[i] = f32(precision_[i]);" in crossgl
     assert " precision:" not in crossgl
     assert_crossgl_reparse(crossgl)

@@ -293,8 +293,16 @@ class ResourceArrayIndexFlowMixin:
             else:
                 self.remove_component_index_hints(index_hints, name, component)
 
-    def resource_index_hint(self, expr, constants, index_hints, call_stack=None):
-        """Return a conservative known lower-bound index for resource access."""
+    def resource_index_hint(
+        self, expr, constants, index_hints, call_stack=None, *, alternatives=True
+    ):
+        """Return a conservative known lower-bound index for resource access.
+
+        ``alternatives=False`` says that ``expr`` reads no vector with component alternatives in ``index_hints``,
+        which the caller found for an expression containing ``expr``. The operands of an operator and the branches
+        of a selection are then not searched again, so an index or initializer nested ``n`` deep costs ``O(n)``
+        rather than ``O(n**2)``.
+        """
         call_stack = call_stack or set()
         index = self.literal_int_value(expr, constants)
         if index is not None:
@@ -311,11 +319,14 @@ class ResourceArrayIndexFlowMixin:
         if component_key in index_hints:
             return index_hints[component_key]
 
-        correlated_index = self.correlated_resource_index_hint(
-            expr, constants, index_hints, call_stack
-        )
-        if correlated_index is not None:
-            return correlated_index
+        if alternatives:
+            names = self.vector_alternative_names_for_expr(expr, index_hints)
+            alternatives = bool(names)
+            correlated_index = self.correlated_resource_index_hint(
+                expr, constants, index_hints, call_stack, names
+            )
+            if correlated_index is not None:
+                return correlated_index
 
         if isinstance(expr, FunctionCallNode):
             call_name = self.function_call_name(expr)
@@ -327,14 +338,14 @@ class ResourceArrayIndexFlowMixin:
             if call_name in self.return_index_hints:
                 return self.return_index_hints[call_name]
             builtin_index = self.builtin_resource_index_hint(
-                expr, call_name, constants, index_hints, call_stack
+                expr, call_name, constants, index_hints, call_stack, alternatives
             )
             if builtin_index is not None:
                 return builtin_index
 
         if isinstance(expr, BinaryOpNode):
             return self.binary_resource_index_hint(
-                expr, constants, index_hints, call_stack
+                expr, constants, index_hints, call_stack, alternatives
             )
 
         if "TernaryOp" not in expr.__class__.__name__:
@@ -343,19 +354,32 @@ class ResourceArrayIndexFlowMixin:
         branch_indexes = []
         for attr in ("true_expr", "false_expr"):
             branch_index = self.resource_index_hint(
-                getattr(expr, attr, None), constants, index_hints, call_stack
+                getattr(expr, attr, None),
+                constants,
+                index_hints,
+                call_stack,
+                alternatives=alternatives,
             )
             if branch_index is not None and branch_index >= 0:
                 branch_indexes.append(branch_index)
         return max(branch_indexes) if branch_indexes else None
 
-    def binary_resource_index_hint(self, expr, constants, index_hints, call_stack):
-        """Infer a lower-bound index through monotonic integer arithmetic."""
+    def binary_resource_index_hint(
+        self, expr, constants, index_hints, call_stack, alternatives=True
+    ):
+        """Infer a lower-bound index through monotonic integer arithmetic.
+
+        ``alternatives`` is :meth:`resource_index_hint`'s, for ``expr``.
+        """
         operator = getattr(expr, "operator", getattr(expr, "op", None))
         left_expr = getattr(expr, "left", None)
         right_expr = getattr(expr, "right", None)
-        left = self.resource_index_hint(left_expr, constants, index_hints, call_stack)
-        right = self.resource_index_hint(right_expr, constants, index_hints, call_stack)
+        left = self.resource_index_hint(
+            left_expr, constants, index_hints, call_stack, alternatives=alternatives
+        )
+        right = self.resource_index_hint(
+            right_expr, constants, index_hints, call_stack, alternatives=alternatives
+        )
         right_exact = self.literal_int_value(right_expr, constants)
 
         result = None
@@ -375,9 +399,12 @@ class ResourceArrayIndexFlowMixin:
         return result if result is not None and result >= 0 else None
 
     def builtin_resource_index_hint(
-        self, call, call_name, constants, index_hints, call_stack
+        self, call, call_name, constants, index_hints, call_stack, alternatives=True
     ):
-        """Infer bounds from common integer built-ins used for array indices."""
+        """Infer bounds from common integer built-ins used for array indices.
+
+        ``alternatives`` is :meth:`resource_index_hint`'s, for ``call``.
+        """
         args = list(getattr(call, "arguments", getattr(call, "args", [])) or [])
         if call_name == "min" and len(args) >= 2:
             exact_bounds = [
@@ -391,7 +418,13 @@ class ResourceArrayIndexFlowMixin:
             lower_bounds = [
                 value
                 for value in (
-                    self.resource_index_hint(arg, constants, index_hints, call_stack)
+                    self.resource_index_hint(
+                        arg,
+                        constants,
+                        index_hints,
+                        call_stack,
+                        alternatives=alternatives,
+                    )
                     for arg in args
                 )
                 if value is not None and value >= 0

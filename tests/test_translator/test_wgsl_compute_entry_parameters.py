@@ -112,6 +112,27 @@ def test_plain_values_of_an_imported_cuda_kernel_become_the_args_block(tmp_path)
     _naga(tmp_path, code)
 
 
+HIP_KERNEL = """
+#include <hip/hip_runtime.h>
+__global__ void scale(float* v, int n, float s) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) v[i] = v[i] * s;
+}
+"""
+
+
+def test_uniform_parameters_become_module_uniforms(tmp_path):
+    # The HIP importer passes each scalar kernel argument as a bound var<uniform> parameter, which WGSL kept as an
+    # entry argument without a binding.
+    code = _translate(tmp_path, HIP_KERNEL, "hip")
+
+    assert re.search(r"@group\(0\) @binding\(1\)\s*var<uniform> n: i32;", code)
+    assert re.search(r"@group\(0\) @binding\(2\)\s*var<uniform> s: f32;", code)
+    (parameters,) = re.findall(r"fn compute_main\((.*)\)\s*\{", code)
+    assert parameters.count(":") == 1 and "@builtin(global_invocation_id)" in parameters
+    _naga(tmp_path, code)
+
+
 def test_entries_share_an_identical_resource(tmp_path):
     code = _translate(tmp_path, TWO_ENTRIES.replace("{binding}", "0"))
 
@@ -207,3 +228,40 @@ def test_imported_cuda_kernel_computes_saxpy_through_naga(tmp_path):
     assert run.returncode == 0 and run.stdout.startswith("ok"), run.stdout + run.stderr
     expected = [a * x + y if i < count else y for i, (x, y) in enumerate(zip(xs, ys))]
     assert list(struct.unpack("<64f", y_file.read_bytes())) == expected
+
+
+def test_imported_hip_kernel_reads_its_uniform_arguments(tmp_path):
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    binary = _naga(
+        tmp_path, _translate(tmp_path, HIP_KERNEL, "hip"), tmp_path / "out.spv"
+    )
+    count, s = 40, 3.0
+    vs = [float(i) for i in range(64)]
+    v_file, n_file, s_file = (tmp_path / name for name in ("v.bin", "n.bin", "s.bin"))
+    v_file.write_bytes(struct.pack("<64f", *vs))
+    n_file.write_bytes(struct.pack("<i12x", count))
+    s_file.write_bytes(struct.pack("<f12x", s))
+
+    run = subprocess.run(
+        [
+            env["CROSSTL_CONFORMANCE_VKRUN"],
+            str(binary),
+            "compute_main",
+            "64",
+            "1",
+            "1",
+            f"0:inout:{v_file}",
+            f"1:uniform:{n_file}",
+            f"2:uniform:{s_file}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, **env},
+    )
+
+    assert run.returncode == 0 and run.stdout.startswith("ok"), run.stdout + run.stderr
+    expected = [v * s if i < count else v for i, v in enumerate(vs)]
+    assert list(struct.unpack("<64f", v_file.read_bytes())) == expected

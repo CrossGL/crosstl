@@ -63,7 +63,22 @@ def test_an_output_name_without_a_target_extension_is_refused(output):
         target_for_output(output)
 
 
-def test_an_output_language_crosstl_only_reads_is_refused():
+def test_an_opencl_output_file_selects_the_opencl_generator():
+    assert target_for_output("kernel.cl") == "opencl"
+
+
+def test_an_output_language_crosstl_only_reads_is_refused(monkeypatch):
+    # Every source language has a generator now, so hide OpenCL C's to see the refusal of a read-only language.
+    import crosstl.output_target as output_target
+
+    targets = {
+        extension: backend
+        for extension, backend in output_target.BACKEND_REGISTRY.extensions().items()
+        if backend != "opencl"
+    }
+    names = [name for name in output_target.backend_names() if name != "opencl"]
+    monkeypatch.setattr(output_target.BACKEND_REGISTRY, "extensions", lambda: targets)
+    monkeypatch.setattr(output_target, "backend_names", lambda: names)
     with pytest.raises(RegistryRefusal, match="reads opencl sources but has no opencl"):
         target_for_output("kernel.cl")
 
