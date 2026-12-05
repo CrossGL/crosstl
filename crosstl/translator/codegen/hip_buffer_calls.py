@@ -7,7 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
-from .cuda_metal_builtins import float_compare_swap
+from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
 
 # The system-scoped atomics HIP does not declare, and the helper that performs each.
 HIP_SYSTEM_WRAPPING_ATOMICS = {
@@ -422,11 +422,15 @@ class HipBufferCallMixin:
                 fallback,
             )
 
-        target_expr = args[0]
+        target_pointer = wide_atomic_pointer(
+            f"&{args[0]}",
+            self.map_type(self.type_name_string(target_type)),
+            scalar_kind,
+        )
         value_args = ", ".join(args[1:])
         self.require_hip_system_wrapping_atomic_helper(intrinsic)
         intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
-        return f"{intrinsic}(&{target_expr}, {value_args})"
+        return f"{intrinsic}({target_pointer}, {value_args})"
 
     def generate_plain_atomic_call(self, func_name, raw_args, args):
         """Lower HIP atomics on ordinary scalar lvalues to pointer operands."""
@@ -512,6 +516,11 @@ class HipBufferCallMixin:
             target_pointer = target_code
         else:
             target_pointer = f"&{target_code}"
+        target_pointer = wide_atomic_pointer(
+            target_pointer,
+            self.map_type(self.type_name_string(atomic_type)),
+            scalar_kind,
+        )
         value_args = ", ".join(args[1:])
         self.require_hip_system_wrapping_atomic_helper(intrinsic)
         intrinsic = float_compare_swap(self, intrinsic, scalar_kind)

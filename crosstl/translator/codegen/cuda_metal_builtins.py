@@ -47,6 +47,7 @@ from ..ast import (
 __all__ = [
     "METAL_BUILTIN_FUNCTIONS",
     "float_compare_swap",
+    "wide_atomic_pointer",
     "generate_metal_builtin_call",
 ]
 
@@ -259,6 +260,21 @@ def float_compare_swap(codegen, intrinsic, kind):
             "}"
         )
     return name
+
+
+def wide_atomic_pointer(target_pointer, target_type, kind):
+    """``target_pointer`` cast to the 64-bit pointer type CUDA and HIP declare their atomics for.
+
+    CUDA and HIP declare the 64-bit ``atomicAdd``, ``atomicMin``, ``atomicMax``, ``atomicAnd``, ``atomicOr``,
+    ``atomicXor``, ``atomicExch`` and ``atomicCAS`` for ``long long*`` and ``unsigned long long*`` (CUDA C++
+    Programming Guide, "Atomic Functions"). ``int64_t`` and ``uint64_t`` are ``long`` and ``unsigned long`` on
+    64-bit Linux, the same width but distinct types, so a pointer to either is cast. ``target_type`` is the
+    target's spelling in the generated source; any other ``kind`` keeps ``target_pointer``.
+    """
+    wide = {"int64": "long long", "uint64": "unsigned long long"}.get(kind)
+    if wide is None or target_type in {wide, f"{wide} int"}:
+        return target_pointer
+    return f"reinterpret_cast<{wide}*>({target_pointer})"
 
 
 def _three_operand(codegen, func_name, raw_args, refusal):

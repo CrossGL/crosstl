@@ -7,7 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
-from .cuda_metal_builtins import float_compare_swap
+from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
 
 
 class CudaBufferCallMixin:
@@ -463,13 +463,16 @@ class CudaBufferCallMixin:
         return f"{intrinsic}({target_pointer}, {value_args})"
 
     def cuda_atomic_target_pointer(self, target_pointer, atomic_type, scalar_kind):
-        """CUDA declares its 64-bit atomics only for ``unsigned long long*``, which
-        ``uint64_t`` is not on 64-bit Linux (``unsigned long``), so cast the target."""
-        if scalar_kind != "uint64" or self.convert_crossgl_type_to_cuda(
-            self.type_name_string(atomic_type)
-        ) in {"unsigned long long", "unsigned long long int"}:
-            return target_pointer
-        return f"reinterpret_cast<unsigned long long*>({target_pointer})"
+        """The target pointer of a ``scalar_kind`` atomic, cast where CUDA has no overload for its type.
+
+        CUDA declares its 64-bit atomics only for ``long long*`` and ``unsigned long long*``, which ``int64_t``
+        and ``uint64_t`` are not on 64-bit Linux (``long`` and ``unsigned long``).
+        """
+        return wide_atomic_pointer(
+            target_pointer,
+            self.convert_crossgl_type_to_cuda(self.type_name_string(atomic_type)),
+            scalar_kind,
+        )
 
     def is_plain_atomic_lvalue(self, expr):
         """Return whether an expression can be addressed for a CUDA atomic."""

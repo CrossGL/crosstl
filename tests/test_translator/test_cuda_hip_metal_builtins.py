@@ -86,6 +86,26 @@ shader main {
 }
 """
 
+# int64_t and uint64_t are long and unsigned long on 64-bit Linux; CUDA and HIP declare the 64-bit atomics
+# for long long* and unsigned long long* only.
+FIXED_WIDTH_ATOMICS = """
+shader main {
+    compute {
+        layout(local_size_x = 64) in;
+        buffer int64_t* svals;
+        buffer uint64_t* uvals;
+        shared int64_t lowest;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            atomicMax(svals[i], int64_t(3));
+            atomicMin(lowest, int64_t(2));
+            atomicMin(uvals[i], uint64_t(3));
+            atomicAdd(uvals[i], uint64_t(1));
+        }
+    }
+}
+"""
+
 
 def _generate(tmp_path, backend, source, suffix=".cgl"):
     path = tmp_path / f"probe{suffix}"
@@ -156,6 +176,22 @@ def test_crossgl_wide_and_float_atomics(tmp_path, backend):
     assert "float previous = cgl_atomicCAS_float(&fvals[i], 1.0f, expected);" in code
     assert "__threadfence_system();" in code
     assert "__threadfence_block();" in code
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_fixed_width_atomic_targets_take_the_long_long_overloads(tmp_path, backend):
+    code = _flat(_generate(tmp_path, backend, FIXED_WIDTH_ATOMICS))
+
+    assert "atomicMax(reinterpret_cast<long long*>(&svals[i]), int64_t(3));" in code
+    assert "atomicMin(reinterpret_cast<long long*>(&lowest), int64_t(2));" in code
+    assert (
+        "atomicMin(reinterpret_cast<unsigned long long*>(&uvals[i]), uint64_t(3));"
+        in code
+    )
+    assert (
+        "atomicAdd(reinterpret_cast<unsigned long long*>(&uvals[i]), uint64_t(1));"
+        in code
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -232,8 +268,9 @@ SOURCES = [
     (METAL_ATOMICS, ".metal"),
     (METAL_MATH, ".metal"),
     (CROSSGL_ATOMICS, ".cgl"),
+    (FIXED_WIDTH_ATOMICS, ".cgl"),
 ]
-IDS = ["metal-atomics", "metal-math", "crossgl-atomics"]
+IDS = ["metal-atomics", "metal-math", "crossgl-atomics", "fixed-width-atomics"]
 
 
 @pytest.mark.parametrize(("source", "suffix"), SOURCES, ids=IDS)
