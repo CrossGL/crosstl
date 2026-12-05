@@ -609,7 +609,7 @@ class VulkanParser(
         "Asin": "asin",
         "Asinh": "asinh",
         "Atan": "atan",
-        "Atan2": "atan2",
+        "Atan2": "atan",
         "Atanh": "atanh",
         "Ceil": "ceil",
         "Cos": "cos",
