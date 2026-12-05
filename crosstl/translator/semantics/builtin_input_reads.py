@@ -66,6 +66,7 @@ from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
 from .hub_types import call_name
 from .rewrite import child_slots, get_child, set_child
+from .warp import inline_cuda_warp_helpers
 
 __all__ = ["pass_builtin_inputs"]
 
@@ -459,10 +460,15 @@ def _passes(target, kind, builtin, helper_reads):
     return True
 
 
-def pass_builtin_inputs(program, target) -> int:
-    """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed."""
+def pass_builtin_inputs(program, target, entry_point=None) -> int:
+    """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed.
+
+    The device functions that use CUDA warp intrinsics are expanded into the compute entries that call them first,
+    so their built-in reads become the entry's own; ``entry_point`` names the entry a translation selects.
+    """
     target = str(target or "").lower()
     lower_metal_builtin_reads(program, target)
+    inline_cuda_warp_helpers(program, target, entry_point)
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)

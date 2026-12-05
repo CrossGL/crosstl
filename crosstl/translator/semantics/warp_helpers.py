@@ -1,0 +1,789 @@
+"""Inline the device functions that use CUDA warp intrinsics into the compute entries that call them.
+
+The warp emulation (:mod:`.warp`) rewrites a warp intrinsic only inside a compute entry point: the exchange it writes
+is sized and indexed by the entry's workgroup, and in a workgroup of several warps it must prove that every invocation
+reaches the intrinsic, which depends on all the control flow from the entry down to it. CUDA code keeps its warp
+reductions in device functions (``warp_reduce_sum``, a block-wide softmax or layer norm), so before the emulation runs,
+this pass replaces each call that a compute entry makes to such a function with the function's body. The emulation then
+sees every intrinsic inside the entry, under every condition that leads to it.
+
+A call becomes, in the caller's statement list and in CUDA's evaluation order:
+
+* one fresh local per by-value parameter, initialized from its argument (CUDA passes those by value);
+* the body, with its locals renamed apart and the function's generic parameters replaced by the call's explicit type
+  arguments or, failing those, by the types of the arguments that are declared with a bare generic parameter or a
+  pointer or array of one;
+* for a function that returns a value, a fresh local initialized with the returned value, which replaces the call.
+
+A pointer or array parameter names its argument's storage, so the argument must be a plain name (a buffer, a
+workgroup array or an array local) that the body does not assign. An ``inout`` or ``out`` parameter is copied in (for
+``inout``) and copied back to its argument, which must be a side-effect-free place. A function is inlined when it calls
+a warp intrinsic or a function that is inlined; the others stay calls. Once every entry is expanded, the inlined
+functions nothing else calls are removed, so a whole-file translation does not write their intrinsics verbatim.
+
+The forms this cannot express keep a refusal: a function that returns before its last statement, a recursive call,
+a call in an operand that is evaluated conditionally or repeatedly (the right side of ``&&`` or ``||``, a branch of
+``?:``, an else-if, loop or update condition), a call whose statement has other side effects, a pointer argument that
+is not a plain name, a call no overload or several overloads accept, and a generic parameter neither the call nor its
+arguments bind.
+"""
+
+from __future__ import annotations
+
+import copy
+
+from .. import ast as A
+from ..host_workgroup_size import is_compute_function_entry
+from .hub_types import TypeScope, call_name, type_from_node
+from .rewrite import child_slots, clone, get_child, is_pure, set_child
+
+__all__ = ["inline_warp_helpers"]
+
+_REFERENCE_QUALIFIERS = frozenset({"inout", "out"})
+_POINTER_TYPE_NAMES = frozenset({"ptr", "array"})
+
+
+def _split_generic_call(name):
+    """``("softmax", ["f32", "f32"])`` for ``softmax<f32, f32>``; ``(name, [])`` without explicit arguments."""
+    text = str(name or "").strip()
+    if "<" not in text or not text.endswith(">"):
+        return text, []
+    base, rest = text.split("<", 1)
+    arguments, depth, current = [], 0, []
+    for char in rest[:-1]:
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth -= 1
+        elif char == "," and depth == 0:
+            arguments.append("".join(current).strip())
+            current = []
+            continue
+        current.append(char)
+    if "".join(current).strip():
+        arguments.append("".join(current).strip())
+    return base.strip(), arguments
+
+
+def _parse_type(text):
+    """The CrossGL type node spelled ``text``, or ``None``."""
+    from ..lexer import Lexer
+    from ..parser import Parser
+
+    try:
+        parser = Parser(Lexer(f"{text} __cgl_type;").tokens)
+        return parser.parse_type()
+    except Exception:  # noqa: BLE001 - an unparsable spelling binds nothing
+        return None
+
+
+def _type_text(node):
+    """A spelling of the type ``node`` that two equal types share, or ``None``."""
+    if node is None:
+        return None
+    if isinstance(node, A.PrimitiveType):
+        return str(node.name)
+    if isinstance(node, A.VectorType):
+        return f"vec{node.size}<{_type_text(node.element_type)}>"
+    if isinstance(node, A.NamedType):
+        arguments = [_type_text(argument) for argument in node.generic_args or []]
+        return (
+            f"{node.name}<{', '.join(map(str, arguments))}>" if arguments else node.name
+        )
+    if isinstance(node, A.ArrayType):
+        return f"array<{_type_text(node.element_type)}>"
+    if isinstance(node, A.PointerType):
+        return f"ptr<{_type_text(node.pointee_type)}>"
+    return repr(node)
+
+
+def _element_type(node):
+    """The element of a pointer, array or storage-array type node, or ``None``."""
+    if isinstance(node, A.ArrayType):
+        return node.element_type
+    if isinstance(node, A.PointerType):
+        return node.pointee_type
+    if (
+        isinstance(node, A.NamedType)
+        and node.name in _POINTER_TYPE_NAMES
+        and len(node.generic_args or []) == 1
+    ):
+        return node.generic_args[0]
+    return None
+
+
+def _is_reference(parameter):
+    """True for a parameter that names its argument's storage: a pointer or an array."""
+    kind = getattr(parameter, "param_type", None)
+    return isinstance(kind, (A.ArrayType, A.PointerType)) or (
+        isinstance(kind, A.NamedType) and kind.name in _POINTER_TYPE_NAMES
+    )
+
+
+# The attributes that hold a type (:data:`.rewrite.SKIPPED_FIELDS`).
+_TYPE_FIELDS = (
+    "var_type",
+    "vtype",
+    "param_type",
+    "return_type",
+    "const_type",
+    "member_type",
+    "target_type",
+    "constructor_type",
+)
+
+
+def _substitute_type(node, bound):
+    """A copy of the type ``node`` with each generic parameter in ``bound`` replaced; ``node`` when none occurs."""
+    if isinstance(node, (A.NamedType, A.PrimitiveType)) and not getattr(
+        node, "generic_args", None
+    ):
+        concrete = bound.get(node.name)
+        return clone(concrete) if concrete is not None else node
+    changed = {}
+    for field in ("element_type", "pointee_type", "referenced_type"):
+        value = getattr(node, field, None)
+        if isinstance(value, A.TypeNode):
+            replacement = _substitute_type(value, bound)
+            if replacement is not value:
+                changed[field] = replacement
+    arguments = getattr(node, "generic_args", None)
+    if isinstance(arguments, list):
+        replaced = [
+            _substitute_type(item, bound) if isinstance(item, A.TypeNode) else item
+            for item in arguments
+        ]
+        if any(new is not old for new, old in zip(replaced, arguments)):
+            changed["generic_args"] = replaced
+    if not changed:
+        return node
+    duplicate = copy.copy(node)
+    for field, value in changed.items():
+        setattr(duplicate, field, value)
+    return duplicate
+
+
+def _statements_of(body):
+    if isinstance(body, A.BlockNode):
+        return body.statements or []
+    return body if isinstance(body, list) else [body]
+
+
+def _walk(node):
+    yield node
+    for field, key in child_slots(node):
+        yield from _walk(get_child(node, field, key))
+
+
+def _assigned_names(body):
+    """The plain names a body assigns, increments or decrements."""
+    names = set()
+    for node in (item for statement in body for item in _walk(statement)):
+        target = None
+        if isinstance(node, A.AssignmentNode):
+            target = node.target
+        elif isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+            target = node.operand
+        if isinstance(target, A.IdentifierNode):
+            names.add(target.name)
+    return names
+
+
+class _Inliner:
+    def __init__(self, program, is_intrinsic, refuse, names):
+        self.program = program
+        self.is_intrinsic = is_intrinsic
+        self.refuse = refuse
+        self.names = names
+        self.scope = TypeScope(program)
+        self.local_functions = []
+
+    # Which functions are inlined -------------------------------------------------------------------------------
+    def helpers(self, functions):
+        """``name -> [function]`` of the functions with a body that are not compute entries."""
+        found = {}
+        for function in functions:
+            if (
+                isinstance(function, A.FunctionNode)
+                and getattr(function, "body", None) is not None
+                and not is_compute_function_entry(function)
+            ):
+                found.setdefault(function.name, []).append(function)
+        return found
+
+    def warp_functions(self, helpers):
+        """Ids of the helpers that call a warp intrinsic, directly or through other such helpers."""
+        calls = {
+            id(function): {
+                _split_generic_call(call_name(node))[0]
+                for node in _walk(function)
+                if isinstance(node, A.FunctionCallNode)
+            }
+            for group in helpers.values()
+            for function in group
+        }
+        warp = {
+            id(function)
+            for group in helpers.values()
+            for function in group
+            if any(self.is_intrinsic(node) for node in _walk(function))
+        }
+        names = {
+            name for name, group in helpers.items() if any(id(f) in warp for f in group)
+        }
+        changed = True
+        while changed:
+            changed = False
+            for name, group in helpers.items():
+                for function in group:
+                    if id(function) not in warp and calls[id(function)] & names:
+                        warp.add(id(function))
+                        names.add(name)
+                        changed = True
+        return warp, names
+
+    # Entries ---------------------------------------------------------------------------------------------------
+    def entry(self, entry, helpers, warp, warp_names):
+        self.helpers_by_name, self.warp, self.warp_names = helpers, warp, warp_names
+        self.scope.push()
+        for parameter in entry.parameters or []:
+            self.scope.declare(parameter.name, getattr(parameter, "param_type", None))
+        if isinstance(entry.body, A.BlockNode):
+            entry.body.statements = self.statements(entry.body.statements or [], ())
+        elif isinstance(entry.body, list):
+            entry.body[:] = self.statements(entry.body, ())
+        self.scope.pop()
+
+    def is_helper_call(self, node):
+        return (
+            isinstance(node, A.FunctionCallNode)
+            and _split_generic_call(call_name(node))[0] in self.warp_names
+        )
+
+    def mentions(self, node):
+        return node is not None and any(
+            self.is_helper_call(item) for item in _walk(node)
+        )
+
+    def statements(self, items, stack):
+        result = []
+        for item in items:
+            result.extend(self.statement(item, stack))
+        return result
+
+    def branch(self, node, stack):
+        if node is None or not self.mentions(node):
+            return node
+        if isinstance(node, list):
+            return self.statements(node, stack)
+        rewritten = self.statement(node, stack)
+        return rewritten[0] if len(rewritten) == 1 else A.BlockNode(rewritten)
+
+    def forbid(self, node, where):
+        if self.mentions(node):
+            self.refuse(
+                f"a call to a device function that uses CUDA warp intrinsics in {where}, "
+                "which is not evaluated exactly once",
+                "helper-conditional-evaluation",
+                node,
+            )
+
+    def statement(self, node, stack):
+        if isinstance(node, A.BlockNode):
+            self.scope.push()
+            node.statements = self.statements(node.statements or [], stack)
+            self.scope.pop()
+            return [node]
+        if isinstance(node, A.VariableNode):
+            prelude = self.hoist(node, ("initial_value",), stack)
+            self.scope.declare(node.name, node.var_type)
+            return prelude + [node]
+        if isinstance(node, A.ExpressionStatementNode):
+            if self.is_helper_call(node.expression):
+                before, arguments = self.arguments(node.expression, stack)
+                statements, result = self.expand(
+                    node.expression, arguments, stack, value=False
+                )
+                return (
+                    before + statements + ([node] if result is node.expression else [])
+                )
+            return self.hoist(node, ("expression",), stack) + [node]
+        if isinstance(node, A.AssignmentNode):
+            return self.hoist(node, ("target", "value"), stack) + [node]
+        if isinstance(node, A.ReturnNode):
+            return self.hoist(node, ("value",), stack) + [node]
+        if isinstance(node, A.IfNode):
+            prelude = self.hoist(node, ("condition",), stack)
+            for condition in node.else_if_conditions or []:
+                self.forbid(condition, "an else-if condition")
+            set_child(node, "then_branch", None, self.branch(node.then_branch, stack))
+            bodies = node.else_if_bodies or []
+            bodies[:] = [self.branch(body, stack) for body in bodies]
+            if node.else_branch is not None:
+                set_child(
+                    node, "else_branch", None, self.branch(node.else_branch, stack)
+                )
+            return prelude + [node]
+        if isinstance(node, (A.ForNode, A.WhileNode, A.DoWhileNode)):
+            prelude = []
+            self.scope.push()
+            if isinstance(node, A.ForNode) and node.init is not None:
+                init = self.statement(node.init, stack)
+                prelude, node.init = init[:-1], init[-1]
+            for field in ("condition", "update"):
+                value = getattr(node, field, None)
+                for part in value if isinstance(value, list) else [value]:
+                    self.forbid(part, f"a loop {field}")
+            set_child(node, "body", None, self.branch(node.body, stack))
+            self.scope.pop()
+            # A for-initializer's expansion runs once, before the loop; the loop's own variable stays scoped to it.
+            return prelude + [node]
+        if isinstance(node, A.SwitchNode):
+            prelude = self.hoist(node, ("expression",), stack)
+            for case in node.cases or []:
+                self.forbid(getattr(case, "value", None), "a case label")
+                self.scope.push()
+                case.statements = self.statements(case.statements or [], stack)
+                self.scope.pop()
+            if node.default_case is not None:
+                node.default_case = self.branch(node.default_case, stack)
+            return prelude + [node]
+        if self.mentions(node):
+            self.refuse(
+                "a call to a device function that uses CUDA warp intrinsics inside a "
+                f"{type(node).__name__}",
+                "helper-statement",
+                node,
+            )
+        return [node]
+
+    # Expressions -----------------------------------------------------------------------------------------------
+    def hoist(self, owner, fields, stack):
+        """Expand the helper calls under ``owner.fields`` into statements; each call becomes its result's name."""
+        prelude, results = [], set()
+        for field in fields:
+            child = getattr(owner, field, None)
+            if child is not None and self.mentions(child):
+                replacement = self.expression(child, prelude, results, stack)
+                if replacement is not child:
+                    set_child(owner, field, None, replacement)
+        if results and not self.off_path_pure(owner, results):
+            self.refuse(
+                "a call to a device function that uses CUDA warp intrinsics in a statement whose other "
+                "operands have side effects",
+                "helper-evaluation-order",
+                owner,
+            )
+        return prelude
+
+    def off_path_pure(self, node, ids):
+        if id(node) in ids:
+            return True
+        if not any(id(item) in ids for item in _walk(node)):
+            return is_pure(node)
+        return all(
+            self.off_path_pure(get_child(node, field, key), ids)
+            for field, key in child_slots(node)
+        )
+
+    def expression(self, node, prelude, results, stack, conditional=False):
+        if isinstance(node, (A.FunctionNode, A.LambdaNode)) or not self.mentions(node):
+            return node
+        if self.is_helper_call(node):
+            if conditional:
+                self.forbid(node, "a conditionally evaluated operand")
+            before, arguments = self.arguments(node, stack, prelude, results)
+            prelude.extend(before)
+            statements, value = self.expand(node, arguments, stack, value=True)
+            prelude.extend(statements)
+            results.add(id(value))
+            return value
+        lazy = set()
+        if isinstance(node, A.BinaryOpNode) and node.op in ("&&", "||"):
+            lazy = {"right"}
+        elif isinstance(node, A.TernaryOpNode):
+            lazy = {"true_expr", "false_expr"}
+        for field, key in list(child_slots(node)):
+            child = get_child(node, field, key)
+            replacement = self.expression(
+                child, prelude, results, stack, conditional or field in lazy
+            )
+            if replacement is not child:
+                set_child(node, field, key, replacement)
+        return node
+
+    def arguments(self, node, stack, prelude=None, results=None):
+        """The statements that evaluate the call's nested helper calls, and its rewritten arguments."""
+        before = []
+        results = set() if results is None else results
+        arguments = [
+            self.expression(argument, before, results, stack)
+            for argument in node.arguments or []
+        ]
+        return before, arguments
+
+    # One call --------------------------------------------------------------------------------------------------
+    def fresh(self, stem):
+        index = 0
+        while f"{stem}_{index}" in self.names:
+            index += 1
+        name = f"{stem}_{index}"
+        self.names.add(name)
+        return name
+
+    def resolve(self, node, base, arguments):
+        candidates = [
+            function
+            for function in self.helpers_by_name.get(base, [])
+            if len(function.parameters or []) == len(arguments)
+        ]
+        if len(candidates) > 1:
+            exact = [
+                function
+                for function in candidates
+                if all(
+                    self.accepts(parameter, argument, function)
+                    for parameter, argument in zip(function.parameters, arguments)
+                )
+            ]
+            candidates = exact
+        if len(candidates) != 1:
+            self.refuse(
+                f"a call to {base}, a device function that uses CUDA warp intrinsics, that "
+                f"{'no' if not candidates else 'more than one'} overload of {base} accepts",
+                "helper-overload",
+                node,
+            )
+        return candidates[0]
+
+    def accepts(self, parameter, argument, function):
+        generic = {param.name for param in function.generic_params or []}
+        expected = getattr(parameter, "param_type", None)
+        if _type_text(expected) in generic:
+            return True
+        actual = self.scope.node_type(argument)
+        if actual is not None and _type_text(actual) == _type_text(expected):
+            return True
+        wanted, inferred = type_from_node(expected), self.scope.infer(argument)
+        return wanted is not None and inferred is not None and wanted == inferred
+
+    def bindings(self, node, function, explicit, arguments):
+        """``generic parameter name -> concrete type node`` for one call."""
+        names = [param.name for param in function.generic_params or []]
+        if len(explicit) > len(names):
+            self.refuse(
+                f"{len(explicit)} type arguments for {function.name}, which has {len(names)}",
+                "helper-generic",
+                node,
+            )
+        bound = {}
+        for name, text in zip(names, explicit):
+            bound[name] = _parse_type(text)
+        for parameter, argument in zip(function.parameters or [], arguments):
+            expected = getattr(parameter, "param_type", None)
+            actual = self.scope.node_type(argument)
+            if _type_text(expected) in names and _type_text(expected) not in bound:
+                if actual is None:
+                    inferred = self.scope.infer(argument)
+                    actual = (
+                        A.PrimitiveType(
+                            {"i": "i32", "u": "u32", "f": "f32", "b": "bool"}[
+                                inferred.kind
+                            ]
+                        )
+                        if inferred is not None
+                        and inferred.lanes == 1
+                        and inferred.bits == 32
+                        else None
+                    )
+                bound[_type_text(expected)] = actual
+            pointee = _element_type(expected)
+            if _type_text(pointee) in names and _type_text(pointee) not in bound:
+                bound[_type_text(pointee)] = _element_type(actual)
+        missing = [name for name in names if bound.get(name) is None]
+        if missing:
+            self.refuse(
+                f"a call to the generic device function {function.name}, which uses CUDA warp intrinsics, "
+                f"that binds no type to {', '.join(missing)}",
+                "helper-generic",
+                node,
+            )
+        return bound
+
+    def expand(self, node, arguments, stack, value):
+        """``(statements, result)`` replacing one call; ``result`` is ``None`` for a call evaluated for effect."""
+        base, explicit = _split_generic_call(call_name(node))
+        if base in stack:
+            self.refuse(
+                f"a recursive call to {base}, a device function that uses CUDA warp intrinsics",
+                "helper-recursion",
+                node,
+            )
+        function = self.resolve(node, base, arguments)
+        if id(function) not in self.warp:
+            # An overload without warp intrinsics stays a call, with its nested expansions hoisted out.
+            node.arguments[:] = arguments
+            return [], node
+        bound = self.bindings(node, function, explicit, arguments)
+        body = [clone(statement) for statement in _statements_of(function.body)]
+        returns = [
+            item
+            for statement in body
+            for item in _walk(statement)
+            if isinstance(item, A.ReturnNode)
+        ]
+        final = body[-1] if body and isinstance(body[-1], A.ReturnNode) else None
+        if any(item is not final for item in returns):
+            self.refuse(
+                f"{base}, a device function that uses CUDA warp intrinsics, returns before its last statement",
+                "helper-early-return",
+                function,
+            )
+        return_type = self.substituted(clone(function.return_type), bound)
+        void = _type_text(return_type) in (None, "void")
+        if value and void:
+            self.refuse(
+                f"the value of {base}, which returns void", "helper-void-value", node
+            )
+        renames, statements, copies_back = {}, [], []
+        assigned = _assigned_names(body)
+        for parameter, argument in zip(function.parameters or [], arguments):
+            kind = self.substituted(clone(parameter.param_type), bound)
+            qualifiers = set(getattr(parameter, "qualifiers", None) or [])
+            if _is_reference(parameter):
+                if (
+                    not isinstance(argument, A.IdentifierNode)
+                    or parameter.name in assigned
+                ):
+                    self.refuse(
+                        f"pointer argument {parameter.name} of {base}, a device function that uses CUDA warp "
+                        "intrinsics, which is not a plain name the function leaves unassigned",
+                        "helper-pointer-argument",
+                        node,
+                    )
+                renames[parameter.name] = argument.name
+                continue
+            local = self.fresh(parameter.name)
+            renames[parameter.name] = local
+            if qualifiers & _REFERENCE_QUALIFIERS:
+                if not is_pure(argument):
+                    self.refuse(
+                        f"argument {parameter.name} of {base} is not a side-effect-free place",
+                        "helper-reference-argument",
+                        node,
+                    )
+                copies_back.append(
+                    A.ExpressionStatementNode(
+                        A.AssignmentNode(clone(argument), A.IdentifierNode(local))
+                    )
+                )
+            initial = None if "out" in qualifiers else argument
+            statements.append(A.VariableNode(local, kind, initial))
+        for statement in body:
+            self.substituted(statement, bound)
+        body = self.renamed(body, renames)
+        result = None
+        if final is not None:
+            body.pop()
+            if final.value is not None and not void:
+                name = self.fresh(f"{base}_result")
+                body.append(A.VariableNode(name, return_type, final.value))
+                result = A.IdentifierNode(name)
+        statements.extend(body)
+        statements.extend(copies_back)
+        if value and result is None:
+            self.refuse(
+                f"the value of {base}, which has no final return",
+                "helper-void-value",
+                node,
+            )
+        return self.statements(statements, stack + (base,)), result
+
+    # Generic substitution and renaming -------------------------------------------------------------------------
+    def substituted(self, node, bound):
+        """``node`` with each generic parameter in ``bound`` replaced by its concrete type, in place.
+
+        Types are not structural children (:data:`.rewrite.SKIPPED_FIELDS`) and :func:`.rewrite.clone` shares them,
+        so each type field gets a substituted copy instead of being edited.
+        """
+        if not bound or node is None:
+            return node
+        if isinstance(node, A.TypeNode):
+            return _substitute_type(node, bound)
+        for field in _TYPE_FIELDS:
+            value = getattr(node, field, None)
+            if isinstance(value, A.TypeNode):
+                replacement = _substitute_type(value, bound)
+                if replacement is not value:
+                    for name, item in list(vars(node).items()):
+                        if item is value:
+                            setattr(node, name, replacement)
+        if isinstance(getattr(node, "generic_args", None), list):
+            node.generic_args = [
+                _substitute_type(item, bound) if isinstance(item, A.TypeNode) else item
+                for item in node.generic_args
+            ]
+        if isinstance(node, A.FunctionCallNode):
+            base, explicit = _split_generic_call(call_name(node))
+            if base in bound and not explicit:
+                node.function = A.IdentifierNode(_type_text(bound[base]))
+                node.name = node.function
+            elif explicit:
+                spelled = [
+                    _type_text(bound[text]) if text in bound else text
+                    for text in explicit
+                ]
+                node.function = A.IdentifierNode(f"{base}<{', '.join(spelled)}>")
+                node.name = node.function
+        for field, key in list(child_slots(node)):
+            child = get_child(node, field, key)
+            replacement = self.substituted(child, bound)
+            if replacement is not child:
+                set_child(node, field, key, replacement)
+        return node
+
+    def renamed(self, body, renames):
+        """``body`` with every local renamed apart and each parameter read through ``renames``."""
+        scopes = [dict(renames)]
+
+        def lookup(name):
+            for scope in reversed(scopes):
+                if name in scope:
+                    return scope[name]
+            return None
+
+        def visit(node):
+            if isinstance(node, A.IdentifierNode):
+                target = lookup(node.name)
+                if target is not None:
+                    node.name = target
+                return
+            if isinstance(node, (A.FunctionNode, A.LambdaNode)):
+                return
+            opens = isinstance(
+                node, (A.BlockNode, A.ForNode, A.WhileNode, A.DoWhileNode)
+            )
+            if opens:
+                scopes.append({})
+            if isinstance(node, A.VariableNode):
+                if node.initial_value is not None:
+                    visit(node.initial_value)
+                for field, key in list(child_slots(node)):
+                    child = get_child(node, field, key)
+                    if child is not node.initial_value:
+                        visit(child)
+                local = self.fresh(node.name)
+                scopes[-1][node.name] = local
+                node.name = local
+                return
+            for field, key in list(child_slots(node)):
+                child = get_child(node, field, key)
+                if (
+                    isinstance(node, A.FunctionCallNode)
+                    and field == "function"
+                    and isinstance(child, A.IdentifierNode)
+                ):
+                    continue
+                visit(child)
+            if opens:
+                scopes.pop()
+
+        for statement in body:
+            visit(statement)
+        return body
+
+
+def _references(program, skipped):
+    """The names called or read anywhere in ``program`` outside the functions in ``skipped``."""
+    names = set()
+
+    def visit(node):
+        if id(node) in skipped:
+            return
+        if isinstance(node, A.FunctionCallNode):
+            names.add(_split_generic_call(call_name(node))[0])
+        elif isinstance(node, A.IdentifierNode):
+            names.add(node.name)
+        for field, key in child_slots(node):
+            visit(get_child(node, field, key))
+
+    visit(program)
+    return names
+
+
+def _called_functions(program, helpers, warp):
+    """Ids of the ``warp`` functions some code outside them calls, directly or through other ``warp`` functions."""
+    functions = [
+        function
+        for group in helpers.values()
+        for function in group
+        if id(function) in warp
+    ]
+    used = _references(program, set(warp))
+    called = set()
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            if id(function) not in called and function.name in used:
+                called.add(id(function))
+                used |= _references(function, set())
+                changed = True
+    return called
+
+
+def inline_warp_helpers(program, is_intrinsic, refuse, names, selected=None) -> None:
+    """Inline into each compute entry the device functions that use CUDA warp intrinsics (module docstring).
+
+    ``is_intrinsic(node)`` says whether a call node is a warp intrinsic, ``refuse(what, reason_code, node)`` raises
+    the warp diagnostic, ``names`` is the set of names in use, which the fresh names join, and ``selected(entry)``
+    says whether an entry is translated (all are by default); the others are left as they are.
+    """
+    selected = selected or (lambda function: True)
+    inliner = _Inliner(program, is_intrinsic, refuse, names)
+    module = getattr(program, "functions", None) or []
+    stages = getattr(program, "stages", None) or {}
+    stage_list = list(stages.values()) if isinstance(stages, dict) else list(stages)
+    lists = [module] + [
+        getattr(stage, "local_functions", None) or [] for stage in stage_list
+    ]
+    helpers = inliner.helpers([function for group in lists for function in group])
+    warp, warp_names = inliner.warp_functions(helpers)
+    if not warp:
+        return
+    called = _called_functions(program, helpers, warp)
+    for function in module:
+        if (
+            is_compute_function_entry(function)
+            and getattr(function, "body", None) is not None
+            and selected(function)
+        ):
+            inliner.entry(function, helpers, warp, warp_names)
+    for stage in stage_list:
+        entry = getattr(stage, "entry_point", None)
+        kind = getattr(
+            getattr(stage, "stage", None), "value", getattr(stage, "stage", None)
+        )
+        if (
+            isinstance(entry, A.FunctionNode)
+            and str(kind) == "compute"
+            and selected(entry)
+        ):
+            inliner.entry(entry, helpers, warp, warp_names)
+    # A function some code still calls stays, and so does every function it calls; the warp emulation then refuses
+    # the intrinsics left outside compute entries. A function nothing called before the expansion was not inlined,
+    # so it stays too, and is refused rather than dropped.
+    skipped = set(called)
+    while True:
+        used = _references(program, skipped)
+        kept = {
+            id(function)
+            for group in helpers.values()
+            for function in group
+            if id(function) in skipped and function.name in used
+        }
+        if not kept:
+            break
+        skipped -= kept
+    for group in lists:
+        group[:] = [function for function in group if id(function) not in skipped]
