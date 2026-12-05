@@ -34,9 +34,7 @@ def test_the_rust_probe_reads_both_operands_from_i_and_stores_a_4_vector():
 
 
 @pytest.mark.parametrize(("feature", "sign"), [(ADD, 1), (SUB, -1)])
-def test_the_exact_words_saturate_each_component_and_extend_it_with_0(
-    feature, sign
-):
+def test_the_exact_words_saturate_each_component_and_extend_it_with_0(feature, sign):
     words = execution.saturations(feature)
     assert len(words) == 4 * execution.THREADS
     values = words.view(np.int32).reshape(execution.THREADS, 4)

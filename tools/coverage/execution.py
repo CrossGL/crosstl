@@ -45,7 +45,7 @@ one that reads a clock or queries a ray query, because two runs of it need not a
 Integer inputs are small and non-negative, so no probe shifts, extracts or inserts bits outside what every language
 defines.
 
-The two probes must write the same words, with two exceptions, both where the native probe's compiler or runtime
+The two probes must write the same words, with three exceptions, each where the native probe's compiler or runtime
 computes another value than the function the languages define. CrossGL's ``fmod`` is the exact remainder of C and
 MSL, which the HLSL documentation also gives (``x = i * y + f``). SPIR-V's ``OpFRem`` need not compute it: the Vulkan
 specification's precision table gives ``OpFRem`` the error inherited from ``x - y * trunc(x / y)``, and lavapipe
@@ -56,7 +56,10 @@ remainder of the probe's arguments (:func:`remainders`). CrossGL's ``frexp`` ret
 which keeps the sign of ``x``, as GLSL, MSL and the HLSL documentation (``x = mantissa * 2^exp``) do. DXC lowers HLSL's
 ``frexp`` to DXIL as ``(bits & 0x007fffff) | 0x3f000000``, which drops the sign (its SPIR-V keeps it). So where the
 native probe runs as HLSL that calls ``frexp``, a translated word also matches when it is C's mantissa of the probe's
-argument (:func:`mantissas`). Any other word still differs.
+argument (:func:`mantissas`). rust-gpu sets the overflow flag of a signed add or subtract when its other operand is
+0, so its ``i32::saturating_add_unsigned`` and ``saturating_sub_unsigned``, and glam's vector methods that call them,
+saturate where the sum is exact. Where a Rust native probe calls one of them, a translated word also matches when it
+is the exact saturated sum or difference (:func:`saturations`). Any other word still differs.
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
