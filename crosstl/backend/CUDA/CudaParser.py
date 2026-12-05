@@ -12,6 +12,11 @@ from .CudaAst import (
     StructNode,
     TypeAliasNode,
 )
+from .namespace_qualifiers import (
+    parse_step_declarations,
+    refuse_namespace_member_collisions,
+    strip_namespace_qualifiers,
+)
 from .parsing.aliases import CudaAliasMixin
 from .parsing.control_flow import CudaControlFlowMixin
 from .parsing.expressions import CudaExpressionMixin
@@ -365,6 +370,10 @@ class CudaParser(
     }
 
     def __init__(self, tokens):
+        # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
+        tokens, self.namespace_scopes = strip_namespace_qualifiers(
+            tokens, kind=lambda token: token[0], value=lambda token: token[1]
+        )
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
@@ -381,8 +390,11 @@ class CudaParser(
         global_variables = []
         kernels = []
         typedefs = []
+        declarations = (functions, structs, global_variables, kernels, typedefs)
+        steps = []
 
         while self.current_token[0] != "EOF":
+            steps.append((self.current_index, *(len(items) for items in declarations)))
             if self.current_token[0] == "PREPROCESSOR":
                 includes.append(self.parse_preprocessor())
             elif self.is_cpp_attribute_specifier_start():
@@ -465,6 +477,12 @@ class CudaParser(
             else:
                 self.eat(self.current_token[0])
 
+        if self.namespace_scopes.has_namespaces:
+            refuse_namespace_member_collisions(
+                parse_step_declarations(
+                    self.namespace_scopes, steps, self.current_index, declarations
+                )
+            )
         shader = ShaderNode(
             includes, functions, structs, global_variables, kernels, typedefs=typedefs
         )

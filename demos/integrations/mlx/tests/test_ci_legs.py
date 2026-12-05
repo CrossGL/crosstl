@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from demos.integrations.mlx import ci_conditions, ci_legs
+from demos.integrations.mlx import ci_conditions, ci_leg_guard, ci_legs
 from demos.integrations.mlx.ci_legs import (
     EVERY_LEG,
     HEAVY,
@@ -337,7 +337,8 @@ def test_every_real_heavy_job_is_planned_and_keeps_its_steps():
             for leg in planned
             for step in legs[leg]["steps"]
         }
-        for step in job["steps"]:
+        # A leg's steps leave out the guard that skips an unselected leg.
+        for step in ci_leg_guard.unselected(name, job)["steps"]:
             tests = ci_legs._MATRIX_TEST.findall(str(step.get("if", "")))
             if not tests or any(test in values for test in tests):
                 assert json.dumps(step, sort_keys=True) in kept, (name, step)

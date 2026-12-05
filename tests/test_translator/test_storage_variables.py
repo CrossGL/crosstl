@@ -206,8 +206,13 @@ def test_initialized_uniform_is_a_program_constant(tmp_path):
             "{ run.v[0] = f32(run.n); }\n",
             "already uses that name or binding",
         ),
+        (
+            "@group(0) @binding(0) var<storage, read_write> total: f32 = 3.0;\n"
+            "@compute @workgroup_size(1) fn k() { total = total + 2.0; }\n",
+            "has an initializer",
+        ),
     ],
-    ids=["atomic", "shadowed", "taken-binding"],
+    ids=["atomic", "shadowed", "taken-binding", "initialized"],
 )
 def test_unplaceable_storage_variables_are_refused(tmp_path, source, match):
     with pytest.raises(StorageVariableUnsupportedError, match=match) as raised:

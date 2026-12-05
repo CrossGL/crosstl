@@ -817,6 +817,12 @@ class OpenGLStructuredBufferMixin:
     ):
         struct_name = str(self.resource_base_type(vtype))
         self.union_storage.validate_buffer(struct_name)
+        opaque_reason = opaque_block_member_reason(
+            self, "uniform block", var_name, struct_name
+        )
+        if opaque_reason is not None:
+            # A uniform block holds no opaque member either (GLSL 4.60 section 4.3.9).
+            self.refuse_lowering(opaque_reason)
         struct = self.structs_by_name[struct_name]
         block_name = self.unique_glsl_interface_block_name(
             "uniform", struct_name, var_name

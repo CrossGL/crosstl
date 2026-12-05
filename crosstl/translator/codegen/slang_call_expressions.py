@@ -14,6 +14,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
 from .slang_binary64_math import slang_binary64_math_refusal
@@ -133,7 +134,10 @@ class SlangCallExpressionMixin:
         if static_generic_call is not None:
             return static_generic_call
         specialized_callee = generic_function_call_name(self, callee, node.args)
+        user_call_args = node.args
         if specialized_callee is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            user_call_args = generic_function_value_arguments(self, callee, node.args)
             callee = specialized_callee
         else:
             reject_unresolved_generic_function_call(self, callee, "Slang")
@@ -251,7 +255,7 @@ class SlangCallExpressionMixin:
             buffer_argument_refusal = slang_buffer_out_argument_refusal(self, node)
             if buffer_argument_refusal is not None:
                 return buffer_argument_refusal
-            args = self.generate_user_function_arguments(callee, node.args)
+            args = self.generate_user_function_arguments(callee, user_call_args)
         elif bitcast_callee is not None:
             args = ", ".join(
                 [self.generate_expression_without_expected(arg) for arg in node.args]

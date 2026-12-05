@@ -18617,8 +18617,12 @@ def test_metal_array_member_semantics():
     ast = crosstl.translator.parse(code)
     generated_code = MetalCodeGen().generate(ast)
 
-    assert "float weights[4] [[attribute(5)]];" in generated_code
-    assert "float3 colors[2] [[attribute(13)]];" in generated_code
+    # VertexData is no entry's [[stage_in]], so its members keep their vertex attribute indices, except the
+    # arrays: Metal rejects [[attribute(n)]] on an array type ("'attribute' attribute cannot be applied to types"
+    # after the extent, "type 'float[4]' is not valid for attribute 'attribute'" before it).
+    assert "float weights[4];" in generated_code
+    assert "float3 colors[2];" in generated_code
+    assert "] [[attribute(" not in generated_code
     assert "float4 indexedColor [[attribute(13)]];" in generated_code
 
 

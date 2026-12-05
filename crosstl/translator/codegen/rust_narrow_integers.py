@@ -40,7 +40,9 @@ RUST_EXACT_WIDTH_INTEGER_TYPES = {
     "uint32": "u32",
     "uint32_t": "u32",
     "int64": "i64",
+    "int64_t": "i64",
     "uint64": "u64",
+    "uint64_t": "u64",
 }
 
 # The rank of each Rust scalar for unifying two operand types. After integer promotion it orders the integers as the

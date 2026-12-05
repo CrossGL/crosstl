@@ -91,6 +91,7 @@ from .wgsl_frexp_modf import (
 from .wgsl_functions import WGSLFunctionMixin
 from .wgsl_generic_structs import WGSLGenericStructMixin
 from .wgsl_global_declarations import WGSLGlobalDeclarationMixin
+from .wgsl_helper_invocation import refuse_helper_invocation
 from .wgsl_identifiers import WGSLIdentifierMixin
 from .wgsl_image_atomics import WGSLImageAtomicUnsupportedError, is_image_atomic_name
 from .wgsl_integer_builtins import lower_integer_builtin_inputs
@@ -1337,6 +1338,7 @@ class WGSLCodeGen(
                     return none_value
             if expr.name in self.WORKGROUP_SIZE_IDENTIFIER_ALIASES:
                 return self.generate_workgroup_size_literal()
+            refuse_helper_invocation(self, expr.name)
             mapped_builtin = self.BUILTIN_IDENTIFIER_ALIASES.get(expr.name)
             if mapped_builtin:
                 if expr.name in self.SIGNED_BUILTIN_IDENTIFIERS:

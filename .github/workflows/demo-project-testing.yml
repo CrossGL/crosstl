@@ -2004,6 +2004,27 @@ jobs:
               tests/test_translator/test_project_metal_discovery.py \
               tests/test_translator/test_metal_bool_dispatch_callbacks.py \
               2>&1 | tee .mlx-portable-host/argument-inference.log
+      - name: Validate MetalPerformancePrimitives matmul2d lowering
+        if: >-
+          ${{ !cancelled() &&
+              (steps.portable-host-contracts.outcome == 'success' ||
+               (runner.os == 'macOS' && steps.platform-host-abi.outcome == 'success') ||
+               steps.host-warp-identity.outcome == 'success') }}
+        env:
+          CROSTL_REQUIRE_MPP_MATMUL2D_RUNTIME: "1"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: |
+          set -euo pipefail
+          mkdir -p .mlx-portable-host/mpp-matmul2d
+          python tools/run_bounded_command.py --timeout-seconds 150 --label "Native matmul2d lowering" -- \
+            python -m pytest -q -rs -n auto -k natively \
+              --basetemp=.mlx-portable-host/mpp-matmul2d/pytest \
+              --junitxml=.mlx-portable-host/mpp-matmul2d/results.xml \
+              tests/test_translator/test_metal_mpp_matmul2d.py \
+              tests/test_translator/test_metal_simdgroup_lane_queries.py \
+              2>&1 | tee .mlx-portable-host/mpp-matmul2d.log
       - name: Validate native scalar math
         if: >-
           ${{ !cancelled() &&
@@ -3920,8 +3941,7 @@ jobs:
       - name: Validate native dispatch limits
         run: python -m pytest -q -n auto tests/test_translator/test_native_dispatch_limits.py
 
-      - &step-install-linux-spir-v-tools
-        name: Install Linux SPIR-V tools
+      - name: Install Linux SPIR-V tools
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
@@ -6083,6 +6103,7 @@ jobs:
               MLX_OPENGL_TOOLCHAIN_FRONTIER_SOURCES,
               MLX_OPENGL_TRANSLATED_FRONTIER_ARTIFACT_COUNT,
               MLX_OPENGL_TRANSLATED_FRONTIER_SOURCES,
+              MLX_OPENGL_WORKGROUP_BLOCKED_FRONTIER_SOURCES,
               MLX_VULKAN_FRONTIER_SOURCES,
           )
 
@@ -6119,8 +6140,11 @@ jobs:
           opengl_toolchain_frontier_count = len(
               opengl_toolchain_frontier_sources
           )
-          opengl_blocked_sources = set(
+          opengl_workgroup_frontier_sources = set(
               MLX_OPENGL_DYNAMIC_WORKGROUP_FRONTIER_SOURCES
+          )
+          opengl_blocked_sources = set(
+              MLX_OPENGL_WORKGROUP_BLOCKED_FRONTIER_SOURCES
           )
           # One OpenGL artifact per kernel: a GLSL unit holds one entry per stage.
           opengl_blocked_artifact_count = (
@@ -6358,8 +6382,8 @@ jobs:
                   raise SystemExit(
                       f"DirectX workgroup blocker evidence changed for {source}"
                   )
-          if directx_blocked_entry_point_count != 76:
-              raise SystemExit("expected 76 fail-closed DirectX compute entries")
+          if directx_blocked_entry_point_count:
+              raise SystemExit("expected no fail-closed DirectX compute entries")
           layer_norm = directx["layerNormDispatchEvidence"]
           expected_layer_norm_status = (
               "translated-dxc-validated"
@@ -6699,7 +6723,11 @@ jobs:
           opengl = checks["opengl-frontier"]
           if (
               opengl["status"]
-              != "passed-with-expected-workgroup-blockers"
+              != (
+                  "passed-with-expected-workgroup-blockers"
+                  if opengl_blocked_artifact_count
+                  else "passed"
+              )
               or set(opengl["sources"]) != opengl_frontier_sources
               or opengl["sourceCount"] != opengl_frontier_count
               or opengl["artifactGranularity"] != "entry-point"
@@ -6710,6 +6738,8 @@ jobs:
               != opengl_toolchain_frontier_sources
               or opengl["translatedArtifactCount"]
               != MLX_OPENGL_TRANSLATED_FRONTIER_ARTIFACT_COUNT
+              or set(opengl["workgroupFrontierSources"])
+              != opengl_workgroup_frontier_sources
               or set(opengl["workgroupBlockedSources"])
               != opengl_blocked_sources
               or opengl["workgroupFrontierArtifactCount"]
@@ -6756,9 +6786,9 @@ jobs:
                   "OpenGL index-range portability evidence is incomplete"
               )
           opengl_dispatch_evidence = opengl["dynamicWorkgroupDispatchEvidence"]
-          if set(opengl_dispatch_evidence) != opengl_blocked_sources:
-              raise SystemExit("OpenGL workgroup blocker source join is incomplete")
-          for source in opengl_blocked_sources:
+          if set(opengl_dispatch_evidence) != opengl_workgroup_frontier_sources:
+              raise SystemExit("OpenGL dynamic-workgroup source join is incomplete")
+          for source in opengl_workgroup_frontier_sources:
               expected_evidence = MLX_DYNAMIC_WORKGROUP_DISPATCH_EVIDENCE[source]
               observed_evidence = opengl_dispatch_evidence[source]
               if any(
@@ -6777,7 +6807,7 @@ jobs:
                   )
               ):
                   raise SystemExit(
-                      f"OpenGL workgroup blocker evidence changed for {source}"
+                      f"OpenGL dynamic-workgroup evidence changed for {source}"
                   )
           if os.environ["RUNNER_OS"] == "Linux":
               validated_sources = set(opengl["toolchainValidatedSources"])
@@ -6825,12 +6855,13 @@ jobs:
       group: ${{ github.workflow }}-${{ github.ref }}-mlx-current-native-parity-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
+      MLX_LEG_SELECTED: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-native-parity[{0}]', matrix.group)) }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
       MLX_CURRENT_TREE_COMMIT: "9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8"
 
     name: MLX current-tree native parity (${{ matrix.os }}, ${{ matrix.group }})
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'mlx-current-native-parity')
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-native-parity[{0}]', matrix.group)) && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 210
     strategy:
       fail-fast: false
@@ -6882,40 +6913,73 @@ jobs:
           - {group: reduce-11, family: reduce, shard: 11}
 
     steps: &mlx-current-parity-steps
-      - *step-checkout-crosstl
+      # A leg the plan did not select runs on Linux and skips every later
+      # step (demos/integrations/mlx/ci_leg_guard.py). A nightly or dispatched
+      # run selects every leg, so a leg that reads as unselected fails it.
+      - name: Check the MLX leg selection
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Leg selected by the MLX plan: ${MLX_LEG_SELECTED}"
+          case "${GITHUB_EVENT_NAME}:${MLX_LEG_SELECTED}" in
+            schedule:true | workflow_dispatch:true) ;;
+            schedule:* | workflow_dispatch:*)
+              echo "A nightly or dispatched MLX run selects every leg" >&2
+              exit 1 ;;
+            *:true | *:false) ;;
+            *)
+              echo "MLX_LEG_SELECTED must be true or false" >&2
+              exit 1 ;;
+          esac
 
-      - *step-setup-python
+      - name: Checkout CrossTL
+        if: env.MLX_LEG_SELECTED == 'true'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        if: env.MLX_LEG_SELECTED == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
 
       - name: Install CrossTL
+        if: env.MLX_LEG_SELECTED == 'true'
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e . pytest-xdist "PyYAML>=6,<7" numpy==2.2.6
 
       - *step-install-macos-metal-toolchain
 
-      - *step-install-linux-spir-v-tools
+      - name: Install Linux SPIR-V tools
+        if: runner.os == 'Linux' && env.MLX_LEG_SELECTED == 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: glslang-tools libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libopengl0 mesa-vulkan-drivers spirv-tools vulkan-tools
 
       - name: Install Linux runtime dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && env.MLX_LEG_SELECTED == 'true'
         run: |
           python -m pip install moderngl==5.12.0 PyOpenGL==3.1.10 pytest-xdist vulkan==1.3.275.1
 
       - *step-install-windows-directx-shader-compiler
 
       - name: Install Windows Direct3D runtime dependencies
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.MLX_LEG_SELECTED == 'true'
         run: python -m pip install -e ".[directx-runtime]" pytest-xdist
 
       - *step-install-pinned-windows-warp-runtime
 
       - name: Checkout current MLX kernel tree
+        if: env.MLX_LEG_SELECTED == 'true'
         shell: bash
         run: |
           set -euo pipefail
           python -m demos.integrations.mlx.fetch_upstream mlx-current-tree-upstream "$MLX_CURRENT_TREE_COMMIT" --sparse mlx/backend/metal/kernels python/tests tests
 
       - name: Prove current MLX ternary native parity
-        if: matrix.group == 'elementwise'
+        if: matrix.group == 'elementwise' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -6942,7 +7006,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_ternary.py
 
       - name: Prove current MLX binary_two native parity
-        if: matrix.group == 'elementwise'
+        if: matrix.group == 'elementwise' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -6969,7 +7033,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_binary_two.py
 
       - name: Prove current MLX rope native parity
-        if: matrix.group == 'sequence'
+        if: matrix.group == 'sequence' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -6996,7 +7060,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_rope.py
 
       - name: Prove current MLX scaled dot-product attention native parity
-        if: matrix.group == 'attention'
+        if: matrix.group == 'attention' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7025,7 +7089,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_sdpa.py
 
       - name: Prove current MLX two-pass attention first pass native parity
-        if: matrix.group == 'attention'
+        if: matrix.group == 'attention' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7053,7 +7117,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_sdpa.py::test_current_mlx_sdpa_first_pass_native_parity
 
       - name: Prove current MLX gated delta native parity
-        if: matrix.group == 'sequence'
+        if: matrix.group == 'sequence' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7081,7 +7145,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_gated_delta.py
 
       - name: Prove current MLX gated delta backward native parity
-        if: matrix.group == 'backward'
+        if: matrix.group == 'backward' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7109,7 +7173,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_gated_delta_vjp.py
 
       - name: Prove current MLX sort native parity
-        if: matrix.group == 'ordering'
+        if: matrix.group == 'ordering' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7137,7 +7201,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_sort.py
 
       - name: Prove current MLX convolution native parity
-        if: matrix.group == 'convolution'
+        if: matrix.group == 'convolution' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7165,7 +7229,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_conv.py
 
       - name: Prove current MLX Winograd native parity
-        if: matrix.group == 'convolution'
+        if: matrix.group == 'convolution' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7193,7 +7257,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_winograd.py
 
       - name: Prove current MLX scan family native parity
-        if: matrix.group == 'scan'
+        if: matrix.group == 'scan' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7235,7 +7299,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_scan_family.py
 
       - name: Prove current MLX GEMV native parity
-        if: matrix.group == 'gemv'
+        if: matrix.group == 'gemv' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7265,7 +7329,7 @@ jobs:
       # gemv.metal's 32 gemv_wide and gemv_wide_gather entries, in all 80
       # function-constant specializations matmul.cpp selects.
       - name: Prove current MLX wide GEMV native parity
-        if: matrix.group == 'gemv'
+        if: matrix.group == 'gemv' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7296,7 +7360,7 @@ jobs:
       # in two legs; the first also runs the module's model and contract
       # tests.
       - name: Prove current MLX masked GEMV native parity
-        if: matrix.group == 'gemv-masked'
+        if: matrix.group == 'gemv-masked' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7325,7 +7389,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_gemv_masked.py
 
       - name: Prove current MLX masked GEMV-T native parity
-        if: matrix.group == 'gemv-t-masked'
+        if: matrix.group == 'gemv-t-masked' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7354,7 +7418,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_gemv_masked.py
 
       - name: Prove current MLX copy family native parity
-        if: matrix.family == 'copy'
+        if: matrix.family == 'copy' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7384,7 +7448,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_copy_family.py
 
       - name: Prove current MLX binary family native parity
-        if: matrix.family == 'binary'
+        if: matrix.family == 'binary' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7414,7 +7478,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_binary_family.py
 
       - name: Prove current MLX unary family native parity
-        if: matrix.family == 'unary'
+        if: matrix.family == 'unary' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7444,7 +7508,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_unary_family.py
 
       - name: Prove current MLX reduce family native parity
-        if: matrix.family == 'reduce'
+        if: matrix.family == 'reduce' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7475,7 +7539,7 @@ jobs:
 
       # quantized.metal's 54 affine_quantize and 54 affine_dequantize entries.
       - name: Prove current MLX quantize and dequantize native parity
-        if: matrix.group == 'quantized'
+        if: matrix.group == 'quantized' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7505,7 +7569,7 @@ jobs:
       # fp_quantized.metal's 12 fp_quantize_dequantize, 12 fp_quantize and 12
       # fp_dequantize entries.
       - name: Prove current MLX fp quantize and dequantize native parity
-        if: matrix.group == 'quantized'
+        if: matrix.group == 'quantized' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7535,7 +7599,7 @@ jobs:
       # quantized.metal's 54 affine_qmv_fast entries with batching, 54 without
       # and 54 affine_gather_qmv_fast entries, in two shards.
       - name: Prove current MLX quantized matrix-vector native parity
-        if: matrix.family == 'quantized-qmv'
+        if: matrix.family == 'quantized-qmv' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7567,7 +7631,7 @@ jobs:
       # quantized.metal's 54 affine_qmv entries with batching, 54 without and
       # 54 affine_gather_qmv entries, in four shards.
       - name: Prove current MLX unaligned quantized matrix-vector native parity
-        if: matrix.family == 'quantized-qmv-unaligned'
+        if: matrix.family == 'quantized-qmv-unaligned' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7599,7 +7663,7 @@ jobs:
       # quantized.metal's 216 affine_qmv_wide entries with batching and 216
       # without, in nine shards.
       - name: Prove current MLX quantized wide matrix-vector native parity
-        if: matrix.family == 'quantized-qmv-wide'
+        if: matrix.family == 'quantized-qmv-wide' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7631,7 +7695,7 @@ jobs:
       # quantized.metal's 54 affine_qvm entries with batching, 54 without and
       # 54 affine_gather_qvm entries, in four shards.
       - name: Prove current MLX quantized vector-matrix native parity
-        if: matrix.family == 'quantized-qvm'
+        if: matrix.family == 'quantized-qvm' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7663,7 +7727,7 @@ jobs:
       # quantized.metal's 108 affine_qvm_split_k entries, split_k 8 and 32, in
       # four shards.
       - name: Prove current MLX quantized split-K vector-matrix native parity
-        if: matrix.family == 'quantized-qvm-split-k'
+        if: matrix.family == 'quantized-qvm-split-k' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7695,7 +7759,7 @@ jobs:
       # quantized.metal's 216 affine_qmm_t entries, aligned and unaligned N,
       # with and without batching, in seven shards.
       - name: Prove current MLX quantized transposed matrix-matrix native parity
-        if: matrix.family == 'quantized-qmm-t'
+        if: matrix.family == 'quantized-qmm-t' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7727,7 +7791,7 @@ jobs:
       # quantized.metal's 108 affine_qmm_n entries, with and without batching,
       # in five shards.
       - name: Prove current MLX quantized matrix-matrix native parity
-        if: matrix.family == 'quantized-qmm-n'
+        if: matrix.family == 'quantized-qmm-n' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7759,7 +7823,7 @@ jobs:
       # quantized.metal's 108 affine_qmm_t_splitk entries, aligned and
       # unaligned N, in five shards.
       - name: Prove current MLX quantized split-K matrix-matrix native parity
-        if: matrix.family == 'quantized-qmm-t-splitk'
+        if: matrix.family == 'quantized-qmm-t-splitk' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7791,7 +7855,7 @@ jobs:
       # quantized.metal's 162 affine_gather_qmm_t and affine_gather_qmm_n
       # entries, in seven shards.
       - name: Prove current MLX quantized gather matrix-matrix native parity
-        if: matrix.family == 'quantized-gather-qmm'
+        if: matrix.family == 'quantized-gather-qmm' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7823,7 +7887,7 @@ jobs:
       # quantized.metal's 216 affine_qmv_quad entries, D 64 and 128, with and
       # without batching, in three shards; the 90 the host can dispatch run.
       - name: Prove current MLX quantized quad matrix-vector native parity
-        if: matrix.family == 'quantized-qmv-quad'
+        if: matrix.family == 'quantized-qmv-quad' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7855,7 +7919,7 @@ jobs:
       # steel_gemm_fused.metal's 72 float32, float16 and bfloat16 entries, three
       # constant configurations each, in five shards.
       - name: Prove current MLX GEMM family native parity
-        if: matrix.family == 'gemm-family'
+        if: matrix.family == 'gemm-family' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7887,7 +7951,7 @@ jobs:
       # steel_gemm_splitk.metal's 192 float32, float16 and bfloat16 entries in
       # seven shards; shard 0 also runs the six accumulation kernels.
       - name: Prove current MLX GEMM split-K native parity
-        if: matrix.family == 'gemm-splitk'
+        if: matrix.family == 'gemm-splitk' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7919,7 +7983,7 @@ jobs:
       # steel_gemm_gather.metal's 60 gather_mm entries, each with three
       # frozen function-constant variants, in seven shards.
       - name: Prove current MLX gathered GEMM native parity
-        if: matrix.family == 'gemm-gather'
+        if: matrix.family == 'gemm-gather' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7952,7 +8016,7 @@ jobs:
       # unbatched, one-dimensional and broadcast two-dimensional batches, in
       # thirteen shards.
       - name: Prove current MLX block-masked GEMM native parity
-        if: matrix.family == 'gemm-masked'
+        if: matrix.family == 'gemm-masked' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -7984,7 +8048,7 @@ jobs:
       # steel_gemm_segmented.metal's 60 segmented_mm entries, each with four
       # frozen segments-layout and alignment configurations, in seven shards.
       - name: Prove current MLX segmented GEMM native parity
-        if: matrix.family == 'gemm-segmented'
+        if: matrix.family == 'gemm-segmented' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -8016,7 +8080,7 @@ jobs:
       # The 144 implicit-GEMM convolution entries of steel_conv.metal and
       # steel_conv_3d.metal, each with three convolutions, in six shards.
       - name: Prove current MLX steel_conv native parity
-        if: matrix.family == 'steel-conv'
+        if: matrix.family == 'steel-conv' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -8049,7 +8113,7 @@ jobs:
       # steel_conv_general.metal, each with align_C true and false and
       # three convolutions per specialization, in three shards.
       - name: Prove current MLX steel_conv_general native parity
-        if: matrix.family == 'steel-conv-general'
+        if: matrix.family == 'steel-conv-general' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -8081,7 +8145,7 @@ jobs:
       # 38 of steel_attention.metal's 52 entries and four more frozen
       # constant sets, in three shards.
       - name: Prove current MLX steel attention native parity
-        if: matrix.family == 'steel-attention'
+        if: matrix.family == 'steel-attention' && env.MLX_LEG_SELECTED == 'true'
         shell: bash
         env:
           CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
@@ -8111,7 +8175,7 @@ jobs:
               demos/integrations/mlx/tests/kernels/test_current_attention.py
 
       - name: Upload current MLX native parity evidence
-        if: always()
+        if: always() && env.MLX_LEG_SELECTED == 'true'
         uses: ./demos/integrations/mlx/actions/upload-evidence
         with:
           name: mlx-current-parity-${{ matrix.os }}-${{ matrix.group }}
@@ -8125,12 +8189,13 @@ jobs:
       group: ${{ github.workflow }}-${{ github.ref }}-mlx-current-quantized-parity-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
+      MLX_LEG_SELECTED: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-quantized-parity[{0}]', matrix.group)) }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
       MLX_CURRENT_TREE_COMMIT: "9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8"
 
     name: MLX current-tree quantized native parity (${{ matrix.os }}, ${{ matrix.group }})
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'mlx-current-quantized-parity')
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-quantized-parity[{0}]', matrix.group)) && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 210
     strategy:
       fail-fast: false
@@ -8204,12 +8269,13 @@ jobs:
       group: ${{ github.workflow }}-${{ github.ref }}-mlx-current-gemm-parity-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
+      MLX_LEG_SELECTED: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-gemm-parity[{0}]', matrix.group)) }}
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
       MLX_CURRENT_TREE_COMMIT: "9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8"
 
     name: MLX current-tree GEMM and convolution native parity (${{ matrix.os }}, ${{ matrix.group }})
     if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'mlx-current-gemm-parity')
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ contains(fromJSON(needs.ci-plan.outputs.legs), format('mlx-current-gemm-parity[{0}]', matrix.group)) && matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 210
     strategy:
       fail-fast: false

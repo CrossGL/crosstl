@@ -203,6 +203,8 @@ class OpenCLToCrossGLConverter(
     SOURCE_LANGUAGE_NAME = "OpenCL"
     IMPORT_REFUSAL_TYPE = OpenCLImportRefused
     ERASE_CONCRETE_TYPE_ALIASES = False
+    # An OpenCL C vector is one value, not a structure: a scalar in a brace list initializes all of it.
+    COMPOUND_LITERAL_AGGREGATE_VECTORS = False
     RECORD_SEMANTIC_ERROR = OpenCLRecordSemanticError
 
     CROSSGL_RESERVED_IDENTIFIERS = {
