@@ -118,6 +118,69 @@ def test_a_parameter_binding_a_taken_slot_is_refused(tmp_path, backend):
         _translate(tmp_path, source, backend=backend)
 
 
+UNIFORM_VALUES = """
+@compute
+@workgroup_size(64, 1, 1)
+fn scale(@group(0) @binding(0) var<storage, read_write> v: array<f32>,
+         @group(0) @binding(1) var<uniform> n: i32,
+         @group(0) @binding(2) var<uniform> s: f32) {
+    var i: i32 = gl_GlobalInvocationID.x;
+    if (i < n) { v[i] = v[i] * s; }
+}
+"""
+
+HIP_KERNEL = """
+#include <hip/hip_runtime.h>
+__global__ void scale(float* v, int n, float s) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) v[i] = v[i] * s;
+}
+"""
+
+
+def test_uniform_parameters_become_constant_blocks_at_their_bindings(tmp_path):
+    # The HIP importer passes each scalar kernel argument as a bound var<uniform> parameter. Slang used to keep it
+    # as an entry-point parameter, an entry-point uniform away from the binding the host sets.
+    code = _translate(tmp_path, UNIFORM_VALUES)
+    for name, slot, kind in (("n", 1, "int"), ("s", 2, "float")):
+        assert re.search(
+            rf"\[\[vk::binding\({slot}, 0\)\]\] cbuffer {name}_block : register\(b{slot}, space0\)"
+            rf"\s*\{{\s*{kind} {name};\s*\}};",
+            code,
+        ), code
+    (parameters,) = re.findall(r"void scale\((.*)\)", code)
+    assert parameters == "uint3 gl_GlobalInvocationID : SV_DispatchThreadID"
+
+
+@pytest.mark.parametrize("backend", ["slang", "wgsl"])
+def test_unbound_storage_parameters_take_the_next_bindings(tmp_path, backend):
+    # Two parameters without @binding used to collide at "binding None" and were refused.
+    source = """
+@compute
+@workgroup_size(64, 1, 1)
+fn k(var<storage, read_write> a: array<f32>, var<storage, read> b: array<f32>, var<uniform> n: u32) {
+    var i: u32 = gl_GlobalInvocationID.x;
+    if (i < n) { a[i] = b[i]; }
+}
+"""
+    code = _translate(tmp_path, source, backend=backend)
+    if backend == "wgsl":
+        for slot, declaration in enumerate(
+            (
+                "var<storage, read_write> a: array<f32>;",
+                "var<storage, read> b: array<f32>;",
+                "var<uniform> n: u32;",
+            )
+        ):
+            assert re.search(rf"@binding\({slot}\)\s*{re.escape(declaration)}", code)
+    else:
+        assert re.search(
+            r"\[\[vk::binding\(0, 0\)\]\] RWStructuredBuffer<float> a", code
+        )
+        assert re.search(r"\[\[vk::binding\(1, 0\)\]\] StructuredBuffer<float> b", code)
+        assert re.search(r"\[\[vk::binding\(2, 0\)\]\] cbuffer n_block", code)
+
+
 def test_bound_storage_that_is_no_array_is_a_one_element_buffer(tmp_path):
     # semantics/storage_variables.py binds a storage parameter holding one value as a buffer of one element.
     source = """
@@ -136,8 +199,13 @@ fn k(@group(0) @binding(0) var<storage, read_write> p: Params) {
 @pytest.mark.skipif(_slangc() is None, reason="slangc is not available")
 @pytest.mark.parametrize(
     ("source", "suffix", "entry"),
-    [(KERNEL, "cgl", "k"), (CUDA_KERNEL, "cu", "vadd")],
-    ids=["cgl", "cuda"],
+    [
+        (KERNEL, "cgl", "k"),
+        (CUDA_KERNEL, "cu", "vadd"),
+        (UNIFORM_VALUES, "cgl", "scale"),
+        (HIP_KERNEL, "hip", "scale"),
+    ],
+    ids=["cgl", "cuda", "uniform-values", "hip"],
 )
 def test_slangc_compiles_the_entry(tmp_path, source, suffix, entry):
     shader = tmp_path / "out.slang"
