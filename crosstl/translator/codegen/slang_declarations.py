@@ -172,7 +172,9 @@ class SlangDeclarationsMixin:
             return f"var {name}"
         mapped_type = self.map_resource_type_with_format(type_name, node)
         # Only the declaration names the rasterizer-ordered view; its accesses are those of the RW type.
-        declared_type = slang_rasterizer_ordered_type(self, mapped_type, node)
+        declared_type = self.slang_storage_array_elements.wrapped_resource_type(
+            slang_rasterizer_ordered_type(self, mapped_type, node)
+        )
         if self.slang_needs_fixed_unsized_value_array(mapped_type) and (
             getattr(node, "initial_value", None) is None
         ):

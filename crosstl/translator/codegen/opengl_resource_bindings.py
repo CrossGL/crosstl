@@ -155,8 +155,9 @@ class OpenGLResourceBindingMixin:
 
         if "[" in vtype_str and "]" in vtype_str:
             base_type, array_suffix = split_array_type_suffix(vtype_str)
-            base_mapped = self.map_type(base_type)
-            return f"{base_mapped}{array_suffix}"
+            if array_suffix:
+                base_mapped = self.map_type(base_type)
+                return f"{base_mapped}{array_suffix}"
 
         canonical_type = self.canonical_resource_type(vtype_str)
         if canonical_type is not None:

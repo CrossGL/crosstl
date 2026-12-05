@@ -185,8 +185,10 @@ class SlangFunctionPartsMixin:
                         continue
 
                     declaration = format_c_style_array_declaration(
-                        slang_rasterizer_ordered_parameter_type(
-                            self, getattr(node, "name", None), param_type, param
+                        self.slang_storage_array_elements.wrapped_resource_type(
+                            slang_rasterizer_ordered_parameter_type(
+                                self, getattr(node, "name", None), param_type, param
+                            )
                         ),
                         param.name,
                     )

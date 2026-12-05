@@ -5,6 +5,7 @@ from ..ast import (
     IdentifierNode,
     VariableNode,
 )
+from .array_utils import split_array_type_suffix
 
 
 class SlangTextureQueriesMixin:
@@ -399,7 +400,7 @@ class SlangTextureQueriesMixin:
         type_name = self.type_name_string(type_name)
         if not isinstance(type_name, str):
             return None
-        return type_name.split("[", 1)[0]
+        return split_array_type_suffix(type_name)[0]
 
     def is_multisample_sampler_type(self, type_name):
         return self.sampled_texture_shape_type(type_name) in {

@@ -479,6 +479,10 @@ class DirectXExpressionFormMixin:
         array = (
             self.hlsl_tall_matrix_rows.row_read(array_expr, index_expr, array) or array
         )
+        if self.hlsl_storage_array_elements.is_wrapped_buffer_type(
+            self.type_name_string(self.expression_result_type(array_expr))
+        ):
+            return f"{array}[{index}].v"
         return f"{array}[{index}]"
 
     def generate_hlsl_constructor_expression(

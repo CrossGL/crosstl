@@ -967,7 +967,9 @@ class DirectXEntryFunctionMixin:
         param_type = self.map_resource_parameter_type_with_hint(
             raw_type, parameter, None
         )
-        param_type = self.directx_resource_declaration_type(param_type)
+        param_type = self.hlsl_storage_array_elements.wrapped_resource_type(
+            self.directx_resource_declaration_type(param_type)
+        )
         param_type = self.apply_hlsl_parameter_qualifiers(param_type, parameter)
         if isinstance(parameter, VariableNode) and "const" not in getattr(
             parameter, "qualifiers", []
