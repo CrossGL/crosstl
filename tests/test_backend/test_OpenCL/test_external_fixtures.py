@@ -1004,7 +1004,7 @@ def test_external_pocl_core_math_nested_designated_array_codegen_reparse():
 
     _ast, crossgl = assert_crossgl_reparses(source)
 
-    assert "var<uniform> C1: array<b32u32_u>" in crossgl
+    assert "var<uniform> C1: array<b32u32_u, 3>" in crossgl
     assert "{.u =" not in crossgl
     assert "{{0x1p+0}, {0x7fc00000}, {0x7f800001}}" in crossgl
 

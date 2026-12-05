@@ -108,7 +108,6 @@ class HipFunctionCallMixin:
             )
             if scalar_alias_constructor is not None:
                 return scalar_alias_constructor
-        if not is_user_function:
             warp_sync_builtin_call = self.generate_warp_sync_builtin_call(
                 func_name, raw_args, args
             )
@@ -124,7 +123,6 @@ class HipFunctionCallMixin:
             )
             if pointer_operand_call is not None:
                 return pointer_operand_call
-        if not is_user_function:
             ray_tracing_call = self.generate_ray_tracing_call_expression(
                 func_name, raw_args
             )
