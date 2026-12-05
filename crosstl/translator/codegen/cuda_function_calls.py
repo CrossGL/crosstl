@@ -10,6 +10,7 @@ from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
 from .cuda_refusals import CudaLoweringRefused
+from .cuda_subgroup_barriers import subgroup_barrier_call
 from .cuda_tables import (
     CUDA_64BIT_BITCAST_FUNCTIONS,
     CUDA_BITCAST_FUNCTION_TARGETS,
@@ -25,6 +26,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
 
@@ -60,6 +62,8 @@ class CudaFunctionCallMixin:
 
         specialized_func_name = generic_function_call_name(self, func_name, raw_args)
         if specialized_func_name is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            raw_args = generic_function_value_arguments(self, func_name, raw_args)
             func_name = specialized_func_name
         else:
             reject_unresolved_generic_function_call(self, func_name, "CUDA")
@@ -141,6 +145,11 @@ class CudaFunctionCallMixin:
             )
             if warp_sync_call is not None:
                 return warp_sync_call
+            subgroup_barrier = subgroup_barrier_call(
+                self, func_name, raw_args, CudaRefusal, "CUDA"
+            )
+            if subgroup_barrier is not None:
+                return subgroup_barrier
 
             pointer_operand_call = cuda_pointer_operand_call(
                 self, func_name, raw_args, args, CudaRefusal

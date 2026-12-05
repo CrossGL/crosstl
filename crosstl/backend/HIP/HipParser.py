@@ -461,6 +461,8 @@ class HipParser(
         self.pragma_pack_alignment = None
         self.pragma_pack_stack = []
         self.user_function_names = self.collect_user_function_names()
+        # Namespace-scope variables and constants parsed so far: ``const dim3 B(N, N);`` constructs B from N.
+        self.namespace_value_names = set()
 
     def record_namespace_declarations(self, start, stmt):
         """Note the namespace of each declaration ``stmt``, parsed from token ``start``, declares.

@@ -1,8 +1,14 @@
 """Declarations in the CUDA to CrossGL converter: shaders, preprocessor lines, structs, enums, functions, kernels, variables, scoped name registries, packed launch arguments and shared and constant memory."""
 
+import re
+
 from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
-from ..array_extents import declare_enumerators, integral_constant_declaration_value
+from ..array_extents import (
+    declare_enumerators,
+    integral_constant_declaration_value,
+    size_unsized_array_declaration,
+)
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -198,6 +204,7 @@ class CudaImportDeclarationMixin:
         return comments
 
     def visit_VariableNode(self, node):
+        size_unsized_array_declaration(node)
         self.register_variable_type(node.name, node.vtype)
         self.integer_constants.declare(
             node.name,
@@ -544,7 +551,10 @@ class CudaImportDeclarationMixin:
             return False
 
         compact_type = getattr(node, "vtype", "").replace(" ", "")
-        return compact_type in {"void*[]", "void**"}
+        # ``void* args[] = {...}`` is sized from its initializer before it is registered.
+        return compact_type == "void**" or bool(
+            re.fullmatch(r"void\*\[\d*\]", compact_type)
+        )
 
     def get_initializer_list_elements(self, value):
         if isinstance(value, InitializerListNode):
@@ -620,6 +630,7 @@ class CudaImportDeclarationMixin:
 
     def visit_ConstantMemoryNode(self, node):
         # Convert to uniform buffer in CrossGL
+        size_unsized_array_declaration(node)
         var_type = self.convert_cuda_variable_type_to_crossgl(node.vtype, node.name)
         self.register_vector1_name(node.name, node.vtype)
         if (
