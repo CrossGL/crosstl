@@ -1,4 +1,4 @@
-"""HLSL Shader Model 6.9 shader execution reordering: kept for Direct3D, refused for every other target.
+"""HLSL Shader Model 6.9 shader execution reordering: kept for Direct3D, lowered for GLSL, refused elsewhere.
 
 ``dx::MaybeReorderThread(hint, bits)`` is the reorder overload that takes no hit object, so it names neither
 ``dx::HitObject`` nor a ``dx::HitObject::`` method, and a hit object refusal would not cover it. The Metal, GLSL,
@@ -59,10 +59,12 @@ void main() {
 """
 
 TARGETS = ["metal", "opengl", "vulkan", "slang", "cuda", "hip", "rust", "mojo"]
+# GLSL lowers the (hint, bits) overload to reorderThreadEXT (test_glsl_invocation_reorder.py).
+HINT_REFUSING_TARGETS = [target for target in TARGETS if target != "opengl"]
 KERNEL_ONLY_TARGETS = {"cuda", "hip"}
 
 
-@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("target", HINT_REFUSING_TARGETS)
 @pytest.mark.parametrize(
     ("name", "source"),
     [("reorder.hlsl", RAYGEN_REORDER), ("reorder.cgl", CROSSGL_REORDER)],

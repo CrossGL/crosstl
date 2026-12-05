@@ -6,13 +6,15 @@ Shader Model 6.9; DirectX Raytracing 1.2, "Shader Execution Reordering"). CrossG
 ``dx::MaybeReorderThread(hint, bits)``, and the DirectX generator writes it back unchanged, which DXC compiles.
 
 Vulkan has the operation through the ``shader_invocation_reorder`` extensions (``reorderThreadEXT`` in GLSL,
-``OpReorderThreadWithHintEXT`` in SPIR-V) and Slang spells it ``ReorderThread``, but the GLSL, SPIR-V and Slang
-generators do not lower the call to those forms. Metal Shading Language, GLSL ES, WGSL, CUDA C++, HIP, rust-gpu and
+``OpReorderThreadWithHintEXT`` in SPIR-V) and Slang spells it ``ReorderThread``. The GLSL generator lowers the
+two-argument overload to ``reorderThreadEXT(hint, bits)`` under ``GL_EXT_shader_invocation_reorder``
+(:mod:`crosstl.translator.codegen.glsl_invocation_reorder`), so that overload passes this rule for ``opengl``; the
+SPIR-V and Slang generators do not lower the call. Metal Shading Language, GLSL ES, WGSL, CUDA C++, HIP, rust-gpu and
 Mojo have no such intrinsic. The generators copied the HLSL spelling into their output anyway, which the target
 compilers reject: the Metal compiler reports ``error: use of undeclared identifier 'dx'``, and ``glslangValidator``
-reports ``'::' : not supported`` on the GLSL. :func:`refuse_shader_execution_reordering` refuses every target but
-Direct3D with :class:`ShaderExecutionReorderingUnsupportedError` before generation, so a program that reorders its
-threads never reaches a target as a call its compiler cannot resolve.
+reports ``'::' : not supported`` on the GLSL. :func:`refuse_shader_execution_reordering` refuses every other call on
+every target but Direct3D with :class:`ShaderExecutionReorderingUnsupportedError` before generation, so a program that
+reorders its threads never reaches a target as a call its compiler cannot resolve.
 
 The overloads that take a hit object share the name and are refused by this rule as well. The ``dx::HitObject``
 type they use and the ``dx::HitObject::`` static methods are outside this rule.
@@ -25,6 +27,8 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions
 
 __all__ = [
+    "HINT_REORDER_ARGUMENT_COUNT",
+    "HINT_REORDERING_TARGETS",
     "REORDER_THREAD_CALLS",
     "REORDERING_TARGETS",
     "ShaderExecutionReorderingUnsupportedError",
@@ -37,6 +41,11 @@ REORDER_THREAD_CALLS = frozenset({"dx::MaybeReorderThread"})
 REORDERING_TARGETS = frozenset(
     {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "cgl", "crossgl"}
 )
+# Targets whose generator lowers the two-argument hint overload, (CoherenceHint, NumCoherenceHintBitsFromLSB):
+# GLSL writes reorderThreadEXT(hint, bits) under GL_EXT_shader_invocation_reorder. The hit-object overloads stay
+# refused there.
+HINT_REORDERING_TARGETS = frozenset({"opengl"})
+HINT_REORDER_ARGUMENT_COUNT = 2
 _REASONS = {
     "vulkan": (
         "the SPIR-V generator does not lower it to OpReorderThreadWithHintEXT "
@@ -44,8 +53,8 @@ _REASONS = {
     ),
     "metal": "Metal Shading Language has no shader execution reordering intrinsic",
     "opengl": (
-        "the GLSL generator does not lower it to reorderThreadEXT "
-        "(GL_EXT_shader_invocation_reorder)"
+        "the GLSL generator lowers only the (hint, bits) overload to reorderThreadEXT "
+        "(GL_EXT_shader_invocation_reorder); the hit-object overloads need dx::HitObject, which it does not lower"
     ),
     "webgl": "GLSL ES 3.00 has no shader execution reordering intrinsic",
     "wgsl": "WGSL has no shader execution reordering intrinsic",
@@ -85,7 +94,13 @@ def refuse_shader_execution_reordering(program, target) -> None:
         if not isinstance(node, A.FunctionCallNode):
             continue
         name = call_name(node)
-        if name in REORDER_THREAD_CALLS and name not in declared:
-            raise ShaderExecutionReorderingUnsupportedError(
-                target, name, source_location=getattr(node, "source_location", None)
-            )
+        if name not in REORDER_THREAD_CALLS or name in declared:
+            continue
+        if (
+            target in HINT_REORDERING_TARGETS
+            and len(getattr(node, "args", None) or ()) == HINT_REORDER_ARGUMENT_COUNT
+        ):
+            continue
+        raise ShaderExecutionReorderingUnsupportedError(
+            target, name, source_location=getattr(node, "source_location", None)
+        )
