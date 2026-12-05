@@ -9,6 +9,7 @@ from .directx_constructor_names import HLSL_BUILTIN_CONSTRUCTOR_NAMES
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
     reject_unresolved_generic_member_call,
 )
@@ -64,6 +65,8 @@ class DirectXCallExpressionMixin(DirectXBuiltinCallFormMixin):
             self, call_argument_func_name, args
         )
         if specialized_func_name is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            args = generic_function_value_arguments(self, call_argument_func_name, args)
             callee = specialized_func_name
             func_name = specialized_func_name
         else:
