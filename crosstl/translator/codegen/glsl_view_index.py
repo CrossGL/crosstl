@@ -68,7 +68,8 @@ _VIEW_INDEX_WORD = re.compile(rf"\b{VIEW_INDEX}\b")
 _VIEW_COUNT_LAYOUT = re.compile(rf"\blayout\s*\(\s*{_VIEW_COUNT}\b")
 # A source #extension line for GL_EXT_multiview, GL_OVR_multiview or GL_OVR_multiview2.
 _MULTIVIEW_EXTENSION_LINE = re.compile(
-    r"^[ \t]*#[ \t]*extension[ \t]+GL_(?:EXT_multiview|OVR_multiview2?)[ \t]*:[^\n]*\n?", re.M
+    r"^[ \t]*#[ \t]*extension[ \t]+GL_(?:EXT_multiview|OVR_multiview2?)[ \t]*:[^\n]*\n?",
+    re.M,
 )
 _DIRECTIVE = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b\s*(\w*)")
 
@@ -119,7 +120,11 @@ def _view_count(codegen, stage_layout_qualifiers):
         if str(getattr(entry, "name", "")).lower() != _VIEW_COUNT:
             continue
         arguments = getattr(entry, "arguments", None) or []
-        value = getattr(arguments[0], "value", arguments[0]) if len(arguments) == 1 else None
+        value = (
+            getattr(arguments[0], "value", arguments[0])
+            if len(arguments) == 1
+            else None
+        )
         text = str(value).strip()
         if isinstance(value, bool) or not text.isdigit() or int(text) <= 0:
             codegen.refuse_lowering(
