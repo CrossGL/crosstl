@@ -38,6 +38,13 @@ _PARAMETERS = {
     "mix": ("x", "y", "a"),
     "lerp": ("x", "y", "a"),
 }
+# Each name above -> the one its helper is named after.
+_CANONICAL = {
+    **{name: name for name in _PARAMETERS},
+    "frac": "fract",
+    "lerp": "mix",
+    "atan2": "atan",
+}
 _FUSED = {"fma", "mad"}
 
 
@@ -121,9 +128,7 @@ def generate_half2_math_call(generator, func_name, raw_args, args):
         return None
     if func_name in _FUSED:
         return f"__hfma2({', '.join(args)})"
-    canonical = {"frac": "fract", "lerp": "mix", "atan2": "atan"}.get(
-        func_name, func_name
-    )
+    canonical = _CANONICAL[func_name]
     suffix = "" if all(shape == "v" for shape in shapes) else "_" + "".join(shapes)
     helper_name = f"cgl_half2_{canonical}{suffix}"
     if helper_name not in generator.helper_functions:
