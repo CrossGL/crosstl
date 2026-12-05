@@ -7,6 +7,7 @@ from ..ast import (
     MemberAccessNode,
     UnaryOpNode,
 )
+from ..semantics.hub_types import call_name
 from .enum_utils import (
     generate_enum_constructor_call,
 )
@@ -38,6 +39,27 @@ from .slang_wave_shuffles import (
 
 class SlangCallExpressionMixin:
     """Function-call member of ``SlangCodeGen.generate_expression``."""
+
+    def slang_matrix_select_value_has_side_effects(self, value):
+        """Whether lowering ``value`` to a conditional arm could skip an effect.
+
+        Every call counts as side-effecting except a call to a user function
+        with no side effects; its arguments are still walked, so a side effect
+        nested inside them still refuses.
+        """
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        return any(
+            (
+                isinstance(item, FunctionCallNode)
+                and call_name(item) not in pure_user_functions
+            )
+            or isinstance(item, AssignmentNode)
+            or (
+                isinstance(item, UnaryOpNode)
+                and str(getattr(item, "op", "")) in {"++", "--"}
+            )
+            for item in self.walk_ast(value)
+        )
 
     def generate_slang_function_call_expression(
         self,
@@ -103,14 +125,7 @@ class SlangCallExpressionMixin:
                     self.generate_expression(false_value),
                 )
             if any(
-                any(
-                    isinstance(item, (FunctionCallNode, AssignmentNode))
-                    or (
-                        isinstance(item, UnaryOpNode)
-                        and str(getattr(item, "op", "")) in {"++", "--"}
-                    )
-                    for item in self.walk_ast(value)
-                )
+                self.slang_matrix_select_value_has_side_effects(value)
                 for value in (false_value, true_value)
             ):
                 return self.refuse_lowering(
