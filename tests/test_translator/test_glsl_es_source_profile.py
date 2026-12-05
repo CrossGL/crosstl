@@ -15,6 +15,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen import GLSLCodeGen, get_codegen
+from crosstl.translator.codegen.glsl_es_codegen import GLSLESCodeGen
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_source_directives import (
     DESKTOP_EXTENSIONS_IN_ES_CORE,
@@ -113,8 +114,10 @@ def test_the_extension_tables_do_not_overlap():
 @pytest.mark.parametrize("name", ["gles", "opengles", "opengl-es", "GLES"])
 def test_the_gles_targets_select_glsl_es_output(name):
     generator = get_codegen(name)
-    assert type(generator) is GLSLCodeGen
+    assert type(generator) is GLSLESCodeGen
+    assert isinstance(generator, GLSLCodeGen)
     assert generator.glsl_es_target
+    assert type(get_codegen("opengl")) is GLSLCodeGen
     assert not get_codegen("opengl").glsl_es_target
 
 

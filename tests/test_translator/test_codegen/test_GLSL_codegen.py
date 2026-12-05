@@ -73,6 +73,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLWorkgroupPointerError,
     OpenGLWorkgroupSizeError,
 )
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
@@ -5345,6 +5346,61 @@ def test_glsl_unsigned_sample_mask_input_alias_indexes_builtin_array():
     assert "uint value = coverage;" in generated
 
 
+def test_glsl_unsigned_sample_mask_struct_member_reads_as_uint():
+    code = """
+    shader SampleMaskStructInput {
+        struct FragmentInput {
+            vec2 uv;
+            uint mask @ gl_SampleMaskIn;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float(input.mask & 1u), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleMaskIn[0]) & 1u" in generated
+    assert "(gl_SampleMaskIn[0] & 1u)" not in generated
+
+
+def test_glsl_unsigned_integer_builtin_struct_members_read_as_uint():
+    code = """
+    shader IntegerBuiltinStructInputs {
+        struct FragmentInput {
+            vec2 uv;
+            uint sid @ gl_SampleID;
+            uint pid @ gl_PrimitiveID;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float((input.sid & 1u) + (input.pid & 1u)), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleID) & 1u" in generated
+    assert "uint(gl_PrimitiveID) & 1u" in generated
+    assert "(gl_SampleID & 1u)" not in generated
+    assert "(gl_PrimitiveID & 1u)" not in generated
+
+
 def test_glsl_vertex_index_identifier_lowers_to_vertex_id_builtin():
     code = """
     shader VertexIndexAlias {
@@ -6735,18 +6791,15 @@ def test_structured_buffer_alias_helper_call_passes_ssbo_data_array():
     }
     """
 
-    generated = generate_code(parse_code(tokenize_code(code)))
+    # GLSL has no unsized array parameter (``uint localCounts[]`` is rejected with
+    # "array size required"), and the copy of readOne that reads one buffer of the
+    # array directly needs a constant index; counts[which] is selected at run time.
+    with pytest.raises(OpenGLLoweringRefused) as exc_info:
+        generate_code(parse_code(tokenize_code(code)))
 
-    assert (
-        "layout(std430, binding = 3) buffer countsBuffer { uint data[]; } counts[2];"
-        in generated
-    )
-    assert "uint readOne(uint localCounts[], uint index)" in generated
-    assert "return bitfieldExtract(localCounts[index], 0, 16);" in generated
-    assert "return readOne(counts[which].data, index);" in generated
-    assert "readOne(counts[which], index)" not in generated
-    assert "buffer_load" not in generated
-    assert "uint16_t" not in generated
+    message = str(exc_info.value)
+    assert "structured-buffer array 'counts' selected by a run-time index" in message
+    assert "'readOne.localCounts'" in message
 
 
 def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters():

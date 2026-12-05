@@ -1,4 +1,7 @@
 {
  "schemaVersion": 1,
- "sites": {}
+ "sites": {
+  "crosstl/translator/codegen/mojo_codegen.py::MojoCodeGen.generate_required_helpers::fallback-text": 6,
+  "crosstl/translator/codegen/mojo_resource_helpers.py::MojoResourceHelperMixin.generate_ray_helpers::fallback-text": 1
+ }
 }

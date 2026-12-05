@@ -1,7 +1,7 @@
 
 Texture2D src_tex_unit0 : register(t0);
 // Constant Buffers
-cbuffer Uniforms : register(b0) {
+cbuffer Uniforms : register(b1) {
     float4 globalColor;
 };
 // Fragment Shader

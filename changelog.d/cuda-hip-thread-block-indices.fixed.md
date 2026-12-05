@@ -1,0 +1,1 @@
+CUDA and HIP input import a cooperative-groups `thread_block`'s `group_index()` as the workgroup ID (`blockIdx`) and its legacy `group_dim()` as the workgroup size (`blockDim`, as `dim_threads()`), where they were refused as having no CrossGL form.

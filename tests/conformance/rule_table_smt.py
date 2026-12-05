@@ -35,8 +35,8 @@ Target model:
   - binary32 ``+``, ``-``, ``*``, unary ``-`` and the orderings ``<``, ``<=``, ``>``, ``>=`` are the IEEE 754
     operations rounding to nearest even, which the fp_ieee rule asks every target for, and ``trunc`` and ``abs`` are
     exact, as is ``floor``. ``sign`` is +1.0 or -1.0 for a nonzero value and unspecified for a zero or a NaN. A target's own
-    ``round`` sends halfway cases away from zero on CUDA and HIP and to even on DirectX and WGSL; elsewhere it is not
-    modelled. Floating-point ``==`` and ``!=`` are not modelled.
+    ``round`` sends halfway cases away from zero on CUDA, HIP and OpenCL C (OpenCL C 3.0 section 6.15.2) and to even
+    on DirectX and WGSL; elsewhere it is not modelled. Floating-point ``==`` and ``!=`` are not modelled.
 
 For ``convert_sat`` the carried rule is OpenCL C 6.4.3.3, stated over IEEE binary32 values: NaN gives 0, and other
 values truncate toward zero and clamp to the result range.
@@ -211,8 +211,9 @@ class Semantics:
         ``trunc``, ``floor`` and ``abs`` are exact on every target (IEEE 754 roundToIntegralTowardZero and abs). ``sign`` gives
         +1.0 or -1.0 for nonzero finite and infinite values; its result for a zero or a NaN differs between targets
         (HLSL returns an int 0, GLSL may return -0.0), so it is an unspecified value there. ``round`` is the target's
-        own built-in: halfway cases go away from zero on CUDA and HIP (C11 7.12.9.6) and to even on DirectX (DXIL
-        Round_ne) and WGSL; other targets leave the direction open or are not modelled.
+        own built-in: halfway cases go away from zero on CUDA and HIP (C11 7.12.9.6) and OpenCL C (OpenCL C 3.0
+        section 6.15.2) and to even on DirectX (DXIL Round_ne) and WGSL; other targets leave the direction open or are
+        not modelled.
         """
         if operand.kind not in _FLOAT_KINDS:
             raise Unmodelled(f"{name} of a {operand.kind!r} value")
@@ -418,7 +419,13 @@ _FLOAT_ORDERINGS = {
     ">=": z3.fpGEQ,
 }
 # The halfway direction of each target's own ``round``; a target not listed is not modelled.
-ROUND_HALFWAY = {"cuda": z3.RNA, "hip": z3.RNA, "directx": z3.RNE, "wgsl": z3.RNE}
+ROUND_HALFWAY = {
+    "cuda": z3.RNA,
+    "hip": z3.RNA,
+    "opencl": z3.RNA,
+    "directx": z3.RNE,
+    "wgsl": z3.RNE,
+}
 
 
 _ORDERINGS = {

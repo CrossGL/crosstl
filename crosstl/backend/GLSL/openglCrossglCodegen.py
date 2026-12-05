@@ -61,6 +61,7 @@ from .scoped_atomics import import_scoped_atomic_call
 from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
+from .std140_element_strides import std140_stride_is_std430_stride
 from .subgroup_import import import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
 
@@ -1028,6 +1029,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             # 'float[4]' elements; both keep the block form.
             array_sizes = getattr(member, "array_sizes", None)
             if array_sizes is not None and list(array_sizes) != [None]:
+                return None
+            if "std140" in self.ssbo_block_layout_names(
+                var
+            ) and not std140_stride_is_std430_stride(member.vtype):
                 return None
             return member
 

@@ -5,6 +5,7 @@ from ..refusals import CudaRefusal
 from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .cuda_componentwise_math import generate_componentwise_math_call
+from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_integer_powers import integer_power_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
 from .cuda_refusals import CudaLoweringRefused
@@ -156,6 +157,10 @@ class CudaFunctionCallMixin:
         )
         if reduction_call is not None:
             return reduction_call
+
+        half_math_call = generate_scalar_half_math_call(self, func_name, raw_args, args)
+        if half_math_call is not None:
+            return half_math_call
 
         if func_name == "abs" and len(args) == 1:
             abs_call = self.generate_abs_call(raw_args, args)

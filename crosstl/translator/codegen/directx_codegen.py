@@ -229,6 +229,10 @@ from .hlsl_exact_float_builtins import (
     emit_hlsl_exact_float_helpers,
     hlsl_exact_float_expression,
 )
+from .hlsl_expression_type_scope import (
+    expression_scoped_type_query,
+    expression_type_scope,
+)
 from .hlsl_extension_builtins import (
     HLSL_GLSL_SYSTEM_VALUES,
     hlsl_builtin_input_parameter,
@@ -253,9 +257,11 @@ from .hlsl_narrow_system_values import hlsl_narrow_compute_system_value_bridge
 from .hlsl_precise_functions import HLSLPreciseFunctionMixin
 from .hlsl_program_functions import HlslProgramFunctions
 from .hlsl_ray_queries import hlsl_ray_query_expression, hlsl_ray_query_helpers
+from .hlsl_register_slots import SharedResourceSlots
 from .hlsl_resource_access_variants import HLSLResourceAccessVariantsMixin
 from .hlsl_shader_records import HlslShaderRecords, is_shader_record_buffer
 from .hlsl_tall_matrix_rows import HlslTallMatrixRows
+from .hlsl_tessellation_varyings import collect_hlsl_tessellation_struct_names
 from .hlsl_texel_buffers import HLSL_TEXEL_BUFFER_TYPES, HLSLTexelBuffers
 from .hlsl_texture_residency import (
     hlsl_texture_residency_call,
@@ -659,6 +665,7 @@ class HLSLCodeGen(
         self.fragment_entry_input_struct_names = set()
         self.fragment_entry_output_struct_names = set()
         self.geometry_entry_vertex_struct_names = set()
+        self.tessellation_entry_struct_names = set()
         self.hlsl_mesh_output_struct_offsets = {}
         self.hlsl_temp_variable_index = 0
         self.glsl_buffer_block_struct_names = set()
@@ -1309,6 +1316,7 @@ class HLSLCodeGen(
         self.vertex_entry_output_struct_names = set()
         self.fragment_entry_input_struct_names = set()
         self.geometry_entry_vertex_struct_names = set()
+        self.tessellation_entry_struct_names = set()
         self.hlsl_mesh_output_struct_offsets = {}
         self.hlsl_temp_variable_index = 0
         self.current_glsl_buffer_block_parameters = {}
@@ -1524,6 +1532,9 @@ class HLSLCodeGen(
         )
         self.geometry_entry_vertex_struct_names = (
             self.collect_hlsl_geometry_entry_vertex_struct_names(ast, target_stage)
+        )
+        self.tessellation_entry_struct_names = collect_hlsl_tessellation_struct_names(
+            self, ast, target_stage
         )
         self.hlsl_mesh_output_struct_offsets = (
             collect_hlsl_mesh_output_struct_offsets(self, ast)
@@ -1838,10 +1849,9 @@ class HLSLCodeGen(
         implicit_member_samplers = self.collect_implicit_member_texture_samplers(ast)
         self.implicit_member_texture_samplers = implicit_member_samplers
 
-        texture_registers = {}
+        # Buffers, textures and constant buffers take their implicit registers from one slot sequence.
+        texture_registers = uav_registers = cbuffer_registers = SharedResourceSlots()
         sampler_registers = {}
-        uav_registers = {}
-        cbuffer_registers = {}
         used_resource_registers = self.new_directx_resource_register_allocator()
         self.reserve_explicit_global_resource_registers(
             global_vars, used_resource_registers, cbuffers
@@ -2730,6 +2740,10 @@ class HLSLCodeGen(
                     operation = self.HLSL_METAL_SIMD_SHUFFLE_OPERATIONS[metal_name]
                 elif function_name in self.HLSL_WAVE_INTRINSIC_ARITIES:
                     operation = function_name
+            if operation == "WaveGetLaneIndex":
+                # A lane query exchanges nothing; see
+                # hlsl_software_subgroup_lane_query_nodes.
+                continue
             if operation in self.HLSL_WAVE_INTRINSIC_ARITIES:
                 records.append((operation, node))
         return records
@@ -2737,11 +2751,29 @@ class HLSLCodeGen(
     def hlsl_software_subgroup_uses_system_inputs(self, root):
         """Whether ``root`` reads a subgroup lane, ID, size or count input."""
         inputs = self.SOFTWARE_SUBGROUP_SYSTEM_INPUTS
-        return any(
+        return bool(self.hlsl_software_subgroup_lane_query_nodes(root)) or any(
             self.semantic_from_node(node) in inputs
             or (isinstance(node, IdentifierNode) and node.name in inputs)
             for node in self.walk_ast(root)
         )
+
+    def hlsl_software_subgroup_lane_query_nodes(self, root):
+        """``WaveGetLaneIndex()`` calls, which any function may make.
+
+        Under software lowering a lane is ``SV_GroupIndex`` modulo the subgroup
+        width under any control flow, so a query exchanges nothing and its
+        function reads the index from the entry's static global.
+        """
+        return [
+            node
+            for node in self.walk_ast(root)
+            if (isinstance(node, WaveOpNode) and node.operation == "WaveGetLaneIndex")
+            or (
+                isinstance(node, FunctionCallNode)
+                and self.function_call_name(node) == "WaveGetLaneIndex"
+                and "WaveGetLaneIndex" not in self.function_return_types
+            )
+        ]
 
     def hlsl_software_subgroup_lane_local_matrix_nodes(self, root):
         """Matrix fills and transfers, which software lowering keeps per lane."""
@@ -3474,9 +3506,10 @@ class HLSLCodeGen(
                     source_location=getattr(attribute, "source_location", None),
                 )
 
+        lane_query_nodes = self.hlsl_software_subgroup_lane_query_nodes(ast)
         if system_inputs_only:
             self.hlsl_software_subgroup_bind_lane_local_matrix_functions(
-                ast, lane_local_matrix_nodes
+                ast, lane_local_matrix_nodes + lane_query_nodes
             )
             return
         if not all_records:
@@ -3665,7 +3698,7 @@ class HLSLCodeGen(
                 functions_by_id[function_id].name
             ] = variable
         self.hlsl_software_subgroup_bind_lane_local_matrix_functions(
-            ast, lane_local_matrix_nodes
+            ast, lane_local_matrix_nodes + lane_query_nodes
         )
 
         calls = [
@@ -5845,6 +5878,7 @@ class HLSLCodeGen(
             return True
         return str(getattr(attr, "name", "")).lower() in metadata
 
+    @expression_scoped_type_query
     @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
@@ -6898,6 +6932,7 @@ class HLSLCodeGen(
         )
         return "\n".join(lines)
 
+    @expression_type_scope
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into HLSL expression syntax."""
         storage_read = self.hlsl_half_storage.read(expr)
@@ -7036,6 +7071,19 @@ class HLSLCodeGen(
         if whole_value_vote is not None:
             return whole_value_vote
         self.validate_hlsl_wave_intrinsic_result_context(operation, args)
+        if self.software_subgroup_width is not None and operation == "WaveGetLaneIndex":
+            invocation = self.hlsl_software_subgroup_invocation_expressions.get(
+                self.current_function_name
+            )
+            if invocation is None:
+                raise self.hlsl_software_subgroup_error(
+                    "DirectX software subgroup lane query has no proven logical "
+                    "invocation index in the current function",
+                    workgroup_size=self.hlsl_software_subgroup_workgroup_size,
+                    operation=operation,
+                    reason="invocation-index-unavailable",
+                )
+            return f"(uint({invocation}) % {self.software_subgroup_width}u)"
         transported = hlsl_wave_bitwise_transport_call(self, operation, args)
         if transported is not None:
             return transported

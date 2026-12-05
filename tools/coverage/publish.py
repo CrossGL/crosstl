@@ -364,8 +364,11 @@ def _matrix(report: dict, repository: str) -> list[str]:
         "to CrossGL and the target language's code generator writes it out. A cell measures this for the features "
         "of the source's input row that the target has too, matched by the semantic feature the CrossGL IR row "
         "groups features by. CrossTL translates the source's native probe to the target in one call, and the "
-        "target's reference tool checks the result as it checks the target's output row. A feature that the "
-        "source's input row leaves untested is untested in the source's cells. Where both languages lower to "
+        "target's reference tool checks the result as it checks the target's output row. WebGL has no storage "
+        "buffers, so a cell into WebGL translates a probe of a function that reads uniform arrays instead, once "
+        "the source's own tool accepts it. A feature that the source's input row leaves untested is untested in "
+        "the source's cells, and so is a stage whose modes the source leaves to the pipeline while the target "
+        "states them in the shader (Metal tessellation into GLSL). Where both languages lower to "
         "SPIR-V (GLSL, HLSL, Rust, Slang, SPIR-V and WGSL), the native probe and its translation also run on the "
         "same runtime and must compute the same results; the other cells are compile-only.",
         "",

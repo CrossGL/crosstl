@@ -478,3 +478,102 @@ def test_glsl_form_tessellation_control_stays_refused(tmp_path):
         crosstl.translate(str(path), backend="metal")
     assert raised.value.stage == "tessellation_control"
     assert "GLSL-form" in str(raised.value)
+
+
+ARRAY_MEMBER_HULL = """
+struct VSOut {
+    float4 position : POSITION;
+    float weights[4] : WEIGHTS;
+};
+
+struct HSOut {
+    float4 position : POSITION;
+    [[vk::location(6)]] float coeffs[3] : TEXCOORD6;
+    float extra[2] : NORMAL;
+};
+
+struct Constants {
+    float edges[3] : SV_TessFactor;
+    float inside : SV_InsideTessFactor;
+};
+
+void set_coeffs(out float coeffs[3], float scale) {
+    for (int i = 0; i < 3; i++) {
+        coeffs[i] = scale * float(i + 1);
+    }
+}
+
+Constants patch_constants(InputPatch<VSOut, 3> patch) {
+    Constants c;
+    for (int i = 0; i < 3; i++) {
+        c.edges[i] = 1.0 + patch[i].weights[i];
+    }
+    c.inside = 2.0;
+    return c;
+}
+
+[domain("tri")]
+[partitioning("integer")]
+[outputtopology("triangle_cw")]
+[outputcontrolpoints(3)]
+[patchconstantfunc("patch_constants")]
+HSOut main(InputPatch<VSOut, 3> patch, uint id : SV_OutputControlPointID) {
+    HSOut o;
+    o.position = patch[id].position;
+    set_coeffs(o.coeffs, patch[id].weights[id]);
+    o.extra[0] = float(id);
+    o.extra[1] = patch[(id + 1u) % 3u].weights[3];
+    return o;
+}
+"""
+
+
+def array_member_model():
+    """The input points, output points and factors of ARRAY_MEMBER_HULL for each patch."""
+    inputs, points, factors = [], [], []
+    for pid in range(PATCHES):
+        patch = [
+            (
+                (float(pid), float(i), 0.0, 1.0),
+                [0.5 * i + 0.25 * pid + 0.125 * k for k in range(4)],
+            )
+            for i in range(3)
+        ]
+        inputs += patch
+        for point in range(3):
+            scale = patch[point][1][point]
+            coeffs = [scale * (k + 1) for k in range(3)]
+            extra = [float(point), patch[(point + 1) % 3][1][3]]
+            points.append(tuple(patch[point][0]) + tuple(coeffs) + tuple(extra))
+        edges = [1.0 + patch[i][1][i] for i in range(3)]
+        factors.append(tuple(half(value) for value in edges + [2.0]))
+    return inputs, points, factors
+
+
+def test_hull_record_array_members_with_locations_compile_and_run(tmp_path):
+    # The control-point record is a buffer element, not a [[stage_in]] structure. Metal rejects
+    # [[attribute(n)]] on an array, so the array members with a location or a vertex semantic carry none.
+    metal = translate(tmp_path, ARRAY_MEMBER_HULL)
+    assert re.search(r"\]\s*\[\[attribute", metal) is None, metal
+    assert "float coeffs[3];" in metal and "float extra[2];" in metal
+    compile_metal(tmp_path, metal)
+
+    inputs, points, factors = array_member_model()
+    # VSOut is a float4 and four floats (32 bytes); HSOut a float4, three and two floats (36, aligned to 48).
+    vertices = b"".join(
+        struct.pack("<4f4f", *position, *weights) for position, weights in inputs
+    )
+    written = run_kernel(
+        metal,
+        {"main_input_points": vertices},
+        {
+            "main_output_points": 48 * 3 * PATCHES,
+            "main_tessellation_factors": 8 * PATCHES,
+        },
+        PATCHES,
+    )
+    got_points = list(struct.iter_unpack("<4f3f2f12x", written["main_output_points"]))
+    assert got_points == points
+    assert (
+        list(struct.iter_unpack("<4e", written["main_tessellation_factors"])) == factors
+    )
