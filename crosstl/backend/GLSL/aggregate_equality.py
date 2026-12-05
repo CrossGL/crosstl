@@ -129,8 +129,9 @@ _GLSL_EXTENSION_VARIABLES = {
     "gl_IncomingRayFlagsEXT": "uint",
     "gl_ObjectToWorldEXT": "mat4x3",
     "gl_WorldToObjectEXT": "mat4x3",
-    # GL_EXT_multiview and GL_EXT_device_group.
+    # GL_EXT_multiview, GL_OVR_multiview and GL_EXT_device_group.
     "gl_ViewIndex": "int",
+    "gl_ViewID_OVR": "uint",
     "gl_DeviceIndex": "int",
     # GL_KHR_shader_subgroup ballot masks.
     "gl_SubgroupEqMask": "uvec4",
