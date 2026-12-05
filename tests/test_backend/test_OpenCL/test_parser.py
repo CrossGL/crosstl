@@ -10,6 +10,7 @@ from crosstl.backend.OpenCL.OpenCLAst import (
 )
 from crosstl.backend.OpenCL.OpenCLLexer import OpenCLLexer
 from crosstl.backend.OpenCL.OpenCLParser import OpenCLParser, OpenCLProgramNode
+from crosstl.translator.refusals import OpenCLSyntaxError
 
 
 def parse_code(source):
@@ -20,6 +21,32 @@ def parse_code(source):
 def test_template_prefix_without_declaration_raises_syntax_error_at_eof():
     with pytest.raises(SyntaxError):
         parse_code("template <typename T>")
+
+
+def test_missing_semicolon_error_reports_location_and_source_excerpt():
+    source = "__kernel void k(__global float* x) {\n" "  x[0] = 1.0f\n" "}\n"
+    tokens = OpenCLLexer(source).tokenize()
+    parser = OpenCLParser(tokens, file_path="bad.cl", source=source)
+
+    with pytest.raises(OpenCLSyntaxError) as excinfo:
+        parser.parse()
+
+    error = excinfo.value
+    assert error.span is not None
+    assert (error.span.file, error.span.line, error.span.column) == (
+        "bad.cl",
+        2,
+        14,
+    )
+    lines = str(error).splitlines()
+    assert lines[0] == "bad.cl:2:14: Parse error: Expected SEMICOLON, got RBRACE"
+    assert lines[1] == "2 |   x[0] = 1.0f"
+    assert lines[2] == "  | " + " " * 13 + "^"
+    assert error.to_json()["span"] == {
+        "file": "bad.cl",
+        "line": 2,
+        "column": 14,
+    }
 
 
 def test_kernel_qualifier_before_return_type_parses():
