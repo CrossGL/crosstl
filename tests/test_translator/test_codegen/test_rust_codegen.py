@@ -12435,7 +12435,9 @@ def test_resource_memory_qualifiers_map_rust_buffer_access_and_compile(tmp_path)
         writeonly image2D target @rgba32f;
 
         compute {
-            void main(uint index, uint byteOffset) {
+            void main() {
+                uint index = gl_GlobalInvocationID.x;
+                uint byteOffset = index * 4u;
                 int value = buffer_load(readOnlyValues, index);
                 int attrValue = buffer_load(attrReadValues, index);
                 uint rawValue = buffer_load(rawInput, byteOffset);
@@ -12450,12 +12452,12 @@ def test_resource_memory_qualifiers_map_rust_buffer_access_and_compile(tmp_path)
     }
     """
 
-    # Byte-address buffers and storage images have no rust-gpu binding yet; each is refused by name.
-    with pytest.raises(
-        RustLoweringRefused,
-        match=r"resource: 'rawInput' \(ByteAddressBuffer\) is not lowered",
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    # A byte-address buffer is a slice of 32-bit words whatever its qualifier; a byte offset selects word >> 2.
+    generated = generate_code(parse_code(tokenize_code(code)))
+    assert "rawInput: &[u32]" in generated, generated
+    assert "rawOutput: &mut [u32]" in generated, generated
+    assert "rawOutput[(byteOffset >> 2) as usize] = rawValue;" in generated, generated
+    assert_generated_rust_smoke_compiles(generated, tmp_path)
 
     structured = """
     shader RustResourceMemoryQualifiers {

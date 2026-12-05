@@ -16,6 +16,7 @@ from ..ast import (
     VariableNode,
     WaveOpNode,
 )
+from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
 from .assignment_values import is_reevaluable_place
 from .comma_expressions import (
     is_comma_expression,
@@ -23,6 +24,7 @@ from .comma_expressions import (
 )
 from .rust_exact_lookups import rust_foreign_call_reason
 from .rust_gpu_builtins import generate_rust_gpu_builtin_call
+from .rust_gpu_debug_printf import generate_rust_debug_printf_call
 from .rust_gpu_geometry import generate_rust_geometry_call
 from .rust_gpu_images import generate_rust_gpu_image_call
 from .rust_gpu_mesh import generate_rust_mesh_call
@@ -197,6 +199,17 @@ class RustExpressionMixin:
             )
             if rust_gpu_call is not None:
                 return rust_gpu_call
+            word_count = self.generate_rust_gpu_buffer_word_count(func_name, args)
+            if word_count is not None:
+                return word_count
+            debug_printf = generate_rust_debug_printf_call(self, func_name, args)
+            if debug_printf is not None:
+                return debug_printf
+            array_constructor = self.generate_rust_array_constructor_call(
+                func_name, args
+            )
+            if array_constructor is not None:
+                return array_constructor
             if not self.is_rust_gpu_constructor_call(
                 func_name, args
             ) and not self.is_rust_program_callable(func_name or callee):
@@ -395,6 +408,41 @@ class RustExpressionMixin:
         if owner in self.current_generic_param_names:
             return True
         return owner in getattr(self, "rust_program_type_names", ())
+
+    def generate_rust_array_constructor_call(self, func_name, args):
+        """``T[N](a, b, ...)``, GLSL's array constructor: a Rust array whose elements convert to ``T``.
+
+        GLSL takes exactly one argument per element (GLSL 4.60, section 5.4.4); an unsized ``T[](...)`` takes its
+        size from the arguments. ``None`` when ``func_name`` names no array type.
+        """
+        if not isinstance(func_name, str) or not self.is_array_type_name(func_name):
+            return None
+        element_type, size = self.c_array_outer_element_type_and_size(func_name)
+        if element_type is None or not self.rust_names_constructible_type(element_type):
+            # ``vft[0](x)`` calls through an element of the function table ``vft``; it builds no array.
+            return None
+        args = list(args or [])
+        if not args or (size is not None and len(args) != size):
+            return self.refuse_lowering(
+                f"array constructor: '{func_name}' needs one operand per element; got {len(args)}",
+                "[]",
+            )
+        elements = [
+            self.normalize_typed_expression_value(
+                arg, self.generate_expression_with_type(arg, element_type), element_type
+            )
+            for arg in args
+        ]
+        return f"[{', '.join(elements)}]"
+
+    def rust_names_constructible_type(self, type_name):
+        """Whether ``type_name``, or the element type of the array type it spells, names a type, not a value."""
+        base = str(type_name).partition("[")[0].strip()
+        if base in self.variable_types or base in self.local_variable_names:
+            return False
+        return base in BUILTIN_TYPE_NAMES or base in getattr(
+            self, "rust_program_type_names", ()
+        )
 
     def is_rust_gpu_constructor_call(self, func_name, args):
         """Whether ``func_name(args)`` builds a value: a scalar conversion, a glam vector or matrix, a struct or an
