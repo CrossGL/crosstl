@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.cuda_formatted_surfaces import FormattedSurfaceTexel
 from crosstl.translator.codegen.cuda_surface_texels import (
     SurfaceTexel,
     UnsupportedSurfaceTexel,
@@ -216,8 +217,12 @@ def test_texel_types_and_widths():
         "texel_uvec4", "uint", 4, "uint"
     )
     assert isinstance(texel_type_surface_texel(["vec3"]), UnsupportedSurfaceTexel)
+    # A normalized texel type leaves the element to the bound view (test_cuda_formatted_surfaces.py).
+    assert texel_type_surface_texel(["unorm", "vec4"]) == FormattedSurfaceTexel(
+        "unorm_vec4", "unorm", 4
+    )
     assert isinstance(
-        texel_type_surface_texel(["unorm", "vec4"]), UnsupportedSurfaceTexel
+        texel_type_surface_texel(["unorm", "ivec4"]), UnsupportedSurfaceTexel
     )
     assert cuda_value_width("uint") == 1
     assert cuda_value_width("unsigned int") == 1
