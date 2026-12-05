@@ -23,6 +23,7 @@ from crosstl.project.runtime_verification import (
 from crosstl.translator import parse
 from crosstl.translator.ast import FunctionCallNode
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen, OpenGLMetalMathError
+from crosstl.translator.codegen.webgl_codegen import WebGLCodeGen
 
 REQUIRE_RUNTIME_ENV = "CROSTL_REQUIRE_OPENGL_METAL_MATH"
 SOURCE = """
@@ -204,15 +205,98 @@ def test_opengl_metal_math_helpers_reset_between_modules():
 
 
 @pytest.mark.parametrize("version", ["#version 330 core", "#version 300 es"])
-def test_opengl_metal_math_rejects_unproven_profiles(version):
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "fabs(double(1.0))",
+        "fmin(double(1.0), double(2.0))",
+        "select(double(1.0), double(2.0), true)",
+    ],
+)
+def test_opengl_metal_math_rejects_double_operands_without_glsl_400(version, operation):
     generator = GLSLCodeGen()
     generator.current_glsl_version_line = version
-    ast = parse("shader Math { float f() { return fmin(1.0, 2.0); } }")
-    call = next(node for node in ast.walk() if isinstance(node, FunctionCallNode))
+    ast = parse(f"shader Math {{ double f() {{ return {operation}; }} }}")
+    call = next(
+        node
+        for node in ast.walk()
+        if isinstance(node, FunctionCallNode)
+        and getattr(node.name, "name", node.name) != "double"
+    )
     with pytest.raises(OpenGLMetalMathError) as error:
         generator.generate_expression(call)
     assert error.value.reason == "unsupported-profile"
     assert error.value.target_profile == version
+
+
+@pytest.mark.parametrize("version", ["#version 330 core", "#version 300 es"])
+def test_opengl_metal_math_writes_binary32_forms_below_glsl_400(version):
+    # abs, isnan and the conditional operator are GLSL 3.30 and GLSL ES 3.00 built-ins (GLSL ES 3.00 s8.3, s8.4).
+    generator = GLSLCodeGen()
+    generator.current_glsl_version_line = version
+    ast = parse("shader Math { float f() { return fmin(1.0, 2.0); } }")
+    call = next(node for node in ast.walk() if isinstance(node, FunctionCallNode))
+    assert generator.generate_expression(call).startswith("crossgl_fmin_float(")
+
+
+ES_GRAPHICS = """
+shader Math {
+    vertex {
+        vec4 main(vec3 position @ POSITION) @ gl_Position {
+            return vec4(position, 1.0);
+        }
+    }
+    fragment {
+        uniform vec2 values;
+        uniform float limit;
+        vec4 main() @ gl_FragColor {
+            vec2 magnitude = fabs(values);
+            float lower = fmin(values.x, limit);
+            float upper = fmax(values.y, limit);
+            vec2 chosen = select(values, magnitude, bvec2(lower < upper, true));
+            return vec4(chosen, select(lower, upper, limit > 0.0), 1.0);
+        }
+    }
+}
+"""
+
+
+def _validate_es(tmp_path, code, stage):
+    compiler = shutil.which("glslangValidator")
+    if compiler is None:
+        assert os.environ.get(REQUIRE_RUNTIME_ENV) != "1", "glslangValidator required"
+        return
+    artifact = tmp_path / f"math.{stage}"
+    artifact.write_text(code, encoding="utf-8")
+    result = subprocess.run(
+        [compiler, "-S", stage, str(artifact)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("backend", ["gles", "webgl"])
+def test_es_output_writes_binary32_metal_math(tmp_path, backend):
+    generator = (
+        WebGLCodeGen() if backend == "webgl" else GLSLCodeGen(target_profile="gles")
+    )
+    code = generator.generate(parse(ES_GRAPHICS))
+    assert code.startswith("#version 300 es\n")
+    assert "vec2 magnitude = abs(values);" in code
+    assert "float crossgl_fmin_float(float left, float right)" in code
+    assert (
+        "vec2 crossgl_select_vec2_bvec2(vec2 left, vec2 right, bvec2 condition)" in code
+    )
+    for stage in ("vert", "frag"):
+        _validate_es(tmp_path, code, stage)
+
+
+def test_desktop_binary32_metal_math_keeps_glsl_330(tmp_path):
+    code = GLSLCodeGen().generate(parse(ES_GRAPHICS))
+    assert code.startswith("#version 330 core\n")
+    assert "float crossgl_fmax_float(float left, float right)" in code
 
 
 @pytest.mark.parametrize(
