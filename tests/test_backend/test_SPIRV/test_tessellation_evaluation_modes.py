@@ -21,9 +21,7 @@ from crosstl.backend.SPIRV.tessellation_evaluation_import import (
     evaluation_leaves_modes_to_control_stage,
     tessellation_evaluation_mode_attributes,
 )
-from crosstl.translator.codegen.hlsl_glsl_tessellation_interface import (
-    DirectXGLSLTessellationInterfaceError,
-)
+from crosstl.translator.codegen.hlsl_glsl_tessellation import HlslTessellationStageError
 
 EVALUATION_TEMPLATE = """               OpCapability Tessellation
                OpMemoryModel Logical GLSL450
@@ -178,13 +176,12 @@ def test_complete_modes_keep_the_glsl_layout(tmp_path, name):
 
 
 def test_hlsl_output_of_a_glsl_style_evaluation_stage_is_refused(tmp_path):
-    # The attributes satisfy the domain shader's [domain] requirement, but the stage still reads
-    # gl_TessCoord and writes a stage-scope output, which an HLSL domain shader cannot.
-    with pytest.raises(DirectXGLSLTessellationInterfaceError) as error:
+    # The attributes satisfy the domain shader's [domain] requirement, but the stage reads no control
+    # point and has no control stage beside it, so the domain shader's patch size is unknown.
+    with pytest.raises(HlslTessellationStageError) as error:
         _round_trip(tmp_path, ("Triangles",), backend="directx")
 
-    assert error.value.stage == "tessellation_evaluation"
-    assert "gl_TessCoord" in error.value.names
+    assert error.value.reason_code == "patch-size"
 
 
 @pytest.mark.parametrize(
