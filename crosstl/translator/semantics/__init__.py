@@ -614,7 +614,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_device_private_globals(program, report.target)
     lower_workgroup_uniform_loads(program, report.target)
     orient_row_major_buffer_struct_members(program, report.target)
-    store_row_major_members_transposed(program, report.target)
+    store_row_major_members_transposed(program, report.target, report.source)
     store_row_major_constant_members_transposed(program, report.target)
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
