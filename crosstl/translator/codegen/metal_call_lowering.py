@@ -691,6 +691,20 @@ class MetalCallLoweringMixin:
             spelled = f"array<{spelled}, {size}>"
         return spelled
 
+    def metal_buffer_pointee_type(self, element_type):
+        """Spell a buffer pointee type for MSL, wrapping C-style arrays as ``array<T, N>``."""
+        text = str(element_type or "").strip()
+        _base_type, suffix = split_array_type_suffix(text)
+        if not suffix:
+            return text
+        array_type = self.metal_value_array_type(text)
+        if array_type is None:
+            raise MetalRefusal(
+                "Metal cannot represent a storage buffer of unsized array elements "
+                f"'{text}'"
+            )
+        return array_type
+
     def metal_value_array_returned_locals(self, func):
         """Name the locals a function returns as its array-valued result."""
         return_type = self.metal_effective_function_return_type(func)
@@ -834,6 +848,7 @@ class MetalCallLoweringMixin:
         layout_storage = self.metal_hlsl_structured_buffers.get(name)
         if layout_storage is not None:
             element_type = layout_storage[0]
+        element_type = self.metal_buffer_pointee_type(element_type)
         address_space = self.structured_buffer_address_space(vtype, node)
         memory_qualifiers = self.metal_parameter_memory_qualifier_prefix(
             node, vtype, address_space

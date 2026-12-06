@@ -97,6 +97,8 @@ class MetalFunctionDependencyMixin:
         if metal_buffer_resource_is_readonly(node, raw_type, address_space):
             address_space = f"const {address_space}"
         if str(mapped_type).endswith("*"):
+            pointee_type = self.metal_buffer_pointee_type(str(mapped_type)[:-1].strip())
+            mapped_type = f"{pointee_type}*"
             if array_size is not None:
                 array_size = array_size or "1"
                 return (
@@ -104,6 +106,7 @@ class MetalFunctionDependencyMixin:
                 )
             restrict = metal_restrict_suffix(node, raw_type)
             return f"{memory}{address_space} {mapped_type}{restrict} {name}"
+        mapped_type = self.metal_buffer_pointee_type(mapped_type)
         if array_size is not None:
             restrict = metal_restrict_suffix(node, raw_type)
             return f"{memory}{address_space} {mapped_type}*{restrict} {name}"

@@ -60,6 +60,10 @@ class SlangExpressionNodeMixin:
         # The subscript's expected type is the element's, not the subscripted value's: ``textureLod(...)[0]``
         # stored to a float reads a float4.
         array = postfix_operand(self.generate_expression_without_expected(array_expr))
+        if self.slang_storage_array_elements.is_wrapped_buffer_type(
+            self.type_name_string(self.expression_result_type(array_expr))
+        ):
+            return f"{array}[{index}].v"
         return f"{array}[{index}]"
 
     def generate_slang_array_literal_expression(
