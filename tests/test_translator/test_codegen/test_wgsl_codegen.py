@@ -2289,10 +2289,9 @@ def test_wgsl_codegen_converts_buffer_length_to_uint_argument_and_return(tmp_pat
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint():
-    # A `buffer float*` helper parameter is passed to arrayLength as it is, and
-    # its length still converts to u32 for a uint local (#3617). naga 30 refuses
-    # storage pointer parameters, so only the text is pinned.
+def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint(tmp_path):
+    # A `buffer float*` helper parameter names the buffer it is called with
+    # (#5252), and its length still converts to u32 for a uint local (#3617).
     shader = """
     shader Probe {
         buffer float* outp;
@@ -2311,14 +2310,15 @@ def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "var n: u32 = u32(i32(arrayLength(data)));" in generated
+    assert "var n: u32 = u32(i32(arrayLength(&outp)));" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length():
-    # A `buffer float*` helper parameter is already a pointer to the storage
-    # array, so arrayLength takes it as it is; `&values` is not a reference.
-    # naga 30 refuses storage pointer parameters themselves (they need WGSL's
-    # unrestricted_pointer_parameters extension), so only the text is pinned.
+def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length(tmp_path):
+    # Core WGSL has no storage pointer parameters (they need the
+    # unrestricted_pointer_parameters extension, which naga refuses), so the
+    # helper is written for the buffer it is called with and takes its length
+    # as arrayLength(&outp) (#5252).
     shader = """
     shader Probe {
         compute {
@@ -2336,11 +2336,10 @@ def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "fn count(values: ptr<storage, array<f32>, read_write>) -> i32 {" in (
-        generated
-    )
-    assert "return i32(arrayLength(values));" in generated
-    assert "outp[0] = f32(count(&outp));" in generated
+    assert "fn count_outp() -> i32 {" in generated
+    assert "return i32(arrayLength(&outp));" in generated
+    assert "outp[0] = f32(count_outp());" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_converts_mixed_integer_comparison_and_buffer_length_loop(
@@ -2784,7 +2783,7 @@ def test_wgsl_codegen_rejects_unsupported_structured_buffer_helpers(
         WGSLCodeGen().generate(parse_shader(shader))
 
 
-def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings():
+def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings(tmp_path):
     shader = """
     shader WGSLBufferPointers {
         float readAt(buffer float* values, int index) {
@@ -2818,15 +2817,16 @@ def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings():
         "@group(0) @binding(1)\nvar<storage, read_write> outputValues: array<f32>;"
         in generated
     )
-    assert (
-        "fn readAt(values: ptr<storage, array<f32>, read_write>, index: i32) -> f32"
-        in generated
-    )
-    assert "return (*values)[index];" in generated
-    assert "return readAt(values, index);" in generated
-    assert "(*values)[index] = value;" in generated
-    assert "var value: f32 = readAlias(&inputValues, i32(gid.x));" in generated
-    assert "writeAt(&outputValues, i32(gid.x), value);" in generated
+    # Core WGSL has no storage pointer parameters, so each helper is written
+    # for the buffer it is called with (#5252).
+    assert "ptr<storage" not in generated
+    assert "fn readAt_inputValues(index: i32) -> f32 {" in generated
+    assert "return inputValues[index];" in generated
+    assert "return readAt_inputValues(index);" in generated
+    assert "outputValues[index] = value;" in generated
+    assert "var value: f32 = readAlias_inputValues(i32(gid.x));" in generated
+    assert "writeAt_outputValues(i32(gid.x), value);" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_emits_unique_entry_names_for_duplicate_stages():
