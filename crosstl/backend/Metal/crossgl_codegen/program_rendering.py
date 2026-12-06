@@ -10,6 +10,7 @@ from ..floating_point import (
 from ..local_enums import (
     hoist_local_enums,
 )
+from ..member_aggregates import anonymous_member_paths
 from ..MetalParser import (
     AssignmentNode,
     ConstantBufferNode,
@@ -21,6 +22,7 @@ from ..MetalParser import (
     TypeAliasNode,
     VariableNode,
 )
+from ..portable_builtins import generate_portable_builtin_support_code
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
@@ -49,6 +51,7 @@ class MetalProgramRenderingMixin:
         self.wide_vector_reserved_names = set()
         self.metal_precise_math_helper_names = {}
         self.required_metal_vote_masks = set()
+        self.required_metal_median_types = set()
         self.required_metal_precise_acos_widths = set()
         self.required_metal_precise_asin_widths = set()
         self.required_metal_precise_acosh_widths = set()
@@ -63,6 +66,7 @@ class MetalProgramRenderingMixin:
         self.required_metal_precise_sqrt_widths = set()
         self.required_metal_precise_rsqrt_widths = set()
         self.required_metal_precise_trig_widths = {"sin": set(), "cos": set()}
+        self.required_metal_sincos_helpers = {}
         self.required_metal_fma_widths = set()
         self.required_metal_fmuladd_widths = set()
         self.required_metal_division_widths = set()
@@ -162,6 +166,10 @@ class MetalProgramRenderingMixin:
         self.prepare_alias_template_resolution(ast, typedefs)
         self.prepare_metal_source_overload_transport(ast)
         self.prepare_metal_atomic_fence_transport_constants(ast)
+        # Only fragment functions have helper threads (..portable_builtins).
+        self.metal_program_has_fragment_entry = any(
+            getattr(function, "qualifier", None) == "fragment" for function in functions
+        )
         return typedefs, functions
 
     def render_program_header(
@@ -221,6 +229,11 @@ class MetalProgramRenderingMixin:
             for struct_node in structs
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
+        }
+        self.anonymous_member_paths = {
+            name: paths
+            for name, struct_node in self.struct_declarations.items()
+            if (paths := anonymous_member_paths(struct_node, self.struct_declarations))
         }
         self.struct_member_types = self.collect_struct_member_types(structs)
         # Static constants resolve eagerly; constructor calls in their
@@ -306,15 +319,32 @@ class MetalProgramRenderingMixin:
             }
             for enum, enum_name in emitted_enums:
                 code += f"    enum {enum_name} {{\n"
-                for member_name, member_value in enum.members:
-                    if member_value is not None:
-                        value = self.generate_expression(member_value, False)
-                        code += f"        {member_name} = {value},\n"
-                    else:
-                        code += f"        {member_name},\n"
+                # An enumerator is in scope from its own definition on, also in a scoped enum's later
+                # initializers (C++17 [basic.scope.pdecl]/3): ``enum class W { P = 2, Q = P + 3 }``.
+                declared_members = {}
+                self.identifier_maps.append(declared_members)
+                try:
+                    for member_name, member_value in enum.members:
+                        if member_value is not None:
+                            value = self.generate_expression(member_value, False)
+                            code += f"        {member_name} = {value},\n"
+                        else:
+                            code += f"        {member_name},\n"
+                        declared_members[member_name] = (
+                            f"{enum_name}::{self.sanitize_identifier(member_name)}"
+                        )
+                finally:
+                    self.identifier_maps.pop()
                 code += "    };\n\n"
         for struct_node in structs:
             if isinstance(struct_node, StructNode):
+                if getattr(struct_node, "template_parameters", None) and "<" in str(
+                    struct_node.name or ""
+                ):
+                    # A partial specialization such as ``Limits<complex_t<T>>`` has no CrossGL form: CrossGL
+                    # generics never select one, so its generic declaration would only carry dependent
+                    # initializers no target can check.  Each use is materialized from it as a concrete struct.
+                    continue
                 previous_type_resolution_context = self.current_type_resolution_context
                 self.current_type_resolution_context = struct_node
                 is_union = getattr(struct_node, "aggregate_kind", None) == "union"
@@ -656,7 +686,8 @@ class MetalProgramRenderingMixin:
             + self.generate_metal_additive_support_code(indent=1)
             + self.generate_metal_multiplication_support_code(indent=1)
             + self.generate_metal_precise_math_support_code(indent=1)
-            + generate_vote_mask_support_code(self, indent=1),
+            + generate_vote_mask_support_code(self, indent=1)
+            + generate_portable_builtin_support_code(self, indent=1),
             1,
         )
         code = code.replace(

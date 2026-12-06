@@ -29,6 +29,7 @@ from .crossgl_codegen.import_tables import (
     FRAGMENT_EXECUTION_ATTRIBUTE_NAMES,
     FUNCTION_METADATA_ATTRIBUTE_NAMES,
     METAL_ATTRIBUTE_SEMANTICS,
+    METAL_INTERPOLATION_SEMANTICS,
     METAL_RAY_TRACING_STAGE_QUALIFIERS,
     METAL_TO_CROSSGL_TYPES,
     PARAMETER_DIRECTION_QUALIFIERS,
@@ -45,6 +46,7 @@ from .crossgl_codegen.operands import MetalOperandMixin
 from .crossgl_codegen.overload_resolution import MetalOverloadResolutionMixin
 from .crossgl_codegen.precise_math import MetalPreciseMathMixin
 from .crossgl_codegen.program_rendering import MetalProgramRenderingMixin
+from .crossgl_codegen.sincos_calls import MetalSincosMixin
 from .crossgl_codegen.source_overloads import MetalSourceOverloadMixin
 from .crossgl_codegen.statements import MetalStatementMixin
 from .crossgl_codegen.struct_declarations import MetalStructDeclarationMixin
@@ -81,6 +83,7 @@ from .crossgl_codegen.support import (
     MetalRemainderProfileError,
     MetalRoundLoweringError,
     MetalScalarAliasResolutionError,
+    MetalSincosLoweringError,
     MetalSizeofResolutionError,
     MetalSourceOverloadResolutionError,
     MetalStageEntryArrayResourceError,
@@ -100,12 +103,14 @@ from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
 from .external_functions import refuse_external_function_calls
 from .function_constants import import_function_constant_defaults
+from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
 from .mesh_import import MetalMeshImport
 from .MetalAst import *
 from .MetalLexer import *
 from .MetalParser import *
 from .namespace_scope_variables import resolve_namespace_scope_variables
+from .post_tessellation_import import MetalPostTessellationImport
 from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
@@ -143,6 +148,7 @@ __all__ = [
     "MetalRemainderProfileError",
     "MetalRoundLoweringError",
     "MetalScalarAliasResolutionError",
+    "MetalSincosLoweringError",
     "MetalSizeofResolutionError",
     "MetalSourceOverloadResolutionError",
     "MetalStageEntryArrayResourceError",
@@ -182,6 +188,7 @@ class MetalToCrossGLConverter(
     MetalSourceOverloadMixin,
     MetalOverloadResolutionMixin,
     MetalPreciseMathMixin,
+    MetalSincosMixin,
     MetalArithmeticProfileMixin,
     MetalMathBuiltinMixin,
     MetalOperandMixin,
@@ -195,6 +202,8 @@ class MetalToCrossGLConverter(
     MetalAlignmentSpecifiers,
     MetalBufferLayoutImport,
     MetalMeshImport,
+    MetalIntersectionImport,
+    MetalPostTessellationImport,
     MetalProgramRenderingMixin,
     MetalConverterSetupMixin,
     MetalFunctionDefinitionMixin,
@@ -480,6 +489,7 @@ class MetalToCrossGLConverter(
             "    // __crossgl_metal_function_local_aggregates__\n"
         )
         self.reset_program_render_state()
+        self.plan_metal_post_tessellation_functions(ast)
         typedefs, functions = self.prepare_program_declarations(ast)
         code = self.render_program_header(ast, wide_vector_support_marker)
         structs, enums, code = self.render_program_type_declarations(
@@ -580,6 +590,7 @@ class MetalToCrossGLConverter(
         if stage_entry:
             code += "    " * indent
             code += "@ stage_entry\n"
+        code += self.metal_post_tessellation_function_annotation(func, indent)
         linkage_annotations = []
         if not getattr(func, "qualifier", None):
             qualifiers = set(getattr(func, "declaration_qualifiers", ()) or ())
@@ -1152,7 +1163,7 @@ float {scalar}(float base, float exponent) {{
                 and name == "position"
             ):
                 out = "gl_FragCoord"
-            elif name == "barycentric_coord":
+            elif name == "barycentric_coord" and name not in self.map_semantics:
                 out = (
                     "gl_BaryCoordNoPerspEXT"
                     if no_perspective_barycentric
@@ -1160,6 +1171,8 @@ float {scalar}(float base, float exponent) {{
                 )
             elif has_barycentric_coord and "no_perspective" in str(name).lower():
                 continue
+            elif not has_barycentric_coord and name in METAL_INTERPOLATION_SEMANTICS:
+                out = METAL_INTERPOLATION_SEMANTICS[name]
             elif context_kind == "parameter" and name == "sample_mask":
                 out = "gl_SampleMaskIn"
             elif name == "attribute" and len(args) == 1:

@@ -42,7 +42,9 @@ from .generic_function_utils import (
     prepare_generic_function_specializations,
 )
 from .generic_global_types import collect_constant_and_cbuffer_member_types
+from .lowering_refusals import refuse_unsupported
 from .mojo_arithmetic_conversions import MojoArithmeticConversionMixin
+from .mojo_buffer_objects import MojoBufferObjectMixin
 from .mojo_builtin_calls import MojoBuiltinCallMixin
 from .mojo_call_expressions import MojoCallExpressionMixin
 from .mojo_expression_nodes import MojoExpressionNodeMixin
@@ -52,6 +54,7 @@ from .mojo_generic_types import MojoGenericTypeMixin
 from .mojo_kernel_arguments import MojoKernelArgumentMixin
 from .mojo_match_lowering import MojoMatchMixin
 from .mojo_math_helpers import MojoMathHelperMixin
+from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
 from .mojo_private_globals import MojoPrivateGlobalMixin
 from .mojo_refusals import (  # noqa: F401  (registers the Mojo refusal)
@@ -146,6 +149,7 @@ from .mojo_type_declarations import MojoTypeDeclarationMixin
 from .mojo_types import MojoTypeMixin
 from .mojo_values import MojoValueMixin
 from .mojo_vector_ops import MojoVectorOpMixin
+from .mojo_wave_ops import MOJO_WAVE_IMPORTS, MojoWaveOpMixin
 from .precise_evaluation import refuse_precise_evaluation
 from .sampler_pairs import canonicalize_separate_textures
 from .written_function_names import (
@@ -231,6 +235,7 @@ __all__ = [
 
 class MojoCodeGen(
     MojoKernelArgumentMixin,
+    MojoBufferObjectMixin,
     MojoPrivateGlobalMixin,
     MojoStageContractMixin,
     MojoReturnAliasMixin,
@@ -243,6 +248,7 @@ class MojoCodeGen(
     MojoStatementMixin,
     MojoMatchMixin,
     MojoExpressionMixin,
+    MojoWaveOpMixin,
     MojoBuiltinCallMixin,
     MojoTargetShapeMixin,
     MojoResourceCallMixin,
@@ -330,6 +336,7 @@ class MojoCodeGen(
         self.requires_atomic_import = False
         self.requires_shared_memory_imports = False
         self.required_bit_imports = set()
+        self.required_wave_helpers = {}
         self.required_ray_helpers = set()
         self.required_helpers = set()
         self.required_splat_helpers = set()
@@ -549,7 +556,10 @@ class MojoCodeGen(
         self.program_type_names = declared_type_names(ast)
         output = self.render_program(ast)
         refuse_written_foreign_calls(
-            output, MOJO_CALLABLE_FUNCTION_NAMES, "Mojo", non_calls=MOJO_NON_CALLS
+            output,
+            MOJO_CALLABLE_FUNCTION_NAMES | MOJO_NUMERIC_CALLABLE_NAMES,
+            "Mojo",
+            non_calls=MOJO_NON_CALLS,
         )
         return output
 
@@ -571,7 +581,7 @@ class MojoCodeGen(
         self.function_return_resource_static_field_aliases = {}
         self.stage_local_function_extra_params = {}
         self.variable_types = {}
-        self.reset_mojo_kernel_arguments()
+        self.reset_mojo_kernel_arguments(ast)
         self.reset_mojo_private_globals()
         self.enum_types = {}
         self.enum_variant_aliases = {}
@@ -630,6 +640,7 @@ class MojoCodeGen(
         self.requires_atomic_import = False
         self.requires_shared_memory_imports = False
         self.required_bit_imports = set()
+        self.required_wave_helpers = {}
         self.required_ray_helpers = set()
         self.required_helpers = set()
         self.required_splat_helpers = set()
@@ -816,9 +827,18 @@ class MojoCodeGen(
             header += (
                 f"from std.bit import {', '.join(sorted(self.required_bit_imports))}\n"
             )
+        wave_helpers = self.mojo_wave_helper_source()
+        if wave_helpers:
+            header += MOJO_WAVE_IMPORTS
         header += "\n"
 
-        return header + self.generate_required_helpers() + code
+        return (
+            header
+            + self.generate_required_helpers()
+            + self.mojo_buffer_object_helper_source()
+            + wave_helpers
+            + code
+        )
 
     def reject_parameterized_generic_enum_specializations(self, ast):
         if not self.generic_enum_struct_definitions:
@@ -980,8 +1000,14 @@ class MojoCodeGen(
             self.required_mesh_helpers.add("set_mesh_output_counts")
             return f"_crossgl_set_mesh_output_counts({', '.join(args)})"
         if operation == "DispatchMesh":
-            self.required_mesh_helpers.add("dispatch_mesh")
-            return f"_crossgl_dispatch_mesh({', '.join(args)})"
+            # Mojo's gpu package launches compute kernels only: it has no task stage and no operation that
+            # launches mesh workgroups, so a task entry has no Mojo lowering.
+            return refuse_unsupported(
+                "Mojo",
+                "DispatchMesh",
+                "Mojo's gpu package has no task stage and no operation that launches mesh workgroups",
+                "",
+            )
 
         raise MojoRefusal(f"Unsupported Mojo mesh intrinsic {operation}")
 
@@ -1191,8 +1217,6 @@ class MojoCodeGen(
             code += "# CrossGL mesh/task placeholders\n"
             if "set_mesh_output_counts" in self.required_mesh_helpers:
                 code += self.generate_set_mesh_output_counts_helper()
-            if "dispatch_mesh" in self.required_mesh_helpers:
-                code += self.generate_dispatch_mesh_helper()
             code += "\n"
 
         if self.required_reinterpret_helpers:
@@ -1269,16 +1293,6 @@ class MojoCodeGen(
         for key in sorted(self.required_matrix_diagonal_helpers):
             code += self.generate_matrix_diagonal_helper(*key)
         return code + "\n"
-
-    def generate_dispatch_mesh_helper(self):
-        return (
-            "def _crossgl_dispatch_mesh[X: AnyType, Y: AnyType, Z: AnyType]("
-            "x: X, y: Y, z: Z):\n"
-            "    pass\n\n"
-            "def _crossgl_dispatch_mesh[X: AnyType, Y: AnyType, Z: AnyType, "
-            "Payload: AnyType](x: X, y: Y, z: Z, payload: Payload):\n"
-            "    pass\n\n"
-        )
 
     @property
     def local_variable_types(self):

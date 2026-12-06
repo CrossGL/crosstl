@@ -25,6 +25,7 @@ from .builtin_variable_types import crossgl_builtin_variable_type
 from .glsl_draw_parameters import DRAW_PARAMETERS
 from .glsl_hlsl_matrix import emulated_matrix_shape
 from .glsl_instance_index import INSTANCE_INDEX
+from .glsl_mesh_builtin_values import glsl_mesh_builtin_value
 from .glsl_narrow_integer_literals import widened_integer_literal
 from .opengl_values import OpenGLTemplateTypeError
 
@@ -170,8 +171,7 @@ class OpenGLAggregateAssignmentMixin:
                 expected_element_count=expected_count,
             )
         rendered = [
-            widened_integer_literal(self, element, element_types[index])
-            or self.generate_expression_with_expected(element, element_types[index])
+            self.glsl_aggregate_initializer_element(element, element_types[index])
             for index, element in enumerate(elements)
         ]
         rendered.extend(
@@ -181,6 +181,45 @@ class OpenGLAggregateAssignmentMixin:
         if not rendered and self.glsl_struct_node(constructor) is not None:
             return f"{constructor}(0)"
         return f"{constructor}({', '.join(rendered)})"
+
+    def glsl_aggregate_initializer_element(self, element, element_type):
+        """One array or structure initializer element, converted to its own type.
+
+        A scalar written for a matrix element is not a matrix, so the element
+        type's constructor makes the conversion explicit: ``mat4 a[3] =
+        mat4[3](1.0)`` becomes ``mat4[3](mat4(1.0), ...)`` and glslang no longer
+        rejects it with "not enough data provided for construction". A vector
+        element is already converted by ``generate_expression_with_expected``.
+        """
+        rendered = widened_integer_literal(
+            self, element, element_type
+        ) or self.generate_expression_with_expected(element, element_type)
+        if (
+            self.glsl_matrix_dimensions(element_type) is not None
+            and self.glsl_vector_initializer_component_count(element) == 1
+        ):
+            return f"{element_type}({rendered})"
+        return rendered
+
+    def glsl_array_constructor_element_argument(self, argument, element_type):
+        """Write a scalar array-constructor argument as its element type's constructor.
+
+        An array constructor takes one value of the element type per element
+        (GLSL 4.60 section 5.4.4), and a scalar is not a vector or matrix, so
+        ``vec3[2](1.0, 2.0)`` and ``mat2[2](1.0, 2.0)`` are rejected with
+        "not enough data provided for construction". The element type's
+        constructor makes the conversion explicit. An argument that is already
+        the element type, or of an element type the argument's width cannot be
+        told for, is left as it was.
+        """
+        if not (
+            self.is_vector_value_type(element_type)
+            or self.glsl_matrix_dimensions(element_type) is not None
+        ):
+            return argument
+        if self.glsl_vector_initializer_component_count(argument) != 1:
+            return argument
+        return f"{element_type}({self.generate_expression(argument)})"
 
     def signed_compute_builtin_member_cast(self, object_name, member_name):
         expected_type = self.map_type(self.current_expression_expected_type)
@@ -774,9 +813,9 @@ class OpenGLAggregateAssignmentMixin:
 
         target = self.mesh_output_assignment_target(left_node)
         if target is not None:
-            right = self.generate_expression_with_expected(
-                right_node, self.expression_result_type(left_node)
-            )
+            value_type = self.expression_result_type(left_node)
+            right = self.generate_expression_with_expected(right_node, value_type)
+            right = glsl_mesh_builtin_value(self, target, right, value_type)
             return f"{indent_str}{target} {op} {right};\n"
 
         expanded_targets = self.mesh_output_whole_assignment_targets(left_node)
@@ -805,6 +844,7 @@ class OpenGLAggregateAssignmentMixin:
                 value = f"{right}.{member_name}"
             else:
                 value = self.generate_expression_with_expected(value_expr, member_type)
+            value = glsl_mesh_builtin_value(self, target, value, member_type)
             code += f"{indent_str}{target} = {value};\n"
         return code
 

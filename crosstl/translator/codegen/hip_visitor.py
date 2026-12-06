@@ -11,8 +11,13 @@ from ..ast import (
 )
 from ..refusals import HipRefusal
 from .array_utils import split_array_type_suffix
-from .cuda_function_prototypes import late_called_functions, prototype_of
+from .cuda_function_prototypes import (
+    emission_order,
+    late_called_functions,
+    prototype_of,
+)
 from .cuda_shared_memory import helper_shared_variables
+from .cuda_subgroup_inputs import is_subgroup_builtin_input
 from .enum_utils import (
     enum_struct_fields,
     generate_enum_constants,
@@ -377,9 +382,11 @@ class HipVisitorMixin:
                     and id(var) not in self.file_scope_shared_variable_ids
                 ):
                     continue
-                if self.hip_stage_local_builtin_role(stage_name, var) is not None:
-                    # A stage-local input that names a compute built-in is the
-                    # built-in itself, not a variable to declare.
+                if self.hip_stage_local_builtin_role(
+                    stage_name, var
+                ) is not None or is_subgroup_builtin_input(var):
+                    # A stage-local input that names a compute or subgroup
+                    # built-in is the built-in itself, not a variable to declare.
                     continue
                 var_name = getattr(var, "name", None)
                 var_type = self.type_name_string(self.get_variable_node_type(var))
@@ -484,7 +491,11 @@ class HipVisitorMixin:
     def emit_late_function_prototypes(self, functions):
         """Declare each function of ``functions`` that an earlier one calls (:mod:`.cuda_function_prototypes`)."""
         late = late_called_functions(
-            func for func in functions if not generic_function_parameters(func)
+            *emission_order(
+                functions,
+                generic_function_parameters,
+                lambda func: generic_function_emission_list(self, func),
+            )
         )
         for func in late:
             self.visit(prototype_of(func))

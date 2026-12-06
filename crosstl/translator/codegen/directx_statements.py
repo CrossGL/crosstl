@@ -37,6 +37,7 @@ from .hlsl_atomic_conditions import (
     generate_hlsl_atomic_condition_while,
     hlsl_atomic_condition_loop_guard,
 )
+from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
 from .hlsl_word_views import generate_hlsl_word_view_assignment
 from .match_utils import (
     generate_ordered_conditional_match,
@@ -136,6 +137,12 @@ class DirectXStatementMixin:
             byte_update = self.hlsl_byte_update_expression(node, target, op, value)
             if byte_update is not None:
                 return byte_update
+
+        struct_list = generate_hlsl_struct_list_assignment(
+            self, target, value, op, target_type, statement_context
+        )
+        if struct_list is not None:
+            return struct_list
 
         if (
             isinstance(value, ArrayLiteralNode)
@@ -316,6 +323,14 @@ class DirectXStatementMixin:
         if compound_assignment is not None:
             return compound_assignment
         lhs = self.generate_expression(target)
+        # A T[N] value held as its lowered vector or struct converts to the array element by element.
+        array_value = (
+            self.hlsl_array_value_arguments.argument(value, target_type)
+            if op == "=" and target_type is not None
+            else None
+        )
+        if array_value is not None:
+            return f"{lhs} = {array_value}"
         rhs = self.generate_expression_with_expected(
             value,
             target_type,
@@ -628,9 +643,14 @@ class DirectXStatementMixin:
                         self, node.condition, indent + 1
                     )
                 else:
+                    # A proven software-subgroup counter loop may test an
+                    # equivalent condition that cannot overflow.
+                    source_condition = getattr(
+                        self, "hlsl_software_subgroup_rebased_conditions", {}
+                    ).get(id(node), node.condition)
                     condition = self.hlsl_precise_condition(
-                        node.condition,
-                        self.generate_expression(node.condition).strip().rstrip(";"),
+                        source_condition,
+                        self.generate_expression(source_condition).strip().rstrip(";"),
                     )
 
             if hasattr(node, "update") and node.update:

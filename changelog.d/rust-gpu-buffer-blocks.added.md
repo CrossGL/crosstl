@@ -1,0 +1,1 @@
+Rust output binds a std430 GLSL buffer block of one runtime-sized array, `buffer B { float data[]; } b;`, as a rust-gpu storage slice (`&mut [f32]`, or `&[f32]` when it is `readonly`), so `b.data[i]` and `b.data.length()` translate instead of being refused. std140 blocks and blocks of any other shape stay typed refusals.

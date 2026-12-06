@@ -29,6 +29,7 @@ from contextvars import ContextVar
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
 
@@ -36,11 +37,14 @@ __all__ = [
     "UndeclaredTypeError",
     "dead_function_ids",
     "declared_type_names",
+    "entry_dropped_function_ids",
     "refuse_undeclared_types",
     "undeclared_type_uses",
 ]
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The annotation the kernel-parameter lowering puts on a hoisted resource: the name of the entry it belongs to.
+ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
 # ``id(program) -> (program, dead function ids)`` inside :func:`shared_dead_functions`, ``None`` outside it.
 _DEAD_FUNCTIONS: ContextVar[dict | None] = ContextVar(
     "crosstl_shared_dead_functions", default=None
@@ -188,20 +192,28 @@ def _referenced_names(node, skip):
     return names
 
 
-def _dead_functions(program):
-    """Ids of the functions no stage entry reaches, which the generators drop; none when there is no entry.
+def _dead_functions(program, function_entries=False, selected=None):
+    """Ids of the functions no stage entry reaches; none when there is no entry.
 
     A function is live when it is a stage's entry point, or when a live function, a stage or a module-level
-    declaration names it. A program without a stage entry is a library, so every function is checked.
+    declaration names it, and an explicit specialization is live when its primary is. The undeclared-name refusal
+    passes read every function regardless, because no generator drops a plain function or an explicit
+    specialization no stage entry reaches; only the
+    passes that specifically model reachability consume this. A program without a stage entry is a library, so
+    every function is live. With ``function_entries``, a module-level function with a stage qualifier or attribute
+    (``@compute fn k``, the form the CUDA, HIP and OpenCL C importers write) is an entry as well. With ``selected``,
+    the name of the one entry a translation writes, only the entries of that name are roots, when there are any.
     Inside :func:`shared_dead_functions` the answer is computed once per program.
     """
     cache = _DEAD_FUNCTIONS.get()
     if cache is None:
-        return _find_dead_functions(program)
-    entry = cache.get(id(program))
+        return _find_dead_functions(program, function_entries, selected)
+    key = (id(program), function_entries, selected)
+    entry = cache.get(key)
     if entry is None or entry[0] is not program:
-        entry = (program, frozenset(_find_dead_functions(program)))
-        cache[id(program)] = entry
+        found = _find_dead_functions(program, function_entries, selected)
+        entry = (program, frozenset(found))
+        cache[key] = entry
     return set(entry[1])
 
 
@@ -219,41 +231,130 @@ def shared_dead_functions():
         _DEAD_FUNCTIONS.reset(token)
 
 
-def _find_dead_functions(program):
+def _is_function_form_entry(function) -> bool:
+    """Whether a module-level function is a stage entry by its own stage qualifier or attribute."""
+    names = list(getattr(function, "qualifiers", None) or [])[:1]
+    names.extend(
+        getattr(attribute, "name", attribute)
+        for attribute in getattr(function, "attributes", None) or []
+    )
+    return any(
+        isinstance(name, str) and normalize_stage_name(name) in STAGE_QUALIFIER_NAMES
+        for name in names
+    )
+
+
+def _find_dead_functions(program, function_entries=False, selected=None):
     """:func:`_dead_functions`, computed."""
     helpers = {}
+    # A call to a generic primary is routed by the generators to its explicit
+    # specializations, so those specializations are written even though no call
+    # names them directly. Track primary name -> explicit specializations.
+    specializations = {}
     for functions in _function_lists(program):
         for function in functions:
             if isinstance(function, A.FunctionNode) and isinstance(function.name, str):
                 helpers.setdefault(function.name, []).append(function)
-    entries = {
-        id(stage.entry_point)
+                spec = (getattr(function, "annotations", None) or {}).get(
+                    "explicit_specialization"
+                )
+                if isinstance(spec, tuple) and spec and isinstance(spec[0], str):
+                    specializations.setdefault(spec[0], []).append(function)
+    entry_functions = [
+        stage.entry_point
         for stage in (getattr(program, "stages", None) or {}).values()
         if isinstance(getattr(stage, "entry_point", None), A.FunctionNode)
-    }
-    if not entries:
+    ]
+    if function_entries:
+        entry_functions.extend(
+            function
+            for function in getattr(program, "functions", None) or []
+            if isinstance(function, A.FunctionNode)
+            and _is_function_form_entry(function)
+        )
+    if not entry_functions:
         return set()
+    chosen = [function for function in entry_functions if function.name == selected]
+    # The other entries are dropped from the artifact like any function the chosen entry does not reach.
+    unchosen = (
+        {id(function) for function in entry_functions} - {id(f) for f in chosen}
+        if chosen
+        else set()
+    )
+    if chosen:
+        entry_functions = chosen
+    entry_ids = {id(function) for function in entry_functions}
     every = {id(function) for group in helpers.values() for function in group}
-    skip = every - entries
-    live = set(entries)
-    pending = sorted(_referenced_names(program, skip))
+    skip = (every - entry_ids) | unchosen
+    live = set()
+    pending = []
     seen = set()
+
+    def activate(function):
+        fid = id(function)
+        if fid in live:
+            return
+        live.add(fid)
+        pending.extend(sorted(_referenced_names(function, skip - {fid})))
+        # A specialization counts as reached when its primary does.
+        for specialization in specializations.get(function.name, []):
+            activate(specialization)
+
+    for function in entry_functions:
+        activate(function)
+    pending.extend(sorted(_referenced_names(program, skip)))
     while pending:
         name = pending.pop()
         if name in seen:
             continue
         seen.add(name)
         for function in helpers.get(name, []):
-            if id(function) in live:
-                continue
-            live.add(id(function))
-            pending.extend(sorted(_referenced_names(function, skip - {id(function)})))
-    return every - live
+            activate(function)
+    return (every - live) | unchosen
 
 
 def dead_function_ids(program) -> set:
     """Ids of the functions no stage entry reaches, which the generators drop; none when there is no entry."""
     return _dead_functions(program)
+
+
+def entry_dropped_function_ids(program, entry_point=None) -> set:
+    """Ids of the functions a translation of ``program`` never writes, which the undeclared-name checks skip.
+
+    A whole-program translation (``entry_point`` is ``None``) writes every plain function and explicit
+    specialization, so none is skipped. A translation that selects one entry writes only the functions that entry
+    reaches (``entry_scoped_ast`` of the DirectX, Metal, OpenGL and SPIR-V generators, the only ones that select
+    entries, each of which also drops the program's other entries), so the other entries and the functions only they
+    reach are skipped: importers leave a call they cannot resolve in such a body unchanged, because no entry
+    evaluates it. A module-level function with a stage attribute is an entry here too: the OpenGL generator selects
+    such entries without moving them into stages, and drops the host code of a CUDA file that none of them calls.
+    The module-scope resources the CUDA, HIP and OpenCL C kernel lowering hoists out of another entry's parameters
+    (annotated ``entry_argument`` with that entry's name: buffers, and the blocks of its scalar parameters) are
+    dropped with it, so their ids are included as well.
+    """
+    if entry_point is None:
+        return set()
+    selected = entry_point.strip() if isinstance(entry_point, str) else entry_point
+    dropped = _dead_functions(program, function_entries=True, selected=selected)
+    entry_names = {
+        stage.entry_point.name
+        for stage in (getattr(program, "stages", None) or {}).values()
+        if isinstance(getattr(stage, "entry_point", None), A.FunctionNode)
+    } | {
+        function.name
+        for function in getattr(program, "functions", None) or []
+        if isinstance(function, A.FunctionNode) and _is_function_form_entry(function)
+    }
+    if selected not in entry_names:
+        return dropped
+    for variable in (getattr(program, "global_variables", None) or []) + (
+        getattr(program, "cbuffers", None) or []
+    ):
+        get = getattr(variable, "get_annotation", None)
+        owner = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
+        if isinstance(owner, str) and owner in entry_names and owner != selected:
+            dropped.add(id(variable))
+    return dropped
 
 
 def _type_references(node, skip):
@@ -389,17 +490,21 @@ def _call_type_argument_names(call, generic_functions):
     ]
 
 
-def undeclared_type_uses(program, target=None):
+def undeclared_type_uses(program, target=None, entry_point=None):
     """``(name, node)`` for each plain type name in ``program`` that is neither declared nor built in.
 
-    Functions no stage entry reaches are not read: they cannot change what the program computes, and translation
-    for a selected entry point drops them (a project's explicit specialization that was materialized under another
-    name keeps its unresolved parameter types, for example). For a ``target`` in :data:`INSTANTIATING_TARGETS`, the
-    generic structures no live code names are not read either, because those generators never emit them.
+    Every function body is read: no generator drops a plain function or an explicit specialization no stage entry
+    reaches, so an
+    undeclared type in such a function reaches the generated output and is refused here the same way. The
+    generic functions no code calls are read too, for every target — the Rust generator writes even those, and
+    for the others the type pass prefers the single read-everything shape the plain functions impose. For a
+    ``target`` in :data:`INSTANTIATING_TARGETS`, the generic structures nothing names are not read either,
+    because those generators never emit them. A translation that selects ``entry_point`` skips the functions no
+    stage entry reaches (:func:`entry_dropped_function_ids`).
     """
     declared, bounds, values, declared_values = _type_use_context(program)
     uses = []
-    skip = _dead_functions(program) | bounds | values
+    skip = bounds | values | entry_dropped_function_ids(program, entry_point)
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
     generic_functions = _generic_function_names(program)
@@ -438,9 +543,9 @@ def undeclared_type_uses(program, target=None):
     return uses
 
 
-def refuse_undeclared_types(program, target):
+def refuse_undeclared_types(program, target, entry_point=None):
     """Raise :class:`UndeclaredTypeError` for the first undeclared plain type name in ``program``."""
-    for name, node in undeclared_type_uses(program, target):
+    for name, node in undeclared_type_uses(program, target, entry_point):
         raise UndeclaredTypeError(
             target, name, source_location=getattr(node, "source_location", None)
         )

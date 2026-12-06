@@ -21,6 +21,9 @@ CURRENT_PARITY_JOBS = (
     "mlx-current-gemm-parity",
 )
 CURRENT_PARITY_UPLOAD = "Upload current MLX native parity evidence"
+# Every current-tree parity step also skips a leg the MLX plan did not select
+# (``demos/integrations/mlx/ci_conditions.py``, ``STEP_GUARD``).
+CURRENT_PARITY_LEG_GUARD = "env.MLX_LEG_SELECTED == 'true'"
 MAX_MATRIX_LEGS = 256
 
 
@@ -76,7 +79,7 @@ def assert_native_step_prerequisites(
             if family is None
             else f"matrix.family == '{family}'"
         )
-        assert definition.get("if") == expected
+        assert definition.get("if") == f"{expected} && {CURRENT_PARITY_LEG_GUARD}"
         return
     if job != "portable-host":
         assert "if" not in definition

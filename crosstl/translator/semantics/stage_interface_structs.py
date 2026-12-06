@@ -40,7 +40,18 @@ from .rewrite import child_slots, get_child, set_child
 __all__ = ["StageInterfaceUnsupportedError", "gather_stage_interface_variables"]
 
 _TARGETS = frozenset(
-    {"metal", "directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang"}
+    {
+        "metal",
+        "directx",
+        "hlsl",
+        "dx11",
+        "dx12",
+        "d3d11",
+        "d3d12",
+        "slang",
+        "rust",
+        "wgsl",
+    }
 )
 _STRUCT_NAMES = {
     "vertex": ("VertexInput", "VertexOutput"),
@@ -188,6 +199,9 @@ class _Gatherer:
                 continue
             name = self._parameter_name(variable.name)
             builtin = _builtin_name(variable)
+            if builtin == "gl_SampleMask":
+                # GLSL names the sample-mask input gl_SampleMaskIn (GLSL 4.60 section 7.1.5).
+                builtin = "gl_SampleMaskIn"
             if builtin in _UNSIGNED_BUILTINS and _type_name(variable.var_type) == "int":
                 raw = self._parameter_name(f"{variable.name}_bits")
                 parameters.append(

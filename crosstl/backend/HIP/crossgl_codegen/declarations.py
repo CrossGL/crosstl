@@ -4,11 +4,13 @@ import re
 
 from crosstl.translator.refusals import HipSourceRefusal
 
-from ...CUDA.local_memory_spaces import crossgl_zero_value
-from ...device_globals import (
-    device_memory_declaration,
-    is_device_memory,
+from ...CUDA.array_extents import (
+    integral_constant_declaration_value,
+    size_unsized_array_declaration,
 )
+from ...CUDA.group_parameters import tile_in_block
+from ...CUDA.local_memory_spaces import crossgl_zero_value
+from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
 from ..HipAst import (
     CastNode,
@@ -23,6 +25,7 @@ class HipDeclarationMixin:
     """Declaration members of ``HipToCrossGLConverter``."""
 
     def visit_VariableNode(self, node):
+        size_unsized_array_declaration(node)
         raw_name = node.name
         raw_type = self.function_local_materialized_variable_type(node)
         record_definition = self.record_value_definition_from_type(raw_type)
@@ -30,7 +33,7 @@ class HipDeclarationMixin:
         if self.is_nonconst_record_reference_type(
             raw_type, referenced_record_definition
         ):
-            if self.record_contains_union_storage(referenced_record_definition):
+            if self.record_contains_tracked_union_storage(referenced_record_definition):
                 feature = (
                     "union indirect object access through non-const record "
                     "reference alias/writeback"
@@ -62,11 +65,7 @@ class HipDeclarationMixin:
                 self.emit(
                     f"// cooperative_groups thread_block {output_name} maps to the current workgroup"
                 )
-            elif (
-                group_kind == "thread_block_tile"
-                and cooperative_group.get("tile_size")
-                and cooperative_group.get("parent_kind") == "thread_block"
-            ):
+            elif group_kind == "thread_block_tile" and tile_in_block(cooperative_group):
                 self.emit(
                     f"// cooperative_groups thread_block_tile<{cooperative_group['tile_size']}> "
                     f"{output_name} maps to a tiled partition of the current workgroup"
@@ -87,6 +86,9 @@ class HipDeclarationMixin:
         if output_name != raw_name:
             self.register_unique_ptr_name(output_name, raw_type)
             self.register_variable_type(output_name, var_type)
+        self.integer_constants.declare(
+            raw_name, integral_constant_declaration_value(node, self.integer_constants)
+        )
         if "__shared__" in qualifiers:
             if getattr(node, "is_dynamic_shared_memory", False):
                 self.emit(
@@ -128,6 +130,15 @@ class HipDeclarationMixin:
                 )
             return
 
+        surface = (
+            self.surface_global_declaration(var_type, raw_name, output_name)
+            if self.namespace_scope_variable and not getattr(node, "value", None)
+            else None
+        )
+        if surface is not None:
+            self.emit(surface)
+            return
+
         if (
             self.namespace_scope_variable
             and is_device_memory(node)
@@ -138,8 +149,7 @@ class HipDeclarationMixin:
                 node,
                 output_name,
                 var_type,
-                self.global_resource_binding_for(node),
-                "HIP",
+                lambda: self.global_resource_binding_for(node),
             )
             if declaration is not None:
                 if "__managed__" in qualifiers:
@@ -458,7 +468,10 @@ class HipDeclarationMixin:
             return False
 
         compact_type = getattr(node, "vtype", "").replace(" ", "")
-        return compact_type in {"void*[]", "void**"}
+        # ``void* args[] = {...}`` is sized from its initializer before it is registered.
+        return compact_type == "void**" or bool(
+            re.fullmatch(r"void\*\[\d*\]", compact_type)
+        )
 
     def get_initializer_list_elements(self, value):
         if isinstance(value, InitializerListNode):

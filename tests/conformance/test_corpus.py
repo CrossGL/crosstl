@@ -43,7 +43,9 @@ def test_manifest_is_complete_and_scoped():
                 and ".." not in Path(unit["path"]).parts
             )
         total += len(paths)
-    assert total == 1667
+    assert total == 1694
+    # Every source language is translated from by its own CrossTL frontend.
+    assert set(run.SOURCE_BACKENDS) == set(manifest.LANGUAGES)
     origin = {unit["path"] for unit in data["slices"]["sascha-glsl"]["units"]}
     assert {
         unit["source"] for unit in data["slices"]["sascha-spirv"]["units"]
@@ -54,9 +56,13 @@ def test_project_files_cover_licences_units_and_support():
     data = load()
     files = project_files(data, "candle")
     assert {"LICENSE-MIT", "LICENSE-APACHE"} <= set(files)
-    units = {unit["path"] for unit in data["slices"]["candle-metal"]["units"]}
-    assert units <= set(files)
-    assert all(files[path] for path in units)
+    for name in ("candle-metal", "candle-cuda"):
+        slice_ = data["slices"][name]
+        units = {unit["path"] for unit in slice_["units"]}
+        assert units <= set(files)
+        assert all(files[path] for path in units)
+        # Support files (the units' include closure) are fetched and verified too.
+        assert all(files[path] == digest for path, digest in slice_["support"].items())
 
 
 def _git(repo, *arguments):
@@ -255,6 +261,37 @@ def test_hlsl_entry_discovery():
         )
         == []
     )
+
+
+PRINTF_VERTEX_HLSL = """float4 main(float4 position : POSITION) : SV_Position {
+    // printf reports the position in a debug build.
+    printf("Position = %v4f", position);
+    return position;
+}
+"""
+
+
+def test_printf_intrinsic_detection_ignores_declared_functions_and_comments():
+    assert checks.calls_printf_intrinsic(PRINTF_VERTEX_HLSL)
+    assert checks.calls_printf_intrinsic('uint f(uint v) { return printf("%u", v); }')
+    declared = "void printf(uint v) {}\nvoid f() { printf(1u); }"
+    assert not checks.calls_printf_intrinsic(declared)
+    assert not checks.calls_printf_intrinsic("// printf(1u);\nvoid f() {}")
+
+
+def test_hlsl_printf_artifacts_are_checked_as_spirv(tmp_path):
+    if not checks.tool("dxc").available:
+        pytest.skip(checks.tool("dxc").reason)
+    printing = tmp_path / "printing.hlsl"
+    printing.write_text(PRINTF_VERTEX_HLSL)
+    plain = tmp_path / "plain.hlsl"
+    plain.write_text(PRINTF_VERTEX_HLSL.replace("printf(", "(void)("))
+
+    verdict = checks.check(printing, "hlsl", ("vertex",))
+    assert verdict["verdict"] == "accepted", verdict["log"]
+    assert "-spirv" in verdict["commands"][0].split()
+    dxil = checks.check(plain, "hlsl", ("vertex",))
+    assert "-spirv" not in dxil["commands"][0].split()
 
 
 def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():

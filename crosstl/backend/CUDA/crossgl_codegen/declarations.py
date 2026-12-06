@@ -1,10 +1,14 @@
 """Declarations in the CUDA to CrossGL converter: shaders, preprocessor lines, structs, enums, functions, kernels, variables, scoped name registries, packed launch arguments and shared and constant memory."""
 
-from ...device_globals import (
-    device_memory_declaration,
-    is_device_memory,
-)
+import re
+
+from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
+from ..array_extents import (
+    declare_enumerators,
+    integral_constant_declaration_value,
+    size_unsized_array_declaration,
+)
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -12,7 +16,9 @@ from ..CudaAst import (
     InitializerListNode,
     UnaryOpNode,
 )
+from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
+from ..parameter_defaults import merge_declared_defaults
 from ..reference_parameters import ReferenceParameters
 from ..union_layout_import import anonymous_union_members
 
@@ -51,6 +57,7 @@ class CudaImportDeclarationMixin:
                 self.emit("")
 
         self.reference_parameters = ReferenceParameters(node)
+        merge_declared_defaults(getattr(node, "functions", None))
         if hasattr(node, "functions") and node.functions:
             for func in node.functions:
                 if getattr(func, "body", None) is None:
@@ -147,6 +154,8 @@ class CudaImportDeclarationMixin:
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 
+        # An enumerator is a constant an array extent can name (``float s[TILE * 2]``).
+        declare_enumerators(self.integer_constants, node)
         members = getattr(node, "members", None) or getattr(node, "variants", [])
         for member in members:
             if isinstance(member, tuple):
@@ -155,12 +164,16 @@ class CudaImportDeclarationMixin:
                 member_name = getattr(member, "name", str(member))
                 member_value = getattr(member, "value", None)
 
+            output_member = self.sanitize_enum_member_name(member_name)
             if member_value is not None:
                 value = self.visit(member_value)
-                member_name = self.sanitize_enum_member_name(member_name)
-                self.emit(f"{member_name} = {value},")
+                self.emit(f"{output_member} = {value},")
             else:
-                self.emit(f"{self.sanitize_enum_member_name(member_name)},")
+                self.emit(f"{output_member},")
+            if not getattr(node, "is_scoped", False):
+                # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
+                # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
+                self.register_enumerator_name(member_name, f"{name}::{output_member}")
 
         self.indent_level -= 1
         self.emit("};")
@@ -191,7 +204,12 @@ class CudaImportDeclarationMixin:
         return comments
 
     def visit_VariableNode(self, node):
+        size_unsized_array_declaration(node)
         self.register_variable_type(node.name, node.vtype)
+        self.integer_constants.declare(
+            node.name,
+            integral_constant_declaration_value(node, self.integer_constants),
+        )
 
         cuda_async_sync = self.cuda_async_sync_declaration_metadata(node)
         if cuda_async_sync is not None:
@@ -209,11 +227,7 @@ class CudaImportDeclarationMixin:
                 self.emit(
                     f"// cooperative_groups thread_block {node.name} maps to the current workgroup"
                 )
-            elif (
-                group_kind == "thread_block_tile"
-                and cooperative_group.get("tile_size")
-                and cooperative_group.get("parent_kind") == "thread_block"
-            ):
+            elif group_kind == "thread_block_tile" and tile_in_block(cooperative_group):
                 self.emit(
                     f"// cooperative_groups thread_block_tile<{cooperative_group['tile_size']}> "
                     f"{node.name} maps to a tiled partition of the current workgroup"
@@ -230,6 +244,14 @@ class CudaImportDeclarationMixin:
 
         self.register_packed_argument_list(node)
         self.register_unique_ptr_name(node.name, node.vtype)
+        surface = (
+            self.surface_global_declaration(var_type, node.name, output_name)
+            if self.namespace_scope_variable and not node.value
+            else None
+        )
+        if surface is not None:
+            self.emit(surface)
+            return
         if (
             self.namespace_scope_variable
             and is_device_memory(node)
@@ -240,8 +262,7 @@ class CudaImportDeclarationMixin:
                 node,
                 output_name,
                 var_type,
-                self.allocate_global_resource_binding(),
-                "CUDA",
+                self.allocate_global_resource_binding,
             )
             if declaration is not None:
                 self.emit(declaration)
@@ -338,10 +359,12 @@ class CudaImportDeclarationMixin:
 
     def push_variable_type_scope(self):
         self.variable_type_scopes.append({})
+        self.integer_constants.push()
 
     def pop_variable_type_scope(self):
         if len(self.variable_type_scopes) > 1:
             self.variable_type_scopes.pop()
+            self.integer_constants.pop()
 
     def push_warp_mask_value_scope(self):
         self.warp_mask_value_scopes.append({})
@@ -407,6 +430,8 @@ class CudaImportDeclarationMixin:
     def register_variable_type(self, name, type_name):
         if name:
             self.variable_type_scopes[-1][name] = type_name
+            # A declaration hides an integral constant of its name from array extents.
+            self.integer_constants.declare(name)
 
     def lookup_variable_type(self, name):
         for scope in reversed(self.variable_type_scopes):
@@ -526,7 +551,10 @@ class CudaImportDeclarationMixin:
             return False
 
         compact_type = getattr(node, "vtype", "").replace(" ", "")
-        return compact_type in {"void*[]", "void**"}
+        # ``void* args[] = {...}`` is sized from its initializer before it is registered.
+        return compact_type == "void**" or bool(
+            re.fullmatch(r"void\*\[\d*\]", compact_type)
+        )
 
     def get_initializer_list_elements(self, value):
         if isinstance(value, InitializerListNode):
@@ -602,6 +630,7 @@ class CudaImportDeclarationMixin:
 
     def visit_ConstantMemoryNode(self, node):
         # Convert to uniform buffer in CrossGL
+        size_unsized_array_declaration(node)
         var_type = self.convert_cuda_variable_type_to_crossgl(node.vtype, node.name)
         self.register_vector1_name(node.name, node.vtype)
         if (

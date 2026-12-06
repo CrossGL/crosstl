@@ -38,6 +38,9 @@ from .directx_values import (
     DirectXUnresolvedSourceTypeError,
 )
 from .for_in_utils import validate_range_reference_argument
+from .hlsl_buffer_block_reference_arguments import (
+    refuse_hlsl_buffer_block_reference_argument,
+)
 from .hlsl_image_formats import strip_texel_modifier
 from .image_access_contracts import (
     default_storage_image_channel_count,
@@ -233,6 +236,7 @@ class DirectXImageArgumentMixin:
                 ):
                     rendered_args.append("")
                     continue
+                refuse_hlsl_buffer_block_reference_argument(self, arg)
                 byte = self.hlsl_byte_integer_shape(expected_type) is not None
                 assignments, arg = self.hlsl_stabilize_inout_lvalue(
                     call_node or arg,

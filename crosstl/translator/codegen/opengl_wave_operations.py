@@ -3,6 +3,7 @@
 from ..ast import (
     ArrayAccessNode,
     ExpressionStatementNode,
+    FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
     VariableNode,
@@ -19,6 +20,8 @@ from .glsl_buffer_layout import (
     std430_array_stride,
     std430_value_type_info,
 )
+from .glsl_lane_queries import lane_query_expression
+from .glsl_subgroup_operands import subgroup_call_operands
 from .glsl_wave_extended import GLSL_QUAD_VOTE_FUNCTIONS
 from .image_access_contracts import operation_argument_type_error
 from .index_range_contracts import (
@@ -37,6 +40,13 @@ from .workgroup_access_contracts import parse_workgroup_access_assertions
 
 class OpenGLWaveOperationMixin:
     """Wave operation members of ``GLSLCodeGen``."""
+
+    def glsl_subgroup_call_operands(self, builtin, arguments):
+        """The rendered arguments of the GLSL subgroup built-in ``builtin``, its ``uint`` operands as uint in GLSL ES."""
+        if not self.glsl_es_target:
+            # Desktop GLSL from 4.00, which GL_KHR_shader_subgroup needs, converts an int argument to uint.
+            return [self.generate_expression(argument) for argument in arguments]
+        return subgroup_call_operands(self, builtin, arguments)
 
     def generate_glsl_software_subgroup_masked_if(
         self,
@@ -259,6 +269,9 @@ class OpenGLWaveOperationMixin:
         *,
         source_location=None,
     ):
+        lane = lane_query_expression(self, operation, arguments)
+        if lane is not None:
+            return lane
         if operation not in self.GLSL_SOFTWARE_SUBGROUP_OPERATIONS:
             raise self.glsl_software_subgroup_error(
                 f"OpenGL software subgroup lowering does not support '{operation}'",
@@ -748,8 +761,14 @@ class OpenGLWaveOperationMixin:
                     )
                 )
 
-        generated_args = ", ".join(self.generate_expression(arg) for arg in args)
-        return f"{func_name}({generated_args})"
+        generated = [self.generate_expression(arg) for arg in args]
+        if func_name == "interpolateAtSample":
+            # GLSL declares the sample number ``int`` and converts no other integer type to it (GLSL 4.60 sections
+            # 8.13.2 and 4.1.10); HLSL's EvaluateAttributeAtSample and MSL's interpolate_at_sample take a uint.
+            sample_type = self.expression_result_type(args[1])
+            if sample_type is not None and self.map_type(sample_type) != "int":
+                generated[1] = f"int({generated[1]})"
+        return f"{func_name}({', '.join(generated)})"
 
     def generate_derivative_call(self, func_name, args):
         expected_args = self.GLSL_DERIVATIVE_FUNCTIONS.get(func_name)
@@ -874,6 +893,17 @@ class OpenGLWaveOperationMixin:
             length_expr = self.structured_buffer_length_expression(args[0])
             if len(args) >= 2:
                 target = self.generate_expression(args[1])
+                # ``length()`` is an int, which GLSL ES (no implicit conversions) stores to a uint count only
+                # converted; desktop GLSL from 4.00, which every storage buffer needs, converts it implicitly.
+                count = self.glsl_value_type_info(
+                    self.glsl_source_expression_type(args[1])
+                )
+                if (
+                    self.glsl_es_target
+                    and count is not None
+                    and count["mapped"] != "int"
+                ):
+                    length_expr = f"{count['mapped']}({length_expr})"
                 return f"{target} = {length_expr}"
             return length_expr
         return None
@@ -953,7 +983,11 @@ class OpenGLWaveOperationMixin:
         ):
             return None
         buffer_expr = func_expr.object
-        if not isinstance(buffer_expr, (IdentifierNode, VariableNode)):
+        # One buffer of a declared buffer array keeps its elements in a block member.
+        array_member = self.glsl_structured_buffer_array_element_member(buffer_expr)
+        if array_member is None and not isinstance(
+            buffer_expr, (IdentifierNode, VariableNode)
+        ):
             return None
         structured = {"StructuredBuffer", "RWStructuredBuffer"}
         buffer_type = self.expression_result_type(buffer_expr)
@@ -1134,6 +1168,13 @@ class OpenGLWaveOperationMixin:
     def expression_name(self, expr):
         if isinstance(expr, str):
             return expr
+        if (
+            isinstance(expr, FunctionCallNode)
+            and self.function_call_name(expr) == "nonuniformEXT"
+            and len(expr.args or ()) == 1
+        ):
+            # ``nonuniformEXT(tex[i])`` (a SPIR-V NonUniform load) names the resource ``tex[i]`` names.
+            return self.expression_name(expr.args[0])
         if hasattr(expr, "name") and isinstance(expr.name, str):
             if expr.name in self.current_identifier_aliases:
                 return self.current_identifier_aliases[expr.name]

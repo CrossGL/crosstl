@@ -1,7 +1,8 @@
 """Reference validators, one per target language.
 
 A validator is looked up on ``PATH``; ``CROSSTL_COVERAGE_<TOOL>`` (for example ``CROSSTL_COVERAGE_DXC``) points at a
-specific binary instead. rust-gpu is a rustc backend rather than a binary; :mod:`.rustgpu` says how to provide it.
+specific binary instead. rust-gpu is a rustc backend rather than a binary; :mod:`.rustgpu` says how to provide it. Tint,
+which checks WGSL after naga, runs through Dawn's Node.js bindings; :mod:`.tint` says how to provide them.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import rustgpu
+from . import rustgpu, tint
 from .model import RAYTRACING_STAGES
 
 TIMEOUT = 60
@@ -25,6 +26,7 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # The tool each language is validated with, and the suffix its compiler expects.
 TOOLS = {
     "cuda": "nvcc",
+    "gles": "glslangValidator",
     "glsl": "glslangValidator",
     "hip": "hipcc",
     "hlsl": "dxc",
@@ -39,6 +41,7 @@ TOOLS = {
 }
 SUFFIX = {
     "cuda": ".cu",
+    "gles": ".comp",
     "glsl": ".comp",
     "hip": ".hip",
     "hlsl": ".hlsl",
@@ -166,6 +169,8 @@ def command(name: str) -> tuple[str, ...]:
         return metal if probe.returncode == 0 else ()
     if name == "rust-gpu":
         return rustgpu.command()
+    if name == "tint":
+        return tint.command()
     found = _executable(name)
     if (
         found
@@ -203,6 +208,8 @@ def version(name: str) -> str:
     """The first line the tool prints for ``--version``, or an empty string when it is not installed."""
     if name == "rust-gpu":
         return rustgpu.version()
+    if name == "tint":
+        return tint.version()
     base = command(name)
     if not base:
         return ""
@@ -219,6 +226,7 @@ def toolchain(language: str, target: str = "") -> tuple[str, ...]:
         return ("dxc-preview",)
     return {
         "spirv": ("spirv-as", "spirv-val"),
+        "wgsl": ("naga", "tint"),
         # An imported OpenCL C probe is checked as the HLSL it is emitted to (runner.ROUND_TRIPS).
         "opencl": ("clang", "dxc"),
     }.get(language, (TOOLS[language],))
@@ -269,7 +277,7 @@ def run(
 
 def suffix(language: str, stage: str) -> str:
     """The file suffix of a probe, from which glslang tells its stage. A WebGL kernel probe is a fragment shader."""
-    if language == "glsl":
+    if language in ("glsl", "gles"):
         return f".{GLSL_STAGES[stage]}"
     if language == "webgl":
         return ".vert" if stage == "vertex" else ".frag"
@@ -285,6 +293,19 @@ def _essl(name: str, source: str, scratch: str) -> Verdict:
     if not _ESSL_VERSION.match(source):
         return Verdict(False, "error: the shader does not begin with #version 300 es")
     return run([*command("glslangValidator"), name], scratch)
+
+
+# An OpenGL ES 3.2 shader names one of the GLSL ES versions OpenGL ES 3.x runs.
+_GLES_VERSION = re.compile(r"\A(?:\s|//[^\n]*\n)*#\s*version\s+3[012]0\s+es\b")
+
+
+def _gles(name: str, source: str, stage: str, target: str, scratch: str) -> Verdict:
+    """Check a shader with glslang as GLSL ES 3.00, 3.10 or 3.20, as its ``#version`` line names."""
+    if not _GLES_VERSION.match(source):
+        return Verdict(
+            False, "error: the shader does not begin with #version 300, 310 or 320 es"
+        )
+    return _glsl(name, source, stage, target, scratch)
 
 
 # Entry-point names HLSL writers conventionally give each stage, tried when a shader has no ``main``.
@@ -379,6 +400,49 @@ def hlsl_profile(stage: str, target: str = "") -> str:
     return f"{HLSL_PREFIXES[stage]}_{model[0]}_{model[1]}"
 
 
+# A kernel whose source leaves its workgroup size to the host is written so that a compiler of GLSL, HLSL or Slang
+# source reads the size from three macros the host defines, and stops at an #error without them
+# (crosstl/translator/codegen/host_workgroup_size_ids.py). Such a translation is compiled as its host compiles it,
+# with a size of one in each dimension, as the conformance harness does (tests/conformance/validators.py).
+HOST_WORKGROUP_SIZE = "1"
+
+
+_GLSL_VERSION_LINE = re.compile(r"^[ \t]*#[ \t]*version\b[^\n]*\n", re.M)
+
+
+def _host_workgroup_macros(source: str) -> tuple[str, ...]:
+    from crosstl.translator.codegen.host_workgroup_size_ids import (
+        HOST_WORKGROUP_SIZE_MACROS,
+    )
+
+    if any(f"defined({macro})" in source for macro in HOST_WORKGROUP_SIZE_MACROS):
+        return HOST_WORKGROUP_SIZE_MACROS
+    return ()
+
+
+def host_workgroup_defines(source: str) -> list[str]:
+    """The ``-D`` arguments that size a translation whose host chooses its workgroup size, or none for any other."""
+    return [
+        argument
+        for macro in _host_workgroup_macros(source)
+        for argument in ("-D", f"{macro}={HOST_WORKGROUP_SIZE}")
+    ]
+
+
+def host_sized_glsl(source: str) -> str:
+    """``source`` as an OpenGL host compiles it: with the size macros defined after ``#version``, and a ``#line``
+    that keeps the log's line numbers those of ``source``. glslang takes ``-D`` only when it links.
+    """
+    macros = _host_workgroup_macros(source)
+    version = _GLSL_VERSION_LINE.search(source)
+    if not macros or version is None:
+        return source
+    following = source.count("\n", 0, version.end()) + 1
+    defines = "".join(f"#define {macro} {HOST_WORKGROUP_SIZE}\n" for macro in macros)
+    end = version.end()
+    return f"{source[:end]}{defines}#line {following}\n{source[end:]}"
+
+
 def _dxc(
     name: str, source: str, stage: str, entry: str, scratch: str, target: str = ""
 ) -> Verdict:
@@ -404,6 +468,7 @@ def _dxc(
             "-HV",
             "2021",
             "-enable-16bit-types",
+            *host_workgroup_defines(source),
             name,
             "-Fo",
             "probe.bin",
@@ -414,7 +479,6 @@ def _dxc(
 
 # The arguments of the validators (:data:`TOOLS`) that only compile the probe; ``{source}`` is its file name.
 COMPILE_ARGUMENTS = {
-    "wgsl": ("{source}",),
     "cuda": (f"-arch={CUDA_ARCH}", "-std=c++17", "-c", "{source}", "-o", "probe.o"),
     "hip": (
         f"--offload-arch={HIP_ARCH}",
@@ -448,7 +512,7 @@ COMPILE_ARGUMENTS = {
 }
 
 
-def _glsl(name: str, stage: str, target: str, scratch: str) -> Verdict:
+def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verdict:
     # GL_EXT_ray_tracing and GL_EXT_mesh_shader exist only for SPIR-V 1.4 and later, so those shaders are checked
     # for Vulkan, as are probes whose feature only GLSL for Vulkan has.
     if stage in SPIRV_1_4_STAGES:
@@ -457,17 +521,45 @@ def _glsl(name: str, stage: str, target: str, scratch: str) -> Verdict:
         environment = ["--target-env", SPIRV_ENVIRONMENT]
     else:
         environment = []
+    sized = host_sized_glsl(source)
+    if sized != source:
+        Path(scratch, name).write_text(sized)
     return run([*command("glslangValidator"), *environment, name], scratch)
+
+
+# The function a ``[shader("...")]`` attribute marks, past any other attributes before its return type.
+_SLANG_ATTRIBUTED_ENTRY = re.compile(
+    r"\[shader\(\s*\"(?P<kind>\w+)\"\s*\)\]\s*(?:\[[^\]]*\]\s*)*[\w<>:, ]*?\b(?P<name>\w+)\s*\("
+)
+# The other ``[shader(...)]`` kinds slangc accepts for a stage.
+_SLANG_STAGE_KINDS = {"fragment": ("pixel",)}
+
+
+def slang_entry(source: str, stage: str = "") -> str:
+    """The entry point of a Slang shader: the function a ``[shader(...)]`` attribute marks for ``stage``, else the
+    first function such an attribute marks, or ``main``.
+
+    A translation keeps every stage of its source, so the translation of a domain probe, which declares its hull
+    stage first, marks ``hull_main`` ahead of the domain entry ``main``."""
+    entries = list(_SLANG_ATTRIBUTED_ENTRY.finditer(source))
+    kinds = {stage, SLANG_STAGES.get(stage, stage), *_SLANG_STAGE_KINDS.get(stage, ())}
+    for match in entries:
+        if match["kind"] in kinds:
+            return match["name"]
+    return entries[0]["name"] if entries else "main"
 
 
 def _slang(
     name: str, source: str, stage: str, entry: str, target: str, scratch: str
 ) -> Verdict:
-    # A ``[shader(...)]`` attribute names the entry point and its stage; without one, slangc is told both. For a
-    # source target the output must follow the entry point it holds.
+    # A ``[shader(...)]`` attribute names the entry point and its stage; without one, slangc is told both. A
+    # compiler target other than the usual one needs the entry named even so, and a translation keeps the entry
+    # name of its source (a Metal probe's ``probe``), so the attributed function is the entry. For a source target
+    # the output must follow the entry point it holds.
     attributed = "[shader(" in source
+    entry = entry or slang_entry(source, stage)
     entry_point = [
-        *(["-entry", entry or "main"] if target or not attributed else []),
+        *(["-entry", entry] if target or not attributed else []),
         *([] if attributed else ["-stage", SLANG_STAGES.get(stage, stage)]),
     ]
     output = f"probe{SUFFIX[target]}" if target in SLANG_SOURCE_TARGETS else "probe.spv"
@@ -476,6 +568,7 @@ def _slang(
             *command("slangc"),
             name,
             *entry_point,
+            *host_workgroup_defines(source),
             "-target",
             target or SLANG_TARGET,
             "-o",
@@ -495,7 +588,8 @@ def _slang(
     dropped = _UNSUPPORTED_IN_HLSL.search(generated)
     if dropped:
         return Verdict(False, f"error: slangc emits {dropped.group(0)}")
-    return _dxc(output, generated, stage, "", scratch)
+    # slangc keeps the entry point's name.
+    return _dxc(output, generated, stage, entry, scratch)
 
 
 def spirv_environment(assemblies: list[str]) -> str:
@@ -512,6 +606,28 @@ def spirv_environment(assemblies: list[str]) -> str:
         (name for highest, name in _ENVIRONMENTS if minor <= highest),
         _ENVIRONMENTS[-1][1],
     )
+
+
+# naga 30 parses ``enable subgroups;`` but refuses it as not yet implemented (gfx-rs/wgpu#5555), although it validates
+# the subgroup built-ins without it; Tint, like the WGSL specification (section 4.1.1), requires the directive. naga
+# therefore checks and lowers WGSL with that one directive blanked out, so every other line is the line as written.
+_NAGA_UNIMPLEMENTED = re.compile(r"^[ \t]*enable[ \t]+subgroups[ \t]*;[ \t]*$", re.M)
+
+
+def naga_source(source: str) -> str:
+    """``source`` as naga reads it: with an ``enable subgroups;`` directive blanked out (:data:`_NAGA_UNIMPLEMENTED`)."""
+    return _NAGA_UNIMPLEMENTED.sub("", source)
+
+
+def _wgsl(name: str, source: str, scratch: str) -> Verdict:
+    """Check WGSL with naga, and then with Tint where it is installed (the coverage run requires both)."""
+    folder = Path(scratch, "naga")
+    folder.mkdir()
+    folder.joinpath(name).write_text(naga_source(source))
+    checked = run([*command("naga"), name], str(folder))
+    if not checked.accepted or not command("tint"):
+        return checked
+    return run([*command("tint"), name], scratch)
 
 
 def _spirv(name: str, source: str, stage: str, scratch: str) -> Verdict:
@@ -546,8 +662,12 @@ def validate(
             return run([*command(TOOLS[language]), *arguments], scratch)
         if language == "webgl":
             return _essl(name, source, scratch)
+        if language == "wgsl":
+            return _wgsl(name, source, scratch)
+        if language == "gles":
+            return _gles(name, source, stage, target, scratch)
         if language == "glsl":
-            return _glsl(name, stage, target, scratch)
+            return _glsl(name, source, stage, target, scratch)
         if language == "hlsl":
             return _dxc(name, source, stage, entry, scratch, target)
         if language == "metal":
@@ -574,7 +694,8 @@ def first_error(log: str, language: str = "") -> str:
     """
     lines = log.splitlines()
     for index, line in enumerate(lines):
-        if "error" not in line.lower():
+        # naga logs a warning, such as an unknown diagnostic rule name, as "[WARN  ...] error: ...".
+        if "error" not in line.lower() or line.startswith("[WARN"):
             continue
         header = _HEADER.fullmatch(line.strip()) if language in LABELLED else None
         return _labelled(header, lines[index + 1 :]) if header else line.strip()

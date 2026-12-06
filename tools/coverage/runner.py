@@ -15,10 +15,13 @@ from pathlib import Path
 from . import (
     decorations,
     execution,
+    linking,
+    metal_reflection,
     placeholders,
     probes,
     rustgpu,
     spirv_input,
+    tint,
     validators,
 )
 from .features.spirv import is_core
@@ -27,6 +30,8 @@ from .semantic import identify, instructions, lower
 
 OUTPUT_BACKENDS = {
     "cuda": "cuda",
+    # GLSL ES 3.x, the opengl backend's gles target.
+    "gles": "gles",
     "glsl": "opengl",
     "hip": "hip",
     "hlsl": "directx",
@@ -43,6 +48,8 @@ OUTPUT_BACKENDS = {
 CROSSGL_DIALECTS = {"webgl": "crossgl-es"}
 INPUT_BACKENDS = {
     "cuda": "cuda",
+    # GLSL ES 3.x, which the GLSL frontend reads under its #version 3x0 es line.
+    "gles": "glsl-es",
     "glsl": "opengl",
     "hip": "hip",
     "hlsl": "directx",
@@ -52,6 +59,8 @@ INPUT_BACKENDS = {
     "rust": "rust",
     "slang": "slang",
     "spirv": "vulkan",
+    "webgl": "webgl",
+    "wgsl": "wgsl",
 }
 # The target a language's probes fall back to when the reference compiler rejects a native probe for its usual target.
 # slangc writes invalid SPIR-V for some operations its HLSL target compiles, such as an OpAtomicCompareExchange on
@@ -75,6 +84,12 @@ def _first_line(error: BaseException, scratch: str) -> str:
     return f"{type(error).__name__}: {text[0][:300] if text else ''}".rstrip(": ")
 
 
+# How the reference compilers read each native probe, told to the importer that reads it. DXC compiles every HLSL
+# probe with -enable-16bit-types (validators.py and lowering.py), under which ``half`` is binary16; without it the
+# importer reads ``half`` as DXC does by default, as binary32 (crosstl/backend/DirectX/half_width.py).
+SOURCE_OPTIONS = {"directx": {"enable_16bit_types": True}}
+
+
 def translate(source: str, suffix: str, backend: str, source_backend: str) -> str:
     """Translate ``source`` with CrossTL, raising :class:`Refused` or :class:`Broken` on failure.
 
@@ -92,6 +107,7 @@ def translate(source: str, suffix: str, backend: str, source_backend: str) -> st
                 backend=backend,
                 source_backend=source_backend,
                 format_output=False,
+                source_options=SOURCE_OPTIONS.get(source_backend),
             )
         except Exception as error:  # noqa: BLE001 - every failure is classified
             code = getattr(error, "project_diagnostic_code", None)
@@ -132,7 +148,10 @@ def _checker(language: str, target: str) -> str:
     versions = [
         validators.version(tool) for tool in validators.toolchain(language, target)
     ]
-    code = [Path(module.__file__).read_bytes() for module in (validators, rustgpu)]
+    code = [
+        Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
+    ]
+    code.append(tint.SCRIPT.read_bytes())
     return "\n".join(versions + [hashlib.sha256(b"\0".join(code)).hexdigest()])
 
 
@@ -241,8 +260,10 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
 
 
 def _runs(feature: Feature, language: str) -> bool:
-    """Whether :mod:`.execution` can run ``feature``'s probes in ``language``."""
-    return feature.stage == "compute" and execution.runs(language)
+    """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
+    return (feature.stage == "compute" and execution.runs(language)) or linking.links(
+        feature, language
+    )
 
 
 def run_output(feature: Feature, language: str) -> Result:
@@ -305,17 +326,31 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if ignored:
         return result("wrong", ignored)
-    # The CrossGL probe reads its inputs like the native probe unless it calls a counterpart overload.
-    if _runs(feature, language) and not feature.counterpart:
+    # A graphics probe never runs; its Metal must keep the native probe's interface (tools/coverage/metal_reflection.py).
+    moved = (
+        metal_reflection.output_difference(feature, translated)
+        if language == "metal"
+        else ""
+    )
+    if moved:
+        return result("wrong", moved)
+    if _runs(feature, language):
         try:
             native = (
                 spirv_input.build(feature)
                 if language == "spirv"
                 else probes.build(feature, language)
-            ).source
+            )
         except probes.ProbeError:
             return result("supported")
-        return replace(result("supported"), sources=(native, translated))
+        # A CrossGL probe that calls a counterpart overload runs only if it reads its inputs like the native probe; it
+        # links either way.
+        if (
+            not feature.counterpart
+            or native.reads == probe.reads
+            or linking.links(feature, language)
+        ):
+            return replace(result("supported"), sources=(native.source, translated))
     return result("supported")
 
 
@@ -424,6 +459,15 @@ def run_input(feature: Feature, language: str) -> Result:
     lost = decorations.lost(feature, emitted, translated, imported=language)
     if lost:
         return result("wrong", f"after the round trip: {lost}")
+    # A graphics probe never runs, so a Metal round trip that moves a binding, a vertex attribute or a stage value
+    # still validates; its entry points must keep the interface of the probe's (tools/coverage/metal_reflection.py).
+    moved = (
+        metal_reflection.round_trip_difference(probe.source, translated)
+        if language == emitted == "metal"
+        else ""
+    )
+    if moved:
+        return result("wrong", f"after the round trip: {moved}")
     if emitted == language and _runs(feature, language):
         return replace(result("supported"), sources=(probe.source, translated))
     return result("supported")

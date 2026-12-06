@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .glsl_compute_derivative_groups import DERIVATIVE_GROUP_EXTENSIONS
+from .glsl_fragment_depth_layout import DEPTH_LAYOUTS as _DEPTH_LAYOUTS
 from .glsl_fragment_interlock import INTERLOCK_LAYOUTS
 from .glsl_spirv_varying_locations import (
     spirv_location_macro_definition,
@@ -29,6 +31,7 @@ from .glsl_vulkan_descriptor_sets import DESCRIPTOR_BINDING_MACRO
 __all__ = [
     "ARRAYS_OF_ARRAYS",
     "GLSLRequirement",
+    "NOPERSPECTIVE_QUALIFIER",
     "VARIABLE_GATHER_OFFSET",
     "ES_OPAQUE_TYPES",
     "declares_array_of_arrays",
@@ -130,6 +133,8 @@ _BUILTIN_FUNCTION_GROUPS = (
         ),
         (None, None, ("GL_ARB_sparse_texture_clamp",), ()),
     ),
+    # Vertex streams (GLSL 4.00 section 8.15); GLSL ES geometry shaders have one stream.
+    (("EmitStreamVertex", "EndStreamPrimitive"), (400, None, _GPU_SHADER5, ())),
     (("textureQueryLod",), (400, None, ("GL_ARB_texture_query_lod",), ())),
     (("textureQueryLevels",), (430, None, ("GL_ARB_texture_query_levels",), ())),
     (
@@ -310,6 +315,39 @@ _TYPE_GROUPS = (
         (420, 320, _IMAGE_LOAD_STORE, ("GL_EXT_texture_buffer",)),
     ),
     (("atomic_uint",), (420, 310, ("GL_ARB_shader_atomic_counters",), ())),
+    (
+        tuple(f"{prefix}imageCubeArray" for prefix in ("", "i", "u")),
+        (
+            420,
+            320,
+            _IMAGE_LOAD_STORE,
+            ("GL_EXT_texture_cube_map_array", "GL_OES_texture_cube_map_array"),
+        ),
+    ),
+    # GLSL ES has no 1D, rectangle or multisample images and no 1D or rectangle samplers (ESSL 3.20 section 4.1.7
+    # lists its opaque types).
+    (
+        tuple(
+            f"{prefix}sampler{shape}"
+            for prefix in ("", "i", "u")
+            for shape in ("1D", "1DArray")
+        )
+        + ("sampler1DShadow", "sampler1DArrayShadow"),
+        (130, None, (), ()),
+    ),
+    (
+        tuple(f"{prefix}sampler2DRect" for prefix in ("", "i", "u"))
+        + ("sampler2DRectShadow",),
+        (140, None, ("GL_ARB_texture_rectangle",), ()),
+    ),
+    (
+        tuple(
+            f"{prefix}image{shape}"
+            for prefix in ("", "i", "u")
+            for shape in ("1D", "1DArray", "2DRect", "2DMS", "2DMSArray")
+        ),
+        (420, None, _IMAGE_LOAD_STORE, ()),
+    ),
 )
 TYPE_REQUIREMENTS = {
     name: GLSLRequirement(f"type '{name}'", *requirement)
@@ -363,8 +401,21 @@ _LAYOUT_REQUIREMENTS = {
     "uniform_block_layout": GLSLRequirement(
         "a uniform block layout", 330, 300, ("GL_ARB_uniform_buffer_object",)
     ),
+    # Conservative depth layouts on the gl_FragDepth redeclaration (GLSL 4.20 section 4.4.2.3). glslang refuses the
+    # redeclaration below GLSL 4.20 even with GL_ARB_conservative_depth enabled ("identifiers starting with gl_ are
+    # reserved"), so desktop output raises its version; GLSL ES has the layouts only through
+    # GL_EXT_conservative_depth.
+    "depth": GLSLRequirement(
+        "a conservative depth layout",
+        420,
+        None,
+        (),
+        ("GL_EXT_conservative_depth",),
+    ),
     # glslang accepts the GL_ARB_fragment_shader_interlock modes only from GLSL 4.50, extension or not.
     "interlock": GLSLRequirement("a fragment shader interlock layout", 450, None),
+    # GL_KHR_compute_shader_derivatives and GL_NV_compute_shader_derivatives apply to GLSL 4.50 and later.
+    "derivative_group": GLSLRequirement("a compute derivative group layout", 450, None),
 }
 _STAGE_REQUIREMENTS = {
     "geometry": GLSLRequirement(
@@ -389,6 +440,9 @@ _STAGE_REQUIREMENTS = {
         ("GL_EXT_tessellation_shader", "GL_OES_tessellation_shader"),
     ),
     "compute": GLSLRequirement("the compute stage", 430, 310, _COMPUTE),
+    # GL_EXT_mesh_shader applies to GLSL 4.50 and GLSL ES 3.20.
+    "mesh": GLSLRequirement("the mesh stage", 450, 320),
+    "task": GLSLRequirement("the task stage", 450, 320),
 }
 
 # Arrays of arrays arrived in GLSL 4.30 and GLSL ES 3.10 (section 4.1.9 of both); GLSL ES has no extension for
@@ -456,6 +510,21 @@ _PLAIN_INTERFACE = re.compile(
 )
 _PLAIN_BUFFER_BLOCK = re.compile(
     r"^(?:(?:" + "|".join(sorted(_INTERFACE_QUALIFIERS)) + r")\s+)*buffer\s+\w+\s*\{?"
+)
+# The ``noperspective`` interpolation qualifier arrived in GLSL 1.30; GLSL ES reserves the word at every version,
+# and only GL_NV_shader_noperspective_interpolation provides it.
+NOPERSPECTIVE_QUALIFIER = GLSLRequirement(
+    "the 'noperspective' qualifier",
+    130,
+    None,
+    (),
+    ("GL_NV_shader_noperspective_interpolation",),
+)
+# ``noperspective`` among the qualifiers that open a declaration, after an optional ``layout(...)``.
+_NOPERSPECTIVE_DECLARATION = re.compile(
+    r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:(?:"
+    + "|".join(sorted(_INTERFACE_QUALIFIERS - {"noperspective"}))
+    + r")\s+)*noperspective\s+[A-Za-z_]"
 )
 _COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 _EXTENSION_LINE = re.compile(
@@ -562,8 +631,12 @@ def _layout_line_requirements(ids, declaration, stage):
         requirements.append(_LAYOUT_REQUIREMENTS["interface"])
     if any(qualifier.startswith("local_size_") for qualifier in ids):
         requirements.append(_LAYOUT_REQUIREMENTS["local_size"])
+    if ids & _DEPTH_LAYOUTS:
+        requirements.append(_LAYOUT_REQUIREMENTS["depth"])
     if ids & INTERLOCK_LAYOUTS:
         requirements.append(_LAYOUT_REQUIREMENTS["interlock"])
+    if ids & DERIVATIVE_GROUP_EXTENSIONS.keys():
+        requirements.append(_LAYOUT_REQUIREMENTS["derivative_group"])
     return requirements
 
 
@@ -597,6 +670,16 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
     ``stage_names`` are the stages the program defines and ``guard_macros`` maps a stage name to the macro the
     emitter guards that stage's declarations with when one artifact carries several stages.
     """
+    # Imported here: the interface tables are built from this module's GLSLRequirement.
+    from .glsl_extension_versions import (
+        extension_floor_requirements,
+        typed_overload_requirements,
+    )
+    from .glsl_interface_versions import (
+        interface_line_requirements,
+        sampler_array_names,
+    )
+
     stage_names = [stage for stage in stage_names if stage is not None]
     default_stage = stage_names[0] if len(stage_names) == 1 else _UNKNOWN_STAGE
     guard_stages = {macro: stage for stage, macro in (guard_macros or {}).items()}
@@ -605,6 +688,9 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
     found = {}
     body = _COMMENTS.sub("", str(code or ""))
     struct_names = frozenset(_STRUCT_NAME.findall(body))
+    sampler_arrays = sampler_array_names(body)
+    # GL_KHR_vulkan_glsl gives push-constant block members offsets at every version.
+    in_push_constants = False
     for line in body.splitlines():
         # A varying's SPIR-V location expands to nothing in an OpenGL compilation.
         stripped = strip_spirv_location_macro(line.strip())
@@ -613,6 +699,7 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
             continue
         if declares_array_of_arrays(stripped, struct_names):
             found.setdefault(ARRAYS_OF_ARRAYS, None)
+        ids = None
         if stripped.startswith("layout"):
             ids, declaration = _split_layout(stripped)
             if ids is not None:
@@ -626,7 +713,23 @@ def generated_program_requirements(code, stage_names=(), guard_macros=None):
             found.setdefault(BUILTIN_FUNCTION_REQUIREMENTS[match.group(1)], None)
         for match in _TYPE_USE.finditer(stripped):
             found.setdefault(TYPE_REQUIREMENTS[match.group(1)], None)
+        if ids is not None and "push_constant" in ids:
+            in_push_constants = True
+        elif in_push_constants and stripped.startswith("}"):
+            in_push_constants = False
+        member_ids = None if in_push_constants else ids
+        for requirement in interface_line_requirements(
+            stripped, stage, member_ids, sampler_arrays
+        ):
+            found.setdefault(requirement, None)
+        if _NOPERSPECTIVE_DECLARATION.match(stripped):
+            found.setdefault(NOPERSPECTIVE_QUALIFIER, None)
     for requirement in stage_requirements(stage_names):
+        found.setdefault(requirement, None)
+    enabled = program_extensions(code)
+    for requirement in extension_floor_requirements(
+        enabled
+    ) + typed_overload_requirements(body, enabled):
         found.setdefault(requirement, None)
     return list(found)
 

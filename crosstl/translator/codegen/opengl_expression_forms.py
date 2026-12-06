@@ -6,6 +6,8 @@ from ..ast import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .glsl_double_literals import binary64_literal_arms
+from .glsl_expression_type_cache import glsl_expression_type_scope
 from .glsl_shared_array_values import (
     is_shared_array_value,
 )
@@ -164,6 +166,10 @@ class OpenGLExpressionFormMixin:
         expr,
     ):
         """Render a binary operator expression."""
+        with glsl_expression_type_scope(self):
+            return self.generate_glsl_binary_expression_in_scope(expr)
+
+    def generate_glsl_binary_expression_in_scope(self, expr):
         op = self.map_operator(expr.op)
         emulated_matrix = self.generate_glsl_emulated_matrix_binary(expr, op)
         if emulated_matrix is not None:
@@ -537,6 +543,10 @@ class OpenGLExpressionFormMixin:
             source_node=expr,
             fail_closed=True,
         )
+        binary64_arms = binary64_literal_arms(self, expr)
+        if binary64_arms is not None:
+            # Two double constants: a plain conditional selects one exactly.
+            return f"({condition} ? {binary64_arms[0]} : {binary64_arms[1]})"
         if operand_types is None:
             true_expr = self.generate_expression(expr.true_expr)
             false_expr = self.generate_expression(expr.false_expr)

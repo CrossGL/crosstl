@@ -7,6 +7,8 @@ WebGL emitters scan the rendered program and refuse each one with the reason the
 
 import re
 
+from .glsl_builtin_extensions import BUILTIN_EXTENSIONS
+
 _QUAD_GROUP = "GLSL has no quad-group index; only a compute shader derives it, from gl_LocalInvocationIndex"
 
 # Desktop OpenGL GLSL 4.60 (GL_KHR_vulkan_glsl section "Removed features" lists the Vulkan-only additions).
@@ -28,6 +30,9 @@ _ES_DENSITY = "GLSL ES 3.00 has no fragment density map queries (GL_EXT_fragment
 _ES_SHADING_RATE = (
     "GLSL ES 3.00 has no fragment shading rate (GL_EXT_fragment_shading_rate)"
 )
+# glslang declares ``gl_FragStencilRefARB`` for desktop GLSL 1.40 and later only; no OpenGL ES or WebGL 2
+# extension exports a stencil reference.
+ES_STENCIL_EXPORT = "GLSL ES has no stencil reference output (GL_ARB_shader_stencil_export extends desktop GLSL only)"
 
 # OpenGL ES Shading Language 3.00, section 7 (built-in variables) against GLSL 4.60 section 7.
 WEBGL_UNAVAILABLE_BUILTINS = {
@@ -50,6 +55,14 @@ WEBGL_UNAVAILABLE_BUILTINS = {
     "gl_DrawID": "GLSL ES 3.00 has no draw index",
     "gl_BaseVertex": "GLSL ES 3.00 has no base vertex",
     "gl_BaseInstance": "GLSL ES 3.00 has no base instance",
+    **{
+        name: f"GLSL ES 3.00 has no subgroup built-in variables ({extension})"
+        for name, extension in BUILTIN_EXTENSIONS.items()
+        if extension in {
+            "GL_KHR_shader_subgroup_basic",
+            "GL_KHR_shader_subgroup_ballot",
+        }
+    },
     # GL_EXT_fragment_invocation_density and GL_EXT_fragment_shading_rate are not WebGL 2 extensions.
     "gl_FragSizeEXT": _ES_DENSITY,
     "gl_FragInvocationCountEXT": _ES_DENSITY,
@@ -77,6 +90,7 @@ WEBGL_UNAVAILABLE_BUILTINS = {
     "gl_FragFullyCoveredNV": (
         "GLSL ES 3.00 has no full-coverage query (GL_NV_conservative_raster_underestimation)"
     ),
+    "gl_FragStencilRefARB": ES_STENCIL_EXPORT,
 }
 
 WEBGL_UNAVAILABLE_FUNCTION_PATTERNS = (

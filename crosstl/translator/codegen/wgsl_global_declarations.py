@@ -3,7 +3,12 @@
 import re
 
 from ..refusals import WGSLRefusal
+from .wgsl_entry_resources import (
+    generate_entry_opaque_resource,
+    is_entry_opaque_resource_parameter,
+)
 from .wgsl_uniform_registers import wgsl_register_block_lines
+from .wgsl_variable_initializers import initialized_buffer_variable_declaration
 from .wgsl_workgroup_locals import WORKGROUP_QUALIFIERS
 
 
@@ -77,6 +82,11 @@ class WGSLGlobalDeclarationMixin:
             return self.generate_sampled_texture_global_variable(
                 node, sampled_texture_type
             )
+        multisampled_texture_type = self.multisampled_texture_type(node.var_type)
+        if multisampled_texture_type is not None:
+            return self.generate_multisampled_texture_global_variable(
+                node, multisampled_texture_type
+            )
         if self.is_sampler_type(node.var_type):
             return self.generate_sampler_global_variable(node)
         storage_texture_type = self.storage_texture_type(node.var_type, node)
@@ -102,6 +112,17 @@ class WGSLGlobalDeclarationMixin:
                 f"{unsupported_storage_type} resources yet"
             )
         storage_buffer_access = self.structured_buffer_access(node.var_type)
+        if storage_buffer_access:
+            buffer_space = "storage"
+        elif "uniform" in qualifier_names:
+            buffer_space = "uniform"
+        elif qualifier_names & {"buffer", "storage"}:
+            buffer_space = "storage"
+        else:
+            buffer_space = None
+        initialized = initialized_buffer_variable_declaration(self, node, buffer_space)
+        if initialized is not None:
+            return initialized
         if storage_buffer_access:
             address_space = "storage"
             access = f", {storage_buffer_access}"
@@ -184,6 +205,8 @@ class WGSLGlobalDeclarationMixin:
                 f"{self.module_identifier_name(node.name)}: "
                 f"{self.type_name_string(param_type, allow_storage_resources=True)};"
             )
+        if is_entry_opaque_resource_parameter(self, node):
+            return generate_entry_opaque_resource(self, node)
         uniform_type = self.stage_uniform_parameter_type(node)
         if uniform_type is not None:
             self.validate_uniform_binding_type(uniform_type)

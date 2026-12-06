@@ -7,7 +7,9 @@ from typing import (
 )
 
 from .generic_function_utils import generic_function_parameters
+from .spirv_matrix_constructors import matrix_array_element_from_scalar
 from .spirv_specialization_conversions import specialization_constituent
+from .spirv_tessellation_levels import load_tessellation_level_value
 from .spirv_uniform_block_arrays import require_non_uniform_block_array_indexing
 from .spirv_values import SpirvId
 
@@ -218,6 +220,9 @@ class SpirvAccessChainMixin:
             )
 
         if not self.is_sample_mask_builtin_variable(variable_id):
+            levels = load_tessellation_level_value(self, variable_id, result_type)
+            if levels is not None:
+                return levels
             variable_type = self.pointer_pointee_type(variable_id)
             if (
                 variable_type is not None
@@ -936,12 +941,22 @@ class SpirvAccessChainMixin:
         if member_types is None or len(member_types) != len(components):
             return components
 
+        is_matrix_array = (
+            bool(member_types)
+            and self.matrix_type_info_from_type(member_types[0]) is not None
+            and self.array_type_info_from_type(composite_type) is not None
+        )
         coerced = []
         changed = False
         for component, member_type in zip(components, member_types):
-            new_component = self.coerce_composite_component(
-                component, member_type, constant=constant
-            )
+            if is_matrix_array and self.is_scalar_numeric_value(component):
+                new_component = matrix_array_element_from_scalar(
+                    self, component, member_type, constant=constant
+                )
+            else:
+                new_component = self.coerce_composite_component(
+                    component, member_type, constant=constant
+                )
             changed = changed or new_component.id != component.id
             coerced.append(new_component)
         return coerced if changed else components

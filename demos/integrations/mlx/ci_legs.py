@@ -21,11 +21,16 @@ import posixpath
 import re
 from fnmatch import fnmatchcase
 
+import yaml
+
+from demos.integrations.mlx import ci_leg_guard
+from demos.integrations.mlx.ci_conditions import JOBS_OUTPUT
+
 MLX = "demos/integrations/mlx"
 MODULE = "demos.integrations.mlx"
-# A heavy job runs when the plan's ``legs`` output names it. Before that output
-# existed, the condition was ``HEAVY``, which a workflow change is compared with.
-LEGS_OUTPUT = "needs.ci-plan.outputs.legs"
+# A heavy job runs when the plan's ``jobs`` output names it (``job_condition``).
+# Before that output existed, the condition was ``HEAVY``, which a workflow
+# change is compared with.
 HEAVY = "needs.ci-plan.outputs.heavy == 'true'"
 EVERY_LEG = None
 # Python modules join a directory with further names before they open a file,
@@ -46,12 +51,19 @@ _PATH_WORD = re.compile(r"[\w./-]+")
 _SEPARATOR = re.compile(r"[/._-]")
 _SPACE = re.compile(r"\s")
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]+")
+# A Python string that is one word, without a separator or an extension, such
+# as a kernel family, a step name or the prefix ``entry.removeprefix('arange')``
+# strips, opens no file by itself: code that reads a file joins the word with a
+# directory or an extension, and that join or template names the files.
+_BARE_WORD = re.compile(r"[\w-]+")
+_MODULE_NAME = re.compile(r"[\w.]*")
 _GLOB_CHARACTER = re.compile(r"([*?\[])")
 _GLOB = re.compile(r"[*?\[]")
 # Calls that list a directory, which can read files that no string names.
 _ENUMERATORS = frozenset({"glob", "iterdir", "listdir", "rglob", "scandir", "walk"})
 # Prose documents name files without reading them.
 _PROSE = (".md", ".rst", ".txt")
+_YAML = (".yml", ".yaml")
 _PREFIX_PARTS = frozenset({"", ".", "demos", "integrations", "mlx"})
 
 
@@ -94,6 +106,14 @@ class PathIndex:
             return set(self.paths)
         return {path for path in self.paths if path.startswith(folder + "/")}
 
+    def folder(self, name):
+        """Return the files below every MLX directory that ``name`` spells.
+
+        ``name`` may be a trailing part of a directory path, so ``kernels``
+        names the files below ``tests/kernels``.
+        """
+        return set(self._folders.get(name.strip("/"), ()))
+
     def module(self, dotted):
         """Return the files that importing a dotted module name executes."""
         if dotted == MODULE:
@@ -127,9 +147,15 @@ class PathIndex:
         the family contracts and no other file below ``contracts``. A piece
         that spells the demo's own prefix starts the path after it. A template
         without a piece that says something about the path, such as
-        ``f"{name}.json"``, names nothing.
+        ``f"{name}.json"``, names nothing. A template that spells a dotted
+        module of the demo, such as
+        ``f"demos.integrations.mlx.tests.kernels.test_{family}_native_loader"``
+        handed to ``importlib.import_module``, names the modules it can import.
         """
         pieces = [piece for piece in pieces if piece]
+        for start, piece in enumerate(pieces):
+            if MODULE + "." in piece:
+                return self._modules(pieces[start:])
         if not any("/" in piece or self._extension(piece) for piece in pieces):
             return set()
         fixed = []
@@ -144,6 +170,31 @@ class PathIndex:
             return set()
         pattern = "*".join(_GLOB_CHARACTER.sub(r"[\1]", piece) for piece in fixed)
         return {path for path in self.paths if fnmatchcase(path, f"*{pattern}*")}
+
+    def _modules(self, pieces):
+        """Return the modules a formatted dotted name below the demo can import.
+
+        The first piece spells the demo's package; the name ends at the first
+        character a module name cannot hold, such as the space before a
+        command's next argument.
+        """
+        first = pieces[0]
+        names = []
+        for piece in (
+            first[first.index(MODULE + ".") + len(MODULE) + 1 :],
+            *pieces[1:],
+        ):
+            name = _MODULE_NAME.match(piece).group()
+            names.append(name.replace(".", "/"))
+            if name != piece:
+                break
+        pattern = "*".join(names)
+        return {
+            path
+            for path in self.paths
+            if fnmatchcase(path, f"{pattern}*.py")
+            or fnmatchcase(path, f"{pattern}*/__init__.py")
+        }
 
     def _extension(self, piece):
         return any(
@@ -216,8 +267,11 @@ def python_references(path, source, index):
         return data_references(source, index)
     package = _package(path)
     assigned, listed, templates, held = {}, [], [], set()
-    strings, modules = [], []
+    strings, modules, joins = [], [], []
     for node in ast.walk(tree):
+        parts = _join_parts(node)
+        if parts is not None:
+            joins.append(parts)
         if id(node) in held:
             continue
         if isinstance(node, _SCOPES):
@@ -258,13 +312,15 @@ def python_references(path, source, index):
                 found |= set(index.paths)
             elif folder.startswith(MLX + "/"):
                 found |= index.under(relative)
+    for parts in joins:
+        found |= _joined_folder(parts, assigned, f"{MLX}/{path}", index)
     for pieces in templates:
         found |= index.template(pieces)
     for text in set(strings):
         pieces = _FORMAT_FIELD.split(text)
         if len(pieces) > 1:
             found |= index.template(pieces)
-        else:
+        elif _BARE_WORD.fullmatch(text) is None:
             found |= index.complete(text, folders=DEEP)
     return found
 
@@ -365,6 +421,78 @@ def _spell(node, assigned, module, depth=0):
     return None
 
 
+_JOIN_CALLS = frozenset({"Path", "PurePath", "PurePosixPath", "join", "joinpath"})
+
+
+def _join_parts(node):
+    """Return the parts a path join expression joins, in order, or ``None``.
+
+    A join is ``left / right`` or a ``Path``, ``os.path.join`` or ``joinpath``
+    call with more than one part.
+    """
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return (_join_parts(node.left) or [node.left]) + [node.right]
+    if not isinstance(node, ast.Call):
+        return None
+    function = node.func
+    name = (
+        function.attr
+        if isinstance(function, ast.Attribute)
+        else getattr(function, "id", "")
+    )
+    if name not in _JOIN_CALLS:
+        return None
+    parts = list(node.args)
+    if name == "joinpath" and isinstance(function, ast.Attribute):
+        parts.insert(0, function.value)
+    return parts if len(parts) > 1 else None
+
+
+def _joined_folder(parts, assigned, module, index):
+    """Return the files below an MLX folder that a join can complete to.
+
+    A join that reaches an MLX folder and continues with a part no string
+    spells, such as a variable or a template that names no file, can reach any
+    file below that folder: ``CONTRACTS / f"{name}.json"`` reads a contract
+    whose name only the caller knows. The folder is either the whole spelled
+    prefix, or, after a part such as a ``root`` parameter that cannot be
+    spelled, the constant parts that follow it when they name an MLX folder,
+    as ``"contracts"`` does in ``root / "contracts" / name``.
+    """
+    found, prefix, tail = set(), "", []
+    for part in parts:
+        spelled = _spell(part, assigned, module)
+        if spelled is not None:
+            prefix = None if prefix is None else _join(prefix, spelled)
+            tail.append(spelled)
+            continue
+        if _template_names_files(part, index):
+            # The template names the files this part can complete to.
+            prefix, tail = None, []
+            continue
+        if prefix:
+            folder = prefix.replace("\\", "/")
+            if folder == MLX or folder.startswith(MLX + "/"):
+                relative = _relative(folder)
+                return set(index.paths) if relative is None else index.under(relative)
+        if tail:
+            relative = _relative(posixpath.join(*tail))
+            if relative is None:
+                return set(index.paths)
+            found |= index.folder(relative)
+        prefix, tail = None, []
+    return found
+
+
+def _template_names_files(part, index):
+    """Report whether a formatted part names the files it can complete to."""
+    if isinstance(part, ast.JoinedStr) or (
+        isinstance(part, ast.BinOp) and isinstance(part.op, (ast.Add, ast.Mod))
+    ):
+        return bool(index.template(_template_pieces(part, set())))
+    return False
+
+
 def _join(left, right):
     return posixpath.normpath(posixpath.join(left, right)) if left else right
 
@@ -407,6 +535,36 @@ def data_references(text, index):
     for value in _json_strings(document):
         if _SPACE.search(value) is None:
             found |= _named_files(value, index)
+    return found
+
+
+def yaml_references(text, index):
+    """Return the MLX files that a YAML file, such as a composite action, names.
+
+    Its comments and ``description`` values are prose: an action can describe
+    the test that checks it without running that test. Every other key and
+    string counts, words separated by whitespace included, because a ``run``
+    script names the files it runs. A file that does not parse is read whole.
+    """
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return _named_files(text, index)
+    found = set()
+    stack = [document]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            found |= _named_files(value, index)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key == "description":
+                    continue
+                if isinstance(key, str):
+                    found |= _named_files(key, index)
+                stack.append(item)
+        elif isinstance(value, list):
+            stack.extend(value)
     return found
 
 
@@ -465,6 +623,8 @@ class Closure:
                 found = set()
             elif path.endswith(".py"):
                 found = python_references(path, text, self.index)
+            elif path.endswith(_YAML):
+                found = yaml_references(text, self.index)
             else:
                 found = data_references(text, self.index)
             self._edges[path] = frozenset(
@@ -489,13 +649,17 @@ def workflow_legs(workflow):
     A leg is a heavy job, or one group of a heavy job whose matrix has a
     ``group`` axis. A group's definition holds its matrix entry, the steps that
     run for it and the rest of its job, so comparing two definitions shows
-    whether a workflow change can alter what the leg runs.
+    whether a workflow change can alter what the leg runs. A definition leaves
+    out how a grouped job selects its legs (``ci_leg_guard``): that only lets a
+    leg the plan did not select skip its steps, and a selected leg runs the
+    same steps as before.
     """
     legs = {}
     for name, job in (workflow.get("jobs") or {}).items():
         condition = str(job.get("if", "")).strip()
-        if LEGS_OUTPUT not in condition and condition != HEAVY:
+        if condition != HEAVY and JOBS_OUTPUT not in condition:
             continue
+        job = ci_leg_guard.unselected(name, job)
         strategy = job.get("strategy") or {}
         matrix = strategy.get("matrix")
         groups = matrix.get("group") if isinstance(matrix, dict) else None
@@ -544,6 +708,28 @@ def _runs_for(step, entry):
 def job_of(leg):
     """Return the workflow job that runs a leg."""
     return leg.split("[", 1)[0]
+
+
+def selected_jobs(workflow, legs):
+    """Return the heavy jobs that must run for ``legs``, sorted.
+
+    A job runs when one of its legs is selected. A heavy job that another
+    selected job ``needs``, such as the one that builds the sources a
+    round-trip job downloads, runs as well: a job whose needs were skipped is
+    skipped itself, which would drop the selected leg without a failure.
+    """
+    jobs = workflow.get("jobs") or {}
+    heavy = {job_of(leg) for leg in workflow_legs(workflow)}
+    selected, stack = set(), sorted({job_of(leg) for leg in legs})
+    while stack:
+        name = stack.pop()
+        if name in selected:
+            continue
+        selected.add(name)
+        needs = (jobs.get(name) or {}).get("needs") or []
+        needs = [needs] if isinstance(needs, str) else needs
+        stack.extend(sorted(need for need in needs if need in heavy))
+    return sorted(selected)
 
 
 def changed_legs(before, after):

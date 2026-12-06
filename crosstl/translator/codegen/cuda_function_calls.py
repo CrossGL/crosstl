@@ -4,18 +4,29 @@ from ..ast import FunctionCallNode
 from ..refusals import CudaRefusal
 from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
+from .cuda_componentwise_math import generate_componentwise_math_call
+from .cuda_half_scalar_math import generate_scalar_half_math_call
+from .cuda_integer_powers import integer_power_call
+from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
 from .cuda_refusals import CudaLoweringRefused
+from .cuda_subgroup_barriers import subgroup_barrier_call
 from .cuda_tables import (
     CUDA_64BIT_BITCAST_FUNCTIONS,
     CUDA_BITCAST_FUNCTION_TARGETS,
     CUDA_INTEGER_BIT_FUNCTION_ALIASES,
     CUDA_WAVE_OP_ARITIES,
 )
+from .cuda_type_reinterpretation import (
+    as_type_result_type,
+    is_as_type_call,
+    lower_as_type,
+)
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
 
@@ -51,9 +62,22 @@ class CudaFunctionCallMixin:
 
         specialized_func_name = generic_function_call_name(self, func_name, raw_args)
         if specialized_func_name is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            raw_args = generic_function_value_arguments(self, func_name, raw_args)
             func_name = specialized_func_name
         else:
             reject_unresolved_generic_function_call(self, func_name, "CUDA")
+
+        if not self.is_user_defined_function(func_name):
+            metal_builtin_call = generate_metal_builtin_call(
+                self,
+                func_name,
+                raw_args,
+                CudaLoweringRefused,
+                self.cuda_atomic_scalar_kind,
+            )
+            if metal_builtin_call is not None:
+                return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
 
@@ -121,6 +145,11 @@ class CudaFunctionCallMixin:
             )
             if warp_sync_call is not None:
                 return warp_sync_call
+            subgroup_barrier = subgroup_barrier_call(
+                self, func_name, raw_args, CudaRefusal, "CUDA"
+            )
+            if subgroup_barrier is not None:
+                return subgroup_barrier
 
             pointer_operand_call = cuda_pointer_operand_call(
                 self, func_name, raw_args, args, CudaRefusal
@@ -149,6 +178,10 @@ class CudaFunctionCallMixin:
         )
         if reduction_call is not None:
             return reduction_call
+
+        half_math_call = generate_scalar_half_math_call(self, func_name, raw_args, args)
+        if half_math_call is not None:
+            return half_math_call
 
         if func_name == "abs" and len(args) == 1:
             abs_call = self.generate_abs_call(raw_args, args)
@@ -239,6 +272,12 @@ class CudaFunctionCallMixin:
             if geometric_call is not None:
                 return geometric_call
 
+        componentwise_call = generate_componentwise_math_call(
+            self, func_name, raw_args, args
+        )
+        if componentwise_call is not None:
+            return componentwise_call
+
         math_func_name = self.cuda_math_function_name(func_name)
         vector_math_call = self.generate_vector_scalar_math_call(
             math_func_name,
@@ -280,6 +319,12 @@ class CudaFunctionCallMixin:
 
         args_str = ", ".join(args)
 
+        integer_power = integer_power_call(
+            self, func_name, raw_args, args, CudaLoweringRefused
+        )
+        if integer_power is not None:
+            return integer_power
+
         euclidean_norm_name = self.cuda_euclidean_norm_function_name(
             func_name, raw_args
         )
@@ -306,6 +351,8 @@ class CudaFunctionCallMixin:
         return func_name
 
     def cuda_bitcast_result_type(self, func_name, raw_args):
+        if is_as_type_call(func_name):
+            return as_type_result_type(self, func_name)
         wide_bitcast = CUDA_64BIT_BITCAST_FUNCTIONS.get(func_name)
         if (
             wide_bitcast is not None
@@ -337,6 +384,15 @@ class CudaFunctionCallMixin:
         return None
 
     def generate_cuda_bitcast_call(self, func_name, raw_args, args):
+        if is_as_type_call(func_name) and not self.is_user_defined_function(func_name):
+            return lower_as_type(
+                self,
+                func_name,
+                raw_args,
+                args,
+                CudaLoweringRefused,
+                self.require_cuda_vector_bitcast_helper,
+            )
         result_type = self.cuda_bitcast_result_type(func_name, raw_args)
         if result_type is None:
             return None
@@ -410,8 +466,9 @@ class CudaFunctionCallMixin:
                     len(source_info["components"]),
                 )
             if func_name == "bitCount":
+                # GLSL 4.60, 8.8: bitCount returns genIType, int components for int and uint operands alike.
                 return self.vector_type_for_components(
-                    "uint",
+                    "int",
                     len(source_info["components"]),
                 )
             return source_type

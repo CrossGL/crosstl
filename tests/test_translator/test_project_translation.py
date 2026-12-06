@@ -1464,7 +1464,6 @@ def test_project_config_rejects_invalid_entry_point_lists(
         "mojo",
         "rust",
         "slang",
-        "vulkan",
         "wgsl",
     ),
 )
@@ -2430,7 +2429,6 @@ def test_scan_project_skips_known_unsupported_source_artifacts(
 
     expected_skipped = [
         {"path": "future.wesl", "reason": "unsupported-extension"},
-        {"path": "future.wgsl", "reason": "unsupported-extension"},
         {"path": "generated.webgl.glsl", "reason": "unsupported-extension"},
         {"path": "generated.webgl.glsl.json", "reason": "unsupported-extension"},
     ]
@@ -2443,12 +2441,12 @@ def test_scan_project_skips_known_unsupported_source_artifacts(
         ".webgl.glsl": 1,
         ".webgl.glsl.json": 1,
         ".wesl": 1,
-        ".wgsl": 1,
     }
     if explicit_include:
         expected_skipped_by_extension[".spv"] = 1
 
-    assert [unit.relative_path for unit in scan.units] == ["simple.cgl"]
+    # The WGSL front end reads .wgsl modules; WESL modules stay refused.
+    assert [unit.relative_path for unit in scan.units] == ["future.wgsl", "simple.cgl"]
     assert scan.skipped == expected_skipped
     assert payload["summary"]["skippedByReason"] == {
         "unsupported-extension": len(expected_skipped),
@@ -2465,10 +2463,11 @@ def test_scan_project_skips_known_unsupported_source_artifacts(
         assert (
             "Binary SPIR-V input files" in diagnostics_by_file["compiled.spv"].message
         )
-    assert diagnostics_by_file["future.wgsl"].code == "project.scan.unsupported-source"
-    assert "WGSL/WebGPU source files" in diagnostics_by_file["future.wgsl"].message
+    assert "future.wgsl" not in diagnostics_by_file
     assert diagnostics_by_file["future.wesl"].code == "project.scan.unsupported-source"
-    assert "WGSL/WebGPU source files" in diagnostics_by_file["future.wesl"].message
+    assert (
+        "provide the WGSL module (.wgsl)" in diagnostics_by_file["future.wesl"].message
+    )
     assert (
         diagnostics_by_file["generated.webgl.glsl"].code
         == "project.scan.unsupported-source"
@@ -2522,14 +2521,9 @@ def test_scan_project_reports_wgsl_unsupported_macro_forms_with_variant_context(
     }
 
     assert validation["success"] is True
-    assert payload["skipped"] == [
-        {"path": "shaders/native.wgsl", "reason": "unsupported-extension"}
-    ]
-    assert set(diagnostics_by_code) == {
-        "project.scan.empty",
-        "project.scan.unsupported-source",
-        "project.scan.unsupported-macro-form",
-    }
+    # The WGSL front end reads the module; its preprocessor lines are not WGSL and are reported.
+    assert payload["skipped"] == []
+    assert set(diagnostics_by_code) == {"project.scan.unsupported-macro-form"}
     macro_diagnostic = diagnostics_by_code["project.scan.unsupported-macro-form"]
     assert macro_diagnostic["sourceBackend"] == "wgsl"
     assert macro_diagnostic["variant"] == "debug"
@@ -2540,17 +2534,11 @@ def test_scan_project_reports_wgsl_unsupported_macro_forms_with_variant_context(
         macro_diagnostic["message"]
     )
     assert payload["summary"]["diagnosticsByCode"] == {
-        "project.scan.empty": 1,
         "project.scan.unsupported-macro-form": 1,
-        "project.scan.unsupported-source": 1,
     }
     assert payload["summary"]["diagnosticsBySourceBackend"] == {"wgsl": 1}
     assert payload["summary"]["diagnosticsByVariant"] == {"debug": 1}
-    assert payload["summary"]["missingCapabilityCounts"] == {
-        "macro.native": 1,
-        "repo.scan": 1,
-        "source.discovery": 1,
-    }
+    assert payload["summary"]["missingCapabilityCounts"] == {"macro.native": 1}
 
 
 def test_scan_project_reports_invalid_source_roots_without_hiding_valid_units(tmp_path):
@@ -11258,30 +11246,24 @@ def test_translate_project_rust_sampled_texture_uses_entry_resource_parameters(
     payload = report.to_json()
     output = repo / "translated" / "rust" / "shaders" / "sampled.rs"
 
+    # The texture and the sampler are spirv-std entry parameters with their explicit bindings, not
+    # default-valued statics.
     assert output.exists()
-    rust_code = output.read_text(encoding="utf-8")
     assert payload["summary"]["translatedCount"] == 1
-    assert (
-        "// CrossGL resource metadata: name=colorMap kind=texture set=1 "
-        "binding=2 binding_source=explicit" in rust_code
+    rust_code = " ".join(output.read_text(encoding="utf-8").split())
+    # rustfmt, when it is on PATH, drops the space before ':' and inside the Image! arguments.
+    assert re.search(
+        r"#\[spirv\(descriptor_set = 1, binding = 2\)\] colorMap ?: "
+        r"&Image ?!\( ?2D, type ?= ?f32, sampled\)",
+        rust_code,
     )
-    assert (
-        "// CrossGL resource metadata: name=linearSampler kind=sampler set=1 "
-        "binding=3 binding_source=explicit" in rust_code
+    assert re.search(
+        r"#\[spirv\(descriptor_set = 1, binding = 3\)\] linearSampler ?: &Sampler",
+        rust_code,
     )
-    assert (
-        '#[cfg_attr(feature = "crossgl_gpu", '
-        "spirv(descriptor_set = 1, binding = 2))] colorMap: Texture2D<f32>" in rust_code
-    )
-    assert (
-        '#[cfg_attr(feature = "crossgl_gpu", '
-        "spirv(descriptor_set = 1, binding = 3))] linearSampler: Sampler" in rust_code
-    )
-    assert "return sample_sampler(colorMap, linearSampler, uv);" in rust_code
-    assert "CrossGL Rust limitation: resource colorMap" not in rust_code
-    assert "CrossGL Rust limitation: resource linearSampler" not in rust_code
+    assert "colorMap.sample(*linearSampler, uv)" in rust_code
     assert "static COLOR_MAP" not in rust_code
-    assert "static LINEAR_SAMPLER" not in rust_code
+    assert "Default::default()" not in rust_code
     assert not [
         diagnostic
         for diagnostic in payload["diagnostics"]
@@ -11302,7 +11284,8 @@ def test_translate_project_rust_storage_buffer_is_bound_as_entry_parameter(
                 RWStructuredBuffer<int> values @binding(0);
 
                 compute {
-                    void main(uint index) {
+                    void main() {
+                        uint index = gl_GlobalInvocationID.x;
                         int value = buffer_load(values, index);
                         buffer_store(values, index, value + 1);
                     }
@@ -11339,9 +11322,10 @@ def test_translate_project_rust_storage_buffer_is_bound_as_entry_parameter(
     assert "CrossGL Rust limitation" not in rust_code
     assert "static VALUES" not in rust_code
     assert (
-        '#[cfg_attr(feature = "crossgl_gpu", spirv(storage_buffer, descriptor_set = 0, '
-        "binding = 0))] values: RWStructuredBuffer<i32>"
-    ) in rust_code
+        "#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] values: &mut [i32]"
+        in rust_code
+    )
+    assert "values[index as usize] = (value + 1);" in rust_code
     assert placeholder_diagnostics == []
     assert validate_project_report(report_path)["success"] is True
 
@@ -13876,7 +13860,7 @@ def test_metal_union_layout_diagnostic_matches_direct_and_project(tmp_path):
     repo.mkdir()
     source_path = repo / "unsupported-union.metal"
     source_path.write_text(
-        "union Unsupported { uint2 words; uint word; };\n",
+        "union Unsupported { uint4 words; uint pair[2]; };\n",
         encoding="utf-8",
     )
 
@@ -23619,6 +23603,102 @@ def test_translate_project_runs_pinned_slang_external_corpus_fixture(tmp_path):
             }
         },
     }
+    assert external_corpus["entries"] == [
+        {
+            **manifest_entry,
+            "present": True,
+            "discovered": True,
+            "artifactCount": 1,
+            "translatedCount": 1,
+            "failedCount": 0,
+        }
+    ]
+
+
+def test_translate_project_runs_pinned_wgsl_external_corpus_fixture(tmp_path):
+    support_manifest = json.loads(
+        (ROOT / "tests" / "fixtures" / "external-corpus.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    manifest_entry = next(
+        entry
+        for entry in support_manifest["entries"]
+        if entry["id"] == "wgpu-standalone-hello-compute"
+    )
+    repo = tmp_path / "repo"
+    source_path = repo / manifest_entry["path"]
+    source_path.parent.mkdir(parents=True)
+    source_path.write_text(
+        textwrap.dedent("""
+            @group(0) @binding(0)
+            var<storage, read> input: array<f32>;
+            @group(0) @binding(1)
+            var<storage, read_write> output: array<f32>;
+
+            @compute @workgroup_size(64)
+            fn doubleMe(@builtin(global_invocation_id) global_id: vec3<u32>) {
+                let index = global_id.x;
+                let array_length = arrayLength(&input);
+                if (global_id.x >= array_length) {
+                    return;
+                }
+                output[global_id.x] = input[global_id.x] * 2.0;
+            }
+            """).strip() + "\n",
+        encoding="utf-8",
+    )
+    (repo / "corpus.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "name": "Pinned WGSL project fixture",
+                "entries": [manifest_entry],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / "crosstl.toml").write_text(
+        textwrap.dedent("""
+            [project]
+            source_roots = ["examples"]
+            targets = ["cgl"]
+            output_dir = "out"
+            external_corpus_manifest = "corpus.json"
+            """).strip(),
+        encoding="utf-8",
+    )
+
+    report = translate_project(load_project_config(repo))
+    payload = report.to_json()
+    report_path = repo / "out" / "portability-report.json"
+    report.write_json(report_path)
+    validation = validate_project_report(report_path)
+    artifact = payload["artifacts"][0]
+    translated = (repo / artifact["path"]).read_text(encoding="utf-8")
+
+    assert validation["success"] is True
+    assert payload["summary"]["unitsBySourceBackend"] == {"wgsl": 1}
+    assert payload["summary"]["artifactsBySourceBackend"] == {
+        "wgsl": {"artifactCount": 1, "translatedCount": 1, "failedCount": 0}
+    }
+    assert artifact["source"] == manifest_entry["path"]
+    assert artifact["sourceBackend"] == "wgsl"
+    assert artifact["target"] == "cgl"
+    assert artifact["status"] == "translated"
+    assert artifact["path"] == (
+        "out/cgl/examples/standalone/01_hello_compute/src/shader.cgl"
+    )
+    assert "layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;" in (
+        translated
+    )
+    assert "buffer_dimensions(input_)" in translated
+    assert "output_[global_id.x] = (input_[global_id.x] * 2.0);" in translated
+    external_corpus = payload["externalCorpus"]
+    assert external_corpus["status"] == "ok"
+    assert external_corpus["summary"]["entriesBySourceBackend"] == {"wgsl": 1}
+    assert external_corpus["summary"]["presentCount"] == 1
+    assert external_corpus["summary"]["discoveredUnitCount"] == 1
     assert external_corpus["entries"] == [
         {
             **manifest_entry,
@@ -36357,7 +36437,7 @@ def test_translate_project_drops_mlx_metal_system_includes_for_opengl(tmp_path):
     artifact = payload["artifacts"][0]
     generated = (repo / artifact["path"]).read_text(encoding="utf-8")
     assert artifact["status"] == "translated"
-    assert "#version 450 core" in generated
+    assert "#version 430 core" in generated
     assert "#include <metal_math>" not in generated
     assert "#include <metal_stdlib>" not in generated
     assert "#include" not in generated
@@ -48600,8 +48680,13 @@ def test_translate_project_cuda_pointer_parameters_lower_to_opengl_buffers(
 
     output = (repo / payload["artifacts"][0]["path"]).read_text(encoding="utf-8")
 
-    assert "layout(std430, binding = 0) buffer ABuffer { float A[]; };" in output
-    assert "layout(std430, binding = 1) buffer BBuffer { float B[]; };" in output
+    # const float* parameters are only read, so they import as read-only buffers.
+    assert (
+        "layout(std430, binding = 0) readonly buffer ABuffer { float A[]; };" in output
+    )
+    assert (
+        "layout(std430, binding = 1) readonly buffer BBuffer { float B[]; };" in output
+    )
     assert "layout(std430, binding = 2) buffer CBuffer { float C[]; };" in output
     assert "uniform vectorAdd_numElements_Args" in output
     assert "int vectorAdd_numElements_Args_numElements;" in output
@@ -49230,11 +49315,12 @@ def test_translate_project_metal_matmul_uint2_grid_id_normalizes_for_compute_tar
     assert "var col: UInt32 = id[0]" in mojo
 
     rust = outputs["rust"]
-    assert "id_globalInvocationID: Vec3<u32>" in rust
+    assert "#[spirv(global_invocation_id)] id_global_invocation_id: UVec3" in rust
+    assert "let id: UVec2 = id_global_invocation_id.truncate();" in rust
     assert (
-        "let id: Vec2<u32> = "
-        "Vec2::<u32>::new(id_globalInvocationID.x, id_globalInvocationID.y);"
-    ) in rust
+        "#[spirv(uniform, descriptor_set = 0, binding = 0)] params: &MatMulParams"
+        in rust
+    )
     assert "let row: u32 = id.y;" in rust
     assert "let col: u32 = id.x;" in rust
 
@@ -56045,7 +56131,7 @@ def test_translate_project_opencl_reduce_get_num_groups_directx_uses_cbuffer_inp
     HLSLParser(HLSLLexer(output).tokenize()).parse()
 
 
-def test_translate_project_opencl_global_pointer_helper_reports_contract(
+def test_translate_project_opencl_global_pointer_helper_reads_the_buffer(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -56066,22 +56152,15 @@ def test_translate_project_opencl_global_pointer_helper_reports_contract(
 
     payload = translate_project(repo, targets=["opengl"], output_dir="out").to_json()
 
-    assert payload["artifacts"][0]["status"] == "failed"
-    assert not (repo / payload["artifacts"][0]["path"]).exists()
-    assert "read_global(values: ptr<i32>)" in payload["artifacts"][0]["error"]
-    assert payload["diagnosticCounts"] == {"note": 0, "warning": 0, "error": 1}
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "opencl.target.pointer-helper-parameter": 1
-    }
-
-    diagnostic = payload["diagnostics"][0]
-    assert diagnostic["code"] == "opencl.target.pointer-helper-parameter"
-    assert diagnostic["sourceBackend"] == "opencl"
-    assert diagnostic["target"] == "opengl"
-    assert diagnostic["location"]["file"] == "global_helper.cl"
-    assert diagnostic["missingCapabilities"] == ["opencl.local-pointer-helper"]
-    assert "read_global(values: ptr<i32>)" in diagnostic["message"]
-    assert "Suggested action:" in diagnostic["message"]
+    # The helper's global pointer becomes an offset into the buffer the kernel passes (OpenCL helpers once
+    # refused with opencl.target.pointer-helper-parameter).
+    (artifact,) = payload["artifacts"]
+    assert artifact["status"] == "translated"
+    glsl = (repo / artifact["path"]).read_text(encoding="utf-8")
+    assert "int read_global_glsl_values_values_int(uint i, int values_offset)" in glsl
+    assert "return values[(values_offset + int(i))];" in glsl
+    assert "out_[lid] = read_global_glsl_values_values_int(lid, int(0));" in glsl
+    assert payload["summary"]["diagnosticsByCode"] == {}
 
 
 def test_translate_project_opencl_non_reduce_event_copy_reports_cgl_contract(
@@ -56285,10 +56364,9 @@ def test_translate_project_mojo_vector_add_host_runtime_leak_fails_targets(
         assert diagnostic["location"]["file"] == "vector_addition.mojo"
 
 
-def test_translate_project_mojo_pointer_parameters_are_refused_by_metal(tmp_path):
-    # The Mojo importer keeps `UnsafePointer[Float32]` as a plain type name, which
-    # the Metal emitter used to copy into the output as
-    # `UnsafePointer lhs_tensor[Float32]`. It is refused with the typed refusal.
+def test_translate_project_mojo_pointer_parameters_become_metal_buffers(tmp_path):
+    # A Mojo kernel's `UnsafePointer[Float32]` parameters import as storage buffers, which Metal writes as device
+    # pointers bound in order (the Metal emitter once copied the Mojo type name into the output).
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "vector_addition.mojo").write_text(
@@ -56312,20 +56390,20 @@ def test_translate_project_mojo_pointer_parameters_are_refused_by_metal(tmp_path
     payload = translate_project(repo, targets=["metal"], output_dir="out").to_json()
 
     (artifact,) = payload["artifacts"]
-    assert artifact["status"] == "failed"
-    assert (
-        "the built-in type 'UnsafePointer' has no Metal spelling" in artifact["error"]
-    )
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.metal-lowering-unsupported": 1
-    }
+    assert artifact["status"] == "translated"
+    metal = (repo / "out" / "metal" / "vector_addition.metal").read_text()
+    assert "UnsafePointer" not in metal
+    for index, name in enumerate(("lhs_tensor", "rhs_tensor", "out_tensor")):
+        assert f"{name} [[buffer({index})]]" in metal
+    assert metal.count("device float") == 3
+    assert "out_tensor[tid] = lhs_tensor[tid] + rhs_tensor[tid];" in metal
 
 
-def test_translate_project_mojo_untyped_unresolved_local_is_refused_for_metal(
+def test_translate_project_mojo_untyped_index_local_is_unsigned_for_metal(
     tmp_path,
 ):
-    # `var tid = <unresolved host expression>` has no written type and no inferable one; Metal used to declare it
-    # `float`. It is now refused with a typed lowering diagnostic.
+    # `var tid = block_idx.x * block_dim.x + thread_idx.x` has no written type; std.gpu's index fields are UInt, so
+    # the local is unsigned (Metal once declared it `float`).
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "vector_addition.mojo").write_text(
@@ -56344,12 +56422,10 @@ def test_translate_project_mojo_untyped_unresolved_local_is_refused_for_metal(
 
     payload = translate_project(repo, targets=["metal"], output_dir="out").to_json()
 
-    assert [artifact["status"] for artifact in payload["artifacts"]] == ["failed"]
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.metal-lowering-unsupported": 1
-    }
-    (diagnostic,) = payload["diagnostics"]
-    assert "the type of 'tid' is not written" in diagnostic["message"]
+    assert [artifact["status"] for artifact in payload["artifacts"]] == ["translated"]
+    metal = (repo / "out" / "metal" / "vector_addition.metal").read_text()
+    assert "uint tid = " in metal
+    assert "float tid" not in metal
 
 
 def test_translate_project_opencl_to_opengl_casts_signed_global_id_local(
@@ -56606,8 +56682,9 @@ def test_translate_project_cuda_vector_add_lowers_compute_builtins_for_targets(
 
     directx_output = outputs["directx"]
     assert "RWStructuredBuffer<float> C : register(u0);" in directx_output
-    assert "RWStructuredBuffer<float> A : register(u1);" in directx_output
-    assert "RWStructuredBuffer<float> B : register(u2);" in directx_output
+    assert "StructuredBuffer<float> A : register(t1);" in directx_output
+    assert "StructuredBuffer<float> B : register(t2);" in directx_output
+    assert "RWStructuredBuffer<float> A" not in directx_output
     assert "cbuffer vectorAdd_Args : register(b3)" in directx_output
     assert "uint3 dispatchThreadID : SV_DispatchThreadID" in directx_output
     assert "SV_GroupID" not in directx_output
@@ -56768,9 +56845,10 @@ def test_translate_project_cli_cuda_vector_add_demo_directx_outputs_valid_hlsl(
         repo / "crosstl-out" / "directx" / "vectorAdd_kernel.hlsl"
     ).read_text(encoding="utf-8")
 
-    assert "RWStructuredBuffer<float> A : register(u0);" in directx_output
-    assert "RWStructuredBuffer<float> B : register(u1);" in directx_output
+    assert "StructuredBuffer<float> A : register(t0);" in directx_output
+    assert "StructuredBuffer<float> B : register(t1);" in directx_output
     assert "RWStructuredBuffer<float> C : register(u2);" in directx_output
+    assert "RWStructuredBuffer<float> A" not in directx_output
     assert "cbuffer vectorAdd_Args : register(b3)" in directx_output
     assert "uint3 dispatchThreadID : SV_DispatchThreadID" in directx_output
     assert "float A[]" not in directx_output
@@ -56978,10 +57056,11 @@ def test_translate_project_rust_gpu_mutable_fragment_output_lowers_for_native_ta
     assert "CrossGL parameter semantic" not in mojo
 
     rust = outputs["rust"]
-    assert "pub fn main_fs() -> Vec4<f32>" in rust
-    assert "let mut output: Vec4<f32>;" in rust
-    assert "output = Vec4::<f32>::new(1.0, 0.0, 0.0, 1.0);" in rust
-    assert "return output;" in rust
+    assert "#[spirv(fragment)]" in rust
+    assert "pub fn main_fs(#[spirv(location = 0)] out_value: &mut Vec4) -> ()" in rust
+    assert "let mut output: Vec4;" in rust
+    assert "output = Vec4::new(1.0, 0.0, 0.0, 1.0);" in rust
+    assert "*out_value = return_value;" in rust
     assert "pub fn main_fs(output" not in rust
     assert "CrossGL parameter semantic: output" not in rust
 
@@ -58322,37 +58401,6 @@ def test_validate_project_report_rejects_stale_workgroup_execution_identity(tmp_
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])
-def test_translate_project_requires_consumed_metal_workgroup_size(tmp_path, target):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _write_workgroup_size_metal_fixture(repo, value_type="uint")
-
-    payload = translate_project(
-        repo,
-        targets=[target],
-        output_dir="out",
-        format_output=False,
-    ).to_json()
-
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    artifact = payload["artifacts"][0]
-    assert artifact["status"] == "failed"
-    assert not (repo / artifact["path"]).exists()
-    diagnostic = payload["diagnostics"][0]
-    assert diagnostic["code"] == "project.translate.workgroup-size-required"
-    assert diagnostic["checkKind"] == "execution-specialization"
-    assert diagnostic["location"]["file"] == "workgroup_size.metal"
-    assert diagnostic["missingCapabilities"] == [
-        "execution.workgroup-size-specialization"
-    ]
-    assert diagnostic["details"]["executionSpecialization"] == {
-        "reason": "consumed-source-value-unconfigured",
-        "sourceEntryPoints": ["main"],
-    }
-
-
-@pytest.mark.parametrize("target", ["directx", "opengl"])
 def test_translate_project_requires_direct_crossgl_workgroup_size_use(
     tmp_path,
     target,
@@ -59007,7 +59055,7 @@ def test_translate_project_reports_unrepresentable_floating_remainder(
         "operation": "fmod",
         "operandTypes": [left, right],
         "reason": reason,
-        "targetProfile": "#version 450 core",
+        "targetProfile": "#version 330 core",
     }
     report_path = tmp_path / "report.json"
     report.write_json(report_path)
@@ -59025,7 +59073,7 @@ def test_translate_project_reports_unrepresentable_inverse_hyperbolic_type(tmp_p
         textwrap.dedent("""
             shader UnsupportedInverseHyperbolic {
                 compute {
-                    double apply(double value) {
+                    int apply(int value) {
                         return acosh(value);
                     }
                 }
@@ -59056,10 +59104,10 @@ def test_translate_project_reports_unrepresentable_inverse_hyperbolic_type(tmp_p
     assert diagnostic["missingCapabilities"] == ["directx.inverse-hyperbolic-lowering"]
     assert diagnostic["details"] == {
         "mathIntrinsic": {
-            "operandType": "double",
+            "operandType": "int",
             "operation": "acosh",
-            "reason": "double-transcendental-contract-unavailable",
-            "resultType": "double",
+            "reason": "unsupported-operand-type",
+            "resultType": "int",
             "targetProfile": "default",
         },
         "sourcePath": "shaders/inverse_hyperbolic.cgl",

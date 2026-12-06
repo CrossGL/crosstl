@@ -40,10 +40,28 @@ OpDecorate %iin Binding 1
 OpDecorate %outp DescriptorSet 0
 OpDecorate %outp Binding 2
 """
+HLSL = """RWStructuredBuffer<float> fin : register(u0);
+StructuredBuffer<int> iin : register(t1);
+RWStructuredBuffer<float> outp : register(u2);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    // ldexp, with the power of two built from its exponent bits so that no exp2 approximation enters.
+    outp[i] = fin[i] * asfloat((iin[i] + 127) << 23);
+}
+"""
 SOURCES = {
     "glsl": (".comp", GLSL),
     "metal": (".metal", METAL),
     "spirv": (".spvasm", SPIRV_INTERFACE),
+    "hlsl": (".hlsl", HLSL),
+}
+# The text of each source that declares the storage slot 1.
+SLOT_ONE = {
+    "glsl": "binding = 1",
+    "metal": "buffer(1)",
+    "spirv": "Binding 1",
+    "hlsl": "register(t1)",
 }
 
 
@@ -63,6 +81,14 @@ def make_case(tmp_path, language="glsl", input_count=2):
             text = text.replace(
                 "layout(std430, binding = 2) buffer B2 { float outp[]; };",
                 "layout(std430, binding = 2) buffer B2 { uint uin[]; };\nlayout(std430, binding = 3) buffer B3 { float outp[]; };",
+            )
+        elif language == "hlsl":
+            text = text.replace(
+                "outp[i] = fin[i] * asfloat((iin[i] + 127) << 23);",
+                "outp[i] = fin[i] * asfloat((iin[i] + 127) << 23) + float(uin[i]);",
+            ).replace(
+                "RWStructuredBuffer<float> outp : register(u2);",
+                "RWStructuredBuffer<uint> uin : register(u2);\nRWStructuredBuffer<float> outp : register(u3);",
             )
     path = tmp_path / ("probe" + suffix)
     path.write_text(text)
@@ -119,14 +145,37 @@ def test_interfaces_require_the_exact_number_of_storage_slots(tmp_path, language
     case = make_case(tmp_path, language)
     assert interface(case.src, language, 1, input_count=2)["bindings"] == (0, 1, 2)
     for count in (1, 3):
-        with pytest.raises(InterfaceChanged, match="slots"):
+        # HLSL reads a buffer past the contract's registers as another resource of the kernel
+        # (:mod:`.directx_resources`), so with one input its second input stands where the output belongs.
+        expected = "UAV u1" if language == "hlsl" and count == 1 else "slots"
+        with pytest.raises(InterfaceChanged, match=expected):
             interface(case.src, language, 1, input_count=count)
     suffix, text = SOURCES[language]
-    old = {"glsl": "binding = 1", "metal": "buffer(1)", "spirv": "Binding 1"}[language]
+    old = SLOT_ONE[language]
     for slot in (0, 3):
         case.src.write_text(text.replace(old, old.replace("1", str(slot))))
         with pytest.raises(InterfaceChanged, match="slots"):
             interface(case.src, language, 1, input_count=2)
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_hlsl_inputs_keep_their_registers_and_the_output_is_the_last_uav(
+    tmp_path, count
+):
+    case = make_case(tmp_path, "hlsl", count)
+    found = interface(case.src, "hlsl", 1, input_count=count)
+    names = ["fin", "iin", "uin"][:count] + ["outp"]
+    registers = ["u0", "t1", "u2"][:count] + [f"u{count}"]
+    assert [resource["name"] for resource in found["resources"]] == names
+    assert [resource["register"] for resource in found["resources"]] == registers
+    # The output is written, so it must be a UAV; an SRV at its slot is a different interface.
+    read_only = case.src.read_text().replace(
+        f"RWStructuredBuffer<float> outp : register(u{count})",
+        f"StructuredBuffer<float> outp : register(t{count})",
+    )
+    case.src.write_text(read_only)
+    with pytest.raises(InterfaceChanged, match=f"UAV u{count}"):
+        interface(case.src, "hlsl", 1, input_count=count)
 
 
 @pytest.mark.parametrize("count", [0, -1, True, 1.5])
@@ -327,3 +376,132 @@ def test_metal_binds_and_reads_back_all_buffers(tmp_path, monkeypatch):
     for slot, (buffer, filename) in enumerate(zip(buffers, native.buffer_files(3))):
         encoder.setBuffer_offset_atIndex_.assert_any_call(buffer, 0, slot)
         assert (path.parent / filename).read_bytes().endswith(b"changed")
+
+
+# The text of each source that spells a storage slot, and the output-first ABI some kernels fix: the output at
+# slot 0, then the inputs in order.
+SLOT_SPELLINGS = {
+    "glsl": r"(binding = )(\d)",
+    "metal": r"(buffer\()(\d)",
+    "spirv": r"(Binding )(\d)",
+    "hlsl": r"(register\([tu])(\d)",
+}
+OUTPUT_FIRST = {0: 1, 1: 2, 2: 0}
+
+
+def renumbered(tmp_path, language, mapping):
+    """``make_case``'s two-input source with every storage slot moved as ``mapping`` says."""
+    import re
+
+    case = make_case(tmp_path, language)
+    case.src.write_text(
+        re.sub(
+            SLOT_SPELLINGS[language],
+            lambda match: match.group(1) + str(mapping[int(match.group(2))]),
+            case.src.read_text(),
+        )
+    )
+    return case
+
+
+@pytest.mark.parametrize("language", SOURCES)
+def test_interfaces_keep_the_order_of_given_slots(tmp_path, language):
+    case = renumbered(tmp_path, language, OUTPUT_FIRST)
+    found = interface(case.src, language, 1, input_count=2, slots=(1, 2, 0))
+    assert found["bindings"] == (1, 2, 0)
+    if language == "hlsl":
+        assert [item["name"] for item in found["resources"]] == ["fin", "iin", "outp"]
+        assert [item["register"] for item in found["resources"]] == ["u1", "t2", "u0"]
+        # The default contract takes the last slot for the output, which is an SRV here.
+        with pytest.raises(InterfaceChanged, match="UAV u2"):
+            interface(case.src, language, 1, input_count=2)
+    for slots in ((1, 2, 3), (0, 1, 3), (1, 2)):
+        with pytest.raises(InterfaceChanged, match="slots"):
+            interface(case.src, language, 1, input_count=2, slots=slots)
+
+
+@pytest.mark.parametrize("slots", [(0, 0, 1), (-1, 0, 1), (True, 0, 1), (0, 1.0, 2)])
+def test_interface_rejects_invalid_slots(tmp_path, slots):
+    case = make_case(tmp_path)
+    with pytest.raises(InterfaceChanged, match="distinct non-negative storage slots"):
+        interface(case.src, "glsl", 1, input_count=2, slots=slots)
+    with pytest.raises(ValueError, match="Case slots"):
+        replace(case, slots=slots)
+    with pytest.raises(ValueError, match="Case slots"):
+        replace(case, slots=(0, 1))
+
+
+def test_metal_constants_may_take_a_slot_outside_the_given_storage_slots(tmp_path):
+    case = renumbered(tmp_path, "metal", {0: 4, 1: 5, 2: 6})
+    text = case.src.read_text().replace(
+        "uint i [[", "constant uint& scale [[buffer(0)]], uint i [["
+    )
+    case.src.write_text(text)
+    # Under the default contract, buffer index 0 belongs to the first input.
+    with pytest.raises(InterfaceChanged, match="shares a storage-buffer"):
+        interface(case.src, "metal", 1, True, input_count=2)
+    found = interface(case.src, "metal", 1, True, input_count=2, slots=(4, 5, 6))
+    assert found["bindings"] == (4, 5, 6) and found["constants"]["slot"] == 0
+    case.src.write_text(text.replace("buffer(0)]], uint", "buffer(6)]], uint"))
+    with pytest.raises(InterfaceChanged, match="shares a storage-buffer"):
+        interface(case.src, "metal", 1, True, input_count=2, slots=(4, 5, 6))
+
+
+def test_prepare_passes_the_case_slots(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "validate", lambda *args, **kwargs: ([], {}))
+    case = replace(renumbered(tmp_path, "glsl", OUTPUT_FIRST), slots=[1, 2, 0])
+    assert case.slots == (1, 2, 0)
+    cell = runner.prepare(
+        case,
+        "glsl",
+        "reference",
+        "slots",
+        case.src,
+        {"status": "reference"},
+        environment="vulkan1.1",
+        profile="test",
+    )
+    assert cell.outcome is None and cell.abi["bindings"] == (1, 2, 0)
+    unmapped = runner.prepare(
+        replace(case, slots=(0, 1, 3)),
+        "glsl",
+        "reference",
+        "unmapped",
+        case.src,
+        {"status": "reference"},
+        environment="vulkan1.1",
+        profile="test",
+    )
+    assert unmapped.outcome == "harness-error"
+
+
+def test_metal_binds_buffers_at_the_given_slots(tmp_path, monkeypatch):
+    cell, path, _ = staged(tmp_path, "metal-apple", count=2)
+    job = json.loads(path.read_text())
+    job["bindings"] = [1, 2, 0]
+    device = MagicMock()
+    device.name.return_value = "Apple test"
+    device.newLibraryWithSource_options_error_.return_value = (MagicMock(), None)
+    pipeline = MagicMock()
+    pipeline.maxTotalThreadsPerThreadgroup.return_value = 64
+    device.newComputePipelineStateWithFunction_error_.return_value = (pipeline, None)
+    command = device.newCommandQueue.return_value.commandBuffer.return_value
+    command.error.return_value = None
+    buffers = []
+
+    def buffer(data, length, options):
+        value = MagicMock()
+        value.length.return_value = length
+        value.contents.return_value.as_buffer.return_value = data
+        buffers.append(value)
+        return value
+
+    device.newBufferWithBytes_length_options_.side_effect = buffer
+    metal = MagicMock()
+    metal.MTLCreateSystemDefaultDevice.return_value = device
+    monkeypatch.setitem(sys.modules, "Metal", metal)
+    native.execute_metal(job)
+    encoder = command.computeCommandEncoder.return_value
+    assert len(buffers) == 3
+    for slot, buffer in zip((1, 2, 0), buffers):
+        encoder.setBuffer_offset_atIndex_.assert_any_call(buffer, 0, slot)

@@ -8,12 +8,16 @@ from crosstl.translator.codegen.texture_lod_clamp import (
     TextureLodClampUnsupportedError,
 )
 from crosstl.translator.integer_literals import crossgl_legacy_octal
+from crosstl.translator.parsing.vocabulary import WAVE_INTRINSICS
 from crosstl.translator.refusals import OpenGLSourceRefusal
+from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
 from ..switch_clauses import ordered_switch_clauses
+from . import atomic_counter_offsets
 from .aggregate_equality import lower_aggregate_equality
 from .block_member_names import (
     function_variable_names,
+    instance_block_member_names,
 )
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
@@ -57,8 +61,10 @@ from .scoped_atomics import import_scoped_atomic_call
 from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
+from .std140_element_strides import std140_stride_is_std430_stride
 from .subgroup_import import import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
+from .view_index_import import import_view_index
 
 try:
     from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
@@ -904,19 +910,26 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return f"{name}_"
         return name
 
-    def collect_function_name_renames(self, functions):
+    def collect_function_name_renames(self, shader):
         renames = {}
-        used_names = {getattr(function, "name", "") for function in functions}
-        for function in functions:
+        used_names = None
+        for function in getattr(shader, "functions", []) or []:
             name = getattr(function, "name", None)
-            if not name or name == "main":
+            if not name or name == "main" or name in renames:
                 continue
             safe_name = self.sanitize_crossgl_identifier(name)
-            while safe_name in used_names and safe_name != name:
+            # The CrossGL parser treats these names as intrinsics in calls.
+            if name in WAVE_INTRINSICS or name in GLSL_SUBGROUP_FUNCTIONS:
+                safe_name = f"{name}_"
+            if safe_name == name:
+                continue
+            if used_names is None:
+                used_names = self.declared_crossgl_names(shader)
+                used_names.update(instance_block_member_names(shader))
+            while safe_name in used_names:
                 safe_name += "_"
-            if safe_name != name:
-                renames[name] = safe_name
-                used_names.add(safe_name)
+            renames[name] = safe_name
+            used_names.add(safe_name)
         return renames
 
     def format_function_name(self, name):
@@ -1017,6 +1030,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             # 'float[4]' elements; both keep the block form.
             array_sizes = getattr(member, "array_sizes", None)
             if array_sizes is not None and list(array_sizes) != [None]:
+                return None
+            if "std140" in self.ssbo_block_layout_names(
+                var
+            ) and not std140_stride_is_std430_stride(member.vtype):
                 return None
             return member
 
@@ -1308,8 +1325,13 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
                 f"{self.layout_value_to_string(input_attachment_index)})"
             )
         offset = layout.get("offset")
-        if var_type == "atomic_uint" and offset is not None:
-            attributes.append(f"@offset({self.layout_value_to_string(offset)})")
+        if var_type == "atomic_uint":
+            # :mod:`.atomic_counter_offsets` resolved the implicit offsets and type-only defaults.
+            resolved = getattr(var, atomic_counter_offsets.OFFSET, None)
+            if resolved is not None and (resolved or offset is not None):
+                attributes.append(f"@offset({resolved})")
+            elif offset is not None:
+                attributes.append(f"@offset({self.layout_value_to_string(offset)})")
 
         if self.supports_image_format_metadata(resource_type):
             supported_formats = self.supported_image_formats()
@@ -1539,13 +1561,17 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return bool(return_type and str(return_type) != "void")
 
     def fragment_uses_direct_output_declarations(
-        self, fragment_writes_depth=False, fragment_writes_sample_mask=False
+        self, fragment_writes_builtin_output=False
     ):
+        """Whether the fragment entry keeps its colour outputs as declarations instead of returning one.
+
+        ``fragment_writes_builtin_output`` says whether ``main`` writes depth, the sample mask or the stencil
+        reference; those stay stage-level writes, so the colour outputs must stay stage-level too.
+        """
         return self.shader_type == "fragment" and (
             len(self.outputs) > 1
             or any(getattr(output, "is_array", False) for output in self.outputs)
-            or fragment_writes_depth
-            or fragment_writes_sample_mask
+            or fragment_writes_builtin_output
         )
 
     def main_writes_name(self, node, name, shader_type=None):
@@ -2935,6 +2961,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             ssbo_member = self.anonymous_ssbo_member_reference(node.name)
             if ssbo_member is not None:
                 return ssbo_member
+            view_index = import_view_index(node.name)
+            if view_index is not None:
+                return view_index
             return node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)

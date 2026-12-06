@@ -6,6 +6,101 @@ of rust-gpu's spirv-std and the methods of glam's types that CrossGL names or ca
 
 from __future__ import annotations
 
+# glam 0.34.1 computes its rotations and interpolations with the operations below, which the CrossGL spellings repeat
+# in the same order so that a translation computes the same words as glam does. Each helper takes CrossGL expressions,
+# or the holes ``{0}``, ``{1}`` of a spelling, and returns a CrossGL expression.
+
+# core::f32::consts::PI as the shortest decimal that rounds to it.
+PI = "3.1415927"
+
+
+def acos_approx(value: str) -> str:
+    """glam's ``math::acos_approx`` (src/f32/math.rs): DirectXMath's ``XMScalarAcos``, a degree-7 minimax polynomial
+    in ``|value|`` scaled by ``sqrt(1 - |value|)``, with ``1 - |value|`` raised to 0 when negative, and reflected as
+    ``PI - acos(|value|)`` for a negative ``value``."""
+    x = f"abs({value})"
+    poly = f"-0.0012624911 * {x} + 0.00667009"
+    for operator, coefficient in (
+        ("-", "0.017088126"),
+        ("+", "0.03089188"),
+        ("-", "0.050174303"),
+        ("+", "0.08897899"),
+        ("-", "0.2145988"),
+        ("+", "1.5707963"),
+    ):
+        poly = f"({poly}) * {x} {operator} {coefficient}"
+    result = f"(({poly}) * sqrt((1.0 - {x} < 0.0) ? 0.0 : 1.0 - {x}))"
+    return f"({value} >= 0.0 ? {result} : {PI} - {result})"
+
+
+def axis_angle(axis: str, angle: str) -> tuple[str, str]:
+    """The vector part and the scalar part of glam's ``Quat::from_axis_angle``: the axis scaled by the sine of half
+    the angle, and the cosine of half the angle."""
+    return f"({axis} * sin({angle} * 0.5))", f"cos({angle} * 0.5)"
+
+
+def rotated(xyz: str, w: str, v: str) -> str:
+    """glam's ``Quat::mul_vec3`` of the quaternion with vector part ``xyz`` and scalar part ``w``, applied to
+    ``v``."""
+    return (
+        f"({v} * ({w} * {w} - dot({xyz}, {xyz})) + {xyz} * (dot({v}, {xyz}) * 2.0) "
+        f"+ cross({xyz}, {v}) * ({w} * 2.0))"
+    )
+
+
+def any_orthogonal(v: str) -> str:
+    """glam's ``Vec3::any_orthogonal_vector``: ``v`` crossed with the y axis, or with the x axis when ``v`` leans
+    towards it."""
+    return f"(abs({v}.x) > abs({v}.y) ? vec3(-{v}.z, 0.0, {v}.x) : vec3(0.0, {v}.z, -{v}.y))"
+
+
+def any_orthonormal(v: str) -> str:
+    """glam's ``Vec3::any_orthonormal_vector``: Pixar's orthonormal basis, with ``s = signum(z)`` and
+    ``a = -1 / (s + z)``, the vector ``(x * y * a, s + y * y * a, -y)``."""
+    sign = f"(isnan({v}.z) ? {v}.z : copysign(1.0, {v}.z))"
+    a = f"(-1.0 / ({sign} + {v}.z))"
+    return f"vec3({v}.x * {v}.y * {a}, {sign} + {v}.y * {v}.y * {a}, -{v}.y)"
+
+
+def vec3_angle_between(a: str, b: str) -> str:
+    """glam's ``Vec3::angle_between``: the approximate arc cosine of the dot product over the product of the
+    lengths, taken as the square root of the product of the squared lengths."""
+    return acos_approx(f"(dot({a}, {b}) / sqrt(dot({a}, {a}) * dot({b}, {b})))")
+
+
+def _vec3_rotate_towards(a: str, b: str, max_angle: str) -> str:
+    """glam's ``Vec3::rotate_towards``: a rotation about the normalized cross product, or about any vector orthogonal
+    to ``a`` when that has no direction, by ``max_angle`` clamped to at most the angle between the vectors and at
+    least that angle less PI."""
+    between = vec3_angle_between(a, b)
+    angle = f"clamp({max_angle}, {between} - {PI}, {between})"
+    cross = f"cross({a}, {b})"
+    recip = f"(1.0 / length({cross}))"
+    axis = f"(isfinite({recip}) && {recip} > 0.0 ? {cross} * {recip} : normalize({any_orthogonal(a)}))"
+    return rotated(*axis_angle(axis, angle), a)
+
+
+def _vec3_slerp(a: str, b: str, s: str) -> str:
+    """glam's ``Vec3::slerp``: away from the two singular directions, the vectors scaled to the interpolated length
+    and weighted by the sines of the partial angles; a half turn about any vector orthogonal to ``a`` for opposite
+    vectors; and a linear interpolation for parallel ones, or when the cosine is NaN."""
+    lengths = f"length({a})", f"length({b})"
+    cosine = f"(dot({a}, {b}) / ({lengths[0]} * {lengths[1]}))"
+    theta = acos_approx(cosine)
+    length = f"({lengths[0]} + ({lengths[1]} - {lengths[0]}) * {s})"
+    weighted = (
+        f"({a} * ({length} / {lengths[0]}) * sin({theta} * (1.0 - {s})) "
+        f"+ {b} * ({length} / {lengths[1]}) * sin({theta} * {s})) * (1.0 / sin({theta}))"
+    )
+    half_turn = rotated(
+        *axis_angle(f"normalize({any_orthogonal(a)})", f"{PI} * {s}"), a
+    )
+    return (
+        f"(abs({cosine}) < 1.0 - 0.0000003 ? {weighted} "
+        f": ({cosine} < 0.0 ? {half_turn} * ({length} / {lengths[0]}) : mix({a}, {b}, {s})))"
+    )
+
+
 # Rust names a function by its trait or type, as ``Float::ln`` or ``Vec3::lerp``; only the ones that compute what
 # the GLSL function does are renamed.
 RENAMES = {
@@ -147,25 +242,25 @@ COUNTERPARTS = {
     "emit_stream_vertex": "void EmitStreamVertex(const int)",
     "end_stream_primitive": "void EndStreamPrimitive(const int)",
 }
-# rust-gpu takes a clustered reduction's cluster size as a constant generic parameter, where CrossGL takes it as a
-# constant argument.
-COUNTERPARTS.update(
-    {
-        f"subgroup_clustered_{kind}{operator}": (
-            f"{scalar} WaveClustered{wave}({scalar}, const uint)"
-        )
-        for operator, (wave, kinds) in _SUBGROUP_OPERATORS.items()
-        for kind, scalar in kinds.items()
-    }
-)
 
 
 # Built-in functions CrossGL has under a name the GLSL feature list lacks, or writes as an expression.
+# rust-gpu takes a clustered reduction's cluster size as a constant generic parameter, which the native probe sets to
+# 4 (features/rust.py, CLUSTER_SIZE), where CrossGL takes it as a constant argument.
+_CLUSTERED = {
+    f"subgroup_clustered_{kind}{operator}": f"WaveClustered{wave}({{0}}, 4u)"
+    for operator, (wave, kinds) in _SUBGROUP_OPERATORS.items()
+    for kind in kinds
+}
 OTHER_NAMES = {
+    **_CLUSTERED,
     # The C math functions of CUDA's device library and MSL compute what these methods of a scalar do. glam's
     # Vec3::is_finite tests every element at once, and is_finite_mask each one.
     "Float::exp_m1": "expm1",
     "Float::ln_1p": "log1p",
+    # rust-gpu computes cbrt as GLSL.std.450 Pow with the exponent 1/3 (rustc_codegen_spirv's
+    # builder/libm_intrinsics.rs), which is undefined for a negative base, where C's cbrt is negative.
+    "Float::cbrt": "pow({0}, 1.0 / 3.0)",
     "Float::is_finite": "isfinite",
     "Float::is_normal": "isnormal",
     "Float::is_sign_negative": "signbit",
@@ -198,6 +293,9 @@ OTHER_NAMES = {
     # spirv-std passes the new value before the comparator; CrossGL's atomicCompSwap, like GLSL's, takes the
     # comparator first. Both return the original value.
     "atomic_compare_exchange": "atomicCompSwap({0}, {2}, {1})",
+    # glam's x.smoothstep(edge0, edge1) interpolates its receiver (glam 0.34, src/f32/vec3.rs); CrossGL's
+    # smoothstep, like GLSL's, takes the edges first.
+    "Vec3::smoothstep": "smoothstep({1}, {2}, {0})",
     # OpIsHelperInvocationEXT, and OpReadClockKHR at the subgroup scope the probe passes, as a 64-bit integer or
     # as two 32-bit halves (GL_ARB_shader_clock).
     "is_helper_invocation": "IsHelperLane",
@@ -294,9 +392,7 @@ OTHER_NAMES = {
         ": {0} + ({1} - {0}) / length({1} - {0}) * {2})"
     ),
     "Vec3::angle_to": "atan(dot(cross({0}, {1}), {2}), dot({0}, {1}))",
-    "Vec3::any_orthogonal_vector": (
-        "(abs({0}.x) > abs({0}.y) ? vec3(-{0}.z, 0.0, {0}.x) : vec3(0.0, {0}.z, -{0}.y))"
-    ),
+    "Vec3::any_orthogonal_vector": any_orthogonal("{0}"),
     # glam's no_std build, the one rust-gpu compiles, divides and takes the remainder per element with Rust's
     # truncating %, CrossGL's fmod: div_euclid corrects trunc(a / b) by one away from b when the remainder is
     # negative, and rem_euclid adds |b| to a negative remainder (glam src/f32/math.rs, libm_math).
@@ -320,11 +416,7 @@ OTHER_NAMES = {
     ),
     # Pixar's orthonormal basis, as glam writes it: with s = signum(z) and a = -1 / (s + z), the vector is
     # (x * y * a, s + y * y * a, -y).
-    "Vec3::any_orthonormal_vector": (
-        "vec3({0}.x * {0}.y * (-1.0 / ((isnan({0}.z) ? {0}.z : copysign(1.0, {0}.z)) + {0}.z)), "
-        "(isnan({0}.z) ? {0}.z : copysign(1.0, {0}.z)) + {0}.y * {0}.y "
-        "* (-1.0 / ((isnan({0}.z) ? {0}.z : copysign(1.0, {0}.z)) + {0}.z)), -{0}.y)"
-    ),
+    "Vec3::any_orthonormal_vector": any_orthonormal("{0}"),
     "Vec3::rotate_x": (
         "vec3({0}.x, {0}.y * cos({1}) - {0}.z * sin({1}), {0}.y * sin({1}) + {0}.z * cos({1}))"
     ),
@@ -334,4 +426,10 @@ OTHER_NAMES = {
     "Vec3::rotate_z": (
         "vec3({0}.x * cos({1}) - {0}.y * sin({1}), {0}.x * sin({1}) + {0}.y * cos({1}), {0}.z)"
     ),
+    # glam's rotations by an angle and its spherical interpolation, through Quat::from_axis_angle and
+    # Quat::mul_vec3 and with glam's approximate arc cosine (the helpers above).
+    "Vec3::angle_between": vec3_angle_between("{0}", "{1}"),
+    "Vec3::rotate_axis": rotated(*axis_angle("{1}", "{2}"), "{0}"),
+    "Vec3::rotate_towards": _vec3_rotate_towards("{0}", "{1}", "{2}"),
+    "Vec3::slerp": _vec3_slerp("{0}", "{1}", "{2}"),
 }

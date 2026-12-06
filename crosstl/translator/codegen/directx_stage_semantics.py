@@ -23,6 +23,8 @@ from .hlsl_glsl_tessellation_interface import refuse_glsl_style_tessellation_int
 from .hlsl_refusals import DirectXStageAttributesMissingError
 from .hlsl_render_targets import is_render_target_value_type
 from .hlsl_struct_varyings import assign_struct_varying_semantic
+from .hlsl_tessellation_varyings import hlsl_default_tessellation_member_semantics
+from .hlsl_vk_locations import hlsl_location_replaces_semantic
 from .interface_conflicts import InterfaceLocationConflictError
 from .stage_utils import (
     assign_stage_entry_names,
@@ -355,10 +357,7 @@ class DirectXStageSemanticMixin:
         struct_name = getattr(struct_node, "name", "<anonymous>")
         for member in getattr(struct_node, "members", []) or []:
             semantic = self.hlsl_struct_member_declared_semantic(member)
-            if (
-                semantic is None
-                or self.hlsl_location_attribute_index(member) is not None
-            ):
+            if semantic is None or hlsl_location_replaces_semantic(self, member):
                 continue
             count = self.hlsl_struct_member_semantic_slot_count(
                 struct_name, member, semantic
@@ -430,7 +429,9 @@ class DirectXStageSemanticMixin:
 
             declared_semantic = self.hlsl_struct_member_declared_semantic(member)
             location_index = self.hlsl_location_attribute_index(member)
-            if declared_semantic is not None and location_index is None:
+            if declared_semantic is not None and not hlsl_location_replaces_semantic(
+                self, member
+            ):
                 continue
             if not self.hlsl_can_default_fragment_input_semantic(
                 self.hlsl_struct_member_type_name(member)
@@ -591,7 +592,9 @@ class DirectXStageSemanticMixin:
 
             declared_semantic = self.hlsl_struct_member_declared_semantic(member)
             location_index = self.hlsl_location_attribute_index(member)
-            if declared_semantic is not None and location_index is None:
+            if declared_semantic is not None and not hlsl_location_replaces_semantic(
+                self, member
+            ):
                 continue
 
             if location_index is not None:
@@ -654,7 +657,9 @@ class DirectXStageSemanticMixin:
 
             declared_semantic = self.hlsl_struct_member_declared_semantic(member)
             location_index = self.hlsl_location_attribute_index(member)
-            if declared_semantic is not None and location_index is None:
+            if declared_semantic is not None and not hlsl_location_replaces_semantic(
+                self, member
+            ):
                 continue
 
             if location_index is not None:
@@ -752,6 +757,7 @@ class DirectXStageSemanticMixin:
         defaults.update(self.hlsl_default_fragment_input_member_semantics(struct_node))
         defaults.update(self.hlsl_default_fragment_output_member_semantics(struct_node))
         defaults.update(self.hlsl_default_geometry_vertex_member_semantics(struct_node))
+        defaults.update(hlsl_default_tessellation_member_semantics(self, struct_node))
         defaults.update(self.hlsl_default_mesh_output_member_semantics(struct_node))
         return defaults
 
@@ -766,7 +772,12 @@ class DirectXStageSemanticMixin:
         return self.hlsl_default_location_member_semantics(struct_node, first_texcoord)
 
     def default_hlsl_stage_return_semantic(self, shader_type, return_type):
-        if shader_type == "vertex" and return_type == "float4":
+        if (
+            shader_type in {"vertex", "tessellation_evaluation"}
+            and return_type == "float4"
+        ):
+            # A vertex or domain function's float4 value return is the clip-space position (MSL 5.2.3.1 and
+            # 5.2.3.3 [[position]], GLSL 4.60 section 7.1 gl_Position for vertex and tessellation evaluation).
             return "gl_Position"
         if shader_type == "fragment" and is_render_target_value_type(return_type):
             # A fragment function's value return is colour attachment 0 (MSL 5.2.3.4, GLSL 4.60 section 4.4.2),

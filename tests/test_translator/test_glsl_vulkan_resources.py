@@ -124,6 +124,19 @@ FRAGMENT = """shader Web {
 }
 """
 
+# Metal passes a kernel's textures and sampler as entry parameters, which the host binds like module resources.
+METAL_ENTRY = """#include <metal_stdlib>
+using namespace metal;
+
+kernel void probe(device float* fin [[buffer(0)]], device float* outp [[buffer(1)]],
+                  uint3 id [[thread_position_in_grid]], texture2d<float> texa [[texture(0)]],
+                  texture2d<float> texb [[texture(1)]], sampler smp [[sampler(0)]]) {
+    uint i = id.x;
+    outp[i] = texa.sample(smp, float2(fin[i], 0.5), level(0.0)).x
+        + texb.sample(smp, float2(fin[i], 0.5), level(0.0)).y;
+}
+"""
+
 VULKAN_GLSL = """#version 460
 #extension GL_EXT_nonuniform_qualifier : require
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
@@ -196,11 +209,13 @@ def test_shared_sampler_stays_separate_for_vulkan(tmp_path):
     glsl = translate(tmp_path, SHARED, "shared.cgl")
     assert "#ifdef VULKAN\n#define CROSSGL_SAMPLED(vulkan, opengl) vulkan\n" in glsl
     assert "#else\n#define CROSSGL_SAMPLED(vulkan, opengl) opengl\n#endif\n" in glsl
+    # The buffers take bindings 0 and 1 and the textures 0 and 1, so the sampler takes the lowest free one. In
+    # Vulkan a binding has one descriptor type, so the textures then leave the buffers' bindings for 3 and 4
+    # (glsl_vulkan_binding_classes), and OpenGL keeps units 0 and 1.
     assert (
-        "#ifdef VULKAN\nlayout(binding = 0) uniform texture2D texa;\n#else\n"
+        "#ifdef VULKAN\nlayout(binding = 3) uniform texture2D texa;\n#else\n"
         "layout(binding = 0) uniform sampler2D texa;\n#endif\n"
     ) in glsl
-    # The buffers take bindings 0 and 1 and the textures 0 and 1, so the sampler takes the lowest free one.
     assert "#ifdef VULKAN\nlayout(binding = 2) uniform sampler smp;\n#endif\n" in glsl
     assert "textureLod(CROSSGL_SAMPLED(sampler2D(texa, smp), texa)," in glsl
     assert "textureLod(CROSSGL_SAMPLED(sampler2D(texb, smp), texb)," in glsl
@@ -256,8 +271,9 @@ def test_a_sampler_keeps_its_set_and_binding(tmp_path):
 @pytest.mark.parametrize("source", [SIZE_QUERY, HELPER], ids=["size-query", "helper"])
 def test_other_uses_keep_the_combined_form(tmp_path, source):
     glsl = translate(tmp_path, source, "other.cgl")
-    assert "VULKAN" not in glsl
-    assert "uniform sampler2D texa;" in glsl
+    assert "CROSSGL_SAMPLED" not in glsl and "texture2D" not in glsl
+    # Only the binding differs between the APIs: texa leaves outp's set 0 binding for Vulkan.
+    assert "layout(CROSSGL_BINDING(0, 1, 0)) uniform sampler2D texa;" in glsl
     compile_both(tmp_path, glsl)
 
 
@@ -267,8 +283,9 @@ def test_unsized_texture_array_is_a_runtime_array_for_vulkan(tmp_path):
         "#ifdef VULKAN\n#extension GL_EXT_nonuniform_qualifier : require\n#endif\n"
         in glsl
     )
+    # Vulkan gives the array a binding of its own, past the buffers' 0 and 1; OpenGL keeps texture units 0 and 1.
     assert (
-        "#ifdef VULKAN\nlayout(binding = 0) uniform sampler2D tex[];\n#else\n"
+        "#ifdef VULKAN\nlayout(binding = 2) uniform sampler2D tex[];\n#else\n"
         "layout(binding = 0) uniform sampler2D tex[2];\n#endif\n"
     ) in glsl
     assembly = compile_both(tmp_path, glsl)
@@ -282,8 +299,8 @@ def test_an_array_used_without_an_index_stays_sized(tmp_path):
         "outp[i] = textureLod(tex[k], vec2(fin[i], 0.5), 0.0).x + float(tex.length());",
     )
     glsl = translate(tmp_path, source, "length.cgl")
-    assert "VULKAN" not in glsl
-    assert "uniform sampler2D tex[2];" in glsl
+    assert "GL_EXT_nonuniform_qualifier" not in glsl and "tex[];" not in glsl
+    assert "layout(CROSSGL_BINDING(0, 2, 0)) uniform sampler2D tex[2];" in glsl
 
 
 def test_vulkan_glsl_round_trips_its_separate_resources(tmp_path):
@@ -298,6 +315,25 @@ def test_vulkan_glsl_round_trips_its_separate_resources(tmp_path):
         int(value) for value in re.findall(r"OpDecorate %\w+ Binding (\d+)", assembly)
     )
     assert bindings == [0, 1, 3, 4, 5, 6]
+
+
+def test_entry_parameter_textures_stay_separate_for_vulkan(tmp_path):
+    glsl = translate(tmp_path, METAL_ENTRY, "probe.metal")
+    # Vulkan gives the textures and the sampler set 0 bindings past the buffers'; OpenGL keeps texture units 0 and 1.
+    assert (
+        "#ifdef VULKAN\nlayout(binding = 2) uniform texture2D texa;\n#else\n"
+        "layout(binding = 0) uniform sampler2D texa;\n#endif\n"
+    ) in glsl
+    assert "#ifdef VULKAN\nlayout(binding = 4) uniform sampler smp;\n#endif\n" in glsl
+    assert "textureLod(CROSSGL_SAMPLED(sampler2D(texa, smp), texa)," in glsl
+    assert "textureLod(CROSSGL_SAMPLED(sampler2D(texb, smp), texb)," in glsl
+    assembly = compile_both(tmp_path, glsl)
+    assert re.search(r"= OpTypeSampler$", assembly, re.M)
+    assert assembly.count("OpSampledImage") == 2
+    bindings = sorted(
+        int(value) for value in re.findall(r"OpDecorate %\w+ Binding (\d+)", assembly)
+    )
+    assert bindings == [0, 1, 2, 3, 4]
 
 
 def test_webgl_and_versions_without_bindings_keep_one_form(tmp_path):

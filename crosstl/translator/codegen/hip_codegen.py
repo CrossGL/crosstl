@@ -34,7 +34,17 @@ from .comma_expressions import (
     is_comma_expression,
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .cuda_componentwise_math import componentwise_math_result_type
+from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_reserved_names import rename_reserved_program_names
+from .cuda_subscripts import matrix_column_type
+from .cuda_surface_texels import CudaSurfaceTexelMixin
+from .cuda_texel_buffers import (
+    TEXEL_BUFFER_QUERY_SPEC,
+    CudaTexelBufferMixin,
+    sampled_texel_buffer_type,
+)
 from .cuda_unions import NativeUnions
 from .enum_utils import infer_enum_constructor_type
 from .float_remainder_assignment import float_remainder_assignment
@@ -70,7 +80,6 @@ from .hip_tables import (
     HIP_INTEGER_BIT_FUNCTION_ALIASES,
     HIP_SCALAR_CONSTRUCTOR_TYPE_ALIASES,
     HIP_TYPE_MAP,
-    HIP_WARP_SYNC_BUILTIN_ARITIES,
     HIP_WAVE_BOOL_RESULT_OPS,
     HIP_WAVE_OP_ARITIES,
     HIP_WAVE_PREDICATE_ARGUMENT_OPS,
@@ -108,7 +117,6 @@ __all__ = [
     "HIP_FP16_VECTOR_TYPES",
     "HIP_INTEGER_BIT_FUNCTION_ALIASES",
     "HIP_SCALAR_CONSTRUCTOR_TYPE_ALIASES",
-    "HIP_WARP_SYNC_BUILTIN_ARITIES",
     "HIP_WAVE_BOOL_RESULT_OPS",
     "HIP_WAVE_OP_ARITIES",
     "HIP_WAVE_PREDICATE_ARGUMENT_OPS",
@@ -156,6 +164,8 @@ class HipCodeGen(
     HipMathCallMixin,
     HipVectorTypeMixin,
     HipTextureMixin,
+    CudaTexelBufferMixin,
+    CudaSurfaceTexelMixin,
     HipBufferCallMixin,
     HipBufferMetadataMixin,
     HipTypeMixin,
@@ -232,6 +242,7 @@ class HipCodeGen(
         self.match_temp_variable_index = 0
         self.variable_types = {}
         self.image_resource_accesses = {}
+        self.surface_texels = {}
         self.buffer_resource_accesses = {}
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -246,6 +257,7 @@ class HipCodeGen(
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
+        self.overloaded_function_names = set()
         self.structured_buffer_length_names = set()
         self.structured_buffer_length_function_params = {}
         self.current_structured_buffer_length_parameters = {}
@@ -310,6 +322,8 @@ class HipCodeGen(
         node = canonicalize_separate_textures(node)
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         node = rename_cuda_library_functions(node)
+        # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
+        node = rename_reserved_program_names(node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(node)
         # HIP has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
@@ -319,6 +333,7 @@ class HipCodeGen(
         self.validate_supported_stage_types(node)
         self.variable_types = {}
         self.image_resource_accesses = {}
+        self.surface_texels = {}
         self.buffer_resource_accesses = {}
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -383,6 +398,12 @@ class HipCodeGen(
         self.query_functions_by_name = {
             name: func for name, func in self.query_functions_by_name.items() if name
         }
+        function_names = [
+            getattr(func, "name", None) for func in self.query_collect_functions(node)
+        ]
+        self.overloaded_function_names = {
+            name for name in function_names if name and function_names.count(name) > 1
+        }
         self.reserve_explicit_hip_resource_bindings(node)
 
         self.add_includes()
@@ -416,6 +437,7 @@ class HipCodeGen(
         """Render a CrossGL function or compute entry point as HIP code."""
         saved_variable_types = self.variable_types.copy()
         saved_image_resource_accesses = self.image_resource_accesses.copy()
+        saved_surface_texels = self.surface_texels.copy()
         saved_buffer_resource_accesses = self.buffer_resource_accesses.copy()
         saved_glsl_buffer_block_accesses = self.glsl_buffer_block_accesses.copy()
         saved_glsl_buffer_block_layouts = self.glsl_buffer_block_layouts.copy()
@@ -530,6 +552,7 @@ class HipCodeGen(
         self.current_function_return_type = saved_current_function_return_type
         self.variable_types = saved_variable_types
         self.image_resource_accesses = saved_image_resource_accesses
+        self.surface_texels = saved_surface_texels
         self.buffer_resource_accesses = saved_buffer_resource_accesses
         self.glsl_buffer_block_accesses = saved_glsl_buffer_block_accesses
         self.glsl_buffer_block_layouts = saved_glsl_buffer_block_layouts
@@ -579,7 +602,17 @@ class HipCodeGen(
             declaration = f"{' '.join(qualifiers)} {declaration}"
 
         if initial_value is not None:
-            declaration += f" = {self.visit(initial_value)}"
+            array_initializer = generate_cpp_array_initializer(
+                self, initial_value, var_type
+            )
+            if array_initializer is not None:
+                if array_initializer.strip():
+                    declaration += f" = {array_initializer}"
+                return declaration
+            value = self.visit_in_texel_context(
+                initial_value, self.map_type(var_type) if var_type else None
+            )
+            declaration += f" = {value}"
 
         return declaration
 
@@ -621,7 +654,13 @@ class HipCodeGen(
             left = self.visit(node.left)
         finally:
             self.assignment_lhs_depth -= 1
-        right = self.visit(node.right)
+        right = (
+            self.visit_in_texel_context(
+                node.right, self.expression_result_type(node.left)
+            )
+            if operator == "="
+            else self.visit(node.right)
+        )
         compound_binary_ops = {
             "+=": "+",
             "-=": "-",
@@ -669,7 +708,7 @@ class HipCodeGen(
 
     def hip_half_constructor_expression(self, constructor_type, raw_args, args):
         """Lower CrossGL FP16 constructors to HIP's documented half intrinsics."""
-        if constructor_type in {"f16", "half", "float16"}:
+        if constructor_type in {"f16", "half", "float16", "float16_t"}:
             if not args:
                 return "half{}"
             return f"__float2half({args[0]})"
@@ -723,6 +762,10 @@ class HipCodeGen(
         return super().vector_type_for_components(component_type, component_count)
 
     def generate_resource_call(self, func_name, raw_args, args):
+        handled = self.texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
+
         if func_name in {"textureSize", "imageSize"}:
             return self.generate_dimension_query(func_name, raw_args, args)
 
@@ -763,7 +806,13 @@ class HipCodeGen(
         return None
 
     def array_access_element_type(self, type_name):
-        """Return the element type for HIP arrays and structured buffers."""
+        """Return the element type for HIP arrays and structured buffers.
+
+        A matrix subscript yields its column vector.
+        """
+        column_type = matrix_column_type(type_name)
+        if column_type is not None:
+            return column_type
         array_element_type = super().array_access_element_type(type_name)
         if array_element_type is not None:
             return array_element_type
@@ -872,6 +921,11 @@ class HipCodeGen(
                 return self.function_return_types.get(func_name)
             if func_name in HIP_SCALAR_CONSTRUCTOR_TYPE_ALIASES and len(raw_args) <= 1:
                 return func_name
+            componentwise_type = componentwise_math_result_type(
+                self, func_name, raw_args
+            )
+            if componentwise_type is not None:
+                return componentwise_type
             if func_name in HIP_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,
@@ -967,6 +1021,13 @@ class HipCodeGen(
     def dimension_query_spec(self, type_name):
         """Return HIP-specific resource metadata dimensions before shared specs."""
         base_type = self.resource_base_type(type_name)
+        if sampled_texel_buffer_type(base_type) is not None:
+            return dict(TEXEL_BUFFER_QUERY_SPEC)
+        if isinstance(base_type, str) and base_type.startswith(
+            ("isampler", "usampler")
+        ):
+            # An integer texture has the dimensions of the float texture of its shape.
+            base_type = self.sampled_texture_shape_type(base_type)
         hip_specs = {
             "image1D": (("width",), False, False),
             "iimage1D": (("width",), False, False),

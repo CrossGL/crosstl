@@ -1,8 +1,19 @@
 """CrossGL-to-Rust code generator."""
 
-from ..ast import ArrayNode, EnumNode, FunctionNode, StructNode
+import copy
+import re
+
+from ..ast import (
+    ArrayNode,
+    EnumNode,
+    ExpressionStatementNode,
+    FunctionNode,
+    ReturnNode,
+    StructNode,
+)
 from ..explicit_specializations import explicit_specialization_refusals
 from ..refusals import RustRefusal
+from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..unhandled import UNHANDLED
 from .c_reference_parameters import is_output_parameter
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
@@ -18,6 +29,57 @@ from .rust_exact_lookups import (
 from .rust_expressions import RustExpressionMixin
 from .rust_function_signatures import RustFunctionSignatureMixin
 from .rust_global_declarations import RustGlobalDeclarationMixin
+from .rust_gpu_constant_blocks import lower_rust_gpu_constant_blocks
+from .rust_gpu_constants import rust_integer_constants
+from .rust_gpu_debug_printf import add_rust_debug_printf_feature
+from .rust_gpu_entry_buffers import normalize_rust_gpu_buffers
+from .rust_gpu_geometry import (
+    GEOMETRY_STAGE,
+    plan_rust_geometry_interface,
+    refuse_rust_geometry_entry,
+    rust_geometry_stage_attribute,
+)
+from .rust_gpu_images import (
+    add_rust_gpu_image_imports,
+    formatless_image_type,
+    prepare_rust_gpu_images,
+    rust_gpu_image_result_type,
+)
+from .rust_gpu_interface import RUST_GPU_PRELUDE
+from .rust_gpu_math_calls import rust_gpu_math_result_type
+from .rust_gpu_mesh import (
+    MESH_STAGES,
+    lower_rust_mesh_stages,
+    rust_mesh_stage_attribute,
+)
+from .rust_gpu_ray_queries import (
+    add_rust_gpu_ray_query_imports,
+    prepare_rust_gpu_ray_queries,
+)
+from .rust_gpu_ray_stages import (
+    RAY_STAGES,
+    lower_rust_ray_stages,
+    rust_ray_stage_attribute,
+)
+from .rust_gpu_slice_length import RustGpuSliceLengthMixin
+from .rust_gpu_spec_constants import spec_constant_infos
+from .rust_gpu_spelling import glam_spelling
+from .rust_gpu_stage_io import GRAPHICS_STAGES, RustGpuStageIoMixin
+from .rust_gpu_storage import PADDED_ELEMENTS, RustGpuPaddedSliceMixin
+from .rust_gpu_subgroups import rewrite_rust_gpu_lane_queries
+from .rust_gpu_subset import (
+    program_stage_names,
+    refuse_host_only_rust,
+    refuse_outside_rust_gpu_subset,
+)
+from .rust_gpu_tessellation import (
+    TESSELLATION_STAGES,
+    lower_rust_tessellation_program,
+    plan_rust_tessellation_interface,
+    refuse_rust_tessellation_entry,
+    rust_tessellation_stage_attribute,
+)
+from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
 from .rust_memory_atomics import rust_memory_atomic_result_type
 from .rust_narrow_integers import RUST_EXACT_WIDTH_INTEGER_TYPES
@@ -32,6 +94,7 @@ from .rust_result_types import RustResultTypeMixin
 from .rust_return_values import RustReturnValueMixin
 from .rust_stage_contracts import RustStageContractMixin
 from .rust_statements import RustStatementMixin
+from .rust_switch_lowering import RustSwitchLoweringMixin
 from .rust_tables import (
     RUST_FUNCTION_MAP,
     RUST_SEMANTIC_MAP,
@@ -40,8 +103,19 @@ from .rust_tables import (
 )
 from .rust_type_definitions import RustTypeDefinitionMixin
 from .rust_values import RustValueMixin
+from .rust_vector_elements import RustVectorElementMixin
+from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_utils import is_fragment_output_parameter, normalize_stage_name
+
+
+def tail_expression_as_return(statements):
+    """``statements`` with a trailing tail expression (``value`` without ``;``) written as ``return value;``."""
+    statements = list(statements or [])
+    if statements and isinstance(statements[-1], ExpressionStatementNode):
+        if getattr(statements[-1], "is_tail_expression", False):
+            statements[-1] = ReturnNode(statements[-1].expression)
+    return statements
 
 
 class RustCodeGen(
@@ -51,6 +125,7 @@ class RustCodeGen(
     RustGlobalDeclarationMixin,
     RustFunctionSignatureMixin,
     RustStatementMixin,
+    RustSwitchLoweringMixin,
     RustMatchMixin,
     RustReturnValueMixin,
     RustOperatorMixin,
@@ -61,10 +136,15 @@ class RustCodeGen(
     RustResultTypeMixin,
     RustResourceAttributeMixin,
     RustOutputParameterMixin,
+    RustGpuPaddedSliceMixin,
+    RustGpuSliceLengthMixin,
+    RustGpuStageIoMixin,
     LoweringRefusalMixin,
     RustBuiltinResultTypeMixin,
+    RustWorkgroupReferenceMixin,
+    RustVectorElementMixin,
 ):
-    """Emit Rust-like GPU shader source from the shared CrossGL AST."""
+    """Emit rust-gpu shader crates from the shared CrossGL AST."""
 
     LOWERING_REFUSAL_TYPE = RustLoweringRefused
 
@@ -286,12 +366,21 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_emitted_binding_cursors = {}
+        self.rust_used_emitted_bindings = set()
+        self.rust_emitted_binding_by_node = {}
         self.rust_resource_binding_infos = {}
         self.rust_entry_resource_params_by_function_id = {}
         self.rust_promoted_resource_node_ids = set()
         self.rust_referenced_names = frozenset()
         self.rust_resource_capture_params = {}
+        self.rust_spec_constant_infos = {}
         self.rust_entry_resource_infos = {}
+        self.rust_stage_values = {}
+        self.rust_geometry_modes = []
+        self.rust_ray_modes = {}
+        self.rust_tessellation_modes = {}
+        self.rust_mesh_modes = {}
         self.struct_member_types = {}
         self.struct_member_semantics = {}
         self.struct_generic_params = {}
@@ -302,6 +391,9 @@ class RustCodeGen(
         self.current_shader_type = None
         self.do_while_contexts = []
         self.for_contexts = []
+        self.switch_contexts = []
+        self.loop_labels = []
+        self.loop_label_counter = 0
         self.loop_depth = 0
         self.do_while_counter = 0
         self.user_function_names = set()
@@ -322,7 +414,6 @@ class RustCodeGen(
         self.non_copy_type_names = set()
         self.current_mutated_names = set()
         self.required_generic_math_traits = set()
-        self.required_mesh_helpers = set()
         self.swizzle_temp_counter = 0
         self.vector_arg_temp_counter = 0
         self.matrix_arg_temp_counter = 0
@@ -345,13 +436,38 @@ class RustCodeGen(
         # Rust GPU images are separate from their samplers: a separate CrossGL texture is the same image.
         refuse_cooperative_matrices(ast, label="Rust", target="rust")
         refuse_precise_evaluation(ast, label="Rust", target="rust")
+        if program_stage_names(ast) & (MESH_STAGES | set(RAY_STAGES)):
+            # The mesh and ray tracing lowerings rewrite the entry points they write (rust_gpu_mesh,
+            # rust_gpu_ray_stages), so they work on a copy.
+            ast = copy.deepcopy(ast)
+        # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
+        ast = lower_rust_tessellation_program(ast)
         ast = canonicalize_separate_textures(ast)
-        return self.refusals.run(self.generate_program, ast)
+        rewrite_rust_gpu_lane_queries(ast)
+        self.rust_current_program = ast
+        code = self.refusals.run(self.generate_program, ast)
+        return glam_spelling(type_negative_literal_casts(code))
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
         self.validate_supported_stage_types(ast)
+        # rust-gpu binds a byte-address buffer as the slice of 32-bit words it is (spirv-std's
+        # ByteAddressableBuffer views the same slice), so its accesses become word accesses.
+        ast = lower_byte_address_buffers(ast, self.refuse_lowering)
+        normalize_rust_gpu_buffers(self, ast)
+        ast = prepare_rust_gpu_images(self, ast)
+        lower_rust_gpu_constant_blocks(self, ast)
+        prepare_rust_gpu_ray_queries(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
+        self.rust_referenced_names = referenced_identifier_names(ast)
+        self.struct_member_types = {}
+        self.collect_rust_gpu_struct_nodes(ast)
+        self.rust_stage_values = {}
+        plan_rust_geometry_interface(self, ast, self.rust_gpu_program_stages)
+        plan_rust_tessellation_interface(self, ast, self.rust_gpu_program_stages)
+        lower_rust_mesh_stages(self, ast)
+        lower_rust_ray_stages(self, ast)
+        refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
         self.local_variable_names = set()
         self.lazy_static_names = set()
@@ -359,12 +475,16 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_emitted_binding_cursors = {}
+        self.rust_used_emitted_bindings = set()
+        self.rust_emitted_binding_by_node = {}
         self.rust_resource_binding_infos = {}
         self.rust_entry_resource_params_by_function_id = {}
         self.rust_promoted_resource_node_ids = set()
         self.struct_member_types = {}
         self.struct_member_semantics = {}
         self.struct_generic_params = {}
+        self.rust_spec_constant_infos = spec_constant_infos(self, ast)
         self.static_variable_names = self.collect_static_variable_names(ast)
         self.static_symbol_names = self.build_static_symbol_names(
             self.static_variable_names
@@ -373,6 +493,9 @@ class RustCodeGen(
         self.current_return_type = None
         self.do_while_contexts = []
         self.for_contexts = []
+        self.switch_contexts = []
+        self.loop_labels = []
+        self.loop_label_counter = 0
         self.loop_depth = 0
         self.do_while_counter = 0
         self.user_function_names = self.collect_user_function_names(ast)
@@ -394,9 +517,9 @@ class RustCodeGen(
         self.enum_nodes_by_name = self.collect_enum_nodes_by_name(ast)
         self.non_copy_type_names = self.collect_non_copy_type_names(ast)
         self.register_constant_types(ast)
+        self.rust_integer_constant_values = rust_integer_constants(ast)
         self.current_mutated_names = set()
         self.required_generic_math_traits = set()
-        self.required_mesh_helpers = set()
         self.swizzle_temp_counter = 0
         self.vector_arg_temp_counter = 0
         self.matrix_arg_temp_counter = 0
@@ -427,13 +550,7 @@ class RustCodeGen(
             name: list(params)
             for name, params in self.rust_resource_capture_params.items()
         }
-        code = "// Generated Rust GPU Shader Code\n"
-        code += "use gpu::*;\n"
-        code += "use math::*;\n\n"
-        if self.has_geometry_stage(ast):
-            code += self.generate_rust_geometry_stream_helpers()
-        if self.has_tessellation_stage(ast):
-            code += self.generate_rust_tessellation_patch_helpers()
+        code = RUST_GPU_PRELUDE
 
         structs = getattr(ast, "structs", [])
         for node in structs:
@@ -450,7 +567,12 @@ class RustCodeGen(
         emitted_static_names = set()
         global_vars = getattr(ast, "global_variables", [])
         for node in global_vars:
-            if self.is_promoted_rust_entry_resource(node):
+            if self.is_rust_gpu_interface_declaration(node):
+                self.register_variable_type(
+                    node.name, self.rust_variable_source_type(node), scope="static"
+                )
+                emitted_static_names.add(node.name)
+            elif self.is_promoted_rust_entry_resource(node):
                 var_type = self.rust_variable_source_type(node)
                 self.register_glsl_buffer_block_metadata(node)
                 self.register_variable_type(node.name, var_type, scope="static")
@@ -535,6 +657,8 @@ class RustCodeGen(
                 for variable in getattr(stage, "local_variables", []) or []:
                     if self.is_rust_shared_variable(variable):
                         continue
+                    if variable.name in self.rust_spec_constant_infos:
+                        continue
                     self.register_variable_type(
                         variable.name,
                         self.get_variable_type(variable),
@@ -542,7 +666,9 @@ class RustCodeGen(
                     )
                     if variable.name in emitted_static_names:
                         continue
-                    if self.is_promoted_rust_entry_resource(variable):
+                    if self.is_rust_gpu_interface_declaration(variable):
+                        pass
+                    elif self.is_promoted_rust_entry_resource(variable):
                         var_type = self.rust_variable_source_type(variable)
                         self.register_glsl_buffer_block_metadata(variable)
                         code += self.rust_resource_metadata_comment(variable, var_type)
@@ -587,83 +713,14 @@ class RustCodeGen(
 
                 self.variable_types = saved_variable_types
 
-        code += self.generate_required_rust_mesh_helpers()
         code += self.generate_required_generic_math_traits()
-        return code
-
-    def generate_rust_mesh_stage_comments(
-        self, func, parameters, shader_type, stage_node=None
-    ):
-        lines = [f"// CrossGL mesh/task stage: stage={shader_type}\n"]
-        numthreads = self.rust_mesh_stage_numthreads(func, shader_type)
-        if numthreads is not None:
-            lines.append(f"// CrossGL mesh/task numthreads: {', '.join(numthreads)}\n")
-        local_size = self.rust_mesh_stage_layout_local_size(stage_node, shader_type)
-        if local_size is not None:
-            lines.append(f"// CrossGL mesh/task local size: {', '.join(local_size)}\n")
-
-        if shader_type == "mesh":
-            topology = self.rust_mesh_output_topology(func, shader_type, required=True)
-            lines.append(f"// CrossGL mesh output topology: {topology}\n")
-        max_vertices = self.rust_mesh_stage_positive_attribute(
-            func, shader_type, "maxvertices", "max_vertices"
-        )
-        if max_vertices is not None:
-            lines.append(f"// CrossGL mesh max vertices: {max_vertices}\n")
-        max_primitives = self.rust_mesh_stage_positive_attribute(
-            func, shader_type, "maxprimitives", "max_primitives"
-        )
-        if max_primitives is not None:
-            lines.append(f"// CrossGL mesh max primitives: {max_primitives}\n")
-
-        role_comments = self.generate_rust_mesh_parameter_role_comments(
-            self.rust_mesh_param_infos(parameters)
-        )
-        if role_comments:
-            lines.append(role_comments)
-        return "".join(lines)
-
-    def generate_rust_mesh_op_expression(self, expr):
-        operation = getattr(expr, "operation", "mesh intrinsic")
-        arguments = list(getattr(expr, "arguments", []) or [])
-        stage_name = self.current_shader_type
-        self.validate_rust_mesh_op_stage(operation, stage_name)
-        self.validate_rust_mesh_op_arguments(operation, arguments, stage_name)
-
-        args = [self.generate_expression(argument) for argument in arguments]
-        if operation == "SetMeshOutputCounts":
-            self.required_mesh_helpers.add("set_mesh_output_counts")
-            return f"_crossgl_set_mesh_output_counts({', '.join(args)})"
-        if operation == "DispatchMesh":
-            self.required_mesh_helpers.add("dispatch_mesh")
-            if len(args) == 3:
-                return f"_crossgl_dispatch_mesh_without_payload({', '.join(args)})"
-            return f"_crossgl_dispatch_mesh({', '.join(args)})"
-
-        raise RustRefusal(f"Unsupported Rust mesh intrinsic {operation}")
-
-    def generate_required_rust_mesh_helpers(self):
-        if not self.required_mesh_helpers:
-            return ""
-        code = "// CrossGL mesh/task placeholders\n"
-        if "set_mesh_output_counts" in self.required_mesh_helpers:
-            code += (
-                "pub fn _crossgl_set_mesh_output_counts("
-                "vertices: u32, primitives: u32) {\n"
-                "    let _ = (vertices, primitives);\n"
-                "}\n\n"
-            )
-        if "dispatch_mesh" in self.required_mesh_helpers:
-            code += (
-                "pub fn _crossgl_dispatch_mesh<T>("
-                "x: u32, y: u32, z: u32, payload: T) {\n"
-                "    let _ = (x, y, z, payload);\n"
-                "}\n\n"
-                "pub fn _crossgl_dispatch_mesh_without_payload("
-                "x: u32, y: u32, z: u32) {\n"
-                "    let _ = (x, y, z);\n"
-                "}\n\n"
-            )
+        refuse_host_only_rust(self, code)
+        code = add_rust_gpu_image_imports(code)
+        code = add_rust_gpu_ray_query_imports(code)
+        code = add_rust_debug_printf_feature(code)
+        if re.search(r"\bf16\b", code):
+            # f16 is a nightly primitive type, which rust-gpu's toolchain enables per crate.
+            code = code.replace("#![no_std]\n", "#![no_std]\n#![feature(f16)]\n", 1)
         return code
 
     def rust_stage_attribute_arguments(self, func, attribute_name):
@@ -720,7 +777,9 @@ class RustCodeGen(
         saved_function_generic_constraints = self.current_function_generic_constraints
         saved_mutated_names = self.current_mutated_names
         saved_output_parameters = self.current_rust_output_parameters
+        saved_stage_outputs = self.current_rust_stage_outputs
         self.current_rust_output_parameters = []
+        self.current_rust_stage_outputs = []
         self.current_generic_param_names = set(self.generic_param_names(func))
         self.current_shader_type = shader_type
         param_list = list(getattr(func, "parameters", getattr(func, "params", [])))
@@ -747,6 +806,10 @@ class RustCodeGen(
         self.current_mutated_names = self.collect_mutated_binding_names(
             getattr(func, "body", None)
         )
+        saved_workgroup_references = self.bind_rust_workgroup_references(
+            [p.name for p in param_list]
+            + [info["node"].name for info in promoted_resource_params]
+        )
 
         inferred_constraints = self.combined_function_generic_constraints(func)
         self.current_function_generic_constraints = inferred_constraints
@@ -771,16 +834,31 @@ class RustCodeGen(
         if fragment_output_info is not None:
             output_param = fragment_output_info[0]
             param_list = [param for param in param_list if param is not output_param]
-        if shader_type == "geometry":
-            self.validate_rust_geometry_stage(func, param_list)
-        if shader_type in {"tessellation_control", "tessellation_evaluation"}:
-            self.validate_rust_tessellation_stage(func, param_list, shader_type)
-        if shader_type in self.rust_mesh_stage_names():
+        if shader_type == GEOMETRY_STAGE:
+            if param_list and not getattr(stage_node, "layout_qualifiers", None):
+                # HLSL's form: its primitive and stream contracts are checked before the form is refused.
+                self.validate_rust_geometry_stage(func, param_list)
+            refuse_rust_geometry_entry(self, func, param_list, return_type)
+        if shader_type in TESSELLATION_STAGES:
+            refuse_rust_tessellation_entry(self, func, param_list, return_type)
+        if shader_type in self.rust_mesh_stage_names() and (
+            id(func) not in self.rust_mesh_modes
+        ):
             self.validate_rust_mesh_stage(func, param_list, shader_type, stage_node)
         self.validate_rust_return_semantic(shader_type, return_type, return_semantic)
         self.validate_rust_struct_return_semantics(shader_type, return_type)
         self.validate_rust_stage_parameter_semantics(shader_type, param_list)
 
+        stage_interface = None
+        if shader_type in GRAPHICS_STAGES:
+            stage_interface = self.plan_rust_gpu_stage_interface(
+                func, shader_type, param_list, return_type, return_semantic, stage_node
+            )
+            self.current_rust_stage_outputs = stage_interface.outputs
+        elif shader_type == "compute":
+            stage_interface = self.plan_rust_gpu_compute_interface(
+                func, param_list, return_type
+            )
         param_types = [self.function_parameter_type(p) for p in param_list]
         reference_lifetime = self.function_reference_return_lifetime(
             func,
@@ -792,7 +870,12 @@ class RustCodeGen(
         local_alias_declarations = []
         emitted_param_names = set()
         parameter_names = [p.name for p in param_list if getattr(p, "name", None)]
-        for p, param_type in zip(param_list, param_types):
+        if stage_interface is not None:
+            params.extend(stage_interface.params)
+            local_alias_declarations.extend(stage_interface.prologue)
+        for p, param_type in zip(
+            param_list if stage_interface is None else [], param_types
+        ):
             self.register_glsl_buffer_block_metadata(p)
             source_param_name = p.name
             semantic = self.node_semantic(p)
@@ -842,42 +925,37 @@ class RustCodeGen(
                 f"{self.map_function_parameter_type_with_lifetime(param_type, reference_lifetime)}"
             )
             emitted_param_names.add(param_name)
-        params.extend(
-            self.generate_rust_resource_parameter(info)
-            for info in promoted_resource_params
-        )
+        for info in promoted_resource_params:
+            params.append(self.generate_rust_resource_parameter(info))
+            local = self.rust_resource_parameter_local(info)
+            if local is not None:
+                local_alias_declarations.append(local)
 
         params_str = ", ".join(params) if params else ""
+        self.retype_rust_workgroup_references()
 
-        if shader_type == "vertex":
-            code += self.generate_rust_stage_attribute("vertex_shader")
-        elif shader_type == "fragment":
-            code += self.generate_rust_stage_attribute("fragment_shader")
+        if shader_type in GRAPHICS_STAGES:
+            code += self.rust_gpu_stage_attribute(shader_type, stage_interface)
         elif shader_type == "compute":
-            code += self.generate_rust_compute_stage_attribute(func)
-        elif shader_type == "geometry":
-            code += self.generate_rust_geometry_stage_comments(func, param_list)
-        elif shader_type in {"tessellation_control", "tessellation_evaluation"}:
-            code += self.generate_rust_tessellation_stage_comments(
-                func,
-                param_list,
-                shader_type,
-            )
-        elif shader_type in self.rust_mesh_stage_names():
-            code += f"// CrossGL shader stage: {shader_type}\n"
-            code += self.generate_rust_mesh_stage_comments(
-                func, param_list, shader_type, stage_node
-            )
+            code += self.generate_rust_compute_stage_attribute(func, stage_node)
+        elif shader_type == GEOMETRY_STAGE:
+            code += rust_geometry_stage_attribute(self)
+        elif shader_type in TESSELLATION_STAGES:
+            code += rust_tessellation_stage_attribute(self, shader_type)
+        elif id(func) in self.rust_mesh_modes:
+            code += rust_mesh_stage_attribute(self, func)
+        elif id(func) in self.rust_ray_modes:
+            code += rust_ray_stage_attribute(self, func)
         elif shader_type in self.rust_ray_stage_names():
             code += (
                 "// CrossGL ray stage: "
                 f"{self.rust_ray_stage_metadata_name(shader_type)}\n"
             )
-        if return_semantic:
+        if return_semantic and stage_interface is None:
             code += (
                 f"// CrossGL return semantic: {self.map_semantic(return_semantic)}\n"
             )
-        if shader_type:
+        if shader_type and stage_interface is None:
             for param in param_list:
                 param_semantic = self.node_semantic(param)
                 if param_semantic:
@@ -892,14 +970,21 @@ class RustCodeGen(
             lifetime=reference_lifetime,
         )
         emitted_name = self.rust_identifier(function_name or func.name)
+        emitted_return_type = (
+            "()"
+            if stage_interface is not None
+            else self.map_type_with_lifetime(return_type, reference_lifetime)
+        )
         code += (
             f"pub fn {emitted_name}{generic_params}({params_str}) "
-            f"-> {self.map_type_with_lifetime(return_type, reference_lifetime)} {{\n"
+            f"-> {emitted_return_type} {{\n"
         )
 
         if stage_node is not None:
             for variable in getattr(stage_node, "local_variables", []) or []:
-                if self.is_rust_shared_variable(variable):
+                if self.is_rust_shared_variable(
+                    variable
+                ) and not self.is_promoted_rust_entry_resource(variable):
                     code += self.generate_statement(variable, indent + 1)
         for declaration in local_alias_declarations:
             code += "    " * (indent + 1) + declaration + "\n"
@@ -921,12 +1006,13 @@ class RustCodeGen(
             )
         if hasattr(body, "statements"):
             body_statements = body.statements
-            for stmt in body.statements:
-                code += self.generate_statement(stmt, indent + 1)
         elif isinstance(body, list):
             body_statements = body
-            for stmt in body:
-                code += self.generate_statement(stmt, indent + 1)
+        if self.current_rust_stage_outputs:
+            # The entry's result goes to output parameters, so a trailing value expression is its return.
+            body_statements = tail_expression_as_return(body_statements)
+        for stmt in body_statements:
+            code += self.generate_statement(stmt, indent + 1)
         if self.current_rust_output_parameters and not self.statement_body_terminates(
             body_statements
         ):
@@ -935,10 +1021,13 @@ class RustCodeGen(
             body_statements
         ):
             output_param = fragment_output_info[0]
-            code += (
-                "  " * (indent + 1)
-                + f"return {self.rust_identifier(getattr(output_param, 'name', None))};\n"
-            )
+            output_name = self.rust_identifier(getattr(output_param, "name", None))
+            if stage_interface is not None:
+                code += self.generate_rust_stage_output_return(
+                    "  " * (indent + 1), output_name
+                )
+            else:
+                code += "  " * (indent + 1) + f"return {output_name};\n"
 
         code += "  " * indent + "}\n\n"
         self.variable_types = saved_variable_types
@@ -951,6 +1040,8 @@ class RustCodeGen(
         self.current_function_generic_constraints = saved_function_generic_constraints
         self.current_mutated_names = saved_mutated_names
         self.current_rust_output_parameters = saved_output_parameters
+        self.current_rust_stage_outputs = saved_stage_outputs
+        self.restore_rust_workgroup_references(saved_workgroup_references)
         return code
 
     def is_function_prototype(self, func):
@@ -965,6 +1056,12 @@ class RustCodeGen(
             atomic_type = rust_memory_atomic_result_type(self, func_name, arguments)
             if atomic_type is not None:
                 return atomic_type
+            math_type = rust_gpu_math_result_type(self, func_name, arguments)
+            if math_type is not None:
+                return math_type
+            image_type = rust_gpu_image_result_type(self, func_name, arguments)
+            if image_type is not None:
+                return image_type
 
         mapped_name = self.mapped_function_name(func_name, len(arguments), arguments)
         arg_types = [self.expression_result_type(arg) for arg in arguments]
@@ -1070,11 +1167,28 @@ class RustCodeGen(
         if mapped_type is not None:
             return self.qualify_colliding_runtime_type(mapped_type)
 
+        image_type = formatless_image_type(vtype_str)
+        if image_type is not None:
+            # rust_gpu_images spells a storage image's format into its type.
+            return self.map_type(image_type)
+
         generic_type = self.map_generic_type_string(vtype_str)
         if generic_type is not None:
             return generic_type
 
-        return vtype_str
+        return self.rust_type_identifier(vtype_str)
+
+    def rust_type_identifier(self, name):
+        """A user type name; a Rust keyword (``type``, ``match``) is written as a raw identifier ``r#type``."""
+        name = str(name)
+        if name in self.rust_reserved_identifiers() and name not in {
+            "self",
+            "Self",
+            "super",
+            "crate",
+        }:
+            return f"r#{name}"
+        return name
 
     def map_type_with_lifetime(self, vtype, lifetime):
         if lifetime is None:
@@ -1118,6 +1232,20 @@ class RustCodeGen(
         type_name = str(type_name).strip()
         if type_name in {"str", "string"}:
             return "str"
+        if type_name.endswith("[]") and type_name.count("[") == 1:
+            # A reference to an unsized array is a slice: a storage buffer's runtime array, whose 3-vectors take
+            # 4-vector slots (rust_gpu_storage).
+            element = type_name[:-2].strip()
+            padded = PADDED_ELEMENTS.get(element)
+            if padded is not None:
+                return f"[{padded[0]}]"
+            if self.normalize_scalar_type(element) == "bool" or element.startswith(
+                "bvec"
+            ):
+                raise RustRefusal(
+                    "resource: a storage buffer of bool has no SPIR-V layout; rust-gpu cannot bind one"
+                )
+            return f"[{self.map_type(element)}]"
         return self.map_type(type_name)
 
     def map_function_pointer_type(self, type_name):

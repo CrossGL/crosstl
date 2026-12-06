@@ -8,13 +8,18 @@ you can tell before a local run which rows it will report as untested.
 
 ``run --pairs REPORT`` measures the translation matrix (:mod:`.pairs`) instead of rows: the cells that the rows of
 ``REPORT``, a merged report, define, for each ``--backend`` as the target. ``merge`` adds such reports' cells to the
-rows.
+rows. ``publish --previous`` keeps the previously published matrix when the report has none, and ``publish --matrix``
+puts a report's matrix in place of the one another report holds, so that a nightly run that finishes after a push
+published newer rows still publishes the matrix it measured. ``matrix-due REPORT`` prints ``due=true`` when the
+matrix the published ``REPORT`` carries is old enough that a run should measure it again (:func:`.pairs.due`).
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import functools
+import json
 import re
 import sys
 from pathlib import Path
@@ -25,12 +30,14 @@ from . import (
     features,
     github,
     issues,
+    linking,
     lowering,
     pairs,
     publish,
     report,
     runner,
     spirv_input,
+    tint,
     validators,
 )
 from .model import DIRECTIONS
@@ -78,7 +85,19 @@ def _parser() -> argparse.ArgumentParser:
         "--execute",
         action="store_true",
         help="also run supported compute probes on the conformance harness's runtimes and compare them with the "
-        "native probe",
+        "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
+    )
+    run.add_argument(
+        "--runtimes",
+        default="available",
+        help="with --execute, the conformance harness's runtimes to run probes on: available (the default), or a "
+        "comma-separated list of runtime ids, each of which must then be available",
+    )
+    run.add_argument(
+        "--execution-only",
+        action="store_true",
+        help="with --execute, write a report that merge reads only for its execution verdicts, which it adds to the "
+        "rows another report measures",
     )
     run.add_argument(
         "--strict",
@@ -101,6 +120,18 @@ def _parser() -> argparse.ArgumentParser:
     publishing.add_argument("--output-dir", type=Path, required=True)
     publishing.add_argument(
         "--history", type=Path, help="the previously published history.csv, if any"
+    )
+    carried = publishing.add_mutually_exclusive_group()
+    carried.add_argument(
+        "--previous",
+        type=Path,
+        help="the previously published coverage.json, if any, whose translation matrix a report without one keeps",
+    )
+    carried.add_argument(
+        "--matrix",
+        type=Path,
+        help="a report whose translation matrix replaces the report's own, such as a nightly run's when a push "
+        "published newer rows before it finished",
     )
     publishing.add_argument("--repository", default="CrossGL/crosstl")
     reconciling = commands.add_parser(
@@ -134,6 +165,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     comparing.add_argument(
         "--head", help="the head commit of the pull request the report measured"
+    )
+    dueing = commands.add_parser(
+        "matrix-due",
+        help="print due=true when the published translation matrix is old enough to measure again, else due=false",
+    )
+    dueing.add_argument(
+        "published", type=Path, help="the coverage branch's coverage.json"
+    )
+    dueing.add_argument(
+        "--max-age-hours",
+        type=float,
+        default=pairs.MAX_AGE.total_seconds() / 3600,
+        help="default: %(default)g",
     )
     commands.add_parser(
         "tools", help="list each language's reference tool and the version found"
@@ -181,6 +225,11 @@ def _run_pairs(args: argparse.Namespace) -> int:
         results, used = execution.run(results)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} translations on {', '.join(used) or 'no runtime'}")
+        unlowered = execution.unlowered(results)
+        if unlowered:
+            print(
+                f"compile-only here, a compiler that lowers an end to SPIR-V is missing: {', '.join(unlowered)}"
+            )
         idle = execution.idle(results)
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
@@ -201,6 +250,12 @@ def _run_pairs(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.execution_only and not args.execute:
+        print("error: --execution-only needs --execute", file=sys.stderr)
+        return 2
+    if args.pairs and args.execution_only:
+        print("error: --execution-only measures rows, not --pairs", file=sys.stderr)
+        return 2
     if args.pairs:
         return _run_pairs(args)
     languages = args.backend or LANGUAGES
@@ -213,6 +268,8 @@ def _run(args: argparse.Namespace) -> int:
         f"{language} lowering to SPIR-V ({', '.join(_lowering_gaps(language))})"
         for language in languages
         if language in lowering.SPIRV_COMPILERS and not lowering.can_lower(language)
+        # An execution-only run judges no static verdict, so it needs no SPIR-V where it runs a language natively.
+        and not (args.execution_only and language in execution.SUFFIXES)
     ]
     # Slang functions SPIR-V lacks compile for HLSL or CUDA, which DXC or nvcc then checks.
     if "slang" in languages:
@@ -221,9 +278,12 @@ def _run(args: argparse.Namespace) -> int:
             for target, tool in validators.SLANG_SOURCE_TARGETS.items()
             if not validators.command(tool)
         ]
-    # HLSL features that need shader model 6.10 are checked by DXC's Shader Model 6.10 preview.
-    if "hlsl" in languages and not validators.available(
-        "hlsl", validators.HLSL_PREVIEW
+    # HLSL features that need shader model 6.10 are checked by DXC's Shader Model 6.10 preview. An execution-only
+    # run gives no static verdict, and the runtimes compile with the pinned DXC, so it does not need the preview.
+    if (
+        "hlsl" in languages
+        and not args.execution_only
+        and not validators.available("hlsl", validators.HLSL_PREVIEW)
     ):
         missing.append("hlsl for shader model 6.10 (dxc-preview)")
     # SPIR-V input probes are lowered from GLSL, and from HLSL or Slang for the constructs GLSL cannot spell.
@@ -253,14 +313,31 @@ def _run(args: argparse.Namespace) -> int:
             jobs += [(feature, direction, language) for feature in feature_list]
     results = runner.run(jobs, args.jobs or None, keep=args.keep)
     if args.execute:
-        results, used = execution.run(results)
+        results, used = execution.run(results, args.runtimes)
         executed = sum(1 for r in results if r.runtime)
         print(f"executed {executed} probes on {', '.join(used) or 'no runtime'}")
         idle = execution.idle(results)
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
-    data = report.build(results, languages, directions, execute=args.execute)
+        # An execution-only report is read only for its runtimes' verdicts, so it links nothing.
+        if not args.execution_only:
+            results, contexts, unlinked = linking.run(results)
+            linked = sum(1 for r in results if r.linked)
+            print(f"linked {linked} probes in {', '.join(contexts) or 'no context'}")
+            if args.strict and unlinked:
+                print(
+                    f"error: no OpenGL context to link the {', '.join(unlinked)} probes in",
+                    file=sys.stderr,
+                )
+                return 2
+    data = report.build(
+        results,
+        languages,
+        directions,
+        execute=args.execute,
+        execution_only=args.execution_only,
+    )
     report.write(data, args.output)
     print(report.summary(data))
     if args.feature:
@@ -277,7 +354,9 @@ def _run(args: argparse.Namespace) -> int:
 
 def _merge(args: argparse.Namespace) -> int:
     try:
-        data = report.merge([report.load(path) for path in args.reports])
+        data = pairs.reconcile(
+            report.merge([report.load(path) for path in args.reports])
+        )
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
@@ -292,6 +371,19 @@ def _publish(args: argparse.Namespace) -> int:
     if args.history and args.history.is_file():
         previous = args.history.read_text(encoding="utf-8")
     data = report.load(args.report)
+    if args.matrix:
+        measured = report.load(args.matrix)
+        if not measured.get("pairs"):
+            print(f"error: {args.matrix} has no translation matrix", file=sys.stderr)
+            return 2
+        rows = {k: v for k, v in data.items() if k not in ("pairs", "matrix")}
+        data = pairs.reconcile(rows, measured)
+    elif args.previous and args.previous.is_file():
+        try:
+            data = pairs.reconcile(data, report.load(args.previous))
+        except (OSError, ValueError, KeyError) as error:
+            # Losing the carried matrix for one run is better than not publishing the rows.
+            print(f"warning: cannot read {args.previous}: {error}", file=sys.stderr)
     try:
         paths = publish.write_site(data, args.output_dir, previous, args.repository)
     except ValueError as error:
@@ -324,6 +416,8 @@ def _how_to_install(tool: str) -> str:
     variable = "CROSSTL_COVERAGE_" + re.sub(r"\W", "_", tool).upper()
     if tool == "rust-gpu":
         return f"set {variable} to a built rust-gpu checkout, see tools/coverage/rustgpu.py"
+    if tool == "tint":
+        return f"put node on PATH and set {tint.VARIABLE} to the webgpu package, see tools/coverage/tint.py"
     return f"put {tool} on PATH or set {variable}"
 
 
@@ -342,7 +436,7 @@ def _tools() -> int:
         if validators.available(language):
             found = validators.version(tool) or "yes, no version reported"
         else:
-            found = "no: " + _how_to_install(tool)
+            found = "no: " + _how_to_install(validators.missing(language) or tool)
         rows.append((language, directions, tool, found))
     widths = [max(len(row[column]) for row in rows) for column in range(3)]
     for row in rows:
@@ -362,6 +456,21 @@ def _tools() -> int:
     return 0
 
 
+def _matrix_due(args: argparse.Namespace) -> int:
+    # Only the stamp and whether there are cells matter, so the feature files the report names are not read.
+    published = json.loads(args.published.read_text(encoding="utf-8"))
+    stamp = published.get("matrix") or {}
+    now = datetime.datetime.now(datetime.UTC)
+    due = pairs.due(published, now, datetime.timedelta(hours=args.max_age_hours))
+    measured = stamp.get("date") or "never"
+    print(
+        f"The published translation matrix was measured {measured}; the limit is {args.max_age_hours:g} hours.",
+        file=sys.stderr,
+    )
+    print(f"due={'true' if due else 'false'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -375,6 +484,8 @@ def main(argv: list[str] | None = None) -> int:
             return _issues(args)
         if args.command == "tools":
             return _tools()
+        if args.command == "matrix-due":
+            return _matrix_due(args)
         if args.command == "compare":
             published, current = (
                 report.load(path) for path in (args.published, args.report)

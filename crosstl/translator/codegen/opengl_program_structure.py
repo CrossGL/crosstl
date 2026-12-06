@@ -68,13 +68,17 @@ from .generic_struct_utils import (
     generic_struct_specialized_fields,
     generic_struct_specialized_type_name,
 )
+from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spellings
+from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
 from .glsl_float_atomic_storage import FloatAtomicStorage
 from .glsl_refusals import stageless_entry_refusal_reason
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
 from .glsl_tessellation_modes import program_control_sources
+from .glsl_untyped_globals import infer_untyped_global_types
 from .glsl_view_index import lower_view_index
+from .glsl_vulkan_binding_classes import with_distinct_vulkan_bindings
 from .loop_induction import (
     checked_induction_value,
     init_less_counter_loops,
@@ -82,6 +86,7 @@ from .loop_induction import (
     offset_counter_loop_terminates,
     subgroup_strided_trips,
 )
+from .metal_typed_buffers import lower_metal_typed_buffers
 from .opengl_values import (
     OpenGLSoftwareSubgroupError,
     OpenGLSubgroupWidthError,
@@ -147,7 +152,11 @@ class OpenGLProgramStructureMixin:
 
         fresh = init_less_counter_loops(entry_function, self.walk_ast, writes)
         self.glsl_software_subgroup_fresh_counter_loops = set(fresh)
-        loops = any_start_counter_loops(entry_function, self.walk_ast, writes)
+        # The flow analysis visits the entry in order, so it also tracks
+        # counters assigned outside every loop.
+        loops = any_start_counter_loops(
+            entry_function, self.walk_ast, writes, tracked_writes=True
+        )
         loops.update(fresh)
         return loops
 
@@ -264,12 +273,32 @@ class OpenGLProgramStructureMixin:
                 or any_start_counter_loop_terminates(
                     type_name, offset, stops, step, operator
                 )
+                or self.glsl_wrapping_offset_counter_loop_terminates(
+                    type_name, offset, stops, step, operator
+                )
             )
             or wrapping_counter_loop_uniform(type_name, offset, step, operator)
         ):
             return False
         return self.glsl_software_subgroup_loop_controls_preserved(
             node, {name} | bound_names | offset_names | stride_names
+        )
+
+    def glsl_wrapping_offset_counter_loop_terminates(
+        self, type_name, offset, stops, step, operator
+    ):
+        """Prove ``for (; c + offset OP stop; c += step)`` from any start in GLSL.
+
+        GLSL's 32-bit integer addition keeps the low 32 bits of the result
+        (GLSL 4.60 section 4.1.3, GLSL ES 3.20 section 4.1.3), so ``c +
+        offset`` advances by ``step`` exactly as ``c`` does. The loop is the
+        offset-free loop on that sum, entered with an unknown value, which
+        ``any_start_counter_loop_terminates`` proves.
+        """
+        return (
+            offset != 0
+            and self.map_type(type_name) in {"int", "uint"}
+            and any_start_counter_loop_terminates(type_name, 0, stops, step, operator)
         )
 
     def glsl_software_subgroup_trip_uniform_for(self, node, uniform_names):
@@ -627,23 +656,11 @@ class OpenGLProgramStructureMixin:
                 "uvec3",
                 "uvec4",
             )
-        return (
-            "int",
-            "ivec2",
-            "ivec3",
-            "ivec4",
-            "uint",
-            "uvec2",
-            "uvec3",
-            "uvec4",
-            "float",
-            "vec2",
-            "vec3",
-            "vec4",
-            "double",
-            "dvec2",
-            "dvec3",
-            "dvec4",
+        # Every non-boolean helper type the profile has (GLSL ES output has no double types).
+        return tuple(
+            value_type
+            for value_type in self.GLSL_WAVE_HELPER_VALUE_TYPES
+            if not value_type.startswith(("bool", "bvec"))
         )
 
     def uses_ray_extension_type(self, ast, target_stage=None):
@@ -1180,6 +1197,8 @@ class OpenGLProgramStructureMixin:
         """Render the program and refuse every built-in the target profile does not have."""
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        # HLSL typed buffers (Buffer<T>, RWBuffer<T>) become samplerBuffer and imageBuffer texel buffers.
+        ast = lower_metal_typed_buffers(ast, self.refuse_lowering, target="GLSL")
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
         self.program_type_names = declared_type_names(ast)
         self.written_foreign_type_names = set()
@@ -1276,23 +1295,26 @@ class OpenGLProgramStructureMixin:
         whose early returns cannot be proven uniform is rendered once more
         with ``converge_subgroup_early_exits``; programs that validate as
         written keep their output, and a failed retry reports the original
-        error.
+        error. A set 0 binding that several Vulkan descriptor types share
+        then moves for the Vulkan compilation (:mod:`.glsl_vulkan_binding_classes`).
         """
+        infer_untyped_global_types(self, ast)
         retry = self.software_subgroup_width is not None and has_subgroup_early_exits(
             ast, self.walk_ast
         )
         pristine = deepcopy(ast) if retry else None
         try:
-            return self._generate_program_with_vulkan_forms(ast, target_stage, False)
+            code = self._generate_program_with_vulkan_forms(ast, target_stage, False)
         except OpenGLSoftwareSubgroupError as error:
             if not retry or error.reason not in self.GLSL_EARLY_EXIT_RETRY_REASONS:
                 raise
             try:
-                return self._generate_program_with_vulkan_forms(
+                code = self._generate_program_with_vulkan_forms(
                     pristine, target_stage, True
                 )
             except OpenGLSoftwareSubgroupError:
                 raise error from None
+        return with_distinct_vulkan_bindings(code, self.glsl_source_written_bindings())
 
     def _generate_program_with_vulkan_forms(self, ast, target_stage, early_exits):
         """Render the program, again without each Vulkan resource form that a use outside it would break.
@@ -1300,10 +1322,22 @@ class OpenGLProgramStructureMixin:
         :mod:`.glsl_vulkan_resources` plans its forms from the uses it can see in the AST; a texture that the
         rendering still names outside them, or a runtime array it names without an index, keeps the combined
         OpenGL form in both compilations.
+
+        It also renders the program again with every built-in function name reserved that a program identifier
+        spelled and the rendering calls (:mod:`.glsl_builtin_functions`), so the identifier no longer hides it.
         """
         self.glsl_vulkan_resource_exclusions = frozenset()
+        reset_builtin_spellings(self)
         while True:
+            reset_glsl_call_helpers(self)
+            self.float_atomic_storage.restart()
             code = self._generate_program_attempt(ast, target_stage, early_exits)
+            shadowed = called_builtin_spellings(self, code)
+            if shadowed:
+                self.glsl_shadowed_builtin_names = (
+                    self.glsl_shadowed_builtin_names | shadowed
+                )
+                continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:
                 return code

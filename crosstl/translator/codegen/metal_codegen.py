@@ -73,6 +73,7 @@ from .match_utils import (
     generate_match_expression_assignment,
     infer_match_expression_result_type,
 )
+from .metal_argument_tables import metal_entry_argument_table
 from .metal_array_arguments import MetalArrayArguments
 from .metal_array_copies import generate_metal_array_initializer
 from .metal_atomic_addresses import metal_vector_component_address
@@ -107,6 +108,7 @@ from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
 from .metal_narrow_vectors import MetalNarrowVectorMixin
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
+from .metal_post_tessellation import MetalPostTessellationMixin
 from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
@@ -141,6 +143,7 @@ from .metal_threadgroup_forwarding import (
 from .metal_type_mapping import MetalTypeMappingMixin
 from .metal_wave_operations import MetalWaveOperationMixin
 from .metal_wide_atomics import (
+    METAL_WIDE_ATOMIC_OPERATIONS,
     discarded_wide_atomic_call,
     is_metal_wide_atomic,
     metal_wide_atomic_call,
@@ -237,6 +240,7 @@ class MetalCodeGen(
     MetalProgramStateMixin,
     MetalProgramSectionMixin,
     MetalFunctionPartsMixin,
+    MetalPostTessellationMixin,
     MetalExpressionFormMixin,
     MetalCallExpressionMixin,
     MetalResultTypeMixin,
@@ -689,6 +693,9 @@ class MetalCodeGen(
         self.metal_deferred_register_bindings = []
         self.metal_hlsl_register_bindings_by_id = {}
         self.metal_source_binding_stage_by_id = {}
+        # The argument tables of the declaration whose binding is being reserved (metal_argument_tables.py).
+        self.metal_binding_tables = None
+        self.current_metal_argument_table = None
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
@@ -723,6 +730,8 @@ class MetalCodeGen(
         # Locals of the current function that must be ``array<T, N>`` values
         # because the function returns them as its array result.
         self.current_metal_value_array_locals = frozenset()
+        # Locals of the current function declared as ``array<T, N>`` values.
+        self.current_metal_value_array_names = set()
         self.function_image_access_requirements = {}
         self.function_cbuffer_dependencies = {}
         self.function_global_resource_dependencies = {}
@@ -1718,6 +1727,7 @@ class MetalCodeGen(
             self, METAL_FUNCTION_BODY_STATE_ATTRIBUTES
         )
         self.current_function_name = getattr(func, "name", None)
+        self.current_metal_argument_table = metal_entry_argument_table(func)
         self.current_function_return_wrapper = None
         self.current_local_identifier_remaps = {}
         self.current_metal_stage_output_return_active = False
@@ -1758,11 +1768,17 @@ class MetalCodeGen(
         )
 
         reserved_parameter_names.update(self.global_resource_parameter_names())
+        # An entry reads constant-block members through the blocks it takes.
+        function_cbuffers = [
+            cbuffer
+            for cbuffer in self.cbuffer_variables
+            if self.metal_current_entry_takes(cbuffer)
+        ]
         self.cbuffer_parameter_names = self.collect_cbuffer_parameter_names(
-            self.cbuffer_variables, reserved_names=reserved_parameter_names
+            function_cbuffers, reserved_names=reserved_parameter_names
         )
         self.cbuffer_member_references = self.collect_cbuffer_member_references(
-            self.cbuffer_variables
+            function_cbuffers
         )
         self.current_local_identifier_remaps = (
             self.collect_metal_local_identifier_remaps(
@@ -2183,8 +2199,10 @@ class MetalCodeGen(
             local_name = self.metal_local_identifier_name(stmt.name)
             value_array_type = self.metal_local_value_array_type(stmt, var_type)
             if value_array_type is not None:
+                self.current_metal_value_array_names.add(stmt.name)
                 declaration = f"{value_array_type} {local_name}"
             else:
+                self.current_metal_value_array_names.discard(stmt.name)
                 declaration = format_c_style_array_declaration(
                     self.metal_local_storage_declaration_type(stmt, var_type),
                     local_name,
@@ -2224,6 +2242,10 @@ class MetalCodeGen(
                 if value_array_type is None and not is_atomic_local:
                     array_initializer = generate_metal_array_initializer(
                         self, initial_value, var_type
+                    )
+                elif value_array_type is not None:
+                    array_initializer = self.metal_value_array_initializer(
+                        initial_value, var_type
                     )
                 if array_initializer is not None:
                     init_expr = array_initializer
@@ -2331,6 +2353,8 @@ class MetalCodeGen(
                         f"{{{value}}};\n"
                     )
                 array_return = self.metal_glsl_buffer_array_return(stmt.value)
+                if array_return is None:
+                    array_return = self.metal_c_array_return(stmt.value)
                 if array_return is not None:
                     return f"{indent_str}return {array_return};\n"
                 value = self.generate_expression_with_expected(
@@ -3076,6 +3100,12 @@ class MetalCodeGen(
             return self.generate_metal_member_access_expression(expr)
         elif isinstance(expr, PointerAccessNode):
             pointer = self.generate_expression_with_expected(expr.pointer_expr, None)
+            if isinstance(
+                expr.pointer_expr, (BinaryOpNode, TernaryOpNode, UnaryOpNode)
+            ) and not self.metal_expression_is_parenthesized(pointer):
+                # `->` binds tighter than every operator, so `(s + 1)->a` must
+                # not become `s + 1->a`.
+                pointer = f"({pointer})"
             return f"{pointer}->{expr.member}"
         elif isinstance(expr, TernaryOpNode):
             return self.generate_metal_ternary_expression(expr)
@@ -3179,6 +3209,23 @@ class MetalCodeGen(
             return f"({rendered[0]} - {rendered[1]})"
         if operation == "negate":
             return f"(-{rendered[0]})"
+        if operation in {"load", "store"}:
+            # The pointer operand names the memory it addresses. An element
+            # such as ``input[64]`` is that element's address in the other
+            # generators, but ``simdgroup_load`` and ``simdgroup_store`` take
+            # a ``device``/``threadgroup`` pointer, so take the address here.
+            # An element that is itself an array, such as ``tile[1]`` of a
+            # ``float tile[4][64]``, already decays to the pointer.
+            pointer_index = 1 if operation == "load" else 0
+            pointer = arguments[pointer_index]
+            pointee = str(self.expression_result_type(pointer) or "")
+            if (
+                isinstance(pointer, ArrayAccessNode)
+                and "[" not in pointee
+                and "*" not in pointee
+                and not pointee.startswith("ptr<")
+            ):
+                rendered[pointer_index] = f"&{rendered[pointer_index]}"
         if operation == "store":
             rendered = [rendered[1], rendered[0], *rendered[2:]]
         intrinsic = self.METAL_COOPERATIVE_MATRIX_FUNCTIONS.get(operation)
@@ -3455,7 +3502,11 @@ class MetalCodeGen(
 
     def stage_entry_base_name(self, stage_name, func):
         func_name = getattr(func, "name", None) or "main"
-        if self.function_has_explicit_stage_entry_attribute(func):
+        # Metal rejects an entry function called `main`, so it is renamed like
+        # an entry without the attribute.
+        if func_name != "main" and self.function_has_explicit_stage_entry_attribute(
+            func
+        ):
             return func_name
         if stage_name == "vertex":
             return f"vertex_{func_name}"
@@ -3515,11 +3566,22 @@ class MetalCodeGen(
                 "store",
                 "fetch_add",
                 "exchange",
+                "compare_exchange",
                 "compare_exchange_expected",
             }
         )
 
-    def generate_glsl_buffer_block_atomic_call(self, func_name, args):
+    def generate_glsl_buffer_block_atomic_call(
+        self, func_name, args, *, discarded=False
+    ):
+        """Lower a GLSL buffer-block atomic call, or None when it is not one.
+
+        ``discarded`` is true only when the call is an expression statement
+        (or an operand a comma discards), so its value is unused. It matters
+        for 64-bit min/max: Metal's only 64-bit forms are the void
+        ``atomic_max_explicit``/``atomic_min_explicit``, so a used result has
+        no lowering and is refused instead.
+        """
         operations = self.buffer_atomic_operations()
         operation_info = operations.get(func_name)
         if operation_info is None or not args:
@@ -3555,6 +3617,27 @@ class MetalCodeGen(
                 "requires a scalar int or uint buffer member",
                 access,
             )
+        if is_metal_wide_atomic(operation, access.get("component_type")):
+            # MSL 4.1 section 6.15.4.7: the 64-bit atomic modify functions
+            # are the void atomic_max_explicit/atomic_min_explicit on
+            # atomic_ulong; there is no value-returning 64-bit min/max to
+            # lower a used result to. A block member lowers by byte offset
+            # from the block's device pointer.
+            if not discarded:
+                return self.unsupported_glsl_buffer_block_atomic_call(
+                    target,
+                    func_name,
+                    "Metal's 64-bit atomic min/max return no value, "
+                    "so the result cannot be used",
+                    access,
+                )
+            value = self.generate_expression_with_expected(args[1], access["type"])
+            function = METAL_WIDE_ATOMIC_OPERATIONS[operation]
+            atomic_target = (
+                f"reinterpret_cast<{access.get('memory', '')}device atomic_ulong*>"
+                f"({access['buffer']} + {offset})"
+            )
+            return f"{function}({atomic_target}, {value}, memory_order_relaxed)"
         if not self.buffer_atomic_supports_scalar_type(
             operation, access.get("component_type")
         ):

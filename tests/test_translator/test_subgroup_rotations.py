@@ -264,7 +264,7 @@ def test_unsupported_calls_are_refused(body, reason):
 
 
 @pytest.mark.parametrize(
-    "backend", ["directx", "metal", "cuda", "hip", "opengl", "slang", "rust"]
+    "backend", ["directx", "metal", "cuda", "hip", "opengl", "slang"]
 )
 def test_targets_read_the_rotated_lane(tmp_path, backend):
     output = translate(tmp_path, ALL_ROTATIONS, backend)
@@ -272,6 +272,16 @@ def test_targets_read_the_rotated_lane(tmp_path, backend):
     assert "crossgl_WaveClusteredRotate_int" in output
     assert not re.search(
         r"\b(WaveRotate|WaveClusteredRotate|subgroupRotate)\s*\(", output
+    )
+
+
+def test_rust_output_reads_the_rotated_lane_with_spirv_std(tmp_path):
+    # spirv-std has no rotation, so Rust output reads the rotated lane with subgroup_shuffle.
+    output = translate(tmp_path, ALL_ROTATIONS, "rust")
+    assert "crossgl_WaveRotate_vec4" in output
+    assert "spirv_std::arch::subgroup_shuffle(" in output
+    assert not re.search(
+        r"\b(WaveRotate|WaveClusteredRotate|WaveGetLane\w*)\s*\(", output
     )
 
 

@@ -211,15 +211,19 @@ def test_only_cells_whose_ends_lower_to_spirv_run():
 def test_a_cell_lowers_each_source_with_its_own_language(monkeypatch, tmp_path):
     lowered = []
 
-    def as_spirv(language, source):
-        lowered.append(language)
+    def as_spirv(language, source, dx_layout=False):
+        lowered.append((language, dx_layout))
         return ""
 
     monkeypatch.setattr(execution, "as_spirv", as_spirv)
     mad = CATALOG["hlsl"][0]
     result = Result(mad, PAIR, "supported", sources=("a", "b"), into="glsl")
-    assert execution._execute("hlsl", [(0, result)], {}, tmp_path, True) == {}
-    assert lowered == ["hlsl", "glsl"]
+    assert execution._execute("hlsl", [(0, result)], {}, tmp_path, True) == (
+        {},
+        {0: "dxc and glslangValidator write no SPIR-V for it"},
+    )
+    # The native HLSL probe runs with Direct3D's layout, which its translation must keep.
+    assert lowered == [("hlsl", True), ("glsl", False)]
 
 
 def test_run_executes_a_cell_as_spirv_and_skips_one_on_two_runtimes(monkeypatch):
@@ -227,14 +231,14 @@ def test_run_executes_a_cell_as_spirv_and_skips_one_on_two_runtimes(monkeypatch)
 
     def run_pass(language, items, runtimes, root, workers, via_spirv):
         passes.append((language, [r.into for _, r in items], root.name, via_spirv))
-        return {}, ""
+        return {}, "", {}
 
     monkeypatch.setattr(execution, "_pass", run_pass)
     mad = CATALOG["hlsl"][0]
     supported = Result(mad, PAIR, "supported", sources=(GLSL_SOURCE,) * 2)
     cells = [replace(supported, into="glsl"), replace(supported, into="metal")]
     results, used = execution.run(cells)
-    assert passes == [("hlsl", ["glsl"], "hlsl-to-glsl", True)]
+    assert passes == [("hlsl", ["glsl"], "hlsl-to-glsl-spirv", True)]
     assert (results, used) == (cells, [])
 
 
@@ -257,11 +261,64 @@ def test_a_diverging_cell_names_both_compilers():
     assert execution.found(judged.detail)
 
 
-def test_idle_names_a_cell_that_ran_nothing():
+def test_idle_names_a_cell_that_ran_nothing(monkeypatch):
+    monkeypatch.setattr(lowering, "can_lower", lambda language: True)
     mad = CATALOG["hlsl"][0]
     ready = Result(mad, PAIR, "supported", sources=(GLSL_SOURCE,) * 2, into="glsl")
     assert execution.idle([ready]) == ["hlsl to glsl"]
     assert execution.idle([replace(ready, runtime="vulkan-lavapipe")]) == []
+    # run() never executes a cell with an end that does not lower to SPIR-V, so it cannot be idle.
+    assert execution.idle([replace(ready, into="metal")]) == []
+    assert execution.unlowered([ready]) == []
+
+
+def test_a_cell_whose_end_cannot_lower_here_is_compile_only_and_not_idle(
+    monkeypatch,
+):
+    # The Linux leg has no rust-gpu, so a Rust native probe cannot run there.
+    monkeypatch.setattr(lowering, "can_lower", lambda language: language != "rust")
+    rust = Feature("rust", "function", "Float::abs", ABS)
+    cell = Result(rust, PAIR, "supported", sources=(GLSL_SOURCE,) * 2, into="glsl")
+    hlsl = Result(
+        CATALOG["hlsl"][0], PAIR, "supported", sources=(GLSL_SOURCE,) * 2, into="glsl"
+    )
+    assert execution.unlowered([cell, hlsl]) == ["rust to glsl"]
+    assert execution.idle([cell, hlsl]) == ["hlsl to glsl"]
+
+
+def test_each_end_of_a_cell_runs_in_the_environment_of_its_own_spirv(
+    monkeypatch, tmp_path
+):
+    # DXC's SPIR-V 1.0 decorates storage blocks with BufferBlock, which Vulkan 1.2 rejects, and slangc writes SPIR-V
+    # 1.5, which Vulkan 1.1 rejects; an environment shared by both would run neither end of an HLSL to Slang cell.
+    versions = {"hlsl": "1.0", "slang": "1.5"}
+    monkeypatch.setattr(
+        execution,
+        "as_spirv",
+        lambda language, source, **_: f"; SPIR-V\n; Version: {versions[language]}\n",
+    )
+    runs = []
+
+    def run_suite(cases, targets, configs, selection, root, *, reference, environment):
+        runs.append((environment, sorted(case.id for case in cases)))
+        return [
+            {"case": case.id, "runtime": "vulkan-lavapipe", "outcome": "preserved"}
+            for case in cases
+        ]
+
+    from tests.conformance import runner as harness
+
+    monkeypatch.setattr(harness, "run_suite", run_suite)
+    mad = CATALOG["hlsl"][0]
+    cell = Result(mad, PAIR, "supported", sources=(GLSL_SOURCE,) * 2, into="slang")
+    found, skipped = execution._execute("hlsl", [(0, cell)], {}, tmp_path, True)
+    assert runs == [
+        ("vulkan1.1", ["00000-native"]),
+        ("vulkan1.2", ["00000-translated"]),
+    ]
+    native, translated = found[0][:2]
+    assert native["outcome"] == translated["outcome"] == "preserved"
+    assert skipped == {}
 
 
 def _loaded(language):
@@ -298,6 +355,25 @@ def test_a_glsl_probe_translated_to_spirv_computes_what_the_native_probe_compute
     assert diverged.outcome == "wrong"
     assert execution.DIVERGED in diverged.detail
     assert "as SPIR-V from glslangValidator," in diverged.detail
+
+
+@pytest.mark.skipif(
+    not (validators.available("glsl") and lowering.can_lower("glsl")),
+    reason="glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+def test_a_spirv_probe_translated_to_glsl_computes_what_the_native_probe_computes():
+    # The GLSL translation names the probe's buffers `_` and `__0`, not `fin` and `outp`; the run binds them by slot.
+    glsl, spirv = _loaded("glsl"), _loaded("spirv")
+    result = pairs.run_pair(spirv["Ceil"], "spirv", "glsl", glsl["ceil"])
+    assert result.outcome == "supported", result.detail
+    native, translated = result.sources
+    assert "fin" not in translated and "ceil(" in translated
+    other = replace(result, sources=(native, translated.replace("ceil(", "floor(")))
+    (same, diverged), used = execution.run([result, other], workers=1)
+    assert used and same.outcome == "supported" and same.runtime, same.unrun
+    assert diverged.outcome == "wrong"
+    assert execution.DIVERGED in diverged.detail
 
 
 def test_the_cli_measures_the_cells_a_report_defines(monkeypatch, tmp_path):

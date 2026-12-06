@@ -4,6 +4,8 @@ Every generated program here is also compiled with glslangValidator when it is i
 that carry several stages.
 """
 
+import functools
+import re
 import shutil
 import subprocess
 
@@ -17,6 +19,7 @@ from crosstl.translator.codegen.glsl_refusals import (
 )
 from crosstl.translator.codegen.glsl_version_requirements import (
     BUILTIN_FUNCTION_REQUIREMENTS,
+    NOPERSPECTIVE_QUALIFIER,
     generated_program_requirements,
     resolve_version_line,
     with_es_default_precisions,
@@ -36,7 +39,14 @@ def compile_with_glslang(tmp_path, code, stage):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def generate(source, stage=None, codegen=GLSLCodeGen):
+def generate(source, stage=None, codegen=None):
+    # The opengl target writes desktop GLSL whatever the #version line says, so a program with a GLSL ES #version
+    # line is generated for the gles target, which writes GLSL ES.
+    if codegen is None:
+        if re.search(r"^\s*#version\s+\d+\s+es\b", source, re.M):
+            codegen = functools.partial(GLSLCodeGen, target_profile="gles")
+        else:
+            codegen = GLSLCodeGen
     ast = crosstl.translator.parse(source)
     if stage is None:
         return codegen().generate(ast)
@@ -145,7 +155,8 @@ def test_es_300_omits_binding_layouts(tmp_path):
     [
         ("#version 330", "#version 400 core", False),
         ("#version 300 es", "#version 310 es", True),
-        ("", "#version 450 core", True),
+        # Without a #version line: textureGatherOffset (4.00) and the binding layout (4.20).
+        ("", "#version 420 core", True),
     ],
 )
 def test_texture_gather_offset_raises_version(tmp_path, version, emitted, binding):
@@ -405,4 +416,152 @@ def test_fixed_version_refuses_instead_of_raising():
             "built-in function 'bitCount' requires GLSL ES 3.10; "
             "the target is #version 300 es"
         ],
+    )
+
+
+NOPERSPECTIVE_SHADER = """
+{version}
+shader NoPerspective {{
+    struct FragmentInput {{ vec2 uv @ noperspective; }}
+    struct FragmentOutput {{ vec4 color @ gl_FragColor; }}
+    fragment {{
+        FragmentOutput main(FragmentInput input) {{
+            FragmentOutput output;
+            output.color = vec4(input.uv, 0.0, 1.0);
+            return output;
+        }}
+    }}
+}}
+"""
+
+
+def test_es_enables_the_noperspective_extension():
+    # GLSL ES reserves 'noperspective' at every version; only
+    # GL_NV_shader_noperspective_interpolation provides it (#5060).
+    code = generate(NOPERSPECTIVE_SHADER.format(version="#version 300 es"), "fragment")
+
+    assert code.startswith("#version 300 es\n")
+    assert "#extension GL_NV_shader_noperspective_interpolation : require" in code
+    assert "noperspective" in code
+
+
+def test_webgl_refuses_noperspective_qualifier():
+    with pytest.raises(WebGLLoweringRefused) as raised:
+        generate(
+            NOPERSPECTIVE_SHADER.format(version=""),
+            "fragment",
+            codegen=WebGLCodeGen,
+        )
+
+    assert "the 'noperspective' qualifier requires" in str(raised.value)
+
+
+def test_desktop_keeps_noperspective_qualifier(tmp_path):
+    code = generate(
+        NOPERSPECTIVE_SHADER.format(version="#version 330 core"), "fragment"
+    )
+
+    assert code.startswith("#version 330 core\n")
+    assert re.search(r"\bnoperspective in vec2 uv;", code)
+    compile_with_glslang(tmp_path, code, "frag")
+
+
+def test_noperspective_extension_satisfies_es(tmp_path):
+    code = (
+        "#version 300 es\n"
+        "#extension GL_NV_shader_noperspective_interpolation : require\n"
+        "precision highp float;\n"
+        "noperspective in vec2 uv;\n"
+        "layout(location = 0) out vec4 color;\n"
+        "void main() { color = vec4(uv, 0.0, 1.0); }\n"
+    )
+    requirements = generated_program_requirements(code, ["fragment"])
+
+    assert NOPERSPECTIVE_QUALIFIER in requirements
+    assert resolve_version_line(
+        "#version 300 es",
+        requirements,
+        {"GL_NV_shader_noperspective_interpolation"},
+    ) == ("#version 300 es", [])
+    compile_with_glslang(tmp_path, code, "frag")
+
+
+def test_noperspective_requirement_ignores_identifiers():
+    def needs_noperspective(line):
+        return NOPERSPECTIVE_QUALIFIER in generated_program_requirements(
+            line, ["fragment"]
+        )
+
+    assert needs_noperspective("noperspective in vec2 uv;")
+    assert needs_noperspective(
+        "layout(location = 0) noperspective centroid in vec2 uv;"
+    )
+    assert needs_noperspective("centroid noperspective out vec2 uv;")
+    assert needs_noperspective("CROSSGL_LOCATION(0) noperspective in vec2 uv;")
+    assert needs_noperspective("noperspective vec2 uv;")
+    assert not needs_noperspective("float noperspective_weight = 1.0;")
+    assert not needs_noperspective("smooth in vec2 uv;")
+
+
+EARLY_FRAGMENT_TESTS_SHADER = """
+{version}
+shader EarlyFragmentTests {{
+    struct FragmentInput {{ vec2 uv; }}
+    struct FragmentOutput {{ vec4 color; }}
+    fragment {{
+        layout(early_fragment_tests) in;
+        FragmentOutput main(FragmentInput input) {{
+            FragmentOutput output;
+            output.color = vec4(input.uv, 0.0, 1.0);
+            return output;
+        }}
+    }}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "version,emitted",
+    [
+        ("#version 330 core", "#version 420 core"),
+        ("#version 300 es", "#version 310 es"),
+    ],
+)
+def test_early_fragment_tests_raises_version(tmp_path, version, emitted):
+    # layout(early_fragment_tests) in; arrived in GLSL 4.20 and GLSL ES 3.10
+    # (section 4.4.1.3; #5059).
+    code = generate(EARLY_FRAGMENT_TESTS_SHADER.format(version=version), "fragment")
+
+    assert code.startswith(f"{emitted}\n")
+    assert "layout(early_fragment_tests) in;" in code
+    compile_with_glslang(tmp_path, code, "frag")
+
+
+def test_webgl_refuses_early_fragment_tests():
+    with pytest.raises(WebGLLoweringRefused) as raised:
+        generate(
+            EARLY_FRAGMENT_TESTS_SHADER.format(version=""),
+            "fragment",
+            codegen=WebGLCodeGen,
+        )
+
+    assert (
+        "GLSL version requirement: layout(early_fragment_tests) requires GLSL ES 3.10; "
+        "the target is #version 300 es" in str(raised.value)
+    )
+
+
+def test_early_fragment_tests_extension_and_identifiers():
+    requirements = generated_program_requirements(
+        "layout(early_fragment_tests) in;", ["fragment"]
+    )
+    assert len(requirements) == 1
+    assert resolve_version_line(
+        "#version 330 core", requirements, {"GL_ARB_shader_image_load_store"}
+    ) == ("#version 330 core", [])
+    assert (
+        generated_program_requirements(
+            "float early_fragment_tests = 1.0;", ["fragment"]
+        )
+        == []
     )

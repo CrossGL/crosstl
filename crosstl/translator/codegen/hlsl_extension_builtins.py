@@ -16,6 +16,9 @@ This module maps the built-ins HLSL can express:
   a rate the same way, log2 of the width in bits 2 and 3 and log2 of the height in bits 0 and 1, so the value passes
   unchanged. DXIL requires ``uint`` ("SV_ShadingRate must be uint"), so an ``int`` input parameter is read through a
   ``uint`` one and a structure member is declared ``uint``;
+* an ``int`` fragment input of ``gl_Layer`` or ``gl_ViewportIndex``, as the SPIR-V importer declares them, is read
+  through a ``uint`` parameter too, since DXIL requires ``SV_RenderTargetArrayIndex`` and ``SV_ViewportArrayIndex``
+  to be ``uint``;
 * on an entry parameter, the inputs HLSL reads with an intrinsic become locals initialised from it:
   ``gl_HelperInvocation`` (``IsHelperLane()``), ``gl_SubgroupSize`` and ``gl_SubgroupInvocationID`` outside compute
   stages (``WaveGetLaneCount()``, ``WaveGetLaneIndex()``; the compute path has its own), the lane masks
@@ -27,7 +30,12 @@ This module maps the built-ins HLSL can express:
   ``gl_DrawID`` has no HLSL system value and stays refused;
 * ``gl_FragSizeEXT`` is derived from an ``SV_ShadingRate`` input, and ``gl_FullyCoveredEXT`` reads
   ``SV_InnerCoverage`` (conservative rasterization tier 3);
-* body reads of ``gl_SubgroupSize``, ``gl_SubgroupInvocationID`` and ``gl_NumSamples`` take the same intrinsics.
+* body reads of ``gl_SubgroupSize``, ``gl_SubgroupInvocationID`` and ``gl_NumSamples`` take the same intrinsics;
+* a pixel shader's coverage input declared the GLSL or SPIR-V way, ``int`` or a one-word ``int[1]`` or ``uint[1]``
+  (GLSL 4.60 section 7.1.5 declares ``int gl_SampleMaskIn[]``; the SPIR-V importer writes
+  ``int gl_SampleMaskIn[1] @input @gl_SampleMaskIn``), is read through a ``uint`` ``SV_Coverage`` parameter, which
+  DXIL requires (\"SV_Coverage must be uint\"), and the local of the declared type is initialised from it. One word
+  holds the whole mask, since Direct3D allows at most 32 samples; a longer array stays refused.
 
 :func:`refuse_unmapped_hlsl_builtin` refuses every other CrossGL ``gl_`` built-in that reaches a semantic. Direct3D
 has no counterpart for the NV per-view, secondary-position and viewport-mask outputs, ``gl_DeviceIndex``,
@@ -48,6 +56,7 @@ from .hlsl_wave_extended import hlsl_subgroup_lane_mask_expression
 __all__ = [
     "HLSL_GLSL_SYSTEM_VALUES",
     "HLSL_NOPERSPECTIVE_BARYCENTRICS",
+    "HLSL_SAMPLE_MASK_INPUT_TYPES",
     "hlsl_builtin_input_parameter",
     "hlsl_stage_builtin_read",
     "refuse_unmapped_hlsl_builtin",
@@ -81,6 +90,10 @@ _WAVE_VALUES = {
 }
 
 _SCALARS = frozenset({"bool", "int", "uint"})
+
+# The coverage-input types read through a ``uint`` SV_Coverage parameter: (base type, array suffix).
+HLSL_SAMPLE_MASK_INPUT_TYPES = frozenset({("int", ""), ("int", "[1]"), ("uint", "[1]")})
+_SAMPLE_MASK_INPUTS = frozenset({"gl_samplemaskin", "sv_coverage"})
 
 _COLOUR_PREFIXES = ("gl_fragcolor", "gl_fragdata")
 
@@ -163,6 +176,14 @@ def _local(codegen, parameter, base_type, initialiser):
     return f"{base_type} {local_name} = {initialiser};"
 
 
+# GLSL's ``int`` fragment inputs whose system value DXIL requires to be ``uint`` ("SV_RenderTargetArrayIndex must be
+# uint"): the suffix of the ``uint`` parameter that carries each, and its semantic.
+_UNSIGNED_FRAGMENT_INPUTS = {
+    "gl_Layer": ("layer", "SV_RenderTargetArrayIndex"),
+    "gl_ViewportIndex": ("viewportIndex", "SV_ViewportArrayIndex"),
+}
+
+
 def _bridge_parameter(codegen, parameter, suffix, semantic, emitted_param_names):
     """Declare a ``uint`` entry parameter for ``semantic`` and return ``(declaration, its name)``."""
     used_names = set(emitted_param_names)
@@ -183,6 +204,12 @@ def _converted_input(codegen, parameter, name, base_type, stage, emitted_param_n
     """``(declaration, prologue)`` for an input read through another ``uint`` system value, or ``None``."""
     if stage != "fragment":
         return None
+    if name in _UNSIGNED_FRAGMENT_INPUTS and base_type == "int":
+        suffix, semantic = _UNSIGNED_FRAGMENT_INPUTS[name]
+        declaration, bridge = _bridge_parameter(
+            codegen, parameter, suffix, semantic, emitted_param_names
+        )
+        return declaration, _local(codegen, parameter, base_type, f"int({bridge})")
     if name == "gl_ShadingRateEXT":
         if base_type != "int":
             return None  # a uint input takes SV_ShadingRate directly
@@ -215,6 +242,28 @@ def _converted_input(codegen, parameter, name, base_type, stage, emitted_param_n
     return None
 
 
+def _sample_mask_input(codegen, parameter, param_type, name, emitted_param_names):
+    """``(declaration, prologue)`` for an ``int``, ``int[1]`` or ``uint[1]`` coverage input, or ``None``."""
+    if name.lower() not in _SAMPLE_MASK_INPUTS:
+        return None
+    qualifiers = {str(q).lower() for q in getattr(parameter, "qualifiers", None) or []}
+    if qualifiers & {"out", "inout"}:
+        return None
+    base_type, array_suffix = split_array_type_suffix(str(param_type))
+    base_type, array_suffix = base_type.strip(), array_suffix.replace(" ", "")
+    if (base_type, array_suffix) not in HLSL_SAMPLE_MASK_INPUT_TYPES:
+        return None
+    declaration, bridge = _bridge_parameter(
+        codegen, parameter, "coverage", "SV_Coverage", emitted_param_names
+    )
+    word = bridge if base_type == "uint" else f"int({bridge})"
+    local_name = codegen.hlsl_declaration_identifier_name(parameter.name)
+    codegen.local_variable_types[local_name] = f"{base_type}{array_suffix}"
+    if array_suffix:
+        return declaration, f"{base_type} {local_name}{array_suffix} = {{{word}}};"
+    return declaration, f"{base_type} {local_name} = {word};"
+
+
 def hlsl_builtin_input_parameter(
     codegen, parameter, param_type, semantic, stage, emitted_param_names
 ):
@@ -224,6 +273,12 @@ def hlsl_builtin_input_parameter(
     """
     name = str(semantic or "").strip()
     stage = normalize_stage_name(stage)
+    if stage == "fragment" and isinstance(getattr(parameter, "name", None), str):
+        coverage = _sample_mask_input(
+            codegen, parameter, param_type, name, emitted_param_names
+        )
+        if coverage is not None:
+            return coverage
     if not name.startswith("gl_") or stage not in codegen.stage_entry_types():
         return None
     parameter_name = getattr(parameter, "name", None)

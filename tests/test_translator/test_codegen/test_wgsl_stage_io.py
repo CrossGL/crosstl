@@ -19,6 +19,7 @@ from crosstl.translator.codegen.wgsl_stage_io import (
     is_integer_io_type,
     with_interpolation,
 )
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 
@@ -272,11 +273,12 @@ shader S {
 
 
 def test_unmapped_system_semantic_parameter_is_refused():
-    with pytest.raises(WGSLStageIOUnsupportedError, match="SV_ClipDistance0"):
+    # WGSL has no cull distances (WGSL section 13.3.1.1).
+    with pytest.raises(WGSLStageIOUnsupportedError, match="SV_CullDistance0"):
         generate_wgsl("""
 shader S {
     fragment {
-        vec4 main(vec4 color, float clip @ SV_ClipDistance0) @ gl_FragColor {
+        vec4 main(vec4 color, float cull @ SV_CullDistance0) @ gl_FragColor {
             return color;
         }
     }
@@ -285,18 +287,18 @@ shader S {
 
 
 def test_unmapped_system_semantic_member_is_refused():
-    with pytest.raises(WGSLStageIOUnsupportedError, match="VSOut.clip"):
+    with pytest.raises(WGSLStageIOUnsupportedError, match="VSOut.cull"):
         generate_wgsl("""
 shader S {
     struct VSOut {
         vec4 position @ gl_Position;
-        float clip @ SV_ClipDistance0;
+        float cull @ SV_CullDistance0;
     }
     vertex {
         VSOut main(vec3 p) {
             VSOut o;
             o.position = vec4(p, 1.0);
-            o.clip = p.x;
+            o.cull = p.x;
             return o;
         }
     }
@@ -562,3 +564,30 @@ shader Probe {
         entry_signature(code, "fragment")
     )
     validate_with_naga(tmp_path, code)
+
+
+HELPER_INVOCATION_SOURCE = """
+shader Helper {
+    struct FragmentInput {
+        vec4 position @ gl_FragCoord;
+    };
+    fragment {
+        float shade(float x) {
+            return gl_HelperInvocation ? 0.0 : x;
+        }
+        vec4 main(FragmentInput i) @ gl_FragColor {
+            float a = gl_HelperInvocation ? 1.0 : 0.0;
+            return vec4(shade(i.position.x), a, 0.0, 1.0);
+        }
+    }
+}
+"""
+
+
+def test_helper_invocation_is_refused_naming_the_built_in():
+    with pytest.raises(
+        TranslationDiagnostic, match="no built-in value for gl_HelperInvocation"
+    ) as excinfo:
+        generate_wgsl(HELPER_INVOCATION_SOURCE)
+    assert excinfo.value.code == "project.translate.wgsl-helper-invocation-unsupported"
+    assert excinfo.value.target == "wgsl"

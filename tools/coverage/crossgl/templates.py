@@ -16,6 +16,7 @@ from ..templates.aggregates import FAMILY as AGGREGATES
 from ..templates.bindings import CROSSGL as BINDINGS
 from ..templates.blocks import CROSSGL as BLOCKS_CROSSGL
 from ..templates.booleans import CROSSGL as BOOLEANS_CROSSGL
+from ..templates.builtin_helpers import in_helper
 from ..templates.columns import CROSSGL as COLUMNS_CROSSGL
 from ..templates.components import CROSSGL as COMPONENTS
 from ..templates.draws import CROSSGL as DRAWS
@@ -57,6 +58,7 @@ from ..templates.lexical import FAMILY as LEXICAL
 from ..templates.lexical import FILL, SPREAD4, reserved
 from ..templates.memory import CROSSGL as MEMORY
 from ..templates.meshes import CROSSGL as MESHES
+from ..templates.meshes import METAL_CROSSGL as METAL_MESHES
 from ..templates.orientation import CROSSGL as ORIENTATION_CROSSGL
 from ..templates.packing import CROSSGL as PACKING_CROSSGL
 from ..templates.pipeline import CROSSGL as PIPELINE
@@ -364,7 +366,7 @@ CONSTRUCTS: dict[str, Template] = {
         "outp[i] = fin[i] * scale;",
         prelude="cbuffer Params @binding(3) {\n    float scale;\n};",
     ),
-    "read-only-buffer": Template("outp[i] = rin[i];", "readonly buffer float* rin;"),
+    "read-only-buffer": Template("outp[i] = fin[i];", read_only=True),
     "sampled-texture": Template(
         "outp[i] = textureLod(tex, vec2(fin[i], 0.5), 0.0).x;", "uniform sampler2D tex;"
     ),
@@ -395,4 +397,29 @@ CONSTRUCTS: dict[str, Template] = {
             "            if (input.uv.x < 0.5) {\n                discard;\n            }\n",
         )
     ),
+}
+CONSTRUCTS |= in_helper(CONSTRUCTS, "crossgl")
+
+# The CrossGL probes of one language's constructs that differ from :data:`CONSTRUCTS`, as ``{language: {name:
+# template}}``. Direct3D rounds a float converted to a 16-bit float toward zero, where CrossGL rounds it to nearest, so
+# HLSL's half probe converts a value binary16 holds exactly (:data:`..templates.hlsl.HALF`).
+FOR_LANGUAGE: dict[str, dict[str, Template]] = {
+    "hlsl": {
+        "half": Template(
+            "half v = half(float(int(fin[i] * 256.0)) * 0.00390625);\noutp[i] = float(v * v);"
+        ),
+    },
+    # Metal's intersection function hands its hit back as a result structure and takes no buffer
+    # (:data:`..templates.metal`), so its CrossGL probe has the same form and the translation the same arguments.
+    "metal": {
+        **METAL_MESHES,
+        "intersection": Template(
+            program="shader Probe {\n    struct BoxResult {\n        bool accept @ accept_intersection;\n"
+            "        float distance @ distance;\n    }\n    ray_intersection {\n"
+            "        BoxResult main(float min_distance @ min_distance) @bounding_box {\n"
+            "            BoxResult result;\n            result.accept = true;\n"
+            "            result.distance = min_distance;\n            return result;\n"
+            "        }\n    }\n}\n"
+        ),
+    },
 }

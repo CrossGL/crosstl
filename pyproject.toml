@@ -4,7 +4,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "crosstl"
-version = "3.8.0"
+version = "3.9.0"
 description = "Translate GPU shaders and compute kernels between languages through the CrossGL IR"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -28,7 +28,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://crossgl.net/"
-Documentation = "https://docs.crossgl.net/products/crossgl-translator/index.html"
+Documentation = "https://github.com/CrossGL/crosstl/tree/main/docs/source"
 Source = "https://github.com/CrossGL/crosstl"
 Issues = "https://github.com/CrossGL/crosstl/issues"
 Changelog = "https://github.com/CrossGL/crosstl/blob/main/CHANGELOG.md"

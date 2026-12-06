@@ -44,6 +44,9 @@ from .RustAst import (
     VectorConstructorNode,
 )
 
+I32_MAX = 2**31 - 1
+U32_MAX = 2**32 - 1
+
 
 class RustExpressionMixin:
     """Expression, macro and literal members of ``RustToCrossGLConverter``."""
@@ -333,10 +336,10 @@ class RustExpressionMixin:
         elif isinstance(expr, BinaryOpNode):
             left = self.generate_expression(expr.left)
             right = self.generate_expression(expr.right)
-            return f"({left} {expr.op} {right})"
+            return self.format_crossgl_binary(expr, left, right)
         elif isinstance(expr, UnaryOpNode):
             operand = self.generate_expression(expr.operand)
-            return f"({expr.op}{operand})"
+            return self.format_crossgl_unary(expr, operand)
         elif isinstance(expr, FunctionCallNode):
             method_call = self.format_method_call(expr)
             if method_call is not None:
@@ -362,6 +365,11 @@ class RustExpressionMixin:
                 constructor = self.format_path_constructor_call(expr.name, expr.args)
                 if constructor is not None:
                     return constructor
+                float_constant = self.format_float_trait_constant_call(
+                    self.resolve_imported_module_path(expr.name), expr.args
+                )
+                if float_constant is not None:
+                    return float_constant
                 arg_values = [self.generate_expression(arg) for arg in expr.args]
                 associated_call = self.format_associated_impl_function_call(
                     expr.name,
@@ -369,6 +377,9 @@ class RustExpressionMixin:
                 )
                 if associated_call is not None:
                     return associated_call
+                default_value = self.format_default_value_call(expr.name, expr.args)
+                if default_value is not None:
+                    return default_value
                 primitive_bitcast_call = (
                     self.format_primitive_float_bitcast_associated_call(
                         expr.name,
@@ -390,6 +401,7 @@ class RustExpressionMixin:
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
                 func_name = self.map_function(expr.name)
+                self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:
                 func_name = self.generate_expression(expr.name)
@@ -397,6 +409,9 @@ class RustExpressionMixin:
             return f"{func_name}({args})"
         elif isinstance(expr, MemberAccessNode):
             obj = self.generate_expression(expr.object)
+            axis = self.format_glam_matrix_axis(expr.object, obj, expr.member)
+            if axis is not None:
+                return axis
             member_name = self.resolve_member_access_name(obj, expr.member)
             return f"{obj}.{member_name}"
         elif isinstance(expr, AwaitNode):
@@ -756,12 +771,27 @@ class RustExpressionMixin:
             return value
 
         body = match.group("body").replace("_", "")
+        suffix = (match.group("suffix") or "").lstrip("_")
         if body.startswith(("0x", "0X")):
-            return str(int(body, 16))
-        if body.startswith(("0b", "0B")):
-            return str(int(body, 2))
-        if body.startswith(("0o", "0O")):
-            return str(int(body, 8))
+            body = str(int(body, 16))
+        elif body.startswith(("0b", "0B")):
+            body = str(int(body, 2))
+        elif body.startswith(("0o", "0O")):
+            body = str(int(body, 8))
+        elif suffix in {"f32", "f64"}:
+            # ``1f32`` is a float in Rust; CrossGL reads a bare ``1`` as an int.
+            if not any(char in body for char in ".eE"):
+                body += ".0"
+            elif body.endswith("."):
+                body += "0"
+            return body
+        if not body.isdigit():
+            return body
+        if suffix == "u32":
+            return f"{body}u"
+        if not suffix and I32_MAX < int(body) <= U32_MAX:
+            # Too large for an i32, so the literal is unsigned (or wider, which keeps the value).
+            return f"{body}u"
         return body
 
     def normalize_raw_string_literal(self, content):

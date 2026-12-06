@@ -7,8 +7,15 @@ from .calls import RustCallMixin
 from .closures import RustClosureMixin
 from .control_flow import RustControlFlowMixin
 from .declarations import RustDeclarationMixin
+from .default_values import RustDefaultValueMixin
+from .entry_resources import RustEntryResourceMixin
+from .enums import RustEnumMixin
+from .exact_methods import RustExactMethodMixin
+from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
+from .glam_api import RustGlamApiMixin
+from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
     CROSSGL_RESERVED_IDENTIFIERS,
@@ -24,6 +31,8 @@ from .import_tables import (
 )
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
+from .operator_spelling import RustOperatorSpellingMixin
+from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
@@ -33,10 +42,19 @@ from .value_types import RustValueTypeMixin
 
 
 class RustToCrossGLConverter(
+    RustEntryResourceMixin,
+    RustImageTexelMixin,
     RustValueTypeMixin,
+    RustDefaultValueMixin,
+    RustOperatorSpellingMixin,
+    RustEnumMixin,
+    RustExecutionModeMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
+    RustExactMethodMixin,
+    RustGlamApiMixin,
+    RustReferenceLocalMixin,
     RustCallMixin,
     RustControlFlowMixin,
     RustMatchMixin,
@@ -413,6 +431,8 @@ class RustToCrossGLConverter(
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
         self.local_callable_scopes = []
+        self.entry_program_constants = {}
+        self.reset_entry_resource_declarations()
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -423,6 +443,8 @@ class RustToCrossGLConverter(
             self.register_type_alias(alias)
 
         self.register_associated_consts(ast)
+
+        code += self.generate_unit_enums(ast)
 
         for alias in getattr(ast, "type_aliases", []):
             alias_code = self.generate_type_alias(alias)
@@ -653,11 +675,15 @@ class RustToCrossGLConverter(
                 # A `&mut T` parameter writes the caller's place. Safe Rust lets nothing else reach that place
                 # during the call, so CrossGL's copy-in/copy-out `inout` observes the same values.
                 qualifier = "inout"
+            param_types.append((name, param_type))
+            if shader_type is not None and self.declare_entry_resource_parameter(
+                param, param_type, name, semantic
+            ):
+                continue
             declaration = self.format_typed_declarator(param_type, name)
             if qualifier:
                 declaration = f"{qualifier} {declaration}"
             declarations.append(f"{declaration}{semantic}")
-            param_types.append((name, param_type))
 
         return ", ".join(declarations), param_types, aliases
 

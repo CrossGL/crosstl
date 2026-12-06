@@ -12,6 +12,7 @@ from ..ast import (
     ForNode,
     IdentifierNode,
     IfNode,
+    LoopNode,
     MatchNode,
     ReturnNode,
     SwitchNode,
@@ -20,6 +21,7 @@ from ..ast import (
 )
 from .for_initializers import join_for_initializer
 from .matrix_compound_assignment import matrix_product_assignment
+from .slang_buffer_out_arguments import slang_buffer_out_argument_statement
 from .slang_workgroup_locals import slang_workgroup_local_prefix
 
 
@@ -142,6 +144,9 @@ class SlangStatementsMixin:
 
     def generate_statement(self, node):
         """Render a single CrossGL statement as Slang code."""
+        buffer_argument_call = slang_buffer_out_argument_statement(self, node)
+        if buffer_argument_call is not None:
+            return buffer_argument_call
         if isinstance(node, ReturnNode):
             if node.value is None:
                 return "return;"
@@ -182,6 +187,8 @@ class SlangStatementsMixin:
             return self.generate_while(node)
         elif isinstance(node, DoWhileNode):
             return self.generate_do_while(node)
+        elif isinstance(node, LoopNode):
+            return self.generate_loop(node)
         elif isinstance(node, MatchNode):
             return self.generate_match(node)
         elif isinstance(node, SwitchNode):
@@ -260,6 +267,7 @@ class SlangStatementsMixin:
         )
 
     def generate_assignment(self, node):
+        node = self.slang_promoted_compound_assignment(node)
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment(matrix_product)
@@ -288,6 +296,7 @@ class SlangStatementsMixin:
         return f"{left} {node.operator} {right}"
 
     def generate_assignment_statement(self, node):
+        node = self.slang_promoted_compound_assignment(node)
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment_statement(matrix_product)
@@ -421,7 +430,9 @@ class SlangStatementsMixin:
         previous_expected_type = self.current_expression_expected_type
         self.current_expression_expected_type = self.type_name_string(expected_type)
         try:
-            return self.generate_expression(expr)
+            return self.slang_promoted_store(
+                expr, self.generate_expression(expr), expected_type
+            )
         finally:
             self.current_expression_expected_type = previous_expected_type
 

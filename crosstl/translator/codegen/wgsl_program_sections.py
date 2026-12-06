@@ -19,6 +19,11 @@ from .global_specialization_constants import (
 from .stage_utils import (
     normalize_stage_name,
 )
+from .wgsl_buffer_dereferences import buffer_pointer_module_names
+from .wgsl_clip_distances import (
+    CLIP_DISTANCES_ENABLE_DIRECTIVE,
+    collect_clip_distance_members,
+)
 from .wgsl_enums import (
     generate_enum_constants,
     split_enums,
@@ -29,12 +34,17 @@ from .wgsl_frexp_modf import (
 from .wgsl_generic_functions import (
     WGSLGenericFunctionSpecializer,
 )
+from .wgsl_helper_stages import helper_stage_names
 from .wgsl_matrix_inverse import (
     wgsl_matrix_inverse_helpers,
 )
 from .wgsl_matrix_resize import (
     wgsl_matrix_resize_helpers,
 )
+from .wgsl_nan_aware_min_max import (
+    wgsl_nan_aware_min_max_helpers,
+)
+from .wgsl_pointer_locals import addressable_module_names
 from .wgsl_primitive_index import (
     PRIMITIVE_INDEX_ENABLE_DIRECTIVE,
 )
@@ -72,6 +82,7 @@ class WGSLProgramSectionMixin:
         self._pointer_identifier_scopes = []
         self._parameter_plan_stack = []
         self._value_type_scopes = []
+        self._local_mutability_scopes = []
         self._resource_alias_scopes = []
         self._function_return_types = {}
         self._function_return_types_by_signature = {}
@@ -82,6 +93,7 @@ class WGSLProgramSectionMixin:
         self._function_signature_identifier_names = {}
         self._function_overloads_by_name = {}
         self._type_identifier_names = {}
+        self.written_foreign_wgsl_types = {}
         self._struct_member_identifier_names = {}
         self._structs_by_name = {}
         self._struct_member_types = {}
@@ -97,6 +109,8 @@ class WGSLProgramSectionMixin:
         self._module_storage_access_modes = {}
         self._used_access_mode_identifiers = set()
         self._read_only_module_names = set()
+        self._addressable_module_names = set()
+        self._buffer_pointer_module_names = set()
         self._module_storage_texture_access_modes = {}
         self._inferred_storage_texture_access_modes = {}
         self._module_resource_bindings = {}
@@ -105,6 +119,7 @@ class WGSLProgramSectionMixin:
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
         self._matrix_resize_helpers = {}
+        self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
         self._half_conversion_helpers = {}
         self._constant_values = {}
@@ -129,6 +144,9 @@ class WGSLProgramSectionMixin:
         self._builtin_option_specializations = {}
         self._generic_function_specializer = None
         self._uses_primitive_index = False
+        self._uses_clip_distances = False
+        self._clip_distance_members = set()
+        self._scalar_clip_distance_members = set()
         self._int_builtin_members = {}
 
     def collect_wgsl_program_tables(
@@ -161,6 +179,7 @@ class WGSLProgramSectionMixin:
         self._stage_interface_structs_by_name = {
             getattr(struct, "name", ""): struct for struct in structs
         }
+        collect_clip_distance_members(self, structs)
         self._stage_interface_builtin_members = self.stage_interface_builtin_members(
             ast,
             target_stage,
@@ -179,6 +198,9 @@ class WGSLProgramSectionMixin:
             ast, target_stage
         )
         helper_function_nodes = list(self._helper_functions(ast, target_stage))
+        self._helper_stage_names = helper_stage_names(
+            ast, self._stage_nodes(ast, target_stage)
+        )
         all_function_nodes = list(helper_function_nodes)
         all_function_nodes.extend(
             stage_node.entry_point
@@ -331,6 +353,12 @@ class WGSLProgramSectionMixin:
         self._read_only_module_names = read_only_module_names(
             self, cbuffers, global_variable_nodes, stage_resource_parameters
         )
+        self._addressable_module_names = addressable_module_names(
+            self, global_variable_nodes, stage_resource_parameters
+        )
+        self._buffer_pointer_module_names = buffer_pointer_module_names(
+            self, global_variable_nodes
+        )
         self._inferred_storage_texture_access_modes = (
             self.inferred_storage_texture_access_modes(
                 global_variable_nodes,
@@ -453,6 +481,9 @@ class WGSLProgramSectionMixin:
         matrix_resize_helpers = wgsl_matrix_resize_helpers(self)
         if matrix_resize_helpers:
             emitted_sections.append(matrix_resize_helpers)
+        nan_aware_min_max_helpers = wgsl_nan_aware_min_max_helpers(self)
+        if nan_aware_min_max_helpers:
+            emitted_sections.append(nan_aware_min_max_helpers)
         uniform_register_helpers = wgsl_uniform_register_helpers(self)
         if uniform_register_helpers:
             emitted_sections.append(uniform_register_helpers)
@@ -466,6 +497,14 @@ class WGSLProgramSectionMixin:
                 "\n\n".join(section for section in emitted_sections if section)
             )
 
-        if self._uses_primitive_index:
-            # An enable directive comes before every declaration.
-            lines[1:1] = ["", PRIMITIVE_INDEX_ENABLE_DIRECTIVE]
+        # Enable directives come before every declaration.
+        enable_directives = [
+            directive
+            for used, directive in (
+                (self._uses_clip_distances, CLIP_DISTANCES_ENABLE_DIRECTIVE),
+                (self._uses_primitive_index, PRIMITIVE_INDEX_ENABLE_DIRECTIVE),
+            )
+            if used
+        ]
+        if enable_directives:
+            lines[1:1] = ["", *enable_directives]

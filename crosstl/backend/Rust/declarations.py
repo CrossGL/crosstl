@@ -203,11 +203,14 @@ class RustDeclarationMixin:
     def generate_shader_stage_function(self, func, shader_type):
         """Render a Rust shader attribute as a named CrossGL stage entry."""
         local_binding_names = self.collect_simple_local_binding_names(func.body)
+        self.reset_entry_resource_declarations()
         params_str, param_types, name_aliases = self.prepare_function_parameters(
             func.params,
             extra_forbidden=local_binding_names,
             shader_type=shader_type,
         )
+        stage_declarations = list(self.entry_stage_declarations)
+        program_declarations = list(self.entry_program_declarations)
         return_type = self.map_function_return_type(func.return_type)
         entry_point_name = self.get_entry_point_name_from_attributes(func.attributes)
         stage_name = self.crossgl_identifier(entry_point_name or func.name)
@@ -246,9 +249,14 @@ class RustDeclarationMixin:
             self.pop_name_alias_scope()
             self.pop_local_callable_scope()
             self.pop_value_type_scope()
+            self.reset_entry_resource_declarations()
 
         code = helper_code
+        code += "".join(f"    {line}\n" for line in program_declarations)
         code += f"    {stage_header} {{\n"
+        for mode_line in self.stage_execution_mode_lines(func, shader_type):
+            code += f"        {mode_line}\n"
+        code += "".join(f"        {line}\n" for line in stage_declarations)
         code += f"        {return_type} main({params_str}){numthreads_suffix} {{\n"
         code += pattern_binding_code
         code += body_code
@@ -433,6 +441,13 @@ class RustDeclarationMixin:
                     code += self.generate_continue_statement(
                         stmt, indent, loop_contexts
                     )
+                elif isinstance(stmt, FunctionCallNode) and (
+                    self.barrier_sequence(stmt) is not None
+                ):
+                    code += "".join(
+                        f"{indent_str}{barrier}();\n"
+                        for barrier in self.barrier_sequence(stmt)
+                    )
                 elif isinstance(stmt, FunctionCallNode):
                     code += self.generate_expression_result(
                         stmt,
@@ -524,6 +539,9 @@ class RustDeclarationMixin:
         )
         if macro_pattern is not None:
             return macro_pattern
+
+        if self.is_mutable_reference_let(stmt):
+            return self.generate_mutable_reference_let(stmt, indent)
 
         if self.is_nontrivial_let_pattern(stmt.name):
             return self.generate_pattern_let_statement(stmt, indent, loop_contexts)

@@ -84,6 +84,21 @@ class CrossGL(Dialect):
         layout = f"layout({qualifier}) " if qualifier else ""
         return f"{layout}uniform {spelling} {name};"
 
+    @staticmethod
+    def _buffers(buffers: list[Buffer], parts: dict) -> list[str]:
+        """The declarations of storage buffers in a stage block. ``parts["layouts"]`` maps the name of a buffer to
+        the ``@buffer_layout`` rule it is marked with, where it is not CrossGL's default, and the buffers named in
+        ``parts["read_only"]`` are ``readonly``."""
+        layouts = parts.get("layouts", {})
+        read_only = parts.get("read_only", ())
+        return [
+            "        "
+            + (f"@buffer_layout({layouts[name]}) " if name in layouts else "")
+            + ("readonly " if name in read_only else "")
+            + f"buffer {kind}* {name};"
+            for kind, name in buffers
+        ]
+
     def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
         lines = ["shader Probe {"]
         lines += [f"    {line}" for line in parts.get("prelude", ())]
@@ -91,7 +106,7 @@ class CrossGL(Dialect):
             "    compute {",
             f"        layout(local_size_x = {parts.get('lanes', 1)}, local_size_y = 1, local_size_z = 1) in;",
         ]
-        lines += [f"        buffer {kind}* {name};" for kind, name in buffers]
+        lines += self._buffers(buffers, parts)
         lines += [f"        {line}" for line in parts.get("declarations", ())]
         lines += [
             "        void main() {",
@@ -105,28 +120,33 @@ class CrossGL(Dialect):
         return f"input.{name}"
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
+        # The stage inputs and the colour are those of every native fragment probe, so that the translation has
+        # the host interface of the native probe: no input but the feature's and a constant colour.
+        inputs = parts.get("inputs", ())
         lines = ["shader Probe {"]
         lines += [f"    {line}" for line in parts.get("prelude", ())]
+        if inputs:
+            lines += [
+                "    struct FragmentInput {",
+                *(f"        {kind} {name};" for kind, name in inputs),
+                "    }",
+            ]
         lines += [
-            "    struct FragmentInput {",
-            "        vec2 uv;",
-            *(f"        {kind} {name};" for kind, name in parts.get("inputs", ())),
-            "    }",
             "    struct FragmentOutput {",
             "        vec4 color;",
             "    }",
             "    fragment {",
         ]
-        lines += [f"        buffer {kind}* {name};" for kind, name in buffers]
+        lines += self._buffers(buffers, parts)
         lines += [f"        {line}" for line in parts.get("declarations", ())]
         lines += [
-            "        FragmentOutput main(FragmentInput input) {",
+            f"        FragmentOutput main({'FragmentInput input' if inputs else ''}) {{",
             "            FragmentOutput output;",
             "            uint i = 0u;",
         ]
         lines += [f"            {line}" for line in body]
         lines += [
-            "            output.color = vec4(input.uv, 0.0, 1.0);",
+            "            output.color = vec4(0.0);",
             "            return output;",
             "        }",
             "    }",

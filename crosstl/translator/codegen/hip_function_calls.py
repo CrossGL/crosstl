@@ -9,14 +9,25 @@ from .c_narrow_integer_vectors import generic_narrow_vector_spelling
 from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
+from .cuda_componentwise_math import generate_componentwise_math_call
+from .cuda_half_scalar_math import generate_scalar_half_math_call
+from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
+from .cuda_subgroup_barriers import subgroup_barrier_call
+from .cuda_type_reinterpretation import (
+    as_type_result_type,
+    is_as_type_call,
+    lower_as_type,
+)
 from .enum_utils import generate_enum_constructor_call
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
+from .hip_cuda_warps import hip_cuda_warp_call
 from .hip_library_calls import (
     ffs64_argument,
     generate_hip_library_call,
@@ -26,7 +37,6 @@ from .hip_tables import (
     HIP_64BIT_BITCAST_FUNCTIONS,
     HIP_BITCAST_FUNCTION_TARGETS,
     HIP_INTEGER_BIT_FUNCTION_ALIASES,
-    HIP_WARP_SYNC_BUILTIN_ARITIES,
     HIP_WAVE_OP_ARITIES,
 )
 
@@ -34,22 +44,22 @@ from .hip_tables import (
 class HipFunctionCallMixin:
     """Function call members of ``HipCodeGen``."""
 
-    def visit_FunctionCallNode(self, node) -> str:
+    def _hip_call_target(self, node):
+        """Return the call's function expression, its name (or None) and the callee text."""
         func_expr = (
             node.function if hasattr(node, "function") else getattr(node, "name", None)
         )
-        func_name = None
         if isinstance(func_expr, MemberAccessNode):
             callee = self.visit(func_expr)
-            func_name = callee
-        elif hasattr(func_expr, "name") and getattr(func_expr, "name", None):
-            func_name = func_expr.name
-            callee = func_name
-        elif isinstance(func_expr, str):
-            func_name = func_expr
-            callee = func_expr
-        else:
-            callee = self.visit(func_expr)
+            return func_expr, callee, callee
+        if hasattr(func_expr, "name") and getattr(func_expr, "name", None):
+            return func_expr, func_expr.name, func_expr.name
+        if isinstance(func_expr, str):
+            return func_expr, func_expr, func_expr
+        return func_expr, None, self.visit(func_expr)
+
+    def visit_FunctionCallNode(self, node) -> str:
+        func_expr, func_name, callee = self._hip_call_target(node)
         raw_args = getattr(node, "args", getattr(node, "arguments", []))
 
         numeric_trait_call = generate_numeric_trait_method_call(
@@ -66,6 +76,8 @@ class HipFunctionCallMixin:
 
         specialized_func_name = generic_function_call_name(self, func_name, raw_args)
         if specialized_func_name is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            raw_args = generic_function_value_arguments(self, func_name, raw_args)
             func_name = specialized_func_name
             callee = specialized_func_name
         else:
@@ -74,6 +86,17 @@ class HipFunctionCallMixin:
         enum_constructor = generate_enum_constructor_call(self, func_name, raw_args)
         if enum_constructor is not None:
             return enum_constructor
+
+        if not self.is_user_defined_function(func_name):
+            metal_builtin_call = generate_metal_builtin_call(
+                self,
+                func_name,
+                raw_args,
+                HipLoweringRefused,
+                self.hip_atomic_scalar_kind,
+            )
+            if metal_builtin_call is not None:
+                return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
 
@@ -97,18 +120,21 @@ class HipFunctionCallMixin:
             )
             if scalar_alias_constructor is not None:
                 return scalar_alias_constructor
-        if not is_user_function:
             warp_sync_builtin_call = self.generate_warp_sync_builtin_call(
                 func_name, raw_args, args
             )
             if warp_sync_builtin_call is not None:
                 return warp_sync_builtin_call
+            subgroup_barrier = subgroup_barrier_call(
+                self, func_name, raw_args, HipRefusal, "HIP"
+            )
+            if subgroup_barrier is not None:
+                return subgroup_barrier
             pointer_operand_call = hip_pointer_operand_call(
                 self, func_name, raw_args, args, HipRefusal
             )
             if pointer_operand_call is not None:
                 return pointer_operand_call
-        if not is_user_function:
             ray_tracing_call = self.generate_ray_tracing_call_expression(
                 func_name, raw_args
             )
@@ -198,6 +224,10 @@ class HipFunctionCallMixin:
         if reduction_call is not None:
             return reduction_call
 
+        half_math_call = generate_scalar_half_math_call(self, func_name, raw_args, args)
+        if half_math_call is not None:
+            return half_math_call
+
         if func_name == "abs":
             if len(args) == 1:
                 abs_call = self.generate_abs_call(raw_args, args)
@@ -286,6 +316,12 @@ class HipFunctionCallMixin:
                     f"{self.coord_component(args[1], 'y')})"
                 )
 
+        componentwise_call = generate_componentwise_math_call(
+            self, func_name, raw_args, args
+        )
+        if componentwise_call is not None:
+            return componentwise_call
+
         math_func_name = self.hip_math_function_name(func_name)
         vector_math_call = self.generate_vector_scalar_math_call(
             math_func_name,
@@ -336,6 +372,8 @@ class HipFunctionCallMixin:
         return func_name
 
     def hip_bitcast_result_type(self, func_name, raw_args):
+        if is_as_type_call(func_name):
+            return as_type_result_type(self, func_name)
         wide_bitcast = HIP_64BIT_BITCAST_FUNCTIONS.get(func_name)
         if (
             wide_bitcast is not None
@@ -368,6 +406,15 @@ class HipFunctionCallMixin:
         return None
 
     def generate_hip_bitcast_call(self, func_name, raw_args, args):
+        if is_as_type_call(func_name) and not self.is_user_defined_function(func_name):
+            return lower_as_type(
+                self,
+                func_name,
+                raw_args,
+                args,
+                HipLoweringRefused,
+                self.require_hip_vector_bitcast_helper,
+            )
         result_type = self.hip_bitcast_result_type(func_name, raw_args)
         if result_type is None:
             return None
@@ -441,8 +488,9 @@ class HipFunctionCallMixin:
                     len(source_info["components"]),
                 )
             if func_name == "bitCount":
+                # GLSL 4.60, 8.8: bitCount returns genIType, int components for int and uint operands alike.
                 return self.vector_type_for_components(
-                    "uint",
+                    "int",
                     len(source_info["components"]),
                 )
             return source_type
@@ -704,49 +752,4 @@ class HipFunctionCallMixin:
         return value
 
     def generate_warp_sync_builtin_call(self, func_name, raw_args, args):
-        expected_counts = HIP_WARP_SYNC_BUILTIN_ARITIES.get(func_name)
-        if expected_counts is None:
-            return None
-        if len(raw_args) not in expected_counts:
-            expected_list = " or ".join(str(count) for count in expected_counts)
-            raise HipRefusal(
-                f"HIP warp sync builtin {func_name} requires {expected_list} "
-                f"arguments, got {len(raw_args)}"
-            )
-        if func_name == "__shfl_down_sync":
-            helper_name = self.require_hip_shfl_down_sync_helper(
-                raw_args[1],
-                has_width=len(raw_args) == 4,
-            )
-            return f"{helper_name}({', '.join(args)})"
-        return None
-
-    def require_hip_shfl_down_sync_helper(self, value_arg, has_width=False):
-        value_type = self.map_type(self.expression_result_type(value_arg) or "uint")
-        width_suffix = "_width" if has_width else ""
-        helper_name = (
-            f"cgl_hip_shfl_down_sync{width_suffix}_"
-            f"{self.wave_type_suffix(value_type)}"
-        )
-        if helper_name in self.helper_functions:
-            return helper_name
-
-        width_param = ", int width" if has_width else ""
-        width_arg = ", width" if has_width else ""
-        width_ignore = "    (void)width;\n" if has_width else ""
-        helper = (
-            f"__device__ inline {value_type} {helper_name}"
-            f"(unsigned long long mask, {value_type} value, int offset{width_param})\n"
-            "{\n"
-            "#if defined(__HIP_DEVICE_COMPILE__) && defined(HIP_ENABLE_WARP_SYNC_BUILTINS)\n"
-            f"    return __shfl_down_sync(mask, value, offset{width_arg});\n"
-            "#else\n"
-            "    (void)mask;\n"
-            "    (void)offset;\n"
-            f"{width_ignore}"
-            "    return value;\n"
-            "#endif\n"
-            "}"
-        )
-        self.helper_functions[helper_name] = helper
-        return helper_name
+        return hip_cuda_warp_call(self, func_name, raw_args, args)

@@ -166,6 +166,13 @@ class MetalBuiltinTableMixin:
         "saturate",
         "cross",
         "faceforward",
+        # Imported as nested max/min calls or a median helper (..portable_builtins).
+        "max3",
+        "min3",
+        "median3",
+        "fmax3",
+        "fmin3",
+        "fmedian3",
         # Lowered or refused per target by translator.semantics.metal_math_spellings.
         "powr",
         "exp10",
@@ -202,6 +209,9 @@ class MetalBuiltinTableMixin:
         "floor": ("same", "floating", 1),
         "fma": ("same", "floating", 3),
         "fmax": ("same", "floating", 2),
+        "fmax3": ("same", "floating", 3),
+        "fmedian3": ("same", "floating", 3),
+        "fmin3": ("same", "floating", 3),
         "fmin": ("same", "floating", 2),
         "fmod": ("same", "floating", 2),
         "fract": ("same", "floating", 1),
@@ -216,7 +226,10 @@ class MetalBuiltinTableMixin:
         "log10": ("same", "floating", 1),
         "log2": ("same", "floating", 1),
         "max": ("same", "arithmetic", 2),
+        "max3": ("same", "arithmetic", 3),
+        "median3": ("same", "arithmetic", 3),
         "min": ("same", "arithmetic", 2),
+        "min3": ("same", "arithmetic", 3),
         "mix": ("same", "floating", 3),
         "normalize": ("same", "floating_vector", 1),
         "pow": ("same", "floating", 2),
@@ -321,11 +334,34 @@ class MetalBuiltinTableMixin:
         "simd_shuffle_up": "WaveShuffleUp",
         "simd_shuffle_and_fill_up": "WaveShuffleAndFillUp",
         "simd_shuffle_xor": "WaveShuffleXor",
+        # simd_shuffle_rotate_up negates its delta (..portable_builtins).
+        "simd_shuffle_rotate_down": "WaveRotate",
+        "simd_shuffle_rotate_up": "WaveRotate",
+        "simd_is_first": "WaveIsFirstLane",
         "simd_prefix_exclusive_sum": "WavePrefixSum",
         "simd_prefix_exclusive_product": "WavePrefixProduct",
         "simd_prefix_inclusive_sum": "WavePrefixInclusiveSum",
         "simd_prefix_inclusive_product": "WavePrefixInclusiveProduct",
         "quad_sum": "QuadActiveSum",
+        # Quad-group functions (MSL 4.1, section 6.10.3). A quad-group is four consecutive SIMD lanes, the quads
+        # of a CrossGL stage without a derivative group, so the other reductions are clustered reductions of four
+        # lanes and the lane reads are QuadReadLaneAt. quad_shuffle_xor and the shifts and rotations read a lane
+        # computed from the caller's (..quad_lane_moves).
+        "quad_all": "QuadAll",
+        "quad_any": "QuadAny",
+        "quad_product": "WaveClusteredProduct",
+        "quad_min": "WaveClusteredMin",
+        "quad_max": "WaveClusteredMax",
+        "quad_and": "WaveClusteredBitAnd",
+        "quad_or": "WaveClusteredBitOr",
+        "quad_xor": "WaveClusteredBitXor",
+        "quad_broadcast": "QuadReadLaneAt",
+        "quad_shuffle": "QuadReadLaneAt",
+        "quad_shuffle_xor": "QuadReadLaneAt",
+        "quad_shuffle_up": "QuadReadLaneAt",
+        "quad_shuffle_down": "QuadReadLaneAt",
+        "quad_shuffle_rotate_up": "QuadReadLaneAt",
+        "quad_shuffle_rotate_down": "QuadReadLaneAt",
         # Low-level __metal_simd_* builtins used by bf16_math.h's bfloat16
         # simd wrappers (e.g. simd_max(bfloat16_t) -> __metal_simd_max(float)).
         # They mirror the simd_* intrinsics above and lower to the same canonical
@@ -359,7 +395,16 @@ class MetalBuiltinTableMixin:
         "simd_shuffle_down": (1,),
         "simd_shuffle_up": (1,),
         "simd_shuffle_xor": (1,),
+        "simd_shuffle_rotate_down": (1,),
+        "simd_shuffle_rotate_up": (1,),
         "simd_shuffle_and_fill_up": (2, 3),
+        "quad_broadcast": (1,),
+        "quad_shuffle": (1,),
+        "quad_shuffle_xor": (1,),
+        "quad_shuffle_up": (1,),
+        "quad_shuffle_down": (1,),
+        "quad_shuffle_rotate_up": (1,),
+        "quad_shuffle_rotate_down": (1,),
     }
 
     # Metal device/threadgroup atomics -> canonical CrossGL atomic intrinsics.

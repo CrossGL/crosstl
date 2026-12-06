@@ -52,6 +52,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .. import ast as A
+from ..codegen.hlsl_glsl_tessellation import raise_glsl_tessellation_stages
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name
 from .rewrite import get_child, set_child
@@ -72,8 +73,9 @@ __all__ = [
     "raise_glsl_geometry_streams",
 ]
 
-# Marks the vertex structure of a stream with no outputs. The DirectX emitter keeps it empty: a padding member would
-# need a semantic, since the structure is part of the entry's signature, and an empty one declares none.
+# Marks the vertex structure of a stream with no outputs, and the input vertex of a program that reads no input.
+# The DirectX emitter keeps it empty: a padding member would need a semantic, since the structure is part of the
+# entry's signature, and an empty one declares none.
 EMPTY_STREAM_VERTEX_ATTRIBUTE = "crossgl_empty_stream_vertex"
 
 _HLSL_TARGETS = frozenset(
@@ -141,11 +143,11 @@ class HlslGeometryStreamUnsupportedError(TranslationDiagnostic):
 
 
 def raise_glsl_geometry_streams(program, target) -> int:
-    """Rewrite GLSL-style geometry stages of ``program`` for HLSL; returns how many stages changed."""
+    """Rewrite GLSL-style geometry and tessellation stages of ``program`` for HLSL; returns how many changed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in _HLSL_TARGETS:
         return 0
-    changed = 0
+    changed = raise_glsl_tessellation_stages(program, target)
     for stage in _stages(program):
         if _stage_name(stage) != "geometry":
             continue
@@ -568,7 +570,15 @@ class _GeometryRaising:
                     attributes=[A.AttributeNode("gl_Position")],
                 )
             )
-        return members, A.StructNode(name, nodes)
+        # A program that reads no input still takes the input primitive; its vertex has no members, and a
+        # placeholder member would need a semantic the previous stage does not write.
+        return members, A.StructNode(
+            name,
+            nodes,
+            attributes=(
+                [] if nodes else [A.AttributeNode(EMPTY_STREAM_VERTEX_ATTRIBUTE)]
+            ),
+        )
 
     def output_structures(self, streams, outputs, stream_of, used):
         """Each stream's vertex structure, and ``{output: (stream, member, HLSL type or None)}``."""

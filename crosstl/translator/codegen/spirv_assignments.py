@@ -23,6 +23,7 @@ from ..ast import (
 from .pointer_reinterpret import PointerReinterpretationError
 from .spirv_constant_folding import spirv_folded_constant
 from .spirv_constant_matrices import constant_matrix_constructor
+from .spirv_pointer_rebinding import rebind_storage_pointer_alias
 from .spirv_single_evaluation import evaluate_subscript_index
 from .spirv_specialization_conversions import specialization_constituent
 from .spirv_values import (
@@ -95,7 +96,10 @@ class SpirvAssignmentMixin:
             if constituent_types is not None and element_index < len(constituent_types):
                 constituent_type = constituent_types[element_index]
             value = self.process_array_literal_element(
-                element, constituent_type, constant
+                element,
+                constituent_type,
+                constant,
+                array_element=element_type is not None,
             )
             if value is None:
                 return None
@@ -142,12 +146,16 @@ class SpirvAssignmentMixin:
         element,
         target_type: Optional[SpirvId],
         constant: bool,
+        *,
+        array_element: bool,
     ) -> Optional[SpirvId]:
         if isinstance(element, ArrayLiteralNode):
             return self.process_array_literal(element, target_type, constant)
 
         if constant:
-            return self.process_constant_expression(element, target_type)
+            return self.process_constant_expression(
+                element, target_type, array_element=array_element
+            )
 
         value = self.process_expression(element)
         if value is not None and target_type is not None:
@@ -235,6 +243,8 @@ class SpirvAssignmentMixin:
         self,
         expr,
         target_type: Optional[SpirvId] = None,
+        *,
+        array_element: bool = False,
     ) -> Optional[SpirvId]:
         if isinstance(expr, ArrayLiteralNode):
             return self.process_array_literal(expr, target_type, constant=True)
@@ -250,7 +260,9 @@ class SpirvAssignmentMixin:
         if isinstance(expr, LiteralNode):
             return self.process_expression(expr)
 
-        folded = spirv_folded_constant(self, expr, target_type)
+        folded = spirv_folded_constant(
+            self, expr, target_type, array_element=array_element
+        )
         if folded is not None:
             return folded
 
@@ -771,6 +783,9 @@ class SpirvAssignmentMixin:
             return
 
         if self.process_mesh_output_assignment(target, node.value):
+            return
+
+        if rebind_storage_pointer_alias(self, target, node.value):
             return
 
         if isinstance(node.value, MatchNode):

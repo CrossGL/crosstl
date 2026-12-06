@@ -14,10 +14,12 @@ directly and generate every target from one source file.
 
 CI rebuilds this chart on every push to `main` and every night. Each language has a feature list generated from
 pinned upstream specifications and compiler tables. Every feature gets a probe: CrossTL translates it, and the
-language's reference compiler or validator checks the result. Where CI has a runtime for the language, on a GPU or
-on Mesa's software drivers, the translated compute probes also run and must compute what the native probes compute.
-CI has no runtime for CUDA, HIP, OpenCL C, Mojo or WebGL, so the chart marks those rows compile-only. The score is
-supported / (supported + refused + wrong). [COVERAGE.md](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md)
+language's reference compiler or validator checks the result. Where CI has a runtime for the language, on a GPU, on
+Mesa's software drivers or on Direct3D 12 WARP, the translated compute probes also run and must compute what the
+native probes compute. The GLSL graphics probes and every GLSL ES and WebGL probe are also linked in Mesa's OpenGL
+and OpenGL ES, and a translation must link wherever the native probe links.
+CI has no runtime for CUDA, HIP, OpenCL C or Mojo, so the chart marks those rows compile-only. The
+score is supported / (supported + refused + wrong). [COVERAGE.md](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md)
 defines each outcome and lists every gap behind each bar.
 
 ## Install
@@ -83,20 +85,23 @@ name whose extension names no language CrossTL writes is refused. `python -m cro
 | HLSL | `directx` | measured | measured |
 | Metal | `metal` | measured | measured |
 | SPIR-V assembly | `vulkan` | measured | measured |
-| WGSL | `wgsl` | measured | not offered |
-| GLSL ES 3.00 (WebGL 2) | `webgl` | measured | not offered |
+| WGSL | `wgsl` | measured | measured |
+| GLSL ES 3.00 (WebGL 2) | `webgl` | measured | measured |
 | CUDA | `cuda` | measured | measured |
 | HIP | `hip` | measured | measured |
 | Slang | `slang` | measured | measured |
 | Rust (rust-gpu) | `rust` | measured | measured |
 | Mojo | `mojo` | measured | measured |
-| OpenCL C | | not offered | measured |
+| OpenCL C | `opencl` | not measured yet | measured |
 
-A measured direction has a row in [COVERAGE.md](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md).
-CrossTL has no OpenCL C generator, so the OpenCL C input row checks the HLSL that CrossTL writes from each OpenCL C
-probe. The language names `glsl`, `hlsl`, `msl` and `spirv` work as backend names too, and `cgl` writes the CrossGL a
-native source imports to. CrossGL has its own coverage row, CrossGL IR, which measures how many of the features of
-all the measured output languages CrossGL can express.
+A measured direction has a row in [COVERAGE.md](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md), and
+each language has [a page of its own](https://github.com/CrossGL/crosstl/blob/coverage/languages/index.md) with its
+scores by category, the language pairs it translates to and from, and every gap.
+The OpenCL C generator writes compute kernels only and has no coverage row yet, so the OpenCL C input row checks
+the HLSL that CrossTL writes from each OpenCL C probe. The language names `glsl`, `hlsl`, `msl` and `spirv` work as backend names too, and `cgl` writes the CrossGL a
+native source imports to. `backend="gles"` writes GLSL ES 3.x for OpenGL ES, which has rows of its own in both
+directions. CrossGL has its own coverage row, CrossGL IR, which measures how many of the features of all the measured
+output languages CrossGL can express.
 
 CrossTL is meant to fail closed: a construct it cannot translate raises a diagnostic that names the construct and
 the target, instead of emitting a placeholder. Output that the reference tool rejects, or that has a comment saying
@@ -135,8 +140,13 @@ the options, and [`demos/`](https://github.com/CrossGL/crosstl/blob/main/demos/R
 
 ## Documentation
 
-The user documentation is at [docs.crossgl.net](https://docs.crossgl.net/products/crossgl-translator/index.html).
-The Sphinx sources, including the architecture notes and decision records, are in [`docs/source`](https://github.com/CrossGL/crosstl/tree/main/docs/source).
+The documentation is in [`docs/source`](https://github.com/CrossGL/crosstl/tree/main/docs/source): start with the
+[quick start](https://github.com/CrossGL/crosstl/blob/main/docs/source/quickstart.rst) and the
+[project porting guide](https://github.com/CrossGL/crosstl/blob/main/docs/source/porting-guide.rst). The same
+directory has the architecture notes and decision records. CI writes the
+[language pages](https://github.com/CrossGL/crosstl/blob/coverage/languages/index.md) from each coverage run.
+docs.crossgl.net still serves a copy of these pages from May 2026
+([#5292](https://github.com/CrossGL/crosstl/issues/5292)).
 
 ## Contributing
 

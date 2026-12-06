@@ -40,6 +40,9 @@ from crosstl.backend.Metal.deduction_operand_types import (
     is_unary_sign_position,
     operand_expression_type,
 )
+from crosstl.backend.Metal.defaulted_template_arguments import (
+    primary_template_structs_by_name,
+)
 from crosstl.backend.Metal.function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
     _metal_declared_type_and_name,
@@ -55,6 +58,7 @@ from crosstl.backend.Metal.integral_constant_tags import (
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
+from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
@@ -68,6 +72,9 @@ from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
     strip_comments_outside_strings,
+)
+from crosstl.backend.Metal.unused_specialization_members import (
+    prune_unreferenced_specialization_members,
 )
 from crosstl.backend.Metal.variable_templates import (
     materialize_value_variable_templates,
@@ -154,6 +161,7 @@ from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
 from crosstl.translator.codegen.entry_selection import prepare_entry_scoped_target
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
+from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
     parse_index_range_assertions,
@@ -15128,6 +15136,8 @@ def _metal_find_implicit_template_function_calls(
     )
     included = list(included_spans) if included_spans is not None else None
     known_return_types = dict(return_types or {})
+    # Deduction compares an argument's trailing defaulted template arguments with the declared defaults.
+    template_structs_by_name: dict[str, Any] | None = None
     for function in functions:
         if (
             included is not None
@@ -15205,12 +15215,17 @@ def _metal_find_implicit_template_function_calls(
                 work_budget=work_budget,
                 include_struct_members=False,
             )
+            if template_structs_by_name is None:
+                template_structs_by_name = primary_template_structs_by_name(
+                    preprocessor, source
+                )
             inferred_arguments = _infer_plain_template_helper_arguments(
                 preprocessor,
                 template,
                 arguments,
                 call_type_environment,
                 known_return_types,
+                template_structs_by_name=template_structs_by_name,
                 static_values=preprocessor._local_integral_constants_at(
                     integral_constants,
                     call_position,
@@ -16174,7 +16189,19 @@ def _collect_metal_template_type_bindings(
     ):
         return not actual_args
     if len(expected_args) > len(actual_args):
-        return False
+        # `Tile<float, 1, 1>` names `Tile<float, 1, 1, Frag<float, 8, 8>>`, so a parameter that spells the
+        # defaulted argument deduces it from the completed list ([temp.arg.general]/9).
+        declaration = (template_structs_by_name or {}).get(expected_base.lstrip(":"))
+        completed = (
+            preprocessor._template_arguments_with_resolved_defaults(
+                declaration, list(actual_args)
+            )
+            if declaration is not None
+            else None
+        )
+        if completed is None or len(expected_args) > len(completed):
+            return False
+        actual_args = completed
 
     staged_bindings = dict(bindings)
     for expected_arg, actual_arg in zip(
@@ -22665,6 +22692,10 @@ def _project_template_materialization_for_artifact(
         base_preprocessor_kwargs["promote_derived_pointer_members"] = source_options[
             "promote_derived_pointer_members"
         ]
+    if "cooperative_tensor_layout" in source_options:
+        base_preprocessor_kwargs["cooperative_tensor_layout"] = source_options[
+            "cooperative_tensor_layout"
+        ]
     materialization_work_limit = _metal_template_materialization_work_limit(
         source_options
     )
@@ -22792,6 +22823,7 @@ def _project_template_materialization_for_artifact(
             return cached
         preprocessor._configure_integral_constant_contracts(preprocessed)
         preprocessed = expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        preprocessed = lower_matmul2d_operations(preprocessor, preprocessed)
         preprocessed = _canonicalize_metal_struct_template_aliases(
             preprocessor,
             preprocessed,
@@ -23721,6 +23753,10 @@ def _project_template_materialization_for_artifact(
         materialized = preprocessor._evaluate_static_assertions(materialized)
     # Every concrete body exists now; read value variable templates at their uses.
     materialized = materialize_value_variable_templates(preprocessor, materialized)
+    # Member lowering writes every member of a materialized struct specialization; one that no entry reaches
+    # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
+    # Drop those members, as direct preprocessing does, before the residue scanners below.
+    materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
 
     # Missing-argument records gathered before late member lowering are only
     # provisional.  Drop one when every reachable call for that helper was
@@ -27708,6 +27744,7 @@ def _crossgl_ast_for_project_target(
     source_options: Mapping[str, Any],
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
+    entry_point: str | None = None,
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -27760,7 +27797,7 @@ def _crossgl_ast_for_project_target(
         intermediate.encode("utf-8")
     ).hexdigest()
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
-    apply_rule_carrying(ast, original_source_backend, target)
+    apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
 
@@ -27878,6 +27915,7 @@ def _project_workgroup_execution_metadata(
         else _configured_workgroup_size(config, variant)
     )
     consumed_entries: list[str] = []
+    host_sized_entries: set[str] = set()
     source_sizes: dict[str, tuple[int, int, int]] = {}
     source_paths: dict[str, str] = {}
     source_location = None
@@ -27901,6 +27939,8 @@ def _project_workgroup_execution_metadata(
                     source_location = getattr(parameter, "source_location", None)
 
         execution_config = dict(getattr(stage, "execution_config", {}) or {})
+        if is_host_sized_workgroup(execution_config):
+            host_sized_entries.add(entry_name)
         source_size, source_path, invalid = _crossgl_execution_workgroup_size(
             execution_config
         )
@@ -27981,11 +28021,19 @@ def _project_workgroup_execution_metadata(
         set(source_sizes) == set(source_entry_points)
         and len(distinct_source_sizes) == 1
     )
+    # Each pipeline of an entry its host sizes sets that entry's size, so an artifact whose only
+    # consumers are such entries, and which nothing else sizes, applies no one size to them.
+    consumers_are_host_sized = (
+        configured_size is None
+        and not source_sizes
+        and set(consumed_entries) <= host_sized_entries
+    )
     aggregate_size_is_unproven = (
         selected_entry_point is None
         and len(source_entry_points) > 1
         and not source_proves_shared_size
         and (configured_size is not None or len(consumed_entries) > 1)
+        and not consumers_are_host_sized
     )
     if aggregate_size_is_unproven:
         raise ProjectWorkgroupSizeError(
@@ -28012,13 +28060,19 @@ def _project_workgroup_execution_metadata(
             )
 
     effective_size = configured_size or source_size
-    if effective_size is None and consumed_entries:
+    # An entry the source's host sizes at dispatch (`@ host_workgroup_size`) reads the size its
+    # target generator emits for the host to choose, or that generator refuses it; only a size no
+    # host sets needs a concrete one here.
+    unsized_consumers = [
+        entry for entry in consumed_entries if entry not in host_sized_entries
+    ]
+    if effective_size is None and unsized_consumers:
         raise ProjectWorkgroupSizeError(
             "A consumed threads_per_threadgroup value requires a concrete project "
             "workgroup_size or source execution size for this target.",
             code="project.translate.workgroup-size-required",
             reason="consumed-source-value-unconfigured",
-            source_entry_points=consumed_entries,
+            source_entry_points=unsized_consumers,
             source_location=source_location,
         )
     if effective_size is None:
@@ -30177,6 +30231,7 @@ def _translate_project_impl(
                                 template_materialization is not None
                             ),
                             frozen_constants=specialization_constants,
+                            entry_point=selected_entry_point,
                         )
                         workgroup_execution = _project_workgroup_execution_metadata(
                             ast=crossgl_ast,
@@ -30514,6 +30569,7 @@ def _translate_project_impl(
                                 template_materialization is not None
                             ),
                             frozen_constants=specialization_constants,
+                            entry_point=selected_entry_point,
                         )
                         if dispatch_region is not None:
                             _validate_project_dispatch_region_execution(

@@ -264,10 +264,37 @@ def _validate_glsl(tmp_path, glsl):
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+def _opengl_compilation(glsl):
+    """The lines an OpenGL compilation, which does not define VULKAN, keeps.
+
+    The ``#ifdef VULKAN`` / ``#ifndef VULKAN`` sections the generator writes for Vulkan's separate textures and
+    samplers are resolved, and ``CROSSGL_SAMPLED(vulkan, opengl)`` is replaced by ``opengl``.
+    """
+    kept, stack = [], []
+    for line in glsl.splitlines():
+        directive = line.strip()
+        if directive in ("#ifdef VULKAN", "#ifndef VULKAN"):
+            stack.append(directive == "#ifndef VULKAN")
+            continue
+        if directive.startswith("#if"):
+            stack.append(None)
+        elif directive == "#else" and stack and stack[-1] is not None:
+            stack[-1] = not stack[-1]
+            continue
+        elif directive == "#endif" and stack:
+            if stack.pop() is not None:
+                continue
+        if all(active is not False for active in stack):
+            kept.append(line)
+    opengl = "\n".join(kept)
+    return re.sub(r"CROSSGL_SAMPLED\(\s*\w+\([^()]*\),\s*(\w+)\s*\)", r"\1", opengl)
+
+
 def test_opengl_names_the_combined_uniforms_of_each_fixed_sampler(tmp_path):
     glsl = _translate(tmp_path, SAMPLERS, "opengl")
+    sampled = _opengl_compilation(glsl)
     records = _records(glsl)
-    units = dict(re.findall(r"layout\(binding = (\d+)\) uniform \w+ (\w+);", glsl))
+    units = dict(re.findall(r"layout\(binding = (\d+)\) uniform \w+ (\w+);", sampled))
     units = {name: int(unit) for unit, name in units.items()}
 
     assert set(records) == {
@@ -281,7 +308,7 @@ def test_opengl_names_the_combined_uniforms_of_each_fixed_sampler(tmp_path):
         for uniform in record["uniforms"]:
             # Each uniform is declared with the unit its record names, and sampled in the shader.
             assert units[uniform["uniform"]] == uniform["unit"], (name, uniform)
-            assert f"texture({uniform['uniform']}," in glsl
+            assert f"texture({uniform['uniform']}," in sampled
     assert [u["texture"] for u in records["compare"]["uniforms"]] == ["depth"]
     assert records["compare"]["state"]["compare_func"] == "less"
     # The texture read through three sampler states takes one uniform per state.
@@ -299,6 +326,21 @@ def test_opengl_fixed_sampler_in_a_helper_reaches_the_callers_uniform(tmp_path):
     records = parse_fixed_sampler_contract(glsl)
     assert sorted(r["state"]["mag_filter"] for r in records) == ["linear", "nearest"]
     assert all(record["uniforms"] for record in records)
+    _validate_glsl(tmp_path, glsl)
+
+
+def test_gles_keeps_version_first_above_the_fixed_sampler_record(tmp_path):
+    # GLSL ES admits nothing before #version, not even a comment (GLSL ES 3.00/3.10, 3.4).
+    glsl = _translate(tmp_path, SHADOWED, "gles")
+    first, second = glsl.splitlines()[:2]
+    assert re.fullmatch(r"#version \d+ es", first)
+    assert second.startswith("// crosstl-fixed-samplers: ")
+    assert sorted(
+        r["state"]["mag_filter"] for r in parse_fixed_sampler_contract(glsl)
+    ) == [
+        "linear",
+        "nearest",
+    ]
     _validate_glsl(tmp_path, glsl)
 
 

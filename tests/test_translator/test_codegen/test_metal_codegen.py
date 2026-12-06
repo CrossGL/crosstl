@@ -1241,15 +1241,15 @@ def test_metal_reconstructs_retained_source_union_layout_and_compiles():
         ),
         (
             """
-            @union_layout(4, 4, little_endian, directx)
-            struct ForeignAbi {
-                @union_member_layout(0, 4, 4) uint word;
+            @union_layout(12, 4, little_endian, directx)
+            struct ForeignLayout {
+                @union_member_layout(0, 12, 4) vec3 value;
             }
             """,
-            "source-abi-unsupported",
+            "member-layout-mismatch",
         ),
     ],
-    ids=["missing-member", "nonzero-offset", "foreign-abi"],
+    ids=["missing-member", "nonzero-offset", "foreign-layout"],
 )
 def test_metal_retained_union_layout_rejects_ambiguous_contracts(declaration, reason):
     shader = f"shader InvalidMetalUnion {{ {declaration} }}"
@@ -1427,15 +1427,16 @@ def test_metal_stage_local_descriptor_arrays_can_reuse_source_bindings():
         "array<texture2d<float>, RESOURCE_COUNT> heightMaps [[texture(1)]]"
         in generated_code
     )
+    # Each entry has its own argument table, so the fragment arrays keep the source bindings the vertex arrays use.
     assert (
-        "array<texture2d<float>, RESOURCE_COUNT> colorMaps [[texture(3)]]"
+        "array<texture2d<float>, RESOURCE_COUNT> colorMaps [[texture(1)]]"
         in generated_code
     )
     assert (
         "array<sampler, RESOURCE_COUNT> heightSamplers [[sampler(3)]]" in generated_code
     )
     assert (
-        "array<sampler, RESOURCE_COUNT> linearSamplers [[sampler(5)]]" in generated_code
+        "array<sampler, RESOURCE_COUNT> linearSamplers [[sampler(3)]]" in generated_code
     )
 
 
@@ -3286,8 +3287,16 @@ def test_metal_wave_intrinsics_lower_to_simdgroup_and_diagnose_gaps():
     assert "uint quadLane = quad_broadcast(quadDiagonal, ushort(0u));" in (
         generated_code
     )
-    assert "bool quadAny = quad_any(anyLane);" in generated_code
-    assert "bool quadAll = quad_all(allLane);" in generated_code
+    # Compute quad votes count the active threads of four consecutive lanes.
+    quad_lanes = "(simd_vote::vote_t(15u) << (crossglWaveLaneIndex & ~3u))"
+    assert (
+        f"bool quadAny = ((simd_vote::vote_t(simd_ballot(anyLane)) & {quad_lanes}) "
+        "!= simd_vote::vote_t(0u));"
+    ) in generated_code
+    assert (
+        f"bool quadAll = ((simd_vote::vote_t(simd_ballot(allLane)) & {quad_lanes}) "
+        f"== (simd_vote::vote_t(simd_active_threads_mask()) & {quad_lanes}));"
+    ) in generated_code
     assert "uint lane = crossglWaveLaneIndex;" in generated_code
     assert "uint laneCount = crossglWaveLaneCount;" in generated_code
     assert (
@@ -4233,8 +4242,16 @@ def test_metal_quad_operations_lower_to_quad_shuffle():
     assert "float quadY = quad_shuffle_xor(quadX, ushort(2));" in generated_code
     assert "float quadDiag = quad_shuffle_xor(quadY, ushort(3));" in generated_code
     assert "float quadLane = quad_broadcast(value, ushort(2u));" in generated_code
-    assert "bool anyQuad = quad_any(predicate);" in generated_code
-    assert "bool allQuad = quad_all(predicate);" in generated_code
+    # Compute quad votes count the active threads of four consecutive lanes.
+    quad_lanes = "(simd_vote::vote_t(15u) << (crossglWaveLaneIndex & ~3u))"
+    assert (
+        f"bool anyQuad = ((simd_vote::vote_t(simd_ballot(predicate)) & {quad_lanes}) "
+        "!= simd_vote::vote_t(0u));"
+    ) in generated_code
+    assert (
+        f"bool allQuad = ((simd_vote::vote_t(simd_ballot(predicate)) & {quad_lanes}) "
+        f"== (simd_vote::vote_t(simd_active_threads_mask()) & {quad_lanes}));"
+    ) in generated_code
     assert "QuadReadAcrossX(" not in generated_code
     assert "QuadReadAcrossY(" not in generated_code
     assert "QuadReadAcrossDiagonal(" not in generated_code
@@ -4996,6 +5013,37 @@ def test_metal_pointer_typed_member_access_uses_arrow_operator():
     assert "payload->value = values[0];" in generated_code
     assert "float value = payload->value;" in generated_code
     assert "payload.value" not in generated_code
+
+
+def test_metal_arrow_keeps_grouping_of_a_parenthesized_pointer_expression():
+    shader = """
+    shader MetalArrowGrouping {
+        struct S {
+            float a;
+            float b;
+        };
+
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer S* s;
+            buffer float* o;
+
+            void main() {
+                o[0] = (s + 1)->a;
+                o[1] = s->b;
+                o[2] = (o[2] > 0.0 ? s : s + 1)->b;
+            }
+        }
+    }
+    """
+
+    generated_code = MetalCodeGen().generate_stage(
+        parse_code(tokenize_code(shader)), "compute"
+    )
+
+    assert "o[0] = (s + 1)->a;" in generated_code
+    assert "o[1] = s->b;" in generated_code
+    assert "o[2] = (o[2] > 0.0 ? s : s + 1)->b;" in generated_code
 
 
 def test_metal_indexed_pointer_member_access_uses_element_dot_operator():
@@ -14988,6 +15036,104 @@ def test_metal_stage_entry_name_avoids_local_helper_collision():
     assert "return fragment_main(uv);" in generated_code
 
 
+@pytest.mark.parametrize(
+    ("stage", "body", "expected"),
+    [
+        (
+            "compute",
+            """
+        @stage_entry
+        void main(RWStructuredBuffer<float> out_ @buffer(1), uint id @gl_GlobalInvocationID) {
+            out_[id] = 1.0;
+        }
+""",
+            "kernel void kernel_main(",
+        ),
+        (
+            "vertex",
+            """
+        @stage_entry
+        vec4 main(uint vid @gl_VertexID) @gl_Position {
+            return vec4(float(vid), 0.0, 0.0, 1.0);
+        }
+""",
+            "vertex float4 vertex_main(",
+        ),
+        (
+            "fragment",
+            """
+        @stage_entry
+        vec4 main(vec4 pos @gl_FragCoord) @gl_FragColor {
+            return pos;
+        }
+""",
+            "fragment float4 fragment_main(",
+        ),
+    ],
+)
+def test_metal_explicit_stage_entry_named_main_is_renamed(stage, body, expected):
+    shader = f"""
+    shader ExplicitMainEntry {{
+        {stage} {{
+{body}
+        }}
+    }}
+    """
+
+    generated_code = MetalCodeGen().generate_stage(
+        crosstl.translator.parse(shader), stage
+    )
+
+    assert expected in generated_code
+    assert not re.search(r"(kernel|vertex|fragment)\s+\w+\s+main\(", generated_code)
+    compile_with_metal_if_available(generated_code)
+
+
+def test_metal_explicit_stage_entry_named_main_avoids_helper_collision():
+    shader = """
+    shader ExplicitMainHelperCollision {
+        compute {
+            void kernel_main(RWStructuredBuffer<float> out_, uint id) {
+                out_[id] = 2.0;
+            }
+
+            @stage_entry
+            void main(RWStructuredBuffer<float> out_ @buffer(1), uint id @gl_GlobalInvocationID) {
+                kernel_main(out_, id);
+            }
+        }
+    }
+    """
+
+    generated_code = MetalCodeGen().generate_stage(
+        crosstl.translator.parse(shader), "compute"
+    )
+
+    assert "kernel void kernel_main_2(" in generated_code
+    assert "kernel void kernel_main(" not in generated_code
+    assert re.search(r"\bvoid kernel_main\(", generated_code)
+    compile_with_metal_if_available(generated_code)
+
+
+def test_metal_explicit_stage_entry_keeps_other_names():
+    shader = """
+    shader ExplicitNamedEntry {
+        fragment {
+            @stage_entry
+            vec4 shade(vec4 pos @gl_FragCoord) @gl_FragColor {
+                return pos;
+            }
+        }
+    }
+    """
+
+    generated_code = MetalCodeGen().generate_stage(
+        crosstl.translator.parse(shader), "fragment"
+    )
+
+    assert "fragment float4 shade(" in generated_code
+
+
 def test_metal_atomic_fetch_codegen():
     code = """
     shader main {
@@ -16674,7 +16820,8 @@ def test_metal_hlsl_system_value_outputs_lower_to_msl_attributes():
         ("fragment", "vec3", "gl_FragCoord", "position", "float4"),
         ("fragment", "vec3", "gl_PointCoord", "point_coord", "float2"),
         ("fragment", "float", "gl_SampleID", "sample_id", "uint"),
-        ("fragment", "int", "gl_SampleMaskIn", "sample_mask", "uint"),
+        # GLSL's int mask is accepted (test_metal_sample_mask_input.py); a float is not.
+        ("fragment", "float", "gl_SampleMaskIn", "sample_mask", "uint"),
     ],
 )
 def test_graphics_builtin_parameter_types_are_validated(
@@ -18470,8 +18617,12 @@ def test_metal_array_member_semantics():
     ast = crosstl.translator.parse(code)
     generated_code = MetalCodeGen().generate(ast)
 
-    assert "float weights[4] [[attribute(5)]];" in generated_code
-    assert "float3 colors[2] [[attribute(13)]];" in generated_code
+    # VertexData is no entry's [[stage_in]], so its members keep their vertex attribute indices, except the
+    # arrays: Metal rejects [[attribute(n)]] on an array type ("'attribute' attribute cannot be applied to types"
+    # after the extent, "type 'float[4]' is not valid for attribute 'attribute'" before it).
+    assert "float weights[4];" in generated_code
+    assert "float3 colors[2];" in generated_code
+    assert "] [[attribute(" not in generated_code
     assert "float4 indexedColor [[attribute(13)]];" in generated_code
 
 
@@ -18577,7 +18728,7 @@ def test_metal_sampler_cube_uses_cube_texture_type():
     assert "envMap.sample" in generated_code
 
 
-def test_metal_rejects_non_resource_shadow_of_global_resource():
+def test_metal_renames_non_resource_shadow_of_global_resource():
     shader = """
     shader ResourceShadow {
         sampler2D colorMap;
@@ -18600,14 +18751,13 @@ def test_metal_rejects_non_resource_shadow_of_global_resource():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            "Non-resource local declaration\\(s\\) shadow Metal global "
-            "resource\\(s\\): colorMap, linearSampler"
-        ),
-    ):
-        MetalCodeGen().generate(crosstl.translator.parse(shader))
+    generated_code = MetalCodeGen().generate(crosstl.translator.parse(shader))
+
+    # The parameter and the local keep their values under names that no longer hide the resources.
+    assert "float4 shade(float colorMap_, FSInput input)" in generated_code
+    assert "float linearSampler_ = 1.0;" in generated_code
+    assert "return float4(colorMap_ + linearSampler_);" in generated_code
+    assert "texture2d<float> colorMap [[texture(0)]]" in generated_code
 
 
 def test_metal_rejects_texture_call_with_non_resource_argument():
@@ -35228,7 +35378,11 @@ def test_metal_verbatim_issue_3925_bounded_stage_texture_array():
     }
     """
     code = MetalCodeGen().generate(crosstl.translator.parse(shader))
-    assert "array<texture2d<float>, 2> tex" in code
+    # A run-time index makes the array a runtime descriptor array, which Metal holds in an argument buffer.
+    assert "struct tex_slot {" in code
+    assert "const device tex_slot* tex [[buffer(2)]]" in code
+    assert "array<texture2d<float>" not in code
+    compile_with_metal_if_available(code)
 
 
 def stage_block_texture_array_shader(body):
@@ -35248,35 +35402,42 @@ def stage_block_texture_array_shader(body):
     """
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "outp[i] = textureLod(tex[3], vec2(fin[i], 0.5), 0.0).x;",
-        "float acc = 0.0;"
-        " for (int j = 0; j < 4; j++) {"
-        " acc += textureLod(tex[j], vec2(fin[i], 0.5), 0.0).x; }"
-        " outp[i] = acc;",
-    ],
-    ids=["constant-index", "loop-index"],
-)
-def test_metal_stage_block_texture_array_is_sized_from_its_indices(body):
+def test_metal_stage_block_texture_array_is_sized_from_its_constant_indices():
     code = MetalCodeGen().generate(
-        crosstl.translator.parse(stage_block_texture_array_shader(body))
+        crosstl.translator.parse(
+            stage_block_texture_array_shader(
+                "outp[i] = textureLod(tex[3], vec2(fin[i], 0.5), 0.0).x;"
+            )
+        )
     )
 
+    # GLSL sizes an array that only constant indices reach.
     assert "array<texture2d<float>, 4> tex" in code
     compile_with_metal_if_available(code)
 
 
-def test_metal_stage_block_texture_array_refuses_an_unbounded_index():
-    shader = stage_block_texture_array_shader(
+@pytest.mark.parametrize(
+    "body",
+    [
+        "float acc = 0.0;"
+        " for (int j = 0; j < 4; j++) {"
+        " acc += textureLod(tex[j], vec2(fin[i], 0.5), 0.0).x; }"
+        " outp[i] = acc;",
         "int k = int(fin[0]);"
-        " outp[i] = textureLod(tex[k], vec2(fin[i], 0.5), 0.0).x;"
+        " outp[i] = textureLod(tex[k], vec2(fin[i], 0.5), 0.0).x;",
+    ],
+    ids=["loop-index", "unbounded-index"],
+)
+def test_metal_stage_block_texture_array_with_run_time_indices_is_an_argument_buffer(
+    body,
+):
+    code = MetalCodeGen().generate(
+        crosstl.translator.parse(stage_block_texture_array_shader(body))
     )
 
-    # As for a shader-scope array, no bound reaches the index.
-    with pytest.raises(ResourceArrayIndexUnboundedError, match="tex"):
-        MetalCodeGen().generate(crosstl.translator.parse(shader))
+    assert "const device tex_slot* tex [[buffer(2)]]" in code
+    assert "array<texture2d<float>" not in code
+    compile_with_metal_if_available(code)
 
 
 if __name__ == "__main__":

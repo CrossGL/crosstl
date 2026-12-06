@@ -40,16 +40,6 @@ class MetalFunctionDefinitionMixin:
                     helper_name
                 )
         fn_semantic = self.map_semantic(self.function_semantic_attributes(func))
-        annotations = " ".join(
-            item
-            for item in [
-                fn_semantic,
-                *linkage_annotations,
-                self.metal_mesh_function_annotation(func),
-            ]
-            if item
-        )
-        suffix = f" {annotations}" if annotations else ""
         function_name = self.sanitize_identifier(
             output_name or self.function_output_name(func)
         )
@@ -65,7 +55,26 @@ class MetalFunctionDefinitionMixin:
                 getattr(func, "return_qualifiers", None)
                 or getattr(func, "declaration_qualifiers", None)
             ),
+            function=func,
         )
+        if (
+            not fn_semantic
+            and getattr(func, "qualifier", None) == "vertex"
+            and return_type == "vec4"
+        ):
+            # MSL 5.2.3.3: a vertex function, post-tessellation ones included,
+            # that returns float4 returns the vertex position.
+            fn_semantic = "@gl_Position"
+        annotations = " ".join(
+            item
+            for item in [
+                fn_semantic,
+                *linkage_annotations,
+                self.metal_mesh_function_annotation(func),
+            ]
+            if item
+        )
+        suffix = f" {annotations}" if annotations else ""
         generic_prefix = (
             ""
             if getattr(func, "qualifier", None)

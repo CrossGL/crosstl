@@ -1058,7 +1058,7 @@ def test_tiny_cuda_nn_precision_parameter_keyword_codegen_reparse():
 
     crossgl = cuda_to_crossgl(source)
 
-    assert "var<storage, read_write> precision_: array<T>" in crossgl
+    assert "@binding(1) var<storage, read> precision_: array<T>" in crossgl
     assert "full_precision[i] = f32(precision_[i]);" in crossgl
     assert " precision:" not in crossgl
     assert_crossgl_reparse(crossgl)
@@ -1242,12 +1242,14 @@ def test_cufftdx_scoped_storage_types_codegen_reparse():
     }
     """
 
-    crossgl = cuda_to_crossgl(source)
+    crossgl, message = cuda_import_partial_output(cuda_to_crossgl, source)
 
     assert "array<FFT_value_type>" in crossgl
-    assert "array<FFT::value_type, FFT_storage_size>" in crossgl
     assert "data: array<FFT::value_type>" not in crossgl
-    assert_crossgl_reparse(crossgl)
+    # A static member of a class the importer did not read has no CrossGL extent spelling.
+    assert (
+        "CUDA array extent 'FFT::storage_size' is not an integral constant" in message
+    )
 
 
 def test_cuda_samples_dependent_scoped_and_enum_types_codegen_reparse():
@@ -1324,20 +1326,25 @@ def test_cuda_programming_guide_syncthreads_predicate_variants_codegen_reparse()
 
     ast = parse_cuda(source)
     body = ast.kernels[0].body
-    crossgl, message = cuda_import_partial_output(
-        CudaToCrossGLConverter().generate, ast
-    )
+    crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert isinstance(body[1].value, FunctionCallNode)
     assert body[1].value.name == "__syncthreads_count"
     assert body[2].value.name == "__syncthreads_and"
     assert body[3].value.name == "__syncthreads_or"
-    # Each is a barrier that also reduces the predicate; it is refused instead of reading as 0.
-    for name in ("__syncthreads_count", "__syncthreads_and", "__syncthreads_or"):
-        assert f"CUDA thread block sync vote {name}(pred)" in message
-    assert "__syncthreads_count(pred);" not in crossgl
-    assert "__syncthreads_and(pred);" not in crossgl
-    assert "__syncthreads_or(pred);" not in crossgl
+    # Each is a barrier that also reduces the predicate over the block, counted in one workgroup variable.
+    assert "var<workgroup> crossgl_block_votes: u32;" in crossgl
+    assert "i32(crossgl_block_count((pred != 0), gl_LocalInvocationIndex))" in crossgl
+    assert (
+        "i32(crossgl_block_count(!((pred != 0)), gl_LocalInvocationIndex) == 0u)"
+        in crossgl
+    )
+    assert (
+        "i32(crossgl_block_count((pred != 0), gl_LocalInvocationIndex) != 0u)"
+        in crossgl
+    )
+    assert "__syncthreads_" not in crossgl
+    assert_crossgl_reparse(crossgl)
 
 
 def test_cuda_programming_guide_one_component_vectors_codegen_reparse():
@@ -1668,7 +1675,8 @@ def test_cuda_samples_monte_carlo_reserved_in_parameter_codegen_reparse():
     crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert reduce_sum.params[0].name == "in"
-    assert "Real reduce_sum(Real in_, cooperative_groups_thread_block cta)" in crossgl
+    # The block parameter is left out: the helper reads the block from the invocation built-ins.
+    assert "Real reduce_sum(Real in_)" in crossgl
     assert "sdata[ltid] = in_;" in crossgl
     assert "Real in," not in crossgl
     assert_crossgl_reparse(crossgl)
@@ -1761,9 +1769,7 @@ def test_cuda_programming_guide_scoped_atomics_codegen_reparse():
 
     ast = parse_cuda(source)
     body = ast.kernels[0].body
-    crossgl, message = cuda_import_partial_output(
-        CudaToCrossGLConverter().generate, ast
-    )
+    crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert isinstance(body[0].value, AtomicOperationNode)
     assert body[0].value.operation == "atomicAdd_system"
@@ -1771,17 +1777,14 @@ def test_cuda_programming_guide_scoped_atomics_codegen_reparse():
     assert body[1].operation == "atomicMax_block"
     assert isinstance(body[2].value, AtomicOperationNode)
     assert body[2].value.operation == "atomicCAS_system"
-    # A device-scoped atomic is atomic for the block too, but not for the host and peer devices.
-    assert "CUDA atomicAdd_system: CrossGL atomics are device-scoped" in message
-    assert "CUDA atomicCAS_system: CrossGL atomics are device-scoped" in message
-    assert "atomicMax_block" not in message
+    # A device-scoped atomic is atomic for the block too, so a block-scoped one imports as the CrossGL atomic. A
+    # system-scoped atomic is also atomic for the host and peer devices: it keeps its CUDA name, which CUDA and HIP
+    # output write back and the other generators refuse.
     assert "/*" not in crossgl
-    assert "atomicAdd(g_odata[0], 10)" in crossgl
+    assert "atomicAdd_system(g_odata[0], 10)" in crossgl
     assert "atomicMax(g_odata[gl_LocalInvocationID.x], old)" in crossgl
-    assert "atomicCompareExchange(flags, 0u, 1u)" in crossgl
-    assert "atomicAdd_system(" not in crossgl
+    assert "atomicCAS_system(flags, 0u, 1u)" in crossgl
     assert "atomicMax_block(" not in crossgl
-    assert "atomicCAS_system(" not in crossgl
     assert_crossgl_reparse(crossgl)
 
 
@@ -1814,7 +1817,8 @@ def test_cuda_samples_scan_cooperative_group_parameter_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert_crossgl_reparse(crossgl)
-    assert "cooperative_groups_thread_block cta" in crossgl
+    assert "u32 scan1Inclusive(u32 idata, ptr<u32> s_Data, u32 size)" in crossgl
+    assert "scan1Inclusive(idata4.x, s_Data, size)" in crossgl
     assert "cg::thread_block" not in crossgl
     assert "workgroupBarrier();" in crossgl
     assert "array<vec4<u32> >" in crossgl
@@ -1830,12 +1834,15 @@ def test_cutlass_cute_template_array_bound_in_shared_memory_codegen_reparse():
 
     ast = parse_cuda(source)
     shared = ast.kernels[0].body[0]
-    crossgl = CudaToCrossGLConverter().generate(ast)
+    crossgl, message = cuda_import_partial_output(
+        CudaToCrossGLConverter().generate, ast
+    )
 
     assert isinstance(shared, SharedMemoryNode)
     assert shared.vtype == "TA[cosize_v<ASmemLayout>]"
-    assert "array<TA, cosize_v_ASmemLayout>" in crossgl
-    assert_crossgl_reparse(crossgl)
+    assert "var<workgroup> smemA: array<TA, " in crossgl
+    # A variable template's value has no CrossGL extent spelling.
+    assert "CUDA array extent 'cosize_v<ASmemLayout>' is not an integral" in message
 
 
 def test_cutlass_cute_dependent_template_type_alias_codegen_reparse():
@@ -1938,9 +1945,7 @@ def test_cuda_samples_transpose_parenthesized_index_and_shared_tile_codegen_repa
     crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert shared.vtype == "float[32][(32 + 1)]"
-    assert (
-        "var<workgroup> tile: " "array<array<f32, cuda_array_extent_32_plus_1>, 32>;"
-    ) in crossgl
+    assert ("var<workgroup> tile: " "array<array<f32, 33>, 32>;") in crossgl
     assert "var index_in: i32 = (xIndex + (yIndex * width));" in crossgl
     assert "var index_out: i32 = (xIndex + (yIndex * height));" in crossgl
     assert "yIndex((*width))" not in crossgl
@@ -2327,7 +2332,7 @@ def test_cuda_samples_simple_surface_write_texture_object_codegen_reparse():
         "imageStore(outputSurface, vec2<i32>(x, y), " "gIData[((y * width) + x)]);"
     ) in crossgl
     assert "sampler2D tex" in crossgl
-    assert "gOData[((y * width) + x)] = texture(tex, vec2<f32>(tu, tv));" in crossgl
+    assert "gOData[((y * width) + x)] = texture(tex, vec2<f32>(tu, tv)).x;" in crossgl
     assert "surf2Dwrite" not in crossgl
     assert "tex2D<float>" not in crossgl
 
@@ -2483,18 +2488,18 @@ def test_cuda_samples_device_time_functions_codegen_reparse():
 
     ast = parse_cuda(source)
     body = ast.kernels[0].body
-    crossgl, message = cuda_import_partial_output(
-        CudaToCrossGLConverter().generate, ast
-    )
+    crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert body[1].value.left.name == "::clock64"
     assert body[2].condition.left.name == "clock64"
     assert body[3].if_body[0].right.name == "clock"
-    # A clock read as 0 turns the timed wait into an endless loop; it is refused.
-    assert "CUDA time function clock64(): CrossGL has no clock counter" in message
-    assert "CUDA time function clock(): CrossGL has no clock counter" in message
-    assert "clock64() + ticks" not in crossgl
-    assert "= clock();" not in crossgl
+    # clock64() reads the 64-bit cycle counter, CrossGL clockARB(); clock() reads its low 32 bits as an int and
+    # widens them to clock_t, a long.
+    assert "timer: array<i64>" in crossgl
+    assert "var endTime: i64 = (i64(clockARB()) + ticks);" in crossgl
+    assert "while ((i64(clockARB()) < endTime))" in crossgl
+    assert "timer[gl_WorkGroupID.x] = i64(i32(clock2x32ARB().x));" in crossgl
+    assert_crossgl_reparse(crossgl)
 
 
 def test_cuda_samples_tensor_core_gemm_2d_dynamic_shared_codegen_reparse():
@@ -2507,7 +2512,9 @@ def test_cuda_samples_tensor_core_gemm_2d_dynamic_shared_codegen_reparse():
 
     ast = parse_cuda(source)
     shared = ast.kernels[0].body[0]
-    crossgl = CudaToCrossGLConverter().generate(ast)
+    crossgl, message = cuda_import_partial_output(
+        CudaToCrossGLConverter().generate, ast
+    )
 
     assert isinstance(shared, SharedMemoryNode)
     assert shared.vtype == "half[][((CHUNK_K * K) + SKEW_HALF)]"
@@ -2517,10 +2524,12 @@ def test_cuda_samples_tensor_core_gemm_2d_dynamic_shared_codegen_reparse():
         "// CUDA dynamic shared memory: shmem uses launch-time shared memory size"
         in crossgl
     )
+    assert "var<workgroup> shmem: array<array<f16, " in crossgl
+    # The fixture leaves out the sample's #define lines, so no target could size the row.
     assert (
-        "var<workgroup> shmem: " "array<array<f16, CHUNK_K_mul_K_plus_SKEW_HALF>>;"
-    ) in crossgl
-    assert_crossgl_reparse(crossgl)
+        "names 'CHUNK_K', 'K', 'SKEW_HALF', which the program does not declare"
+        in message
+    )
 
 
 def test_cuda_samples_bf16_tensor_core_pointer_declarations_codegen_reparse():
@@ -2543,7 +2552,9 @@ def test_cuda_samples_bf16_tensor_core_pointer_declarations_codegen_reparse():
 
     ast = parse_cuda(source)
     body = ast.kernels[0].body
-    crossgl = CudaToCrossGLConverter().generate(ast)
+    crossgl, message = cuda_import_partial_output(
+        CudaToCrossGLConverter().generate, ast
+    )
 
     assert ast.kernels[0].params[0].vtype == "const __nv_bfloat16 *"
     assert ast.kernels[0].params[1].vtype == "__nv_bfloat16 *"
@@ -2555,9 +2566,12 @@ def test_cuda_samples_bf16_tensor_core_pointer_declarations_codegen_reparse():
     assert body[2].name == "tile_ptr"
     assert body[3].vtype == "__nv_bfloat16"
     assert "array<bfloat16>" in crossgl
+    assert "var<workgroup> shmem: array<array<bfloat16, " in crossgl
+    # The fixture leaves out the sample's #define lines, so no target could size the row.
     assert (
-        "var<workgroup> shmem: " "array<array<bfloat16, CHUNK_K_mul_K_plus_SKEW_BF16>>;"
-    ) in crossgl
+        "names 'CHUNK_K', 'K', 'SKEW_BF16', which the program does not declare"
+        in message
+    )
     assert "var local: ptr<bfloat16> = D;" in crossgl
     assert (
         "var tile_ptr: ptr<bfloat16> = "
@@ -2629,8 +2643,8 @@ def test_cuda_math_api_rounding_single_precision_intrinsics_codegen_reparse():
     # Single Precision Intrinsics.
     # URL:
     # https://docs.nvidia.com/cuda/archive/13.1.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__SINGLE.html
-    # The round-to-nearest intrinsics are the plain operations. The directed ones (_rd, _ru, _rz) have no CrossGL
-    # form and are refused (crosstl/backend/CUDA/directed_rounding.py).
+    # The round-to-nearest intrinsics are the plain operations. The directed ones (_rd, _ru, _rz) call CrossGL
+    # functions that compute the directed result exactly (crosstl/backend/CUDA/directed_rounding.py).
     source = """
     __device__ float rounded_intrinsics(float x, float y, float z) {
         float ops = __fadd_rn(x, y) + __fsub_rn(x, y) + __fmul_rn(x, y);
@@ -2667,16 +2681,24 @@ def test_cuda_math_api_rounding_single_precision_intrinsics_codegen_reparse():
     }:
         assert raw_name not in crossgl
 
-    for directed in (
-        "__fsub_rz(x, y)",
-        "__fmul_ru(x, y)",
-        "__fdiv_rd(x, y)",
-        "__fmaf_ieee_rz(x, y, z)",
+    for directed, call in (
+        ("__fsub_rz(x, y)", "fsub_rz(f32(x), f32(y))"),
+        ("__fmul_ru(x, y)", "fmul_ru(f32(x), f32(y))"),
+        ("__fdiv_rd(x, y)", "fdiv_rd(f32(x), f32(y))"),
+        ("__fmaf_ieee_rz(x, y, z)", "fmaf_ieee_rz(f32(x), f32(y), f32(z))"),
     ):
-        with pytest.raises(DirectedRoundingUnsupportedError):
-            cuda_to_crossgl(
-                f"__device__ float f(float x, float y, float z) {{ return {directed}; }}"
-            )
+        crossgl = cuda_to_crossgl(
+            f"__device__ float f(float x, float y, float z) {{ return {directed}; }}"
+        )
+        assert_crossgl_reparse(crossgl)
+        assert f"return {call};" in crossgl
+        assert directed.split("(")[0] not in crossgl
+
+    with pytest.raises(DirectedRoundingUnsupportedError):
+        cuda_to_crossgl(
+            "#include <cuda_fp16.h>\n"
+            "__device__ __half f(float x) { return __float2half_rz(x); }"
+        )
 
 
 def test_cuda_math_api_float_to_integer_conversion_intrinsics_codegen_reparse():
@@ -2921,7 +2943,7 @@ def test_cuda_samples_merge_sort_clz_codegen_reparse():
     crossgl = cuda_to_crossgl(source)
 
     assert_crossgl_reparse(crossgl)
-    assert "return (1U << (W - countLeadingZeros((x - 1))));" in crossgl
+    assert "return (1U << (W - (31 - findMSB(u32((x - 1))))));" in crossgl
     assert "__clz" not in crossgl
 
 
@@ -2943,7 +2965,10 @@ def test_cuda_math_api_long_long_integer_intrinsics_codegen_reparse():
     assert body[0].value.name == "__clzll"
     assert body[1].value.name == "__ffsll"
     assert_crossgl_reparse(crossgl)
-    assert "var leading: i32 = countLeadingZeros(x);" in crossgl
+    assert (
+        "var leading: i32 = ((u32(u64(x) >> 32u) != 0u) ? (31 - findMSB(u32(u64(x) >> 32u))) : "
+        "(63 - findMSB(u32(u64(x)))));"
+    ) in crossgl
     assert "var first: i32 = (findLSB(x) + 1);" in crossgl
     assert "__clzll" not in crossgl
     assert "__ffsll" not in crossgl
@@ -2989,7 +3014,7 @@ def test_cuda_cccl_integer_average_intrinsics_codegen_reparse():
     assert_crossgl_reparse(crossgl)
 
 
-def test_cuda_math_api_funnelshift_integer_intrinsics_emit_diagnostics():
+def test_cuda_math_api_funnelshift_integer_intrinsics_codegen_reparse():
     # Upstream source:
     # NVIDIA CUDA Math API v13.2, section 13 Integer Intrinsics.
     # URL:
@@ -3008,25 +3033,25 @@ def test_cuda_math_api_funnelshift_integer_intrinsics_emit_diagnostics():
 
     ast = parse_cuda(source)
     body = ast.functions[0].body
-    crossgl, message = cuda_import_partial_output(
-        CudaToCrossGLConverter().generate, ast
-    )
+    crossgl = CudaToCrossGLConverter().generate(ast)
 
     assert body[0].value.name == "__funnelshift_l"
     assert body[1].value.name == "__funnelshift_lc"
     assert body[2].value.name == "__funnelshift_r"
     assert body[3].value.name == "::__funnelshift_rc"
-    for name in (
-        "__funnelshift_l",
-        "__funnelshift_lc",
-        "__funnelshift_r",
-        "__funnelshift_rc",
-    ):
-        assert (
-            f"CUDA integer intrinsic {name}(lo, hi, shift) has no CrossGL form"
-            in message
-        )
-        assert f"= {name}(lo, hi, shift);" not in crossgl
+    assert_crossgl_reparse(crossgl)
+    left = "((u32(hi) << (u32(shift) & 31u)) | ((u32(lo) >> 1u) >> (31u - (u32(shift) & 31u))))"
+    right = "((u32(lo) >> (u32(shift) & 31u)) | ((u32(hi) << 1u) << (31u - (u32(shift) & 31u))))"
+    assert f"var left: u32 = {left};" in crossgl
+    assert (
+        f"var left_clamped: u32 = ((u32(shift) >= 32u) ? u32(lo) : {left});" in crossgl
+    )
+    assert f"var right: u32 = {right};" in crossgl
+    assert (
+        f"var right_clamped: u32 = ((u32(shift) >= 32u) ? u32(hi) : {right});"
+        in crossgl
+    )
+    assert "__funnelshift" not in crossgl
 
 
 def test_nvidia_hpcg_cuda_kernels_brev_hash_codegen_reparse():
@@ -3189,8 +3214,8 @@ def test_rapids_cudf_hash_byte_perm_endian_swap_codegen_reparse():
     assert body[0].value.name == "__byte_perm"
     assert_crossgl_reparse(crossgl)
     assert (
-        "return ((((x & 0x000000ffu) << 24) | ((x & 0x0000ff00u) << 8)) | "
-        "(((x & 0x00ff0000u) >> 8) | ((x & 0xff000000u) >> 24)));"
+        "return (((u32(x) >> 24u) & 0xffu) | (((u32(x) >> 16u) & 0xffu) << 8u) | "
+        "(((u32(x) >> 8u) & 0xffu) << 16u) | ((u32(x) & 0xffu) << 24u));"
     ) in crossgl
     assert "__byte_perm" not in crossgl
 
@@ -3879,7 +3904,7 @@ def test_current_hip_tests_member_function_pointer_typedef_and_ull_reparse():
     assert ast.structs[1].members == []
     assert "funPtr" not in crossgl
     assert "203277748ull" not in crossgl
-    assert "var expectedIters: array<u64> = {203277748u, 2147483648u};" in crossgl
+    assert "var expectedIters: array<u64, 2> = {203277748u, 2147483648u};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

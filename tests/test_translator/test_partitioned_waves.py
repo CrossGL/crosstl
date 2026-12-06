@@ -330,8 +330,16 @@ def test_metal_output_of_every_operation_compiles(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("backend", ["directx", "cuda", "hip", "slang", "rust"])
+@pytest.mark.parametrize("backend", ["directx", "cuda", "hip", "slang"])
 def test_other_targets_translate_every_operation(tmp_path, backend):
     output = translate(tmp_path, ALL_OPERATIONS, backend)
     assert "crossgl_WaveMultiPrefixInclusiveMin_vec4" in output
+    assert not re.search(r"\bWaveMulti(Sum|Min|Max|Product|Bit\w+)\s*\(", output)
+
+
+def test_rust_output_translates_every_operation_with_spirv_std(tmp_path):
+    # spirv-std has no partitioned operation, so Rust output combines the partition's lanes with subgroup_shuffle.
+    output = translate(tmp_path, ALL_OPERATIONS, "rust")
+    assert "crossgl_WaveMultiPrefixInclusiveMin_vec4" in output
+    assert "spirv_std::arch::subgroup_shuffle(" in output
     assert not re.search(r"\bWaveMulti(Sum|Min|Max|Product|Bit\w+)\s*\(", output)

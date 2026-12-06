@@ -25,6 +25,7 @@ from .match_utils import (
     generate_switch_match,
     is_switch_lowerable_match,
 )
+from .opengl_operand_forms import glsl_case_label
 from .opengl_values import (
     OpenGLCompoundAssignmentError,
     OpenGLForInIterableError,
@@ -682,8 +683,13 @@ class OpenGLCompoundStatementMixin:
         active_name = self.glsl_synthetic_local_identifier(
             "crossglSoftwareSubgroupLoopActive"
         )
+        # The base runs from the start's uniform part, or zero, in steps the
+        # same for every invocation; each adds its subgroup index.
+        start_base, start_index = plan.get("start") or (None, initializer.initial_value)
+        if start_base is None:
+            start_index = initializer.initial_value
         initial_value = self.generate_expression_with_expected(
-            initializer.initial_value,
+            start_index,
             getattr(initializer, "var_type", None),
         )
         bound = self.generate_expression_with_expected(
@@ -691,12 +697,18 @@ class OpenGLCompoundStatementMixin:
             getattr(initializer, "var_type", None),
         )
         step = plan["step"]
-        zero = "0u" if loop_type == "uint" else "0"
+        first = (
+            ("0u" if loop_type == "uint" else "0")
+            if start_base is None
+            else self.generate_expression_with_expected(
+                start_base, getattr(initializer, "var_type", None)
+            )
+        )
         step_literal = f"{step}u" if loop_type == "uint" else str(step)
         indent_str = "    " * indent
         body_indent = "    " * (indent + 1)
         code = (
-            f"{indent_str}for ({loop_type} {base_name} = {zero}; "
+            f"{indent_str}for ({loop_type} {base_name} = {first}; "
             f"({base_name} < {bound}); {base_name} += {step_literal}) {{\n"
             f"{body_indent}{loop_type} {loop_name} = "
             f"({base_name} + {initial_value});\n"
@@ -1262,7 +1274,8 @@ class OpenGLCompoundStatementMixin:
     def generate_switch(self, node, indent):
         self.reject_glsl_software_subgroup_control_flow(node)
         indent_str = "    " * indent
-        expression = self.generate_expression(getattr(node, "expression", ""))
+        selector = getattr(node, "expression", "")
+        expression = self.generate_expression(selector)
 
         code = f"{indent_str}switch ({expression}) {{\n"
         for case in getattr(node, "cases", []) or []:
@@ -1270,7 +1283,7 @@ class OpenGLCompoundStatementMixin:
             if value is None:
                 label = "default"
             else:
-                label = f"case {self.generate_expression(value)}"
+                label = f"case {glsl_case_label(self, value, selector)}"
             code += self.generate_switch_case(
                 label, getattr(case, "statements", []), indent + 1
             )

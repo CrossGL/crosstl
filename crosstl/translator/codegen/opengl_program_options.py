@@ -36,9 +36,16 @@ from ..refusals import (
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import evaluate_literal_int_expression
 from .entry_selection import entry_type_references
+from .glsl_compute_derivative_groups import compute_derivative_group_extension_lines
 from .glsl_fragment_interlock import fragment_interlock_extension_lines
 from .glsl_scalar_block_layout import scalar_block_layout_extension_line
+from .glsl_source_directives import glsl_target_profile_is_es
 from .glsl_tessellation_modes import remember_scoped_control_sources
+from .glsl_version_floor import (
+    LOWEST_DESKTOP_VERSION_LINE,
+    RAY_TRACING_VERSION_LINE,
+    glsl_version_may_rise,
+)
 from .glsl_version_requirements import (
     generated_program_requirements,
     program_extensions,
@@ -67,6 +74,16 @@ from .texture_residency import (
 
 class OpenGLProgramOptionMixin:
     """Program option members of ``GLSLCodeGen``."""
+
+    def __new__(cls, *args, target_profile=None, **kwargs):
+        # A GLSL ES profile selects the GLSL ES generator (:mod:`.glsl_es_codegen`).
+        from .GLSL_codegen import GLSLCodeGen
+
+        if cls is GLSLCodeGen and glsl_target_profile_is_es(target_profile):
+            from .glsl_es_codegen import GLSLESCodeGen
+
+            cls = GLSLESCodeGen
+        return super().__new__(cls)
 
     def set_software_subgroup_width(self, width):
         """Configure the explicit, fail-closed OpenGL software subgroup mode."""
@@ -478,11 +495,12 @@ class OpenGLProgramOptionMixin:
         return stage_names
 
     def default_glsl_version_line(self, ast, target_stage=None):
+        """The lowest version of desktop GLSL, from which output rises per construct (:mod:`.glsl_version_floor`)."""
         if self.glsl_stage_names(
             ast, target_stage
         ) & self.RAY_STAGE_NAMES or self.uses_ray_extension_type(ast, target_stage):
-            return "#version 460 core"
-        return "#version 450 core"
+            return RAY_TRACING_VERSION_LINE
+        return LOWEST_DESKTOP_VERSION_LINE
 
     def glsl_version_number(self, version_line):
         parts = str(version_line or "").strip().split()
@@ -495,6 +513,9 @@ class OpenGLProgramOptionMixin:
 
     def glsl_resource_binding_layouts_supported(self, version_line):
         if self.glsl_extension_enabled("GL_ARB_shading_language_420pack"):
+            return True
+        if glsl_version_may_rise(self):
+            # The binding layout raises the version line to one that has it.
             return True
 
         version_number = self.glsl_version_number(version_line)
@@ -697,8 +718,19 @@ class OpenGLProgramOptionMixin:
             )
 
         lines = str(code).splitlines(keepends=True)
-        if (self.glsl_version_number(version_line) or 0) < 400:
-            upgraded_version = self.glsl_version_line_with_minimum(version_line, 400)
+        minimum_version = (
+            self.GLSL_INT64_ATOMICS_VERSION
+            if re.search(
+                r"^\s*#extension\s+GL_(?:NV|EXT)_shader_atomic_int64\s*:",
+                str(code),
+                flags=re.MULTILINE,
+            )
+            else 400
+        )
+        if (self.glsl_version_number(version_line) or 0) < minimum_version:
+            upgraded_version = self.glsl_version_line_with_minimum(
+                version_line, minimum_version
+            )
             for index, line in enumerate(lines):
                 if not line.strip().startswith("#version"):
                     continue
@@ -769,6 +801,7 @@ class OpenGLProgramOptionMixin:
             lines.append("#extension GL_EXT_debug_printf : require")
         lines.extend(self.glsl_shader_clock_extension_lines(ast))
         lines.extend(fragment_interlock_extension_lines(self, ast))
+        lines.extend(compute_derivative_group_extension_lines(self, ast, target_stage))
         scalar_layout = scalar_block_layout_extension_line(self, ast)
         if scalar_layout is not None:
             lines.append(scalar_layout)
@@ -880,16 +913,51 @@ class OpenGLProgramOptionMixin:
                 self.GLSL_SUBGROUP_BASIC_BUILTINS | subgroup_semantic_names
             ):
                 return True
-            for node in self.walk_ast(root):
-                if not isinstance(node, FunctionCallNode):
-                    continue
-                function_name = self.function_call_name(node)
-                if (
-                    function_name in self.GLSL_SUBGROUP_BARRIER_FUNCTIONS
-                    and function_name not in self.function_return_types
-                ):
-                    return True
+            for scope in self.glsl_call_scopes(root):
+                for node in self.walk_ast(scope):
+                    if not isinstance(node, FunctionCallNode):
+                        continue
+                    function_name = self.function_call_name(node)
+                    if (
+                        function_name in self.GLSL_SUBGROUP_BARRIER_FUNCTIONS
+                        and not self.glsl_function_defined_for_scope(
+                            function_name, scope
+                        )
+                    ):
+                        return True
         return False
+
+    @staticmethod
+    def glsl_call_scopes(root):
+        """The parts of ``root`` whose calls see different helper functions."""
+        stages = getattr(root, "stages", None)
+        if not stages:
+            return [root]
+        scopes = list(stages.values())
+        scopes.extend(getattr(root, "functions", []) or [])
+        return scopes
+
+    def glsl_function_defined_for_scope(self, function_name, scope):
+        """Whether a call to ``function_name`` inside ``scope`` names a user function.
+
+        A helper declared inside one stage block is emitted only in that stage, so
+        a call from any other stage — or from a program-scope function, which is
+        emitted in every stage — still names the built-in.
+        """
+        if function_name not in self.function_return_types:
+            return False
+        if function_name in self.glsl_global_function_names:
+            return True
+        defined_in_a_stage = any(
+            function_name in names
+            for names in self.glsl_stage_local_function_names.values()
+        )
+        if not defined_in_a_stage:
+            return True
+        return any(
+            getattr(function, "name", None) == function_name
+            for function in getattr(scope, "local_functions", []) or []
+        )
 
     def uses_nonuniform_ext(self, ast):
         for node in self.walk_ast(ast):

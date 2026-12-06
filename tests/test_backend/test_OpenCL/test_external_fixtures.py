@@ -641,7 +641,7 @@ def test_external_arrayfire_magma_opencl_api_typedefs_codegen_reparse():
     assert "typedef vec2<f64> magmaDoubleComplex;" in crossgl
     assert "typedef vec2<f32> magmaFloatComplex;" in crossgl
     assert "typedef u64 magma_ptr;" in crossgl
-    assert "typedef u32 magma_type_t;" in crossgl
+    assert "typedef magma_uplo_t magma_type_t;" in crossgl
     assert "struct cpu_blas_gemv_func_float" in crossgl
     assert "cl_command_queue" not in crossgl
 
@@ -1004,7 +1004,7 @@ def test_external_pocl_core_math_nested_designated_array_codegen_reparse():
 
     _ast, crossgl = assert_crossgl_reparses(source)
 
-    assert "var<uniform> C1: array<b32u32_u>" in crossgl
+    assert "var<uniform> C1: array<b32u32_u, 3>" in crossgl
     assert "{.u =" not in crossgl
     assert "{{0x1p+0}, {0x7fc00000}, {0x7f800001}}" in crossgl
 

@@ -29,17 +29,24 @@ from .comma_expressions import (
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .cuda_bindings import CudaBindingMixin
 from .cuda_buffer_calls import CudaBufferCallMixin
+from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_expression_types import CudaExpressionTypeMixin
 from .cuda_expressions import CudaExpressionMixin
 from .cuda_function_calls import CudaFunctionCallMixin
 from .cuda_function_parts import CudaFunctionPartsMixin
-from .cuda_function_prototypes import late_called_functions, prototype_of
+from .cuda_function_prototypes import (
+    emission_order,
+    late_called_functions,
+    prototype_of,
+)
 from .cuda_gather import CudaGatherMixin
+from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_query_metadata import CudaQueryMetadataMixin
 from .cuda_query_returns import CudaQueryReturnMixin
 from .cuda_refusals import CudaLoweringRefused
+from .cuda_reserved_names import rename_reserved_program_names
 from .cuda_resource_access import CudaResourceAccessMixin
 from .cuda_resource_calls import CudaResourceCallMixin
 from .cuda_semantics import CudaSemanticMixin
@@ -47,6 +54,8 @@ from .cuda_shared_memory import helper_shared_variables
 from .cuda_stage_attributes import CudaStageAttributeMixin
 from .cuda_stage_checks import CudaStageCheckMixin
 from .cuda_statements import CudaStatementMixin
+from .cuda_subgroup_inputs import is_subgroup_builtin_input
+from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_tables import (
     CUDA_64BIT_BITCAST_FUNCTIONS,
     CUDA_BITCAST_FUNCTION_TARGETS,
@@ -60,6 +69,7 @@ from .cuda_tables import (
     CUDA_WAVE_UINT_RESULT_OPS,
     CUDA_WAVE_UVEC4_RESULT_OPS,
 )
+from .cuda_texel_buffers import CudaTexelBufferMixin
 from .cuda_textures import CudaTextureMixin
 from .cuda_types import CudaTypeMixin
 from .cuda_unions import NativeUnions
@@ -140,6 +150,8 @@ class CudaCodeGen(
     CudaResourceAccessMixin,
     CudaVectorTypeMixin,
     CudaTextureMixin,
+    CudaTexelBufferMixin,
+    CudaSurfaceTexelMixin,
     CudaGatherMixin,
     LoweringRefusalMixin,
     PreciseEvaluationMixin,
@@ -210,6 +222,7 @@ class CudaCodeGen(
         self.match_temp_variable_index = 0
         self.variable_types = {}
         self.image_resource_accesses = {}
+        self.surface_texels = {}
         self.buffer_resource_accesses = {}
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -228,6 +241,7 @@ class CudaCodeGen(
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
+        self.overloaded_function_names = set()
         self.query_metadata_aliases = {}
         self.query_return_sources = {}
         self.query_local_resource_names_by_function = {}
@@ -348,6 +362,8 @@ class CudaCodeGen(
         ast_node = canonicalize_separate_textures(ast_node)
         # A user function named like a device library function would redefine it or make its calls ambiguous.
         ast_node = rename_cuda_library_functions(ast_node)
+        # A program-scope value is declared in the global namespace, where C++ reserves names that start with ``_``.
+        ast_node = rename_reserved_program_names(ast_node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
         # CUDA has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
@@ -361,6 +377,7 @@ class CudaCodeGen(
         self.current_function_return_type = None
         self.match_temp_variable_index = 0
         self.image_resource_accesses = {}
+        self.surface_texels = {}
         self.buffer_resource_accesses = {}
         self.glsl_buffer_block_accesses = {}
         self.glsl_buffer_block_layouts = {}
@@ -432,6 +449,13 @@ class CudaCodeGen(
         }
         self.query_functions_by_name = {
             name: func for name, func in self.query_functions_by_name.items() if name
+        }
+        function_names = [
+            getattr(func, "name", None)
+            for func in self.query_collect_functions(ast_node)
+        ]
+        self.overloaded_function_names = {
+            name for name in function_names if name and function_names.count(name) > 1
         }
         self.reserve_explicit_cuda_resource_bindings(ast_node)
         self.visit(ast_node)
@@ -551,9 +575,11 @@ class CudaCodeGen(
                     and id(var) not in self.file_scope_shared_variable_ids
                 ):
                     continue
-                if self.cuda_stage_local_builtin_role(stage_name, var) is not None:
-                    # A stage-local input that names a compute built-in is the
-                    # built-in itself, not a variable to declare.
+                if self.cuda_stage_local_builtin_role(
+                    stage_name, var
+                ) is not None or is_subgroup_builtin_input(var):
+                    # A stage-local input that names a compute or subgroup
+                    # built-in is the built-in itself, not a variable to declare.
                     continue
                 var_name = getattr(var, "name", None)
                 var_type = self.type_name_string(self.get_variable_node_type(var))
@@ -658,7 +684,11 @@ class CudaCodeGen(
     def emit_late_function_prototypes(self, functions):
         """Declare each function of ``functions`` that an earlier one calls (:mod:`.cuda_function_prototypes`)."""
         late = late_called_functions(
-            func for func in functions if not generic_function_parameters(func)
+            *emission_order(
+                functions,
+                generic_function_parameters,
+                lambda func: generic_function_emission_list(self, func),
+            )
         )
         for func in late:
             self.visit(prototype_of(func))
@@ -882,15 +912,25 @@ class CudaCodeGen(
                 qualifier_str += " "
 
             declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
-            declaration = (
-                f"{qualifier_str}"
-                f"{self.format_typed_declarator(declaration_type, node.name)}"
+            declarator = self.apply_volatile_qualifier_to_declarator(
+                self.format_typed_declarator(declaration_type, node.name), node
             )
+            declaration = f"{qualifier_str}{declarator}"
             declaration = self.apply_restrict_qualifier_to_declaration(
                 declaration, node.name, node
             )
             if initial_value is not None:
-                declaration += f" = {self.visit(initial_value)}"
+                array_initializer = generate_cpp_array_initializer(
+                    self, initial_value, var_type
+                )
+                if array_initializer is not None:
+                    if array_initializer.strip():
+                        declaration += f" = {array_initializer}"
+                    return declaration
+                value = self.visit_in_texel_context(
+                    initial_value, self.map_type(var_type)
+                )
+                declaration += f" = {value}"
             return declaration
 
         return node.name
@@ -933,7 +973,13 @@ class CudaCodeGen(
             target = self.visit(node.target)
         finally:
             self.assignment_lhs_depth -= 1
-        value = self.visit(node.value)
+        value = (
+            self.visit_in_texel_context(
+                node.value, self.expression_result_type(node.target)
+            )
+            if operator == "="
+            else self.visit(node.value)
+        )
         compound_binary_ops = {
             "+=": "+",
             "-=": "-",
@@ -1037,7 +1083,7 @@ class CudaCodeGen(
 
     def cuda_half_constructor_expression(self, constructor_type, raw_args, args):
         """Lower CrossGL FP16 constructors to CUDA's documented half intrinsics."""
-        if constructor_type in {"f16", "half", "float16"}:
+        if constructor_type in {"f16", "half", "float16", "float16_t"}:
             if not args:
                 return "half{}"
             return f"__float2half({args[0]})"
@@ -1250,6 +1296,10 @@ class CudaCodeGen(
             "usamplerCubeArray": "cudaTextureObject_t",
             "usampler2DMS": "cudaTextureObject_t",
             "usampler2DMSArray": "cudaTextureObject_t",
+            # A texel buffer is a texture object bound to linear memory (cudaResourceTypeLinear).
+            "samplerBuffer": "cudaTextureObject_t",
+            "isamplerBuffer": "cudaTextureObject_t",
+            "usamplerBuffer": "cudaTextureObject_t",
             "image1D": "cudaSurfaceObject_t",
             "image1DArray": "cudaSurfaceObject_t",
             "image2D": "cudaSurfaceObject_t",
@@ -1415,6 +1465,11 @@ class CudaCodeGen(
                 return self.function_return_types[specialized_func_name]
             if self.is_user_defined_function(func_name):
                 return self.function_return_types.get(func_name)
+            componentwise_type = componentwise_math_result_type(
+                self, func_name, raw_args
+            )
+            if componentwise_type is not None:
+                return componentwise_type
             if func_name in CUDA_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,
@@ -1542,6 +1597,10 @@ class CudaCodeGen(
         return super().vector_type_for_components(component_type, component_count)
 
     def generate_resource_call(self, func_name, raw_args, args):
+        handled = self.texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
+
         handled = self.cuda_texture_query_call(func_name, raw_args, args)
         if handled is not UNHANDLED:
             return handled

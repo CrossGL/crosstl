@@ -1,5 +1,7 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
+from .exact_methods import EXACT_METHODS
+from .glam_api import is_glam_method_name
 from .RustAst import (
     ArrayNode,
     ClosureNode,
@@ -19,6 +21,7 @@ class RustCallMixin:
         args,
         arg_nodes,
         receiver_type=None,
+        receiver_node=None,
     ):
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
@@ -43,7 +46,14 @@ class RustCallMixin:
             return resource_call
 
         if method_name == "len" and not args:
-            return f"{obj}.length"
+            return f"{obj}.length()"
+
+        if is_glam_method_name(method_name) or method_name in {"all", "any"}:
+            glam_call = self.format_glam_method_call(
+                method_name, obj, args, arg_nodes, receiver_type, receiver_node
+            )
+            if glam_call is not None:
+                return glam_call
 
         primitive_bitcast_call = self.format_primitive_float_bitcast_method_call(
             method_name,
@@ -57,6 +67,19 @@ class RustCallMixin:
         derivative_method = self.RUST_GPU_DERIVATIVE_METHOD_MAP.get(method_name)
         if derivative_method is not None and not args:
             return f"{derivative_method}({obj})"
+
+        if method_name in EXACT_METHODS:
+            exact_call = self.format_exact_method_call(
+                method_name, obj, args, arg_nodes, receiver_type, receiver_node
+            )
+            if exact_call is not None:
+                return exact_call
+
+        vector_predicate = self.format_vector_predicate_call(
+            method_name, obj, args, receiver_type
+        )
+        if vector_predicate is not None:
+            return vector_predicate
 
         if not args and method_name in self.SCALAR_ZERO_ARG_METHOD_MAP:
             return f"{self.SCALAR_ZERO_ARG_METHOD_MAP[method_name]}({obj})"
@@ -245,8 +268,16 @@ class RustCallMixin:
             return True
         if base_method_name in self.RUST_GPU_DERIVATIVE_METHOD_MAP:
             return True
+        if base_method_name in EXACT_METHODS:
+            return True
+        if is_glam_method_name(base_method_name):
+            return True
+        if base_method_name in {"all", "any"} and arg_count == 0:
+            return True
         if base_method_name in self.SCALAR_ZERO_ARG_METHOD_MAP:
             return True
+        if base_method_name in {"is_nan_mask", "is_finite_mask"}:
+            return arg_count == 0
         if base_method_name in self.SCALAR_ONE_ARG_METHOD_MAP:
             return True
         if base_method_name in self.SCALAR_TWO_ARG_METHOD_MAP:
@@ -372,6 +403,20 @@ class RustCallMixin:
         if mapped_resource_type is None:
             return None
 
+        components = self.image_texel_components(obj, receiver_type)
+        if method_name == "write" and args:
+            texel = self.widen_image_texel(args[-1], components, mapped_resource_type)
+            args = args[:-1] + [texel]
+        call = self.format_mapped_resource_method_call(
+            method_name, obj, args, mapped_resource_type
+        )
+        if call is None:
+            return None
+        return self.narrow_image_texel(method_name, call, components)
+
+    def format_mapped_resource_method_call(
+        self, method_name, obj, args, mapped_resource_type
+    ):
         sample_with_call = self.format_rust_gpu_sample_with_method_call(
             method_name,
             obj,
@@ -920,12 +965,25 @@ class RustCallMixin:
             return None
 
         type_name, constructor_name = function_name.rsplit("::", 1)
-        if constructor_name not in {"new", "splat", "from"}:
+        if constructor_name not in {"new", "splat", "from"} and not (
+            constructor_name.startswith("from_")
+        ):
             return None
 
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
-            return None
+            # ``type Duo = Vec2;`` keeps the alias as a CrossGL typedef, so ``Duo::new`` is ``vec2(...)``.
+            alias_target = self.resolve_type_alias_target(type_name)
+            if not isinstance(alias_target, str):
+                return None
+            mapped_type = self.map_type(alias_target)
+            if mapped_type == alias_target:
+                return None
+
+        if constructor_name not in {"new", "splat", "from"}:
+            return self.format_glam_associated_call(
+                mapped_type, constructor_name, args, arg_nodes or []
+            )
 
         if constructor_name == "from":
             return self.format_vector_from_constructor_call(
@@ -951,6 +1009,11 @@ class RustCallMixin:
             return None
 
         arg_node = arg_nodes[0]
+        if self.VECTOR_COMPONENT_COUNTS.get(
+            self.glam_operand_type(arg_node)
+        ) == self.VECTOR_COMPONENT_COUNTS.get(mapped_type):
+            # glam's From between vectors of one size (Vec3 from Vec3A, DVec3 from Vec3) converts each element.
+            return f"{mapped_type}({args[0]})"
         if isinstance(arg_node, TupleNode):
             values = self.split_wrapped_comma_values(args[0], "(", ")")
         elif isinstance(arg_node, ArrayNode) and arg_node.size is None:
@@ -1146,6 +1209,7 @@ class RustCallMixin:
             args,
             expr.args,
             receiver_type,
+            receiver_node=expr.name.object,
         )
 
     def format_option_unwrap_or_call(self, receiver, fallback):

@@ -10,6 +10,7 @@ from ..ast import (
     FunctionCallNode,
     MeshOpNode,
 )
+from .spirv_quad_lane_reads import lower_spirv_quad_lane_read
 from .spirv_subgroup_barriers import emit_spirv_subgroup_barrier
 from .spirv_values import (
     SPIRVAtomicFenceLoweringError,
@@ -558,6 +559,8 @@ class SpirvGroupOperationMixin:
 
     def spirv_memory_semantics_constant(self, *semantics: str) -> SpirvId:
         semantic_values = {
+            "Acquire": 0x2,
+            "Release": 0x4,
             "AcquireRelease": 0x8,
             "UniformMemory": 0x40,
             "WorkgroupMemory": 0x100,
@@ -648,7 +651,8 @@ class SpirvGroupOperationMixin:
             source_location=source_location,
         )
 
-    def reject_atomic_thread_fence(self, call_node):
+    def atomic_fence_contract(self, call_node):
+        """The checked memory flags, order and scope of an ``atomicThreadFence`` call, and its arguments."""
         args = list(getattr(call_node, "args", ()) or ())
         source_location = getattr(call_node, "source_location", None)
         if len(args) != 3:
@@ -680,16 +684,7 @@ class SpirvGroupOperationMixin:
                 source_location=source_location,
             )
 
-        reason = (
-            "unsupported-system-thread-scope"
-            if scope == "thread_scope_system"
-            else "atomic-fence-lowering-deferred"
-        )
-        raise self.atomic_fence_contract_error(
-            reason,
-            args,
-            source_location=source_location,
-        )
+        return flags, order, scope, args
 
     def is_canonical_atomic_thread_fence_call(self, function_name: str) -> bool:
         return function_name == "atomicThreadFence" and not self.has_function_reference(
@@ -1445,9 +1440,11 @@ class SpirvGroupOperationMixin:
 
         result_type = self.ensure_registered_type(args[0].type)
         lane_value = self.literal_integer_value(argument_exprs[1], "uint")
-        if lane_value is None or not 0 <= lane_value <= 3:
+        if lane_value is None:
+            return lower_spirv_quad_lane_read(self, args[0], args[1])
+        if not 0 <= lane_value <= 3:
             self.refuse_lowering(
-                "QuadReadLaneAt requires a literal lane index " "between 0 and 3"
+                "a literal QuadReadLaneAt lane index must be between 0 and 3"
             )
             return self.wave_result_default(operation, args)
 

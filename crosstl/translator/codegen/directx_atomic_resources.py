@@ -1037,6 +1037,12 @@ class DirectXAtomicResourceMixin:
         return None
 
     def explicit_resource_register_space(self, node):
+        # An unbounded array that a resource of its class follows takes a space of its own (hlsl_unbounded_array_spaces).
+        own_space = getattr(self, "hlsl_unbounded_array_space_overrides", {}).get(
+            id(node)
+        )
+        if own_space is not None:
+            return own_space
         if not hasattr(node, "attributes"):
             return None
         for attr in node.attributes:

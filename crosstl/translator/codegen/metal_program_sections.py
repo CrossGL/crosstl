@@ -45,6 +45,10 @@ from .metal_global_emission import (
 from .metal_hlsl_matrix import (
     metal_hlsl_matrix_prelude,
 )
+from .metal_integer_sign import (
+    emit_metal_integer_sign_helpers,
+)
+from .metal_post_tessellation import post_tessellation_plan
 from .metal_safe_math import (
     METAL_SAFE_MATH_PRAGMA,
 )
@@ -317,7 +321,12 @@ class MetalProgramSectionMixin:
                     functions_code += f"// {stage_name.title()} Shader\n"
                     functions_code += self.generate_function(
                         stage.entry_point,
-                        shader_type=stage_name,
+                        # A planned domain entry is a post-tessellation vertex function.
+                        shader_type=(
+                            "vertex"
+                            if post_tessellation_plan(stage.entry_point)
+                            else stage_name
+                        ),
                         execution_config=getattr(stage, "execution_config", None),
                         entry_name=stage_entry_names.get(id(stage.entry_point)),
                         stage_local_variables=self.metal_stage_local_variables_with_lowered_program_groupshared(
@@ -342,6 +351,7 @@ class MetalProgramSectionMixin:
         code += emit_metal_wave_extension_helpers(self)
         code += emit_metal_exponent_helpers(self)
         code += emit_metal_bit_scan_helpers(self)
+        code += emit_metal_integer_sign_helpers(self)
         code += emit_metal_texture_residency_helpers(self)
         code += emit_metal_extended_arithmetic_helpers(self)
         code += self.generate_metal_ray_query_helpers()

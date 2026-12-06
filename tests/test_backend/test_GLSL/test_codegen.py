@@ -1184,7 +1184,7 @@ def test_codegen_gles_precision_qualified_sampler_roundtrip():
     assert "vec2 coord @location(0) @highp;" in crossgl
     assert "vec4 col @lowp = texture(texSampler, input.coord);" in crossgl
 
-    glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
+    glsl = GLSLCodeGen(target_profile="gles").generate(parse_crossgl(crossgl))
     assert "precision lowp sampler2D;" in glsl
     assert "layout(binding = 0) uniform highp sampler2D texSampler;" in glsl
     assert "layout(location = 0) in highp vec2 coord;" in glsl
@@ -1602,10 +1602,10 @@ def test_codegen_double_float_suffix_literals_from_glslang_numeral_reparse():
     assert "double gf4 = .4e1;" in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
-    assert "double gf1 = double(1.0);" in glsl
-    assert "double gf2 = double(2.0);" in glsl
-    assert "double gf3 = double(3.0);" in glsl
-    assert "double gf4 = double(4.0);" in glsl
+    assert "double gf1 = 1.0lf;" in glsl
+    assert "double gf2 = 2.0lf;" in glsl
+    assert "double gf3 = 3.0lf;" in glsl
+    assert "double gf4 = 4.0lf;" in glsl
     assert "outValue = (((gf1 + gf2) + gf3) + gf4);" in glsl
     assert "fragColor = outValue;" in glsl
 
@@ -1793,7 +1793,7 @@ def test_codegen_external_yuv_sampler_uniforms_are_resources_from_glslang():
     assert "texture(sExt, vec2(0.2))" in crossgl
     assert "texture(highExt, vec2(0.2))" in crossgl
 
-    glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
+    glsl = GLSLCodeGen(target_profile="gles").generate(parse_crossgl(crossgl))
     assert "uniform __samplerExternal2DY2YEXT sExt;" in glsl
     assert "uniform highp __samplerExternal2DY2YEXT highExt;" in glsl
     assert "texture(sExt, vec2(0.2))" in glsl
@@ -1822,7 +1822,7 @@ def test_codegen_external_oes_sampler_roundtrips_to_glsl():
     assert "cbuffer Uniforms" not in crossgl
     assert "texture(cameraTexture, input.vTexCoord)" in crossgl
 
-    glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
+    glsl = GLSLCodeGen(target_profile="gles").generate(parse_crossgl(crossgl))
     assert "#extension GL_OES_EGL_image_external_essl3 : require" in glsl
     assert "uniform samplerExternalOES cameraTexture;" in glsl
     assert "texture(cameraTexture, vTexCoord)" in glsl
@@ -2016,7 +2016,9 @@ def test_codegen_type_only_atomic_uint_layout_default_from_glslang_spec_examples
 
     crossgl = generate_crossgl(code, "vertex")
 
-    assert "layout(binding = 2, offset = 4) uniform atomic_uint;" in crossgl
+    # The default moves the next offset of binding 2 to 4, so bar carries it and the default is applied.
+    assert "atomic_uint bar @binding(2) @offset(4);" in crossgl
+    assert "uniform atomic_uint;" not in crossgl
 
 
 def test_codegen_for_condition_declaration_from_glslang_debuginfo_declaration():
@@ -2240,7 +2242,7 @@ def test_codegen_resource_array_functions_keep_array_receivers():
     assert "imageStore(images[index], ivec2(1, 2), (c + r))" in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
-    assert "layout(binding = 0) uniform sampler2D textures[2];" in glsl
+    assert "layout(CROSSGL_BINDING(0, 1, 0)) uniform sampler2D textures[2];" in glsl
     assert "layout(rgba32f, binding = 0) uniform image2D images[2];" in glsl
 
 
@@ -2990,7 +2992,8 @@ def test_codegen_inserts_default_version_when_missing():
     shader_ast = parse_crossgl(crossgl)
     assert ShaderStage.VERTEX in shader_ast.stages
     glsl_code = GLSLCodeGen().generate(shader_ast)
-    assert glsl_code.lstrip().startswith("#version 450 core")
+    # Without a #version line of its own, output starts from GLSL 3.30.
+    assert glsl_code.lstrip().startswith("#version 330 core")
 
 
 def test_codegen_untyped_var_keeps_the_function_body():

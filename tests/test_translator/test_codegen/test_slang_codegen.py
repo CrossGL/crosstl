@@ -7193,7 +7193,12 @@ def test_slang_ray_tracing_intrinsics_emit_native_calls_and_validate_shapes():
     ) in generated_code
     assert "CallShader(1, callableData);" in generated_code
     assert "bool accepted = ReportHit(1.0, 0, attributes);" in generated_code
-    assert "bool acceptedWithoutAttributes = ReportHit(2.0, 1);" in generated_code
+    # Slang's ReportHit needs attributes (E30439): the call without them reports a placeholder of the declared type.
+    assert "static HitAttributes crossgl_hit_attributes;" in generated_code
+    assert (
+        "bool acceptedWithoutAttributes = ReportHit(2.0, 1, crossgl_hit_attributes);"
+        in generated_code
+    )
     assert "IgnoreHit();" in generated_code
     assert "AcceptHitAndEndSearch();" in generated_code
     assert "void CallableMain(inout CallableData data)" in generated_code
@@ -8593,10 +8598,11 @@ def test_slang_ray_query_inout_helper_receivers_emit_native_calls():
         (
             """
             ray_miss {
-                void main(float payload @ payload) { }
+                void main(sampler2D payload @ payload) { }
             }
             """,
-            "payload parameter 'payload' must use a user-defined struct type",
+            "payload parameter 'payload' must use a structure, scalar, vector or "
+            "matrix type",
         ),
         (
             """
@@ -9611,12 +9617,12 @@ def test_invalid_slang_ray_tracing_helper_interface_arguments_raise(
                 void main() {
                     RaytracingAccelerationStructure scene;
                     RayDesc ray;
-                    uint payload;
+                    RaytracingAccelerationStructure payload;
                     TraceRay(scene, 0, 0xFF, 0, 1, 0, ray, payload);
                 }
             }
             """,
-            "TraceRay payload.*user-defined struct",
+            "TraceRay payload.*structure, scalar, vector or matrix",
         ),
         (
             """
@@ -9818,12 +9824,12 @@ def test_invalid_slang_ray_tracing_helper_interface_arguments_raise(
             """
             ray_intersection {
                 void main() {
-                    uint attributes;
+                    RaytracingAccelerationStructure attributes;
                     ReportHit(1.0, 0, attributes);
                 }
             }
             """,
-            "ReportHit hit attribute.*user-defined struct",
+            "ReportHit hit attribute.*structure, scalar, vector or matrix",
         ),
         (
             """
@@ -9908,20 +9914,6 @@ def test_invalid_slang_ray_tracing_helper_interface_arguments_raise(
             """,
             "ReportHit hit attribute argument type OtherHitAttributes "
             "must match hit attribute parameter type HitAttributes",
-        ),
-        (
-            """
-            uint makeAttributeScalar() {
-                return 1u;
-            }
-
-            ray_intersection {
-                void main() {
-                    ReportHit(1.0, 0, makeAttributeScalar());
-                }
-            }
-            """,
-            "ReportHit hit attribute.*user-defined struct",
         ),
     ],
 )
@@ -21153,7 +21145,7 @@ def test_slang_multisample_storage_backlog_load_store_queries_and_diagnostics():
     )
     assert "uint rejectedAtomic = 0u;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "imageLoad(" not in generated_code
@@ -22045,12 +22037,12 @@ def test_unsupported_image_atomics_emit_slang_diagnostic_stubs():
     assert "RWTexture2D<uint2> vectorCounters : register(u2);" in generated_code
     assert "return 0u;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "return 0;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicCompSwap requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicCompSwap requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "imageAtomicAdd(image" not in generated_code
@@ -22082,12 +22074,12 @@ def test_float_image_atomics_emit_slang_diagnostic_stubs():
     assert "RWTexture2D<float> floats : register(u0);" in generated_code
     assert "return 0;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicAdd requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "float oldValue = 0;" in generated_code
     assert (
-        "Slang image atomic: imageAtomicExchange requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray resource"
+        "Slang image atomic: imageAtomicExchange requires scalar int or uint image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
         in refused.reasons
     )
     assert "imageAtomicAdd(image" not in generated_code
@@ -22282,7 +22274,8 @@ def test_bool_string_and_char_literals_emit_slang_syntax():
     assert "bool enabled = true;" in generated_code
     assert "bool disabled = false;" in generated_code
     assert 'string label = "debug";' in generated_code
-    assert "char marker = 'x';" in generated_code
+    # Slang has no char; an 8-bit integer holds the character literal's value.
+    assert "int8_t marker = 'x';" in generated_code
     assert 'label = "active";' in generated_code
     assert "marker = 'y';" in generated_code
     assert "True" not in generated_code
@@ -22309,7 +22302,8 @@ def test_inferred_let_declarations_emit_inferred_slang_types():
     assert "float scalar = 1.0;" in generated_code
     assert "bool flag = true;" in generated_code
     assert 'string label = "debug";' in generated_code
-    assert "char marker = 'x';" in generated_code
+    # Slang has no char; an 8-bit integer holds the character literal's value.
+    assert "int8_t marker = 'x';" in generated_code
     assert "None scalar" not in generated_code
     assert "None flag" not in generated_code
 
@@ -25308,7 +25302,7 @@ def test_slang_keeps_user_nonuniform_ext_function():
     assert "NonUniformResourceIndex" not in generated_code
 
 
-def test_shader_clock_builtins_are_refused_for_slang():
+def test_shader_clock_builtins_are_written_for_slang():
     source_code = """
     shader Clock {
         compute {
@@ -25322,16 +25316,10 @@ def test_shader_clock_builtins_are_refused_for_slang():
         }
     }
 """
-    with pytest.raises(SlangLoweringRefused) as refused:
-        generate_code(parse_code(tokenize_code(source_code)))
-    for name in (
-        "clockARB",
-        "clock2x32ARB",
-        "clockRealtimeEXT",
-        "clockRealtime2x32EXT",
-    ):
-        assert name in str(refused.value)
-    assert "shader clock builtin" in str(refused.value)
+    generated = generate_code(parse_code(tokenize_code(source_code)))
+
+    assert "out_buf[0] = clockARB() + crosstl_clock_realtime();" in generated
+    assert "pair_buf[0] = clock2x32ARB() + getRealtimeClock();" in generated
 
 
 def test_user_function_named_like_a_shader_clock_is_kept_for_slang():

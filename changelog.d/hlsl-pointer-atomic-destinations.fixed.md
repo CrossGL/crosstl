@@ -1,0 +1,1 @@
+HLSL output indexes a helper's storage or workgroup pointer parameter with its element offset when the pointer is the destination of an atomic operation (`c[uint(c_offset)]`). Bare pointer atomic destinations from CUDA, HIP and OpenCL C used to print the buffer handle itself (`InterlockedAdd(c, v)`) or fail lowering, which DXC rejected (#5303).

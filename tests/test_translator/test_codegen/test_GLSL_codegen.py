@@ -58,7 +58,6 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLIndexTypeError,
     OpenGLIsFiniteError,
     OpenGLMappedOverloadError,
-    OpenGLPreciseQualifierError,
     OpenGLPrivatePointerParameterError,
     OpenGLRecursiveFunctionError,
     OpenGLReferenceParameterError,
@@ -74,6 +73,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLWorkgroupPointerError,
     OpenGLWorkgroupSizeError,
 )
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
@@ -230,7 +230,7 @@ def test_glsl_clang_trailing_zero_builtins_preserve_width_and_signedness(
     )
 
     assert generated.startswith(
-        "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : require\n"
+        "#version 430 core\n#extension GL_ARB_gpu_shader_int64 : require\n"
     )
     assert "int crossgl_ctz_uint(uint value)" in generated
     assert "return value == 0u ? -1 : findLSB(value);" in generated
@@ -438,8 +438,10 @@ def test_glsl_clang_trailing_zero_builtin_rejects_unsupported_profiles(
     }}
     """
 
+    # A GLSL ES #version line asks for the gles target; opengl writes desktop GLSL.
+    profile = "gles" if preprocessor.endswith(" es") else None
     with pytest.raises(OpenGLTrailingZeroBuiltinError) as exc_info:
-        GLSLCodeGen().generate(crosstl.translator.parse(shader))
+        GLSLCodeGen(target_profile=profile).generate(crosstl.translator.parse(shader))
 
     diagnostic = exc_info.value
     assert diagnostic.reason == "unsupported-profile"
@@ -5344,6 +5346,61 @@ def test_glsl_unsigned_sample_mask_input_alias_indexes_builtin_array():
     assert "uint value = coverage;" in generated
 
 
+def test_glsl_unsigned_sample_mask_struct_member_reads_as_uint():
+    code = """
+    shader SampleMaskStructInput {
+        struct FragmentInput {
+            vec2 uv;
+            uint mask @ gl_SampleMaskIn;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float(input.mask & 1u), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleMaskIn[0]) & 1u" in generated
+    assert "(gl_SampleMaskIn[0] & 1u)" not in generated
+
+
+def test_glsl_unsigned_integer_builtin_struct_members_read_as_uint():
+    code = """
+    shader IntegerBuiltinStructInputs {
+        struct FragmentInput {
+            vec2 uv;
+            uint sid @ gl_SampleID;
+            uint pid @ gl_PrimitiveID;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float((input.sid & 1u) + (input.pid & 1u)), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleID) & 1u" in generated
+    assert "uint(gl_PrimitiveID) & 1u" in generated
+    assert "(gl_SampleID & 1u)" not in generated
+    assert "(gl_PrimitiveID & 1u)" not in generated
+
+
 def test_glsl_vertex_index_identifier_lowers_to_vertex_id_builtin():
     code = """
     shader VertexIndexAlias {
@@ -6251,7 +6308,8 @@ def test_opengl_texture_and_image_bindings_are_independent():
     generated = generate_code(parse_code(tokenize_code(code)))
 
     assert "layout(binding = 0) uniform sampler2D tex;" in generated
-    assert "layout(rgba32f, binding = 0) uniform image2D img;" in generated
+    # OpenGL keeps image unit 0; Vulkan has one descriptor type per binding, so img takes binding 1 there.
+    assert "layout(rgba32f, CROSSGL_BINDING(0, 1, 0)) uniform image2D img;" in generated
 
 
 def test_opengl_auto_bindings_are_independent_between_resource_namespaces():
@@ -6268,8 +6326,14 @@ def test_opengl_auto_bindings_are_independent_between_resource_namespaces():
     generated = generate_code(parse_code(tokenize_code(code)))
 
     assert "layout(std430, binding = 0) buffer valuesBuffer" in generated
-    assert "layout(binding = 0) uniform sampler2D textures[2];" in generated
-    assert "layout(rgba32f, binding = 0) uniform image2D images[3];" in generated
+    # Each class starts at OpenGL binding 0; for Vulkan the texture and image arrays leave the buffers' binding.
+    assert (
+        "layout(CROSSGL_BINDING(0, 1, 0)) uniform sampler2D textures[2];" in generated
+    )
+    assert (
+        "layout(rgba32f, CROSSGL_BINDING(0, 4, 0)) uniform image2D images[3];"
+        in generated
+    )
     assert "layout(binding = 2) uniform sampler2D afterTexture;" in generated
     assert "layout(rgba32f, binding = 3) uniform image2D afterImage;" in generated
 
@@ -6307,14 +6371,27 @@ def test_opengl_auto_bindings_skip_later_explicit_global_bindings():
 
     generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
 
+    # OpenGL bindings are per class. In Vulkan the storage blocks keep set 0 bindings 0 and 1, and the other
+    # classes move past every binding the program uses.
     assert "layout(std430, binding = 1) buffer autoBufferBuffer" in generated
-    assert "layout(binding = 1) uniform sampler2D autoTexture;" in generated
-    assert "layout(rgba32f, binding = 1) uniform image2D autoImage;" in generated
-    assert "layout(std140, binding = 1) uniform AutoBlock" in generated
+    assert (
+        "layout(CROSSGL_BINDING(0, 2, 1)) uniform sampler2D autoTexture;" in generated
+    )
+    assert (
+        "layout(rgba32f, CROSSGL_BINDING(0, 3, 1)) uniform image2D autoImage;"
+        in generated
+    )
+    assert "layout(std140, CROSSGL_BINDING(0, 6, 1)) uniform AutoBlock" in generated
     assert "layout(std430, binding = 0) buffer explicitBufferBuffer" in generated
-    assert "layout(binding = 0) uniform sampler2D explicitTexture;" in generated
-    assert "layout(rgba32f, binding = 0) uniform image2D explicitImage;" in generated
-    assert "layout(std140, binding = 0) uniform ExplicitBlock" in generated
+    assert (
+        "layout(CROSSGL_BINDING(0, 4, 0)) uniform sampler2D explicitTexture;"
+        in generated
+    )
+    assert (
+        "layout(rgba32f, CROSSGL_BINDING(0, 5, 0)) uniform image2D explicitImage;"
+        in generated
+    )
+    assert "layout(std140, CROSSGL_BINDING(0, 7, 0)) uniform ExplicitBlock" in generated
 
 
 def test_structured_buffer_fixed_width_aliases_lower_to_standard_ssbo_types():
@@ -6714,18 +6791,15 @@ def test_structured_buffer_alias_helper_call_passes_ssbo_data_array():
     }
     """
 
-    generated = generate_code(parse_code(tokenize_code(code)))
+    # GLSL has no unsized array parameter (``uint localCounts[]`` is rejected with
+    # "array size required"), and the copy of readOne that reads one buffer of the
+    # array directly needs a constant index; counts[which] is selected at run time.
+    with pytest.raises(OpenGLLoweringRefused) as exc_info:
+        generate_code(parse_code(tokenize_code(code)))
 
-    assert (
-        "layout(std430, binding = 3) buffer countsBuffer { uint data[]; } counts[2];"
-        in generated
-    )
-    assert "uint readOne(uint localCounts[], uint index)" in generated
-    assert "return bitfieldExtract(localCounts[index], 0, 16);" in generated
-    assert "return readOne(counts[which].data, index);" in generated
-    assert "readOne(counts[which], index)" not in generated
-    assert "buffer_load" not in generated
-    assert "uint16_t" not in generated
+    message = str(exc_info.value)
+    assert "structured-buffer array 'counts' selected by a run-time index" in message
+    assert "'readOne.localCounts'" in message
 
 
 def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters():
@@ -7668,6 +7742,41 @@ def test_glsl_structured_buffer_get_dimensions_writes_count_and_std430_stride(
     assert "GetDimensions" not in generated
     assert_glsl_compute_validates_if_available(
         generated, tmp_path, f"structured_buffer_get_dimensions_{element}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("buffer_type", "index", "rendered_index"),
+    [("StructuredBuffer", "1", "1"), ("RWStructuredBuffer", "i", "i")],
+)
+def test_glsl_structured_buffer_array_element_get_dimensions_reads_its_block_member(
+    buffer_type, index, rendered_index, tmp_path
+):
+    # An array of structured buffers is an array of blocks whose elements sit in
+    # the data member, so the count is that member's length.
+    code = f"""
+    shader Probe {{
+        {buffer_type}<vec3> bufs[2];
+        RWStructuredBuffer<float> outp;
+        compute {{
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            void main() {{
+                uint i = 1u;
+                uint n;
+                uint s;
+                bufs[{index}].GetDimensions(n, s);
+                outp[0] = float(n) + float(s);
+            }}
+        }}
+    }}
+    """
+
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(code))
+
+    assert f"n = uint(bufs[{rendered_index}].data.length()), s = 16u;" in generated
+    assert "GetDimensions" not in generated
+    assert_glsl_compute_validates_if_available(
+        generated, tmp_path, f"structured_buffer_array_get_dimensions_{buffer_type}"
     )
 
 
@@ -14175,8 +14284,9 @@ def test_opengl_fixed_array_mutation_cache_isolated_by_exact_overload(tmp_path):
 
     generated = GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
-    assert "void step(float values[1])" in generated
-    assert "void step(inout int values[1])" in generated
+    # A user function named like the built-in step() is renamed in GLSL output.
+    assert "void step_(float values[1])" in generated
+    assert "void step_(inout int values[1])" in generated
     assert "void wrapper(float values[1])" in generated
     assert "void wrapper(inout float values[1])" not in generated
     assert "wrapper(total);" in generated
@@ -16801,10 +16911,13 @@ shader PreciseProfile {{
         ("330 core", "#version 400 core"),
         ("430 core", "#version 430 core"),
         ("320 es", "#version 320 es"),
+        # GLSL ES has precise from GLSL ES 3.20, so a GLSL ES 3.10 line rises like a desktop one.
+        ("310 es", "#version 320 es"),
     ],
 )
 def test_glsl_precise_output_selects_a_profile_with_the_qualifier(version, expected):
-    generated_code = GLSLCodeGen().generate(
+    profile = "gles" if version.endswith(" es") else None
+    generated_code = GLSLCodeGen(target_profile=profile).generate(
         crosstl.translator.parse(PRECISE_PROFILE_SHADER.format(version=version))
     )
 
@@ -16820,17 +16933,23 @@ def test_glsl_profile_is_unchanged_without_precise_output():
     assert "precise" not in generated_code.replace("mentions precise", "")
 
 
-def test_glsl_es_profile_without_precise_is_rejected():
-    with pytest.raises(OpenGLPreciseQualifierError) as exc_info:
-        GLSLCodeGen().generate(
-            crosstl.translator.parse(PRECISE_PROFILE_SHADER.format(version="310 es"))
-        )
-
-    assert exc_info.value.project_diagnostic_code == (
-        "project.translate.opengl-precise-unsupported"
+def test_glsl_es_precise_output_rises_to_glsl_es_320_and_compiles(tmp_path):
+    # GLSL ES output rises to GLSL ES 3.20 for precise instead of refusing a GLSL ES 3.10 line; WebGL 2, whose
+    # version is fixed at GLSL ES 3.00, still refuses (test_webgl_codegen).
+    generated_code = GLSLCodeGen(target_profile="gles").generate(
+        crosstl.translator.parse(PRECISE_PROFILE_SHADER.format(version="310 es"))
     )
-    assert exc_info.value.version_line == "#version 310 es"
-    assert "GLSL ES 3.20 or desktop GLSL 4.00" in str(exc_info.value)
+
+    assert generated_code.splitlines()[0] == "#version 320 es"
+    glslang = shutil.which("glslangValidator")
+    if glslang is None:
+        pytest.skip("glslangValidator is not installed")
+    shader_path = tmp_path / "precise.frag"
+    shader_path.write_text(generated_code, encoding="utf-8")
+    result = subprocess.run(
+        [glslang, str(shader_path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_glsl_global_fragment_integer_input_adds_required_flat_qualifier():
@@ -20484,7 +20603,9 @@ def test_glsl_cbuffer_and_storage_buffer_bindings_are_independent():
 
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "layout(std140, binding = 0) uniform Constants" in generated_code
+    assert (
+        "layout(std140, CROSSGL_BINDING(0, 1, 0)) uniform Constants" in generated_code
+    )
     assert "layout(std430, binding = 0) buffer valuesBuffer" in generated_code
 
 
@@ -21295,9 +21416,9 @@ def test_glsl_hlsl_double_aliases_map_to_glsl_names():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "dmat2 makePrecise(dvec2 uv, dmat2 input_)" in generated_code
-    assert "dvec2 p = dvec2(1.0, 2.0);" in generated_code
-    assert "dmat3x4 jacobian = dmat3x4(1.0);" in generated_code
-    assert "dmat2 m = dmat2(1.0, 0.0, 0.0, 1.0);" in generated_code
+    assert "dvec2 p = dvec2(1.0lf, 2.0lf);" in generated_code
+    assert "dmat3x4 jacobian = dmat3x4(1.0lf);" in generated_code
+    assert "dmat2 m = dmat2(1.0lf, 0.0lf, 0.0lf, 1.0lf);" in generated_code
     assert "return (input_ * m);" in generated_code
     assert "double2" not in generated_code
     assert "double2x2" not in generated_code
@@ -24862,7 +24983,8 @@ def test_glsl_target_stage_ray_query_extensions_are_scoped_to_emitted_stage():
     compute_code = GLSLCodeGen().generate_stage(ast, "compute")
     combined_code = GLSLCodeGen().generate(ast)
 
-    assert vertex_code.lstrip().startswith("#version 450 core")
+    # The vertex stage needs nothing above GLSL 3.30; only the ray query stage needs GLSL 4.60.
+    assert vertex_code.lstrip().startswith("#version 330 core")
     assert "#extension GL_EXT_ray_query : require" not in vertex_code
     assert "rayQueryEXT" not in vertex_code
     assert "rayQueryProceedEXT" not in vertex_code
@@ -27062,7 +27184,7 @@ def test_codegen_emits_version_when_absent_in_crossgl():
     """
     ast = crosstl.translator.parse(shader)
     glsl_code = GLSLCodeGen().generate(ast)
-    assert glsl_code.lstrip().startswith("#version 450 core")
+    assert glsl_code.lstrip().startswith("#version 330 core")
 
 
 def test_geometry_stage_entrypoint():
@@ -30697,9 +30819,18 @@ def test_opengl_array_handling(array_test_data):
         int indices[10];
     };
 
+    struct VSInput {
+        vec3 position @ POSITION;
+    };
+
+    struct VSOutput {
+        vec4 position @ gl_Position;
+    };
+
     vertex {
         VSOutput main(VSInput input) {
             VSOutput output;
+            output.position = vec4(input.position, 1.0);
 
             // Array access in various forms
             float value = weights[2];
@@ -31168,7 +31299,7 @@ def test_opengl_version_330_keeps_resource_bindings_with_420pack_extension():
     assert "#version 330" in generated_code
     assert "#extension GL_ARB_shading_language_420pack : require" in generated_code
     assert "layout(binding = 0) uniform sampler2D texture0;" in generated_code
-    assert "layout(std140, binding = 0) uniform Uniforms" in generated_code
+    assert "layout(std140, CROSSGL_BINDING(0, 1, 0)) uniform Uniforms" in generated_code
 
 
 def test_opengl_rejects_non_resource_shadow_of_global_resource():
@@ -38255,7 +38386,10 @@ def test_opengl_storage_image_format_layouts():
     generated_code = GLSLCodeGen().generate(ast)
 
     assert "layout(binding = 0) uniform sampler2D sampledColor;" in generated_code
-    assert "layout(rgba32f, binding = 0) uniform image2D colorOut;" in generated_code
+    assert (
+        "layout(rgba32f, CROSSGL_BINDING(0, 9, 0)) uniform image2D colorOut;"
+        in generated_code
+    )
     assert "layout(rgba32f, binding = 1) uniform image3D volumeOut;" in generated_code
     assert (
         "layout(rgba32f, binding = 2) uniform image2DArray layerOut;" in generated_code
@@ -38798,7 +38932,9 @@ def test_opengl_formatted_image_arrays_preserve_format_metadata():
     assert (
         "layout(r32ui, binding = 7) uniform uimage2D afterCounters;" in generated_code
     )
-    assert "layout(binding = 0) uniform sampler2D sampled;" in generated_code
+    assert (
+        "layout(CROSSGL_BINDING(0, 1, 0)) uniform sampler2D sampled;" in generated_code
+    )
     assert (
         "uint touchCounters(uimage2D images[2], ivec2 pixel, uint value)"
         in generated_code
@@ -39869,7 +40005,9 @@ def test_opengl_formatted_image_arrays_preserve_expression_sizes():
     assert (
         "layout(r32ui, binding = 7) uniform uimage2D afterCounters;" in generated_code
     )
-    assert "layout(binding = 0) uniform sampler2D sampled;" in generated_code
+    assert (
+        "layout(CROSSGL_BINDING(0, 1, 0)) uniform sampler2D sampled;" in generated_code
+    )
     assert (
         "uint touchCounters(uimage2D images[((1 + 1) * 2)], ivec2 pixel, uint value)"
         in generated_code
@@ -41327,7 +41465,10 @@ def test_opengl_multisample_storage_image_samples_queries_keep_image_samples_bui
 
     generated_code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
-    assert "layout(rgba32f, binding = 0) uniform image2DMS u0;" in generated_code
+    assert (
+        "layout(rgba32f, CROSSGL_BINDING(0, 4, 0)) uniform image2DMS u0;"
+        in generated_code
+    )
     assert "layout(rgba32f, binding = 1) uniform image2DMSArray u1;" in generated_code
     assert "layout(r32i, binding = 2) uniform iimage2DMS u2;" in generated_code
     assert "layout(r32ui, binding = 3) uniform uimage2DMSArray u3;" in generated_code
@@ -43690,8 +43831,9 @@ def test_opengl_int64_rejects_profiles_without_required_capability(
     }}
     """
 
+    profile = "gles" if preprocessor.endswith(" es") else None
     with pytest.raises(ValueError, match=message):
-        GLSLCodeGen().generate(crosstl.translator.parse(shader))
+        GLSLCodeGen(target_profile=profile).generate(crosstl.translator.parse(shader))
 
 
 def test_opengl_int64_upgrades_legacy_desktop_profile_to_extension_minimum():
@@ -43931,7 +44073,7 @@ def test_opengl_user_overload_result_width_precedes_builtin(tmp_path):
     }
     """
     generated = GLSLCodeGen().generate(crosstl.translator.parse(shader))
-    assert "vec4 result = vec4(sin(value), sin(value));" in generated
+    assert "vec4 result = vec4(sin_(value), sin_(value));" in generated
     assert_glsl_compute_validates_if_available(generated, tmp_path, "user_builtin")
 
 
@@ -47646,6 +47788,86 @@ def test_glsl_cube_storage_image_access_rejects_indexed_writeonly_load():
         GLSLCodeGen().generate(ast)
 
 
+GLSL_ES_STORAGE_IMAGE_SHADER = """
+shader GLSLESStorageImageAccess {{
+    compute {{
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer vec4* outp;
+        layout({image_format}) uniform image2D img;
+        void main() {{
+            uint i = gl_GlobalInvocationID.x;
+            {body}
+        }}
+    }}
+}}
+"""
+
+
+def glsl_es_storage_image_code(body, image_format="rgba32f", target_profile="gles"):
+    shader = GLSL_ES_STORAGE_IMAGE_SHADER.format(image_format=image_format, body=body)
+    return GLSLCodeGen(target_profile=target_profile).generate(
+        crosstl.translator.parse(shader)
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "qualifier"),
+    [
+        pytest.param("outp[i] = imageLoad(img, ivec2(0, 0));", "readonly", id="load"),
+        pytest.param(
+            "outp[i] = vec4(float(imageSize(img).x));", "readonly", id="size-query"
+        ),
+        pytest.param("imageStore(img, ivec2(0, 0), outp[i]);", "writeonly", id="store"),
+    ],
+)
+def test_glsl_es_storage_image_gets_the_access_qualifier_its_format_requires(
+    tmp_path, body, qualifier
+):
+    # GLSL ES 3.10 section 4.10: only r32f, r32i and r32ui images may be both read and written.
+    generated_code = glsl_es_storage_image_code(body)
+
+    assert re.search(
+        rf"layout\(rgba32f, [^)]*\)\) {qualifier} uniform image2D img;", generated_code
+    )
+    glslang = shutil.which("glslangValidator")
+    if glslang is None:
+        pytest.skip("glslangValidator is not installed")
+    shader_path = tmp_path / "image.comp"
+    shader_path.write_text(generated_code, encoding="utf-8")
+    result = subprocess.run(
+        [glslang, str(shader_path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+GLSL_ES_READ_WRITE_IMAGE_BODY = (
+    "vec4 v = imageLoad(img, ivec2(0, 0)); imageStore(img, ivec2(0, 0), v + outp[i]);"
+)
+
+
+def test_glsl_es_refuses_a_read_write_storage_image_of_another_format():
+    with pytest.raises(
+        ValueError, match="read-write access only to r32f, r32i and r32ui images"
+    ):
+        glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+
+
+def test_glsl_es_read_write_storage_image_keeps_a_single_channel_format_unqualified():
+    generated_code = glsl_es_storage_image_code(
+        GLSL_ES_READ_WRITE_IMAGE_BODY, image_format="r32f"
+    )
+
+    assert re.search(r"layout\(r32f, [^)]*\)\) uniform image2D img;", generated_code)
+
+
+def test_desktop_glsl_storage_image_is_left_without_an_access_qualifier():
+    generated_code = glsl_es_storage_image_code(
+        "outp[i] = imageLoad(img, ivec2(0, 0));", target_profile=None
+    )
+
+    assert re.search(r"layout\(rgba32f, [^)]*\)\) uniform image2D img;", generated_code)
+
+
 def test_glsl_multisample_storage_images_lower_load_store_and_atomics():
     shader = """
     shader GLSLMultisampleStorageImages {
@@ -49325,8 +49547,9 @@ def test_opengl_boolean_min_max_respect_user_defined_functions():
 
     generated = generate_code(parse_code(tokenize_code(shader)))
 
-    assert "bool min(bool left, bool right)" in generated
-    assert "return min(left, right);" in generated
+    # The user min() keeps its calls under the name GLSL output gives it (min_).
+    assert "bool min_(bool left, bool right)" in generated
+    assert "return min_(left, right);" in generated
     assert "return ((left) && (right));" not in generated
 
 

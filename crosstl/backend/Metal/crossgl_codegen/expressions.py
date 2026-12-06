@@ -9,9 +9,11 @@ from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
     render_explicit_aggregate_scalar_conversion,
 )
+from ..array_members import import_array_member_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
 from ..instance_static_members import render_instance_static_struct_member
 from ..matrix_columns import MetalMatrixColumnsError, matrix_columns_object
+from ..member_aggregates import promoted_member_access
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -22,9 +24,16 @@ from ..MetalAst import (
     TernaryOpNode,
     VariableNode,
 )
+from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
+from ..portable_builtins import render_portable_builtin_call
+from ..quad_lane_moves import render_quad_lane_move
+from ..simdgroup_lane_queries import generate_simdgroup_lane_query
 from ..sparse_color import METAL_SPARSE_TEXTURE_METHODS, import_sparse_color_member
-from ..static_member_calls import unresolved_static_member_call_owner
+from ..static_member_calls import (
+    refuse_dependent_member_call,
+    unresolved_static_member_call_owner,
+)
 from ..vote_masks import (
     render_ballot_call,
     render_vote_mask_conversion,
@@ -223,6 +232,9 @@ class MetalExpressionMixin:
         )
         if cooperative_matrix_call is not None:
             return cooperative_matrix_call
+        lane_query = generate_simdgroup_lane_query(self, expr)
+        if lane_query is not None:
+            return lane_query
         constructor_arguments = expr.args
         if (
             getattr(expr, "is_braced_constructor", False)
@@ -325,6 +337,9 @@ class MetalExpressionMixin:
         round_call = self.generate_metal_round_call(expr, is_main)
         if round_call is not None:
             return round_call
+        sincos_call = self.generate_metal_sincos_call(expr, is_main)
+        if sincos_call is not None:
+            return sincos_call
         fused_call = self.generate_metal_fma_call(expr, is_main)
         if fused_call is not None:
             return fused_call
@@ -400,6 +415,9 @@ class MetalExpressionMixin:
             expr.args,
             getattr(expr, "source_location", None),
         )
+        refuse_dependent_member_call(
+            self, materialized_name, getattr(expr, "source_location", None)
+        )
         unbound_member = unresolved_static_member_call_owner(self, materialized_name)
         if unbound_member is not None:
             raise MetalStructMethodCallResolutionError(
@@ -421,7 +439,7 @@ class MetalExpressionMixin:
                 self.generate_sampler_constructor_arg(arg, is_main) for arg in expr.args
             )
         else:
-            args = ", ".join(
+            rendered = [
                 (
                     wrapper_arguments[index]
                     if index in wrapper_arguments
@@ -430,7 +448,18 @@ class MetalExpressionMixin:
                     )
                 )
                 for index in range(len(expr.args))
+            ]
+            quad_call = render_quad_lane_move(
+                self, materialized_name, function_name, expr, rendered
             )
+            if quad_call is not None:
+                return quad_call
+            portable_call = render_portable_builtin_call(
+                self, materialized_name, function_name, expr, rendered
+            )
+            if portable_call is not None:
+                return portable_call
+            args = ", ".join(rendered)
         if metal_fast_math_operation(materialized_name) == function_name:
             # CrossGL keeps the namespace for the Metal backend; its parser
             # hands every other backend the plain builtin.
@@ -469,6 +498,9 @@ class MetalExpressionMixin:
         sparse_member = import_sparse_color_member(self, expr, is_main)
         if sparse_member is not None:
             return sparse_member
+        array_member = import_array_member_call(self, expr, is_main)
+        if array_member is not None:
+            return array_member
         wide_vector = self.wide_vector_expression_info(expr.object)
         if wide_vector is not None:
             raise MetalWideVectorLoweringError(
@@ -555,6 +587,9 @@ class MetalExpressionMixin:
 
     def generate_member_access_expression(self, expr, is_main=False):
         """Render a Metal member access as CrossGL syntax."""
+        promoted = promoted_member_access(self, expr)
+        if promoted is not None:
+            return self.generate_member_access_expression(promoted, is_main)
         if expr.member == "value" and isinstance(expr.object, VariableNode):
             constant = self.render_integral_constant_binding(expr.object.name)
             if constant is not None:
@@ -617,6 +652,7 @@ class MetalExpressionMixin:
         index = self.generate_expression(expr.index, is_main)
         if wide_vector is not None:
             return f"{array}.lanes[{index}]"
+        index = mark_non_uniform_resource_index(self, expr.array, expr.index, index)
         return f"{array}[{index}]"
 
     def generate_unary_expression(self, expr, is_main=False):
