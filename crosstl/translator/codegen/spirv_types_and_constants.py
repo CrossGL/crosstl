@@ -151,6 +151,7 @@ class SpirvTypeConstantMixin:
         self.inline_storage_buffer_functions = {}
         self.stage_local_inline_storage_buffer_functions = {}
         self.inline_storage_buffer_call_stack = []
+        self.spirv_local_scalar_pointer_names = set()
         self.inline_return_context_stack = []
         self.inline_return_presence_by_node_id = {}
         self.generic_function_definitions = {}
