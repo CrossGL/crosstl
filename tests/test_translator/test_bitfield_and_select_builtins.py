@@ -105,6 +105,36 @@ MATRIX_SELECT_MATRIX_COMPARISON = """shader MatrixSelectMatrixComparison {
     }
 }"""
 
+MATRIX_SELECTS = """shader MatrixSelects {
+    RWStructuredBuffer<float> o @register(u0);
+    compute {
+        @numthreads(1, 1, 1)
+        void main(uint3 id @gl_GlobalInvocationID) {
+            float x = o[0];
+            mat3 m0 = mat3(x, 0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, x);
+            mat3 m1 = mat3(x + 1.0, 0.0, 0.0, 0.0, x + 1.0, 0.0, 0.0, 0.0, x + 1.0);
+            mat3 a = select(m1, m0, x > 1.0);
+            o[1] = a[0][0] + a[1][1] + a[2][2] + a[0][1];
+        }
+    }
+}"""
+
+MATRIX_SELECT_PURE_CALL = """shader MatrixSelectPureCall {
+    RWStructuredBuffer<float> o @register(u0);
+    compute {
+        mat3 bump(float x) { o[2] = o[2] + 1.0; return mat3(x, 0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, x); }
+        mat3 make(float x) { return mat3(x, 0.0, 0.0, 0.0, x, 0.0, 0.0, 0.0, x); }
+        @numthreads(1, 1, 1)
+        void main(uint3 id @gl_GlobalInvocationID) {
+            float x = o[0];
+            mat3 m0 = make(x);
+            mat3 m1 = make(x + 1.0);
+            mat3 a = select(m1, bump(x + 1.0), x > 1.0);
+            o[1] = a[0][0];
+        }
+    }
+}"""
+
 BITFIELD_CALL = re.compile(r"\bbitfield(?:Extract|Insert)\(")
 
 
@@ -349,6 +379,100 @@ def test_matrix_select_with_side_effecting_values_is_refused(generator):
     with pytest.raises(ValueError) as raised:
         generator().generate(parse(MATRIX_SELECT_SIDE_EFFECTS))
     assert hasattr(raised.value, "project_diagnostic_code")
+
+
+def test_matrix_select_with_a_pure_call_still_lowers():
+    # Only a real side effect refuses: a pure helper call, and a matrix
+    # constructor in a value argument, still lower on every backend.
+    source = MATRIX_SELECT_PURE_CALL.replace(
+        "select(m1, bump(x + 1.0), x > 1.0)", "select(m1, make(x + 1.0), x > 1.0)"
+    )
+    metal = MetalCodeGen().generate(parse(source))
+    slang = SlangCodeGen().generate(parse(source))
+    glsl = GLSLCodeGen().generate(parse(source))
+    wgsl = WGSLCodeGen().generate(parse(source))
+
+    assert "float3x3 a = (x > 1.0 ? make(x + 1.0) : m1);" in metal
+    assert "(x > 1.0 ? make(x + 1.0) : m1)" in slang
+    assert "select(" not in glsl
+    assert "((x > 1.0) ? make((x + 1.0)) : m1)" in glsl
+    assert "a = make((x + 1.0));" in wgsl and "a = m1;" in wgsl
+
+    constructor = MATRIX_SELECT_PURE_CALL.replace(
+        "select(m1, bump(x + 1.0), x > 1.0)", "select(mat3(x + 1.0), m0, x > 1.0)"
+    )
+    metal = MetalCodeGen().generate(parse(constructor))
+    glsl = GLSLCodeGen().generate(parse(constructor))
+
+    assert "float3x3 a = (x > 1.0 ? m0 : float3x3(x + 1.0));" in metal
+    assert "select(" not in glsl
+
+
+MATRIX_SELECT_DISCARDING_CALL = """shader MatrixSelectDiscardingCall {
+    fragment {
+        mat3 kill(float x) { if (x < 0.5) { discard; } return mat3(x); }
+        vec4 main(vec4 p @ gl_FragCoord) @ gl_FragColor {
+            float x = p.x;
+            mat3 m1 = mat3(x + 1.0);
+            mat3 a = select(m1, kill(x), x > 1.0);
+            return vec4(a[0][0], a[1][1], 0.0, 1.0);
+        }
+    }
+}"""
+
+
+@pytest.mark.parametrize(
+    "generator",
+    [GLSLCodeGen, MetalCodeGen, SlangCodeGen, WGSLCodeGen],
+)
+def test_matrix_select_with_a_discarding_call_is_refused(generator):
+    # select() evaluates both values, so kill(x) discards for x < 0.5 whatever
+    # the condition is. A conditional would call it only when x > 1.0.
+    with pytest.raises(ValueError) as raised:
+        generator().generate(parse(MATRIX_SELECT_DISCARDING_CALL))
+    assert hasattr(raised.value, "project_diagnostic_code")
+
+
+def test_matrix_select_assignment_lowers_to_if_else_on_wgsl():
+    source = MATRIX_SELECTS.replace(
+        "mat3 a = select(m1, m0, x > 1.0);",
+        "mat3 a;\n            a = select(m1, m0, x > 1.0);",
+    )
+    wgsl = WGSLCodeGen().generate(parse(source))
+
+    assert "select(" not in wgsl
+    assert "if ((x > 1.0))" in wgsl
+    assert "a = m0;" in wgsl and "a = m1;" in wgsl
+
+
+def test_matrix_select_next_to_an_operator_keeps_its_parentheses():
+    # A bare ternary binds below every binary operator: without parens,
+    # select(m1, m0, x > 1.0) * 2.0 would multiply the false branch only.
+    source = MATRIX_SELECTS.replace(
+        "mat3 a = select(m1, m0, x > 1.0);",
+        "vec3 v = select(m1, m0, x > 1.0) * vec3(1.0, 2.0, 3.0);\n"
+        "            vec3 w = vec3(1.0, 2.0, 3.0) * select(m1, m0, x > 1.0);\n"
+        "            mat3 a = select(m1, m0, x > 1.0) * 2.0;",
+    ).replace(
+        "o[1] = a[0][0] + a[1][1] + a[2][2] + a[0][1];",
+        "o[1] = v.x + w.x + a[0][0];",
+    )
+    metal = MetalCodeGen().generate(parse(source))
+    slang = SlangCodeGen().generate(parse(source))
+    glsl = GLSLCodeGen().generate(parse(source))
+    hlsl = HLSLCodeGen().generate(parse(source))
+
+    assert "float3 v = (x > 1.0 ? m0 : m1) * float3(1.0, 2.0, 3.0);" in metal
+    assert "float3 w = float3(1.0, 2.0, 3.0) * (x > 1.0 ? m0 : m1);" in metal
+    assert "float3x3 a = (x > 1.0 ? m0 : m1) * 2.0;" in metal
+    # slangc rejects `*` on (matrix, vector): the lowered ternary takes the
+    # mul(...) form a plain ternary already takes, on either side.
+    assert "float3 v = mul((x > 1.0 ? m0 : m1), float3(1.0, 2.0, 3.0));" in slang
+    assert "float3 w = mul(float3(1.0, 2.0, 3.0), (x > 1.0 ? m0 : m1));" in slang
+    assert "float3x3 a = (x > 1.0 ? m0 : m1) * 2.0;" in slang
+    assert "((x > 1.0) ? m0 : m1) * 2.0" in glsl
+    # HLSL keeps the native select call, and `*` binds to the whole call.
+    assert "float3x3 a = (select((x > 1.0), m0, m1) * 2.0);" in hlsl
 
 
 @pytest.mark.parametrize(

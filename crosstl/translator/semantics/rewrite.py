@@ -238,24 +238,105 @@ def call(name, arguments):
     return node
 
 
-def is_pure(expr) -> bool:
-    """True when evaluating ``expr`` twice is equivalent to evaluating it once."""
+def is_pure(expr, pure_functions=frozenset()) -> bool:
+    """True when evaluating ``expr`` twice is equivalent to evaluating it once.
+
+    ``pure_functions`` names user functions already known to be side-effect free
+    (see :func:`pure_user_function_names`); a call to one of them is repeatable
+    like a call to a pure built-in.
+    """
     if isinstance(expr, (A.IdentifierNode, A.LiteralNode)):
         return True
     if isinstance(expr, A.MemberAccessNode):
-        return is_pure(expr.object_expr)
+        return is_pure(expr.object_expr, pure_functions)
     if isinstance(expr, A.SwizzleNode):
-        return is_pure(expr.vector_expr)
+        return is_pure(expr.vector_expr, pure_functions)
     if isinstance(expr, A.ArrayAccessNode):
-        return is_pure(expr.array_expr) and is_pure(expr.index_expr)
+        return is_pure(expr.array_expr, pure_functions) and is_pure(
+            expr.index_expr, pure_functions
+        )
     if isinstance(expr, A.BinaryOpNode):
-        return is_pure(expr.left) and is_pure(expr.right)
+        return is_pure(expr.left, pure_functions) and is_pure(
+            expr.right, pure_functions
+        )
     if isinstance(expr, A.UnaryOpNode):
-        return expr.op not in ("++", "--") and is_pure(expr.operand)
+        return expr.op not in ("++", "--") and is_pure(expr.operand, pure_functions)
     if isinstance(expr, A.CastNode):
-        return is_pure(expr.expression)
+        return is_pure(expr.expression, pure_functions)
     if isinstance(expr, A.FunctionCallNode):
-        return is_pure_callee(call_name(expr)) and all(
-            is_pure(argument) for argument in expr.arguments or []
+        name = call_name(expr)
+        return (is_pure_callee(name) or name in pure_functions) and all(
+            is_pure(argument, pure_functions) for argument in expr.arguments or []
         )
     return False
+
+
+def _iter_subtree_nodes(root):
+    """Yield every AST node under ``root`` once, in pre-order."""
+    stack = [root]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, A.ASTNode) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        for field, key in child_slot_list(node):
+            stack.append(get_child(node, field, key))
+
+
+def pure_user_function_names(functions) -> frozenset:
+    """Names of the user functions whose bodies have no observable side effects.
+
+    A function is pure when its body contains no assignment, no ``++``/``--``,
+    no ``discard``, and no call except to a pure built-in (:func:`is_pure_callee`) or to another
+    pure user function. Overloads share a name, so a name is pure only when
+    every function with that name is pure; a recursive call is impure, as is a
+    call to a function with no body here. Reading memory is fine: skipping a
+    read changes nothing observable, only skipping a write would.
+    """
+    by_name = {}
+    for function in functions or []:
+        name = getattr(function, "name", None)
+        if name:
+            by_name.setdefault(name, []).append(function)
+    decided = {}
+
+    def name_is_pure(name, visiting):
+        if name in decided:
+            return decided[name]
+        if name in visiting:
+            return False
+        visiting = visiting | {name}
+        pure = all(
+            _function_body_is_pure(function, visiting)
+            for function in by_name.get(name, [])
+        )
+        decided[name] = pure
+        return pure
+
+    def _function_body_is_pure(function, visiting):
+        body = getattr(function, "body", None)
+        if body is None:
+            return False
+        for node in _iter_subtree_nodes(body):
+            if isinstance(node, A.AssignmentNode):
+                return False
+            # ``discard`` ends the invocation, so a call that may discard cannot
+            # move under a condition.
+            if isinstance(node, A.IdentifierNode) and node.name == "discard":
+                return False
+            if isinstance(node, A.UnaryOpNode) and str(
+                getattr(node, "op", getattr(node, "operator", ""))
+            ) in {"++", "--"}:
+                return False
+            if isinstance(node, A.FunctionCallNode):
+                callee = call_name(node)
+                if is_pure_callee(callee):
+                    continue
+                if callee in by_name and name_is_pure(callee, visiting):
+                    continue
+                return False
+        return True
+
+    return frozenset(name for name in by_name if name_is_pure(name, frozenset()))

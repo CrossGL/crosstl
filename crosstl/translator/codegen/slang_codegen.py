@@ -29,6 +29,7 @@ from ..ast import (
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.rewrite import pure_user_function_names
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -533,6 +534,9 @@ class SlangCodeGen(
             self.current_expression_expected_type = None
             self.user_function_names = self.collect_user_function_names(ast)
             self.user_functions_by_name = self.collect_user_functions_by_name(ast)
+            self.pure_user_function_names = pure_user_function_names(
+                self.user_functions_by_name.values()
+            )
             self.user_function_return_types = self.collect_user_function_return_types(
                 ast
             )
