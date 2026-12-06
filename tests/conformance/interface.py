@@ -28,7 +28,7 @@ class InterfaceChanged(ValueError):
 ENTRY_PATTERNS = {
     "metal": r"\bkernel\s+void\s+(\w+)\s*\(",
     "hlsl": r"\[numthreads\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)\]\s*void\s+(\w+)",
-    "glsl": r"\blayout\s*\(([^)]*\blocal_size_x\b[^)]*)\)\s*in\s*;",
+    "glsl": r"\blayout\s*\(([^)]*\blocal_size_x(?:_id)?\b[^)]*)\)\s*in\s*;",
     "spirv": r'OpEntryPoint\s+GLCompute\s+%\S+\s+"([^"]+)"',
 }
 
@@ -257,7 +257,9 @@ def _glsl_group(text):
 
     GLSL 4.60 section 4.4.1.1 allows the local size to be declared more than once in a shader when every
     declaration sets the same size; a generator repeats it so that a helper above ``main`` can read
-    ``gl_WorkGroupSize``. Consistent redeclarations describe one entry point; differing ones are refused.
+    ``gl_WorkGroupSize``. Consistent redeclarations describe one entry point; differing ones are refused. A size
+    given as a specialization constant id (``local_size_x_id``, GLSL 4.60 section 4.4.1.1, only for SPIR-V) counts
+    as the default size 1: OpenGL rejects the shader, which then runs as SPIR-V at that size.
     """
     sizes = set()
     for found in re.finditer(ENTRY_PATTERNS["glsl"], text):
@@ -331,39 +333,103 @@ def _spirv_constant_blocks(text):
     return found
 
 
-def _spirv(text, _group, constants, slots):
-    entry = _single(ENTRY_PATTERNS["spirv"], text)
-    size = re.search(
-        r"OpExecutionMode\s+%\S+\s+LocalSize\s+(\d+)\s+(\d+)\s+(\d+)", text
+def _spirv_group(text, entry):
+    """The work-group size of a SPIR-V compute entry point.
+
+    A constant decorated ``BuiltIn WorkgroupSize`` overrides the ``LocalSize`` or ``LocalSizeId`` execution mode
+    (SPIR-V 1.6, section 3.21, ``WorkgroupSize``). A specialization constant has the default value the module gives
+    it, since the host passes no specialization info.
+    """
+    values = dict(
+        re.findall(
+            r"^\s*(%\S+)\s*=\s*Op(?:Spec)?Constant\s+%\S+\s+(\d+)\s*$", text, re.M
+        )
     )
-    if size is None:
+
+    def constant(parts, what):
+        if not all(part in values for part in parts):
+            raise InterfaceChanged(
+                f"The SPIR-V {what} is not made of integer constants"
+            )
+        return tuple(int(values[part]) for part in parts)
+
+    builtin = re.search(r"OpDecorate\s+(%\S+)\s+BuiltIn\s+WorkgroupSize\b", text)
+    if builtin is not None:
+        composite = re.search(
+            rf"^\s*{re.escape(builtin.group(1))}\s*=\s*Op(?:Spec)?ConstantComposite\s+%\S+\s+"
+            r"(%\S+)\s+(%\S+)\s+(%\S+)\s*$",
+            text,
+            re.M,
+        )
+        if composite is None:
+            raise InterfaceChanged(
+                "The SPIR-V workgroup size is not a constant composite"
+            )
+        return constant(composite.groups(), "workgroup size")
+    mode = rf"OpExecutionMode\s+{re.escape(entry)}\s+LocalSize\s+(\d+)\s+(\d+)\s+(\d+)"
+    size = re.search(mode, text)
+    if size is not None:
+        return tuple(int(size.group(i)) for i in (1, 2, 3))
+    identified = re.search(
+        rf"OpExecutionModeId\s+{re.escape(entry)}\s+LocalSizeId\s+(%\S+)\s+(%\S+)\s+(%\S+)",
+        text,
+    )
+    if identified is None:
         raise InterfaceChanged("Missing literal SPIR-V workgroup size")
-    sets = {
-        int(value)
-        for value in re.findall(r"OpDecorate\s+%\S+\s+DescriptorSet\s+(\d+)", text)
-    }
-    if sets - {0}:
-        raise InterfaceChanged(f"Unexpected descriptor sets {sorted(sets)}")
+    return constant(identified.groups(), "LocalSizeId operands")
+
+
+def _spirv(text, _group, constants, slots):
+    from . import vulkan_resources
+
+    entry = _single(ENTRY_PATTERNS["spirv"], text)
+    function = re.search(r"OpEntryPoint\s+GLCompute\s+(%\S+)", text).group(1)
     uniform = _spirv_constant_blocks(text)
+    sets = dict(re.findall(r"OpDecorate\s+(%\S+)\s+DescriptorSet\s+(\d+)", text))
     bound = re.findall(r"OpDecorate\s+(%\S+)\s+Binding\s+(\d+)", text)
+    # The host binds the images, samplers and texel buffers :mod:`.vulkan_resources` describes.
+    opaque = vulkan_resources.declarations(text)
+    named = {record["name"] for record in opaque}
+    storage = [
+        (name, int(value))
+        for name, value in bound
+        if name not in uniform and name not in named
+    ]
+    outside = sorted({int(sets.get(name, 0)) for name, _ in storage} - {0})
+    if outside:
+        raise InterfaceChanged(f"Unexpected storage-buffer descriptor sets {outside}")
+    # A constants block outside descriptor set 0 records its ``set``; one in set 0 looks like every other language's.
     blocks = [
         {"slot": int(value), "kind": "uniform"}
+        | ({"set": int(sets[name])} if int(sets.get(name, 0)) else {})
         for name, value in bound
         if uniform.get(name) == "uniform"
     ]
     blocks += [
         {"slot": None, "kind": "push"} for kind in uniform.values() if kind == "push"
     ]
-    return {
+    others = {(0, slot) for _, slot in storage}
+    others |= {
+        (block.get("set", 0), block["slot"])
+        for block in blocks
+        if block["kind"] == "uniform"
+    }
+    taken = [(record["set"], record["binding"]) for record in opaque]
+    if len(taken) != len(set(taken)) or others & set(taken):
+        raise InterfaceChanged(
+            f"A SPIR-V image, sampler or texel buffer shares a binding: {sorted(taken)}"
+        )
+    found = {
         "entry": entry.group(1),
-        "group": tuple(int(size.group(i)) for i in (1, 2, 3)),
-        "bindings": _slots(
-            [int(value) for name, value in bound if name not in uniform],
-            "SPIR-V binding",
-            slots,
-        ),
+        "group": _spirv_group(text, function),
+        "bindings": _slots([slot for _, slot in storage], "SPIR-V binding", slots),
         "constants": _constants(blocks, constants, "SPIR-V constant blocks"),
     }
+    if opaque:
+        found["resources"] = opaque
+    if vulkan_resources.ordered(text):
+        found["ordered"] = True
+    return found
 
 
 DISCOVER = {"metal": _metal, "hlsl": _hlsl, "glsl": _glsl, "spirv": _spirv}
@@ -385,7 +451,12 @@ def interface(
     text = _strip_comments(Path(path).read_text())
     found = DISCOVER[target](text, (source_group, 1, 1), constants, slots)
     block = found["constants"]
-    if target == "spirv" and block is not None and block["slot"] in found["bindings"]:
+    if (
+        target == "spirv"
+        and block is not None
+        and block.get("set", 0) == 0
+        and block["slot"] in found["bindings"]
+    ):
         raise InterfaceChanged(
             "The SPIR-V constants block shares a storage-buffer binding"
         )

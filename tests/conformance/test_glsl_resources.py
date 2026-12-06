@@ -123,16 +123,35 @@ def test_ordinals_count_array_elements_and_counters_follow_each_other():
     "declaration, message",
     [
         ("layout(binding = 8) uniform sampler2DShadow u0;", "no sampler2DShadow"),
-        ("layout(binding = 3) uniform texture2D t;", "no texture2D"),
-        ("layout(binding = 5) uniform sampler s;", "no sampler"),
         ("uniform sampler2D u0;", "no explicit binding"),
-        ("layout(binding = 3) uniform sampler2D tex[];", "without a size"),
+        ("layout(binding = 0) uniform atomic_uint c[];", "without a size"),
         ("layout(binding = 4) uniform image2D img;", "no format"),
     ],
 )
 def test_declarations_refuse_what_the_harness_cannot_create(declaration, message):
     with pytest.raises(InterfaceChanged, match=message):
         glsl_resources.declarations(declaration)
+
+
+@pytest.mark.parametrize(
+    "declaration, what",
+    [
+        ("layout(binding = 3) uniform texture2D t;", "texture2D"),
+        ("layout(binding = 5) uniform sampler s;", "sampler"),
+        ("layout(binding = 1) uniform utextureCubeArray t;", "utextureCubeArray"),
+        ("layout(binding = 3) uniform sampler2D tex[];", "unsized array"),
+    ],
+)
+def test_vulkan_only_declarations_are_left_to_the_driver(declaration, what):
+    # GLSL defines these only for Vulkan: the OpenGL driver rejects the shader, which then runs on Vulkan
+    # (tools.coverage.execution), so discovery passes them on and binding refuses them if a driver did not.
+    records = glsl_resources.declarations(declaration)
+    assert len(records) == 1
+    entries = glsl_resources.resources(records, "")
+    with pytest.raises(
+        RuntimeError, match=f"with a {what}, which GLSL defines only for Vulkan"
+    ):
+        glsl_resources.bind(entries)
 
 
 def test_two_resources_on_one_unit_are_refused():

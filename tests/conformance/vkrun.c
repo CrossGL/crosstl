@@ -1,11 +1,19 @@
 // vkrun: execute one SPIR-V compute entry point on the first Vulkan device the loader exposes.
 //
-// usage: vkrun <module.spv> <entry> <gx> <gy> <gz> <binding>:<in|out|inout|uniform>:<file>[:<bytes>] ...
-//              [push:<file>]
-//   Buffers live in descriptor set 0. `in`/`out`/`inout` buffers are storage buffers: for `in`/`inout`
-//   the file is uploaded, for `out`/`inout` the buffer is written back to the same path (an `out`
-//   buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file. `push:<file>`
-//   pushes the file's first bytes, up to maxPushConstantsSize, as compute push constants at offset 0.
+// usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform>:<file>[:<bytes>] ...
+//              [push:<file>] [res:<manifest>]
+//   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
+//   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
+//   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
+//   `push:<file>` pushes the file's first bytes, up to maxPushConstantsSize, as compute push constants at offset 0.
+//   `res:<manifest>` binds images, samplers and texel buffers, one per manifest line:
+//     <set> <binding> <VkDescriptorType> <count> <VkFormat> <VkImageType> <VkImageViewType> <width> <height>
+//     <depth> <layers> <file>
+//   where <file>, relative to the manifest, holds the texels of every one of the <count> descriptors, one after
+//   another (`-` for a sampler). Images have one level and one sample; every sampler filters to the nearest texel
+//   and repeats its coordinates. Images and texel buffers the shader writes are not read back.
+//   Every feature the device supports is enabled but robust buffer and image access, so an out-of-bounds write
+//   still reaches the guard words the host checks.
 //   The driver is selected by the Vulkan loader (VK_DRIVER_FILES / VK_ICD_FILENAMES).
 //   On success prints "ok gpu_ns=<n>" (timestamp-query delta, 0 if unsupported) followed by one
 //   "key=value" line each for driver, driver_info, api and device; on failure prints "error <msg>".
@@ -25,7 +33,7 @@
   } while (0)
 
 typedef struct {
-  uint32_t binding;
+  uint32_t set, binding;
   int mode;  // 1 = in, 2 = out, 3 = inout
   int uniform;
   char path[1024];
@@ -33,6 +41,25 @@ typedef struct {
   VkBuffer buf;
   VkDeviceMemory mem;
 } Buf;
+
+typedef struct {
+  uint32_t set, binding, type, count, format, image_type, view_type, width, height, depth, layers;
+  char path[1200];
+  VkDeviceSize element;  // bytes of one descriptor's texels
+  VkImage *images;
+  VkImageView *views;
+  VkBuffer *texel_buffers, staging;
+  VkBufferView *buffer_views;
+} Res;
+
+static int is_image(uint32_t type) {
+  return type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+         type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+}
+
+static int is_texel_buffer(uint32_t type) {
+  return type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER || type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+}
 
 static void *read_file(const char *p, size_t *n) {
   FILE *f = fopen(p, "rb");
@@ -51,8 +78,159 @@ static uint32_t find_mem(VkPhysicalDevice pd, uint32_t bits, VkMemoryPropertyFla
   vkGetPhysicalDeviceMemoryProperties(pd, &mp);
   for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
     if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) return i;
-  printf("error no host-visible memory type\n");
+  printf("error no memory type with properties 0x%x\n", (unsigned)want);
   exit(2);
+}
+
+static VkDeviceMemory host_buffer(VkPhysicalDevice pd, VkDevice dev, VkDeviceSize size, VkBufferUsageFlags usage,
+                                  const void *data, VkBuffer *out) {
+  VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size, usage, VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+  CHECK(vkCreateBuffer(dev, &bci, NULL, out));
+  VkMemoryRequirements mr;
+  vkGetBufferMemoryRequirements(dev, *out, &mr);
+  VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size,
+                              find_mem(pd, mr.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+  VkDeviceMemory mem;
+  CHECK(vkAllocateMemory(dev, &mai, NULL, &mem));
+  CHECK(vkBindBufferMemory(dev, *out, mem, 0));
+  void *mapped;
+  CHECK(vkMapMemory(dev, mem, 0, size, 0, &mapped));
+  memset(mapped, 0, (size_t)size);
+  if (data) memcpy(mapped, data, (size_t)size);
+  vkUnmapMemory(dev, mem);
+  return mem;
+}
+
+static Res *read_manifest(const char *path, int *n) {
+  FILE *f = fopen(path, "r");
+  if (!f) {
+    printf("error cannot read %s\n", path);
+    exit(1);
+  }
+  const char *slash = strrchr(path, '/');
+  size_t dir = slash ? (size_t)(slash - path + 1) : 0;
+  int cap = 8;
+  Res *res = calloc((size_t)cap, sizeof *res);
+  char name[1024];
+  for (;;) {
+    Res r = {0};
+    int got = fscanf(f, "%u %u %u %u %u %u %u %u %u %u %u %1023[^\n]", &r.set, &r.binding, &r.type, &r.count,
+                     &r.format, &r.image_type, &r.view_type, &r.width, &r.height, &r.depth, &r.layers, name);
+    if (got == EOF) break;
+    if (got != 12 || !r.count || r.type > VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER || dir + strlen(name) >= sizeof r.path) {
+      printf("error bad resource line %d in %s\n", *n + 1, path);
+      exit(1);
+    }
+    if (strcmp(name, "-")) {
+      memcpy(r.path, path, dir);
+      strcpy(r.path + dir, name);
+    }
+    if (*n == cap) res = realloc(res, (size_t)(cap *= 2) * sizeof *res);
+    res[(*n)++] = r;
+  }
+  fclose(f);
+  return res;
+}
+
+// Create the images and texel buffers of `r`, with the staging buffer its images are copied from.
+static void create_resource(VkPhysicalDevice pd, VkDevice dev, Res *r) {
+  if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) return;
+  size_t n = 0;
+  unsigned char *data = read_file(r->path, &n);
+  if (!data || !n || n % r->count) {
+    printf("error cannot read %u texel sets from %s\n", r->count, r->path);
+    exit(1);
+  }
+  r->element = (VkDeviceSize)(n / r->count);
+  VkFormatProperties fp;
+  vkGetPhysicalDeviceFormatProperties(pd, (VkFormat)r->format, &fp);
+  VkFormatFeatureFlags need = r->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE          ? VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
+                              : r->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ? VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT
+                              : r->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT
+                                                                                   : VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+  VkFormatFeatureFlags have = is_texel_buffer(r->type) ? fp.bufferFeatures : fp.optimalTilingFeatures;
+  if ((have & need) != need) {
+    printf("error the device cannot use format %u for descriptor type %u\n", r->format, r->type);
+    exit(2);
+  }
+  if (is_texel_buffer(r->type)) {
+    r->texel_buffers = calloc(r->count, sizeof *r->texel_buffers);
+    r->buffer_views = calloc(r->count, sizeof *r->buffer_views);
+    VkBufferUsageFlags usage = r->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER ? VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
+                                                                                 : VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+    for (uint32_t e = 0; e < r->count; e++) {
+      host_buffer(pd, dev, r->element, usage, data + e * r->element, &r->texel_buffers[e]);
+      VkBufferViewCreateInfo bvci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, r->texel_buffers[e],
+                                     (VkFormat)r->format, 0, VK_WHOLE_SIZE};
+      CHECK(vkCreateBufferView(dev, &bvci, NULL, &r->buffer_views[e]));
+    }
+    free(data);
+    return;
+  }
+  host_buffer(pd, dev, (VkDeviceSize)n, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, data, &r->staging);
+  free(data);
+  r->images = calloc(r->count, sizeof *r->images);
+  r->views = calloc(r->count, sizeof *r->views);
+  int cube = r->view_type == VK_IMAGE_VIEW_TYPE_CUBE || r->view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+  for (uint32_t e = 0; e < r->count; e++) {
+    VkImageCreateInfo ici = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ici.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+    ici.imageType = (VkImageType)r->image_type;
+    ici.format = (VkFormat)r->format;
+    ici.extent = (VkExtent3D){r->width, r->height, r->depth};
+    ici.mipLevels = 1;
+    ici.arrayLayers = r->layers;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                (r->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT);
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    CHECK(vkCreateImage(dev, &ici, NULL, &r->images[e]));
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(dev, r->images[e], &mr);
+    VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, find_mem(pd, mr.memoryTypeBits, 0)};
+    VkDeviceMemory mem;
+    CHECK(vkAllocateMemory(dev, &mai, NULL, &mem));
+    CHECK(vkBindImageMemory(dev, r->images[e], mem, 0));
+    VkImageViewCreateInfo ivci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    ivci.image = r->images[e];
+    ivci.viewType = (VkImageViewType)r->view_type;
+    ivci.format = (VkFormat)r->format;
+    ivci.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers};
+    CHECK(vkCreateImageView(dev, &ivci, NULL, &r->views[e]));
+  }
+}
+
+static VkImageLayout final_layout(const Res *r) {
+  return r->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+}
+
+// Record the copies of `r`'s texels into its images, with the layout transitions around them.
+static void upload_resource(VkCommandBuffer cb, const Res *r) {
+  if (!is_image(r->type)) return;
+  for (uint32_t e = 0; e < r->count; e++) {
+    VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = r->images[e];
+    b.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers};
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+    VkBufferImageCopy region = {0};
+    region.bufferOffset = e * r->element;
+    region.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, r->layers};
+    region.imageExtent = (VkExtent3D){r->width, r->height, r->depth};
+    vkCmdCopyBufferToImage(cb, r->staging, r->images[e], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = final_layout(r);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1,
+                         &b);
+  }
 }
 
 int main(int argc, char **argv) {
@@ -65,7 +243,17 @@ int main(int argc, char **argv) {
   int nb = 0;
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL;
+  Res *res = NULL;
+  int nr = 0;
   for (int a = 6; a < argc; a++) {
+    if (!strncmp(argv[a], "res:", 4)) {
+      if (res) {
+        printf("error more than one resource manifest\n");
+        return 1;
+      }
+      res = read_manifest(argv[a] + 4, &nr);
+      continue;
+    }
     if (!strncmp(argv[a], "push:", 5)) {
       if (push_path) {
         printf("error more than one push-constant file\n");
@@ -82,7 +270,9 @@ int main(int argc, char **argv) {
       return 1;
     }
     Buf *buf = &bufs[nb++];
-    buf->binding = (uint32_t)atoi(b);
+    const char *dot = strchr(b, '.');
+    buf->set = dot ? (uint32_t)atoi(b) : 0;
+    buf->binding = (uint32_t)atoi(dot ? dot + 1 : b);
     buf->uniform = !strcmp(m, "uniform");
     buf->mode = !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
     strncpy(buf->path, p, sizeof buf->path - 1);
@@ -137,7 +327,20 @@ int main(int argc, char **argv) {
   for (uint32_t i = 0; i < n_dext; i++)
     if (!strcmp(dprops[i].extensionName, "VK_KHR_portability_subset")) has_subset = 1;
   const char *dexts[] = {"VK_KHR_portability_subset"};
+  VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
+  VkPhysicalDeviceFeatures2 features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  if (props.apiVersion >= VK_API_VERSION_1_2) {
+    features.pNext = &f11;
+    f11.pNext = &f12;
+    if (props.apiVersion >= VK_API_VERSION_1_3) f12.pNext = &f13;
+  }
+  if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
+  features.features.robustBufferAccess = VK_FALSE;
+  f13.robustImageAccess = VK_FALSE;
   VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;
   dci.queueCreateInfoCount = 1;
   dci.pQueueCreateInfos = &qci;
   dci.enabledExtensionCount = has_subset ? 1 : 0;
@@ -174,19 +377,43 @@ int main(int argc, char **argv) {
   }
   VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)push_n};
 
-  VkDescriptorSetLayoutBinding *lb = calloc((size_t)(nb ? nb : 1), sizeof *lb);
-  uint32_t n_uniform = 0;
+  uint32_t n_sets = 1;
+  for (int i = 0; i < nb; i++)
+    if (bufs[i].set + 1 > n_sets) n_sets = bufs[i].set + 1;
+  for (int i = 0; i < nr; i++)
+    if (res[i].set + 1 > n_sets) n_sets = res[i].set + 1;
+  if (n_sets > props.limits.maxBoundDescriptorSets) {
+    printf("error %u descriptor sets exceed the device's %u\n", n_sets, props.limits.maxBoundDescriptorSets);
+    return 2;
+  }
+  // Binding i < nb is buffer i, binding nb + j resource j; each set's layout lists its own.
+  VkDescriptorSetLayoutBinding *lb = calloc((size_t)(nb + nr + 1), sizeof *lb);
+  uint32_t pool[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER + 1] = {0};
   for (int i = 0; i < nb; i++) {
-    n_uniform += (uint32_t)bufs[i].uniform;
     lb[i].binding = bufs[i].binding;
     lb[i].descriptorType = bufs[i].uniform ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     lb[i].descriptorCount = 1;
     lb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pool[lb[i].descriptorType] += 1;
   }
-  VkDescriptorSetLayoutCreateInfo dslci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, (uint32_t)nb, lb};
-  VkDescriptorSetLayout dsl;
-  CHECK(vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl));
-  VkPipelineLayoutCreateInfo plci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl,
+  for (int j = 0; j < nr; j++) {
+    VkDescriptorSetLayoutBinding *l = &lb[nb + j];
+    l->binding = res[j].binding;
+    l->descriptorType = (VkDescriptorType)res[j].type;
+    l->descriptorCount = res[j].count;
+    l->stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pool[res[j].type] += res[j].count;
+  }
+  VkDescriptorSetLayout *dsl = calloc(n_sets, sizeof *dsl);
+  VkDescriptorSetLayoutBinding *in_set = calloc((size_t)(nb + nr + 1), sizeof *in_set);
+  for (uint32_t set = 0; set < n_sets; set++) {
+    uint32_t count = 0;
+    for (int i = 0; i < nb + nr; i++)
+      if ((i < nb ? bufs[i].set : res[i - nb].set) == set) in_set[count++] = lb[i];
+    VkDescriptorSetLayoutCreateInfo dslci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, count, in_set};
+    CHECK(vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl[set]));
+  }
+  VkPipelineLayoutCreateInfo plci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, n_sets, dsl,
                                      push ? 1u : 0u, &pcr};
   VkPipelineLayout pl;
   CHECK(vkCreatePipelineLayout(dev, &plci, NULL, &pl));
@@ -211,7 +438,7 @@ int main(int argc, char **argv) {
       if (!bufs[i].size) bufs[i].size = n;
     }
     if (!bufs[i].size) {
-      printf("error buffer %u has no size\n", bufs[i].binding);
+      printf("error buffer %u.%u has no size\n", bufs[i].set, bufs[i].binding);
       return 1;
     }
     VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bufs[i].size,
@@ -233,31 +460,67 @@ int main(int argc, char **argv) {
     free(data);
   }
 
-  // Pool sizes must be positive, so a type no buffer uses is left out.
-  VkDescriptorPoolSize ps[2];
+  VkSampler sampler = VK_NULL_HANDLE;
+  for (int j = 0; j < nr; j++) {
+    create_resource(pd, dev, &res[j]);
+    if (sampler == VK_NULL_HANDLE && (res[j].type == VK_DESCRIPTOR_TYPE_SAMPLER ||
+                                      res[j].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
+      VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+      sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+      sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+      sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+      sci.maxLod = 0.0f;
+      CHECK(vkCreateSampler(dev, &sci, NULL, &sampler));
+    }
+  }
+
+  // Pool sizes must be positive, so a type nothing uses is left out.
+  VkDescriptorPoolSize ps[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER + 1];
   uint32_t n_ps = 0;
-  if ((uint32_t)nb > n_uniform) ps[n_ps++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, (uint32_t)nb - n_uniform};
-  if (n_uniform) ps[n_ps++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, n_uniform};
+  for (uint32_t type = 0; type <= VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; type++)
+    if (pool[type]) ps[n_ps++] = (VkDescriptorPoolSize){(VkDescriptorType)type, pool[type]};
   if (!n_ps) ps[n_ps++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
-  VkDescriptorPoolCreateInfo dpci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 1, n_ps, ps};
+  VkDescriptorPoolCreateInfo dpci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, n_sets, n_ps, ps};
   VkDescriptorPool dp;
   CHECK(vkCreateDescriptorPool(dev, &dpci, NULL, &dp));
-  VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, dp, 1, &dsl};
-  VkDescriptorSet ds;
-  CHECK(vkAllocateDescriptorSets(dev, &dsai, &ds));
+  VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, dp, n_sets, dsl};
+  VkDescriptorSet *ds = calloc(n_sets, sizeof *ds);
+  CHECK(vkAllocateDescriptorSets(dev, &dsai, ds));
   VkDescriptorBufferInfo *dbi = calloc((size_t)(nb ? nb : 1), sizeof *dbi);
-  VkWriteDescriptorSet *w = calloc((size_t)(nb ? nb : 1), sizeof *w);
+  VkWriteDescriptorSet *w = calloc((size_t)(nb + nr + 1), sizeof *w);
   for (int i = 0; i < nb; i++) {
     dbi[i].buffer = bufs[i].buf;
     dbi[i].range = VK_WHOLE_SIZE;
     w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w[i].dstSet = ds;
+    w[i].dstSet = ds[bufs[i].set];
     w[i].dstBinding = bufs[i].binding;
     w[i].descriptorCount = 1;
     w[i].descriptorType = lb[i].descriptorType;
     w[i].pBufferInfo = &dbi[i];
   }
-  vkUpdateDescriptorSets(dev, (uint32_t)nb, w, 0, NULL);
+  for (int j = 0; j < nr; j++) {
+    VkWriteDescriptorSet *x = &w[nb + j];
+    x->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    x->dstSet = ds[res[j].set];
+    x->dstBinding = res[j].binding;
+    x->descriptorCount = res[j].count;
+    x->descriptorType = (VkDescriptorType)res[j].type;
+    if (is_texel_buffer(res[j].type)) {
+      x->pTexelBufferView = res[j].buffer_views;
+      continue;
+    }
+    VkDescriptorImageInfo *info = calloc(res[j].count, sizeof *info);
+    for (uint32_t e = 0; e < res[j].count; e++) {
+      if (res[j].type == VK_DESCRIPTOR_TYPE_SAMPLER || res[j].type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+        info[e].sampler = sampler;
+      if (is_image(res[j].type)) {
+        info[e].imageView = res[j].views[e];
+        info[e].imageLayout = final_layout(&res[j]);
+      }
+    }
+    x->pImageInfo = info;
+  }
+  vkUpdateDescriptorSets(dev, (uint32_t)(nb + nr), w, 0, NULL);
 
   VkQueryPoolCreateInfo qpci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2, 0};
   VkQueryPool qp;
@@ -272,9 +535,10 @@ int main(int argc, char **argv) {
   VkCommandBufferBeginInfo cbbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
                                    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
   CHECK(vkBeginCommandBuffer(cb, &cbbi));
+  for (int j = 0; j < nr; j++) upload_resource(cb, &res[j]);
   vkCmdResetQueryPool(cb, qp, 0, 2);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, n_sets, ds, 0, NULL);
   if (push) vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, (uint32_t)push_n, push);
   vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, qp, 0);
   vkCmdDispatch(cb, gx, gy, gz);
