@@ -66,12 +66,14 @@ from .rewrite import (
     is_pure,
     set_child,
 )
+from .warp_helpers import inline_warp_helpers
 
 __all__ = [
     "ORDERED_WORKGROUP_BARRIER",
     "SHUFFLES",
     "WARP_TARGETS",
     "CudaWarpIntrinsicUnsupportedError",
+    "inline_cuda_warp_helpers",
     "legalize_cuda_warp_intrinsics",
 ]
 
@@ -237,9 +239,10 @@ def _value_type(node):
 
 
 class WarpLegalizer:
-    def __init__(self, program, target):
+    def __init__(self, program, target, entry_point=None):
         self.program = program
         self.target = target
+        self.selected = _entry_selector(program, entry_point)
         self.scope = TypeScope(program)
         self.user_functions = {
             f.name for f in iter_functions(program) if getattr(f, "body", None)
@@ -305,17 +308,27 @@ class WarpLegalizer:
             self.scope.declare(constant.name, constant.const_type)
             self.uniform_globals.add(constant.name)
         self._declare_globals(getattr(self.program, "global_variables", None) or [])
+        reached = _reached_functions(self.program, self.selected)
         for function in getattr(self.program, "functions", None) or []:
             if is_compute_function_entry(function) and self.mentions(function):
-                self.entry(function, function)
+                if self.selected(function):
+                    self.entry(function, function)
                 continue
-            self._refuse_inside(function, "a function other than a compute entry point")
+            if reached is None or id(function) in reached:
+                self._refuse_inside(
+                    function, "a function other than a compute entry point"
+                )
         stages = getattr(self.program, "stages", None) or {}
         for stage in stages.values() if isinstance(stages, dict) else stages:
             for function in getattr(stage, "local_functions", None) or []:
-                self._refuse_inside(function, "a function other than the entry point")
+                if reached is None or id(function) in reached:
+                    self._refuse_inside(
+                        function, "a function other than the entry point"
+                    )
             entry = getattr(stage, "entry_point", None)
             if not isinstance(entry, A.FunctionNode) or not self.mentions(entry):
+                continue
+            if not self.selected(entry):
                 continue
             kind = getattr(getattr(stage, "stage", None), "value", stage.stage)
             if str(kind) != "compute":
@@ -1094,8 +1107,80 @@ def clone_type(node):
     return clone(node) if isinstance(node, A.ASTNode) else node
 
 
-def legalize_cuda_warp_intrinsics(program, target) -> bool:
+def _entries(program):
+    """The program's entry functions: its stages' entry points and its compute ``fn`` entries."""
+    stages = getattr(program, "stages", None) or {}
+    found = [
+        stage.entry_point
+        for stage in (stages.values() if isinstance(stages, dict) else stages)
+        if isinstance(getattr(stage, "entry_point", None), A.FunctionNode)
+    ]
+    return found + [
+        function
+        for function in getattr(program, "functions", None) or []
+        if isinstance(function, A.FunctionNode) and is_compute_function_entry(function)
+    ]
+
+
+def _entry_selector(program, entry_point):
+    """Whether an entry is translated: every entry, or only the one ``entry_point`` names when it names one.
+
+    The DirectX, Metal, OpenGL and SPIR-V generators write a selected entry without the program's other entries and
+    the functions only those reach, so their warp intrinsics are neither emulated nor refused.
+    """
+    name = entry_point.strip() if isinstance(entry_point, str) else None
+    if not name or all(function.name != name for function in _entries(program)):
+        return lambda function: True
+    return lambda function: function.name == name
+
+
+def _reached_functions(program, selected):
+    """Ids of the functions the selected entries reach by name, or ``None`` when every entry is selected."""
+    entries = _entries(program)
+    if all(selected(function) for function in entries):
+        return None
+    stages = getattr(program, "stages", None) or {}
+    groups = [getattr(program, "functions", None) or []] + [
+        getattr(stage, "local_functions", None) or []
+        for stage in (stages.values() if isinstance(stages, dict) else stages)
+    ]
+    by_name = {}
+    for function in (item for group in groups for item in group):
+        if isinstance(function, A.FunctionNode):
+            by_name.setdefault(function.name, []).append(function)
+    reached, pending = set(), [function for function in entries if selected(function)]
+    while pending:
+        function = pending.pop()
+        for node in function.walk():
+            name = call_name(node) if isinstance(node, A.FunctionCallNode) else None
+            for callee in by_name.get(str(name or "").split("<", 1)[0].strip(), []):
+                if id(callee) not in reached:
+                    reached.add(id(callee))
+                    pending.append(callee)
+    return reached
+
+
+def inline_cuda_warp_helpers(program, target, entry_point=None) -> None:
+    """Expand the device functions that use CUDA warp intrinsics into the compute entries that call them.
+
+    :func:`.builtin_input_reads.pass_builtin_inputs` runs this before it threads entry inputs through helper
+    parameters, so the expanded body reads its built-ins in the entry (:mod:`.warp_helpers`).
+    """
+    if target not in WARP_TARGETS:
+        return
+    legalizer = WarpLegalizer(program, target, entry_point)
+    if legalizer.mentions(program):
+        inline_warp_helpers(
+            program,
+            legalizer.is_warp_call,
+            legalizer.refuse,
+            legalizer.names,
+            legalizer.selected,
+        )
+
+
+def legalize_cuda_warp_intrinsics(program, target, entry_point=None) -> bool:
     """Emulate or refuse ``program``'s CUDA warp intrinsics for ``target``; returns whether any were present."""
     if target not in WARP_TARGETS:
         return False
-    return WarpLegalizer(program, target).run()
+    return WarpLegalizer(program, target, entry_point).run()
