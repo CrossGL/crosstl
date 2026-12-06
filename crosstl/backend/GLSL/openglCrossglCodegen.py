@@ -3142,7 +3142,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             name == "atan"
             and len(args) == 2
             and (name, len(args)) not in self.user_function_arities
+            and any(user == "atan" for user, _ in self.user_function_arities)
         ):
+            # CrossGL spells GLSL's atan(y, x) the same way; atan2 is Metal's.
+            # Keep atan2 only where a program function named atan would claim it.
             return "atan2"
         return self.function_map.get(name, self.format_function_name(name))
 
