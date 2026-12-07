@@ -823,9 +823,9 @@ def test_codegen_explicit_typecast_from_glslang_nv_extension():
     assert "func(float(u_0), vec2(v4_0));" in output
 
 
-def test_codegen_two_argument_atan_from_khronos_docs_maps_to_crossgl_atan2():
+def test_codegen_two_argument_atan_from_khronos_docs_maps_to_crossgl_atan():
     # Khronos GLSL docs define atan(y, x) as the quadrant-aware form; CrossGL
-    # uses atan2 for that portable builtin spelling.
+    # spells it the same way, and atan2 is the name Metal's atan2 imports to.
     code = textwrap.dedent("""
         #version 450
 
@@ -842,16 +842,13 @@ def test_codegen_two_argument_atan_from_khronos_docs_maps_to_crossgl_atan2():
 
     crossgl = assert_roundtrip(code, "fragment", ShaderStage.FRAGMENT)
 
-    assert "float angle = atan2(input.direction.y, input.direction.x);" in crossgl
+    assert "float angle = atan(input.direction.y, input.direction.x);" in crossgl
     assert "float slope = atan(input.direction.y);" in crossgl
-    assert "atan(input.direction.y, input.direction.x)" not in crossgl
+    assert "atan2(" not in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
-    # Binary32 atan2 settles C99 Annex F zeros, infinities and NaN with bit
-    # tests, as on DirectX, and leaves every other operand to atan(y, x).
-    assert "float angle = crossgl_atan2_float(direction.y, direction.x);" in glsl
-    assert "float crossgl_atan2_float(float y, float x) {" in glsl
-    assert "    return atan(y, x);\n}" in glsl
+    assert "float angle = atan(direction.y, direction.x);" in glsl
+    assert "crossgl_atan2_float" not in glsl
     assert "float slope = atan(direction.y);" in glsl
 
 
@@ -869,7 +866,7 @@ def test_codegen_two_argument_atan_without_bit_casts_keeps_builtin():
     """).strip()
 
     crossgl = assert_roundtrip(code, "vertex", ShaderStage.VERTEX)
-    assert "float angle = atan2(float(gl_VertexID), 2.0);" in crossgl
+    assert "float angle = atan(float(gl_VertexID), 2.0);" in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
     assert glsl.startswith("#version 150\n")
@@ -878,9 +875,9 @@ def test_codegen_two_argument_atan_without_bit_casts_keeps_builtin():
     assert "floatBitsToUint" not in glsl
 
 
-def test_codegen_two_argument_atan_uses_helper_once_layouts_raise_version():
-    # The fragment output location raises #version 150 to 3.30, and the
-    # program is emitted for 3.30 throughout, so atan2 gets the bit-cast helper.
+def test_codegen_two_argument_atan_keeps_builtin_once_layouts_raise_version():
+    # The fragment output location raises #version 150 to 3.30, where
+    # floatBitsToUint exists, and the source's atan(y, x) still stays the builtin.
     code = textwrap.dedent("""
         #version 150
 
@@ -895,12 +892,12 @@ def test_codegen_two_argument_atan_uses_helper_once_layouts_raise_version():
     """).strip()
 
     crossgl = assert_roundtrip(code, "fragment", ShaderStage.FRAGMENT)
-    assert "float angle = atan2(input.direction.y, input.direction.x);" in crossgl
+    assert "float angle = atan(input.direction.y, input.direction.x);" in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
     assert glsl.startswith("#version 330 core\n")
-    assert "crossgl_atan2_float(direction.y, direction.x)" in glsl
-    assert "floatBitsToUint" in glsl
+    assert "float angle = atan(direction.y, direction.x);" in glsl
+    assert "crossgl_atan2_float" not in glsl
 
 
 def test_codegen_user_defined_two_argument_atan_is_preserved():
