@@ -11089,9 +11089,10 @@ def test_generic_struct_member_enum_match_lowers_for_slang():
 
     generated_code = generate_code(parse_code(tokenize_code(code)))
 
-    assert "struct RenderState" in generated_code
-    assert "Option_int material_id;" in generated_code
-    assert "bool validate(RenderState<float> state)" in generated_code
+    render_state = "struct RenderState_float\n{\n    Option_int material_id;\n    float weight;\n};"
+    assert render_state in generated_code
+    assert "T weight;" not in generated_code
+    assert "bool validate(RenderState_float state)" in generated_code
     assert "if ((state.material_id.variant == Option_Some))" in generated_code
     assert "int id = state.material_id.Some_0;" in generated_code
     assert "return id >= 0;" in generated_code

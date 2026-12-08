@@ -22,7 +22,9 @@ class SlangStageInterfaceMixin:
         result = f"// {stage_name.title()} Shader\n"
 
         # Structures declared in the stage block, before the variables and functions that use them.
-        for struct in getattr(stage, "local_structs", None) or []:
+        for struct in self.slang_struct_declaration_order(
+            getattr(stage, "local_structs", None) or []
+        ):
             if isinstance(struct, EnumNode):
                 continue
             struct_code = self.generate_struct(struct)

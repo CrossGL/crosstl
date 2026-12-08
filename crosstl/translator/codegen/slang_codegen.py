@@ -120,6 +120,7 @@ from .slang_foreign_types import (
     refuse_written_slang_foreign_types,
 )
 from .slang_function_parts import SlangFunctionPartsMixin
+from .slang_generic_structs import SlangGenericStructsMixin
 from .slang_geometry_stages import SlangGeometryStagesMixin
 from .slang_glsl_buffer_access import SlangGlslBufferAccessMixin
 from .slang_glsl_ray_interfaces import lower_slang_glsl_ray_interfaces
@@ -186,6 +187,7 @@ class SlangCodeGen(
     SlangProgramSymbolsMixin,
     SlangBufferBlockTypesMixin,
     SlangStageAttributesMixin,
+    SlangGenericStructsMixin,
     SlangGeometryStagesMixin,
     SlangMeshOutputsMixin,
     SlangSemanticsMixin,
@@ -631,6 +633,7 @@ class SlangCodeGen(
                     self, self.generic_enum_specializations
                 )
             )
+            self.setup_slang_generic_structs(ast, user_structs)
             # A generic call deduces its arguments' types before the globals are declared, so it reads the
             # written types of the value, texture and buffer globals (``outp[i]`` of a structured buffer).
             generic_global_types = metal_generic_global_types(
@@ -733,7 +736,7 @@ class SlangCodeGen(
                 partition_constants_by_struct_dependency(constants, structs)
             )
             result += self.generate_constants(ast, leading_constants)
-            for struct in structs:
+            for struct in self.slang_struct_declaration_order(structs):
                 if isinstance(struct, EnumNode):
                     continue
                 struct_code = self.generate_struct(struct)
@@ -847,7 +850,7 @@ class SlangCodeGen(
             partition_constants_by_struct_dependency(constants, structs)
         )
         result += self.generate_constants(node, leading_constants)
-        for struct in structs:
+        for struct in self.slang_struct_declaration_order(structs):
             if isinstance(struct, EnumNode):
                 continue
             struct_code = self.generate_struct(struct)
@@ -1118,7 +1121,11 @@ class SlangCodeGen(
     def generate_struct(self, node):
         if isinstance(node, EnumNode):
             return ""
+        if isinstance(node, dict):
+            return self.generate_slang_generic_struct_specialization(node)
         if getattr(node, "name", None) in self.generic_enum_struct_definitions:
+            return ""
+        if getattr(node, "name", None) in self.generic_struct_definitions:
             return ""
         if getattr(node, "name", None) in self.glsl_buffer_block_struct_names:
             return ""
@@ -1809,6 +1816,10 @@ class SlangCodeGen(
         generic_enum_type = generic_enum_specialized_type_name(self, type_name)
         if generic_enum_type is not None:
             return generic_enum_type
+
+        generic_struct_type = self.slang_generic_struct_type(type_name)
+        if generic_struct_type is not None:
+            return generic_struct_type
 
         if type_name in self.enum_type_names:
             return "int"

@@ -74,7 +74,8 @@ def test_generic_pattern_matching_cli_reports_documented_generic_gaps():
         "cuda": "CUDA target does not support shader stage(s): fragment, vertex",
         "hip": "HIP target does not support shader stage(s): fragment, vertex",
         "mojo": "generic payload enum specializations must be concrete",
-        "slang": "Slang codegen cannot emit unresolved generic parameter 'T'",
+        # The generic structures are specialized; an enum payload of type str is not (#4201).
+        "slang": "the built-in type 'str' of another language has no Slang spelling",
         # SPIR-V specializes the generic helper; the trait method `T::zero()` has no
         # implementation, so its call is refused instead of lowered to a default value.
         "vulkan": (
