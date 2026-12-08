@@ -48,6 +48,16 @@ class CudaGenericStructMixin:
             return None
         return f"{name}{array_suffix}"
 
+    def cuda_struct_aggregate_type(self, func_name):
+        """The CUDA type a struct constructor call initializes, else ``None``.
+
+        The structure has no constructor; aggregate initialization sets its
+        members in order, for plain structs and generic struct instances alike.
+        """
+        if func_name in self.structs_by_name:
+            return self.convert_crossgl_type_to_cuda(func_name)
+        return self.cuda_generic_struct_type(func_name)
+
     def cuda_struct_declaration_order(self, structs):
         """The structs to declare, in order, with each generic struct instance as its specialization dict."""
         return order_generic_struct_declarations(
