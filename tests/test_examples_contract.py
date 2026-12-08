@@ -170,8 +170,8 @@ GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES = (
     (
         "advanced/GenericPatternMatching.cgl",
         "slang",
-        "Slang codegen cannot emit unresolved generic parameter 'T'; "
-        "specialize generic declarations before Slang generation",
+        # The generic structures are specialized; an enum payload of type str is not (#4201).
+        "the built-in type 'str' of another language has no Slang spelling",
     ),
 )
 

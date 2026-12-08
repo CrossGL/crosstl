@@ -718,3 +718,69 @@ def generic_struct_specialization_name(type_name):
     base_name, generic_args = generic_type_parts(type_name)
     suffix = "_".join(sanitize_type_name(arg) for arg in generic_args)
     return f"{sanitize_type_name(base_name)}_{suffix}" if suffix else base_name
+
+
+def order_generic_struct_declarations(
+    structs, definitions, specializations, member_struct_names
+):
+    """The struct declarations in an order a C-style target accepts, each generic definition replaced by its instances.
+
+    An instance is a specialization dict, anything else the node itself. Without instances the remaining structs
+    keep their source order. Otherwise each declaration follows the declarations ``member_struct_names(item)``
+    names, so an instance may name a struct declared after its generic definition, and a struct may name an
+    instance before it.
+    """
+    entries = []
+    for struct in structs or []:
+        name = getattr(struct, "name", None)
+        if isinstance(struct, StructNode) and name in (definitions or {}):
+            entries.extend(
+                (specialization["struct_name"], specialization)
+                for specialization in (specializations or {}).values()
+                if specialization["base_name"] == name
+            )
+            continue
+        entries.append((name, struct))
+    if not specializations:
+        return [item for _name, item in entries]
+
+    by_name = {}
+    for name, item in entries:
+        if name:
+            by_name.setdefault(name, item)
+    ordered = []
+    visiting = set()
+    visited = set()
+
+    def visit(name, item):
+        if id(item) in visited or id(item) in visiting:
+            return
+        visiting.add(id(item))
+        for dependency in member_struct_names(item):
+            if dependency != name and dependency in by_name:
+                visit(dependency, by_name[dependency])
+        visiting.discard(id(item))
+        visited.add(id(item))
+        ordered.append(item)
+
+    for name, item in entries:
+        visit(name, item)
+    return ordered
+
+
+def generic_struct_declaration_member_types(item, type_name_string):
+    """The member type spellings of a struct node or of a generic struct instance."""
+    if isinstance(item, dict):
+        return [
+            field_type
+            for _field_name, field_type in generic_struct_specialized_fields(
+                type_name_string, item
+            )
+        ]
+    if isinstance(item, StructNode):
+        return [
+            generic_struct_member_type_name(member, type_name_string)
+            for member in getattr(item, "members", None) or []
+            if getattr(member, "name", None)
+        ]
+    return []

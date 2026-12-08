@@ -310,6 +310,9 @@ class CudaFunctionCallMixin:
                 # The structure has no constructor; aggregate initialization sets its members in order.
                 mapped_type = self.convert_crossgl_type_to_cuda(func_name)
                 return f"{mapped_type}{{{', '.join(args)}}}"
+            generic_struct_type = self.cuda_generic_struct_type(func_name)
+            if generic_struct_type is not None:
+                return f"{generic_struct_type}{{{', '.join(args)}}}"
 
         scalar_math_call = self.generate_scalar_math_call(
             math_func_name, raw_args, args
