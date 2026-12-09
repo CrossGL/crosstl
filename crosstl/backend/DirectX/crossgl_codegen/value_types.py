@@ -381,13 +381,17 @@ class ValueTypeMixin:
             return literal_type
         return self.expression_raw_type(expr)
 
-    def resolve_integer_alias(self, type_name):
+    def resolve_type_alias(self, type_name):
+        """Follow ``self.source_type_aliases`` from ``type_name`` with cycle detection."""
         name = self.canonical_composite_type(str(type_name or ""))
         seen = set()
         while name in self.source_type_aliases and name not in seen:
             seen.add(name)
             name = self.canonical_composite_type(self.source_type_aliases[name])
         return name
+
+    def resolve_integer_alias(self, type_name):
+        return self.resolve_type_alias(type_name)
 
     def integer_expression_raw_type(self, left_type, right_type, operator):
         if operator not in {
