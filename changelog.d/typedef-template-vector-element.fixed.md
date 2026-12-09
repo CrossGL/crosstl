@@ -1,0 +1,1 @@
+HLSL and Slang input now resolves a typedef or typealias used as the element type of `vector<T, N>` or `matrix<T, R, C>`, so `vector<real, 2>` with `typedef float real;` is imported as `vec2` instead of `vec4` (HLSL) or left unresolved (Slang). A template type whose element cannot be resolved is refused with a diagnostic instead of being widened to four components (#3817).
