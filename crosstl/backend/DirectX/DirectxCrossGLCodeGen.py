@@ -715,8 +715,9 @@ class HLSLToCrossGLConverter(
         }
         self.program_template_type_names = frozenset(
             param.name
-            for node in list(getattr(ast, "structs", []) or [])
-            + list(getattr(ast, "functions", []) or [])
+            for node in list(getattr(ast, "structs", []) or []) + list(
+                getattr(ast, "functions", []) or []
+            )
             for param in getattr(node, "template_parameters", None) or []
             if getattr(param, "is_type", False) and getattr(param, "name", None)
         )
