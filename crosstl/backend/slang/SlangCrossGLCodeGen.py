@@ -832,6 +832,13 @@ class SlangToCrossGLConverter(
             ],
         )
         self.specialization_dependent_names = set()
+        self.source_type_aliases = {
+            alias.new_type: alias.original_type
+            for alias in getattr(ast, "typedefs", []) or []
+            if getattr(alias, "new_type", None)
+            and getattr(alias, "original_type", None)
+        }
+        self.program_generic_type_names = self.collect_generic_type_parameter_names(ast)
         self.reset_matrix_import_state(
             ast, [*ast.structs, *local_structs, *exported_structs]
         )
@@ -2730,6 +2737,8 @@ class SlangToCrossGLConverter(
                     if pi_call is not None:
                         return pi_call
             generic_type_name = self.map_generic_vector_or_matrix_type(function_name)
+            if not generic_type_name:
+                self._check_unresolvable_generic_vector_or_matrix(function_name)
             if not is_hlsl_namespace_builtin and expr.name in self.user_function_names:
                 name = self.format_function_name(expr.name)
             elif generic_type_name:
@@ -2944,6 +2953,7 @@ class SlangToCrossGLConverter(
             )
             if generic_vector_or_matrix:
                 return f"{generic_vector_or_matrix}{pointer_suffix}"
+            self._check_unresolvable_generic_vector_or_matrix(slang_type)
             base_type = slang_type.split("<", 1)[0].strip()
             pointer_buffer_type = self.map_pointer_element_buffer_type(
                 slang_type, base_type
@@ -3137,6 +3147,95 @@ class SlangToCrossGLConverter(
             return None
         return self.map_type(base_type)
 
+    _BUILTIN_SCALAR_TYPES = frozenset(
+        {
+            "bool",
+            "int",
+            "uint",
+            "dword",
+            "float",
+            "half",
+            "double",
+            "fixed",
+            "min16float",
+            "min10float",
+            "min16int",
+            "min12int",
+            "min16uint",
+            "float16_t",
+            "float32_t",
+            "float64_t",
+            "int8_t",
+            "int16_t",
+            "int32_t",
+            "int64_t",
+            "uint8_t",
+            "uint16_t",
+            "uint32_t",
+            "uint64_t",
+        }
+    )
+
+    def resolve_type_alias(self, type_name):
+        """Follow ``self.source_type_aliases`` from ``type_name`` with cycle detection."""
+        name = str(type_name or "").strip()
+        aliases = getattr(self, "source_type_aliases", None) or {}
+        seen = set()
+        while name in aliases and name not in seen:
+            seen.add(name)
+            name = str(aliases[name] or "").strip()
+        return name
+
+    def collect_generic_type_parameter_names(self, ast):
+        """Collect generic type parameter names declared on functions, structs, and extensions."""
+        names = set()
+        nodes = [
+            *(getattr(ast, "functions", []) or []),
+            *(getattr(ast, "structs", []) or []),
+            *(getattr(ast, "extensions", []) or []),
+        ]
+        for struct in list(getattr(ast, "structs", []) or []) + list(
+            getattr(ast, "extensions", []) or []
+        ):
+            nodes.extend(getattr(struct, "methods", []) or [])
+        for node in nodes:
+            generic_parameters = getattr(node, "generic_parameters", None)
+            if not generic_parameters:
+                continue
+            for parameter in self.generic_type_arguments(f"_{generic_parameters}"):
+                text = parameter.strip()
+                words = text.split(None, 1)
+                if not words or words[0] in {"let", "each"}:
+                    continue
+                name = text.partition("=")[0].partition(":")[0].strip()
+                if len(name.split()) == 1 and re.fullmatch(r"[A-Za-z_]\w*", name):
+                    names.add(name)
+        return frozenset(names)
+
+    def _check_unresolvable_generic_vector_or_matrix(self, slang_type):
+        """Refuse ``vector<T, N>`` / ``matrix<T, R, C>`` with 1..4 dims and an unknown non-generic scalar."""
+        text = str(slang_type or "").strip()
+        if "<" not in text or not text.endswith(">"):
+            return
+        base_type = text.split("<", 1)[0].strip()
+        if base_type not in {"vector", "matrix"}:
+            return
+        args = self.generic_type_arguments(text)
+        dims = args[1:2] if base_type == "vector" else args[1:3]
+        expected = 2 if base_type == "vector" else 3
+        if len(args) != expected or any(
+            d.strip() not in {"1", "2", "3", "4"} for d in dims
+        ):
+            return
+        scalar = self.resolve_type_alias(args[0])
+        if not re.fullmatch(r"[A-Za-z_]\w*", scalar):
+            return
+        if scalar in getattr(self, "program_generic_type_names", ()):
+            return
+        if scalar in self._BUILTIN_SCALAR_TYPES:
+            return
+        raise SlangImportRefused([f"Slang type {text} has no CrossGL {base_type} type"])
+
     def map_generic_vector_or_matrix_type(self, slang_type):
         base_type = str(slang_type).split("<", 1)[0].strip()
         if base_type == "vector":
@@ -3163,7 +3262,7 @@ class SlangToCrossGLConverter(
         if len(args) != 2:
             return None
 
-        scalar_type = args[0].strip()
+        scalar_type = self.resolve_type_alias(args[0])
         vector_size = args[1].strip()
         if vector_size not in {"1", "2", "3", "4"}:
             return None
@@ -3193,7 +3292,7 @@ class SlangToCrossGLConverter(
         if len(args) != 3:
             return None
 
-        scalar_type = args[0].strip()
+        scalar_type = self.resolve_type_alias(args[0])
         rows = args[1].strip()
         columns = args[2].strip()
         if rows not in {"1", "2", "3", "4"} or columns not in {"1", "2", "3", "4"}:

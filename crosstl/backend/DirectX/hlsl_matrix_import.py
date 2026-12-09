@@ -217,12 +217,12 @@ class HLSLMatrixImportMixin:
         """``(scalar, rows, cols)`` of an HLSL matrix type with two to four rows and columns, else ``None``."""
         if not raw_type:
             return None
-        text = self.resolve_integer_alias(str(raw_type).strip())
+        text = self.resolve_type_alias(str(raw_type).strip())
         if text == "matrix":
             return "float", 4, 4
         if text.startswith("matrix<") and text.endswith(">"):
             args = self.split_generic_arguments(text[len("matrix<") : -1])
-            scalar = self.canonical_composite_type(args[0]) if args else "float"
+            scalar = self.resolve_type_alias(args[0]) if args else "float"
             rows = self.parse_template_dimension(args[1]) if len(args) > 1 else 4
             cols = self.parse_template_dimension(args[2]) if len(args) > 2 else 4
         else:
@@ -526,9 +526,19 @@ class HLSLMatrixImportMixin:
 
     def row_filled_matrix_expression(self, shape, rendered):
         """CrossGL value of the HLSL matrix whose rows the rendered argument list fills."""
+        target = (
+            self.matrix_crossgl_type(shape)
+            if self.hlsl_matrix_rows_are_columns()
+            else self.matrix_transposed_crossgl_type(shape)
+        )
+        if target is None:
+            return self.refuse_import(
+                f"DirectX matrix constructor of element type {shape[0]} has no CrossGL matrix type",
+                placeholder="mat4",
+            )
         if self.hlsl_matrix_rows_are_columns():
-            return f"{self.matrix_crossgl_type(shape)}({rendered})"
-        return f"transpose({self.matrix_transposed_crossgl_type(shape)}({rendered}))"
+            return f"{target}({rendered})"
+        return f"transpose({target}({rendered}))"
 
     def column_filled_matrix_expression(self, shape, leaves, is_main):
         """Row-major scalar elements of side-effect-free leaves, re-listed column by column.
