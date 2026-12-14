@@ -195,6 +195,20 @@ class WGSLCallLoweringMixin:
             rendered = f"vec{width}<f32>({rendered})"
         return rendered, width
 
+    def generate_infinity_call(self, node):
+        """CrossGL ``infinity()`` as the binary32 infinity bit pattern, made at run time.
+
+        WGSL has no infinity literal or function, and a ``bitcast<f32>`` of the constant pattern is a
+        const-expression whose value is not a finite ``f32``, which shader creation rejects; the helper of
+        :mod:`.wgsl_non_finite_constants` makes the same bits at run time, as for ``asfloat(0x7f800000u)``.
+        """
+        if len(node.arguments) != 0:
+            raise WGSLRefusal(
+                "WGSL target supports infinity() with exactly 0 arguments; "
+                f"got {len(node.arguments)}"
+            )
+        return wgsl_runtime_f32_from_bits(self, "2139095040u")
+
     def generate_f32tof16_call(self, node):
         """HLSL ``f32tof16`` as WGSL ``pack2x16float``."""
         if len(node.arguments) != 1:

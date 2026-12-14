@@ -10,6 +10,7 @@ from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
+from .cuda_half_conversions import generate_cuda_half_conversion_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
@@ -315,6 +316,12 @@ class HipFunctionCallMixin:
                     f"{self.coord_component(args[1], 'x')}, "
                     f"{self.coord_component(args[1], 'y')})"
                 )
+
+        half_conversion_call = generate_cuda_half_conversion_call(
+            self, func_name, raw_args, args, HipRefusal, "HIP"
+        )
+        if half_conversion_call is not None:
+            return half_conversion_call
 
         componentwise_call = generate_componentwise_math_call(
             self, func_name, raw_args, args

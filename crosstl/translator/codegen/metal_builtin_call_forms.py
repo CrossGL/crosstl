@@ -38,6 +38,11 @@ from .metal_bit_scans import (
 from .metal_constructor_names import (
     METAL_BUILTIN_CONSTRUCTOR_NAMES,
 )
+from .metal_half_conversions import (
+    METAL_HALF_CONVERSION_FUNCTIONS,
+    metal_half_conversion_call,
+    metal_infinity_call,
+)
 from .metal_integer_sign import (
     metal_integer_sign_call,
 )
@@ -70,6 +75,13 @@ class MetalBuiltinCallFormMixin:
         func_name,
     ):
         """Render a call that a packing, bit-field, exponent, bit-scan, extended-arithmetic, vector, size, ray-query or static generic rewrite handles, or return ``UNHANDLED``."""
+        if (
+            func_name in METAL_HALF_CONVERSION_FUNCTIONS
+            and func_name not in self.user_function_names
+        ):
+            return metal_half_conversion_call(self, func_name, expr.args)
+        if func_name == "infinity" and func_name not in self.user_function_names:
+            return metal_infinity_call(self, expr.args)
         if func_name in PACK_FUNCTIONS and func_name not in self.user_function_names:
             return metal_pack_call(
                 self, func_name, [self.generate_expression(a) for a in expr.args]
