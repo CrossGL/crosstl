@@ -317,17 +317,12 @@ class HipFunctionCallMixin:
                     f"{self.coord_component(args[1], 'y')})"
                 )
 
-        half_conversion_call = generate_cuda_half_conversion_call(
+        # The half conversions and the componentwise math functions are disjoint name sets.
+        math_call = generate_cuda_half_conversion_call(
             self, func_name, raw_args, args, HipRefusal, "HIP"
-        )
-        if half_conversion_call is not None:
-            return half_conversion_call
-
-        componentwise_call = generate_componentwise_math_call(
-            self, func_name, raw_args, args
-        )
-        if componentwise_call is not None:
-            return componentwise_call
+        ) or generate_componentwise_math_call(self, func_name, raw_args, args)
+        if math_call is not None:
+            return math_call
 
         math_func_name = self.hip_math_function_name(func_name)
         vector_math_call = self.generate_vector_scalar_math_call(

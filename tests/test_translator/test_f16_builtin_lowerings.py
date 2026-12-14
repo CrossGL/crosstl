@@ -75,7 +75,8 @@ BACKENDS = ["metal", "wgsl", "cuda", "hip", "rust", "mojo"]
 def _translate(tmp_path, source, backend, name="probe.hlsl"):
     path = tmp_path / name
     path.write_text(source)
-    return crosstl.translate(str(path), backend=backend)
+    # Unformatted, so the spellings asserted below do not depend on which formatters are installed.
+    return crosstl.translate(str(path), backend=backend, format_output=False)
 
 
 def _collapsed(code):
