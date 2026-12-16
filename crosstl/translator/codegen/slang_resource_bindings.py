@@ -1,7 +1,10 @@
 """Resource registers, spaces and Vulkan bindings in the Slang generator, plus constant buffers and global-variable signatures."""
 
 from ..refusals import SlangRefusal
-from .array_utils import evaluate_literal_int_expression
+from .array_utils import (
+    evaluate_literal_int_expression,
+    split_array_type_suffix,
+)
 from .push_constant_blocks import (
     slang_push_constant_cbuffer,
     slang_push_constant_declaration,
@@ -195,16 +198,19 @@ class SlangResourceBindingsMixin:
     def slang_resource_array_is_unbounded_from_type_name(self, type_name):
         if not isinstance(type_name, str) or "[" not in type_name:
             return False
+        _base_type, array_suffix = split_array_type_suffix(type_name)
+        if not array_suffix:
+            return False
 
         index = 0
         while True:
-            start = type_name.find("[", index)
+            start = array_suffix.find("[", index)
             if start < 0:
                 return False
-            end = type_name.find("]", start + 1)
+            end = array_suffix.find("]", start + 1)
             if end < 0:
                 return False
-            if not type_name[start + 1 : end].strip():
+            if not array_suffix[start + 1 : end].strip():
                 return True
             index = end + 1
 
@@ -229,19 +235,22 @@ class SlangResourceBindingsMixin:
     def slang_resource_array_count_from_type_name(self, type_name):
         if not isinstance(type_name, str) or "[" not in type_name:
             return None
+        _base_type, array_suffix = split_array_type_suffix(type_name)
+        if not array_suffix:
+            return None
 
         total = 1
         index = 0
         saw_array = False
         while True:
-            start = type_name.find("[", index)
+            start = array_suffix.find("[", index)
             if start < 0:
                 break
-            end = type_name.find("]", start + 1)
+            end = array_suffix.find("]", start + 1)
             if end < 0:
                 return None
             saw_array = True
-            size_text = type_name[start + 1 : end].strip()
+            size_text = array_suffix[start + 1 : end].strip()
             if not size_text or not size_text.isdigit():
                 return None
             size = int(size_text)
