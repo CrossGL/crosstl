@@ -32,7 +32,9 @@ class WGSLCallLoweringMixin:
     # 17.9.3 and 17.9.8): the WGSL argument type each takes, the builtin, and
     # its result type. pack_clamp_u8 takes signed components, while
     # pack4xU8Clamp takes unsigned ones, so negative components are clamped
-    # to zero first.
+    # to zero first. unpack_s8s16/unpack_u8u16 widen each byte to a 16-bit
+    # lane, which WGSL output holds in the same vec4<i32>/vec4<u32> lanes the
+    # 32-bit unpacks produce, so they share unpack4xI8/unpack4xU8.
     PACKED_8BIT_FUNCTIONS = {
         "pack_s8": ("vec4<i32>", "pack4xI8", "u32"),
         "pack_u8": ("vec4<u32>", "pack4xU8", "u32"),
@@ -40,10 +42,12 @@ class WGSLCallLoweringMixin:
         "pack_clamp_u8": ("vec4<u32>", "pack4xU8Clamp", "u32"),
         "unpack_s8s32": ("u32", "unpack4xI8", "vec4<i32>"),
         "unpack_u8u32": ("u32", "unpack4xU8", "vec4<u32>"),
+        "unpack_s8s16": ("u32", "unpack4xI8", "vec4<i32>"),
+        "unpack_u8u16": ("u32", "unpack4xU8", "vec4<u32>"),
     }
 
     def generate_packed_8bit_call(self, node, function_name, mapping):
-        """HLSL ``pack_*8``/``unpack_*8*32`` as the WGSL 4x8-bit pack builtins."""
+        """HLSL ``pack_*8``/``unpack_*8*`` as the WGSL 4x8-bit pack builtins."""
         argument_type, mapped_name, _result_type = mapping
         if len(node.arguments) != 1:
             raise WGSLRefusal(
