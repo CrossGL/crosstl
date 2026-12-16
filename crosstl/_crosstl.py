@@ -31,6 +31,7 @@ from .translator.codegen.pointer_reinterpret import (
 )
 from .translator.default_arguments import lower_default_arguments
 from .translator.plugin_loader import discover_backend_plugins
+from .translator.refusals import SourceSyntaxError
 from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
@@ -571,15 +572,21 @@ def _run_single_file(args):
     output_path = args.output or _derive_single_file_output(args.input, backend)
     write_stdout = _is_stdout_output(output_path)
     defines = _parse_project_define_overrides(getattr(args, "define", None))
-    generated = translate(
-        args.input,
-        backend=backend,
-        save_shader=None if write_stdout else output_path,
-        format_output=not args.no_format,
-        source_backend=getattr(args, "source_backend", None),
-        include_paths=getattr(args, "include_dir", None),
-        defines=defines or None,
-    )
+    try:
+        generated = translate(
+            args.input,
+            backend=backend,
+            save_shader=None if write_stdout else output_path,
+            format_output=not args.no_format,
+            source_backend=getattr(args, "source_backend", None),
+            include_paths=getattr(args, "include_dir", None),
+            defines=defines or None,
+        )
+    except SourceSyntaxError as exc:
+        if getattr(args, "diagnostics_format", "text") == "json":
+            print(json.dumps(exc.to_json(), indent=2), file=sys.stderr)
+            return 1
+        raise
     if write_stdout:
         print(generated, end="" if generated.endswith("\n") else "\n")
     else:
@@ -603,6 +610,12 @@ def _legacy_parser():
     parser.add_argument("--output", "-o", help="Output file path; use '-' for stdout")
     parser.add_argument(
         "--no-format", action="store_true", help="Disable code formatting"
+    )
+    parser.add_argument(
+        "--diagnostics-format",
+        choices=("text", "json"),
+        default="text",
+        help="How to render a parse error: human-readable text (default) or a JSON diagnostic",
     )
     parser.add_argument("--source-backend", help="Override source parser backend")
     parser.add_argument(
@@ -7217,6 +7230,12 @@ def _build_parser():
     )
     translate_parser.add_argument(
         "--no-format", action="store_true", help="Disable code formatting"
+    )
+    translate_parser.add_argument(
+        "--diagnostics-format",
+        choices=("text", "json"),
+        default="text",
+        help="How to render a parse error: human-readable text (default) or a JSON diagnostic",
     )
     translate_parser.add_argument(
         "--source-backend", help="Override source parser backend"
