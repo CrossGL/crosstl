@@ -42,6 +42,9 @@ from .metal_debug_printf import (
 from .metal_global_emission import (
     MetalGlobalEmission,
 )
+from .metal_half_conversions import (
+    emit_metal_half_conversion_helpers,
+)
 from .metal_hlsl_matrix import (
     metal_hlsl_matrix_prelude,
 )
@@ -359,6 +362,7 @@ class MetalProgramSectionMixin:
         code += self.generate_metal_inverse_helpers()
         code += self.metal_matrix_builtins.code()
         code += self.generate_metal_integer_dot_helper()
+        code += emit_metal_half_conversion_helpers(self)
         code += self.metal_array_arguments.code()
         code += functions_code
         if self.metal_emulated_matrix_shapes:

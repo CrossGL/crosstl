@@ -35,6 +35,7 @@ from .comma_expressions import (
 )
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .cuda_componentwise_math import componentwise_math_result_type
+from .cuda_half_conversions import cuda_half_conversion_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_reserved_names import rename_reserved_program_names
@@ -926,6 +927,11 @@ class HipCodeGen(
             )
             if componentwise_type is not None:
                 return componentwise_type
+            half_conversion_type = cuda_half_conversion_result_type(
+                self, func_name, raw_args
+            )
+            if half_conversion_type is not None:
+                return half_conversion_type
             if func_name in HIP_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,

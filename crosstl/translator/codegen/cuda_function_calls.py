@@ -5,6 +5,7 @@ from ..refusals import CudaRefusal
 from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .cuda_componentwise_math import generate_componentwise_math_call
+from .cuda_half_conversions import generate_cuda_half_conversion_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
@@ -272,11 +273,12 @@ class CudaFunctionCallMixin:
             if geometric_call is not None:
                 return geometric_call
 
-        componentwise_call = generate_componentwise_math_call(
-            self, func_name, raw_args, args
-        )
-        if componentwise_call is not None:
-            return componentwise_call
+        # The half conversions and the componentwise math functions are disjoint name sets.
+        math_call = generate_cuda_half_conversion_call(
+            self, func_name, raw_args, args, CudaRefusal, "CUDA"
+        ) or generate_componentwise_math_call(self, func_name, raw_args, args)
+        if math_call is not None:
+            return math_call
 
         math_func_name = self.cuda_math_function_name(func_name)
         vector_math_call = self.generate_vector_scalar_math_call(
