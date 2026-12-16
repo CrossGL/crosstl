@@ -25,7 +25,6 @@ from .spirv_entry_workgroup_sizes import effective_workgroup_config
 
 __all__ = [
     "declare_specialized_workgroup_size",
-    "module_compute_stage_config",
     "stage_has_specialized_workgroup_size",
     "workgroup_size_components",
 ]
@@ -73,20 +72,6 @@ def workgroup_size_components(generator, stage, uint_type):
     if is_host_sized_workgroup(_raw_stage_config(generator, stage)):
         _name_host_size_constants(generator, components)
     return components, any(spec_id is not None for spec_id in ids)
-
-
-def module_compute_stage_config(generator, ast):
-    """The execution metadata of the shader's one compute stage, for built-ins read outside any stage.
-
-    A helper function outside the stage that reads ``gl_WorkGroupSize`` is generated before the stage, so the
-    composite it declares must already have the stage's size; ``WorkgroupSize`` overrides ``LocalSize``.
-    """
-    configs = [
-        getattr(stage, "execution_config", None) or {}
-        for stage_type, stage in (getattr(ast, "stages", None) or {}).items()
-        if generator.stage_key(stage_type) == "compute"
-    ]
-    return dict(configs[0]) if len(configs) == 1 else None
 
 
 def declare_specialized_workgroup_size(
