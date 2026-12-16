@@ -5816,6 +5816,49 @@ def test_translate_hlsl_8bit_pack_intrinsics_to_wgsl_pack_builtins(tmp_path):
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+def test_translate_hlsl_16bit_unpack_intrinsics_to_wgsl_unpack_builtins(tmp_path):
+    # unpack_s8s16/unpack_u8u16 widen each packed byte to a 16-bit lane, which
+    # WGSL holds in a vec4<i32>/vec4<u32> lane, so they are the same
+    # unpack4xI8/unpack4xU8 builtins as the 32-bit unpacks.
+    source_path = tmp_path / "unpack16.hlsl"
+    source_path.write_text(
+        """
+        RWStructuredBuffer<uint> iin;
+        RWStructuredBuffer<int> outp;
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            int16_t4 a = unpack_s8s16(iin[0]);
+            uint16_t4 b = unpack_u8u16(iin[1]);
+            int4 c = unpack_u8u16(iin[2]);
+            uint4 d = unpack_s8s16(iin[3]);
+            int p = int(iin[4]);
+            int4 e = unpack_u8u16(p);
+            outp[0] = int(a.x) + int(b.y) + c.z + int(d.w) + e.x;
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    generated = crosstl.translate(str(source_path), backend="webgpu")
+
+    # The int16_t4/uint16_t4 declarations narrow the widened lanes to 16 bits,
+    # as any assignment to those types does; the bytes already fit.
+    assert (
+        "var a: vec4<i32> = (((vec4<i32>(unpack4xI8(iin[0])) "
+        "& vec4<i32>(65535)) ^ vec4<i32>(32768)) - vec4<i32>(32768));" in generated
+    )
+    assert (
+        "var b: vec4<i32> = (vec4<i32>(unpack4xU8(iin[1])) & vec4<i32>(65535));"
+        in generated
+    )
+    assert "var c: vec4<i32> = vec4<i32>(unpack4xU8(iin[2]));" in generated
+    assert "var d: vec4<u32> = vec4<u32>(unpack4xI8(iin[3]));" in generated
+    assert "var e: vec4<i32> = vec4<i32>(unpack4xU8(u32(p)));" in generated
+    for name in ("unpack_s8s16", "unpack_u8u16"):
+        assert name not in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
 def test_wgsl_8bit_pack_converts_argument_signedness(tmp_path):
     source_path = tmp_path / "pack_sign.hlsl"
     source_path.write_text(
