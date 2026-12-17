@@ -275,6 +275,42 @@ def test_workflow_changes_select_the_legs_they_alter():
     assert changed_legs(before, yaml.safe_load(added)) == {"parity[fft]"}
 
 
+def test_pacing_a_job_s_legs_alters_no_leg():
+    before = yaml.safe_load(DEMO_WORKFLOW)
+    strategy = "    strategy:\n      matrix:\n        os:"
+    for paced in (
+        "    strategy:\n      max-parallel: 24\n      matrix:\n        os:",
+        "    strategy:\n      max-parallel: 2\n      matrix:\n        os:",
+    ):
+        after = DEMO_WORKFLOW.replace(strategy, paced)
+        assert after != DEMO_WORKFLOW
+        assert changed_legs(before, yaml.safe_load(after)) == set()
+        # A job without a group axis is one leg, paced the same way.
+        host = after.replace(
+            f"    steps:\n      - run: python -m pytest {MLX}/tests/host",
+            "    strategy:\n      max-parallel: 3\n"
+            f"    steps:\n      - run: python -m pytest {MLX}/tests/host",
+        )
+        assert host != after
+        assert changed_legs(before, yaml.safe_load(host)) == set()
+    # fail-fast cancels running legs, so it alters every leg of its job.
+    after = DEMO_WORKFLOW.replace(
+        strategy, strategy.replace("matrix:", "fail-fast: true\n      matrix:")
+    )
+    assert changed_legs(before, yaml.safe_load(after)) == {
+        "parity[sort]",
+        "parity[scan]",
+    }
+    # Leaving the pacing out of a definition does not edit the workflow.
+    paced = yaml.safe_load(
+        DEMO_WORKFLOW.replace(
+            strategy, strategy.replace("matrix:", "max-parallel: 4\n      matrix:")
+        )
+    )
+    workflow_legs(paced)
+    assert paced["jobs"]["parity"]["strategy"]["max-parallel"] == 4
+
+
 def test_every_real_heavy_job_is_planned_and_keeps_its_steps():
     workflow = yaml.safe_load(WORKFLOW.read_text())
     legs = workflow_legs(workflow)
