@@ -88,6 +88,30 @@ void main(uint3 id : SV_DispatchThreadID) {
     assert "as_type<int>(as_type<uint>(x) * 2u)" in metal
 
 
+WGSL_KERNEL = """@group(0) @binding(0) var<storage, read_write> o: array<i32>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let x = o[id.x];
+    o[id.x] = select(0, 1, x + 1 > x) + x * 3 - (-x);
+}
+"""
+
+
+def test_wgsl_signed_arithmetic_wraps_on_cuda_and_metal(tmp_path):
+    cuda = translate(tmp_path, WGSL_KERNEL, "cuda", ".wgsl")
+    assert "static_cast<int>((static_cast<unsigned int>(x) + 1u)) > x" in cuda
+    assert "static_cast<unsigned int>(x) * 3u" in cuda
+    metal = translate(tmp_path, WGSL_KERNEL, "metal", ".wgsl")
+    assert "as_type<int>(as_type<uint>(x) + 1u) > x" in metal
+
+
+def test_wgsl_signed_arithmetic_stays_native_on_wgsl(tmp_path):
+    output = translate(tmp_path, WGSL_KERNEL, "wgsl", ".wgsl")
+    assert "x + 1" in output
+    assert "u32(x)" not in output and "bitcast<u32>(x)" not in output
+
+
 def test_spirv_target_computes_wrapped_add_on_unsigned_operands(tmp_path):
     spirv = glsl(tmp_path, "    o[i] = x + 7;", "vulkan")
     lines = spirv.splitlines()
