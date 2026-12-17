@@ -1,0 +1,271 @@
+"""CUDA device functions that use warp intrinsics are expanded into the kernels that call them.
+
+The warp emulation works only inside a compute entry point, and every such function used to be refused
+(``helper-function``), although real kernels keep their warp reductions in device functions: candle's ``softmax``,
+``rmsnorm`` and ``layernorm`` call ``warp_reduce_sum``. Each call is now replaced by the function's body, so the
+emulation sees the intrinsic in the kernel under every condition that leads to it, and the expanded functions are
+dropped. The forms the expansion cannot express keep a typed refusal. (HIP imports its warp intrinsics as wave
+operations over the hardware wavefront, which helpers already pass on, so HIP sources are not expanded.)
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+
+import pytest
+
+import crosstl
+from crosstl.translator.semantics.warp import CudaWarpIntrinsicUnsupportedError
+
+TARGETS = ("metal", "directx", "opengl", "vulkan")
+SUFFIX = {"cuda": "cu", "hip": "hip"}
+
+WARP_REDUCE = r"""
+static __device__ __forceinline__ float warp_reduce_sum(float x) {
+#pragma unroll
+    for (int mask = 16; mask > 0; mask >>= 1) {
+        x += __shfl_xor_sync(0xffffffff, x, mask, 32);
+    }
+    return x;
+}
+"""
+
+ROW_SUM = WARP_REDUCE + r"""
+extern "C" __global__ void row_sum(const float *x, float *dst, const int ncols) {
+    const int row = blockIdx.x;
+    const int tid = threadIdx.x;
+    float tmp = 0.0f;
+    for (int col = tid; col < ncols; col += 32) {
+        tmp += x[row * ncols + col];
+    }
+    tmp = warp_reduce_sum(tmp);
+    if (tid == 0) {
+        dst[row] = tmp;
+    }
+}
+"""
+
+# A generic block-wide reduction over a pointer parameter, which calls the warp reduction twice through a nested
+# generic helper; the kernel instantiates it explicitly, as candle's softmax kernels do.
+GENERIC_SOFTMAX = r"""
+template <typename T>
+__device__ __forceinline__ T warp_max(T x) {
+    for (int mask = 16; mask > 0; mask >>= 1) {
+        x = fmaxf(x, __shfl_xor_sync(0xffffffff, x, mask, 32));
+    }
+    return x;
+}
+
+template <typename T, typename ACC>
+__device__ void softmax(const T *x, T *dst, const int ncols) {
+    const int row = blockIdx.x;
+    const int tid = threadIdx.x;
+    T max_val = -INFINITY;
+    for (int col = tid; col < ncols; col += 32) {
+        max_val = fmaxf(max_val, x[row * ncols + col]);
+    }
+    max_val = warp_max<T>(max_val);
+    ACC tmp = 0.;
+    for (int col = tid; col < ncols; col += 32) {
+        const T val = expf(x[row * ncols + col] - max_val);
+        tmp += static_cast<ACC>(val);
+        dst[row * ncols + col] = val;
+    }
+    for (int mask = 16; mask > 0; mask >>= 1) {
+        tmp += __shfl_xor_sync(0xffffffff, tmp, mask, 32);
+    }
+    const ACC inv_tmp = 1. / tmp;
+    for (int col = tid; col < ncols; col += 32) {
+        dst[row * ncols + col] *= inv_tmp;
+    }
+}
+
+extern "C" __global__ void softmax_f32(const float *src, float *dst, const int n_cols) {
+    softmax<float, float>(src, dst, n_cols);
+}
+"""
+
+
+def _translate(tmp_path, code, backend, language="cuda", size=32, entry_point=None):
+    path = tmp_path / f"kernel.{SUFFIX[language]}"
+    path.write_text(code)
+    return crosstl.translate(
+        str(path),
+        backend=backend,
+        format_output=False,
+        source_options={"threadgroup_size": [size, 1, 1]},
+        entry_point=entry_point,
+    )
+
+
+def _refusal(tmp_path, code, backend="metal", size=32):
+    with pytest.raises(CudaWarpIntrinsicUnsupportedError) as raised:
+        _translate(tmp_path, code, backend, size=size)
+    assert raised.value.code == (
+        f"project.translate.{backend}-cuda-warp-intrinsic-unsupported"
+    )
+    return raised.value.reason_code
+
+
+def _run(command, cwd):
+    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=300)
+
+
+def _validate(tmp_path, code, backend):
+    """Compile ``code`` with the target's reference tool when it is installed."""
+    if backend == "metal" and shutil.which("xcrun"):
+        (tmp_path / "out.metal").write_text(code)
+        result = _run(
+            ["xcrun", "-sdk", "macosx", "metal", "-c", "out.metal", "-o", "out.air"],
+            tmp_path,
+        )
+        if "unable to find utility" not in result.stderr:
+            assert result.returncode == 0, result.stderr[-2000:]
+    elif backend == "opengl" and shutil.which("glslangValidator"):
+        (tmp_path / "out.comp").write_text(code)
+        result = _run(
+            [
+                "glslangValidator",
+                "-V",
+                "--target-env",
+                "vulkan1.1",
+                "out.comp",
+                "-o",
+                "out.spv",
+            ],
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stdout[-2000:]
+    elif backend == "vulkan" and shutil.which("spirv-as") and shutil.which("spirv-val"):
+        (tmp_path / "out.spvasm").write_text(code)
+        assembled = _run(
+            ["spirv-as", "--target-env", "vulkan1.1", "out.spvasm", "-o", "out.spv"],
+            tmp_path,
+        )
+        assert assembled.returncode == 0, assembled.stderr[-2000:]
+        result = _run(["spirv-val", "--target-env", "vulkan1.1", "out.spv"], tmp_path)
+        assert result.returncode == 0, result.stderr[-2000:]
+    elif backend == "directx" and shutil.which("dxc"):
+        (tmp_path / "out.hlsl").write_text(code)
+        entry = re.search(r"\[numthreads\([^)]*\)\]\s*void\s+(\w+)", code).group(1)
+        result = _run(
+            ["dxc", "-T", "cs_6_0", "-E", entry, "out.hlsl", "-Fo", "out.dxil"],
+            tmp_path,
+        )
+        assert result.returncode == 0, result.stderr[-2000:]
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_warp_reduction_helper_is_expanded(tmp_path, backend):
+    code = _translate(tmp_path, ROW_SUM, backend)
+    assert "__shfl" not in code
+    assert not re.search(r"\bwarp_reduce_sum\s*\(", code)
+    _validate(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_hip_warp_helper_still_translates(tmp_path, backend):
+    _validate(tmp_path, _translate(tmp_path, ROW_SUM, backend, "hip"), backend)
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_generic_helpers_are_expanded_with_their_type_arguments(tmp_path, backend):
+    code = _translate(tmp_path, GENERIC_SOFTMAX, backend, entry_point="softmax_f32")
+    assert "__shfl" not in code
+    assert not re.search(r"\b(softmax|warp_max)\s*[<(]", code)
+    _validate(tmp_path, code, backend)
+
+
+def test_expansion_keeps_parameters_by_value(tmp_path):
+    """The helper's parameter is a copy: the caller's variable keeps its value until the result is assigned."""
+    code = _translate(
+        tmp_path,
+        WARP_REDUCE + r"""
+extern "C" __global__ void twice(float *data) {
+    float v = data[threadIdx.x];
+    float total = warp_reduce_sum(v);
+    data[threadIdx.x] = total + v;
+}
+""",
+        "metal",
+    )
+    body = code[code.index("kernel void") :]
+    assert re.search(r"float x_\d+ = v;", body)
+    assert re.search(r"data\[[^]]+\] = total \+ v;", body)
+
+
+def test_whole_file_translation_drops_the_expanded_helper(tmp_path):
+    code = _translate(tmp_path, ROW_SUM, "metal")
+    assert not re.search(r"\bwarp_reduce_sum\s*\(", code)
+
+
+def test_multi_warp_workgroup_needs_a_uniform_call(tmp_path):
+    divergent = WARP_REDUCE + r"""
+extern "C" __global__ void k(float *data) {
+    float v = data[threadIdx.x];
+    if (threadIdx.x < 16) {
+        v = warp_reduce_sum(v);
+    }
+    data[threadIdx.x] = v;
+}
+"""
+    assert _refusal(tmp_path, divergent, size=64) == "non-uniform-control-flow"
+    uniform = divergent.replace("if (threadIdx.x < 16) {", "if (blockIdx.x < 16) {")
+    assert "__shfl" not in _translate(tmp_path, uniform, "metal", size=64)
+
+
+@pytest.mark.parametrize(
+    "helper, call, reason",
+    [
+        (
+            "__device__ float f(float x) { if (x > 0.0f) { return x; } "
+            "return __shfl_xor_sync(0xffffffff, x, 1, 32); }",
+            "v = f(v);",
+            "helper-early-return",
+        ),
+        (
+            "__device__ float f(float x, int n) { "
+            "float y = __shfl_xor_sync(0xffffffff, x, 1, 32); return f(y, n - 1); }",
+            "v = f(v, 2);",
+            "helper-recursion",
+        ),
+        (
+            "__device__ float f(float x) { return __shfl_xor_sync(0xffffffff, x, 1, 32); }",
+            "v = v > 0.0f ? f(v) : v;",
+            "helper-conditional-evaluation",
+        ),
+        (
+            "__device__ float f(const float *p) { return __shfl_xor_sync(0xffffffff, p[0], 1, 32); }",
+            "v = f(data + 1);",
+            "helper-pointer-argument",
+        ),
+    ],
+)
+def test_unexpandable_helpers_are_refused(tmp_path, helper, call, reason):
+    code = helper + r"""
+extern "C" __global__ void k(float *data) {
+    float v = data[threadIdx.x];
+    CALL
+    data[threadIdx.x] = v;
+}
+""".replace("CALL", call)
+    assert _refusal(tmp_path, code) == reason
+
+
+def test_selected_kernel_ignores_helpers_of_other_kernels(tmp_path):
+    """A kernel that is not translated keeps its helper call; only the selected kernel's calls are expanded."""
+    code = ROW_SUM + r"""
+extern "C" __global__ void other(float *data) {
+    float v = data[threadIdx.x];
+    if (threadIdx.x < 3) {
+        v = warp_reduce_sum(v);
+    }
+    data[threadIdx.x] = v;
+}
+"""
+    translated = _translate(tmp_path, code, "metal", size=64, entry_point="row_sum")
+    assert "__shfl" not in translated
+    with pytest.raises(CudaWarpIntrinsicUnsupportedError):
+        _translate(tmp_path, code, "metal", size=64, entry_point="other")
