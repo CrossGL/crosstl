@@ -111,6 +111,7 @@ from .wgsl_integer_operands import (
     wgsl_shift_amount,
 )
 from .wgsl_integer_textures import FILTERED_TEXTURE_LOOKUPS
+from .wgsl_ldexp import is_ldexp_call, wgsl_ldexp_call
 from .wgsl_loop_continuing import WGSLLoopContinuingMixin
 from .wgsl_math_calls import WGSLMathCallMixin
 from .wgsl_matrix_inverse import (
@@ -1689,6 +1690,8 @@ class WGSLCodeGen(
             return self.generate_packed_dot4add_call(node, function_name, packed_dot)
         if is_two_argument_frexp_or_modf(self, node):
             return wgsl_frexp_modf_call(self, node)
+        if is_ldexp_call(self, node):
+            return wgsl_ldexp_call(self, node)
         if is_matrix_inverse_call(self, node):
             return wgsl_matrix_inverse_call(self, node)
         if is_float_classification_call(self, node):
