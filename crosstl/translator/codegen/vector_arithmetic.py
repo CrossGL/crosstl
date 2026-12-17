@@ -2328,6 +2328,9 @@ class VectorArithmeticMixin:
         return helper_name
 
     def format_abs_component(self, component_type, value):
+        if component_type == "half":
+            # abs(__half) and fabsf(__half) are ambiguous in cuda_fp16.h and HIP's header.
+            return f"__float2half(fabsf(__half2float({value})))"
         if component_type == "double":
             return f"fabs({value})"
         if component_type == "float" or component_type is None:
@@ -2354,6 +2357,12 @@ class VectorArithmeticMixin:
         component_type = self.scalar_component_type(arg_type) or "float"
         if component_type == "bool":
             return None
+        if arg_type is not None and self.map_vector_arithmetic_type(
+            arg_type
+            if isinstance(arg_type, str)
+            else self.convert_type_node_to_string(arg_type)
+        ) in {"half", "__half"}:
+            component_type = "half"
         return self.format_sign_component(component_type, args[0])
 
     def require_vector_sign_helper(self, vector_info):
@@ -2380,6 +2389,13 @@ class VectorArithmeticMixin:
         return helper_name
 
     def format_sign_component(self, component_type, value):
+        if component_type == "half":
+            # __half compared with a literal matches both the built-in and __half operators.
+            lane = f"__half2float({value})"
+            return (
+                f"__float2half(({lane}) > 0.0f ? 1.0f : "
+                f"(({lane}) < 0.0f ? -1.0f : 0.0f))"
+            )
         if component_type == "uint":
             return f"(({value}) > 0u ? 1u : 0u)"
         if component_type == "u64":
