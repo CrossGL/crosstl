@@ -1,0 +1,333 @@
+"""Images, samplers and texel buffers for the SPIR-V compute modules the harness runs on Vulkan.
+
+A Vulkan compute shader reads an opaque resource through a ``UniformConstant`` variable decorated with
+``DescriptorSet`` and ``Binding`` (Vulkan 1.3 specification, section 15.6.1, "Shader Resource and Descriptor Type
+Correspondence"). An ``OpTypeImage`` whose ``Sampled`` operand is 1 is a sampled image, or a uniform texel buffer when
+its ``Dim`` is ``Buffer``; one whose ``Sampled`` operand is 2 is a storage image, or a storage texel buffer. An
+``OpTypeSampler`` is a sampler and an ``OpTypeSampledImage`` a combined image sampler. An ``OpTypeArray`` of any of
+them is that many descriptors at one binding, and an ``OpTypeRuntimeArray`` :data:`RUNTIME_COUNT` of them, a count
+the host chooses. :func:`declarations` reads every such variable and :func:`manifest` writes the file that tells
+``vkrun`` what to create and bind.
+
+The textures have the shapes and texels of :mod:`.glsl_resources`. Sampled images and combined image samplers count
+as its samplers and storage images and storage texel buffers as its images, uniform texel buffers as its samplers,
+each family in (set, binding) order and counting array elements, so a native probe and its translation read the same
+texels when they declare the same resources in the same order, whatever bindings they use. A sampled image has the
+four-component 32-bit format of its sampled type, and a storage image the format its ``Format`` operand names, or that
+of its sampled type when the operand is ``Unknown``. Every sampler filters to the nearest texel and repeats its
+coordinates. A shader that writes an image or a texel buffer is not read back, as in :mod:`.glsl_resources`.
+
+lavapipe is llvmpipe's Vulkan driver, so a module that takes a texel pointer for an image atomic runs ``ordered``,
+with ``LP_NUM_THREADS=0``, which runs its workgroups one after another in index order.
+"""
+
+from __future__ import annotations
+
+import re
+import struct
+from pathlib import Path
+
+from . import glsl_resources
+from .interface import InterfaceChanged
+
+# The descriptors the host binds for a runtime array: enough for every probe's index, which reads one of two.
+RUNTIME_COUNT = 4
+
+# VkDescriptorType (Vulkan 1.3, section 14.2.2).
+SAMPLER, COMBINED, SAMPLED, STORAGE_IMAGE, UNIFORM_TEXEL, STORAGE_TEXEL = range(6)
+# The family whose ordinals a descriptor type counts in, as :mod:`.glsl_resources` counts samplers and images.
+_FAMILY = {
+    COMBINED: "sampler",
+    SAMPLED: "sampler",
+    UNIFORM_TEXEL: "sampler",
+    STORAGE_IMAGE: "image",
+    STORAGE_TEXEL: "image",
+}
+_TYPE_NAMES = {
+    SAMPLER: "sampler",
+    COMBINED: "combined image sampler",
+    SAMPLED: "sampled image",
+    STORAGE_IMAGE: "storage image",
+    UNIFORM_TEXEL: "uniform texel buffer",
+    STORAGE_TEXEL: "storage texel buffer",
+}
+
+# SPIR-V Image Format operand -> :mod:`.glsl_resources` format name.
+_SPIRV_FORMATS = {
+    "Rgba32f": "rgba32f",
+    "Rgba16f": "rgba16f",
+    "Rg32f": "rg32f",
+    "Rg16f": "rg16f",
+    "R32f": "r32f",
+    "R16f": "r16f",
+    "Rgba8": "rgba8",
+    "Rgba16": "rgba16",
+    "Rg8": "rg8",
+    "R8": "r8",
+    "R16": "r16",
+    "Rgba8Snorm": "rgba8_snorm",
+    "Rgba32i": "rgba32i",
+    "Rgba16i": "rgba16i",
+    "Rgba8i": "rgba8i",
+    "Rg32i": "rg32i",
+    "R32i": "r32i",
+    "Rgba32ui": "rgba32ui",
+    "Rgba16ui": "rgba16ui",
+    "Rgba8ui": "rgba8ui",
+    "Rg32ui": "rg32ui",
+    "R32ui": "r32ui",
+}
+# Format name -> (VkFormat, struct code of one component, scale of a normalized component or None).
+_VULKAN_FORMATS = {
+    "rgba32f": (109, "f", None),
+    "rgba16f": (97, "e", None),
+    "rg32f": (103, "f", None),
+    "rg16f": (83, "e", None),
+    "r32f": (100, "f", None),
+    "r16f": (76, "e", None),
+    "rgba8": (37, "B", 255),
+    "rgba16": (91, "H", 65535),
+    "rg8": (16, "B", 255),
+    "r8": (9, "B", 255),
+    "r16": (70, "H", 65535),
+    "rgba8_snorm": (38, "b", 127),
+    "rgba32i": (108, "i", None),
+    "rgba16i": (96, "h", None),
+    "rgba8i": (42, "b", None),
+    "rg32i": (102, "i", None),
+    "r32i": (99, "i", None),
+    "rgba32ui": (107, "I", None),
+    "rgba16ui": (95, "H", None),
+    "rgba8ui": (41, "B", None),
+    "rg32ui": (101, "I", None),
+    "r32ui": (98, "I", None),
+}
+# Dimension -> (VkImageType, VkImageViewType, extent, array layers), with the extents of :mod:`.glsl_resources`.
+_WIDE, _SIDE, _LAYERS, _FACES = 64, 4, 2, 6
+_SHAPES = {
+    "1D": (0, 0, (_WIDE, 1, 1), 1),
+    "1DArray": (0, 4, (_WIDE, 1, 1), _LAYERS),
+    "2D": (1, 1, (_SIDE, _SIDE, 1), 1),
+    "2DArray": (1, 5, (_SIDE, _SIDE, 1), _LAYERS),
+    "3D": (2, 2, (_SIDE, _SIDE, _SIDE), 1),
+    "Cube": (1, 3, (_SIDE, _SIDE, 1), _FACES),
+    "CubeArray": (1, 6, (_SIDE, _SIDE, 1), _FACES * _LAYERS),
+    "Buffer": (0, 0, (_WIDE, 1, 1), 1),
+}
+_ELEMENTS = {
+    "OpTypeFloat 32": "float",
+    "OpTypeInt 32 1": "int",
+    "OpTypeInt 32 0": "uint",
+}
+
+_DEFINITION = re.compile(r"^\s*(%\S+)\s*=\s*(Op\w+)\b([^\n]*)$", re.M)
+_DECORATION = re.compile(
+    r"^\s*OpDecorate\s+(%\S+)\s+(DescriptorSet|Binding)\s+(\d+)\s*$", re.M
+)
+
+
+def _definitions(text):
+    return {
+        name: (opcode, operands.split())
+        for name, opcode, operands in _DEFINITION.findall(text)
+    }
+
+
+def _decorations(text):
+    found = {}
+    for name, kind, value in _DECORATION.findall(text):
+        found.setdefault(name, {})[kind] = int(value)
+    return found
+
+
+def _image(name, operands, defined):
+    """The descriptor type, dimension, element and format of the ``OpTypeImage`` with ``operands``."""
+    if len(operands) < 7:
+        raise InterfaceChanged(f"Malformed SPIR-V image type {name}")
+    sampled_type, dim, depth, arrayed, multisampled, sampled, image_format = operands[
+        :7
+    ]
+    opcode, rest = defined.get(sampled_type, ("", []))
+    element = _ELEMENTS.get(" ".join([opcode, *rest]))
+    if element is None:
+        raise InterfaceChanged(
+            f"The Vulkan harness creates no image of {sampled_type} ({name})"
+        )
+    if dim not in {"1D", "2D", "3D", "Cube", "Buffer"}:
+        raise InterfaceChanged(f"The Vulkan harness creates no {dim} image ({name})")
+    if depth == "1" or multisampled != "0":
+        what = "depth-comparison" if depth == "1" else "multisampled"
+        raise InterfaceChanged(f"The Vulkan harness creates no {what} image ({name})")
+    if sampled not in {"1", "2"}:
+        raise InterfaceChanged(
+            f"The SPIR-V image {name} is neither sampled nor storage"
+        )
+    dimension = dim + ("Array" if arrayed == "1" else "")
+    if dimension not in _SHAPES:
+        raise InterfaceChanged(
+            f"The Vulkan harness creates no {dimension} image ({name})"
+        )
+    if image_format == "Unknown":
+        format_name = glsl_resources._SAMPLED[element]
+    elif image_format in _SPIRV_FORMATS:
+        format_name = _SPIRV_FORMATS[image_format]
+    else:
+        raise InterfaceChanged(
+            f"The Vulkan harness creates no {image_format} image ({name})"
+        )
+    stored = glsl_resources._FORMATS[format_name][2]
+    if {"unorm": "float", "snorm": "float"}.get(stored, stored) != element:
+        raise InterfaceChanged(
+            f"The SPIR-V image {name} reads {element} from {image_format}"
+        )
+    if dim == "Buffer":
+        kind = UNIFORM_TEXEL if sampled == "1" else STORAGE_TEXEL
+    else:
+        kind = SAMPLED if sampled == "1" else STORAGE_IMAGE
+    return {
+        "type": kind,
+        "dimension": dimension,
+        "element": element,
+        "format": format_name,
+    }
+
+
+def _descriptor(name, pointee, defined):
+    """The descriptor record of a ``UniformConstant`` variable whose pointee is ``pointee``."""
+    count, opcode, operands = 1, *defined.get(pointee, ("", []))
+    if opcode in {"OpTypeArray", "OpTypeRuntimeArray"}:
+        if opcode == "OpTypeArray":
+            length = defined.get(operands[1], ("", []))
+            if length[0] != "OpConstant":
+                raise InterfaceChanged(
+                    f"The SPIR-V descriptor array {name} has no constant length"
+                )
+            count = int(length[1][1], 0)
+        else:
+            count = RUNTIME_COUNT
+        opcode, operands = defined.get(operands[0], ("", []))
+    if opcode == "OpTypeSampler":
+        return {"type": SAMPLER, "count": count}
+    if opcode == "OpTypeSampledImage":
+        image_opcode, image_operands = defined.get(operands[0], ("", []))
+        if image_opcode != "OpTypeImage":
+            raise InterfaceChanged(f"The SPIR-V sampled image {name} has no image type")
+        record = _image(name, image_operands, defined)
+        if record["type"] != SAMPLED:
+            raise InterfaceChanged(
+                f"The Vulkan harness creates no combined {record['dimension']} image ({name})"
+            )
+        return dict(record, type=COMBINED, count=count)
+    if opcode == "OpTypeImage":
+        return dict(_image(name, operands, defined), count=count)
+    raise InterfaceChanged(f"The Vulkan harness binds no {opcode or pointee} ({name})")
+
+
+def declarations(text: str) -> list[dict]:
+    """The descriptor records of the ``UniformConstant`` variables of the SPIR-V assembly ``text``.
+
+    Each has ``name``, ``set``, ``binding``, ``type`` (a VkDescriptorType), ``count`` and, but for a sampler,
+    ``dimension``, ``element``, ``format`` and ``ordinal``: the descriptors of its family before it in (set, binding)
+    order. Raises :class:`InterfaceChanged` for one the harness cannot create or that has no set or binding.
+    """
+    defined, decorated = _definitions(text), _decorations(text)
+    records = []
+    for name, (opcode, operands) in defined.items():
+        if opcode != "OpVariable" or operands[1:2] != ["UniformConstant"]:
+            continue
+        pointer = defined.get(operands[0], ("", []))
+        if pointer[0] != "OpTypePointer":
+            raise InterfaceChanged(f"The SPIR-V variable {name} has no pointer type")
+        decoration = decorated.get(name, {})
+        if set(decoration) != {"DescriptorSet", "Binding"}:
+            raise InterfaceChanged(
+                f"The SPIR-V resource {name} has no descriptor set and binding"
+            )
+        record = _descriptor(name, pointer[1][1], defined)
+        records.append(
+            dict(
+                record,
+                name=name,
+                set=decoration["DescriptorSet"],
+                binding=decoration["Binding"],
+            )
+        )
+    records.sort(key=lambda record: (record["set"], record["binding"]))
+    ordinals = {"sampler": 0, "image": 0}
+    for record in records:
+        family = _FAMILY.get(record["type"])
+        if family:
+            record["ordinal"] = ordinals[family]
+            ordinals[family] += record["count"]
+    return records
+
+
+def ordered(text: str) -> bool:
+    """Whether the SPIR-V assembly ``text`` takes a texel pointer, which only an image atomic uses."""
+    return re.search(r"\bOpImageTexelPointer\b", text) is not None
+
+
+def element_bytes(record: dict, ordinal: int) -> bytes:
+    """The bytes ``vkrun`` copies into the image or texel buffer of ``record`` for the resource of ``ordinal``."""
+    if record["type"] in {UNIFORM_TEXEL, STORAGE_TEXEL}:
+        try:
+            return glsl_resources.buffer_texels(record, ordinal)
+        except RuntimeError as error:
+            raise InterfaceChanged(str(error).replace("GLSL", "Vulkan")) from None
+    data = glsl_resources.texels(record, ordinal)
+    _, components, kind = glsl_resources._FORMATS[record["format"]]
+    source = {"int": "i", "uint": "I"}.get(kind, "f")
+    values = struct.unpack(f"<{len(data) // 4}{source}", data)
+    _, code, scale = _VULKAN_FORMATS[record["format"]]
+    kept = [value for index, value in enumerate(values) if index % 4 < components]
+    if scale is not None:
+        kept = [round(value * scale) for value in kept]
+    return struct.pack(f"<{len(kept)}{code}", *kept)
+
+
+def manifest(records: list[dict], directory: Path) -> Path:
+    """Write the data of every record and the manifest ``vkrun`` reads them from; return the manifest's path.
+
+    One line per record: set, binding, descriptor type, descriptor count, VkFormat, VkImageType, VkImageViewType,
+    width, height, depth, array layers and the name, in ``directory``, of the file holding every descriptor's data,
+    one after another (``-`` for a sampler, which has none).
+    """
+    lines = []
+    for index, record in enumerate(records):
+        fields = [record["set"], record["binding"], record["type"], record["count"]]
+        if record["type"] == SAMPLER:
+            lines.append(" ".join(map(str, [*fields, 0, 0, 0, 1, 1, 1, 1, "-"])))
+            continue
+        image_type, view_type, extent, layers = _SHAPES[record["dimension"]]
+        path = directory / f"resource{index}.bin"
+        path.write_bytes(
+            b"".join(
+                element_bytes(record, record["ordinal"] + element)
+                for element in range(record["count"])
+            )
+        )
+        vk_format = _VULKAN_FORMATS[record["format"]][0]
+        lines.append(
+            " ".join(
+                map(
+                    str,
+                    [
+                        *fields,
+                        vk_format,
+                        image_type,
+                        view_type,
+                        *extent,
+                        layers,
+                        path.name,
+                    ],
+                )
+            )
+        )
+    path = directory / "resources.txt"
+    path.write_text("".join(f"{line}\n" for line in lines))
+    return path
+
+
+def describe(record: dict) -> str:
+    """A short human-readable name of the descriptor ``record``, for diagnostics."""
+    return f"{_TYPE_NAMES[record['type']]} {record['name']} (set {record['set']}, binding {record['binding']})"

@@ -238,8 +238,22 @@ def execute_vulkan(job):
     if block is not None and block["kind"] == "push":
         args.append(f"push:{directory / CONSTANTS}")
     elif block is not None:
-        args.append(f"{block['slot']}:uniform:{directory / CONSTANTS}")
-    result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT))
+        # vkrun reads ``B`` as set 0 binding B and ``S.B`` as set S binding B.
+        slot = (
+            f"{block['set']}.{block['slot']}"
+            if block.get("set")
+            else f"{block['slot']}"
+        )
+        args.append(f"{slot}:uniform:{directory / CONSTANTS}")
+    if job.get("resources"):
+        from . import vulkan_resources
+
+        # The images, samplers and texel buffers :mod:`.vulkan_resources` describes.
+        args.append(f"res:{vulkan_resources.manifest(job['resources'], directory)}")
+    # lavapipe runs the workgroups in index order without worker threads, so image atomics do not depend on
+    # scheduling (:mod:`.vulkan_resources`).
+    env = {**os.environ, "LP_NUM_THREADS": "0"} if job.get("ordered") else None
+    result = run(args, timeout=job.get("timeout", VULKAN_TIMEOUT), env=env)
     if result.status == "timeout":
         raise ExecutionTimeout(f"vkrun exceeded {job.get('timeout', VULKAN_TIMEOUT)} s")
     if re.match(r"error (vkCreateShaderModule|vkCreateComputePipelines)", result.log):

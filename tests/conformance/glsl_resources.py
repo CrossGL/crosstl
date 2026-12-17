@@ -147,6 +147,12 @@ _BINDING = re.compile(
     r"\bbinding\s*=\s*(\d+)|\bCROSSGL_BINDING\s*\(\s*\d+\s*,\s*\d+\s*,\s*(\d+)\s*\)"
 )
 _ATOMIC_CALL = re.compile(r"\b(?:atomic|imageAtomic)\w*\s*\(")
+# The opaque types GLSL defines only when it targets Vulkan (GLSL 4.60 specification, section 4.1.7, and
+# GL_KHR_vulkan_glsl): textures and samplers declared apart, and subpass inputs.
+_VULKAN_ONLY = re.compile(
+    r"^(?:[iu]?texture(?:1D|2D|3D|Cube|2DRect|Buffer|2DMS)(?:Array)?|sampler|samplerShadow"
+    r"|[iu]?subpassInput(?:MS)?)$"
+)
 
 
 def declarations(text: str) -> list[dict]:
@@ -155,9 +161,11 @@ def declarations(text: str) -> list[dict]:
     A sampler or image record has ``kind``, ``type``, ``dimension``, ``element`` (``float``, ``int`` or ``uint``),
     ``format``, ``binding``, ``count`` and ``ordinal``, the number of samplers or images (counting array elements)
     declared before it; an ``atomic_uint`` record has ``kind``, ``binding``, ``offset`` and ``ordinal`` among the
-    counters. Raises :class:`InterfaceChanged` for one the harness cannot create: a shadow, rectangle or separate
-    texture or sampler, an array without a size, a declaration without an explicit binding, and an image format not in
-    ``_FORMATS``.
+    counters. A texture or sampler declared apart, or a subpass input, which GLSL defines only for Vulkan, is a
+    ``vulkan`` record with its ``type`` and ``name``, and an array without a size has a ``count`` of ``None``: OpenGL
+    rejects the shader, which then runs on Vulkan instead, and :func:`bind` refuses both if a driver does not. Raises
+    :class:`InterfaceChanged` for any other the harness cannot create: a shadow or rectangle sampler, a declaration
+    without an explicit binding, and an image format not in ``_FORMATS``.
     """
     records, ordinals, offsets = [], {"sampler": 0, "image": 0, "counter": 0}, {}
     for found in _DECLARATION.finditer(text):
@@ -168,6 +176,9 @@ def declarations(text: str) -> list[dict]:
             found.group(6),
         )
         opaque = _OPAQUE.match(type_name)
+        if _VULKAN_ONLY.match(type_name):
+            records.append({"kind": "vulkan", "type": type_name, "name": name})
+            continue
         if type_name != "atomic_uint" and opaque is None:
             if re.match(r"^[iu]?(?:sampler|texture|image|subpassInput)\w*$", type_name):
                 raise InterfaceChanged(
@@ -178,12 +189,12 @@ def declarations(text: str) -> list[dict]:
         if binding is None:
             raise InterfaceChanged(f"The GLSL uniform {name} has no explicit binding")
         unit = int(binding.group(1) or binding.group(2))
-        if size == "":
-            raise InterfaceChanged(
-                f"The GLSL uniform {name} is an array without a size"
-            )
-        count = int(size) if size else 1
+        count = None if size == "" else int(size) if size else 1
         if type_name == "atomic_uint":
+            if count is None:
+                raise InterfaceChanged(
+                    f"The GLSL atomic counter {name} is an array without a size"
+                )
             offset = re.search(r"\boffset\s*=\s*(\d+)", layout)
             # Without an offset, a counter follows the last one declared at its binding (GLSL 4.60 section 4.4.6.2).
             at = int(offset.group(1)) if offset else offsets.get(unit, 0)
@@ -226,7 +237,7 @@ def declarations(text: str) -> list[dict]:
                 "ordinal": ordinals[kind],
             }
         )
-        ordinals[kind] += count
+        ordinals[kind] += count or 0
     return records
 
 
@@ -239,7 +250,7 @@ def resources(records: list[dict], text: str) -> dict:
             record["binding"] + offset
             for record in records
             if record["kind"] == kind
-            for offset in range(record["count"])
+            for offset in range(record["count"] or 1)
         ]
         if len(units) != len(set(units)):
             raise InterfaceChanged(f"Two GLSL {kind}s share a unit: {units}")
@@ -533,6 +544,12 @@ def bind(job: dict) -> dict:
     """
     made = {"textures": [], "buffers": [], "gl": None}
     records = job.get("resources", ())
+    for record in records:
+        if record["kind"] == "vulkan" or record.get("count", 1) is None:
+            what = record["type"] if record["kind"] == "vulkan" else "unsized array"
+            raise RuntimeError(
+                f"The OpenGL driver compiled a shader with a {what}, which GLSL defines only for Vulkan"
+            )
     if not records:
         return made
     gl = made["gl"] = _GL()
