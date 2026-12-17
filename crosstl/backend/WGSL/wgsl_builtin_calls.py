@@ -54,8 +54,6 @@ _RENAMED_SAME_TYPE = {
     "inverseSqrt": "inversesqrt",
     "faceForward": "faceforward",
     "reverseBits": "bitfieldReverse",
-    "countLeadingZeros": "clz",
-    "countTrailingZeros": "ctz",
     "dpdx": "dFdx",
     "dpdy": "dFdy",
     "dpdxCoarse": "dFdxCoarse",
@@ -74,6 +72,9 @@ _INT_RESULT_SAME_TYPE = {
     "firstLeadingBit": "findMSB",
     "firstTrailingBit": "findLSB",
 }
+# WGSL's zero counts return 32 for a zero component (section 17.6). CrossGL has GLSL's bit scans, which return -1
+# for zero, so the counts are written with them as the Metal importer writes MSL's clz and ctz.
+_ZERO_COUNTS = frozenset({"countLeadingZeros", "countTrailingZeros"})
 # Functions of fixed result type: (CrossGL name, result type, extra arguments written after the WGSL ones).
 _FIXED = {
     "pack4x8snorm": ("packSnorm4x8", U32, ""),
@@ -222,6 +223,7 @@ def _builtin_type(converter, node, arg_types):
         name in _SAME_NAME_SAME_TYPE
         or name in _RENAMED_SAME_TYPE
         or name in _INT_RESULT_SAME_TYPE
+        or name in _ZERO_COUNTS
         or name in ("clamp", "extractBits", "insertBits", "quantizeToF16")
     ):
         if name == "ldexp":
@@ -480,6 +482,16 @@ def _emit_builtin(converter, node, arg_types, want):
             if element_scalar(result) == U32
             else call
         )
+    if name in _ZERO_COUNTS:
+        (arg,) = _emit_args(converter, node, arg_types, scalar)
+        unsigned = converter.type_text(with_scalar(result, U32), line)
+        pattern = arg if element_scalar(result) == U32 else f"{unsigned}({arg})"
+        if name == "countLeadingZeros":
+            count = f"31 - findMSB({pattern})"
+        else:
+            limit = "32u" if isinstance(result, Scalar) else f"{unsigned}(32u)"
+            count = f"min({unsigned}(findLSB({pattern})), {limit})"
+        return f"{converter.type_text(result, line)}({count})"
     if name == "clamp":
         e, low, high = _emit_args(converter, node, arg_types, scalar)
         return f"min(max({e}, {low}), {high})"
