@@ -8,6 +8,7 @@ from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
 from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
+from .cuda_packed_dot import packed_dot_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
 from .cuda_refusals import CudaLoweringRefused
 from .cuda_subgroup_barriers import subgroup_barrier_call
@@ -80,6 +81,11 @@ class CudaFunctionCallMixin:
                 return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
+
+        if not self.is_user_defined_function(func_name):
+            packed_dot = packed_dot_call(func_name, args, CudaLoweringRefused, "CUDA")
+            if packed_dot is not None:
+                return packed_dot
 
         half_constructor = self.cuda_half_constructor_expression(
             func_name, raw_args, args
