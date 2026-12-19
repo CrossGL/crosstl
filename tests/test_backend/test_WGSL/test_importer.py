@@ -436,3 +436,23 @@ def test_translate_reads_wgsl_by_extension(tmp_path):
     path.write_text(_compute("    outp[i] = fin[i] + 1.0;"))
     metal = crosstl.translate(str(path), backend="metal", format_output=False)
     assert "kernel void" in metal
+
+
+def test_ldexp_emits_exchange_exponent_once(tmp_path):
+    source = _compute(
+        "outp[i] = ldexp(1.0, atomicCompareExchangeWeak(&at[i], 1, 2).old_value);",
+        "@group(0) @binding(3) var<storage, read_write> at: array<atomic<i32>>;",
+    )
+    crossgl, wgsl = _round_trip(source, tmp_path)
+    assert crossgl.count("atomicCompareExchangeWeak(") == 1
+    assert wgsl.count("atomicCompareExchangeWeak(") == 1
+
+
+def test_ldexp_emits_modf_significand_once(tmp_path):
+    source = _compute(
+        "outp[i] = ldexp(modf(g()).fract, 2);",
+        "fn g() -> f32 { fin[0] += 1.0; return fin[0]; }",
+    )
+    crossgl, wgsl = _round_trip(source, tmp_path)
+    assert crossgl.count("modf(g(),") == 1
+    assert wgsl.split("@compute", 1)[1].count("g()") == 1

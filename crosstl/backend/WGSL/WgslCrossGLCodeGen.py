@@ -699,7 +699,8 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 value
                 for value in vars(node).values()
                 if isinstance(
-                    value, (A.Ident, A.Literal, A.Call, A.Binary, A.Index, A.Member, A.Unary)
+                    value,
+                    (A.Ident, A.Literal, A.Call, A.Binary, A.Index, A.Member, A.Unary),
                 )
             ]
 
@@ -721,7 +722,8 @@ class WgslToCrossGLConverter(ExpressionMixin):
                     may_write and not self.is_stable(earlier)
                 ):
                     raise WgslImportError(
-                        "cannot hoist result call across an earlier expression", call.line
+                        "cannot hoist result call across an earlier expression",
+                        call.line,
                     )
             return True
         return False
@@ -777,7 +779,9 @@ class WgslToCrossGLConverter(ExpressionMixin):
             type_ = concretize(self.type_of(node.init))
         if isinstance(type_, ResultStruct):
             if node.kind == "var":
-                raise WgslImportError("mutable result structures are not supported", line)
+                raise WgslImportError(
+                    "mutable result structures are not supported", line
+                )
             value = self.emit(node.init)
             self.declare(
                 node.name, Symbol(node.kind, type_, value, stable=node.kind == "let")
