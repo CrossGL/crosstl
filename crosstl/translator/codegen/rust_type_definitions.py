@@ -136,9 +136,10 @@ class RustTypeDefinitionMixin:
     def generate_struct(self, node):
         if UnionLayoutCollector.attribute(node, "union_layout") is not None:
             # A Rust struct gives every field its own storage, so writing one member of a union and reading
-            # another would read a field that was never written.
+            # another would read a field that was never written. generate() lowers the union to one storage
+            # word first; a structure that still carries the contract here was never lowered.
             raise RustRefusal(
-                f"Rust struct '{node.name}' has a @union_layout: the Rust generator has no union lowering, "
+                f"Rust struct '{node.name}' has a @union_layout that was not lowered to union storage, "
                 "and a struct would give its overlapping members separate storage"
             )
         wrapper_enum = self.struct_enum_wrapper(node)
