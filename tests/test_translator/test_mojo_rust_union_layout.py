@@ -8,6 +8,8 @@ bits on each access, as SPIR-V, WGSL and Slang output do
 (:mod:`crosstl.translator.codegen.spirv_union_storage`), and refuse a view they cannot express exactly.
 """
 
+import re
+
 import pytest
 
 import crosstl
@@ -112,20 +114,22 @@ def translate(tmp_path, source, backend):
 @pytest.mark.parametrize(
     ("backend", "storage_field", "write"),
     [
-        ("rust", "pub CrossGLUnionStorage: u32", ".to_bits()"),
-        ("mojo", "var CrossGLUnionStorage: UInt32", "asuint("),
+        ("rust", r"pub CrossGLUnionStorage\s*:\s*u32", ".to_bits()"),
+        ("mojo", r"var CrossGLUnionStorage\s*:\s*UInt32", "asuint("),
     ],
 )
 def test_union_members_share_one_storage_word(tmp_path, backend, storage_field, write):
     code = translate(tmp_path, UNION_SOURCE, backend)
-    assert storage_field in code
+    # translate() formats Rust with clang-format when it is installed, which
+    # spaces the colon (``pub CrossGLUnionStorage : u32``), so match the
+    # declaration rather than one exact spacing.
+    assert re.search(storage_field, code)
     # The float write stores its bits in the word the uint read returns.
     assert "b.CrossGLUnionStorage =" in code
     assert write in code
     assert "b.CrossGLUnionStorage" in code.split("out_")[-1]
     # No separate storage per member.
-    assert "pub f:" not in code and "pub u:" not in code
-    assert "var f:" not in code and "var u:" not in code
+    assert not re.search(r"\b(?:pub|var) [fu]\s*:", code)
     assert "b.f" not in code and "b.u" not in code
 
 
