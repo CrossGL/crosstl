@@ -160,9 +160,11 @@ class WgslToCrossGLConverter(ExpressionMixin):
     def generate(self, module: A.Module) -> str:
         self.ctx = ModuleContext(module)
         self.scopes = []
+        self.result_fields = {}
         self.helpers = {}
         self.helper_lines = []
         self.pending = None
+        self.current_statement = None
         self.function = None
         self.taken = (
             names_in(module)
@@ -651,12 +653,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 f"statement {type(node).__name__} is not supported",
                 getattr(node, "line", None),
             )
+        previous, self.current_statement = self.current_statement, node
         saved, self.pending = self.pending, []
         try:
             lines = method(node)
             return [*self.pending, *lines]
         finally:
             self.pending = saved
+            self.current_statement = previous
 
     def hoist(self, type_, text, line=None):
         """A fresh local holding ``text``, declared before the current statement; its name."""
@@ -680,13 +684,82 @@ class WgslToCrossGLConverter(ExpressionMixin):
         self.pending.append("barrier();")
         return name
 
+    def _check_result_hoist(self, node, call, may_write):
+        """Find the call and check expressions it would cross in WGSL evaluation order."""
+        if node is call:
+            return True
+        if isinstance(node, (A.Ident, A.Literal)):
+            return False
+        if isinstance(node, A.Call):
+            operands = node.args
+        else:
+            # AST fields follow evaluation order (left before right, base before
+            # index, lhs before rhs). Nested statements have their own pending list.
+            operands = [
+                value
+                for value in vars(node).values()
+                if isinstance(
+                    value, (A.Ident, A.Literal, A.Call, A.Binary, A.Index, A.Member, A.Unary)
+                )
+            ]
+
+        for i, operand in enumerate(operands):
+            if not self._check_result_hoist(operand, call, may_write):
+                continue
+            if (isinstance(node, A.Binary) and i and node.op in ("&&", "||")) or (
+                isinstance(node, A.Call) and node.callee.name == "select"
+            ):
+                raise WgslImportError("cannot hoist conditional result call", call.line)
+            for earlier in operands[:i]:
+                if (
+                    isinstance(node, A.Assign)
+                    and node.op == "="
+                    and self.is_simple_reference(earlier)
+                ):
+                    continue
+                if self.has_side_effects(earlier) or (
+                    may_write and not self.is_stable(earlier)
+                ):
+                    raise WgslImportError(
+                        "cannot hoist result call across an earlier expression", call.line
+                    )
+            return True
+        return False
+
     def result_struct_call(self, node, result):
-        raise WgslImportError(f"{node.callee.name} is not supported", node.line)
+        line = node.line
+        may_write = result.kind == "atomic_compare_exchange" or self.has_side_effects(
+            node.args
+        )
+        if self.pending is not None and not self._check_result_hoist(
+            self.current_statement, node, may_write
+        ):
+            raise WgslImportError("cannot hoist result call here", line)
+        if result.kind == "atomic_compare_exchange":
+            pointer, compare, desired = node.args
+            target = self.reference_text(pointer)
+            elem = result.field("old_value")
+            old = self.hoist(elem, self.emit_value(compare, elem), line)
+            value = self.emit_value(desired, elem)
+            call = f"atomicCompareExchangeWeak({target}, {old}, {value})"
+            returned = self.hoist(BOOL, call, line)
+            fields = {"old_value": old, "exchanged": returned}
+        else:
+            (_, fract_type), (field, out_type) = result.fields
+            value = self.emit_value(node.args[0], fract_type)
+            out = self.hoist(out_type, zero_value(self, out_type, line), line)
+            returned = self.hoist(fract_type, f"{result.kind}({value}, {out})", line)
+            fields = {"fract": returned, field: out}
+
+        # Member emission has already emitted its base. Direct accesses use the
+        # call node, while local bindings keep the fresh return temporary's name.
+        self.result_fields[id(node)] = self.result_fields[returned] = fields
+        return returned
 
     def result_member(self, node, base_type):
-        raise WgslImportError(
-            f"the result of {base_type.kind} is not supported", node.line
-        )
+        base = node.base
+        key = self.lookup(base.name).text if isinstance(base, A.Ident) else id(base)
+        return self.result_fields[key][node.name]
 
     def _statement_Block(self, node):
         return self._block(node)
@@ -702,6 +775,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
             type_ = self.ctx.resolve(node.type)
         else:
             type_ = concretize(self.type_of(node.init))
+        if isinstance(type_, ResultStruct):
+            if node.kind == "var":
+                raise WgslImportError("mutable result structures are not supported", line)
+            value = self.emit(node.init)
+            self.declare(
+                node.name, Symbol(node.kind, type_, value, stable=node.kind == "let")
+            )
+            return []
         if isinstance(type_, Pointer):
             if node.kind != "let":
                 raise WgslImportError("only a let can hold a pointer", line)
@@ -758,9 +839,11 @@ class WgslToCrossGLConverter(ExpressionMixin):
     def _statement_Assign(self, node):
         if node.lhs is None:
             if self.has_side_effects(node.rhs):
-                return [f"{self.emit(node.rhs)};"]
+                return self._discard(node.rhs)
             return []
         target_type = self.deref(self.type_of(node.lhs))
+        if isinstance(target_type, ResultStruct):
+            raise WgslImportError("cannot assign a result structure", node.line)
         target = self.emit(node.lhs)
         if isinstance(target_type, Pointer):
             target_type = target_type.elem
@@ -825,7 +908,13 @@ class WgslToCrossGLConverter(ExpressionMixin):
         return [f"{self.emit(node.target)}{node.op};"]
 
     def _statement_CallStatement(self, node):
-        return [f"{self.emit(node.call)};"]
+        return self._discard(node.call)
+
+    def _discard(self, node):
+        value = self.emit(node)
+        if isinstance(self.type_of(node), ResultStruct):
+            return []
+        return [f"{value};"]
 
     def emit_user_call(self, node):
         function = self.ctx.functions[node.callee.name]

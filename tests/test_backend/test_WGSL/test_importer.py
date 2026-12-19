@@ -187,6 +187,125 @@ def test_builtins_keep_wgsl_results(tmp_path):
     assert "((x > 0.5) ? 2.0 : 1.0)" in crossgl
 
 
+@pytest.mark.parametrize(
+    ("builtin", "out_type"), [("frexp", "ivec3"), ("modf", "vec3")]
+)
+def test_vector_result_member(tmp_path, builtin, out_type):
+    crossgl, _ = _round_trip(
+        _compute(f"    let a0 = vec3<f32>(fin[i]); let v = {builtin}(a0).fract;"),
+        tmp_path,
+    )
+    assert crossgl.count(f"{builtin}(") == 1
+    call = re.search(rf"vec3 (\w+) = {builtin}\(a0, (\w+)\);", crossgl)
+    assert call and f"{out_type} {call[2]} = " in crossgl
+    assert f"vec3 v = {call[1]};" in crossgl
+
+
+@pytest.mark.parametrize(
+    ("builtin", "field", "out_type"),
+    [("frexp", "exp", "int"), ("modf", "whole", "float")],
+)
+def test_bound_scalar_result_evaluates_once(tmp_path, builtin, field, out_type):
+    crossgl, _ = _round_trip(
+        _compute(
+            f"    let r = {builtin}(sample_value()); "
+            f"let f = r.fract; let s = r.{field};",
+            "fn sample_value() -> f32 { fin[0] += 1.0; return fin[0]; }",
+        ),
+        tmp_path,
+    )
+    assert crossgl.count("sample_value()") == 2  # Definition and one call.
+    assert crossgl.count(f"{builtin}(") == 1
+    call = re.search(rf"float (\w+) = {builtin}\(sample_value\(\), (\w+)\);", crossgl)
+    assert call and f"float f = {call[1]};" in crossgl
+    assert f"{out_type} s = {call[2]};" in crossgl
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "var r = modf(fin[i]); r = modf(fin[0]); let w = r.whole;",
+        "var r = frexp(fin[i]); let c = r; r.exp = 0; let e = c.exp;",
+    ],
+)
+def test_mutable_result_bindings_are_refused(body):
+    with pytest.raises(WgslImportError, match="mutable result structures"):
+        _import(_compute(body))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let v = f() + modf(g()).fract;",
+        "let v = fin[0] + modf(g()).fract;",
+        "let v = max(f(), modf(g()).fract);",
+        "if c && frexp(g()).exp > 0 {}",
+        "if c || frexp(g()).exp > 0 {}",
+        "let v = select(0.0, modf(g()).fract, c);",
+    ],
+)
+def test_unsafe_result_hoists_are_refused(body):
+    helpers = (
+        "fn f() -> f32 { fin[0] += 1.0; return fin[0]; }\n"
+        "fn g() -> f32 { fin[0] *= 2.0; return fin[0]; }"
+    )
+    with pytest.raises(WgslImportError, match="cannot hoist"):
+        _import(_compute("let c = i > 0u; " + body, helpers))
+
+
+def test_result_call_before_another_call_keeps_order():
+    helpers = (
+        "fn f() -> f32 { fin[0] += 1.0; return fin[0]; }\n"
+        "fn g() -> f32 { fin[0] *= 2.0; return fin[0]; }"
+    )
+    crossgl = _import(_compute("let v = modf(g()).fract + f();", helpers))
+    assert crossgl.index("modf(g(),") < crossgl.index("+ f()")
+
+
+def _atomic_compute(elem, body):
+    return _compute(f"    var a1: {elem} = 1; let a2: {elem} = 2; {body}").replace(
+        "outp: array<f32>", f"outp: array<atomic<{elem}>>"
+    )
+
+
+def test_discarded_weak_exchange_runs_once(tmp_path):
+    crossgl, wgsl = _round_trip(
+        _atomic_compute("u32", "_ = atomicCompareExchangeWeak(&outp[i], a1, a2);"),
+        tmp_path,
+    )
+    assert crossgl.count("atomicCompareExchangeWeak(") == 1
+    assert wgsl.count("atomicCompareExchangeWeak(") == 1
+    assert "loop" not in wgsl
+
+
+@pytest.mark.parametrize(("elem", "type_"), [("i32", "int"), ("u32", "uint")])
+def test_weak_exchange_members_share_a_comparison_copy(tmp_path, elem, type_):
+    crossgl, wgsl = _round_trip(
+        _atomic_compute(
+            elem,
+            "let r = atomicCompareExchangeWeak(&outp[i], a1, a2); "
+            "let old = r.old_value; let ok = r.exchanged; let original = a1;",
+        ),
+        tmp_path,
+    )
+    assert crossgl.count("atomicCompareExchangeWeak(") == 1
+    call = re.search(
+        r"bool (\w+) = atomicCompareExchangeWeak\(outp\[i\], (\w+), a2\);", crossgl
+    )
+    assert call and call[2] != "a1"
+    assert f"{type_} {call[2]} = a1;" in crossgl
+    assert f"{type_} old = {call[2]};" in crossgl
+    assert f"bool ok = {call[1]};" in crossgl
+    assert f"{type_} original = a1;" in crossgl
+    assert wgsl.count("atomicCompareExchangeWeak(") == 1
+    assert "a1 = " not in wgsl
+
+
+def test_result_temporary_in_loop_condition_is_refused():
+    with pytest.raises(WgslImportError, match="needs a temporary"):
+        _import(_compute("    while frexp(fin[i]).exp > 0 { break; }"))
+
+
 def test_zero_counts_are_bit_scans_every_target_writes(tmp_path):
     source = _compute(
         "    let x = iin[i];\n    let u = u32(x);\n    let v = vec2<u32>(u, 8u);\n"
