@@ -9,6 +9,7 @@ from ...CUDA.float_classification import format_float_classification_intrinsic
 from ...CUDA.function_templates import generic_call_name
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.half_intrinsics import format_half_intrinsic
+from ...CUDA.packed_dot_import import format_packed_dot_call
 from ...CUDA.pointer_math_import import format_pointer_output_call
 from ..HipAst import FunctionCallNode, MemberAccessNode, UnaryOpNode
 
@@ -78,6 +79,9 @@ class HipIntrinsicMixin:
         half_intrinsic = format_half_intrinsic(self, func_name, raw_args, args, "HIP")
         if half_intrinsic is not None:
             return half_intrinsic
+        packed_dot = format_packed_dot_call(self, func_name, raw_args, args)
+        if packed_dot is not None:
+            return packed_dot
 
         device_heap_call = self.format_device_heap_call(func_name, args)
         if device_heap_call is not None:
