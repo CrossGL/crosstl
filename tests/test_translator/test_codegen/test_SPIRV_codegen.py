@@ -3408,6 +3408,109 @@ class TestVulkanSPIRVCodeGen:
         assert "WARNING" not in spv_code
         assert_spirv_module_validates(spv_code, tmp_path)
 
+    def test_thread_pointer_to_local_scalar_lowers_to_inout(self, tmp_path):
+        source = tmp_path / "tsum.metal"
+        source.write_text("""#include <metal_stdlib>
+using namespace metal;
+template <int N = 1>
+inline void tsum(thread float* x, threadgroup float* xs, uint lid) {
+  for (int i = 0; i < N; i++) { xs[N * lid + i] = x[i]; }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (int i = 0; i < N; i++) { x[i] = xs[i] + x[i]; }
+}
+kernel void k(device float* o [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {
+  threadgroup float local_buffer[32];
+  float mean = o[lid];
+  tsum(&mean, local_buffer, lid);
+  o[lid] = mean;
+}
+""")
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        mean = spirv_named_variable(spv_code, "mean", storage_class="Function")
+        (parameter,) = spirv_value_result_temporaries(spv_code, mean)
+        copies = spirv_whole_copies(spv_code)
+        copy_in = [line for line, dst, src in copies if (dst, src) == (parameter, mean)]
+        copy_out = [
+            line for line, dst, src in copies if (dst, src) == (mean, parameter)
+        ]
+        # The threadgroup array still binds by reference, not by copy.
+        spirv_named_variable(spv_code, "local_buffer", storage_class="Workgroup")
+        # Copied in, written through the parameter's own variable, then copied back.
+        assert copy_in and copy_out
+        assert copy_in[0] < copy_out[-1]
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_opencl_pointer_to_local_scalar_lowers_to_inout(self, tmp_path):
+        source = tmp_path / "minmax.cl"
+        source.write_text(
+            """void swapf(float* a, float* b) { float t = *a; *a = *b; *b = t; }
+void minmax(float x, float y, float* lo, float* hi) { *lo = fmin(x, y); *hi = fmax(x, y); }
+__kernel void k(__global const float* x, __global float* y) {
+    uint i = get_global_id(0);
+    float lo, hi;
+    minmax(x[2u * i], x[2u * i + 1u], &lo, &hi);
+    swapf(&lo, &hi);
+    y[2u * i] = lo; y[2u * i + 1u] = hi;
+}
+"""
+        )
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        copies = spirv_whole_copies(spv_code)
+        for name in ("lo", "hi"):
+            variable = spirv_named_variable(spv_code, name, storage_class="Function")
+            parameters = spirv_value_result_temporaries(spv_code, variable)
+            # Each helper takes its own copy of the variable and copies it back.
+            assert any(
+                (dst, src) == (parameter, variable)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+            assert any(
+                (dst, src) == (variable, parameter)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_cuda_pointer_to_local_scalar_lowers_to_inout(self, tmp_path):
+        source = tmp_path / "minmax.cu"
+        source.write_text(
+            """__device__ void minmax(float x, float y, float* lo, float* hi) { *lo = fminf(x, y); *hi = fmaxf(x, y); }
+__global__ void k(const float* x, float* y) {
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    float lo, hi;
+    minmax(x[2u * i], x[2u * i + 1u], &lo, &hi);
+    y[2u * i] = lo; y[2u * i + 1u] = hi;
+}
+"""
+        )
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        copies = spirv_whole_copies(spv_code)
+        for name in ("lo", "hi"):
+            variable = spirv_named_variable(spv_code, name, storage_class="Function")
+            parameters = spirv_value_result_temporaries(spv_code, variable)
+            # The helper takes its own copy of the variable and copies it back.
+            assert any(
+                (dst, src) == (parameter, variable)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+            assert any(
+                (dst, src) == (variable, parameter)
+                for parameter in parameters
+                for _line, dst, src in copies
+            )
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
     def test_inout_parameter_rejects_non_addressable_argument(self):
         source_code = """
         shader NonAddressableReferenceArgument {
