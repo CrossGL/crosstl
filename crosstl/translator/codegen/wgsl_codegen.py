@@ -2117,6 +2117,10 @@ class WGSLCodeGen(
             return self._common_value_type(
                 *unsigned_bitwise_operand_types(self, expr.left, expr.right)
             )
+        if expr.operator in SHIFT_OPERATORS:
+            # A shift has the type of its left operand, so conversions that
+            # depend on the value's type apply as they do for & (#3720).
+            return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
             return None
         left_type = self.expression_type(expr.left)

@@ -2556,6 +2556,44 @@ def test_wgsl_codegen_converts_mixed_integer_bitwise_operands(tmp_path):
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+def test_wgsl_codegen_converts_shift_results_like_bitwise_results(tmp_path):
+    # A shift has the type of its left operand, so a shift stored in a float
+    # scalar or vector gets the same conversion as & (#3720).
+    shader = """
+    shader Probe {
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer uint* uin;
+            buffer float* fout;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint x = uin[i];
+                float f = x >> 1u;
+                float g = x & 255u;
+                vec2 fv = uvec2(x) >> 1u;
+                vec2 fw = uvec2(x, x) & 255u;
+                float h = x << 2u;
+                fout[i] = f + g + fv.x + fw.y + h;
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "var f: f32 = f32((x >> 1u));" in generated
+    assert "var g: f32 = f32((x & 255u));" in generated
+    assert (
+        "var fv: vec2<f32> = vec2<f32>((vec2<u32>(x) >> vec2<u32>(1u)));" in generated
+    )
+    assert (
+        "var fw: vec2<f32> = vec2<f32>((vec2<u32>(x, x) & vec2<u32>(255u)));"
+        in generated
+    )
+    assert "var h: f32 = f32((x << 2u));" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
 def test_wgsl_codegen_converts_mixed_integer_vector_compound_bitwise(tmp_path):
     shader = """
     shader Probe {
