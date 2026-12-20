@@ -35,6 +35,25 @@ from .generic_function_utils import (
 class CudaFunctionCallMixin:
     """Function call members of ``CudaCodeGen``."""
 
+    def cuda_special_call(self, func_name, raw_args, args):
+        """Render a packed-dot, half-constructor, lambda, wave or mesh-task call, or ``None``."""
+        if not self.is_user_defined_function(func_name):
+            packed_dot = packed_dot_call(func_name, args, CudaLoweringRefused, "CUDA")
+            if packed_dot is not None:
+                return packed_dot
+        half_constructor = self.cuda_half_constructor_expression(
+            func_name, raw_args, args
+        )
+        if half_constructor is not None:
+            return half_constructor
+        if func_name == "lambda":
+            return self.generate_lambda_expression(raw_args)
+        if func_name in CUDA_WAVE_OP_ARITIES:
+            return self.generate_wave_operation(func_name, raw_args, args)
+        if func_name in {"SetMeshOutputCounts", "DispatchMesh"}:
+            return self.generate_mesh_task_call_expression(func_name, raw_args, args)
+        return None
+
     def visit_FunctionCallNode(self, node):
         """Visit function call"""
         function_expr = getattr(node, "function", getattr(node, "name", None))
@@ -82,23 +101,9 @@ class CudaFunctionCallMixin:
 
         args = [self.visit(arg) for arg in raw_args]
 
-        if not self.is_user_defined_function(func_name):
-            packed_dot = packed_dot_call(func_name, args, CudaLoweringRefused, "CUDA")
-            if packed_dot is not None:
-                return packed_dot
-
-        half_constructor = self.cuda_half_constructor_expression(
-            func_name, raw_args, args
-        )
-        if half_constructor is not None:
-            return half_constructor
-
-        if func_name == "lambda":
-            return self.generate_lambda_expression(raw_args)
-        if func_name in CUDA_WAVE_OP_ARITIES:
-            return self.generate_wave_operation(func_name, raw_args, args)
-        if func_name in {"SetMeshOutputCounts", "DispatchMesh"}:
-            return self.generate_mesh_task_call_expression(func_name, raw_args, args)
+        special_call = self.cuda_special_call(func_name, raw_args, args)
+        if special_call is not None:
+            return special_call
 
         is_user_function = self.is_user_defined_function(func_name)
         if not is_user_function:
