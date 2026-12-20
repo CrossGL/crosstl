@@ -337,18 +337,30 @@ class DirectXNumericConversionMixin:
         if declared_components is None:
             return None
 
-        initializer_source_type = self.hlsl_source_expression_type(initializer)
-        if initializer_source_type is None or (
-            self.hlsl_source_type_signature(initializer_source_type)
-            != self.hlsl_source_type_signature(declared_type)
-        ):
-            return None
-
         lowered_type = self.hlsl_fixed_array_return_type_name(declared_type)
-        initializer_value_type = self.expression_result_type(initializer)
-        if self.map_type(initializer_value_type) != self.map_type(lowered_type):
+        if lowered_type is None:
             return None
-        return lowered_type
+        initializer_source_type = self.hlsl_source_expression_type(initializer)
+        if initializer_source_type is not None and (
+            self.hlsl_source_type_signature(initializer_source_type)
+            == self.hlsl_source_type_signature(declared_type)
+        ):
+            initializer_value_type = self.expression_result_type(initializer)
+            if self.map_type(initializer_value_type) == self.map_type(lowered_type):
+                return lowered_type
+            return None
+        # A generic function specialized over the array type reports its type
+        # parameter as the source type, but the specialization returns the
+        # lowered vector or struct, so the local takes that type too (#3728).
+        if isinstance(initializer, FunctionCallNode):
+            initializer_value_type = self.expression_result_type(initializer)
+            if initializer_value_type is not None and (
+                self.hlsl_source_type_signature(initializer_value_type)
+                == self.hlsl_source_type_signature(declared_type)
+                or self.map_type(initializer_value_type) == self.map_type(lowered_type)
+            ):
+                return lowered_type
+        return None
 
     def hlsl_source_variable_declared_type(self, stmt):
         vtype = getattr(stmt, "var_type", None)

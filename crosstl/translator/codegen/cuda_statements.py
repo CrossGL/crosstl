@@ -22,6 +22,7 @@ from .cuda_constant_folding import (
     is_device_variable,
 )
 from .cuda_hip_array_copies import generate_cpp_array_copy
+from .cuda_hip_array_returns import array_returns
 from .for_initializers import join_for_initializer
 from .gpu_device_globals import (
     at_file_scope,
@@ -145,7 +146,9 @@ class CudaStatementMixin:
         if operator == "=":
             target = getattr(node, "target", getattr(node, "left", None))
             value = getattr(node, "value", getattr(node, "right", None))
-            array_copy = generate_cpp_array_copy(self, target, value)
+            array_copy = array_returns(self).assignment_lines(target, value)
+            if array_copy is None:
+                array_copy = generate_cpp_array_copy(self, target, value)
             if array_copy is not None:
                 self.emit_generated_code(array_copy)
                 metadata_assignment = self.format_query_metadata_assignment(node)
@@ -518,7 +521,9 @@ class CudaStatementMixin:
         if node.value:
             if isinstance(node.value, MatchNode):
                 return self.emit_match_expression_return(node.value)
-            value = self.visit(node.value)
+            value = array_returns(self).render_return(node.value)
+            if value is None:
+                value = self.visit(node.value)
             self.emit(f"return {value};")
         else:
             self.emit("return;")
@@ -628,6 +633,7 @@ class CudaStatementMixin:
     def visit_BlockNode(self, node):
         """A nested block keeps its braces: a declaration in it ends with the block (C++17 [basic.scope.block])."""
         saved_types = dict(self.variable_types)
+        saved_array_locals = dict(array_returns(self).locals)
         self.emit("{")
         self.indent_level += 1
         try:
@@ -636,4 +642,6 @@ class CudaStatementMixin:
             self.indent_level -= 1
             self.variable_types.clear()
             self.variable_types.update(saved_types)
+            array_returns(self).locals.clear()
+            array_returns(self).locals.update(saved_array_locals)
         self.emit("}")

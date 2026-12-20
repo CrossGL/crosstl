@@ -6,6 +6,7 @@ from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half_scalar_math import generate_scalar_half_math_call
+from .cuda_hip_array_returns import adjust_call_arguments
 from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
@@ -80,6 +81,7 @@ class CudaFunctionCallMixin:
                 return metal_builtin_call
 
         args = [self.visit(arg) for arg in raw_args]
+        args = adjust_call_arguments(self, func_name, raw_args, args)
 
         half_constructor = self.cuda_half_constructor_expression(
             func_name, raw_args, args

@@ -41,6 +41,7 @@ from .cuda_function_prototypes import (
 )
 from .cuda_gather import CudaGatherMixin
 from .cuda_hip_array_copies import generate_cpp_array_initializer
+from .cuda_hip_array_returns import array_returns, reset_array_returns
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_query_metadata import CudaQueryMetadataMixin
@@ -372,6 +373,7 @@ class CudaCodeGen(
         )
         self.output = []
         self.indent_level = 0
+        reset_array_returns(self)
         self.validate_supported_stage_types(ast_node)
         self.variable_types = {}
         self.current_function_return_type = None
@@ -535,6 +537,11 @@ class CudaCodeGen(
 
         for struct in module_structs(node, "CUDA"):
             self.visit(struct)
+            self.emit("")
+
+        array_returns(self).collect(node)
+        if array_returns(self).definitions:
+            self.emit_generated_code(array_returns(self).definitions_text())
             self.emit("")
 
         cbuffers = getattr(node, "cbuffers", [])
@@ -714,6 +721,8 @@ class CudaCodeGen(
         saved_structured_buffer_length_parameters = (
             self.current_structured_buffer_length_parameters
         )
+        saved_array_return_locals = array_returns(self).locals
+        array_returns(self).locals = {}
         self.current_function_name = node.name
         self.current_generic_function_substitutions = (
             getattr(node, "_generic_substitutions", {}) or {}
@@ -776,6 +785,10 @@ class CudaCodeGen(
         if is_kernel_entry:
             self.current_function_return_type = "void"
             return_type = "void"
+        else:
+            # C++ cannot return a built-in array; a fixed-size array result is
+            # returned in a generated wrapper struct (#3728).
+            return_type = array_returns(self).return_type_text(node) or return_type
 
         qualifier_str = " ".join(qualifiers)
 
@@ -802,6 +815,7 @@ class CudaCodeGen(
             self.query_metadata_aliases = saved_query_metadata_aliases
             self.current_function_name = saved_current_function_name
             self.current_function_return_type = saved_current_function_return_type
+            array_returns(self).locals = saved_array_return_locals
             self.stage_builtin_aliases = saved_stage_builtin_aliases
             self.stage_builtin_alias_types = saved_stage_builtin_alias_types
             self.current_function_is_kernel_entry = (
@@ -832,6 +846,7 @@ class CudaCodeGen(
         self.query_metadata_aliases = saved_query_metadata_aliases
         self.current_function_name = saved_current_function_name
         self.current_function_return_type = saved_current_function_return_type
+        array_returns(self).locals = saved_array_return_locals
         self.stage_builtin_aliases = saved_stage_builtin_aliases
         self.stage_builtin_alias_types = saved_stage_builtin_alias_types
         self.current_function_is_kernel_entry = saved_current_function_is_kernel_entry
@@ -912,6 +927,11 @@ class CudaCodeGen(
                 qualifier_str += " "
 
             declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
+            wrapper_type = array_returns(self).declaration_type(
+                node, self.type_name_string(var_type), initial_value
+            )
+            if wrapper_type is not None:
+                declaration_type = wrapper_type
             declarator = self.apply_volatile_qualifier_to_declarator(
                 self.format_typed_declarator(declaration_type, node.name), node
             )

@@ -16,6 +16,7 @@ from .cuda_function_prototypes import (
     late_called_functions,
     prototype_of,
 )
+from .cuda_hip_array_returns import array_returns
 from .cuda_shared_memory import helper_shared_variables
 from .cuda_subgroup_inputs import is_subgroup_builtin_input
 from .enum_utils import (
@@ -342,6 +343,10 @@ class HipVisitorMixin:
         self.add_generated_code(
             self.generate_ordered_data_struct_declarations(data_struct_nodes)
         )
+        array_returns(self).collect(node)
+        if array_returns(self).definitions:
+            self.add_generated_code(array_returns(self).definitions_text())
+            self.add_line()
         self.add_generated_code(
             generate_enum_constructor_functions(self, self.struct_payload_enums)
         )
