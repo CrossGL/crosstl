@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 
 from .ast import IdentifierNode
 
@@ -23,14 +24,18 @@ def lower_default_arguments(ast):
         if not function_name:
             continue
         arguments = list(getattr(node, "arguments", getattr(node, "args", [])) or [])
-        target_function = _default_argument_target(
-            functions_by_name.get(function_name, []), len(arguments)
+        target = _default_argument_target(
+            functions_by_name, function_name, len(arguments)
         )
-        if target_function is None:
+        if target is None:
             continue
+        target_function, generic_bindings = target
         parameters = _function_parameters(target_function)
         for parameter in parameters[len(arguments) :]:
-            arguments.append(_clone_default_value(_parameter_default_value(parameter)))
+            default = _clone_default_value(_parameter_default_value(parameter))
+            if generic_bindings:
+                _substitute_generic_names(default, generic_bindings)
+            arguments.append(default)
         if hasattr(node, "arguments"):
             node.arguments = arguments
         node.args = arguments
@@ -124,7 +129,120 @@ def _function_call_name(node):
     return None
 
 
-def _default_argument_target(functions, argument_count):
+def _explicit_generic_call(function_name):
+    """``(definition name, explicit arguments)`` for ``scale<float>(x)``.
+
+    The CrossGL parser keeps an identifier call's explicit generic arguments
+    in the callee name, so the spelled name never matches a definition.
+    Returns ``None`` when the name carries no well-formed ``<...>`` suffix.
+    """
+    text = str(function_name or "").strip()
+    if "<" not in text or not text.endswith(">"):
+        return None
+    base, _, rest = text.partition("<")
+    base = base.strip()
+    if not base:
+        return None
+    depth = 0
+    arguments = []
+    start = 0
+    inner = rest[:-1]
+    for index, character in enumerate(inner):
+        if character in "<([{":
+            depth += 1
+        elif character in ">)]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif character == "," and depth == 0:
+            arguments.append(inner[start:index].strip())
+            start = index + 1
+    if depth != 0:
+        return None
+    arguments.append(inner[start:].strip())
+    if not all(arguments):
+        return None
+    return base, arguments
+
+
+def _substitute_generic_names(value, bindings):
+    """Name the explicit types in a cloned default: ``T(2.0)`` -> ``float(2.0)``.
+
+    A default written against a generic parameter is cloned to the call site,
+    outside the definition where that parameter is declared, so every name
+    the bindings cover must be spelled with the explicit argument instead.
+    """
+    patterns = {
+        name: re.compile(rf"\b{re.escape(name)}\b")
+        for name, replacement in bindings.items()
+        if name != replacement
+    }
+    if not patterns:
+        return
+
+    def substitute(text):
+        for name, pattern in patterns.items():
+            text = pattern.sub(bindings[name], text)
+        return text
+
+    stack = [value]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, dict):
+            stack.extend(node.values())
+            continue
+        if isinstance(node, list):
+            for index, item in enumerate(node):
+                if isinstance(item, str):
+                    node[index] = substitute(item)
+                else:
+                    stack.append(item)
+            continue
+        if isinstance(node, (tuple, set)) or not hasattr(node, "__dict__"):
+            continue
+        for field_name, field_value in vars(node).items():
+            if field_name in {"annotations", "parent", "source_location"}:
+                continue
+            if field_name == "name" and isinstance(field_value, str):
+                setattr(node, field_name, substitute(field_value))
+            else:
+                stack.append(field_value)
+
+
+def _generic_parameter_count(function):
+    return len(getattr(function, "generic_params", None) or [])
+
+
+def _default_argument_target(functions_by_name, function_name, argument_count):
+    explicit = _explicit_generic_call(function_name)
+    explicit_arguments = []
+    if explicit is None:
+        functions = functions_by_name.get(function_name, [])
+    else:
+        base_name, explicit_arguments = explicit
+        explicit_count = len(explicit_arguments)
+        # An explicit generic call binds a generic definition whose leading
+        # parameters the spelled arguments fill; a concrete overload of the
+        # same name never supplies its defaults. Definitions whose generic
+        # parameter count matches exactly win over ones reached only through
+        # a defaulted generic parameter.
+        functions = [
+            function
+            for function in functions_by_name.get(base_name, [])
+            if _generic_parameter_count(function) >= explicit_count
+        ]
+        exact_generic = [
+            function
+            for function in functions
+            if _generic_parameter_count(function) == explicit_count
+        ]
+        if exact_generic:
+            functions = exact_generic
+
     if any(
         len(_function_parameters(function)) == argument_count for function in functions
     ):
@@ -140,7 +258,19 @@ def _default_argument_target(functions, argument_count):
             _parameter_default_value(parameter) is not None for parameter in omitted
         ):
             candidates.append(function)
-    return candidates[0] if len(candidates) == 1 else None
+    if len(candidates) != 1:
+        return None
+    function = candidates[0]
+    generic_names = [
+        getattr(parameter, "name", None)
+        for parameter in getattr(function, "generic_params", None) or []
+    ]
+    bindings = {
+        name: argument
+        for name, argument in zip(generic_names, explicit_arguments)
+        if name
+    }
+    return function, bindings
 
 
 def _function_parameters(function):
