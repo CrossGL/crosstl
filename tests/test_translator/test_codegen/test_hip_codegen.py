@@ -4220,6 +4220,45 @@ class TestHipCodeGen:
         assert "uint4 uvs = cgl_uint4_sign(uv);" in hip_code
         assert " = sign(" not in hip_code
 
+    def test_scalar_sign_evaluates_a_call_or_increment_once_in_hip(self):
+        source_code = """
+        shader TestShader {
+            compute {
+                float next(float x) {
+                    return x - 1.0;
+                }
+
+                void main() {
+                    float a = -2.0;
+                    float fs = sign(next(a));
+                    int i = -1;
+                    int is = sign(i++);
+                    int64_t big = 8589934592;
+                    int64_t bs = sign(big++);
+                    float plain = sign(a);
+                }
+            }
+        }
+        """
+
+        lexer = Lexer(source_code)
+        parser = Parser(lexer.tokens)
+        ast = parser.parse()
+
+        hip_code = HipCodeGen().generate(ast)
+
+        assert "__device__ inline float cgl_float_sign(float value)" in hip_code
+        assert "__device__ inline int cgl_int_sign(int value)" in hip_code
+        assert "__device__ inline int64_t cgl_int64_t_sign(int64_t value)" in hip_code
+        assert "float fs = cgl_float_sign(next(a));" in hip_code
+        assert "int is = cgl_int_sign(i++);" in hip_code
+        assert "int64_t bs = cgl_int64_t_sign(big++);" in hip_code
+        assert hip_code.count("next(a)") == 1
+        assert (
+            "float plain = ((a) > 0.0f ? 1.0f : "
+            "((a) < 0.0f ? -1.0f : 0.0f));" in hip_code
+        )
+
     def test_vector_min_max_expands_hip_components(self):
         source_code = """
         shader TestShader {
