@@ -1,5 +1,6 @@
 """The REST calls and the command line."""
 
+import argparse
 import json
 
 import pytest
@@ -97,14 +98,20 @@ def test_each_action_becomes_the_calls_it_names():
     ]
 
 
-def test_a_read_is_tried_again_after_a_server_error_and_a_write_is_not(monkeypatch):
+@pytest.mark.parametrize(
+    "message",
+    ["gh: Server Error (HTTP 502)", "stream error: stream ID 1; CANCEL; received"],
+)
+def test_a_read_is_tried_again_after_a_server_error_and_a_write_is_not(
+    monkeypatch, message
+):
     monkeypatch.setattr(client, "RETRIES", (0, 0))
     answers = []
 
     def answer(self, method, path, payload=None):
         answers.append(method)
         if len(answers) < 3:
-            raise GitHubError("gh api GET x: gh: Server Error (HTTP 502)")
+            raise GitHubError(f"gh api GET x: {message}")
         return []
 
     monkeypatch.setattr(client.CoverageGitHub, "_api", answer)
@@ -121,10 +128,43 @@ def test_jobs_are_read_past_the_first_page():
     class Paged(FakeGitHub):
         def _api(self, method, path, payload=None):
             page = int(path.rsplit("=", 1)[1])
-            jobs = [{"id": page}] * (100 if page == 1 else 20)
+            jobs = [{"id": page}] * (50 if page < 3 else 20)
             return {"total_count": 120, "jobs": jobs}
 
     assert len(Paged().jobs(1)) == 120
+
+
+def test_a_workflow_that_cannot_be_read_does_not_stop_the_others(
+    monkeypatch, tmp_path, capsys
+):
+    folder = tmp_path / ".github/workflows"
+    folder.mkdir(parents=True)
+    for name in ("broken", "nightly"):
+        (folder / f"{name}.yml").write_text(
+            f"name: {name}\non:\n  schedule:\n    - cron: '0 0 * * *'\n"
+        )
+    monkeypatch.chdir(tmp_path)
+
+    class Runs(FakeGitHub):
+        def scheduled_runs(self, workflow, count):
+            if workflow == "broken.yml":
+                raise GitHubError("no answer")
+            return [{"id": n, "conclusion": "failure"} for n in range(2)]
+
+        def jobs(self, run):
+            return [{"name": "Parity", "conclusion": "failure"}]
+
+    args = argparse.Namespace(
+        coverage="",
+        corpus="",
+        conformance=False,
+        fuzz="",
+        runs=True,
+        repository="o/r",
+    )
+    (scan,) = cli._scans(args, Runs({}))
+    assert [found.key.split("/")[1] for found in scan.findings] == ["nightly"]
+    assert "::warning::broken.yml was not checked: no answer" in capsys.readouterr().out
 
 
 def test_nothing_is_written_without_apply(monkeypatch, tmp_path, capsys):

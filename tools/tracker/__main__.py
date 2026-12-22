@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 from tools.coverage.github import GitHubError
@@ -33,14 +34,14 @@ def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
     if args.fuzz:
         found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
     if args.runs:
-        workflows = runs.scheduled(Path(".github/workflows"))
-        try:
-            found += runs.scan(
-                workflows, github.scheduled_runs, github.jobs, args.repository
-            )
-        except GitHubError as error:
-            # The other sources do not depend on these answers.
-            print(f"::warning::the scheduled runs were not checked: {error}")
+        for workflow in runs.scheduled(Path(".github/workflows")):
+            try:
+                found += runs.scan(
+                    [workflow], github.scheduled_runs, github.jobs, args.repository
+                )
+            except GitHubError as error:
+                # Nothing else depends on these answers, and the next run asks again.
+                print(f"::warning::{workflow.name} was not checked: {error}")
     return found
 
 
@@ -49,8 +50,11 @@ def _file(args: argparse.Namespace) -> int:
     scans = _scans(args, github)
     if args.show:
         return _show(scans, args.show)
+    counts: Counter[str] = Counter()
     for scan in scans:
-        print(f"{scan.name}: {len(scan.findings)} findings")
+        counts[scan.name] += len(scan.findings)
+    for name, count in counts.items():
+        print(f"{name}: {count} findings")
     actions = engine.reconcile(scans, github, new=args.new, apply=args.apply)
     print(f"{len(actions)} changes{'' if args.apply else ' planned'}")
     return 0

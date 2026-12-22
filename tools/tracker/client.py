@@ -14,7 +14,9 @@ from .model import LABEL, Action, Issue, key_of
 LABELS = (LABEL, "coverage", "epic")
 # A read that fails in GitHub or on the way there is tried again after each of these waits, in seconds.
 RETRIES = (2, 10, 30)
-_TRANSIENT = re.compile(r"HTTP 5\d\d|connection reset|timeout|EOF", re.IGNORECASE)
+_TRANSIENT = re.compile(
+    r"HTTP 5\d\d|connection reset|stream error|timeout|EOF", re.IGNORECASE
+)
 
 
 def issue_from(item: dict) -> Issue:
@@ -182,17 +184,15 @@ class GitHub(CoverageGitHub):
         return found["workflow_runs"]
 
     def jobs(self, run: int) -> list[dict]:
-        found = self._api(
-            "GET", f"actions/runs/{run}/jobs?filter=latest&per_page=100&page=1"
-        )
-        jobs = found["jobs"]
-        page = 2
-        while len(jobs) < found["total_count"]:
-            batch = self._api(
-                "GET", f"actions/runs/{run}/jobs?filter=latest&per_page=100&page={page}"
-            )["jobs"]
-            if not batch:
-                break
-            jobs += batch
+        """The jobs of a run. A hundred jobs with their steps are over a megabyte, so the pages are smaller."""
+        jobs: list[dict] = []
+        page = 1
+        while True:
+            found = self._api(
+                "GET",
+                f"actions/runs/{run}/jobs?filter=latest&per_page=50&page={page}",
+            )
+            jobs += found["jobs"]
+            if not found["jobs"] or len(jobs) >= found["total_count"]:
+                return jobs
             page += 1
-        return jobs
