@@ -152,24 +152,24 @@ def plan(
             )
         elif finding.file:
             waiting += 1
-    for scan in scans:
-        for issue in sorted(managed.values(), key=lambda i: i.number):
-            if (
-                issue.state == "open"
-                and issue.key not in wanted
-                and scan.owns(issue.key)
-                and not items_of(issue.body) & scan.unmeasured
-            ):
-                actions.append(
-                    Action(
-                        "close",
-                        issue.key,
-                        issue.number,
-                        issue.title,
-                        comment=scan.fixed,
-                        reason="completed",
-                    )
+    for issue in sorted(managed.values(), key=lambda i: i.number):
+        if issue.state != "open" or issue.key in wanted:
+            continue
+        owners = [scan for scan in scans if scan.owns(issue.key)]
+        # Every scan that could have found it again must have looked, and one comment is enough.
+        if owners and not any(
+            items_of(issue.body) & scan.unmeasured for scan in owners
+        ):
+            actions.append(
+                Action(
+                    "close",
+                    issue.key,
+                    issue.number,
+                    issue.title,
+                    comment=owners[0].fixed,
+                    reason="completed",
                 )
+            )
     return actions, waiting
 
 

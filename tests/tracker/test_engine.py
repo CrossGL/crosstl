@@ -121,6 +121,14 @@ def test_an_issue_whose_finding_is_gone_is_closed_only_when_its_source_measured_
     assert engine.plan([unsure], issues)[0] == []
 
 
+def test_an_issue_of_two_sources_is_closed_once_and_only_when_both_measured_it():
+    issues = [issue_for(finding("a/gone"), 2)]
+    sure, unsure = scan(), scan(unmeasured=frozenset({"a/gone#item"}))
+    (action,) = engine.plan([sure, sure], issues)[0]
+    assert (action.kind, action.number) == ("close", 2)
+    assert engine.plan([sure, unsure], issues)[0] == []
+
+
 def test_ownership_is_by_whole_key_or_prefix_with_a_slash():
     owner = scan(owned=("matrix/gles", "matrix/gles/"))
     assert owner.owns("matrix/gles")
