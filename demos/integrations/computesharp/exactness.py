@@ -13,7 +13,7 @@ artifact of a run, using the same compile options as the runtime:
   instruction with a contraction or reassociation flag.
 - OpenGL: the driver compiles each artifact through the native backend
   library with ``MESA_GLSL=dump``. Mesa prints the NIR it compiles, marking
-  exact instructions with ``!``; every floating-point add, multiply,
+  exact instructions with ``!`` or ``// exact``; every floating-point add, multiply,
   multiply-add, interpolation and dot product must be exact, which keeps the
   driver from fusing or reassociating it.
 
@@ -54,7 +54,10 @@ METAL_FLOAT_INSTRUCTION = re.compile(
     r"= (fadd|fsub|fmul|fdiv|fneg)((?: [a-z]+)*) (?:half|float|double|<)"
 )
 METAL_CONTRACTING_FLAGS = {"contract", "fast", "reassoc"}
-NIR_INSTRUCTION = re.compile(r"^\s*\d+(?:x\d+)?\s+%\d+ = (\w+)(!?) ")
+# Mesa marks an exact operation as in `fadd! %1, %2`, and since 26.1 as in `fadd %1, %2 // exact`.
+NIR_INSTRUCTION = re.compile(
+    r"^\s*\d+(?:x\d+)?\s+%\d+ = (\w+)(?:(!) | .*(// exact\b)| )"
+)
 NIR_FLOAT_ARITHMETIC = {
     "fadd",
     "fsub",
@@ -117,7 +120,7 @@ def analyze_nir(text: str) -> dict[str, int]:
         if match is None or match.group(1) not in NIR_FLOAT_ARITHMETIC:
             continue
         counts["floatOperations"] += 1
-        if not match.group(2):
+        if not (match.group(2) or match.group(3)):
             counts["contractible"] += 1
     return {
         "floatOperations": counts["floatOperations"],
