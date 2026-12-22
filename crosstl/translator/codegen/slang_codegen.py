@@ -632,10 +632,12 @@ class SlangCodeGen(
                 )
             )
             # A generic call deduces its arguments' types before the globals are declared, so it reads the
-            # written types of the value, texture and buffer globals (``outp[i]`` of a structured buffer).
+            # written types of the value, texture and buffer globals (``outp[i]`` of a structured buffer),
+            # including the ones a stage declares.
             generic_global_types = metal_generic_global_types(
-                self, getattr(ast, "global_variables", None)
+                self, self.collect_slang_resource_declaration_nodes(ast)
             )
+            generic_global_types.update(self.slang_generic_storage_buffer_types(ast))
             generic_global_types.update(
                 collect_constant_and_cbuffer_member_types(
                     self, ast, type_renderer=self.convert_type_node_to_string
