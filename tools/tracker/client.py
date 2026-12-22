@@ -1,0 +1,198 @@
+"""The GitHub REST calls the tracker needs, through the ``gh`` command line."""
+
+from __future__ import annotations
+
+import re
+import time
+from urllib.parse import quote
+
+from tools.coverage.github import GitHub as CoverageGitHub
+from tools.coverage.github import GitHubError
+
+from .model import LABEL, Action, Issue, key_of
+
+LABELS = (LABEL, "coverage", "epic")
+# A read that fails in GitHub or on the way there is tried again after each of these waits, in seconds.
+RETRIES = (2, 10, 30)
+_TRANSIENT = re.compile(
+    r"HTTP 5\d\d|connection reset|stream error|timeout|EOF", re.IGNORECASE
+)
+
+
+def issue_from(item: dict) -> Issue:
+    return Issue(
+        item["number"],
+        key_of(item.get("body")),
+        item["state"],
+        item["title"],
+        item.get("body") or "",
+        tuple(label["name"] for label in item["labels"]),
+        item.get("state_reason") or "" if item["state"] == "closed" else "",
+        item["id"],
+        (item.get("milestone") or {}).get("title", ""),
+        bool(item.get("parent_issue_url")),
+        (item.get("sub_issues_summary") or {}).get("total", 0),
+    )
+
+
+class GitHub(CoverageGitHub):
+    def __init__(self, repository: str):
+        super().__init__(repository)
+        self._milestones: dict[str, int] | None = None
+
+    def _api(self, method: str, path: str, payload: dict | None = None):
+        for wait in RETRIES if method == "GET" else ():
+            try:
+                return super()._api(method, path, payload)
+            except GitHubError as error:
+                if not _TRANSIENT.search(str(error)):
+                    raise
+                time.sleep(wait)
+        return super()._api(method, path, payload)
+
+    def pages(self, path: str, limit: int = 0) -> list[dict]:
+        """Every item of a list endpoint, or those of its first ``limit`` pages."""
+        items: list[dict] = []
+        page = 1
+        while True:
+            joiner = "&" if "?" in path else "?"
+            batch = self._api("GET", f"{path}{joiner}per_page=100&page={page}")
+            items += batch
+            if len(batch) < 100 or page == limit:
+                return items
+            page += 1
+
+    def managed(self) -> list[Issue]:
+        """Every issue with a marker, open or closed.
+
+        GitHub's list filtered by label can miss an issue for some time after its creation, so the newest issues are
+        read without a filter as well.
+        """
+        found: dict[int, Issue] = {}
+        batches = [self.pages(f"issues?state=all&labels={name}") for name in LABELS]
+        batches.append(self.pages("issues?state=all&sort=created&direction=desc", 2))
+        for item in (item for batch in batches for item in batch):
+            if "pull_request" not in item and key_of(item.get("body")):
+                found[item["number"]] = issue_from(item)
+        return list(found.values())
+
+    def open_issues(self) -> list[Issue]:
+        return [
+            issue_from(item)
+            for item in self.pages("issues?state=open")
+            if "pull_request" not in item
+        ]
+
+    def milestones(self) -> dict[str, int]:
+        if self._milestones is None:
+            self._milestones = {
+                item["title"]: item["number"]
+                for item in self.pages("milestones?state=all")
+            }
+        return self._milestones
+
+    def set_milestone(self, title: str, description: str) -> None:
+        """Create the milestone, or give the existing one this description."""
+        number = self.milestones().get(title)
+        payload = {"title": title, "description": description}
+        if number is None:
+            created = self._api("POST", "milestones", payload)
+            self.milestones()[title] = created["number"]
+        else:
+            self._api("PATCH", f"milestones/{number}", payload)
+
+    def apply(self, action: Action) -> tuple[int, int]:
+        """Carry out ``action``; returns the issue's number and database id."""
+        fields: dict = {}
+        if action.milestone:
+            number = self.milestones().get(action.milestone)
+            if number is not None:
+                fields["milestone"] = number
+        if action.kind == "create":
+            created = self._api(
+                "POST",
+                "issues",
+                {
+                    "title": action.title,
+                    "body": action.body,
+                    "labels": list(action.labels),
+                    **fields,
+                },
+            )
+            return created["number"], created["id"]
+        if action.comment:
+            self._api(
+                "POST",
+                f"issues/{action.number}/comments",
+                {"body": action.comment},
+            )
+        if action.kind == "close":
+            fields |= {"state": "closed", "state_reason": action.reason}
+        elif action.kind == "reopen":
+            fields["state"] = "open"
+        if action.kind in ("edit", "reopen"):
+            if action.title:
+                fields["title"] = action.title
+            if action.body:
+                fields["body"] = action.body
+        if fields:
+            self._api("PATCH", f"issues/{action.number}", fields)
+        if action.labels:
+            self._api(
+                "POST",
+                f"issues/{action.number}/labels",
+                {"labels": list(action.labels)},
+            )
+        return action.number, 0
+
+    def place(self, number: int, milestone: str) -> None:
+        self._api(
+            "PATCH", f"issues/{number}", {"milestone": self.milestones()[milestone]}
+        )
+
+    def add_labels(self, number: int, names: list[str]) -> None:
+        self._api("POST", f"issues/{number}/labels", {"labels": names})
+
+    def remove_label(self, number: int, name: str) -> None:
+        self._api("DELETE", f"issues/{number}/labels/{quote(name, safe='')}")
+
+    def issue(self, number: int) -> dict:
+        return self._api("GET", f"issues/{number}")
+
+    def assign(self, number: int, login: str) -> None:
+        self._api("POST", f"issues/{number}/assignees", {"assignees": [login]})
+
+    def unassign(self, number: int, login: str) -> None:
+        self._api("DELETE", f"issues/{number}/assignees", {"assignees": [login]})
+
+    def comment(self, number: int, body: str) -> None:
+        self._api("POST", f"issues/{number}/comments", {"body": body})
+
+    def react(self, comment: int, content: str) -> None:
+        self._api("POST", f"issues/comments/{comment}/reactions", {"content": content})
+
+    def link(self, parent: int, child: int) -> None:
+        """Make the issue with database id ``child`` a sub-issue of issue ``parent``."""
+        self._api("POST", f"issues/{parent}/sub_issues", {"sub_issue_id": child})
+
+    def scheduled_runs(self, workflow: str, count: int) -> list[dict]:
+        """The newest completed scheduled runs of ``workflow`` on main."""
+        found = self._api(
+            "GET",
+            f"actions/workflows/{workflow}/runs?event=schedule&branch=main&status=completed&per_page={count}",
+        )
+        return found["workflow_runs"]
+
+    def jobs(self, run: int) -> list[dict]:
+        """The jobs of a run. A hundred jobs with their steps are over a megabyte, so the pages are smaller."""
+        jobs: list[dict] = []
+        page = 1
+        while True:
+            found = self._api(
+                "GET",
+                f"actions/runs/{run}/jobs?filter=latest&per_page=50&page={page}",
+            )
+            jobs += found["jobs"]
+            if not found["jobs"] or len(jobs) >= found["total_count"]:
+                return jobs
+            page += 1
