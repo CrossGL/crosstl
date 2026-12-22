@@ -1,0 +1,135 @@
+"""The ``python -m tools.tracker`` command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from tools.coverage.github import GitHubError
+
+from . import engine, organise, roadmap, triage
+from .client import GitHub
+from .model import Scan
+from .sources import conformance, corpus, coverage, fuzz, runs
+
+
+def _scans(args: argparse.Namespace, github: GitHub) -> list[Scan]:
+    found: list[Scan] = []
+    if args.coverage:
+        from tools.coverage import report
+
+        found += coverage.scan(report.load(args.coverage), args.repository)
+    if args.corpus:
+        manifest = json.loads(corpus.MANIFEST.read_text(encoding="utf-8"))
+        found += corpus.scan(
+            corpus.read(args.corpus), manifest, args.repository, args.corpus_commit
+        )
+    if args.conformance:
+        boards = conformance.read(sorted(conformance.SCOREBOARDS.glob("ci-*.json")))
+        found += conformance.scan(boards, args.repository)
+    if args.fuzz:
+        found += fuzz.scan(*fuzz.read(args.fuzz), args.repository)
+    if args.runs:
+        workflows = runs.scheduled(Path(".github/workflows"))
+        try:
+            found += runs.scan(
+                workflows, github.scheduled_runs, github.jobs, args.repository
+            )
+        except GitHubError as error:
+            # The other sources do not depend on these answers.
+            print(f"::warning::the scheduled runs were not checked: {error}")
+    return found
+
+
+def _file(args: argparse.Namespace) -> int:
+    github = GitHub(args.repository)
+    scans = _scans(args, github)
+    if args.show:
+        return _show(scans, args.show)
+    for scan in scans:
+        print(f"{scan.name}: {len(scan.findings)} findings")
+    actions = engine.reconcile(scans, github, new=args.new, apply=args.apply)
+    print(f"{len(actions)} changes{'' if args.apply else ' planned'}")
+    return 0
+
+
+def _show(scans: list[Scan], prefix: str) -> int:
+    """Print the findings whose key starts with ``prefix``, as the issues they would be."""
+    for scan in scans:
+        for finding in scan.findings:
+            if finding.key.startswith(prefix):
+                print(f"# {finding.title}\n\nlabels: {', '.join(finding.labels)}")
+                print(f"parent: {finding.parent}\nmilestone: {finding.milestone}\n")
+                print(finding.body)
+    return 0
+
+
+def _organise(args: argparse.Namespace) -> int:
+    changes = organise.organise(
+        GitHub(args.repository), roadmap.load(), apply=args.apply
+    )
+    print(f"{changes} changes{'' if args.apply else ' planned'}")
+    return 0
+
+
+def _triage(args: argparse.Namespace) -> int:
+    print(f"labels added: {triage.label(GitHub(args.repository), args.issue)}")
+    return 0
+
+
+def _claim(args: argparse.Namespace) -> int:
+    # The comment comes through the environment, so no shell reads it.
+    body = os.environ.get("COMMENT_BODY", "")
+    github = GitHub(args.repository)
+    print(triage.claim(github, args.issue, args.login, args.comment, body))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m tools.tracker",
+        description="Keep one GitHub issue open for each measured gap.",
+    )
+    parser.add_argument("--repository", default="CrossGL/crosstl")
+    commands = parser.add_subparsers(required=True)
+
+    file = commands.add_parser("file", help="file, update and close issues for gaps")
+    file.add_argument("--coverage", type=Path, help="a merged coverage.json")
+    file.add_argument(
+        "--corpus", type=Path, nargs="+", help="results.jsonl files of corpus runs"
+    )
+    file.add_argument("--corpus-commit", default="", help="the commit they measured")
+    file.add_argument(
+        "--conformance", action="store_true", help="read the committed scoreboards"
+    )
+    file.add_argument("--fuzz", type=Path, help="the output folder of a fuzz campaign")
+    file.add_argument("--runs", action="store_true", help="check the scheduled runs")
+    file.add_argument("--new", type=int, default=engine.NEW_ISSUES, metavar="N")
+    file.add_argument("--show", metavar="KEY", help="print findings instead")
+    file.set_defaults(run=_file)
+
+    place = commands.add_parser("organise", help="apply .github/roadmap.yml")
+    place.set_defaults(run=_organise)
+    for command in (file, place):
+        command.add_argument(
+            "--apply", action="store_true", help="make the changes, not only print them"
+        )
+
+    label = commands.add_parser("triage", help="label a new issue from its form")
+    label.set_defaults(run=_triage)
+    claim = commands.add_parser("claim", help="handle a /take or /drop comment")
+    claim.add_argument("--login", required=True)
+    claim.add_argument("--comment", type=int, required=True)
+    claim.set_defaults(run=_claim)
+    for command in (label, claim):
+        command.add_argument("--issue", type=int, required=True)
+
+    args = parser.parse_args(argv)
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

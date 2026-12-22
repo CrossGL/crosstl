@@ -13,9 +13,15 @@
 - name: bug
   color: d73a4a
   description: Wrong output, a crash or a regression
+- name: regression
+  color: d73a4a
+  description: Worked in an earlier release or commit
 - name: enhancement
   color: a2eeef
   description: New feature or improvement
+- name: performance
+  color: a2eeef
+  description: Translation time, memory, or the size and speed of the output
 - name: question
   color: d876e3
   description: Usage question; prefer Discussions
@@ -25,6 +31,35 @@
 - name: help wanted
   color: 008672
   description: Maintainers would welcome a contribution
+- name: needs triage
+  color: fbca04
+  description: Not sorted by a maintainer yet; removed once it has a priority
+- name: blocked
+  color: fbca04
+  description: Waits for another issue, a tool or an upstream fix
+- name: limitation
+  color: cfd3d7
+  description: The target cannot express this; the tracker does not reopen it
+
+# A person can change the priority and effort of any issue. The tracker sets them once, when it files one.
+- name: priority:high
+  color: b60205
+  description: Wrong output without a warning, or many features or programs at once
+- name: priority:medium
+  color: e99695
+  description: Several features or a program people are likely to meet
+- name: priority:low
+  color: f9d0c4
+  description: One feature or an unusual program
+- name: effort:small
+  color: c2e0c6
+  description: An hour or two once CrossTL is set up; usually one file and its test
+- name: effort:medium
+  color: bfdadc
+  description: A day or so; a self-contained change to an importer or a generator
+- name: effort:large
+  color: bfd4f2
+  description: Several pull requests, or a design to agree on first
 
 - name: backend:glsl
   color: c5def5
@@ -186,15 +221,30 @@
     - ".github/*.md"
     - ".github/issue_template/*"
 
+- name: epic
+  color: 3e4b9e
+  description: Collects the issues of one part of the roadmap (.github/roadmap.yml)
+- name: automated
+  color: 0e8a16
+  description: Filed and kept up to date by the issue tracker workflow
 - name: coverage
   color: 0e8a16
   description: Managed by the coverage workflow; edits are overwritten
+- name: corpus
+  color: 0e8a16
+  description: Found by translating programs from public projects
+- name: conformance
+  color: 0e8a16
+  description: Found by running a program before and after translation
+- name: fuzz
+  color: 0e8a16
+  description: Found by fuzzing the importers
+- name: ci-failure
+  color: 0e8a16
+  description: A scheduled check that keeps failing on main
 - name: stale
   color: 808080
   description: No activity for a long time
-- name: Amazon Q development agent
-  color: ff9900
-  description: Amazon Q Developer implements this issue and opens a pull request
 - name: dependencies
   color: 0366d6
   description: Dependency updates

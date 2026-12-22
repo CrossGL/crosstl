@@ -14,7 +14,9 @@ from tools.labels import Change, GitHub, Label, load, plan
 ROOT = Path(__file__).resolve().parents[1]
 TAXONOMY = {
     "bug",
+    "regression",
     "enhancement",
+    "performance",
     "question",
     "good first issue",
     "help wanted",
@@ -32,13 +34,25 @@ TAXONOMY = {
             "slang",
             "rust",
             "mojo",
+            "opencl",
             "crossgl",
         )
     ),
     "direction:input",
     "direction:output",
     *(f"area:{name}" for name in ("frontend", "codegen", "runtime", "ci", "docs")),
+    *(f"priority:{level}" for level in ("high", "medium", "low")),
+    *(f"effort:{size}" for size in ("small", "medium", "large")),
+    "needs triage",
+    "blocked",
+    "limitation",
+    "epic",
+    "automated",
     "coverage",
+    "corpus",
+    "conformance",
+    "fuzz",
+    "ci-failure",
     "stale",
 }
 
@@ -56,7 +70,7 @@ def _many(count=labels.MINIMUM):
 def test_the_label_file_defines_the_taxonomy_and_little_else():
     names = {label.name for label in load()}
     assert TAXONOMY <= names
-    assert len(names) <= 30
+    assert len(names) <= len(TAXONOMY) + 3
 
 
 def test_labels_that_workflows_and_dependabot_apply_are_defined():
