@@ -16,8 +16,8 @@ element type unchanged, so a translated program read and wrote other bytes than 
   vector to 16 bytes and a two-component one to 8, size a ``vec3`` 12 bytes and align a struct to its widest member
   (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes.
 
-:func:`legalize_structured_layouts` rewrites, for OpenGL and SPIR-V (std430) and for HLSL (structured-buffer
-rules), every marked buffer whose element type the target lays out differently into a buffer of ``uint`` words,
+:func:`legalize_structured_layouts` rewrites, for OpenGL and SPIR-V (std430) and for HLSL and Slang
+(structured-buffer rules), every marked buffer whose element type the target lays out differently into a buffer of ``uint`` words,
 and every access to it into word accesses at the declared offsets:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
@@ -66,7 +66,9 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | HLSL_TARGETS
+# Slang declares HLSL's structured buffers and keeps their element layout.
+_HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
+TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | _HLSL_RULE_TARGETS
 # ``@buffer_layout`` values this pass reproduces, and the rules they name.
 _SOURCE_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
 _RULE_NAMES = {
@@ -1343,7 +1345,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if found is None:
         return None
     slot, var_type, element_type, source = found
-    target_rules = "hlsl" if target in HLSL_TARGETS else "std430"
+    target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
     if source == target_rules:
         return None
     kind = "buffer parameter" if inline else "structured buffer"
