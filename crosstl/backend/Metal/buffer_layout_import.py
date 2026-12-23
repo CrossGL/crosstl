@@ -27,10 +27,11 @@ source spelling and compares it with the HLSL structured, std430 and natural MSL
 * any other packed element (an array of packed vectors that is not a struct member) is refused, because no
   CrossGL buffer layout reproduces it.
 
-A ``constant T&`` stage-entry parameter whose ``T`` holds packed vector members that move the members after them
-is marked ``metal`` by :meth:`MetalBufferLayoutImport.metal_constant_reference_layout`: std140 and HLSL constant
-packing have no packed vector, so the other targets bind it as a constant buffer in MSL's layout. Other constant
-references keep the target's constant-buffer layout, which the project reflection reports to the host.
+A ``constant T&`` stage-entry parameter whose ``T`` has a member at another byte under std140 or HLSL constant
+packing than under MSL is marked ``metal`` by :meth:`MetalBufferLayoutImport.metal_constant_reference_layout`, so the
+other targets bind it as a constant buffer in MSL's layout. A ``float`` after a ``float3`` is at byte 16 in MSL and at
+12 in both of them, and neither has a packed vector. Other constant references are laid out alike everywhere. A
+project translation marks only the packed ones, since its reflection reports the target's own layout to the host.
 
 A struct member stored as a packed vector keeps that storage: :meth:`MetalBufferLayoutImport.metal_packed_member`
 finds the members CrossGL spells ``@ packed vec3`` (see :mod:`crosstl.translator.codegen.buffer_member_layout`), so
@@ -91,7 +92,7 @@ def _round(value, alignment):
 
 def _vector(size, lanes, packed, rules):
     offsets = tuple(size * lane for lane in range(lanes))
-    if rules == "hlsl" or lanes == 1 or packed and rules == "metal":
+    if rules in ("hlsl", "cbuffer") or lanes == 1 or packed and rules == "metal":
         return size * lanes, size, offsets
     if rules == "metal":
         extent = size * (4 if lanes == 3 else lanes)
@@ -102,8 +103,11 @@ def _vector(size, lanes, packed, rules):
 def _place(node, rules):
     """``(size, alignment, offsets)`` of ``node`` under ``rules``; ``offsets`` lists every scalar component.
 
-    Matrices are columns of ``lanes`` rows, the column-major storage CrossGL gives every target.
+    Matrices are columns of ``lanes`` rows, the column-major storage CrossGL gives every target. ``std140`` and
+    ``cbuffer`` (HLSL constant packing) start every matrix, array element and struct at a multiple of 16 bytes. The
+    size of such a value under ``cbuffer`` leaves out the padding at its end, which the next member may use.
     """
+    registers = 16 if rules in ("std140", "cbuffer") else 1
     size = 4 if node.scalar == "bool" and rules != "metal" else node.size
     if node.form == "scalar":
         return size, size, (0,)
@@ -111,9 +115,10 @@ def _place(node, rules):
         return _vector(size, node.lanes, node.packed, rules)
     if node.form == "matrix":
         column, alignment, offsets = _vector(size, node.lanes, False, rules)
+        alignment = _round(alignment, registers)
         stride = _round(column, alignment)
         return (
-            stride * node.columns,
+            stride * node.columns - (stride - column if rules == "cbuffer" else 0),
             alignment,
             tuple(
                 index * stride + offset
@@ -123,24 +128,30 @@ def _place(node, rules):
         )
     if node.form == "array":
         element_size, alignment, element_offsets = _place(node.element, rules)
+        alignment = _round(alignment, registers)
         stride = _round(element_size, alignment)
         offsets = tuple(
             index * stride + offset
             for index in range(node.count)
             for offset in element_offsets
         )
-        return stride * node.count, alignment, offsets
+        padding = stride - element_size if rules == "cbuffer" else 0
+        return stride * node.count - padding, alignment, offsets
     if node.form == "struct":
         offset, alignment, offsets = 0, 1, []
         for member in node.members:
             member_size, member_alignment, member_offsets = _place(member, rules)
             offset = _round(offset, member_alignment)
+            if rules == "cbuffer" and offset % 16 + member_size > 16:
+                offset = _round(offset, 16)  # a vector does not straddle a register
             offsets.extend(offset + inner for inner in member_offsets)
             offset += member_size
             alignment = max(alignment, member_alignment)
         if rules == "metal":
             alignment = max(alignment, node.alignment)
-        return _round(offset, alignment), alignment, tuple(offsets)
+        alignment = _round(alignment, registers)
+        size = offset if rules == "cbuffer" else _round(offset, alignment)
+        return size, alignment, tuple(offsets)
     raise _Unknown(node.form)
 
 
@@ -232,12 +243,13 @@ class MetalBufferLayoutImport:
         return None
 
     def metal_constant_reference_layout(self, parameter, context):
-        """``"metal"`` for a ``constant T&`` stage-entry parameter whose ``T`` holds packed vector members that move
-        other members, else ``None``.
+        """``"metal"`` for a ``constant T&`` stage-entry parameter whose struct ``T`` has a member that std140 or HLSL
+        constant packing puts at another byte than MSL, else ``None``.
 
-        The other targets bind a constant reference as a std140 block or an HLSL constant buffer and report that
-        layout to the host, which then writes the members where the target reads them. Neither rule set has a
-        packed vector, so a ``T`` whose packed members move the members after them keeps its MSL layout instead.
+        The other targets bind a constant reference as a std140 block or an HLSL constant buffer. The host wrote one
+        ``T`` in MSL's layout, so only the member offsets count, not the padding after the last member. A project
+        reports the target's layout to the host instead (``keep_target_constant_layouts``), and there only packed
+        members need the mark.
         """
         qualifiers = set(self.effective_declaration_qualifiers(parameter))
         if "constant" not in qualifiers:
@@ -254,10 +266,14 @@ class MetalBufferLayoutImport:
                     f"{context}: the layout of the packed constant type {raw[:-1].strip()} cannot be determined"
                 )
             return None
-        if node.form != "struct" or not any(part.packed for part in _walk(node)):
+        if node.form != "struct":
             return None
         metal = _layout(node, "metal")
-        if metal == _layout(_plain(node), "metal"):
+        # Neither rule set has a packed vector, so packed members that move other members always need the mark.
+        if metal == _layout(_plain(node), "metal") and (
+            self.keep_target_constant_layouts
+            or metal[1] == _layout(node, "std140")[1] == _layout(node, "cbuffer")[1]
+        ):
             return None
         if metal == _layout(_crossgl(node), "metal"):
             return METAL
