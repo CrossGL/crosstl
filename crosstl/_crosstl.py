@@ -259,7 +259,9 @@ def _target_program(
     defines,
     source_options,
     entry_point,
+    entry_points=None,
 ):
+    """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``."""
     file_path = os.fspath(file_path)
     if not isinstance(file_path, str):
         raise TypeError(
@@ -393,7 +395,9 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
-    apply_rule_carrying(program, source_spec.name, normalized_backend, entry_point)
+    apply_rule_carrying(
+        program, source_spec.name, normalized_backend, entry_points or entry_point
+    )
     lower_default_arguments(program)
     target.program = program
     return target
@@ -490,6 +494,7 @@ def translate_entries(
         defines=defines,
         source_options=source_options,
         entry_point=names[0] if names else None,
+        entry_points=names,
     )
     artifacts = {}
     for name in names:

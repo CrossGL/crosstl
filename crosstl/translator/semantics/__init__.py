@@ -565,8 +565,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     exactly, :class:`NarrowIntegerUnsupportedError` for a narrow-integer construct it cannot carry, and
     :class:`CudaWarpIntrinsicUnsupportedError` for a CUDA warp intrinsic it cannot compute with CUDA's lanes.
     The report's JSON form is also stored in ``program.annotations["rule_carrying"]``.
-    ``entry_point`` names the one entry a translation writes, when it selects one: the undeclared-name checks then
-    skip the functions no stage entry reaches, which that translation drops (:mod:`.declared_types`).
+    ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
+    for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     declared_families = take_declared_families(program, report.target)
@@ -645,7 +645,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_mixed_metal_barycentrics(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
-    pass_builtin_inputs(program, report.target)
+    pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
@@ -700,7 +700,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     flatten_descriptor_arrays(program, report.target)
     legalize_shadow_samples(program, report.target)
     legalize_implicit_lod(program, report.target)
-    legalize_cuda_warp_intrinsics(program, report.target)
+    legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
     legalize_half_floats(program, report.source, report.target)
