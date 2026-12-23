@@ -100,6 +100,8 @@ Push a commit without the marker instead. When the branch is behind `main`,
 | `demo.yml`, `native-host-loader.yml`, `deferred-native-compilation.yml` | The open-source porting demo and the native host contracts, for changes to their paths |
 | `docs.yml` | The Sphinx documentation build, which fails on any warning |
 | `release.yml` | Distribution builds for packaging changes, and publishing from a release tag (see [RELEASING.md](RELEASING.md)) |
+| `issue-tracker.yml` | Daily: files, updates and closes the issues for what the other workflows measured, and puts open issues in the milestones and epics of `.github/roadmap.yml` (`tools/tracker`); a pull request that changes the tracker prints the changes instead |
+| `issue-triage.yml` | Labels a new issue with the languages chosen in its form, and assigns an issue to whoever comments `/take` on it |
 | `labels.yml` | Syncs the labels in `.github/labels.yml` |
 | `pull-request-labels.yml` | When a pull request's Coverage run starts, and hourly: labels each open pull request that has none from the paths it changes |
 | `stale-prs.yml` | Daily: marks pull requests stale after 14 days without activity and closes them 7 days later; issues are left alone |

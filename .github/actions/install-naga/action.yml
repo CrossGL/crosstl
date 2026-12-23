@@ -1,0 +1,30 @@
+name: Install naga
+description: Build naga-cli, the WGSL validator and compiler, with cargo or restore its build, and put naga on PATH.
+
+inputs:
+  version:
+    description: The naga-cli release on crates.io.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore naga
+      id: naga
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/naga
+        key: naga-cli-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Build naga
+      if: steps.naga.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: cargo install naga-cli --version "$VERSION" --locked --root "$RUNNER_TEMP/naga"
+
+    - name: Activate naga
+      shell: bash
+      run: |
+        echo "$RUNNER_TEMP/naga/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/naga/bin/naga" --version

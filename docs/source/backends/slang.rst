@@ -28,6 +28,11 @@ The backend focuses on Slang shader authoring:
 * Slang/HLSL scalar, vector, matrix, sampler, texture, image, and buffer types
 * image load/store/atomic helpers and texture sampling/query helpers
 * semantics and resource attributes that align with DirectX-style shader code
+* storage buffers marked ``@buffer_layout(metal)`` whose element the HLSL
+  structured-buffer rules lay out differently, such as a Metal ``float3``
+  followed by a ``float``, declared as ``uint`` words and read and written at the
+  marked offsets; an element the words cannot carry is refused with
+  ``project.translate.structured-layout-unsupported``
 
 Implementation Notes
 --------------------

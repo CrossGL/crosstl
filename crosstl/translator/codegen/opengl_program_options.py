@@ -38,6 +38,7 @@ from .array_utils import evaluate_literal_int_expression
 from .entry_selection import entry_type_references
 from .glsl_compute_derivative_groups import compute_derivative_group_extension_lines
 from .glsl_fragment_interlock import fragment_interlock_extension_lines
+from .glsl_invocation_reorder import invocation_reorder_extension_lines
 from .glsl_scalar_block_layout import scalar_block_layout_extension_line
 from .glsl_source_directives import glsl_target_profile_is_es
 from .glsl_tessellation_modes import remember_scoped_control_sources
@@ -778,6 +779,7 @@ class OpenGLProgramOptionMixin:
         uses_ray_stage = bool(stage_names & self.RAY_STAGE_NAMES)
         if uses_ray_stage:
             lines.append("#extension GL_EXT_ray_tracing : require")
+        lines.extend(invocation_reorder_extension_lines(self, ast, target_stage))
         if self.uses_ray_query(ast, target_stage) or (
             self.uses_acceleration_structure(ast, target_stage) and not uses_ray_stage
         ):

@@ -436,21 +436,34 @@ def test_cache_paths_have_no_parent_directory_segments():
             assert ".." not in entry.split("/"), (name, entry)
 
 
-def test_upstream_source_caches_fall_back_to_an_older_cache():
-    # A change to tools/coverage/upstream.py changes every key at once. Without a
-    # fallback, every Coverage job downloads every pinned source from the same host,
-    # and one rate-limited download fails a required check (#4535).
-    keys = []
-    for name, step in _steps():
-        cache = step.get("with") or {}
-        key = str(cache.get("key", ""))
-        if not key.startswith("coverage-upstream-"):
-            continue
-        prefix = key.split("${{ hashFiles(")[0]
-        assert cache.get("restore-keys") == prefix, (name, key)
-        keys.append(key)
-    # Linux, the compute matrix, Rust and Direct3D 12.
-    assert len(keys) == 4
+def test_every_coverage_job_starts_from_a_cache_of_every_upstream_source():
+    # A change to tools/coverage/upstream.py changes the key. Without a fallback, every
+    # Coverage job downloads every pinned source from the same host, and one
+    # rate-limited download fails a required check (#4535).
+    steps = [
+        (name, step)
+        for name, step in _steps()
+        if str((step.get("with") or {}).get("key", "")).startswith("coverage-upstream-")
+    ]
+    ((name, restore),) = steps
+    assert name == "action.yml"
+    assert restore["with"]["restore-keys"] == "coverage-upstream-"
+    # A cache is never saved again under its key, so the first run has to fill it.
+    action = yaml.safe_load(_local_action_text("coverage-sources"))
+    download = action["runs"]["steps"][-1]
+    assert download["if"] == f"steps.{restore['id']}.outputs.cache-hit != 'true'"
+    assert download["run"] == "python -m tools.coverage fetch"
+
+    cache = "${{ runner.temp }}/coverage-cache"
+    assert restore["with"]["path"] == cache
+    assert download["env"] == {"CROSSTL_COVERAGE_CACHE": cache}
+    jobs = _workflows()["coverage.yml"]["jobs"]
+    for name in ("linux", "compute", "rust", "metal", "d3d12"):
+        uses = [step.get("uses") for step in jobs[name]["steps"]]
+        assert uses.count("./.github/actions/coverage-sources") == 1, name
+        for step in jobs[name]["steps"]:
+            if "tools.coverage run" in str(step.get("run", "")):
+                assert step["env"]["CROSSTL_COVERAGE_CACHE"] == cache, name
 
 
 def _local_action_text(name):

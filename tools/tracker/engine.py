@@ -1,0 +1,294 @@
+"""Compare findings with the issues on GitHub and carry out the difference.
+
+:func:`plan` is pure, so a dry run prints what an applied run would do. An issue closed by a person as not planned, or
+one with the ``limitation`` label, is a decision and is never reopened. Issues are closed, never deleted.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from .model import (
+    INVITATIONS,
+    LIMITATION,
+    TRIAGE,
+    Action,
+    Finding,
+    Issue,
+    Scan,
+    items_of,
+)
+
+if TYPE_CHECKING:
+    from .client import GitHub
+
+# New issues per run. The rest wait for the next run, highest impact first, so watchers are not flooded.
+NEW_ISSUES = 25
+# GitHub allows 100 sub-issues for one parent.
+CHILDREN = 100
+_PRIORITY = {"priority:high": 0, "priority:medium": 1, "priority:low": 2}
+_DECIDED = ("not_planned", "duplicate")
+
+
+def _preference(issue: Issue) -> tuple[int, int]:
+    if issue.state == "open":
+        return (0, issue.number)
+    return (2 if issue.reason in _DECIDED else 1, issue.number)
+
+
+def by_key(issues: Iterable[Issue]) -> tuple[dict[str, Issue], list[Issue]]:
+    """The issue that stands for each key, and the open issues that repeat one.
+
+    An open issue comes before a closed one, and an older one before a newer one. GitHub's issue list can lag behind
+    a creation, so two runs close together can file the same key twice.
+    """
+    chosen: dict[str, Issue] = {}
+    copies = []
+    for issue in sorted((i for i in issues if i.key), key=_preference):
+        if issue.key not in chosen:
+            chosen[issue.key] = issue
+        elif issue.state == "open":
+            copies.append(issue)
+    return chosen, copies
+
+
+def settled(issue: Issue) -> bool:
+    """Whether a person has decided that the closed ``issue`` stays closed."""
+    return issue.state == "closed" and (
+        issue.reason in _DECIDED or LIMITATION in issue.labels
+    )
+
+
+def _maintained(label: str) -> bool:
+    return not label.startswith(TRIAGE) and label not in INVITATIONS
+
+
+def _ensure(finding: Finding, issue: Issue) -> Action | None:
+    """The action that brings ``issue`` in line with ``finding``, or None when it already is."""
+    if settled(issue):
+        return None
+    missing = tuple(
+        label
+        for label in finding.labels
+        if _maintained(label) and label not in issue.labels
+    )
+    milestone = "" if issue.milestone else finding.milestone
+    if issue.state == "closed":
+        return Action(
+            "reopen",
+            finding.key,
+            issue.number,
+            finding.title,
+            finding.body,
+            missing,
+            milestone,
+            "This was measured again, so the issue is reopened.",
+        )
+    if (
+        (issue.title, issue.body.strip()) == (finding.title, finding.body.strip())
+        and not missing
+        and not milestone
+    ):
+        return None
+    return Action(
+        "edit",
+        finding.key,
+        issue.number,
+        finding.title,
+        finding.body,
+        missing,
+        milestone,
+    )
+
+
+def _rank(finding: Finding) -> tuple:
+    priority = min((_PRIORITY.get(label, 3) for label in finding.labels), default=3)
+    return (not finding.structural, priority, -finding.weight, finding.key)
+
+
+def plan(
+    scans: Iterable[Scan], issues: Iterable[Issue], new: int = NEW_ISSUES
+) -> tuple[list[Action], int]:
+    """The actions that bring ``issues`` in line with ``scans``, and how many new issues wait for a later run."""
+    scans = list(scans)
+    managed, copies = by_key(issues)
+    actions = [
+        Action(
+            "close",
+            issue.key,
+            issue.number,
+            issue.title,
+            comment=f"Duplicate of #{managed[issue.key].number}.",
+            reason="duplicate",
+        )
+        for issue in copies
+    ]
+    wanted: dict[str, Finding] = {}
+    for scan in scans:
+        for finding in scan.findings:
+            if finding.key in wanted:
+                raise ValueError(f"two findings share the key {finding.key}")
+            wanted[finding.key] = finding
+    created = waiting = 0
+    for finding in sorted(wanted.values(), key=_rank):
+        issue = managed.get(finding.key)
+        if issue is not None:
+            action = _ensure(finding, issue)
+            if action is not None:
+                actions.append(action)
+        elif finding.structural or (finding.file and created < new):
+            created += not finding.structural
+            actions.append(
+                Action(
+                    "create",
+                    finding.key,
+                    title=finding.title,
+                    body=finding.body,
+                    labels=finding.labels,
+                    milestone=finding.milestone,
+                )
+            )
+        elif finding.file:
+            waiting += 1
+    for issue in sorted(managed.values(), key=lambda i: i.number):
+        if issue.state != "open" or issue.key in wanted:
+            continue
+        owners = [scan for scan in scans if scan.owns(issue.key)]
+        # Every scan that could have found it again must have looked, and one comment is enough.
+        if owners and not any(
+            items_of(issue.body) & scan.unmeasured for scan in owners
+        ):
+            actions.append(
+                Action(
+                    "close",
+                    issue.key,
+                    issue.number,
+                    issue.title,
+                    comment=owners[0].fixed,
+                    reason="completed",
+                )
+            )
+    return actions, waiting
+
+
+def links(parents: dict[int, tuple[str, ...]], issues: Iterable[Issue]) -> list[Action]:
+    """The sub-issue links to add: every open issue without a parent that has one in ``parents``, by number.
+
+    ``parents`` holds the keys to try in order; one that has :data:`CHILDREN` sub-issues, open and closed, is full. An
+    issue that already has a parent keeps it, so moving one by hand lasts.
+    """
+    issues = list(issues)
+    managed, _ = by_key(issues)
+    room = {key: CHILDREN - issue.children for key, issue in managed.items()}
+    found = []
+    for issue in sorted(issues, key=lambda i: i.number):
+        if issue.state != "open" or issue.has_parent:
+            continue
+        for parent in parents.get(issue.number, ()):
+            if parent != issue.key and room.get(parent, 0) > 0:
+                room[parent] -= 1
+                found.append(
+                    Action("link", issue.key, issue.number, issue.title, parent=parent)
+                )
+                break
+    return found
+
+
+def applied(
+    issues: Iterable[Issue], done: Iterable[tuple[Action, int, int]]
+) -> list[Issue]:
+    """The issues after each ``(action, number, id)`` in ``done``."""
+    state = {issue.number: issue for issue in issues}
+    for action, number, identifier in done:
+        old = state.get(number)
+        if old is None:
+            state[number] = Issue(
+                number,
+                action.key,
+                "open",
+                action.title,
+                action.body,
+                action.labels,
+                id=identifier,
+                milestone=action.milestone,
+            )
+            continue
+        state[number] = replace(
+            old,
+            state={"close": "closed", "reopen": "open"}.get(action.kind, old.state),
+            reason=action.reason if action.kind == "close" else "",
+            title=action.title or old.title,
+            body=action.body or old.body,
+            labels=tuple(dict.fromkeys(old.labels + action.labels)),
+            milestone=old.milestone or action.milestone,
+        )
+    return list(state.values())
+
+
+def _outdated(action: Action, commit: str, github: GitHub) -> bool:
+    """Whether reopening waits because a fix the measured ``commit`` lacks closed the issue."""
+    if action.kind != "reopen" or not commit:
+        return False
+    try:
+        closer = github.closing_commit(action.number)
+        return bool(closer) and not github.contains(commit, closer)
+    except RuntimeError:
+        # GitHub could not say, so the measurement decides.
+        return False
+
+
+def reconcile(
+    scans: list[Scan],
+    github: GitHub,
+    *,
+    new: int = NEW_ISSUES,
+    apply: bool = False,
+    log: Callable[[str], None] = print,
+) -> list[Action]:
+    """Plan, and carry the plan out when ``apply`` is set; returns the actions."""
+    known = github.managed()
+    commits = {finding.key: scan.commit for scan in scans for finding in scan.findings}
+    planned, waiting = plan(scans, known, new)
+    actions: list[Action] = []
+    done = []
+    for action in planned:
+        if _outdated(action, commits.get(action.key, ""), github):
+            log(f"{'skip':<9} #{action.number} was fixed after the measured commit")
+            continue
+        actions.append(action)
+        log(action.describe())
+        if apply:
+            done.append((action, *github.apply(action)))
+    state = applied(known, done)
+    parents = {f.key: (f.parent,) for scan in scans for f in scan.findings if f.parent}
+    actions += link(
+        {issue.number: parents[issue.key] for issue in state if issue.key in parents},
+        state,
+        github,
+        apply=apply,
+        log=log,
+    )
+    if waiting:
+        log(f"{waiting} more new issues wait for a later run")
+    return actions
+
+
+def link(
+    parents: dict[int, tuple[str, ...]],
+    issues: list[Issue],
+    github: GitHub,
+    *,
+    apply: bool,
+    log: Callable[[str], None],
+) -> list[Action]:
+    """Add the sub-issue links of :func:`links`."""
+    managed, _ = by_key(issues)
+    identifiers = {issue.number: issue.id for issue in issues}
+    added = links(parents, issues)
+    for action in added:
+        log(action.describe())
+        if apply:
+            github.link(managed[action.parent].number, identifiers[action.number])
+    return added

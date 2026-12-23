@@ -11,6 +11,7 @@ from __future__ import annotations
 from .abstractions import FAMILY as _ABSTRACTIONS
 from .abstractions import GLSL as _ABSTRACTIONS_GLSL
 from .aggregates import FAMILY as _AGGREGATES
+from .atomics import WEBGL as _ATOMICS
 from .base import ABSENT, Template
 from .bindings import WEBGL as _BINDINGS
 from .blocks import WEBGL as _BLOCKS
@@ -45,6 +46,7 @@ from .lexical import FAMILY as _LEXICAL
 from .lexical import WEBGL as _LEXICAL_WEBGL
 from .memory import ELSEWHERE as _MEMORY
 from .meshes import WEBGL as _MESHES
+from .natural import WEBGL as _NATURAL
 from .orientation import WEBGL as _ORIENTATION
 from .packing import WEBGL as _PACKING
 from .pipeline import WEBGL as _PIPELINE
@@ -129,12 +131,14 @@ WEBGL = {
     **_ELEMENTS,
     **_BLOCKS,
     **_WORKGROUPS,
+    **_ATOMICS,
     **_RECORDS,
     **_IDENTIFIERS,
     **_INTEGERS,
     **_COLUMNS,
     **_BOOLEANS,
     **_PACKING,
+    **_NATURAL,
     **_ORIENTATION,
     **_ROWS,
     **_VECTORS,

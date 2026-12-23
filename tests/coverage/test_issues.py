@@ -140,7 +140,7 @@ def test_applied_issues_match_what_github_keeps():
         issues.Issue(
             7, "tracking/hlsl/output", "open", "t2", "b2", ("coverage", "bug")
         ),
-        issues.Issue(9, "k", "closed", "t3", "b3"),
+        issues.Issue(9, "k", "closed", "t3", "b3", reason="completed"),
         issues.Issue(12, "wrong/x", "open", "new", "body", ("coverage", "bug")),
     ]
 
@@ -486,7 +486,7 @@ def test_edits_add_missing_labels_and_keep_the_others():
     assert tracking.labels == ("backend:hlsl", "direction:output", "area:codegen")
 
 
-def test_issues_without_a_marker_or_with_a_duplicate_key_are_not_managed():
+def test_an_issue_without_a_marker_is_left_alone_and_a_second_copy_is_closed():
     report = coverage_report(hlsl_row())
     repository = Repository()
     issues.reconcile(report, repository, log=lambda line: None)
@@ -499,7 +499,26 @@ def test_issues_without_a_marker_or_with_a_duplicate_key_are_not_managed():
         number=100,
         body="copied",
     )
-    assert issues.plan(report, [*state, foreign, copy], "o/r") == []
+    (action,) = issues.plan(report, [*state, foreign, copy], "o/r")
+    assert (action.kind, action.number, action.reason) == ("close", 100, "duplicate")
+    original = next(i for i in state if i.key == "tracking/hlsl/output")
+    assert action.comment == f"Duplicate of #{original.number}."
+    # Once the older copy is closed, the open one is the issue, and nothing is reopened.
+    state.remove(original)
+    closed = replace(original, state="closed", reason="duplicate")
+    tidy = replace(copy, body=original.body)
+    assert issues.plan(report, [*state, closed, tidy], "o/r") == []
+
+
+def test_an_issue_a_person_marked_as_a_limitation_is_not_reopened():
+    report = coverage_report(hlsl_row())
+    repository = Repository()
+    issues.reconcile(report, repository, log=lambda line: None)
+    state = [
+        replace(issue, state="closed", labels=(*issue.labels, issues.LIMITATION))
+        for issue in repository.issues
+    ]
+    assert issues.plan(report, state, "o/r") == []
 
 
 def test_crossgl_ir_row_gets_a_tracking_issue_but_no_bug_issues():
