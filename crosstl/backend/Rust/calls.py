@@ -2,6 +2,7 @@
 
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
+from .import_tables import RUST_GPU_ARCH_CALL_MAP
 from .RustAst import (
     ArrayNode,
     ClosureNode,
@@ -1271,6 +1272,17 @@ class RustCallMixin:
         local_callable = self.lookup_local_callable_name(stripped_func)
         if local_callable is not None:
             return local_callable
+
+        if isinstance(stripped_func, str):
+            arch_segments = stripped_func.split("::")
+            arch_mapped = RUST_GPU_ARCH_CALL_MAP.get(arch_segments[-1])
+            if (
+                arch_mapped is not None
+                and (len(arch_segments) == 1 or "arch" in arch_segments[:-1])
+                and not self.is_user_defined_function(stripped_func)
+            ):
+                # The const generic scope and semantics arguments are not CrossGL syntax.
+                return arch_mapped
 
         rust_func = self.resolve_imported_module_path(rust_func)
         if self.is_user_defined_function(rust_func):
