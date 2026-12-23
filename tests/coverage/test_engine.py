@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import io
 import json
@@ -431,6 +432,23 @@ def test_a_download_is_tried_again_only_while_github_is_busy(
         with pytest.raises(upstream.UpstreamError, match=message):
             upstream._download("https://example.invalid")
     assert sleeps == waited
+
+
+def test_the_fetch_command_caches_every_source(monkeypatch, tmp_path):
+    from tools.coverage import __main__ as cli
+
+    digest = hashlib.sha256(b"text").hexdigest()
+    pinned = {
+        name: dataclasses.replace(upstream.SOURCES[name], sha256=digest)
+        for name in ("glsl", "spirv")
+    }
+    monkeypatch.setenv("CROSSTL_COVERAGE_CACHE", str(tmp_path))
+    monkeypatch.setattr(upstream, "SOURCES", pinned)
+    monkeypatch.setattr(upstream, "_download", lambda url: b"text")
+    assert cli.main(["fetch"]) == 0
+    for source in pinned.values():
+        path = tmp_path / "upstream" / source.commit / source.path
+        assert path.read_bytes() == b"text"
 
 
 def _row(language, direction, outcome, **extra):

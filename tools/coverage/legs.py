@@ -33,7 +33,8 @@ PIPELINE = "crosstl/__init__.py"
 CODEGEN = "crosstl/translator/codegen/"
 BACKEND = "crosstl/backend/"
 ENGINE = re.compile(
-    r"^(tools/coverage/|tests/coverage/|\.github/workflows/coverage\.yml$)"
+    r"^(tools/coverage/|tests/coverage/|\.github/workflows/coverage\.yml$"
+    r"|\.github/actions/coverage-sources/)"
 )
 
 
