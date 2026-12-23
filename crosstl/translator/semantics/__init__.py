@@ -24,6 +24,7 @@ from .binding_constants import BindingIndexUnresolvedError, fold_binding_constan
 from .bit_functions import legalize_bit_functions
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
 from .boolean_reductions import lower_boolean_reductions
+from .brace_initializers import type_brace_initializers
 from .buffer_strides import materialize_buffer_strides
 from .builtin_input_reads import pass_builtin_inputs
 from .builtin_names import resolve_builtin_names
@@ -418,6 +419,13 @@ class RuleReport:
         }
 
 
+def _shape_initializers(program, report):
+    """Give initializer lists the shape of the type they initialize, and refuse vectors and matrices of another."""
+    zero_empty_scalar_initializers(program, report.target)
+    type_brace_initializers(program, report.source, report.target)
+    refuse_initializer_shape_mismatches(program, report.source, report.target)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -622,8 +630,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_uniform_variables(program, report.target)
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
-    zero_empty_scalar_initializers(program, report.target)
-    refuse_initializer_shape_mismatches(program, report.source, report.target)
+    _shape_initializers(program, report)
     lower_portable_math(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
