@@ -673,6 +673,16 @@ class RustOperatorMixin:
         )
         return element_type, sizes[0]
 
+    def is_empty_brace_struct_target(self, target_type):
+        """True when ``target_type`` names a generated struct, so ``{}`` zero-initializes it."""
+        if target_type is None or self.is_array_type_name(target_type):
+            return False
+        type_name = self.type_name_string(target_type)
+        if not type_name:
+            return False
+        base_name = type_name.split("<", 1)[0].strip()
+        return base_name in getattr(self, "struct_member_types", {})
+
     def generate_array_literal_expression(
         self, expr, target_type=None, static_context=False
     ):
@@ -680,6 +690,8 @@ class RustOperatorMixin:
             enum_initializer = self.rust_empty_brace_enum_initializer(target_type)
             if enum_initializer is not None:
                 return enum_initializer
+            if self.is_empty_brace_struct_target(target_type):
+                return "Default::default()"
 
         element_target_type = None
         target_size = None

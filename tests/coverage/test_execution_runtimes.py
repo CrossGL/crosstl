@@ -7,7 +7,7 @@ import pytest
 
 from tests.conformance import runner as harness
 from tests.conformance import runtimes
-from tools.coverage import execution, lowering, probes, validators
+from tools.coverage import execution, lanes, lowering, probes, validators
 from tools.coverage.model import Feature, Result, Signature, Type
 
 from .execution_cases import CALLS, NATIVE, SIN, fake_harness, hlsl_result
@@ -30,6 +30,37 @@ def test_glsl_460_group_votes_run_through_arb_shader_group_vote():
     # GLSL 4.50 has no unsuffixed vote functions, so a source that declares 4.50 runs as written.
     written = "#version 450 core\nvoid main() { bool r = allInvocations(b); }\n"
     assert execution.runnable("glsl", written) == written
+
+
+def test_glsl_460_counter_ops_run_through_arb_shader_atomic_counter_ops():
+    source = (
+        "#version 460\nlayout(binding = 0) uniform atomic_uint c;\n"
+        "void main() { uint r = atomicCounterAdd(c, 2u) + atomicCounterCompSwap (c, 1u, 3u);"
+        " r += atomicCounterIncrement(c); }\n"
+    )
+    assert execution.runnable("glsl", source) == (
+        "#version 450 core\n#extension GL_ARB_shader_atomic_counter_ops : require\n"
+        "layout(binding = 0) uniform atomic_uint c;\n"
+        "void main() { uint r = atomicCounterAddARB(c, 2u) + atomicCounterCompSwapARB (c, 1u, 3u);"
+        " r += atomicCounterIncrement(c); }\n"
+    )
+    both = "#version 460\nvoid main() { bool r = anyInvocation(atomicCounterMax(c, 1u) > 0u); }\n"
+    assert execution.runnable("glsl", both) == (
+        "#version 450 core\n#extension GL_ARB_shader_group_vote : require\n"
+        "#extension GL_ARB_shader_atomic_counter_ops : require\n"
+        "void main() { bool r = anyInvocationARB(atomicCounterMaxARB(c, 1u) > 0u); }\n"
+    )
+
+
+def test_glsl_460_draw_parameters_run_through_arb_shader_draw_parameters():
+    source = "#version 460\nvoid main() { int r = gl_DrawID + gl_BaseVertex + gl_BaseInstance + gl_VertexID; }\n"
+    assert execution.runnable("glsl", source) == (
+        "#version 450 core\n#extension GL_ARB_shader_draw_parameters : require\n"
+        "void main() { int r = gl_DrawIDARB + gl_BaseVertexARB + gl_BaseInstanceARB + gl_VertexID; }\n"
+    )
+    # A name already spelled with the suffix keeps it.
+    written = "#version 460\nvoid main() { int r = gl_DrawIDARB; }\n"
+    assert "gl_DrawIDARBARB" not in execution.runnable("glsl", written)
 
 
 def _glsl(declared="#version 460"):
@@ -60,7 +91,7 @@ def _opengl_then_vulkan(monkeypatch, outcomes, written=0):
     )
     monkeypatch.setattr(lowering, "can_lower", lambda language: True)
     monkeypatch.setattr(
-        execution, "as_spirv", lambda language, source: f"; {language} as SPIR-V\n"
+        execution, "as_spirv", lambda language, source, **_: f"; {language} as SPIR-V\n"
     )
     ran = []
 
@@ -124,7 +155,7 @@ def test_glsl_probes_llvmpipe_rejects_run_as_spirv_on_vulkan(
 
 def test_a_glsl_probe_glslang_cannot_lower_keeps_its_validation_result(monkeypatch):
     targets = _opengl_then_vulkan(monkeypatch, {("glsl", "native"): "driver-rejected"})
-    monkeypatch.setattr(execution, "as_spirv", lambda language, source: "")
+    monkeypatch.setattr(execution, "as_spirv", lambda language, source, **_: "")
     [result], used = execution.run([_glsl()])
     assert targets == ["glsl"]
     assert used == ["opengl-llvmpipe"]
@@ -158,7 +189,7 @@ def test_hlsl_slang_and_wgsl_probes_run_as_spirv_on_vulkan(
     monkeypatch.setattr(lowering, "can_lower", lambda language: True)
     lowered = []
 
-    def as_spirv(language, source):
+    def as_spirv(language, source, **_):
         lowered.append(language)
         return f"; {language} as SPIR-V\n"
 
@@ -196,7 +227,7 @@ def test_slang_probes_run_in_the_environment_of_the_spirv_slangc_writes(
     monkeypatch.setattr(
         execution,
         "as_spirv",
-        lambda language, source: f"; SPIR-V\n; Version: {versions[language]}\n",
+        lambda language, source, **_: f"; SPIR-V\n; Version: {versions[language]}\n",
     )
     feature = Feature("slang", "function", "sin", SIN.signature, crossgl="sin")
     native = probes.build(feature, "slang").source
@@ -240,7 +271,7 @@ def test_a_probe_its_compiler_cannot_lower_keeps_its_validation_result(monkeypat
     monkeypatch.setattr(
         execution,
         "as_spirv",
-        lambda language, source: "" if "CSMain" in source else ";",
+        lambda language, source, **_: "" if "CSMain" in source else ";",
     )
     probe = hlsl_result(hlsl_result().sources[0].replace("void main", "void CSMain"))
     [kept], _ = execution.run([probe])
@@ -264,7 +295,7 @@ def test_a_probe_that_rounds_through_16_bit_floats_keeps_its_validation_result(
     single = "%float = OpTypeFloat 32\n; reads fin\n"
     feature = Feature(language, "function", "asfloat16", SIN.signature)
     for source, outcome in ((half, "supported"), (single, "wrong")):
-        monkeypatch.setattr(execution, "as_spirv", lambda language, text: source)
+        monkeypatch.setattr(execution, "as_spirv", lambda language, text, **_: source)
         probe = Result(feature, "output", "supported", sources=(source, source))
         assert execution.run([probe])[0][0].outcome == outcome
 
@@ -279,7 +310,7 @@ def test_a_probe_that_reads_a_clock_or_a_ray_query_keeps_its_validation_result(
     feature = Feature("slang", "function", "clockARB", Signature(Type("uint"), ()))
     for source, outcome in ((f"%1 = {instruction}\n", "supported"), ("", "wrong")):
         source += "; declares fin\n"
-        monkeypatch.setattr(execution, "as_spirv", lambda language, text: source)
+        monkeypatch.setattr(execution, "as_spirv", lambda language, text, **_: source)
         probe = Result(feature, "input", "supported", sources=(source, source))
         assert execution.run([probe])[0][0].outcome == outcome
 
@@ -304,7 +335,9 @@ def test_the_reference_compiler_keeps_the_harness_interface(tmp_path, language):
                 interface.interface(path, "spirv", 1)
             continue
         found = interface.interface(path, "spirv", 1)
-        assert found["bindings"] == (0, 1) and found["group"] == (1, 1, 1)
+        # A probe whose lanes cooperate, such as WaveGetLaneIndex, runs one workgroup of execution.THREADS lanes.
+        width = execution.THREADS if lanes.cooperative(probe) else 1
+        assert found["bindings"] == (0, 1) and found["group"] == (width, 1, 1)
     source = probes.build(feature, language).source
     if language == "hlsl":
         renamed = source.replace("void main", "void CSMain")
@@ -331,7 +364,7 @@ def test_hlsl_probes_run_as_hlsl_where_d3d12_warp_is_selected(
     fake_harness(monkeypatch, translated_outcome, written, "d3d12-warp")
     lowered, sources = [], []
     monkeypatch.setattr(
-        execution, "as_spirv", lambda language, source: lowered.append(language)
+        execution, "as_spirv", lambda language, source, **_: lowered.append(language)
     )
     original = harness.run_suite
 
@@ -365,7 +398,7 @@ def test_hlsl_probes_run_as_spirv_where_no_hlsl_runtime_is_selected(monkeypatch)
     )
     monkeypatch.setattr(lowering, "can_lower", lambda language: True)
     monkeypatch.setattr(
-        execution, "as_spirv", lambda language, source: f"; {language} as SPIR-V\n"
+        execution, "as_spirv", lambda language, source, **_: f"; {language} as SPIR-V\n"
     )
 
     def run_suite(cases, targets, *args, **kwargs):

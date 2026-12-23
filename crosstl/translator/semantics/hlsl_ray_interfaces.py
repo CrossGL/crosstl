@@ -42,7 +42,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import child_slot_list, get_child, set_child
 
 __all__ = ["RayInterfaceUnsupportedError", "lower_glsl_ray_interfaces"]
 
@@ -205,7 +205,7 @@ def _functions(program):
 
 def _transform(node, visit):
     """Replace, bottom-up, every structural descendant ``d`` of ``node`` with ``visit(d)`` when that is not None."""
-    for field, key in list(child_slots(node)):
+    for field, key in child_slot_list(node):
         child = get_child(node, field, key)
         _transform(child, visit)
         replacement = visit(child)
@@ -214,9 +214,25 @@ def _transform(node, visit):
 
 
 def _walk(node):
+    """``node`` and every node under it, parents first and children in order.
+
+    The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
+    a recursive generator would pass every node through one frame per level of nesting.
+    """
     yield node
-    for field, key in list(child_slots(node)):
-        yield from _walk(get_child(node, field, key))
+    pending = [(node, field, key) for field, key in child_slot_list(node)]
+    pending.reverse()
+    pop = pending.pop
+    extend = pending.extend
+    while pending:
+        parent, field, key = pop()
+        child = get_child(parent, field, key)
+        yield child
+        slots = child_slot_list(child)
+        if slots:
+            children = [(child, slot_field, slot_key) for slot_field, slot_key in slots]
+            children.reverse()
+            extend(children)
 
 
 def _uses_glsl_spelling(program, variables):

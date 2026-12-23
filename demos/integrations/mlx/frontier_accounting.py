@@ -58,6 +58,7 @@ from demos.integrations.mlx.run_porting import (
     MLX_OPENGL_TOOLCHAIN_FRONTIER_SOURCES,
     MLX_OPENGL_TRANSLATED_FRONTIER_ARTIFACT_COUNT,
     MLX_OPENGL_TRANSLATED_FRONTIER_SOURCES,
+    MLX_OPENGL_WORKGROUP_BLOCKED_FRONTIER_SOURCES,
     MLX_RMS_NORM_DISPATCH_CONTENT_IDENTITY,
     MLX_RMS_NORM_DISPATCH_VARIANTS,
     MLX_RMS_NORM_SHA256,
@@ -86,7 +87,8 @@ opengl_frontier_sources = set(MLX_OPENGL_FRONTIER_SOURCES)
 opengl_frontier_count = len(opengl_frontier_sources)
 opengl_toolchain_frontier_sources = set(MLX_OPENGL_TOOLCHAIN_FRONTIER_SOURCES)
 opengl_toolchain_frontier_count = len(opengl_toolchain_frontier_sources)
-opengl_blocked_sources = set(MLX_OPENGL_DYNAMIC_WORKGROUP_FRONTIER_SOURCES)
+opengl_workgroup_frontier_sources = set(MLX_OPENGL_DYNAMIC_WORKGROUP_FRONTIER_SOURCES)
+opengl_blocked_sources = set(MLX_OPENGL_WORKGROUP_BLOCKED_FRONTIER_SOURCES)
 # One OpenGL artifact per kernel: a GLSL unit holds one entry per stage.
 opengl_blocked_artifact_count = (
     MLX_OPENGL_DYNAMIC_WORKGROUP_ARTIFACT_COUNT
@@ -294,8 +296,8 @@ for source in directx_blocked_sources:
         != "matched-materialized-host-names"
     ):
         raise SystemExit(f"DirectX workgroup blocker evidence changed for {source}")
-if directx_blocked_entry_point_count != 76:
-    raise SystemExit("expected 76 fail-closed DirectX compute entries")
+if directx_blocked_entry_point_count:
+    raise SystemExit("expected no fail-closed DirectX compute entries")
 layer_norm = directx["layerNormDispatchEvidence"]
 expected_layer_norm_status = (
     "translated-dxc-validated" if os.environ["RUNNER_OS"] == "Windows" else "translated"
@@ -581,7 +583,12 @@ elif "gemv-opengl-toolchain" in checks:
     raise SystemExit("OpenGL GEMV toolchain ran outside Linux")
 opengl = checks["opengl-frontier"]
 if (
-    opengl["status"] != "passed-with-expected-workgroup-blockers"
+    opengl["status"]
+    != (
+        "passed-with-expected-workgroup-blockers"
+        if opengl_blocked_artifact_count
+        else "passed"
+    )
     or set(opengl["sources"]) != opengl_frontier_sources
     or opengl["sourceCount"] != opengl_frontier_count
     or opengl["artifactGranularity"] != "entry-point"
@@ -591,6 +598,7 @@ if (
     or set(opengl["translatedSources"]) != opengl_toolchain_frontier_sources
     or opengl["translatedArtifactCount"]
     != MLX_OPENGL_TRANSLATED_FRONTIER_ARTIFACT_COUNT
+    or set(opengl["workgroupFrontierSources"]) != opengl_workgroup_frontier_sources
     or set(opengl["workgroupBlockedSources"]) != opengl_blocked_sources
     or opengl["workgroupFrontierArtifactCount"]
     != MLX_OPENGL_DYNAMIC_WORKGROUP_ARTIFACT_COUNT
@@ -624,9 +632,9 @@ if (
 ):
     raise SystemExit("OpenGL index-range portability evidence is incomplete")
 opengl_dispatch_evidence = opengl["dynamicWorkgroupDispatchEvidence"]
-if set(opengl_dispatch_evidence) != opengl_blocked_sources:
-    raise SystemExit("OpenGL workgroup blocker source join is incomplete")
-for source in opengl_blocked_sources:
+if set(opengl_dispatch_evidence) != opengl_workgroup_frontier_sources:
+    raise SystemExit("OpenGL dynamic-workgroup source join is incomplete")
+for source in opengl_workgroup_frontier_sources:
     expected_evidence = MLX_DYNAMIC_WORKGROUP_DISPATCH_EVIDENCE[source]
     observed_evidence = opengl_dispatch_evidence[source]
     if any(
@@ -639,7 +647,7 @@ for source in opengl_blocked_sources:
         or observed_evidence["translatedEntryPoints"]
         != list(MLX_OPENGL_DYNAMIC_WORKGROUP_TRANSLATED_ENTRIES.get(source, ()))
     ):
-        raise SystemExit(f"OpenGL workgroup blocker evidence changed for {source}")
+        raise SystemExit(f"OpenGL dynamic-workgroup evidence changed for {source}")
 if os.environ["RUNNER_OS"] == "Linux":
     validated_sources = set(opengl["toolchainValidatedSources"])
     validation_outputs = set(opengl["nativeValidationOutputs"])

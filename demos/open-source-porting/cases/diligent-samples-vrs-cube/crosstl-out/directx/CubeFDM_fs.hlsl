@@ -28,7 +28,7 @@ struct FragmentInput {
 Texture2D g_Texture : register(t0);
 SamplerState g_TextureSampler : register(s0);
 // Constant Buffers
-cbuffer g_Constants : register(b0) {
+cbuffer g_Constants : register(b1) {
     float4x4 WorldViewProj;
     int PrimitiveShadingRate;
     int DrawMode;

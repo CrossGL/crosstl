@@ -21,9 +21,11 @@ CURRENT_PARITY_JOBS = (
     "mlx-current-gemm-parity",
 )
 CURRENT_PARITY_UPLOAD = "Upload current MLX native parity evidence"
-# The environment the current-tree parity jobs share, under this anchor: the
-# checkout, Mesa's surfaceless software renderer and each runner's target.
-CURRENT_PARITY_ENV_ANCHOR = "&mlx-current-parity-env"
+# Every current-tree parity step also skips a leg the MLX plan did not select
+# (``demos/integrations/mlx/ci_conditions.py``, ``STEP_GUARD``).
+PLAN_LEG = "MLX_LEG_SELECTED"
+CURRENT_PARITY_LEG_GUARD = f"env.{PLAN_LEG} == 'true'"
+# The current-tree parity jobs name each runner's target in their environment.
 CURRENT_PARITY_TARGET = (
     "${{ matrix.os == 'ubuntu-latest' && 'opengl' || "
     "matrix.os == 'windows-latest' && 'directx' || "
@@ -84,7 +86,7 @@ def assert_native_step_prerequisites(
             if family is None
             else f"matrix.family == '{family}'"
         )
-        assert definition.get("if") == expected
+        assert definition.get("if") == f"{expected} && {CURRENT_PARITY_LEG_GUARD}"
         return
     if job != "portable-host":
         assert "if" not in definition
@@ -178,22 +180,22 @@ def current_parity_shard_step(workflow, name, *, family, count):
 def current_parity_env(workflow):
     """The current-tree parity jobs' shared environment, as written.
 
-    Every parity job uses the one anchored mapping, and it maps each matrix
-    runner to the target that runner proves.
+    The parity jobs' mappings differ only in the leg they read from the plan,
+    and each maps a matrix runner to the target that runner proves.
     """
     jobs = yaml.safe_load(workflow)["jobs"]
-    env = jobs[CURRENT_PARITY_JOB]["env"]
-    assert all(jobs[name]["env"] == env for name in CURRENT_PARITY_JOBS)
+    shared = [
+        {key: value for key, value in jobs[name]["env"].items() if key != PLAN_LEG}
+        for name in CURRENT_PARITY_JOBS
+    ]
+    env = shared[0]
+    assert all(other == env for other in shared[1:])
     assert env["CROSTL_MLX_CURRENT_TARGET"] == CURRENT_PARITY_TARGET
     assert env["CROSTL_MLX_CURRENT_ROOT"] == (
         "${{ github.workspace }}/mlx-current-tree-upstream"
     )
     lines = workflow_text.workflow_job_text(workflow, CURRENT_PARITY_JOB).splitlines()
-    (start,) = (
-        index
-        for index, line in enumerate(lines)
-        if line == f"    env: {CURRENT_PARITY_ENV_ANCHOR}"
-    )
+    (start,) = (index for index, line in enumerate(lines) if line == "    env:")
     section = []
     for line in lines[start + 1 :]:
         if line.strip() and not line.startswith("      "):

@@ -1877,8 +1877,9 @@ def test_external_rocm_texture_management_tex2d_atomic_codegen_reparse():
     assert body[5].value.name == "tex2D<unsigned char>"
     assert isinstance(body[8], AtomicOperationNode)
     assert body[8].operation == "atomicAdd"
-    assert "sampler2D tex_obj" in crossgl
-    assert "var val: u8 = texture(tex_obj, vec2<f32>(u, v));" in crossgl
+    # An unsigned char fetch reads an unsigned integer texture, whose first component is the byte.
+    assert "usampler2D tex_obj" in crossgl
+    assert "var val: u8 = u8(texture(tex_obj, vec2<f32>(u, v)).x);" in crossgl
     assert "atomicAdd(histogram[bin_idx], 1);" in crossgl
 
 
@@ -2513,6 +2514,39 @@ def test_rocm_math_api_fast_float_intrinsics_codegen_reparse():
             "#include <hip/hip_fp16.h>\n"
             "__device__ __half f(float a) { return __float2half_rd(a); }"
         )
+
+
+def test_rocm_math_api_fast_single_precision_intrinsics_codegen_reparse():
+    # HIP math API, single precision intrinsics: the fast forms CUDA input
+    # already imports as the CrossGL functions they approximate.
+    source = """
+    __device__ float fast_intrinsics(float x, float y) {
+        float trig = __sinf(x) + ::__cosf(x) + __tanf(x);
+        float logs = __logf(y) + __log2f(y);
+        float powered = __powf(x, y) + __exp10f(x);
+        float roots = __fsqrt_rn(x) + __frsqrt_rn(y);
+        return trig + logs + powered + roots;
+    }
+    """
+
+    _, crossgl = assert_crossgl_reparses(source)
+
+    assert "var trig: f32 = ((sin(x) + cos(x)) + tan(x));" in crossgl
+    assert "var logs: f32 = (log(y) + log2(y));" in crossgl
+    assert "var powered: f32 = (pow(x, y) + pow(10.0f, x));" in crossgl
+    assert "var roots: f32 = (sqrt(x) + inversesqrt(y));" in crossgl
+    for raw_name in (
+        "__sinf",
+        "__cosf",
+        "__tanf",
+        "__logf",
+        "__log2f",
+        "__powf",
+        "__exp10f",
+        "__fsqrt_rn",
+        "__frsqrt_rn",
+    ):
+        assert raw_name not in crossgl
 
 
 def test_external_hip_fp16_scalar_conversion_codegen_reparse():

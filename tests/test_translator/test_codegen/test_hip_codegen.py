@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 
@@ -1496,13 +1497,14 @@ class TestHipCodeGen:
 
         hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
-        assert "__device__ inline uint3 cgl_uint3_bitCount(uint3 value)" in hip_code
+        # bitCount returns int components (GLSL 4.60, 8.8).
+        assert "__device__ inline int3 cgl_uint3_bitCount(uint3 value)" in hip_code
         assert (
-            "return make_uint3(__popc(value.x), __popc(value.y), __popc(value.z));" in (
+            "return make_int3(__popc(value.x), __popc(value.y), __popc(value.z));" in (
                 hip_code
             )
         )
-        assert "__device__ inline uint3 cgl_int3_bitCount(int3 value)" in hip_code
+        assert "__device__ inline int3 cgl_int3_bitCount(int3 value)" in hip_code
         assert "__popc(static_cast<unsigned int>(value.x))" in hip_code
         assert (
             "__device__ inline uint3 cgl_uint3_bitfieldReverse(uint3 value)" in hip_code
@@ -1516,8 +1518,14 @@ class TestHipCodeGen:
         assert "__device__ inline int3 cgl_int3_findMSB(int3 value)" in hip_code
         assert "(31 - __clz(~(value.x)))" in hip_code
 
-        assert "uint3 counts = cgl_uint3_bitCount(mask);" in hip_code
-        assert "uint3 signedCounts = cgl_int3_bitCount(signedMask);" in hip_code
+        # The uvec3 locals take the int3 counts through an implicit conversion.
+        assert (
+            "uint3 counts = cgl_convert_to_uint3(cgl_uint3_bitCount(mask));" in hip_code
+        )
+        assert (
+            "uint3 signedCounts = cgl_convert_to_uint3(cgl_int3_bitCount(signedMask));"
+            in hip_code
+        )
         assert "uint3 reversed = cgl_uint3_bitfieldReverse(mask);" in hip_code
         assert "int3 signedReversed = cgl_int3_bitfieldReverse(signedMask);" in hip_code
         assert "uint3 lowBits = cgl_uint3_findLSB(mask);" in hip_code
@@ -2199,6 +2207,51 @@ class TestHipCodeGen:
             assert f" = {bare};" not in hip_code
         assert "return distance(a, b);" not in hip_code
 
+    @pytest.mark.parametrize("spelling", ["f16vec2", "half2", "vec2<f16>"])
+    def test_native_half2_geometric_builtins_read_lanes_as_float(
+        self, spelling, tmp_path
+    ):
+        source_code = f"""
+        shader G {{
+            half f({spelling} s, {spelling} r) {{
+                half a = length(s);
+                {spelling} n = normalize(s);
+                half d = distance(s, r);
+                half t = dot(s, r);
+                return a + d + t + length(n);
+            }}
+        }}
+        """
+
+        hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert "half a = cgl_half2_length(s);" in hip_code
+        assert "half2 n = cgl_half2_normalize(s);" in hip_code
+        assert "half d = cgl_half2_distance(s, r);" in hip_code
+        assert "half t = cgl_half2_dot(s, r);" in hip_code
+        for bare in ("length(s)", "normalize(s)", "distance(s, r)", "dot(s, r)"):
+            assert f" = {bare};" not in hip_code
+        # HIP's __half2 declares x and y as unsigned short bit patterns, so the
+        # helpers read the lanes with __low2float and __high2float.
+        assert (
+            "__float2half(sqrtf((__low2float(value) * __low2float(value)) +" in hip_code
+        )
+        assert "float dx = __low2float(lhs) - __low2float(rhs);" in hip_code
+        assert "float dy = __high2float(lhs) - __high2float(rhs);" in hip_code
+        assert "return __floats2half2_rn((__low2float(value) * inv_length)," in hip_code
+        assert "return __float2half((__low2float(lhs) * __low2float(rhs)) +" in hip_code
+        helpers = re.findall(
+            r"__device__ inline half2? cgl_half2_(?:length|normalize|distance|dot)"
+            r"\(.*?\n}",
+            hip_code,
+            re.S,
+        )
+        assert len(helpers) == 4
+        for helper in helpers:
+            assert not re.search(r"\b(?:value|lhs|rhs)\.[xy]\b", helper), helper
+        if shutil.which("hipcc") is not None:
+            compile_hip_if_hipcc_available(hip_code, tmp_path)
+
     def test_half_vector_remainder_takes_the_float_fmodf(self):
         source_code = """
         shader Mod {
@@ -2229,6 +2282,58 @@ class TestHipCodeGen:
         assert "return cgl_cgl_half3_glsl_mod(v, w);" in hip_code
         assert "(lhs.x % rhs.x)" not in hip_code
         assert "(lhs.x % rhs)" not in hip_code
+
+    def test_half_scalar_and_half2_remainder_take_the_float_helpers(self):
+        # https://github.com/CrossGL/crosstl/issues/3119
+        source_code = """
+        shader Mod {
+            half f(half a, half b) { return a % b; }
+            half g(half a, half b) { return mod(a, b); }
+            f16vec2 h(f16vec2 v, f16vec2 w) { return v % w; }
+            f16vec2 k(f16vec2 v, f16vec2 w) { return mod(v, w); }
+        }
+        """
+
+        ast = Parser(Lexer(source_code).tokens).parse()
+        hip_code = HipCodeGen().generate(ast)
+
+        # `%` is the truncated remainder (fmodf) of the values converted to float,
+        # mod() floors the quotient, as for float.
+        assert "return cgl_half_mod(a, b);" in hip_code
+        assert "return cgl_half_glsl_mod(a, b);" in hip_code
+        assert "return cgl_half2_mod(v, w);" in hip_code
+        assert "return cgl_half2_glsl_mod(v, w);" in hip_code
+        assert "return __float2half(fmodf(l, r));" in hip_code
+        assert "return __float2half((l - r * floorf(l / r)));" in hip_code
+        assert "__floats2half2_rn(fmodf(lx, rx), fmodf(ly, ry))" in hip_code
+        assert (
+            "__floats2half2_rn((lx - rx * floorf(lx / rx)), "
+            "(ly - ry * floorf(ly / ry)))"
+        ) in hip_code
+        assert "(a % b)" not in hip_code
+        assert "(v % w)" not in hip_code
+        assert "fmodf(a, b)" not in hip_code
+        assert "fmodf(v, w)" not in hip_code
+
+    def test_native_half2_remainder_with_half_scalar_uses_float_helpers(self):
+        source_code = """
+        shader Mod {
+            f16vec2 p(f16vec2 v, half s) { return v % s; }
+            f16vec2 q(f16vec2 v, half s) { return mod(v, s); }
+        }
+        """
+
+        ast = Parser(Lexer(source_code).tokens).parse()
+        hip_code = HipCodeGen().generate(ast)
+
+        # Native half2 has no % operator and cannot be passed to fmodf. Both
+        # lanes must be converted to float, reduced, and packed again.
+        assert "__float2half(fmodf(__half2float(lhs.x), __half2float(rhs)))" in hip_code
+        assert "return __halves2half2(" in hip_code
+        assert "return cgl_half2_mod_scalar(v, s);" in hip_code
+        assert "return cgl_half2_glsl_mod_scalar(v, s);" in hip_code
+        assert "return (v % s);" not in hip_code
+        assert "return fmodf(v, s);" not in hip_code
 
     def test_half_vector_with_half_scalar_uses_scalar_helpers(self):
         source_code = """
@@ -3782,6 +3887,118 @@ class TestHipCodeGen:
         assert "double q = ((fabs(d - e) + fabs(d)) + (d / fabs(d)));" in code
         for bare in ("length(a)", "distance(a, b)", "normalize(a)", "distance(h, k)"):
             assert f" = {bare};" not in code
+
+    def test_integer_scalar_and_vector_geometric_builtins_lower_through_float(self):
+        source_code = """
+        shader G {
+            int next_int(int x) {
+                return x + 1;
+            }
+            float f(int i, int j, uint u, uint v, ivec3 iv, ivec3 jv, uvec2 uv, uvec2 wv, i64vec2 lv, i64vec2 mw) {
+                float a = length(i);
+                float b = distance(i, j);
+                float c = normalize(i);
+                float d = length(u);
+                float du = distance(u, v);
+                float nu_s = normalize(u);
+                float dmu = distance(i, u);
+                float e = length(iv);
+                float g = distance(iv, jv);
+                vec3 n = normalize(iv);
+                float eu = length(uv);
+                float gu = distance(uv, wv);
+                vec2 nu = normalize(uv);
+                float el = length(lv);
+                float dl = distance(lv, mw);
+                vec2 nl = normalize(lv);
+                float cn = normalize(next_int(i));
+                float ce = length(i + j);
+                vec3 scaled = normalize(iv) * 2.0f;
+                return a + b + c + d + du + nu_s + dmu + e + g + n.x + eu + gu + nu.x + el + dl + nl.x + cn + ce + scaled.x;
+            }
+        }
+        """
+
+        code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
+
+        assert "float a = fabsf((float)i);" in code
+        assert "float b = fabsf((float)i - (float)j);" in code
+        assert "float c = ((float)i / fabsf((float)i));" in code
+        assert "float d = fabsf((float)u);" in code
+        assert "float du = fabsf((float)u - (float)v);" in code
+        assert "float nu_s = ((float)u / fabsf((float)u));" in code
+        assert "float dmu = fabsf((float)i - (float)u);" in code
+        assert "float e = cgl_int3_length(iv);" in code
+        assert "float g = cgl_int3_distance(iv, jv);" in code
+        assert "float3 n = cgl_int3_normalize(iv);" in code
+        assert "float eu = cgl_uint2_length(uv);" in code
+        assert "float gu = cgl_uint2_distance(uv, wv);" in code
+        assert "float2 nu = cgl_uint2_normalize(uv);" in code
+        assert "float el = cgl_longlong2_length(lv);" in code
+        assert "float dl = cgl_longlong2_distance(lv, mw);" in code
+        assert "float2 nl = cgl_longlong2_normalize(lv);" in code
+        assert "float cn = cgl_normalize_float((float)next_int(i));" in code
+        assert "float ce = fabsf((float)(i + j));" in code
+        assert (
+            "float3 scaled = cgl_float3_mul_scalar(cgl_int3_normalize(iv), 2.0f);"
+            in code
+        )
+        assert "__device__ inline float cgl_int3_length(int3 value)" in code
+        assert "__device__ inline float cgl_int3_distance(int3 lhs, int3 rhs)" in code
+        assert "__device__ inline float3 cgl_int3_normalize(int3 value)" in code
+        assert "__device__ inline float cgl_uint2_length(uint2 value)" in code
+        assert (
+            "__device__ inline float cgl_uint2_distance(uint2 lhs, uint2 rhs)" in code
+        )
+        assert "__device__ inline float2 cgl_uint2_normalize(uint2 value)" in code
+        assert "__device__ inline float cgl_longlong2_length(longlong2 value)" in code
+        assert (
+            "__device__ inline float cgl_longlong2_distance(longlong2 lhs, longlong2 rhs)"
+            in code
+        )
+        assert (
+            "__device__ inline float2 cgl_longlong2_normalize(longlong2 value)" in code
+        )
+        assert code.count("next_int(i)") == 1
+        for bare in (
+            "length(i)",
+            "distance(i, j)",
+            "normalize(i)",
+            "length(u)",
+            "normalize(u)",
+            "distance(i, u)",
+            "length(iv)",
+            "distance(iv, jv)",
+            "normalize(iv)",
+            "distance(lv, mw)",
+        ):
+            assert f" {bare}" not in code and f"({bare}" not in code
+
+    @pytest.mark.parametrize(
+        ("params", "expr", "call"),
+        [
+            ("bvec3 b", "length(b)", "length"),
+            ("bvec3 b", "distance(b, b)", "distance"),
+            ("bvec3 b", "normalize(b).x", "normalize"),
+            ("bool flag", "length(flag)", "length"),
+            ("bool flag", "normalize(flag)", "normalize"),
+            ("int i, bool flag", "distance(i, flag)", "distance"),
+            ("ivec3 iv, vec3<i8> cv", "distance(iv, cv)", "distance"),
+            ("vec3<i8> a, vec3<i16> b", "distance(a, b)", "distance"),
+        ],
+    )
+    def test_bool_vector_geometric_builtins_remain_refused(self, params, expr, call):
+        source_code = f"""
+        shader G {{
+            float f({params}) {{
+                return {expr};
+            }}
+        }}
+        """
+        ast = Parser(Lexer(source_code).tokens).parse()
+
+        with pytest.raises(HipLoweringRefused, match=f"call to '{call}'"):
+            HipCodeGen().generate(ast)
 
     def test_vector_atan2_builtin_lowers_componentwise(self):
         source_code = """
@@ -7926,8 +8143,8 @@ class TestHipCodeGen:
         )
         assert "return tex2D<float4>(dynGrid[layer][slot], uv.x, uv.y);" in hip_code
         assert (
-            "float4 color = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 color = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "unsigned int count = cgl_surf2Dread<uint>"
@@ -8058,13 +8275,13 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 dynamicColor = cgl_surf2Dread<float4>"
-            "(dynamicImages[layer][slot], pixel.x * sizeof(float4), pixel.y);"
+            "float4 dynamicColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynamicImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));"
             in hip_code
         )
         assert (
-            "float4 fixedColor = cgl_surf2Dread<float4>"
-            "(fixedImages[slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 fixedColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImages[slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "int2 dynamicSize = cgl_textureSize_sampler2D"
@@ -8257,13 +8474,13 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 dynamicColor = cgl_surf2Dread<float4>"
-            "(dynImageGrid[layer][slot], pixel.x * sizeof(float4), pixel.y);"
+            "float4 dynamicColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImageGrid[layer][slot], pixel.x * sizeof(ushort4), pixel.y));"
             in hip_code
         )
         assert (
-            "float4 fixedColor = cgl_surf2Dread<float4>"
-            "(fixedImageRow[slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 fixedColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImageRow[slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "int2 dynSize = cgl_textureSize_sampler2D"
@@ -8575,8 +8792,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "int2 texSize = cgl_textureSize_sampler2D"
@@ -8595,8 +8812,9 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "accum = cgl_float4_add(accum, cgl_surf2Dread<float4>"
-            "(fixedImages[fixedSlot], pixel.x * sizeof(float4), pixel.y));" in hip_code
+            "accum = cgl_float4_add(accum, cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImages[fixedSlot], pixel.x * sizeof(ushort4), pixel.y)));"
+            in hip_code
         )
         assert (
             "int2 fixedTexSize = cgl_textureSize_sampler2D"
@@ -8682,12 +8900,12 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "float4 loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
-            "surf2Dwrite(loaded, dynImages[layer][slot], "
-            "pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "surf2Dwrite(cgl_rgba16f_element(loaded), dynImages[layer][slot], "
+            "pixel.x * sizeof(ushort4), pixel.y);" in hip_code
         )
         assert (
             "int2 texSize = cgl_textureSize_sampler2D"
@@ -8832,14 +9050,14 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "float4 dynamicColor = cgl_surf2Dread<float4>"
+            "float4 dynamicColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
             "(dynImages[params.layer][params.slot], "
-            "params.pixel.x * sizeof(float4), params.pixel.y);" in hip_code
+            "params.pixel.x * sizeof(ushort4), params.pixel.y));" in hip_code
         )
         assert (
-            "float4 fixedColor = cgl_surf2Dread<float4>"
-            "(fixedImages[params.slot], params.pixel.x * sizeof(float4), "
-            "params.pixel.y);" in hip_code
+            "float4 fixedColor = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(fixedImages[params.slot], params.pixel.x * sizeof(ushort4), "
+            "params.pixel.y));" in hip_code
         )
         assert (
             "int2 dynSize = cgl_textureSize_sampler2D"
@@ -8981,8 +9199,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "result.texSize = cgl_textureSize_sampler2D"
@@ -8994,8 +9212,8 @@ class TestHipCodeGen:
         )
         assert (
             "return SampleResult{tex2D<float4>(dynTex[layer][slot], uv.x, uv.y), "
-            "cgl_surf2Dread<float4>(dynImages[layer][slot], "
-            "pixel.x * sizeof(float4), pixel.y), "
+            "cgl_rgba16f_texel(cgl_surf2Dread<ushort4>(dynImages[layer][slot], "
+            "pixel.x * sizeof(ushort4), pixel.y)), "
             "cgl_textureSize_sampler2D(dynTex_metadata[layer][slot], 0), "
             "cgl_imageSize_image2D(dynImages_metadata[layer][slot])};" in hip_code
         )
@@ -9102,8 +9320,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "envelope.result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "envelope.result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "envelope.result.texSize = cgl_textureSize_sampler2D"
@@ -9119,8 +9337,8 @@ class TestHipCodeGen:
         )
         assert (
             "envelope.bias = cgl_float4_add(tex2D<float4>(dynTex[layer][slot], uv.x, uv.y), "
-            "cgl_surf2Dread<float4>(dynImages[layer][slot], "
-            "pixel.x * sizeof(float4), pixel.y));" in hip_code
+            "cgl_rgba16f_texel(cgl_surf2Dread<ushort4>(dynImages[layer][slot], "
+            "pixel.x * sizeof(ushort4), pixel.y)));" in hip_code
         )
         assert (
             "SampleEnvelope envelope = buildNestedAssigned("
@@ -9230,8 +9448,8 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "envelope.results[slot].loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "envelope.results[slot].loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "envelope.results[slot].texSize = cgl_textureSize_sampler2D"
@@ -9376,16 +9594,16 @@ class TestHipCodeGen:
             in hip_code
         )
         assert (
-            "envelope.result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[layer][slot], pixel.x * sizeof(float4), pixel.y);" in hip_code
+            "envelope.result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[layer][slot], pixel.x * sizeof(ushort4), pixel.y));" in hip_code
         )
         assert (
             "envelope.result.sampled = tex2D<float4>(dynTex[fallback][slot], uv.x, uv.y);"
             in hip_code
         )
         assert (
-            "envelope.result.loaded = cgl_surf2Dread<float4>"
-            "(dynImages[fallback][slot], pixel.x * sizeof(float4), pixel.y);"
+            "envelope.result.loaded = cgl_rgba16f_texel(cgl_surf2Dread<ushort4>"
+            "(dynImages[fallback][slot], pixel.x * sizeof(ushort4), pixel.y));"
             in hip_code
         )
         assert (
@@ -10805,7 +11023,7 @@ class TestHipCodeGen:
         assert (
             "uint2 vectorOld = /* unsupported HIP structured buffer atomic: "
             "atomicAdd on RWStructuredBuffer<uint2> requires supported scalar "
-            "int/uint/float target */ make_uint2(0u, 0u);" in hip_code
+            "int/uint/u64/float target */ make_uint2(0u, 0u);" in hip_code
         )
         assert (
             "unsigned int badAdd = /* unsupported HIP structured buffer atomic: "
@@ -10931,7 +11149,7 @@ class TestHipCodeGen:
         assert "float f = atomicAdd_system(&floatOut[i], 1.0f);" in hip_code
         assert (
             "float badAnd = /* unsupported HIP atomic: atomicAnd_system on float "
-            "requires supported scalar int/uint target */ 0.0f;" in hip_code
+            "requires supported scalar int/uint/u64 target */ 0.0f;" in hip_code
         )
         assert (
             "unsigned int missing = /* unsupported HIP atomic: atomicSub_system "
@@ -10939,7 +11157,7 @@ class TestHipCodeGen:
         )
         assert (
             "uint2 badVector = /* unsupported HIP atomic: atomicAdd_system on "
-            "uint2 requires supported scalar int/uint/float target */ "
+            "uint2 requires supported scalar int/uint/u64/float target */ "
             "make_uint2(0u, 0u);" in hip_code
         )
         assert "_system(outp[" not in hip_code
@@ -10980,7 +11198,7 @@ class TestHipCodeGen:
         assert (
             "float oldMin = /* unsupported HIP structured buffer atomic: "
             "atomicMin on RWStructuredBuffer<float> requires supported scalar "
-            "int/uint target */ 0.0f;" in hip_code
+            "int/uint/i64/u64 target */ 0.0f;" in hip_code
         )
         assert "float oldAdd = /* unsupported HIP structured buffer atomic" not in (
             hip_code

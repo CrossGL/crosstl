@@ -211,3 +211,105 @@ def test_arb_stencil_reference_keeps_its_builtin(tmp_path, backend, expected):
     code = _translate(tmp_path, STENCIL, backend)
     assert re.search(expected, code), code
     assert "gl_FragStencilRefARB;" not in code
+
+
+FRONT_FACING_BY_NAME = """shader Probe {
+    fragment {
+        vec4 main() @gl_FragColor {
+            float side = gl_IsFrontFace ? 1.0 : 0.0;
+            return vec4(side);
+        }
+    }
+}
+"""
+
+DRAW_PARAMETERS_BY_NAME = """shader Probe {
+    vertex {
+        vec4 main() @gl_Position {
+            int value = gl_BaseVertexARB + gl_BaseInstanceARB + gl_DrawIDARB;
+            return vec4(float(value));
+        }
+    }
+}
+"""
+
+DRAW_PARAMETER_ATTRIBUTE = """shader Probe {
+    vertex {
+        vec4 main(int base @gl_BaseVertexARB) @gl_Position {
+            return vec4(float(base));
+        }
+    }
+}
+"""
+
+_ALIAS_SPELLINGS = (
+    "gl_IsFrontFace",
+    "gl_BaseVertexARB",
+    "gl_BaseInstanceARB",
+    "gl_DrawIDARB",
+)
+
+
+def test_aliases_named_in_a_body_take_their_canonical_names():
+    from crosstl.translator import ast as A
+    from crosstl.translator.lexer import Lexer
+    from crosstl.translator.parser import Parser
+    from crosstl.translator.semantics.builtin_names import resolve_builtin_names
+
+    program = Parser(Lexer(DRAW_PARAMETERS_BY_NAME).get_tokens()).parse()
+    assert resolve_builtin_names(program, "vulkan") == 3
+    names = {node.name for node in program.walk() if isinstance(node, A.IdentifierNode)}
+    assert {"gl_BaseVertex", "gl_BaseInstance", "gl_DrawID"} <= names
+    assert not names & set(_ALIAS_SPELLINGS)
+
+
+def test_spirv_reads_the_front_facing_alias_named_in_a_body(tmp_path):
+    code = _translate(tmp_path, FRONT_FACING_BY_NAME, "vulkan")
+    _spirv_builtin_variable(code, "FrontFacing")
+
+
+@pytest.mark.parametrize(
+    "backend, expected",
+    [
+        ("metal", "[[front_facing]]"),
+        ("directx", ": SV_IsFrontFace"),
+        ("opengl", "gl_FrontFacing"),
+        ("slang", ": SV_IsFrontFace"),
+        ("wgsl", "@builtin(front_facing)"),
+    ],
+)
+def test_front_facing_alias_named_in_a_body_reads_the_builtin(
+    tmp_path, backend, expected
+):
+    code = _translate(tmp_path, FRONT_FACING_BY_NAME, backend)
+    assert expected in code, code
+    assert "gl_IsFrontFace" not in code, code
+
+
+def test_spirv_reads_draw_parameter_aliases_named_in_a_body(tmp_path):
+    code = _translate(tmp_path, DRAW_PARAMETERS_BY_NAME, "vulkan")
+    for builtin in ("BaseVertex", "BaseInstance", "DrawIndex"):
+        _spirv_builtin_variable(code, builtin)
+
+
+@pytest.mark.parametrize("source", [DRAW_PARAMETERS_BY_NAME, DRAW_PARAMETER_ATTRIBUTE])
+def test_opengl_spells_draw_parameter_aliases_for_its_version(tmp_path, source):
+    # Before GLSL 4.60 the draw parameters exist only as GL_ARB_shader_draw_parameters' suffixed names.
+    code = _translate(tmp_path, source, "opengl")
+    version = int(re.search(r"#version (\d+)", code).group(1))
+    assert version < 460, code
+    assert "#extension GL_ARB_shader_draw_parameters : require" in code, code
+    assert "gl_BaseVertexARB" in code, code
+
+
+def test_slang_reads_draw_parameter_aliases_named_in_a_body(tmp_path):
+    code = _translate(tmp_path, DRAW_PARAMETERS_BY_NAME, "slang")
+    for alias in _ALIAS_SPELLINGS:
+        assert alias not in code, code
+
+
+def test_metal_refuses_the_draw_id_alias_named_in_a_body(tmp_path):
+    # MSL has no draw index attribute (MSL 3.2 table 5.2); the alias reached Metal as written before.
+    with pytest.raises(Exception, match="@gl_DrawID") as raised:
+        _translate(tmp_path, DRAW_PARAMETERS_BY_NAME, "metal")
+    assert raised.value.code == "project.translate.metal-lowering-unsupported"

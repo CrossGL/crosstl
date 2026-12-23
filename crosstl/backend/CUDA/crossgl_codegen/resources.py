@@ -97,7 +97,8 @@ class CudaImportResourceMixin:
     def format_cuda_texture_fetch_call(self, args):
         if len(args) == 2:
             texture_name, coordinate = args
-            return f"texelFetch({texture_name}, {coordinate}, 0)"
+            # A texture bound to linear memory is a texel buffer, read by element (texture_elements).
+            return f"texelFetch({texture_name}, {coordinate})"
         return self.format_unsupported_cuda_resource_expression(
             "texture",
             "tex1Dfetch sparse residency",
@@ -178,23 +179,6 @@ class CudaImportResourceMixin:
         return self.format_vector_constructor(
             f"vec{dimensions}", clamped + list(coord_args[texel_dimensions:]), "i32"
         )
-
-    def cuda_surface_element_type(self, type_name):
-        if not type_name:
-            return None
-        type_name = self.strip_type_qualifiers(self.resolve_type_alias(type_name))
-        if self.has_array_suffix(type_name):
-            return type_name.split("[", 1)[0].strip()
-        if "*" in type_name:
-            return type_name.replace("*", "").strip()
-        return type_name
-
-    def cuda_surface_value_byte_size(self, value_type):
-        if not value_type:
-            return None
-        value_type = self.strip_type_qualifiers(self.resolve_type_alias(value_type))
-        value_type = value_type.replace("*", "").strip()
-        return self.CUDA_SURFACE_VALUE_BYTE_SIZES.get(value_type)
 
     def format_unsupported_cuda_resource_expression(self, kind, member, fallback):
         return self.refuse_import(f"CUDA {kind}.{member} has no CrossGL form", fallback)

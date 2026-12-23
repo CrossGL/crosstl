@@ -126,8 +126,10 @@ def test_a_binary64_operand_without_a_helper_is_refused(tmp_path):
     o[i] = sin(a[i]);
 }
 """
+    # Metal has no binary64 type; DirectX, OpenGL and Vulkan call the binary64 helper of libm_binary64 instead.
     with pytest.raises(RuleInexpressibleError, match="binary32"):
-        translate(tmp_path, source, ".cu", "directx")
+        translate(tmp_path, source, ".cu", "metal")
+    assert "cgl_rule_libm64_sin(" in translate(tmp_path, source, ".cu", "directx")
     assert "sin(a[i])" in translate(tmp_path, source, ".cu", "cuda")
 
 

@@ -17,6 +17,10 @@ class HipAliasMixin:
         declaration = self.parse_template_prefixed_declaration_body()
         if isinstance(declaration, FunctionNode) and parameters:
             declaration.template_parameters = parameters
+        for record in declaration if isinstance(declaration, list) else [declaration]:
+            if isinstance(record, StructNode):
+                # The member functions of a record template depend on its parameters, so the importer keeps none.
+                record.is_record_template = True
         return declaration
 
     def parse_template_prefixed_declaration_body(self):
@@ -66,9 +70,7 @@ class HipAliasMixin:
             if self.current_token is not None
             else "end of input"
         )
-        raise self.syntax_error(
-            f"Expected declaration after template prefix, got {token_type}"
-        )
+        self.error(f"Expected declaration after template prefix, got {token_type}")
 
     def parse_explicit_template_instantiation(self):
         qualifiers = ["template"]
@@ -439,7 +441,9 @@ class HipAliasMixin:
                 self.advance()
                 continue
 
+            start = self.pos
             stmt = self.parse_statement()
+            self.record_namespace_declarations(start, stmt)
             if stmt:
                 if isinstance(stmt, list):
                     statements.extend(stmt)

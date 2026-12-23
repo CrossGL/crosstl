@@ -10,13 +10,16 @@ you can tell before a local run which rows it will report as untested.
 ``REPORT``, a merged report, define, for each ``--backend`` as the target. ``merge`` adds such reports' cells to the
 rows. ``publish --previous`` keeps the previously published matrix when the report has none, and ``publish --matrix``
 puts a report's matrix in place of the one another report holds, so that a nightly run that finishes after a push
-published newer rows still publishes the matrix it measured.
+published newer rows still publishes the matrix it measured. ``matrix-due REPORT`` prints ``due=true`` when the
+matrix the published ``REPORT`` carries is old enough that a run should measure it again (:func:`.pairs.due`).
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import functools
+import json
 import re
 import sys
 from pathlib import Path
@@ -27,12 +30,15 @@ from . import (
     features,
     github,
     issues,
+    linking,
     lowering,
     pairs,
     publish,
     report,
     runner,
     spirv_input,
+    tint,
+    upstream,
     validators,
 )
 from .model import DIRECTIONS
@@ -80,7 +86,7 @@ def _parser() -> argparse.ArgumentParser:
         "--execute",
         action="store_true",
         help="also run supported compute probes on the conformance harness's runtimes and compare them with the "
-        "native probe",
+        "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(
         "--runtimes",
@@ -161,8 +167,24 @@ def _parser() -> argparse.ArgumentParser:
     comparing.add_argument(
         "--head", help="the head commit of the pull request the report measured"
     )
+    dueing = commands.add_parser(
+        "matrix-due",
+        help="print due=true when the published translation matrix is old enough to measure again, else due=false",
+    )
+    dueing.add_argument(
+        "published", type=Path, help="the coverage branch's coverage.json"
+    )
+    dueing.add_argument(
+        "--max-age-hours",
+        type=float,
+        default=pairs.MAX_AGE.total_seconds() / 3600,
+        help="default: %(default)g",
+    )
     commands.add_parser(
         "tools", help="list each language's reference tool and the version found"
+    )
+    commands.add_parser(
+        "fetch", help="download every pinned upstream source that is not cached"
     )
     listing = commands.add_parser(
         "features", help="print the feature list of one language"
@@ -302,6 +324,17 @@ def _run(args: argparse.Namespace) -> int:
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
+        # An execution-only report is read only for its runtimes' verdicts, so it links nothing.
+        if not args.execution_only:
+            results, contexts, unlinked = linking.run(results)
+            linked = sum(1 for r in results if r.linked)
+            print(f"linked {linked} probes in {', '.join(contexts) or 'no context'}")
+            if args.strict and unlinked:
+                print(
+                    f"error: no OpenGL context to link the {', '.join(unlinked)} probes in",
+                    file=sys.stderr,
+                )
+                return 2
     data = report.build(
         results,
         languages,
@@ -387,6 +420,8 @@ def _how_to_install(tool: str) -> str:
     variable = "CROSSTL_COVERAGE_" + re.sub(r"\W", "_", tool).upper()
     if tool == "rust-gpu":
         return f"set {variable} to a built rust-gpu checkout, see tools/coverage/rustgpu.py"
+    if tool == "tint":
+        return f"put node on PATH and set {tint.VARIABLE} to the webgpu package, see tools/coverage/tint.py"
     return f"put {tool} on PATH or set {variable}"
 
 
@@ -405,7 +440,7 @@ def _tools() -> int:
         if validators.available(language):
             found = validators.version(tool) or "yes, no version reported"
         else:
-            found = "no: " + _how_to_install(tool)
+            found = "no: " + _how_to_install(validators.missing(language) or tool)
         rows.append((language, directions, tool, found))
     widths = [max(len(row[column]) for row in rows) for column in range(3)]
     for row in rows:
@@ -425,6 +460,21 @@ def _tools() -> int:
     return 0
 
 
+def _matrix_due(args: argparse.Namespace) -> int:
+    # Only the stamp and whether there are cells matter, so the feature files the report names are not read.
+    published = json.loads(args.published.read_text(encoding="utf-8"))
+    stamp = published.get("matrix") or {}
+    now = datetime.datetime.now(datetime.UTC)
+    due = pairs.due(published, now, datetime.timedelta(hours=args.max_age_hours))
+    measured = stamp.get("date") or "never"
+    print(
+        f"The published translation matrix was measured {measured}; the limit is {args.max_age_hours:g} hours.",
+        file=sys.stderr,
+    )
+    print(f"due={'true' if due else 'false'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -438,6 +488,13 @@ def main(argv: list[str] | None = None) -> int:
             return _issues(args)
         if args.command == "tools":
             return _tools()
+        if args.command == "matrix-due":
+            return _matrix_due(args)
+        if args.command == "fetch":
+            for name in upstream.SOURCES:
+                upstream.fetch(name)
+            print(f"{len(upstream.SOURCES)} upstream sources cached")
+            return 0
         if args.command == "compare":
             published, current = (
                 report.load(path) for path in (args.published, args.report)

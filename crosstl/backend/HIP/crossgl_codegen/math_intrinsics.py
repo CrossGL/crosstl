@@ -195,6 +195,26 @@ class HipMathIntrinsicMixin:
         if isinstance(function_name, str) and function_name.startswith("::"):
             function_name = function_name[2:]
 
+        # HIP declares CUDA's fast single-precision intrinsics; they import as the functions CUDA input writes.
+        fast_math_intrinsics = {
+            "__cosf": ("cos", 1),
+            "__exp10f": ("pow", 1),
+            "__frsqrt_rn": ("inversesqrt", 1),
+            "__fsqrt_rn": ("sqrt", 1),
+            "__log2f": ("log2", 1),
+            "__logf": ("log", 1),
+            "__powf": ("pow", 2),
+            "__sinf": ("sin", 1),
+            "__tanf": ("tan", 1),
+        }
+        mapped_intrinsic = fast_math_intrinsics.get(function_name)
+        if mapped_intrinsic is not None:
+            mapped_name, arity = mapped_intrinsic
+            if len(args) == arity:
+                if function_name == "__exp10f":
+                    return f"{mapped_name}(10.0f, {args[0]})"
+                return f"{mapped_name}({', '.join(args)})"
+
         if function_name == "__saturatef" and len(args) == 1:
             return f"clamp({args[0]}, 0.0f, 1.0f)"
 

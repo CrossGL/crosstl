@@ -300,6 +300,9 @@ class RustValueTypeMixin:
         return self.normalize_receiver_type(type_name, struct_name)
 
     def infer_value_type(self, expression):
+        glam_type = self.infer_glam_value_type(expression)
+        if glam_type is not None:
+            return glam_type
         if isinstance(expression, StructInitializationNode):
             return expression.struct_name
         if isinstance(expression, LabeledBlockNode):
@@ -602,12 +605,20 @@ class RustValueTypeMixin:
                 mapped_type = self.map_type(type_name)
                 if mapped_type != type_name:
                     return mapped_type
+            glam_type = self.infer_glam_associated_return_type(
+                self.map_type(type_name), method_name, args
+            )
+            if glam_type is not None:
+                return glam_type
 
         return self.VECTOR_CONSTRUCTOR_RETURN_TYPES.get(
             function_name.rsplit("::", 1)[-1]
         )
 
     def infer_builtin_method_return_type(self, method_name, receiver_type, args):
+        glam_type = self.infer_glam_method_return_type(method_name, receiver_type, args)
+        if glam_type is not None:
+            return glam_type
         if method_name == "extend" and len(args) == 1:
             return self.extended_vector_constructor(receiver_type)
         if method_name == "truncate" and not args:

@@ -474,7 +474,9 @@ class SpirvCooperativeMatrixMixin:
         actual_element_type = self.normalize_signature_type_name(
             actual_info.get("element_type_name")
         )
-        if declared_element_type != actual_element_type:
+        if declared_element_type != actual_element_type and not (
+            self.same_storage_element_type(declared_element_type, actual_element_type)
+        ):
             return False
 
         if (
@@ -490,6 +492,21 @@ class SpirvCooperativeMatrixMixin:
         if declared_kind == "RWStructuredBuffer":
             return actual_kind in {"StructuredBuffer", "RWStructuredBuffer"}
         return declared_kind == actual_kind
+
+    def same_storage_element_type(self, first, second) -> bool:
+        """Whether two spellings of a buffer element (``f32`` and ``float``, ``vec4<f32>`` and ``float4``) agree."""
+        if not first or not second:
+            return False
+        try:
+            first_type, second_type = (
+                self.map_crossgl_type(first),
+                self.map_crossgl_type(second),
+            )
+        except (TypeError, ValueError, KeyError):
+            return False
+        return getattr(first_type, "id", None) is not None and getattr(
+            first_type, "id", None
+        ) == getattr(second_type, "id", None)
 
     def function_storage_buffer_parameters(self, function_node) -> set:
         return {
@@ -518,7 +535,10 @@ class SpirvCooperativeMatrixMixin:
         if size is None:
             return None
         size_text = self.struct_array_extent_expression_text(size)
-        if self.named_specialization_array_length(size_text) is not None:
+        named_length = self.named_constant_array_length(size_text)
+        if named_length is not None and self.is_specialization_constant_value(
+            named_length
+        ):
             return size_text
         literal_size = evaluate_literal_int_expression(
             size,
@@ -526,6 +546,8 @@ class SpirvCooperativeMatrixMixin:
         )
         if literal_size is not None:
             return literal_size
+        if named_length is not None:
+            return size_text
         if hasattr(size, "value"):
             return size.value
         return size_text
@@ -561,7 +583,7 @@ class SpirvCooperativeMatrixMixin:
             size_text = self.struct_array_extent_expression_text(size)
             if (
                 size is not None
-                and self.named_specialization_array_length(size_text) is None
+                and self.named_constant_array_length(size_text) is None
                 and evaluate_literal_int_expression(
                     size, self.active_literal_int_constants()
                 )
@@ -579,7 +601,7 @@ class SpirvCooperativeMatrixMixin:
             extent = extent.strip()
             if not extent:
                 continue
-            if self.named_specialization_array_length(extent) is not None:
+            if self.named_constant_array_length(extent) is not None:
                 continue
             if (
                 evaluate_literal_int_expression(

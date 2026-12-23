@@ -1226,13 +1226,21 @@ class SpirvTextureCallMixin:
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
             )
-        if type_name not in {"int", "uint"}:
+        # OpAtomicUMax and OpAtomicUMin on a 64-bit integer take the
+        # Int64Atomics capability; the other 64-bit atomics stay refused.
+        wide_atomic = type_name == "u64" and function_name in {
+            "atomicMax",
+            "atomicMin",
+        }
+        if type_name not in {"int", "uint"} and not wide_atomic:
             self.refuse_lowering(
                 f"{function_name} currently supports only int or uint " "buffer members"
             )
             return self.default_value_for_buffer_atomic_failure(
                 function_name, args, target_type
             )
+        if wide_atomic:
+            self.require_capability("Int64Atomics")
 
         if function_name == "atomicCompSwap":
             if len(args) < 3:

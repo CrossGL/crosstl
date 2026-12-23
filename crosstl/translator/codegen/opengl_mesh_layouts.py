@@ -23,6 +23,7 @@ from .glsl_host_workgroup_size import (
     glsl_program_host_workgroup_size_ids,
 )
 from .glsl_tessellation_modes import merge_control_stage_modes
+from .glsl_view_index import vertex_view_count_layout
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .opengl_values import (
     GLSL_SPIRV_GUARD,
@@ -363,6 +364,8 @@ class OpenGLMeshLayoutMixin:
             )
         if shader_type == "mesh":
             return self.generate_mesh_stage_layout(func, stage_layout_qualifiers)
+        if shader_type == "vertex":
+            return vertex_view_count_layout(self, stage_layout_qualifiers)
         return ""
 
     def generate_fragment_stage_layout(self, func, stage_layout_qualifiers=None):

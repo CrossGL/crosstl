@@ -18,6 +18,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .ast_walk import walk_ast_values
+from .glsl_block_opaque_members import opaque_block_member_reason
 from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .glsl_zero_values import zero_array_value
 from .image_access_contracts import (
@@ -356,6 +357,11 @@ class OpenGLStructuredBufferMixin:
     ):
         element_type = self.structured_buffer_element_type(vtype)
         self.union_storage.validate_buffer(element_type)
+        opaque_reason = opaque_block_member_reason(
+            self, "storage buffer", name, element_type
+        )
+        if opaque_reason is not None:
+            self.refuse_lowering(opaque_reason)
         storage_declarations = ""
         if array_size is None:
             storage = self.glsl_hlsl_structured_storage_type(node, name, element_type)
@@ -811,6 +817,12 @@ class OpenGLStructuredBufferMixin:
     ):
         struct_name = str(self.resource_base_type(vtype))
         self.union_storage.validate_buffer(struct_name)
+        opaque_reason = opaque_block_member_reason(
+            self, "uniform block", var_name, struct_name
+        )
+        if opaque_reason is not None:
+            # A uniform block holds no opaque member either (GLSL 4.60 section 4.3.9).
+            self.refuse_lowering(opaque_reason)
         struct = self.structs_by_name[struct_name]
         block_name = self.unique_glsl_interface_block_name(
             "uniform", struct_name, var_name
@@ -996,6 +1008,9 @@ class OpenGLStructuredBufferMixin:
                 if not self.should_preserve_sampler_resource(source_var_name):
                     return None
                 namespace = "sampler binding"
+            elif mapped_type == "atomic_uint":
+                # Atomic counters have their own binding table (:mod:`.glsl_atomic_counters`).
+                return None
             elif not self.is_opaque_resource_type(mapped_type):
                 return None
             else:

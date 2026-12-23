@@ -559,6 +559,8 @@ class SpirvGroupOperationMixin:
 
     def spirv_memory_semantics_constant(self, *semantics: str) -> SpirvId:
         semantic_values = {
+            "Acquire": 0x2,
+            "Release": 0x4,
             "AcquireRelease": 0x8,
             "UniformMemory": 0x40,
             "WorkgroupMemory": 0x100,
@@ -649,7 +651,8 @@ class SpirvGroupOperationMixin:
             source_location=source_location,
         )
 
-    def reject_atomic_thread_fence(self, call_node):
+    def atomic_fence_contract(self, call_node):
+        """The checked memory flags, order and scope of an ``atomicThreadFence`` call, and its arguments."""
         args = list(getattr(call_node, "args", ()) or ())
         source_location = getattr(call_node, "source_location", None)
         if len(args) != 3:
@@ -681,16 +684,7 @@ class SpirvGroupOperationMixin:
                 source_location=source_location,
             )
 
-        reason = (
-            "unsupported-system-thread-scope"
-            if scope == "thread_scope_system"
-            else "atomic-fence-lowering-deferred"
-        )
-        raise self.atomic_fence_contract_error(
-            reason,
-            args,
-            source_location=source_location,
-        )
+        return flags, order, scope, args
 
     def is_canonical_atomic_thread_fence_call(self, function_name: str) -> bool:
         return function_name == "atomicThreadFence" and not self.has_function_reference(

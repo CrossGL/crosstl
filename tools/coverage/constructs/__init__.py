@@ -19,7 +19,7 @@ import json
 import re
 from string import Template as _Text
 
-from .. import crossgl, templates
+from .. import crossgl, execution, templates
 from ..dialect import ProbeError
 from ..model import Feature, Type
 from ..templates import ABSENT, Template
@@ -215,6 +215,10 @@ def build(feature: Feature, dialect):
         return source, template.entry or dialect.entry, suffix
     parts = (template.body, template.prelude, template.declarations, template.params)
     read = set(_INPUTS.findall("\n".join(parts)))
+    # As a function probe does (:func:`..probes.build`), a compute probe that reads no input still declares one,
+    # unread, so that the conformance harness, which binds an input at slot 0 and the output at 1, can run it.
+    if not read and feature.stage == "compute" and execution.runs(feature.language):
+        read = {"fin"}
     buffers = [
         (dialect.type(Type(scalar)), name)
         for scalar, name in _BUFFERS
@@ -228,5 +232,7 @@ def build(feature: Feature, dialect):
         prelude=_lines(template.prelude, spelled),
         declarations=_lines(template.declarations, spelled),
         params=_lines(template.params, spelled),
+        read_only=frozenset(read) if template.read_only else frozenset(),
+        **({"layouts": {"outp": template.layout}} if template.layout else {}),
     )
     return source, dialect.entry, dialect.suffix

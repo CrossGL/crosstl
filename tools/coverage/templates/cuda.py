@@ -6,6 +6,7 @@ from . import (
     abstractions,
     aggregates,
     assignments,
+    atomics,
     bindings,
     blocks,
     booleans,
@@ -38,6 +39,7 @@ from . import (
     lvalues,
     memory,
     meshes,
+    natural,
     operators,
     orientation,
     packing,
@@ -115,12 +117,14 @@ CUDA = {
     **elements.CUDA,
     **blocks.CUDA,
     **workgroups.CUDA,
+    **atomics.CUDA,
     **records.CUDA,
     **identifiers.CUDA,
     **integers.CUDA,
     **columns.CUDA,
     **booleans.CUDA,
     **packing.CUDA,
+    **natural.CUDA,
     **orientation.CUDA,
     **rows.CUDA,
     **vectors.CUDA,
@@ -184,9 +188,7 @@ CUDA = {
     "uniform-buffer": Template(
         "outp[i] = fin[i] * scale;", "__constant__ float scale;"
     ),
-    "read-only-buffer": Template(
-        "outp[i] = rin[i];", params="const float* __restrict__ rin"
-    ),
+    "read-only-buffer": Template("outp[i] = fin[i];", read_only=True),
     "sampled-texture": Template(
         "outp[i] = tex2DLod<float4>(tex, fin[i], 0.5f, 0.0f).x;",
         params="cudaTextureObject_t tex",

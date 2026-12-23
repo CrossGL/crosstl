@@ -9,9 +9,21 @@ PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_HIP_PRESERVED_INCLUDE__ "
 
 
 class HipPreprocessor(HLSLPreprocessor):
-    """Small HIP preprocessor used before lexing imported source files."""
+    """Small HIP preprocessor used before lexing imported source files.
+
+    An imported source is read as hipcc's device compilation pass reads it (HIP documentation, "HIP compilers"
+    and the predefined macros): ``__HIPCC__``, ``__HIP__`` and ``__HIP_DEVICE_COMPILE__`` are defined, so
+    ``#if __HIP_DEVICE_COMPILE__`` selects the device code. ``__CUDA_ARCH__`` stays undefined, as hip-clang leaves
+    it on AMD targets. A caller's ``defines`` override any of them.
+    """
 
     macro_dialect = CPP_MACROS
+
+    DEVICE_PASS_DEFINES = {
+        "__HIPCC__": "1",
+        "__HIP__": "1",
+        "__HIP_DEVICE_COMPILE__": "1",
+    }
 
     DEFAULT_PLATFORM_DEFINES = {
         "__HIP_PLATFORM_AMD__": "1",
@@ -52,7 +64,8 @@ class HipPreprocessor(HLSLPreprocessor):
                 if any(name in defines for name in self.HIP_PLATFORM_DEFINE_NAMES):
                     for name in self.HIP_PLATFORM_DEFINE_NAMES:
                         merged_defines.pop(name, None)
-                merged_defines.update(defines)
+            merged_defines.update(self.DEVICE_PASS_DEFINES)
+            merged_defines.update(defines or {})
 
         super().__init__(
             include_paths=include_paths,

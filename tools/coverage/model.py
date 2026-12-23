@@ -52,6 +52,9 @@ LANGUAGES = (
 DIRECTIONS = ("output", "input")
 # The direction of a translation matrix result, which translates a native probe into another language (:mod:`.pairs`).
 PAIR = "pair"
+# How many hours old the published translation matrix may get before a push to main starts a run that measures it
+# again: GitHub starts the nightly run hours late (:func:`.pairs.due`).
+MATRIX_AGE_HOURS = 6
 # The language an imported probe is emitted to and validated in when CrossTL has no generator for its own: HLSL, the
 # target whose output row covers the most of what OpenCL C kernels call.
 ROUND_TRIPS = {"opencl": "hlsl"}
@@ -265,10 +268,19 @@ class Param:
     direction: str = "in"
 
 
+# The parameter directions of an atomic operation's operand, which a probe makes of the output buffer's element.
+ATOMIC_OPERANDS = ("inout", "atomic")
+
+
 @dataclass(frozen=True)
 class Signature:
     result: Type
     params: tuple[Param, ...]
+
+    @property
+    def atomic(self) -> bool:
+        """Whether a probe of it works on the output buffer's element in place."""
+        return any(p.direction in ATOMIC_OPERANDS for p in self.params)
 
     @property
     def unsupported(self) -> str:
@@ -332,9 +344,15 @@ class Result:
     # The language a cell of the translation matrix (:mod:`.pairs`) translates the feature's native probe into; empty
     # for a row's result, whose translation is in the feature's own language.
     into: str = ""
+    # The language of the first of ``sources`` when it is not the feature's own: a matrix cell whose source language no
+    # runtime here runs is compared with the target's probe of the same construct (:func:`.execution.stands_in`).
+    reference: str = ""
     # Why :mod:`.execution` did not run a supported compute probe on the runtime it selected, starting with
-    # ``on <runtime>``; empty when the probe ran, or when no runtime was there to run it.
+    # ``on <runtime>``; empty when the probe ran, or when no runtime was there to run it. For a probe :mod:`.linking`
+    # links, why it did not link.
     unrun: str = ""
+    # The OpenGL or OpenGL ES context :mod:`.linking` linked the native probe and the translation in, when it did.
+    linked: str = ""
 
     def __post_init__(self):
         if self.outcome not in OUTCOMES:

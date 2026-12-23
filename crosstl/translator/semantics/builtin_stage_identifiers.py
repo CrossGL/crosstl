@@ -10,6 +10,12 @@ program-scope functions the entry point reaches through calls. An identifier tha
 :data:`~.builtin_stages.BUILTIN_STAGE_RULES` and is not declared by the program, the stage or the function is refused
 with :class:`~.builtin_values.BuiltinValueUnsupportedError` when GLSL declares that built-in in neither direction for
 the stage. Whether a read or write fits the built-in's direction is left to the generators, which already check it.
+
+The rules are GLSL's, without the CrossGL conventions that only an attribute can use: a fragment input
+``@gl_Position`` is the window position and a fragment input ``@gl_PointSize`` a member no generator reads
+(:mod:`.builtin_stages`), but GLSL declares neither in the fragment language (GLSL 4.60 section 7.1.5). A fragment
+body that names them read a variable no target declares, and the HLSL, MSL, Slang, WGSL and Mojo generators copied
+the name into their output.
 """
 
 from __future__ import annotations
@@ -20,18 +26,52 @@ from .. import ast as A
 from .builtin_stages import _KNOWN_STAGES, _stage_name, _where, builtin_stage_rule
 from .builtin_values import _INPUT, _OUTPUT, BuiltinValueUnsupportedError, _stages
 from .hub_types import call_name
-from .rewrite import child_slots, get_child
+from .rewrite import child_slot_list, get_child
 
 __all__ = ["refuse_misplaced_builtin_identifiers"]
 
+# Inputs CrossGL gives a stage only as attributes (see the module docstring), by lowercase name.
+_ATTRIBUTE_ONLY_INPUTS = {
+    "gl_position": frozenset({"fragment"}),
+    "gl_pointsize": frozenset({"fragment"}),
+}
+
+
+def _named_rule(name, rule):
+    """The stages GLSL declares built-in ``name`` in, as a function body may name it."""
+    excluded = _ATTRIBUTE_ONLY_INPUTS.get(name.lower())
+    if not excluded:
+        return rule
+    return {**rule, _INPUT: rule[_INPUT] - excluded}
+
 
 def _walk(node, seen):
+    """Every node under ``node`` not in ``seen``, each once, parents first and children in order.
+
+    The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
+    a recursive generator would pass every node through one frame per level of nesting.
+    """
     if not isinstance(node, A.ASTNode) or id(node) in seen:
         return
     seen.add(id(node))
     yield node
-    for field, key in list(child_slots(node)):
-        yield from _walk(get_child(node, field, key), seen)
+    pending = [(node, field, key) for field, key in child_slot_list(node)]
+    pending.reverse()
+    pop = pending.pop
+    extend = pending.extend
+    node_type = A.ASTNode
+    while pending:
+        parent, field, key = pop()
+        child = get_child(parent, field, key)
+        if not isinstance(child, node_type) or id(child) in seen:
+            continue
+        seen.add(id(child))
+        yield child
+        slots = child_slot_list(child)
+        if slots:
+            children = [(child, slot_field, slot_key) for slot_field, slot_key in slots]
+            children.reverse()
+            extend(children)
 
 
 def _nodes(function):
@@ -105,6 +145,7 @@ def refuse_misplaced_builtin_identifiers(program, target) -> int:
                 rule = builtin_stage_rule(node.name)
                 if rule is None or not node.name.lower().startswith("gl_"):
                     continue
+                rule = _named_rule(node.name, rule)
                 checked += 1
                 if stage_name in rule[_INPUT] or stage_name in rule[_OUTPUT]:
                     continue

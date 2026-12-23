@@ -19,6 +19,7 @@ from crosstl.translator.codegen.wgsl_stage_io import (
     is_integer_io_type,
     with_interpolation,
 )
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 
@@ -563,3 +564,30 @@ shader Probe {
         entry_signature(code, "fragment")
     )
     validate_with_naga(tmp_path, code)
+
+
+HELPER_INVOCATION_SOURCE = """
+shader Helper {
+    struct FragmentInput {
+        vec4 position @ gl_FragCoord;
+    };
+    fragment {
+        float shade(float x) {
+            return gl_HelperInvocation ? 0.0 : x;
+        }
+        vec4 main(FragmentInput i) @ gl_FragColor {
+            float a = gl_HelperInvocation ? 1.0 : 0.0;
+            return vec4(shade(i.position.x), a, 0.0, 1.0);
+        }
+    }
+}
+"""
+
+
+def test_helper_invocation_is_refused_naming_the_built_in():
+    with pytest.raises(
+        TranslationDiagnostic, match="no built-in value for gl_HelperInvocation"
+    ) as excinfo:
+        generate_wgsl(HELPER_INVOCATION_SOURCE)
+    assert excinfo.value.code == "project.translate.wgsl-helper-invocation-unsupported"
+    assert excinfo.value.target == "wgsl"

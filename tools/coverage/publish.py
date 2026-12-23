@@ -18,9 +18,9 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import quote
 
-from . import chart, ir, trend
+from . import chart, execution, ir, trend
 from .causes import cause, diagnostic, grouped, headline
-from .model import OUTCOMES, ROUND_TRIPS
+from .model import MATRIX_AGE_HOURS, OUTCOMES, ROUND_TRIPS
 from .report import site
 
 # One row per language and direction per run; 400 runs is more than a year of nightly runs plus pushes to main.
@@ -58,15 +58,22 @@ def _executed_cell(row: dict) -> str:
     from the output rows."""
     if row["language"] == ir.LANGUAGE:
         return ""
+    linked = (
+        f"{row['linked']} linked in {row['linker']}"
+        if row.get("linker")
+        else ("0 linked" if "linked" in row else "")
+    )
     if row.get("executes") is False:
-        return "compile-only"
+        return linked or "compile-only"
     if "executed" not in row:
         return "not run"
     if len(row.get("executions", {})) > 1:
-        return ", ".join(f"{n} on {name}" for name, n in row["executions"].items())
-    if row.get("runtime"):
-        return f"{row['executed']} on {row['runtime']}"
-    return str(row["executed"])
+        ran = ", ".join(f"{n} on {name}" for name, n in row["executions"].items())
+    elif row.get("runtime"):
+        ran = f"{row['executed']} on {row['runtime']}"
+    else:
+        ran = str(row["executed"])
+    return f"{ran}; {linked}" if linked else ran
 
 
 def _table(report: dict) -> list[str]:
@@ -168,7 +175,10 @@ def _executed() -> list[str]:
         "also run as HLSL on Direct3D 12 WARP, and a row that ran on more than one runtime counts its probes per "
         "runtime; a probe that diverges on either is wrong. The "
         "harness has no runtime for the language of a compile-only row, so the reference tool alone decides its "
-        "score; 0 means that no supported probe of the row could run.",
+        "score; 0 means that no supported probe of the row could run. A linked count is of the GLSL graphics probes "
+        "and of every GLSL ES and WebGL probe whose native probe and translation Mesa's llvmpipe compiled and linked, "
+        "each stage alone as a separable program, in an OpenGL 4.5 or OpenGL ES 3.2 context; a translation the driver "
+        "rejects or cannot link where the native probe links is wrong.",
         "",
     ]
 
@@ -364,15 +374,22 @@ def _matrix(report: dict, repository: str) -> list[str]:
         "to CrossGL and the target language's code generator writes it out. A cell measures this for the features "
         "of the source's input row that the target has too, matched by the semantic feature the CrossGL IR row "
         "groups features by. CrossTL translates the source's native probe to the target in one call, and the "
-        "target's reference tool checks the result as it checks the target's output row. A feature that the "
-        "source's input row leaves untested is untested in the source's cells. Where both languages lower to "
+        "target's reference tool checks the result as it checks the target's output row. WebGL has no storage "
+        "buffers, so a cell into WebGL translates a probe of a function that reads uniform arrays instead, once "
+        "the source's own tool accepts it. A feature that the source's input row leaves untested is untested in "
+        "the source's cells, and so is a stage whose modes the source leaves to the pipeline while the target "
+        "states them in the shader (Metal tessellation into GLSL). Where both languages lower to "
         "SPIR-V (GLSL, HLSL, Rust, Slang, SPIR-V and WGSL), the native probe and its translation also run on the "
-        "same runtime and must compute the same results; the other cells are compile-only.",
+        "same runtime and must compute the same results. No runtime here runs a Metal, CUDA, HIP, OpenCL C or Mojo "
+        "probe beside a translation, so into those languages a language construct's translation runs with the "
+        "target's own probe of the construct instead, and the other features are only compiled. A cell into any "
+        "other language is compile-only.",
         "",
         "Rows are source languages and columns are target languages. Each score links to the cell's gaps. A score "
         "in italics is the source's input row, which translates back into the source language (OpenCL C into "
         "HLSL), `none` marks two languages that share no feature, and an empty cell was not measured. The Coverage "
-        "workflow measures the matrix nightly; this one was measured on "
+        "workflow measures the matrix nightly and whenever a push to main finds it more than "
+        f"{MATRIX_AGE_HOURS} hours old; this one was measured on "
         f"{_stamp(stamp.get('commit', ''), stamp.get('date', ''), repository)}.",
         "",
         "| Source \\ Target | " + " | ".join(chart.name(t) for t in targets) + " |",
@@ -399,11 +416,12 @@ def cell_markdown(cell: dict, report: dict, repository: str = "CrossGL/crosstl")
     source, target = chart.name(cell["source"]), chart.name(cell["target"])
     stamp = report.get("matrix") or {"commit": report["commit"], "date": report["date"]}
     counts = cell["counts"]
-    executes = (
-        "Its compute probes also ran on a runtime"
-        if cell.get("executes")
-        else "It is compile-only"
-    )
+    if not cell.get("executes"):
+        executes = "It is compile-only"
+    elif execution.stands_in(cell["source"], cell["target"]):
+        executes = f"The compute probes of its language constructs also ran on a runtime, compared with {target}'s own"
+    else:
+        executes = "Its compute probes also ran on a runtime"
     lines = [
         f"# CrossTL translation matrix: {source} to {target}",
         "",

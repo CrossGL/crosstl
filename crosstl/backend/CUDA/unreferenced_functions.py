@@ -1,0 +1,147 @@
+"""Drop the inline, internal and template device functions that no kernel of a CUDA or HIP program reaches.
+
+C++ emits an inline function, a function with internal linkage and a function template only where the translation
+unit uses it: an inline function is defined in every unit that odr-uses it ([dcl.inline]/6), an internal-linkage
+function cannot be named from another unit ([basic.link]/2), and a template is instantiated only when a use
+requires it ([temp.inst]/4). So NVCC and hipcc generate no code for such a function that no kernel, no other kept
+function and no namespace-scope declaration names, and an importer that leaves it out changes nothing the program
+computes.
+
+Headers rely on that. A header written for several architectures declares helpers over types or constructs that
+only some kernels use, for example ``__nv_fp8_e4m3`` overloads in a header whose fp8 kernels are compiled only
+for compute capability 8.9. Imported verbatim, such a helper makes every target refuse the whole program, although
+no kernel of this unit evaluates it. :func:`drop_unreferenced_functions` removes those functions before the import
+renders the program.
+
+Only a program that defines a kernel is pruned; one without a kernel is a library, and every function stays.
+A function with external linkage (a plain ``__device__`` or ``__host__`` function) always stays, because another
+unit can call it, and so does an operator or conversion function, which a use need not name. Uses are counted by
+name, so every overload of a name that something names stays, and a name counts wherever it appears: in a call,
+an address, a template argument or a member of a declaration.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Iterable
+
+from ..common_ast import FunctionNode
+
+__all__ = ["drop_unreferenced_functions"]
+
+# A function whose definition C++ emits only where the unit uses it.
+_USE_EMITTED_QUALIFIERS = frozenset(
+    {"inline", "__inline__", "__forceinline__", "constexpr", "consteval", "static"}
+)
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# The top-level lists of the CUDA program node and of the HIP program node.
+_PROGRAM_LISTS = ("functions", "kernels", "statements")
+
+
+def _qualifiers(function) -> set[str]:
+    return {
+        qualifier
+        for qualifier in getattr(function, "qualifiers", None) or []
+        if isinstance(qualifier, str)
+    }
+
+
+def _is_kernel(function) -> bool:
+    return type(function).__name__ == "KernelNode" or "__global__" in _qualifiers(
+        function
+    )
+
+
+def _is_use_emitted(function) -> bool:
+    """Whether C++ emits ``function`` only where its unit uses it."""
+    if _is_kernel(function):
+        return False
+    if getattr(function, "template_parameters", None) or getattr(
+        function, "generics", None
+    ):
+        return True
+    return bool(_qualifiers(function) & _USE_EMITTED_QUALIFIERS)
+
+
+def _is_plain_name(name) -> bool:
+    """Whether a use of the function spells its name: not an operator, a conversion or a qualified name."""
+    return (
+        isinstance(name, str)
+        and _IDENTIFIER.fullmatch(name) is not None
+        and not name.startswith("operator")
+    )
+
+
+def _names_in(node, skip_name_of=None) -> set[str]:
+    """Every identifier a string under ``node`` spells; ``skip_name_of`` keeps that function's own name out."""
+    names: set[str] = set()
+    seen: set[int] = set()
+    pending: list[object] = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, str):
+            names.update(_IDENTIFIER.findall(current))
+            continue
+        if current is None or isinstance(current, (int, float, bool)):
+            continue
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, dict):
+            pending.extend(current.keys())
+            pending.extend(current.values())
+        elif isinstance(current, (list, tuple, set, frozenset)):
+            pending.extend(current)
+        elif hasattr(current, "__dict__"):
+            for key, value in vars(current).items():
+                if current is skip_name_of and key == "name":
+                    continue
+                pending.append(value)
+    return names
+
+
+def _program_items(program) -> Iterable[object]:
+    for attribute in _PROGRAM_LISTS:
+        yield from getattr(program, attribute, None) or []
+
+
+def drop_unreferenced_functions(program) -> None:
+    """Remove, in place, the use-emitted functions of ``program`` that no kernel or kept declaration reaches."""
+    items = list(_program_items(program))
+    if not any(isinstance(item, FunctionNode) and _is_kernel(item) for item in items):
+        return
+    candidates = [
+        item
+        for item in items
+        if isinstance(item, FunctionNode)
+        and _is_plain_name(getattr(item, "name", None))
+        and _is_use_emitted(item)
+    ]
+    if not candidates:
+        return
+    candidate_ids = {id(candidate) for candidate in candidates}
+    live_names: set[str] = set()
+    for attribute, value in vars(program).items():
+        if attribute in _PROGRAM_LISTS and isinstance(value, list):
+            for item in value:
+                if id(item) not in candidate_ids:
+                    live_names |= _names_in(item)
+        else:
+            live_names |= _names_in(value)
+    live: set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        for candidate in candidates:
+            if id(candidate) in live or candidate.name not in live_names:
+                continue
+            live.add(id(candidate))
+            live_names |= _names_in(candidate, skip_name_of=candidate)
+            changed = True
+    dropped = candidate_ids - live
+    if not dropped:
+        return
+    for attribute in _PROGRAM_LISTS:
+        value = getattr(program, attribute, None)
+        if isinstance(value, list):
+            value[:] = [item for item in value if id(item) not in dropped]

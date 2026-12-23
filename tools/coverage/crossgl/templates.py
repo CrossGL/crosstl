@@ -13,9 +13,11 @@ from ..templates.abstractions import FAMILY as ABSTRACTIONS
 from ..templates.abstractions import GENERIC, SPAN, TWICE, WEIGH, scoped_enum
 from ..templates.aggregates import ABSORB
 from ..templates.aggregates import FAMILY as AGGREGATES
+from ..templates.atomics import CROSSGL as ATOMICS
 from ..templates.bindings import CROSSGL as BINDINGS
 from ..templates.blocks import CROSSGL as BLOCKS_CROSSGL
 from ..templates.booleans import CROSSGL as BOOLEANS_CROSSGL
+from ..templates.builtin_helpers import in_helper
 from ..templates.columns import CROSSGL as COLUMNS_CROSSGL
 from ..templates.components import CROSSGL as COMPONENTS
 from ..templates.draws import CROSSGL as DRAWS
@@ -58,6 +60,7 @@ from ..templates.lexical import FILL, SPREAD4, reserved
 from ..templates.memory import CROSSGL as MEMORY
 from ..templates.meshes import CROSSGL as MESHES
 from ..templates.meshes import METAL_CROSSGL as METAL_MESHES
+from ..templates.natural import CROSSGL as NATURAL
 from ..templates.orientation import CROSSGL as ORIENTATION_CROSSGL
 from ..templates.packing import CROSSGL as PACKING_CROSSGL
 from ..templates.pipeline import CROSSGL as PIPELINE
@@ -278,12 +281,14 @@ CONSTRUCTS: dict[str, Template] = {
     **ELEMENTS_CROSSGL,
     **BLOCKS_CROSSGL,
     **WORKGROUPS_CROSSGL,
+    **ATOMICS,
     **RECORDS_CROSSGL,
     **IDENTIFIERS_CROSSGL,
     **INTEGERS_CROSSGL,
     **COLUMNS_CROSSGL,
     **BOOLEANS_CROSSGL,
     **PACKING_CROSSGL,
+    **NATURAL,
     **ORIENTATION_CROSSGL,
     **ROWS_CROSSGL,
     **VECTORS,
@@ -365,7 +370,7 @@ CONSTRUCTS: dict[str, Template] = {
         "outp[i] = fin[i] * scale;",
         prelude="cbuffer Params @binding(3) {\n    float scale;\n};",
     ),
-    "read-only-buffer": Template("outp[i] = rin[i];", "readonly buffer float* rin;"),
+    "read-only-buffer": Template("outp[i] = fin[i];", read_only=True),
     "sampled-texture": Template(
         "outp[i] = textureLod(tex, vec2(fin[i], 0.5), 0.0).x;", "uniform sampler2D tex;"
     ),
@@ -397,6 +402,7 @@ CONSTRUCTS: dict[str, Template] = {
         )
     ),
 }
+CONSTRUCTS |= in_helper(CONSTRUCTS, "crossgl")
 
 # The CrossGL probes of one language's constructs that differ from :data:`CONSTRUCTS`, as ``{language: {name:
 # template}}``. Direct3D rounds a float converted to a 16-bit float toward zero, where CrossGL rounds it to nearest, so

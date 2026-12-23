@@ -330,6 +330,36 @@ INVALID_SPIRV = {
         "OpReturn",
         "%arr = OpTypeRuntimeArray %int\n%int = OpTypeInt 32 1",
     ),
+    # spirv-as: "Expected operand for OpTypeInt instruction, but found the next instruction
+    # instead". The type had no name and the importer failed in map_type with an
+    # AttributeError (fuzz finding vulkan-2110bf3eb3c3, nightly 46267138614).
+    "int-without-signedness": (
+        "%v = OpVariable %ptr Function\nOpReturn",
+        "%int = OpTypeInt 321\n%ptr = OpTypePointer Function %int",
+    ),
+    # spirv-val: "Invalid number of bits (321) used for OpTypeInt"; it imported as int.
+    "int-of-unsupported-width": ("OpReturn", "%int = OpTypeInt 321 1"),
+    # spirv-val: "OpTypeInt has invalid signedness".
+    "int-with-invalid-signedness": ("OpReturn", "%int = OpTypeInt 32 2"),
+    "int-with-extra-operand": ("OpReturn", "%int = OpTypeInt 32 1 0"),
+    # spirv-val: "Invalid number of bits (7) used for OpTypeFloat"; it imported as float.
+    "float-of-unsupported-width": ("OpReturn", "%float = OpTypeFloat 7"),
+    "float-without-width": ("OpReturn", "%float = OpTypeFloat"),
+    # spirv-val: "Illegal number of components (5) for TypeVector".
+    "vector-of-five-components": (
+        "OpReturn",
+        "%float = OpTypeFloat 32\n%v5 = OpTypeVector %float 5",
+    ),
+    "vector-without-component-count": (
+        "OpReturn",
+        "%float = OpTypeFloat 32\n%v = OpTypeVector %float",
+    ),
+    # spirv-val: "Matrix types can only be parameterized with 2, 3, or 4 columns".
+    "matrix-of-one-column": (
+        "OpReturn",
+        "%float = OpTypeFloat 32\n%v4 = OpTypeVector %float 4\n%m = OpTypeMatrix %v4 1",
+    ),
+    "bool-with-operand": ("OpReturn", "%b = OpTypeBool 1"),
 }
 
 
@@ -381,3 +411,22 @@ def test_valid_spirv_branches_with_weights_and_switch_still_import(tmp_path):
         tmp_path, body, "%int = OpTypeInt 32 1\n%zero = OpConstant %int 0"
     )()
     assert "switch" in output
+
+
+def test_spirv_type_literals_spirv_val_accepts_still_import(tmp_path):
+    types = """\
+%int = OpTypeInt 32 1
+%u8 = OpTypeInt 8 0
+%u64 = OpTypeInt 0x40 0
+%half = OpTypeFloat 16
+%float = OpTypeFloat 32
+%double = OpTypeFloat 64
+%v2 = OpTypeVector %float 2
+%v4 = OpTypeVector %float 4
+%m4 = OpTypeMatrix %v4 4
+%m2x4 = OpTypeMatrix %v4 2
+%pint = OpTypePointer Function %int
+%pm = OpTypePointer Function %m2x4"""
+    body = "%a = OpVariable %pint Function\n%b = OpVariable %pm Function\nOpReturn"
+    output = _spirv_import(tmp_path, body, types)()
+    assert "int a" in output and "mat2x4 b" in output, output

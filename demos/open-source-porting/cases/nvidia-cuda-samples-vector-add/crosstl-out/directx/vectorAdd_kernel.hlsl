@@ -1,6 +1,6 @@
 
-RWStructuredBuffer<float> A : register(u0);
-RWStructuredBuffer<float> B : register(u1);
+StructuredBuffer<float> A : register(t0);
+StructuredBuffer<float> B : register(t1);
 RWStructuredBuffer<float> C : register(u2);
 // Constant Buffers
 cbuffer vectorAdd_Args : register(b3) {

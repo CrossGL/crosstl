@@ -1,9 +1,10 @@
 """Lexer for importing HIP source into CrossGL Translator."""
 
-import re
 from typing import Dict, List, Optional
 
+from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.refusals import HipSyntaxError
+from crosstl.translator.token_dispatch import ordered_pattern_dispatch
 
 from .preprocessor import HipPreprocessor
 
@@ -298,12 +299,13 @@ class HipLexer:
                 max_expansion_depth=max_expansion_depth,
             )
             code = preprocessor.preprocess(code, file_path=file_path)
-        self._token_patterns = [(name, re.compile(pattern)) for name, pattern in TOKENS]
+        self._token_dispatch = ordered_pattern_dispatch(TOKENS)
         self.code = code
         self._length = len(code)
         self.reserved_keywords = KEYWORDS
         self.line = 1
         self.column = 1
+        self.file_path = file_path
 
     def tokenize(self) -> List[Token]:
         """Return the full HIP token stream with source locations."""
@@ -313,8 +315,13 @@ class HipLexer:
         while pos < self._length:
             token = self._next_token(pos)
             if token is None:
+                lines = self.code.splitlines()
                 raise HipSyntaxError(
-                    f"Illegal character '{self.code[pos]}' at position {pos}"
+                    f"Illegal character '{self.code[pos]}'",
+                    span=SourceSpan(self.file_path, self.line, self.column),
+                    source_line=(
+                        lines[self.line - 1] if self.line <= len(lines) else None
+                    ),
                 )
             new_pos, token_type, text = token
 
@@ -340,7 +347,9 @@ class HipLexer:
         self.column = len(text.rsplit("\n", 1)[1]) + 1
 
     def _next_token(self, pos: int):
-        for token_type, pattern in self._token_patterns:
+        # Only the patterns that can begin with this character are tried, in
+        # table order, so the first match is the one the whole table picks.
+        for token_type, pattern in self._token_dispatch.candidates(self.code[pos]):
             match = pattern.match(self.code, pos)
             if match:
                 text = match.group(0)
@@ -349,11 +358,11 @@ class HipLexer:
 
 
 # For compatibility with existing test expectations
-def parse_hip_code(code: str):
+def parse_hip_code(code: str, file_path=None):
     """Parse HIP source text and return the backend AST."""
     from .HipParser import HipParser
 
     lexer = HipLexer(code)
     tokens = lexer.tokenize()
-    parser = HipParser(tokens)
+    parser = HipParser(tokens, file_path=file_path, source=code)
     return parser.parse()

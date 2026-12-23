@@ -216,14 +216,18 @@ class SlangMatrixImportMixin:
         """``(scalar, rows, cols)`` of a Slang matrix type with two to four rows and columns, else ``None``."""
         if not type_name:
             return None
-        text = str(type_name).strip()
+        text = self.resolve_type_alias(type_name)
         if text == "matrix":
             return "float", 4, 4
         if text.startswith("matrix<") and text.endswith(">"):
             args = [str(arg).strip() for arg in self.generic_type_arguments(text)]
             if len(args) != 3 or args[1] not in "1234" or args[2] not in "1234":
                 return None
-            scalar, rows, cols = args[0], int(args[1]), int(args[2])
+            scalar, rows, cols = (
+                self.resolve_type_alias(args[0]),
+                int(args[1]),
+                int(args[2]),
+            )
         else:
             match = _MATRIX_TYPE.fullmatch(text)
             if match is None:

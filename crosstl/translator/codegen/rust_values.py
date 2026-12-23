@@ -136,7 +136,9 @@ class RustValueMixin:
         constant_value = self.rust_predefined_constant_expression(name)
         if constant_value is not None:
             return constant_value
-        value = self.lazy_static_identifier_expression(name)
+        value = self.rust_workgroup_reference_place(
+            name
+        ) or self.lazy_static_identifier_expression(name)
         if self.should_clone_identifier_value(name):
             return self.clone_value_expression(value)
         return value
@@ -1010,7 +1012,8 @@ class RustValueMixin:
     def rust_identifier(self, name):
         """Return a Rust-safe value/field identifier for source-level names."""
         name = str(name)
-        if name in {"self", "Self", "super", "crate"}:
+        # ``_`` is Rust's wildcard pattern, not a name: it can be bound but never read.
+        if name in {"self", "Self", "super", "crate", "_"}:
             return f"{name}_"
         if name in self.rust_reserved_identifiers():
             return f"{name}_"

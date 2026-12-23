@@ -4,6 +4,11 @@ A CrossGL ``cbuffer`` or ``ConstantBuffer<T>`` marked ``@push_constant`` is read
 pushes, not from a descriptor. GLSL and Slang output declared it as an ordinary uniform buffer at binding 0, which
 the host never binds for push constants. GLSL output now declares a ``layout(push_constant)`` block when compiled
 for Vulkan and keeps the OpenGL uniform block otherwise; Slang output declares ``[[vk::push_constant]]``.
+
+HLSL and Slang input dropped a ``[[vk::offset(N)]]`` on a struct member, so the round trip lost the placement
+the block's author wrote; the importers now keep it as ``@offset(N)``. A ``[[vk::push_constant]] cbuffer`` keeps
+its ``@ buffer_layout(hlsl_cbuffer)`` on import, and the backends refuse it with a typed error: push constants
+are laid out with the std430, std140 or scalar rules, never HLSL packing.
 """
 
 import re
@@ -13,7 +18,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.hlsl_buffer_layout import HlslLayoutError
 from crosstl.translator.codegen.push_constant_blocks import PushConstantBlockError
+from crosstl.translator.semantics.member_placements import MemberPlacementError
 
 BODY = """
     compute {
@@ -72,6 +79,14 @@ TWO_BLOCKS = """shader Probe {
 """ + BODY % "scale + bias"
 
 STRUCT_OFFSET = CONSTANT_BUFFER.replace("float scale;", "float scale @offset(16);")
+# A vec3 at byte 4 is not a multiple of its std430 alignment 16.
+MISALIGNED_STRUCT_OFFSET = CONSTANT_BUFFER.replace(
+    "float scale;", "vec3 v @offset(4);"
+).replace("pc.scale + pc.bias", "pc.v.x + pc.bias")
+# ``bias`` at byte 4 lies within ``scale`` at byte 8.
+OVERLAPPING_STRUCT_OFFSET = CONSTANT_BUFFER.replace(
+    "float scale;", "float scale @offset(8);"
+).replace("float bias;", "float bias @offset(4);")
 # std430 places ``values`` at byte 8 with a stride of 4; std140 cannot (arrays have a stride of 16).
 STRIDED_STRUCT_OFFSET = (
     CONSTANT_BUFFER.replace("float scale;", "float scale @offset(4);")
@@ -393,3 +408,120 @@ def test_slang_refuses_a_push_constant_block_with_another_layout(tmp_path, layou
         raised.value.code == "project.translate.slang-push-constant-block-unsupported"
     )
     assert "std430 rules only" in str(raised.value)
+
+
+# HLSL and Slang input -------------------------------------------------------------------------------------
+
+HLSL_STRUCT_OFFSET = """struct Constants {
+    [[vk::offset(16)]] float scale;
+    float bias;
+};
+[[vk::push_constant]] ConstantBuffer<Constants> pc;
+RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<float> outp : register(u1);
+[numthreads(1, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) { outp[id.x] = fin[id.x] * pc.scale + pc.bias; }
+"""
+
+HLSL_CBUFFER_OFFSET = """[[vk::push_constant]] cbuffer Constants {
+    float scale;
+    [[vk::offset(16)]] float bias;
+};
+RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<float> outp : register(u1);
+[numthreads(1, 1, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) { outp[id.x] = fin[id.x] * scale + bias; }
+"""
+
+SLANG_STRUCT_OFFSET = """struct Constants {
+    [[vk::offset(16)]] float scale;
+    float bias;
+};
+[[vk::push_constant]] ConstantBuffer<Constants> pc;
+RWStructuredBuffer<float> fin;
+RWStructuredBuffer<float> outp;
+[numthreads(1, 1, 1)]
+[shader("compute")]
+void main(uint3 id : SV_DispatchThreadID) { outp[id.x] = fin[id.x] * pc.scale + pc.bias; }
+"""
+
+
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        (HLSL_STRUCT_OFFSET, "shader.hlsl"),
+        (SLANG_STRUCT_OFFSET, "shader.slang"),
+    ],
+)
+def test_push_constant_struct_offset_round_trips_through_hlsl_and_slang(
+    tmp_path, source, name
+):
+    crossgl = _translate(tmp_path, source, "cgl", name)
+    assert "float scale @offset(16);" in crossgl
+    assert "push_constant" in crossgl
+    hlsl = _translate(tmp_path, source, "directx", name)
+    assert "[[vk::push_constant]]" in hlsl
+    assert "[[vk::offset(16)]] float scale;" in hlsl
+    assert ": offset" not in hlsl
+    slang = _translate(tmp_path, source, "slang", name)
+    assert "[[vk::push_constant]] ConstantBuffer<Constants> pc;" in slang
+    assert "[[vk::offset(16)]] float scale;" in slang
+    assert " : offset" not in slang
+
+
+def test_hlsl_push_constant_cbuffer_is_refused_downstream(tmp_path):
+    # The importer keeps the block's HLSL packing claim; no backend rewrites it into a push-constant layout.
+    crossgl = _translate(tmp_path, HLSL_CBUFFER_OFFSET, "cgl", "shader.hlsl")
+    assert "@ push_constant" in crossgl
+    assert "cbuffer Constants {" in crossgl
+    assert "@ buffer_layout(hlsl_cbuffer)" in crossgl
+    with pytest.raises(PushConstantBlockError) as raised:
+        _translate(tmp_path, HLSL_CBUFFER_OFFSET, "slang", "shader.hlsl")
+    assert (
+        raised.value.code == "project.translate.slang-push-constant-block-unsupported"
+    )
+    assert "declares the hlsl_cbuffer layout" in str(raised.value)
+
+
+def test_struct_member_offset_is_not_a_semantic(tmp_path):
+    source = """shader Probe {
+    struct Params {
+        float scale @offset(16);
+        float bias;
+    };
+    uniform Params params;
+""" + BODY % "params.scale + params.bias"
+    hlsl = _translate(tmp_path, source, "directx")
+    assert "float scale;" in hlsl
+    assert ": offset" not in hlsl
+    slang = _translate(tmp_path, source, "slang")
+    # Slang writes [[vk::offset]] only for a struct a push-constant block holds; a plain uniform struct
+    # carries no placement, but the offset is still never spelled as a semantic.
+    assert "float scale;" in slang
+    assert "[[vk::offset" not in slang
+    assert " : offset" not in slang
+
+
+# Slang offset validation -------------------------------------------------------------------------------------
+
+
+def test_slang_refuses_a_misaligned_push_constant_struct_member_offset(tmp_path):
+    # slangc moves a [[vk::offset]] that is not a multiple of the member's std430 alignment, so Slang output
+    # refuses it instead of writing it through: a vec3 is aligned to 16, not 4.
+    with pytest.raises(MemberPlacementError) as raised:
+        _translate(tmp_path, MISALIGNED_STRUCT_OFFSET, "slang")
+    assert raised.value.code == "project.translate.member-placement-unsupported"
+    assert "not a multiple of its std430 alignment 16" in str(raised.value)
+
+
+def test_slang_refuses_overlapping_push_constant_struct_member_offsets(tmp_path):
+    with pytest.raises(MemberPlacementError) as raised:
+        _translate(tmp_path, OVERLAPPING_STRUCT_OFFSET, "slang")
+    assert raised.value.code == "project.translate.member-placement-unsupported"
+    assert "lies within or before the previous member" in str(raised.value)
+
+
+def test_directx_refuses_overlapping_push_constant_struct_member_offsets(tmp_path):
+    with pytest.raises(HlslLayoutError) as raised:
+        _translate(tmp_path, OVERLAPPING_STRUCT_OFFSET, "directx")
+    assert "lies within or before the previous member" in str(raised.value)

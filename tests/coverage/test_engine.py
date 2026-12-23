@@ -1,6 +1,9 @@
+import dataclasses
 import hashlib
+import io
 import json
 import os
+import urllib.error
 
 import pytest
 
@@ -38,7 +41,7 @@ def test_report_groups_results_and_marks_directions_not_offered():
             "no probe",
         ),
     ]
-    data = report.build(results, ["glsl", "wgsl"], ["output", "input"])
+    data = report.build(results, ["glsl", "opencl"], ["output", "input"])
     backends = {(b["language"], b["direction"]): b for b in data["backends"]}
     assert backends["glsl", "output"]["score"] == 100.0
     assert backends["glsl", "output"]["counts"]["untested"] == 1
@@ -46,7 +49,7 @@ def test_report_groups_results_and_marks_directions_not_offered():
         "abs",
         "texture",
     ]
-    assert backends["wgsl", "input"]["offered"] is False
+    assert backends["opencl", "output"]["offered"] is False
     assert ("glsl", "input") not in backends
     assert backends["glsl", "output"]["validator"] == "glslangValidator"
     assert "not offered" in report.summary(data)
@@ -71,7 +74,7 @@ def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(tmp_path
             semantic="GLSL.std.450:Fma",
         ),
     ]
-    data = report.build(results, ["glsl", "wgsl"], ["output", "input"])
+    data = report.build(results, ["glsl", "opencl"], ["output", "input"])
     path = tmp_path / "coverage.json"
     report.write(data, path)
 
@@ -83,8 +86,8 @@ def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(tmp_path
     assert "\n" not in path.read_text().rstrip("\n")
     assert report.load(path) == data
     # A backend that is not offered has no features to store as rows.
-    assert stored["wgsl"] == next(
-        b for b in data["backends"] if b["language"] == "wgsl"
+    assert stored["opencl"] == next(
+        b for b in data["backends"] if b["language"] == "opencl"
     )
 
 
@@ -99,7 +102,7 @@ def _split(tmp_path, data):
 def test_the_coverage_branch_keeps_each_backends_features_in_its_own_file(tmp_path):
     data = report.build(
         [Result(ABS, "output", "supported"), Result(ABS, "input", "wrong", "bad")],
-        ["glsl", "wgsl"],
+        ["glsl", "opencl"],
         ["output", "input"],
     )
     path = _split(tmp_path, data)
@@ -112,7 +115,7 @@ def test_the_coverage_branch_keeps_each_backends_features_in_its_own_file(tmp_pa
     assert index["glsl", "input"]["counts"]["wrong"] == 1
     assert not any("features" in b for b in index.values())
     # A backend that is not offered has no feature file.
-    assert "file" not in index["wgsl", "input"]
+    assert "file" not in index["opencl", "output"]
     stored = json.loads((tmp_path / "features/glsl-input.json").read_text())
     assert (stored["language"], stored["direction"], stored["details"]) == (
         "glsl",
@@ -388,6 +391,66 @@ def test_fetch_rejects_a_changed_upstream_file(monkeypatch, tmp_path):
     assert upstream.fetch("glsl", offline=True) == "pinned"
 
 
+def _refusal(code, **headers):
+    headers = {name.replace("_", "-"): value for name, value in headers.items()}
+    return urllib.error.HTTPError(
+        "https://example.invalid", code, "refused", headers, None
+    )
+
+
+@pytest.mark.parametrize(
+    "answers, waited, message",
+    [
+        ([_refusal(429), ConnectionResetError("cut off"), b"text"], [1, 2], None),
+        ([_refusal(429, Retry_After="30"), b"text"], [30], None),
+        ([_refusal(429, Retry_After="86400"), b"text"], [120], None),
+        (
+            [_refusal(503, Retry_After="Wed, 23 Dec 2026 14:36:36 GMT")] * 4,
+            [1, 2, 3],
+            "HTTP Error 503",
+        ),
+        ([_refusal(404), b"text"], [], "HTTP Error 404"),
+    ],
+)
+def test_a_download_is_tried_again_only_while_github_is_busy(
+    monkeypatch, answers, waited, message
+):
+    left, sleeps = list(answers), []
+
+    def urlopen(url, timeout):
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr(upstream, "RETRIES", (1, 2, 3))
+    monkeypatch.setattr(upstream.time, "sleep", sleeps.append)
+    monkeypatch.setattr(upstream.urllib.request, "urlopen", urlopen)
+    if message is None:
+        assert upstream._download("https://example.invalid") == b"text"
+    else:
+        with pytest.raises(upstream.UpstreamError, match=message):
+            upstream._download("https://example.invalid")
+    assert sleeps == waited
+
+
+def test_the_fetch_command_caches_every_source(monkeypatch, tmp_path):
+    from tools.coverage import __main__ as cli
+
+    digest = hashlib.sha256(b"text").hexdigest()
+    pinned = {
+        name: dataclasses.replace(upstream.SOURCES[name], sha256=digest)
+        for name in ("glsl", "spirv")
+    }
+    monkeypatch.setenv("CROSSTL_COVERAGE_CACHE", str(tmp_path))
+    monkeypatch.setattr(upstream, "SOURCES", pinned)
+    monkeypatch.setattr(upstream, "_download", lambda url: b"text")
+    assert cli.main(["fetch"]) == 0
+    for source in pinned.values():
+        path = tmp_path / "upstream" / source.commit / source.path
+        assert path.read_bytes() == b"text"
+
+
 def _row(language, direction, outcome, **extra):
     return {
         "language": language,
@@ -614,6 +677,14 @@ def test_tools_lists_every_language_and_how_to_provide_a_missing_tool(
     monkeypatch.setattr(
         validators, "available", lambda language, target="": language == "glsl"
     )
+    # WGSL has naga but lacks Tint, the second tool of its toolchain; every other language lacks its only tool.
+    monkeypatch.setattr(
+        validators,
+        "missing",
+        lambda language, target="": (
+            "tint" if language == "wgsl" else validators.TOOLS[language]
+        ),
+    )
     monkeypatch.setattr(lowering, "can_lower", lambda language: language == "glsl")
     monkeypatch.setattr(validators, "version", lambda tool: "Glslang Version: 11")
     assert cli.main(["tools"]) == 0
@@ -622,7 +693,9 @@ def test_tools_lists_every_language_and_how_to_provide_a_missing_tool(
     assert sorted(rows) == cli.LANGUAGES
     assert rows["glsl"].endswith("Glslang Version: 11")
     assert "output, input" in rows["glsl"]
-    assert rows["wgsl"].endswith("no: put naga on PATH or set CROSSTL_COVERAGE_NAGA")
+    assert rows["wgsl"].endswith(
+        "no: put node on PATH and set CROSSTL_COVERAGE_WEBGPU to the webgpu package, see tools/coverage/tint.py"
+    )
     assert "CROSSTL_COVERAGE_RUST_GPU" in rows["rust"]
     assert "MetalToolchain" in rows["metal"]
     assert "glsl yes, hlsl no" in lines[-2]

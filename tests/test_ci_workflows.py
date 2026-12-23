@@ -37,12 +37,15 @@ GATING_WORKFLOWS = {
 # The job that decides whether a push to main repeats a commit the merge queue
 # already tested, per workflow.
 QUEUE_TESTED_WORKFLOWS = {
-    "backend-tests.yml": "python-versions",
-    "translator-tests.yml": "python-versions",
+    "backend-tests.yml": "plan",
+    "translator-tests.yml": "plan",
     "full-tests.yml": "plan",
     "examples-test.yml": "python-versions",
 }
 RUN_GROUP = "${{ github.event.pull_request.number || github.run_id }}"
+# Jobs that a planner-gated workflow also skips for another reason: a dispatch that checks a published release
+# (examples-test.yml's release input) tests the package from PyPI, not the checkout's examples.
+ALSO_SKIPPED = {("examples-test.yml", "test-examples"): " && !inputs.release"}
 MAIN_PUSH_GROUP = (
     "${{ github.event.pull_request.number"
     " || (github.event_name == 'push' && github.ref)"
@@ -192,6 +195,40 @@ def test_the_coverage_comment_runs_only_main_code_on_the_report():
     ]
 
 
+QUEUED_EVENTS = (
+    "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+)
+
+
+def test_coverage_merges_its_reports_in_the_result_job_outside_pushes():
+    # Every job after the legs waits for a runner of its own, so pull requests and the merge queue, whose result
+    # check gates a merge, merge the leg reports in the result job instead of a report job before it.
+    jobs = _workflows()["coverage.yml"]["jobs"]
+    report = ["./.github/actions/coverage-report"]
+    assert [s["uses"] for s in jobs["report"]["steps"]][1:] == report
+    assert (
+        "github.event_name != 'pull_request' && github.event_name != 'merge_group'"
+        in jobs["report"]["if"]
+    )
+    check, checkout, merge = jobs["result"]["steps"]
+    assert "exit 1" in check["run"] and "if" not in check
+    assert checkout["uses"] == "actions/checkout@v7"
+    assert merge["uses"] == report[0]
+    assert checkout["if"] == merge["if"] == QUEUED_EVENTS
+    assert jobs["result"]["permissions"] == {"contents": "read", "issues": "read"}
+    # Publishing reads the report job's artifact, and the coverage comment reads the one either job uploads.
+    assert jobs["publish"]["needs"] == "report"
+    action = yaml.safe_load(
+        (ACTIONS_DIR / "coverage-report" / "action.yml").read_text(encoding="utf-8")
+    )
+    steps = action["runs"]["steps"]
+    (upload,) = (s for s in steps if s.get("uses") == "actions/upload-artifact@v7")
+    assert upload["with"]["name"] == "coverage"
+    plans = [s for s in steps if s.get("name") == "Plan the issue changes"]
+    assert [s["if"] for s in plans] == [QUEUED_EVENTS]
+    assert all(s["shell"] == "bash" for s in steps if "run" in s)
+
+
 STATUS_FUNCTION = re.compile(r"\b(?:always|cancelled|failure|success)\(\)")
 
 
@@ -263,14 +300,25 @@ def test_pushes_to_main_skip_a_commit_the_merge_queue_already_passed(filename, p
     assert "head_sha=$GITHUB_SHA&event=merge_group&status=success" in step["run"]
     reference = yaml.safe_load(
         (WORKFLOW_DIR / "translator-tests.yml").read_text(encoding="utf-8")
-    )["jobs"]["python-versions"]["steps"][0]
+    )["jobs"]["plan"]["steps"][0]
     assert step == reference
+    # A planner that only looks the commit up runs on pushes alone, so pull requests and merge groups do not wait
+    # for a runner for it; its jobs then run unless the run is cancelled. The examples planner also picks the
+    # legs, so it runs on every event.
+    only_pushes = list(planner["steps"]) == [step]
+    assert planner.get("if") == ("github.event_name == 'push'" if only_pushes else None)
+    condition = f"needs.{plan}.outputs.tested != 'true'"
+    if only_pushes:
+        condition = "${{ !cancelled() && " + condition + " }}"
     for name, job in jobs.items():
         if name in {plan, "result"}:
             continue
         needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
         assert plan in needs, (filename, name)
-        assert job["if"] == f"needs.{plan}.outputs.tested != 'true'", (filename, name)
+        assert job["if"] == condition + ALSO_SKIPPED.get((filename, name), ""), (
+            filename,
+            name,
+        )
 
 
 @pytest.mark.skipif(
@@ -298,7 +346,7 @@ def test_queue_lookup_skips_a_push_only_when_a_merge_group_run_passed(
     # translator-tests.yml holds the step every other queue-tested workflow copies.
     step = yaml.safe_load(
         (WORKFLOW_DIR / "translator-tests.yml").read_text(encoding="utf-8")
-    )["jobs"]["python-versions"]["steps"][0]
+    )["jobs"]["plan"]["steps"][0]
     output = tmp_path / "output"
     args = tmp_path / "args"
     # Run the actual workflow shell with a local API substitute, without network access.
@@ -388,21 +436,34 @@ def test_cache_paths_have_no_parent_directory_segments():
             assert ".." not in entry.split("/"), (name, entry)
 
 
-def test_upstream_source_caches_fall_back_to_an_older_cache():
-    # A change to tools/coverage/upstream.py changes every key at once. Without a
-    # fallback, every Coverage job downloads every pinned source from the same host,
-    # and one rate-limited download fails a required check (#4535).
-    keys = []
-    for name, step in _steps():
-        cache = step.get("with") or {}
-        key = str(cache.get("key", ""))
-        if not key.startswith("coverage-upstream-"):
-            continue
-        prefix = key.split("${{ hashFiles(")[0]
-        assert cache.get("restore-keys") == prefix, (name, key)
-        keys.append(key)
-    # Linux, the compute matrix, Rust and Direct3D 12.
-    assert len(keys) == 4
+def test_every_coverage_job_starts_from_a_cache_of_every_upstream_source():
+    # A change to tools/coverage/upstream.py changes the key. Without a fallback, every
+    # Coverage job downloads every pinned source from the same host, and one
+    # rate-limited download fails a required check (#4535).
+    steps = [
+        (name, step)
+        for name, step in _steps()
+        if str((step.get("with") or {}).get("key", "")).startswith("coverage-upstream-")
+    ]
+    ((name, restore),) = steps
+    assert name == "action.yml"
+    assert restore["with"]["restore-keys"] == "coverage-upstream-"
+    # A cache is never saved again under its key, so the first run has to fill it.
+    action = yaml.safe_load(_local_action_text("coverage-sources"))
+    download = action["runs"]["steps"][-1]
+    assert download["if"] == f"steps.{restore['id']}.outputs.cache-hit != 'true'"
+    assert download["run"] == "python -m tools.coverage fetch"
+
+    cache = "${{ runner.temp }}/coverage-cache"
+    assert restore["with"]["path"] == cache
+    assert download["env"] == {"CROSSTL_COVERAGE_CACHE": cache}
+    jobs = _workflows()["coverage.yml"]["jobs"]
+    for name in ("linux", "compute", "rust", "metal", "d3d12"):
+        uses = [step.get("uses") for step in jobs[name]["steps"]]
+        assert uses.count("./.github/actions/coverage-sources") == 1, name
+        for step in jobs[name]["steps"]:
+            if "tools.coverage run" in str(step.get("run", "")):
+                assert step["env"]["CROSSTL_COVERAGE_CACHE"] == cache, name
 
 
 def _local_action_text(name):

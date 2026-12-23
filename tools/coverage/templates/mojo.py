@@ -6,6 +6,7 @@ from . import (
     abstractions,
     aggregates,
     assignments,
+    atomics,
     bindings,
     blocks,
     booleans,
@@ -38,6 +39,7 @@ from . import (
     lvalues,
     memory,
     meshes,
+    natural,
     operators,
     orientation,
     packing,
@@ -166,12 +168,14 @@ MOJO = {
     **elements.MOJO,
     **blocks.MOJO,
     **workgroups.MOJO,
+    **atomics.MOJO,
     **records.MOJO,
     **identifiers.MOJO,
     **integers.MOJO,
     **columns.MOJO,
     **booleans.MOJO,
     **packing.MOJO,
+    **natural.MOJO,
     **orientation.MOJO,
     **rows.MOJO,
     **vectors.MOJO,
@@ -234,9 +238,7 @@ MOJO = {
     ),
     # A kernel's scalar arguments are its uniform values.
     "uniform-buffer": Template("outp[i] = fin[i] * scale", params="scale: Float32"),
-    "read-only-buffer": Template(
-        "outp[i] = rin[i]", params="rin: UnsafePointer[Float32, ImmutAnyOrigin]"
-    ),
+    "read-only-buffer": Template("outp[i] = fin[i]", read_only=True),
     **dict.fromkeys(
         (
             "switch",

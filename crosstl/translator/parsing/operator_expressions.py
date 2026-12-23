@@ -1,5 +1,7 @@
 """Operator expressions in the CrossGL parser: ranges, assignments, the binary precedence levels, unary operators and C-style casts."""
 
+import sys
+
 from ..ast import (
     AssignmentNode,
     BinaryOpNode,
@@ -14,9 +16,58 @@ from ..ast import (
 from ..refusals import CrossGLSyntaxError
 from .vocabulary import RESOURCE_ADDRESS_SPACE_NAMES
 
+# Binary operator tokens and their precedence levels, lowest first, as in C (C17 section 6.5).
+BINARY_LEVELS = {
+    "LOGICAL_OR": 0,
+    "LOGICAL_AND": 1,
+    "BITWISE_OR": 2,
+    "BITWISE_XOR": 3,
+    "BITWISE_AND": 4,
+    "EQUAL": 5,
+    "NOT_EQUAL": 5,
+    "LESS_THAN": 6,
+    "GREATER_THAN": 6,
+    "LESS_EQUAL": 6,
+    "GREATER_EQUAL": 6,
+    "BITWISE_SHIFT_LEFT": 7,
+    "BITWISE_SHIFT_RIGHT": 7,
+    "PLUS": 8,
+    "MINUS": 8,
+    "MULTIPLY": 9,
+    "DIVIDE": 9,
+    "MOD": 9,
+}
+_LOGICAL_OPERATORS = {"LOGICAL_OR": "||", "LOGICAL_AND": "&&"}
+
+# The deepest nesting of expressions (parentheses, call arguments, subscripts, prefix operators, chained
+# assignments) the parser accepts: Clang's default bracket depth (-fbracket-depth=256), four times the 63 levels of
+# parenthesized expressions C17 section 5.2.4.1 requires. Deeper input is refused with a CrossGLSyntaxError instead
+# of exhausting the Python stack.
+MAX_EXPRESSION_NESTING = 256
+# Python frames one nesting level may take (about nine through a parenthesized operand), with margin. The parser
+# raises the recursion limit by this much per level while it reads an expression, and restores it afterwards.
+_FRAMES_PER_NESTING_LEVEL = 12
+_GENERIC_CLOSERS = frozenset({"GREATER_THAN", "BITWISE_SHIFT_RIGHT"})
+
 
 class ParserOperatorExpressionMixin:
     """Operator expression members of ``Parser``."""
+
+    # How many expressions enclose the one being read; see MAX_EXPRESSION_NESTING.
+    expression_nesting = 0
+
+    def enter_nested_expression(self):
+        """Count one more enclosing expression, refusing input nested deeper than ``MAX_EXPRESSION_NESTING``.
+
+        Returns the depth to restore with :meth:`leave_nested_expression`.
+        """
+        depth = self.expression_nesting
+        if depth >= MAX_EXPRESSION_NESTING:
+            raise CrossGLSyntaxError(
+                f"expression nested more than {MAX_EXPRESSION_NESTING} levels deep"
+            )
+        self.expression_nesting = depth + 1
+        return depth
 
     def parse_expression(
         self, stop_at_generic_close=False, reject_logical_at_top_level=False
@@ -47,7 +98,31 @@ class ParserOperatorExpressionMixin:
     def parse_assignment_expression(
         self, stop_at_generic_close=False, reject_logical_at_top_level=False
     ):
-        """Parse assignment and compound-assignment expressions."""
+        """Parse assignment and compound-assignment expressions.
+
+        Every nested expression is read through here, so this counts the nesting depth; the outermost expression
+        raises the recursion limit enough for ``MAX_EXPRESSION_NESTING`` levels while it is read.
+        """
+        depth = self.enter_nested_expression()
+        limit = None
+        if depth == 0:
+            limit = sys.getrecursionlimit()
+            sys.setrecursionlimit(
+                limit + MAX_EXPRESSION_NESTING * _FRAMES_PER_NESTING_LEVEL
+            )
+        try:
+            return self.parse_assignment_operators(
+                stop_at_generic_close, reject_logical_at_top_level
+            )
+        finally:
+            self.expression_nesting = depth
+            if limit is not None:
+                sys.setrecursionlimit(limit)
+
+    def parse_assignment_operators(
+        self, stop_at_generic_close=False, reject_logical_at_top_level=False
+    ):
+        """Parse an assignment or compound assignment, or the expression without one."""
         left = self.parse_range_expression(
             stop_at_generic_close, reject_logical_at_top_level
         )
@@ -84,8 +159,8 @@ class ParserOperatorExpressionMixin:
         self, stop_at_generic_close=False, reject_logical_at_top_level=False
     ):
         """Parse a ternary conditional expression."""
-        condition = self.parse_logical_or_expression(
-            stop_at_generic_close, reject_logical_at_top_level
+        condition = self.parse_binary_expression(
+            0, stop_at_generic_close, reject_logical_at_top_level
         )
 
         if self.current_token[0] == "QUESTION":
@@ -105,147 +180,96 @@ class ParserOperatorExpressionMixin:
         self, stop_at_generic_close=False, reject_logical_at_top_level=False
     ):
         """Parse logical OR expressions."""
-        left = self.parse_logical_and_expression(
-            stop_at_generic_close, reject_logical_at_top_level
+        return self.parse_binary_expression(
+            0, stop_at_generic_close, reject_logical_at_top_level
         )
-
-        while self.current_token[0] == "LOGICAL_OR":
-            if reject_logical_at_top_level:
-                raise CrossGLSyntaxError(
-                    "Top-level '||' is not allowed in a generic argument list in expression context"
-                )
-            op = self.current_token[1]
-            self.eat("LOGICAL_OR")
-            right = self.parse_logical_and_expression(
-                stop_at_generic_close, reject_logical_at_top_level
-            )
-            left = BinaryOpNode(left, op, right)
-
-        return left
 
     def parse_logical_and_expression(
         self, stop_at_generic_close=False, reject_logical_at_top_level=False
     ):
         """Parse logical AND expressions."""
-        left = self.parse_bitwise_or_expression(stop_at_generic_close)
-
-        while self.current_token[0] == "LOGICAL_AND":
-            if reject_logical_at_top_level:
-                raise CrossGLSyntaxError(
-                    "Top-level '&&' is not allowed in a generic argument list in expression context"
-                )
-            op = self.current_token[1]
-            self.eat("LOGICAL_AND")
-            right = self.parse_bitwise_or_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(
+            1, stop_at_generic_close, reject_logical_at_top_level
+        )
 
     def parse_bitwise_or_expression(self, stop_at_generic_close=False):
         """Parse bitwise OR expressions."""
-        left = self.parse_bitwise_xor_expression(stop_at_generic_close)
-
-        while self.current_token[0] == "BITWISE_OR":
-            op = self.current_token[1]
-            self.eat("BITWISE_OR")
-            right = self.parse_bitwise_xor_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(2, stop_at_generic_close)
 
     def parse_bitwise_xor_expression(self, stop_at_generic_close=False):
         """Parse bitwise XOR expressions."""
-        left = self.parse_bitwise_and_expression(stop_at_generic_close)
-
-        while self.current_token[0] == "BITWISE_XOR":
-            op = self.current_token[1]
-            self.eat("BITWISE_XOR")
-            right = self.parse_bitwise_and_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(3, stop_at_generic_close)
 
     def parse_bitwise_and_expression(self, stop_at_generic_close=False):
         """Parse bitwise AND expressions."""
-        left = self.parse_equality_expression(stop_at_generic_close)
-
-        while self.current_token[0] == "BITWISE_AND":
-            op = self.current_token[1]
-            self.eat("BITWISE_AND")
-            right = self.parse_equality_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(4, stop_at_generic_close)
 
     def parse_equality_expression(self, stop_at_generic_close=False):
         """Parse equality and inequality expressions."""
-        left = self.parse_relational_expression(stop_at_generic_close)
-
-        while self.current_token[0] in ["EQUAL", "NOT_EQUAL"]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_relational_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(5, stop_at_generic_close)
 
     def parse_relational_expression(self, stop_at_generic_close=False):
         """Parse relational comparison expressions."""
-        left = self.parse_shift_expression(stop_at_generic_close)
-
-        while self.current_token[0] in [
-            "LESS_THAN",
-            "GREATER_THAN",
-            "LESS_EQUAL",
-            "GREATER_EQUAL",
-        ] and not (stop_at_generic_close and self.current_token[0] == "GREATER_THAN"):
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_shift_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(6, stop_at_generic_close)
 
     def parse_shift_expression(self, stop_at_generic_close=False):
         """Parse bit-shift expressions."""
-        left = self.parse_additive_expression(stop_at_generic_close)
-
-        while self.current_token[0] in [
-            "BITWISE_SHIFT_LEFT",
-            "BITWISE_SHIFT_RIGHT",
-        ] and not (
-            stop_at_generic_close and self.current_token[0] == "BITWISE_SHIFT_RIGHT"
-        ):
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_additive_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(7, stop_at_generic_close)
 
     def parse_additive_expression(self, stop_at_generic_close=False):
         """Parse addition and subtraction expressions."""
-        left = self.parse_multiplicative_expression(stop_at_generic_close)
-
-        while self.current_token[0] in ["PLUS", "MINUS"]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
-            right = self.parse_multiplicative_expression(stop_at_generic_close)
-            left = BinaryOpNode(left, op, right)
-
-        return left
+        return self.parse_binary_expression(8, stop_at_generic_close)
 
     def parse_multiplicative_expression(self, stop_at_generic_close=False):
         """Parse multiplication, division, and modulo expressions."""
+        return self.parse_binary_expression(9, stop_at_generic_close)
+
+    def parse_binary_expression(
+        self, level, stop_at_generic_close=False, reject_logical_at_top_level=False
+    ):
+        """Parse the binary operators of precedence ``level`` (:data:`BINARY_LEVELS`) and above.
+
+        Precedence climbing: one loop takes the operators of every level, each left-associative, so an operand costs
+        a constant number of calls rather than one per precedence level, and a parenthesised operand nests a few
+        frames deep instead of a dozen.
+        """
         left = self.parse_power_expression(stop_at_generic_close)
+        return self.climb_binary_operators(
+            left, level, stop_at_generic_close, reject_logical_at_top_level
+        )
 
-        while self.current_token[0] in ["MULTIPLY", "DIVIDE", "MOD"]:
-            op = self.current_token[1]
-            self.eat(self.current_token[0])
+    def binary_operator_level(self, stop_at_generic_close):
+        """The precedence level of the current token as a binary operator, or ``None``.
+
+        In a generic argument list, ``>`` and ``>>`` close the list instead.
+        """
+        kind = self.current_token[0]
+        if stop_at_generic_close and kind in _GENERIC_CLOSERS:
+            return None
+        return BINARY_LEVELS.get(kind)
+
+    def climb_binary_operators(
+        self, left, level, stop_at_generic_close, reject_logical_at_top_level
+    ):
+        """Extend ``left`` with the binary operators of precedence ``level`` and above that follow it."""
+        while True:
+            found = self.binary_operator_level(stop_at_generic_close)
+            if found is None or found < level:
+                return left
+            kind, op = self.current_token[0], self.current_token[1]
+            if reject_logical_at_top_level and kind in _LOGICAL_OPERATORS:
+                raise CrossGLSyntaxError(
+                    f"Top-level '{_LOGICAL_OPERATORS[kind]}' is not allowed in a generic argument list in "
+                    "expression context"
+                )
+            self.eat(kind)
             right = self.parse_power_expression(stop_at_generic_close)
+            following = self.binary_operator_level(stop_at_generic_close)
+            if following is not None and following > found:
+                right = self.climb_binary_operators(
+                    right, found + 1, stop_at_generic_close, reject_logical_at_top_level
+                )
             left = BinaryOpNode(left, op, right)
-
-        return left
 
     def parse_power_expression(self, stop_at_generic_close=False):
         """Parse exponentiation syntax into the canonical ``pow`` intrinsic."""
@@ -276,7 +300,11 @@ class ParserOperatorExpressionMixin:
         ]:
             op = self.current_token[1]
             self.eat(self.current_token[0])
-            operand = self.parse_unary_expression(stop_at_generic_close)
+            depth = self.enter_nested_expression()
+            try:
+                operand = self.parse_unary_expression(stop_at_generic_close)
+            finally:
+                self.expression_nesting = depth
             return UnaryOpNode(op, operand)
 
         return self.parse_postfix_expression()

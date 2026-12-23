@@ -432,6 +432,11 @@ class HipExpressionMixin:
         suffix = self.parse_template_suffix()
         if isinstance(base, str):
             return f"{base}{suffix}"
+        if isinstance(base, MemberAccessNode):
+            # ``x.f<T>`` names member ``f<T>`` of ``x``.
+            return MemberAccessNode(
+                base.object, f"{base.member}{suffix}", base.is_pointer
+            )
         return f"{self.expression_to_text(base)}{suffix}"
 
     def parse_template_suffix(self):
@@ -442,9 +447,7 @@ class HipExpressionMixin:
         while depth > 0:
             if self.current_token is None or self.current_token.type == "EOF":
                 # The input ended inside the argument list.
-                raise self.syntax_error(
-                    "Unterminated template argument list: expected '>'"
-                )
+                self.error("Unterminated template argument list: expected '>'")
             token_type = self.current_token.type
             token_value = self.current_token.value
             if token_type == "LT" and self.is_nested_template_lt_at_pos(self.pos):

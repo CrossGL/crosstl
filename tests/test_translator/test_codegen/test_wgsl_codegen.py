@@ -13,6 +13,9 @@ from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
 from crosstl.translator.codegen.wgsl_comparison_samplers import (
     WGSLComparisonSamplerUnsupportedError,
 )
+from crosstl.translator.codegen.wgsl_cube_texel_fetch import (
+    WGSLCubeTexelFetchUnsupportedError,
+)
 from crosstl.translator.codegen.wgsl_cube_texture_offsets import (
     WGSLCubeTextureOffsetUnsupportedError,
 )
@@ -1534,7 +1537,7 @@ def test_wgsl_hlsl_texture_and_sampler_registers_get_distinct_bindings():
 
     assert "@group(0) @binding(0)\nvar g_texture: texture_2d<f32>;" in generated
     assert "@group(0) @binding(1)\nvar g_sampler: sampler;" in generated
-    assert "@group(0) @binding(2)\nvar g_texture_sampler: sampler;" in generated
+    assert "g_texture_sampler" not in generated
     assert "return textureSample(g_texture, g_sampler, uv);" in generated
 
 
@@ -2289,10 +2292,9 @@ def test_wgsl_codegen_converts_buffer_length_to_uint_argument_and_return(tmp_pat
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint():
-    # A `buffer float*` helper parameter is passed to arrayLength as it is, and
-    # its length still converts to u32 for a uint local (#3617). naga 30 refuses
-    # storage pointer parameters, so only the text is pinned.
+def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint(tmp_path):
+    # A `buffer float*` helper parameter names the buffer it is called with
+    # (#5252), and its length still converts to u32 for a uint local (#3617).
     shader = """
     shader Probe {
         buffer float* outp;
@@ -2311,14 +2313,15 @@ def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "var n: u32 = u32(i32(arrayLength(data)));" in generated
+    assert "var n: u32 = u32(i32(arrayLength(&outp)));" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length():
-    # A `buffer float*` helper parameter is already a pointer to the storage
-    # array, so arrayLength takes it as it is; `&values` is not a reference.
-    # naga 30 refuses storage pointer parameters themselves (they need WGSL's
-    # unrestricted_pointer_parameters extension), so only the text is pinned.
+def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length(tmp_path):
+    # Core WGSL has no storage pointer parameters (they need the
+    # unrestricted_pointer_parameters extension, which naga refuses), so the
+    # helper is written for the buffer it is called with and takes its length
+    # as arrayLength(&outp) (#5252).
     shader = """
     shader Probe {
         compute {
@@ -2336,11 +2339,10 @@ def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "fn count(values: ptr<storage, array<f32>, read_write>) -> i32 {" in (
-        generated
-    )
-    assert "return i32(arrayLength(values));" in generated
-    assert "outp[0] = f32(count(&outp));" in generated
+    assert "fn count_outp() -> i32 {" in generated
+    assert "return i32(arrayLength(&outp));" in generated
+    assert "outp[0] = f32(count_outp());" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_converts_mixed_integer_comparison_and_buffer_length_loop(
@@ -2784,7 +2786,7 @@ def test_wgsl_codegen_rejects_unsupported_structured_buffer_helpers(
         WGSLCodeGen().generate(parse_shader(shader))
 
 
-def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings():
+def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings(tmp_path):
     shader = """
     shader WGSLBufferPointers {
         float readAt(buffer float* values, int index) {
@@ -2818,15 +2820,16 @@ def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings():
         "@group(0) @binding(1)\nvar<storage, read_write> outputValues: array<f32>;"
         in generated
     )
-    assert (
-        "fn readAt(values: ptr<storage, array<f32>, read_write>, index: i32) -> f32"
-        in generated
-    )
-    assert "return (*values)[index];" in generated
-    assert "return readAt(values, index);" in generated
-    assert "(*values)[index] = value;" in generated
-    assert "var value: f32 = readAlias(&inputValues, i32(gid.x));" in generated
-    assert "writeAt(&outputValues, i32(gid.x), value);" in generated
+    # Core WGSL has no storage pointer parameters, so each helper is written
+    # for the buffer it is called with (#5252).
+    assert "ptr<storage" not in generated
+    assert "fn readAt_inputValues(index: i32) -> f32 {" in generated
+    assert "return inputValues[index];" in generated
+    assert "return readAt_inputValues(index);" in generated
+    assert "outputValues[index] = value;" in generated
+    assert "var value: f32 = readAlias_inputValues(i32(gid.x));" in generated
+    assert "writeAt_outputValues(i32(gid.x), value);" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_emits_unique_entry_names_for_duplicate_stages():
@@ -3407,8 +3410,69 @@ def test_wgsl_codegen_lowers_explicit_sampler_texture_calls():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "@group(0) @binding(2)\nvar linearSampler: sampler;" in generated
+    assert "@group(0) @binding(1)\nvar linearSampler: sampler;" in generated
+    assert "colorTex_sampler" not in generated
     assert "return textureSample(colorTex, linearSampler, uv);" in generated
+
+
+def wgsl_resource_bindings(generated):
+    return re.findall(r"@group\(\d+\) @binding\((\d+)\)\nvar (\w+):", generated)
+
+
+@pytest.mark.parametrize(
+    "declarations, body, bindings",
+    [
+        (
+            "texture2D first; texture2D second; sampler smp;",
+            "return texture(first, smp, uv) + texture(second, smp, uv);",
+            [("0", "first"), ("1", "second"), ("2", "smp")],
+        ),
+        (
+            "texture2D loaded; uniform sampler2D other;",
+            "return texelFetch(loaded, ivec2(uv), 0) + texture(other, uv);",
+            [("0", "loaded"), ("1", "other"), ("2", "other_sampler")],
+        ),
+        (
+            "texture2D pair[2]; sampler smp;",
+            "return texture(pair[0], smp, uv) + texture(pair[1], smp, uv);",
+            [("0", "pair_0"), ("1", "pair_1"), ("2", "smp")],
+        ),
+        (
+            "struct Maps { texture2D albedo; sampler linear; }; uniform Maps maps;",
+            "return texture(maps.albedo, maps.linear, uv);",
+            [("1", "maps_albedo"), ("2", "maps_linear")],
+        ),
+        (
+            "sampler2D both; sampler smp;",
+            "return texture(both, smp, uv) + texture(both, uv);",
+            [("0", "both"), ("1", "both_sampler"), ("2", "smp")],
+        ),
+        (
+            "@register(t0) texture2D albedo; @register(s0) sampler smp; "
+            "texture2D automatic;",
+            "return texture(albedo, smp, uv) + texture(automatic, smp, uv);",
+            [("0", "albedo"), ("1", "smp"), ("2", "automatic")],
+        ),
+    ],
+    ids=["one-sampler", "loaded", "array", "member", "both", "registers"],
+)
+def test_wgsl_codegen_declares_companion_samplers_only_where_needed(
+    declarations, body, bindings
+):
+    shader = f"""
+    shader WGSLCompanionSamplers {{
+        {declarations}
+        fragment {{
+            vec4 main(vec2 uv @ TEXCOORD0) @ gl_FragColor {{
+                {body}
+            }}
+        }}
+    }}
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert wgsl_resource_bindings(generated) == bindings
 
 
 def test_wgsl_codegen_lowers_texture_bias_to_texture_sample_bias(tmp_path):
@@ -3478,6 +3542,95 @@ def test_wgsl_codegen_lowers_texture_bias_on_every_biased_texture_type(
 
     assert f"return {expected};" in generated
     validate_wgsl_with_naga(tmp_path, generated)
+
+
+@pytest.mark.parametrize(
+    ("sampler_type", "coordinate", "call", "expected"),
+    [
+        (
+            "sampler2D",
+            "ivec2",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, vec2<f32>(c))",
+        ),
+        (
+            "sampler2D",
+            "uvec2",
+            "texture(tex, c, 1.0)",
+            "textureSampleBias(tex, tex_sampler, vec2<f32>(c), 1.0)",
+        ),
+        (
+            "sampler3D",
+            "ivec3",
+            "textureLod(tex, c, 0.0)",
+            "textureSampleLevel(tex, tex_sampler, vec3<f32>(c), 0.0)",
+        ),
+        (
+            "sampler2D",
+            "ivec2",
+            "textureGrad(tex, c, vec2(0.1), vec2(0.1))",
+            "textureSampleGrad(tex, tex_sampler, vec2<f32>(c), "
+            "vec2<f32>(0.1), vec2<f32>(0.1))",
+        ),
+        (
+            "sampler2D",
+            "ivec2",
+            "textureGather(tex, c)",
+            "textureGather(0, tex, tex_sampler, vec2<f32>(c))",
+        ),
+        (
+            "sampler1D",
+            "int",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, f32(c))",
+        ),
+        (
+            "sampler2DArray",
+            "ivec3",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, (vec3<f32>(c)).xy, "
+            "i32(floor((vec3<f32>(c)).z + 0.5)))",
+        ),
+    ],
+)
+def test_wgsl_codegen_converts_an_integer_sample_coordinate_to_f32(
+    tmp_path, sampler_type, coordinate, call, expected
+):
+    # HLSL and CrossGL convert an integer coordinate implicitly; WGSL converts
+    # no i32 or u32 value, and its filtered lookups take only f32 coordinates.
+    shader = f"""
+    shader WGSLIntegerCoordinate {{
+        uniform {sampler_type} tex;
+        fragment {{
+            vec4 main(vec4 pos @ gl_FragCoord) @ gl_FragColor {{
+                {coordinate} c = {coordinate}(1);
+                return {call};
+            }}
+        }}
+    }}
+    """
+
+    code = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert f"return {expected};" in code
+    validate_wgsl_with_naga(tmp_path, code)
+
+
+def test_wgsl_codegen_converts_an_integer_coordinate_of_a_sampled_texture_array():
+    shader = """
+    shader WGSLIntegerCoordinateDispatch {
+        uniform sampler2D textures[2];
+        fragment {
+            vec4 main(int index @ TEXCOORD0) @ gl_FragColor {
+                return texture(textures[index], ivec2(1, 2));
+            }
+        }
+    }
+    """
+
+    code = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "textures_sample(i32(index), vec2<f32>(vec2<i32>(1, 2)))" in code
 
 
 def test_wgsl_codegen_converts_an_integer_texture_bias_to_f32(tmp_path):
@@ -4629,6 +4782,21 @@ def test_wgsl_codegen_passes_cube_array_texture_layer_to_gradient_lookup(tmp_pat
 @pytest.mark.parametrize(
     ("sampler_type", "lookup"),
     [
+        ("samplerCube", "textureOffset(tex, uv, ivec2(1, 0))"),
+        ("samplerCube", "textureOffset(tex, uv, ivec2(1, 0), 0.5)"),
+        ("samplerCube", "textureLodOffset(tex, uv, 1.0, ivec2(1, 0))"),
+        (
+            "samplerCube",
+            "textureGradOffset(tex, uv, vec3(0.1), vec3(0.2), ivec2(1, 0))",
+        ),
+        (
+            "samplerCubeShadow",
+            "vec4(textureCompareOffset(tex, uv, 0.5, ivec2(1, 0)))",
+        ),
+        (
+            "samplerCubeShadow",
+            "vec4(textureCompareLodOffset(tex, uv, 0.5, 0, ivec2(1, 0)))",
+        ),
         ("samplerCubeArray", "textureOffset(tex, uv, ivec2(1, 0))"),
         ("samplerCubeArray", "textureOffset(tex, uv, ivec2(1, 0), 0.5)"),
         ("samplerCubeArray", "textureLodOffset(tex, uv, 1.0, ivec2(1, 0))"),
@@ -4646,11 +4814,9 @@ def test_wgsl_codegen_passes_cube_array_texture_layer_to_gradient_lookup(tmp_pat
         ),
     ],
 )
-def test_wgsl_codegen_refuses_offset_lookups_on_cube_array_textures(
-    sampler_type, lookup
-):
+def test_wgsl_codegen_refuses_offset_lookups_on_cube_textures(sampler_type, lookup):
     shader = f"""
-    shader WGSLCubeArrayTextureOffset {{
+    shader WGSLCubeTextureOffset {{
         uniform {sampler_type} tex;
         fragment {{
             vec4 main(vec4 uv @ TEXCOORD0) @ gl_FragColor {{
@@ -4662,11 +4828,45 @@ def test_wgsl_codegen_refuses_offset_lookups_on_cube_array_textures(
 
     with pytest.raises(
         WGSLCubeTextureOffsetUnsupportedError,
-        match=r"cannot lower \w+\(\) on a cube array texture \(tex\)",
+        match=r"cannot lower \w+\(\) on a cube texture \(tex\)",
     ) as raised:
         WGSLCodeGen().generate(parse_shader(shader))
 
     assert raised.value.code == "project.translate.wgsl-cube-texture-offset-unsupported"
+
+
+@pytest.mark.parametrize(
+    ("sampler_type", "fetch"),
+    [
+        ("samplerCube", "texelFetch(tex, ivec3(1, 2, 3), 0)"),
+        ("samplerCubeArray", "texelFetch(tex, ivec4(1, 2, 3, 4), 0)"),
+        ("isamplerCube", "texelFetch(tex, ivec3(1, 2, 3), 0)"),
+        ("usamplerCubeArray", "texelFetch(tex, ivec4(1, 2, 3, 4), 0)"),
+        ("samplerCube", "texelFetchOffset(tex, ivec3(1, 2, 3), 0, ivec3(1))"),
+        ("samplerCubeArray", "texelFetchOffset(tex, ivec4(1, 2, 3, 4), 0, ivec3(1))"),
+    ],
+)
+def test_wgsl_codegen_refuses_texel_fetches_on_cube_textures(sampler_type, fetch):
+    shader = f"""
+    shader WGSLCubeTexelFetch {{
+        uniform {sampler_type} tex;
+        fragment {{
+            vec4 main(vec3 uv @ TEXCOORD0) @ gl_FragColor {{
+                return vec4({fetch});
+            }}
+        }}
+    }}
+    """
+
+    with pytest.raises(
+        WGSLCubeTexelFetchUnsupportedError,
+        match=r"cannot lower \w+\(\) on a cube texture \(tex\)",
+    ) as raised:
+        WGSLCodeGen().generate(parse_shader(shader))
+
+    assert raised.value.code == "project.translate.wgsl-cube-texel-fetch-unsupported"
+    assert raised.value.target == "wgsl"
+    assert raised.value.function_name == fetch.split("(")[0]
 
 
 def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
@@ -5803,6 +6003,49 @@ def test_translate_hlsl_8bit_pack_intrinsics_to_wgsl_pack_builtins(tmp_path):
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+def test_translate_hlsl_16bit_unpack_intrinsics_to_wgsl_unpack_builtins(tmp_path):
+    # unpack_s8s16/unpack_u8u16 widen each packed byte to a 16-bit lane, which
+    # WGSL holds in a vec4<i32>/vec4<u32> lane, so they are the same
+    # unpack4xI8/unpack4xU8 builtins as the 32-bit unpacks.
+    source_path = tmp_path / "unpack16.hlsl"
+    source_path.write_text(
+        """
+        RWStructuredBuffer<uint> iin;
+        RWStructuredBuffer<int> outp;
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            int16_t4 a = unpack_s8s16(iin[0]);
+            uint16_t4 b = unpack_u8u16(iin[1]);
+            int4 c = unpack_u8u16(iin[2]);
+            uint4 d = unpack_s8s16(iin[3]);
+            int p = int(iin[4]);
+            int4 e = unpack_u8u16(p);
+            outp[0] = int(a.x) + int(b.y) + c.z + int(d.w) + e.x;
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    generated = crosstl.translate(str(source_path), backend="webgpu")
+
+    # The int16_t4/uint16_t4 declarations narrow the widened lanes to 16 bits,
+    # as any assignment to those types does; the bytes already fit.
+    assert (
+        "var a: vec4<i32> = (((vec4<i32>(unpack4xI8(iin[0])) "
+        "& vec4<i32>(65535)) ^ vec4<i32>(32768)) - vec4<i32>(32768));" in generated
+    )
+    assert (
+        "var b: vec4<i32> = (vec4<i32>(unpack4xU8(iin[1])) & vec4<i32>(65535));"
+        in generated
+    )
+    assert "var c: vec4<i32> = vec4<i32>(unpack4xU8(iin[2]));" in generated
+    assert "var d: vec4<u32> = vec4<u32>(unpack4xI8(iin[3]));" in generated
+    assert "var e: vec4<i32> = vec4<i32>(unpack4xU8(u32(p)));" in generated
+    for name in ("unpack_s8s16", "unpack_u8u16"):
+        assert name not in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
 def test_wgsl_8bit_pack_converts_argument_signedness(tmp_path):
     source_path = tmp_path / "pack_sign.hlsl"
     source_path.write_text(
@@ -6866,4 +7109,35 @@ def test_wgsl_codegen_types_logical_not_of_a_boolean_vector(tmp_path):
     assert "var ne: vec3<bool> = !eq;" in generated
     assert "var c: vec4<f32>" in generated
 
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
+@pytest.mark.parametrize(
+    "declarations, body",
+    [
+        (
+            "struct Maps { texture2D albedo; sampler smp; }; Maps maps;",
+            "return texture(maps.albedo, maps.smp, uv);",
+        ),
+        ("struct Tag { };", "Tag tag; return vec4(uv, 0.0, 1.0);"),
+    ],
+    ids=["resources-only", "empty"],
+)
+def test_wgsl_codegen_gives_a_struct_without_members_a_placeholder(
+    tmp_path, declarations, body
+):
+    shader = f"""
+    shader WGSLMemberlessStruct {{
+        {declarations}
+        fragment {{
+            vec4 main(vec2 uv @ TEXCOORD0) @ gl_FragColor {{
+                {body}
+            }}
+        }}
+    }}
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert re.search(r"struct (Maps|Tag) \{\n    unused: u32,\n\};", generated)
     validate_wgsl_with_naga(tmp_path, generated)

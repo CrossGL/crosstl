@@ -9,9 +9,12 @@ from typing import (
 )
 
 from ..ast import (
+    ArrayAccessNode,
     AssignmentNode,
     BinaryOpNode,
+    IdentifierNode,
     LiteralNode,
+    MemberAccessNode,
     UnaryOpNode,
     VariableNode,
 )
@@ -28,6 +31,7 @@ from .spirv_values import (
     SpirvType,
     UnsupportedSPIRVFeatureError,
 )
+from .workgroup_size_extents import WORKGROUP_SIZE_BUILTIN, workgroup_size_axis
 
 
 class SpirvTypeConstantMixin:
@@ -177,10 +181,14 @@ class SpirvTypeConstantMixin:
         self.current_function_id = None
         self.current_stage = None
         self.module_compute_entry_config = None
-        # Per-entry workgroup sizes (spirv_entry_workgroup_sizes); planned before any function is generated.
+        # Per-entry workgroup sizes (spirv_entry_workgroup_sizes); planned before any constant is generated,
+        # because a module-scope constant may read a specialized gl_WorkGroupSize component.
         self.module_has_one_workgroup_size = True
+        self.workgroup_sizes_planned = False
         self.entry_workgroup_size_metadata = {}
         self.entry_workgroup_size_values = {}
+        self.spec_composite_component_constants = {}
+        self.workgroup_size_composite_components = {}
         self.host_workgroup_size_spec_ids = None
         self.used_workgroup_specialization_ids = set()
         self.uses_local_size_id = False
@@ -239,6 +247,7 @@ class SpirvTypeConstantMixin:
         self.current_struct_members = {}
         self.cbuffer_variables = {}
         self.cbuffer_members = {}
+        self.entry_cbuffer_members = {}
         self.push_constant_block_name = None
 
         self.inputs = []
@@ -820,7 +829,11 @@ class SpirvTypeConstantMixin:
         return id_number in self.specialization_constant_result_ids
 
     def emit_spec_constant_op(
-        self, opcode: str, result_type: SpirvId, operands: List[SpirvId]
+        self,
+        opcode: str,
+        result_type: SpirvId,
+        operands: list,
+        default_value=None,
     ) -> SpirvId:
         """Emit an OpSpecConstantOp specialization-constant operation.
 
@@ -829,16 +842,30 @@ class SpirvTypeConstantMixin:
         rather than an ordinary arithmetic instruction, which SPIR-V only permits
         inside a function block. The result is tracked as a specialization-constant
         result so nested expressions chain into further OpSpecConstantOp encodings.
+        An operand that is not an id is a literal, as ``CompositeExtract`` takes its
+        index. ``default_value`` is the result at the specialization defaults, which
+        layout bookkeeping for a specialization-sized array reads.
         """
         id_value = self.get_id()
-        operand_list = " ".join(f"%{operand.id}" for operand in operands)
+        operand_list = " ".join(
+            f"%{operand.id}" if isinstance(operand, SpirvId) else str(operand)
+            for operand in operands
+        )
         self.emit(
             f"%{id_value} = OpSpecConstantOp %{result_type.id} {opcode} {operand_list}"
         )
         spirv_id = SpirvId(id_value, result_type.type)
         self.value_types[id_value] = result_type
         self.specialization_constant_result_ids.add(id_value)
+        if default_value is not None:
+            self.specialization_constant_default_values[id_value] = default_value
         return spirv_id
+
+    def constant_default_value(self, value: SpirvId):
+        """The value a constant instruction holds at the specialization defaults, or ``None``."""
+        if value.id in self.specialization_constant_default_values:
+            return self.specialization_constant_default_values[value.id]
+        return self.constant_values_by_id.get(value.id)
 
     def specialization_constant_binary_opcode(
         self, operator: str, component_type: str
@@ -893,6 +920,106 @@ class SpirvTypeConstantMixin:
 
         return None
 
+    def _wrapped_default(self, value, type_name: str):
+        width = self.INTEGER_TYPE_WIDTHS.get(type_name)
+        if width is None or not isinstance(value, int) or isinstance(value, bool):
+            return value
+        value &= (1 << width) - 1
+        if type_name in self.SIGNED_INTEGER_TYPES and value >= 1 << (width - 1):
+            value -= 1 << width
+        return value
+
+    def _spec_binary_default(self, operator, left, right, result_type_name):
+        """The default of a specialization binary operation, or ``None`` when an operand default is unknown."""
+        a, b = self.constant_default_value(left), self.constant_default_value(right)
+        if a is None or b is None:
+            return None
+        try:
+            if operator in {"&&", "||"}:
+                return bool(a and b) if operator == "&&" else bool(a or b)
+            if operator in {"==", "!=", "<", ">", "<=", ">="}:
+                if all(
+                    isinstance(value, int) and not isinstance(value, bool)
+                    for value in (a, b)
+                ):
+                    a = self._wrapped_default(a, result_type_name)
+                    b = self._wrapped_default(b, result_type_name)
+                if operator == "==":
+                    return a == b
+                if operator == "!=":
+                    return a != b
+                if operator == "<":
+                    return a < b
+                if operator == ">":
+                    return a > b
+                if operator == "<=":
+                    return a <= b
+                return a >= b
+            if isinstance(a, bool) and isinstance(b, bool):
+                if operator == "&":
+                    return a and b
+                if operator == "|":
+                    return a or b
+                if operator == "^":
+                    return a != b
+                return None
+            if not all(
+                isinstance(value, int) and not isinstance(value, bool)
+                for value in (a, b)
+            ):
+                return None
+            width = self.INTEGER_TYPE_WIDTHS.get(result_type_name, 32)
+            a = self._wrapped_default(a, result_type_name)
+            if operator not in {"<<", ">>"}:
+                b = self._wrapped_default(b, result_type_name)
+            if operator == "+":
+                value = a + b
+            elif operator == "-":
+                value = a - b
+            elif operator in {"*", "MULTIPLY"}:
+                value = a * b
+            elif operator == "/":
+                if b == 0:
+                    return None
+                value = abs(a) // abs(b)
+                if (a < 0) != (b < 0):
+                    value = -value
+            elif operator == "%":
+                if b == 0:
+                    return None
+                value = abs(a) % abs(b)
+                if a < 0:
+                    value = -value
+            elif operator == "&":
+                value = a & b
+            elif operator == "|":
+                value = a | b
+            elif operator == "^":
+                value = a ^ b
+            elif operator == "<<":
+                value = a << (b & (width - 1))
+            elif operator == ">>":
+                value = a >> (b & (width - 1))
+            else:
+                return None
+        except (TypeError, ValueError):
+            return None
+        return self._wrapped_default(value, result_type_name)
+
+    def _spec_unary_default(self, operator, operand, type_name):
+        value = self.constant_default_value(operand)
+        if value is None:
+            return None
+        if operator == "!":
+            return not value
+        if not isinstance(value, int) or isinstance(value, bool):
+            return None
+        if operator == "-":
+            return self._wrapped_default(-value, type_name)
+        if operator == "~":
+            return self._wrapped_default(~value, type_name)
+        return None
+
     def emit_specialization_constant_binary_operation(
         self, operator: str, left: SpirvId, right: SpirvId
     ) -> Optional[SpirvId]:
@@ -925,7 +1052,14 @@ class SpirvTypeConstantMixin:
             left = self.coerce_scalar_constant_to_type(left, operand_type)
             right = self.coerce_scalar_constant_to_type(right, operand_type)
             result_type = self.register_primitive_type("bool")
-            return self.emit_spec_constant_op(opcode, result_type, [left, right])
+            return self.emit_spec_constant_op(
+                opcode,
+                result_type,
+                [left, right],
+                default_value=self._spec_binary_default(
+                    operator, left, right, operand_component
+                ),
+            )
 
         result_type = self.binary_expression_result_type(
             operator, left_type, right_type
@@ -940,7 +1074,14 @@ class SpirvTypeConstantMixin:
         left = self.coerce_scalar_constant_to_type(left, result_type)
         if operator not in {"<<", ">>"}:
             right = self.coerce_scalar_constant_to_type(right, result_type)
-        return self.emit_spec_constant_op(opcode, result_type, [left, right])
+        return self.emit_spec_constant_op(
+            opcode,
+            result_type,
+            [left, right],
+            default_value=self._spec_binary_default(
+                operator, left, right, component_type
+            ),
+        )
 
     def emit_specialization_constant_unary_operation(
         self, operator: str, operand: SpirvId
@@ -959,17 +1100,118 @@ class SpirvTypeConstantMixin:
         if operator == "+":
             return operand
         if operator == "-":
+            default = self._spec_unary_default(operator, operand, component_type)
             if component_type in self.SIGNED_INTEGER_TYPES:
-                return self.emit_spec_constant_op("SNegate", operand_type, [operand])
+                return self.emit_spec_constant_op(
+                    "SNegate", operand_type, [operand], default_value=default
+                )
             if component_type in self.UNSIGNED_INTEGER_TYPES:
                 zero = self.register_constant(0, operand_type)
-                return self.emit_spec_constant_op("ISub", operand_type, [zero, operand])
+                return self.emit_spec_constant_op(
+                    "ISub", operand_type, [zero, operand], default_value=default
+                )
             return None
         if operator == "~" and component_type in self.INTEGER_TYPE_NAMES:
-            return self.emit_spec_constant_op("Not", operand_type, [operand])
+            return self.emit_spec_constant_op(
+                "Not",
+                operand_type,
+                [operand],
+                default_value=self._spec_unary_default(
+                    operator, operand, component_type
+                ),
+            )
         if operator == "!" and component_type == "bool":
-            return self.emit_spec_constant_op("LogicalNot", operand_type, [operand])
+            return self.emit_spec_constant_op(
+                "LogicalNot",
+                operand_type,
+                [operand],
+                default_value=self._spec_unary_default(
+                    operator, operand, component_type
+                ),
+            )
         return None
+
+    def _spec_composite_extract(self, composite, axis: int):
+        """``OpSpecConstantOp CompositeExtract`` of one component of a specialization composite."""
+        key = (composite.id, axis)
+        cached = self.spec_composite_component_constants.get(key)
+        if cached is not None:
+            return cached
+        uint_type = self.register_primitive_type("uint")
+        components = self.workgroup_size_composite_components.get(composite.id) or []
+        default = (
+            self.constant_default_value(components[axis])
+            if axis < len(components)
+            else None
+        )
+        value = self.emit_spec_constant_op(
+            "CompositeExtract", uint_type, [composite, axis], default_value=default
+        )
+        self.spec_composite_component_constants[key] = value
+        return value
+
+    def _constant_composite_component(self, expr):
+        """A ``gl_WorkGroupSize`` component, or a component of a specialization composite constant.
+
+        GLSL makes ``gl_WorkGroupSize`` a constant expression once the local size is declared (GLSL 4.60
+        section 7.1.3), specialized or not, so a module-scope constant or an array extent may read a
+        component. A specialized size is the ``WorkgroupSize`` specialization composite, and the component
+        is its ``OpSpecConstantOp CompositeExtract``, as glslang writes it; a fixed size folds to the
+        component constant itself.
+        """
+        axis = workgroup_size_axis(expr)
+        if axis is not None:
+            if WORKGROUP_SIZE_BUILTIN in self.named_constants:
+                # The program declares its own gl_WorkGroupSize, as a SPIR-V import of a specialized
+                # size does; the general component path below reads that declaration.
+                pass
+            else:
+                composite = self.ensure_compute_builtin(WORKGROUP_SIZE_BUILTIN)
+                if composite is None:
+                    return None
+                if self.is_specialization_constant_value(composite):
+                    return self._spec_composite_extract(composite, axis)
+                components = self.workgroup_size_composite_components.get(composite.id)
+                if components is not None and axis < len(components):
+                    return components[axis]
+                return None
+        if isinstance(expr, MemberAccessNode):
+            member = getattr(expr, "member", None)
+            if member not in ("x", "y", "z", "w"):
+                return None
+            base = self.process_constant_expression(
+                getattr(expr, "object_expr", getattr(expr, "object", None))
+            )
+            axis = "xyzw".index(member)
+        elif isinstance(expr, ArrayAccessNode):
+            axis = evaluate_literal_int_expression(
+                getattr(expr, "index_expr", getattr(expr, "index", None))
+            )
+            if axis not in (0, 1, 2, 3):
+                return None
+            base = self.process_constant_expression(
+                getattr(expr, "array_expr", getattr(expr, "array", None))
+            )
+        else:
+            return None
+        if base is None or not self.is_specialization_constant_value(base):
+            return None
+        base_type = self.registered_value_type(base) or self.ensure_registered_type(
+            base.type
+        )
+        vector_info = self.vector_component_type_and_count(base_type.type.base_type)
+        if vector_info is None or axis >= vector_info[1]:
+            return None
+        component_type = self.register_primitive_type(vector_info[0])
+        key = (base.id, axis)
+        cached = self.spec_composite_component_constants.get(key)
+        if cached is not None:
+            return cached
+        value = self.emit_spec_constant_op(
+            "CompositeExtract", component_type, [base, axis]
+        )
+        self.spec_composite_component_constants[key] = value
+        return value
 
     def process_specialization_constant_operation(
         self, expr, target_type: Optional[SpirvId] = None
@@ -979,6 +1221,16 @@ class SpirvTypeConstantMixin:
         Returns None when no operand is a specialization constant so that plain
         constant expressions continue to use the existing folding/evaluation path.
         """
+        if isinstance(expr, IdentifierNode) and expr.name == WORKGROUP_SIZE_BUILTIN:
+            if expr.name in self.named_constants:
+                return None
+            composite = self.ensure_compute_builtin(WORKGROUP_SIZE_BUILTIN)
+            if composite is not None and self.is_constant_instruction(composite):
+                return composite
+            return None
+        component = self._constant_composite_component(expr)
+        if component is not None:
+            return component
         if isinstance(expr, BinaryOpNode):
             left = self.process_constant_expression(getattr(expr, "left", None))
             right = self.process_constant_expression(getattr(expr, "right", None))
@@ -1068,6 +1320,7 @@ class SpirvTypeConstantMixin:
                 for constant in self.specialization_constants.values()
             )
             or value_id.id in self.specialization_constant_result_ids
+            or value_id.id in self.workgroup_size_composite_components
         )
 
     def emit_named_constant_debug_name(self, name: str, value_id: SpirvId):

@@ -2,8 +2,14 @@
 
 from typing import List
 
+from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.refusals import HipSyntaxError
 
+from ..CUDA.namespace_qualifiers import (
+    refuse_namespace_member_collisions,
+    step_declarations,
+    strip_namespace_qualifiers,
+)
 from .HipAst import ASTNode, BreakNode, ContinueNode
 from .HipLexer import HipLexer, Token
 from .parsing.aliases import HipAliasMixin
@@ -440,7 +446,17 @@ class HipParser(
         "uint64_t",
     }
 
-    def __init__(self, tokens: List[Token]):
+    def __init__(
+        self,
+        tokens: List[Token],
+        file_path: str | None = None,
+        source: str | None = None,
+    ):
+        # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
+        tokens, self.namespace_scopes = strip_namespace_qualifiers(
+            tokens, kind=lambda token: token.type, value=lambda token: token.value
+        )
+        self.namespace_declarations = []
         self.tokens = tokens
         self.pos = 0
         self.current_token = self.tokens[0] if tokens else None
@@ -451,14 +467,87 @@ class HipParser(
         self.pragma_pack_alignment = None
         self.pragma_pack_stack = []
         self.user_function_names = self.collect_user_function_names()
+        # Namespace-scope variables and constants parsed so far: ``const dim3 B(N, N);`` constructs B from N.
+        self.namespace_value_names = set()
+        # The file the tokens came from and its (preprocessed) text, for located parse errors.
+        self.file_path = file_path
+        self.source_lines = source.splitlines() if source is not None else None
+
+    def record_namespace_declarations(self, start, stmt):
+        """Note the namespace of each declaration ``stmt``, parsed from token ``start``, declares.
+
+        A namespace block notes its own members, so ``stmt`` is skipped when it is one.
+        """
+        if not stmt or not self.namespace_scopes.has_namespaces:
+            return
+        if start < len(self.tokens) and self.tokens[start].type == "NAMESPACE":
+            return
+        self.namespace_declarations.extend(
+            step_declarations(self.namespace_scopes, start, self.pos, stmt)
+        )
+
+    def _previous_token(self, index):
+        """The nearest token before ``index`` that carries source text; newlines do not."""
+        index -= 1
+        while index >= 0 and self.tokens[index].type == "NEWLINE":
+            index -= 1
+        return self.tokens[index] if index >= 0 else None
+
+    def _source_line(self, line):
+        """The source text of 1-based ``line``, or ``None`` when the source is unknown."""
+        if self.source_lines is None or line < 1 or line > len(self.source_lines):
+            return None
+        return self.source_lines[line - 1]
+
+    def _error_location(self, message: str):
+        """Where the failure is: the offending token, or the end of the previous token.
+
+        When the parser expected a token and found a different token starting on a later line, the
+        missing token belongs at the end of the previous line (a missing ``;`` is reported where the
+        ``;`` belongs, not at the ``}`` on the next line). At the end of the input the failure is
+        just past the last token that carries source text.
+        """
+        token = self.current_token
+        if token is None:
+            previous = self._previous_token(len(self.tokens))
+            if previous is None:
+                return SourceSpan(self.file_path, 1, 1), None, 1, 1
+            column = previous.column + len(previous.value)
+            return (
+                SourceSpan(self.file_path, previous.line, column),
+                self._source_line(previous.line),
+                column,
+                1,
+            )
+        previous = self._previous_token(self.pos)
+        if (
+            message.startswith("Expected ")
+            and previous is not None
+            and previous.line < token.line
+        ):
+            column = previous.column + len(previous.value)
+            return (
+                SourceSpan(self.file_path, previous.line, column),
+                self._source_line(previous.line),
+                column,
+                1,
+            )
+        return (
+            SourceSpan(self.file_path, token.line, token.column),
+            self._source_line(token.line),
+            token.column,
+            max(1, len(token.value)),
+        )
 
     def error(self, message: str):
-        token_info = (
-            f"at token '{self.current_token.value}'"
-            if self.current_token
-            else "at end of input"
+        span, source_line, caret_column, caret_length = self._error_location(message)
+        raise self.syntax_error(
+            f"Parse error: {message}",
+            span=span,
+            source_line=source_line,
+            caret_column=caret_column,
+            caret_length=caret_length,
         )
-        raise self.syntax_error(f"Parse error {token_info}: {message}")
 
     def advance(self):
         if self.pos < len(self.tokens) - 1:
@@ -498,13 +587,16 @@ class HipParser(
                 self.advance()
                 continue
 
+            start = self.pos
             stmt = self.parse_statement()
+            self.record_namespace_declarations(start, stmt)
             if stmt:
                 if isinstance(stmt, list):
                     statements.extend(stmt)
                 else:
                     statements.append(stmt)
 
+        refuse_namespace_member_collisions(self.namespace_declarations)
         program = HipProgramNode(statements)
         program.namespace_aliases = dict(self.namespace_aliases)
         return program
@@ -657,9 +749,9 @@ class HipParser(
             return self.parse_expression_statement()
 
 
-def parse_hip_code(code: str) -> HipProgramNode:
+def parse_hip_code(code: str, file_path: str | None = None) -> HipProgramNode:
     """Parse HIP source text and return the backend AST."""
     lexer = HipLexer(code)
     tokens = lexer.tokenize()
-    parser = HipParser(tokens)
+    parser = HipParser(tokens, file_path=file_path, source=code)
     return parser.parse()

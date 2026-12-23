@@ -31,6 +31,10 @@ The backend focuses on Rust syntax that is useful for shader-like programs:
   and ``Mat4``
 * shader attributes that identify vertex, fragment, and compute entry points
 * fixed and dynamic array declarators mapped between CrossGL and Rust syntax
+* storage buffers whose element rust-gpu places as the buffer declares it: by
+  std430, or by the MSL or HLSL rules for a buffer marked
+  ``@buffer_layout(metal)`` or ``@buffer_layout(hlsl_structured)``. Any other
+  element is refused, as is one Vulkan accepts only with ``scalarBlockLayout``
 
 Implementation Notes
 --------------------

@@ -431,7 +431,237 @@ def reference(function, *operands):
             if int(y) % 2:
                 return magnitude.copy_negate()
         return magnitude
+    if function in _REFERENCES:
+        return _REFERENCES[function](*values).normalize(context)
     raise KeyError(function)
+
+
+# Inverse trigonometric and hyperbolic references, computed at 80 digits from series and from ``exp``, ``ln`` and
+# ``sqrt``, which ``decimal`` rounds correctly; each form below avoids cancellation over the sampled operands.
+_WIDE = decimal.Context(
+    prec=80,
+    Emax=decimal.MAX_EMAX,
+    Emin=decimal.MIN_EMIN,
+    traps=[decimal.InvalidOperation, decimal.DivisionByZero],
+)
+_ONE = decimal.Decimal(1)
+_TENTH = decimal.Decimal("0.1")
+
+
+def _odd_series(x, step):
+    """``x + step(x^3)/3 + ...``: ``sum (+-1)^n x^(2n+1) / (2n+1)`` (atan, ``step = -1``) or atanh (``step = 1``)."""
+    c = _WIDE
+    square = c.multiply(x, x)
+    total, power, n = x, x, 1
+    limit = c.multiply(x.copy_abs(), decimal.Decimal(10) ** -(c.prec + 5))
+    while True:
+        power = c.multiply(power, square)
+        n += 2
+        piece = c.divide(power if step > 0 else power * (-1) ** (n // 2), n)
+        if piece.copy_abs() < limit:
+            return total
+        total = c.add(total, piece)
+
+
+@functools.lru_cache(maxsize=None)
+def _pi():
+    c = _WIDE
+    # Machin's formula: pi = 16 atan(1/5) - 4 atan(1/239).
+    fifth = _odd_series(c.divide(_ONE, 5), -1)
+    other = _odd_series(c.divide(_ONE, 239), -1)
+    return c.subtract(c.multiply(16, fifth), c.multiply(4, other))
+
+
+def _atan(x):
+    c = _WIDE
+    if x < 0:
+        return _atan(x.copy_negate()).copy_negate()
+    if x > 1:
+        return c.subtract(c.divide(_pi(), 2), _atan(c.divide(_ONE, x)))
+    doublings = 0
+    while x > _TENTH:
+        # atan(x) = 2 atan(x / (1 + sqrt(1 + x^2)))
+        x = c.divide(x, c.add(_ONE, c.add(_ONE, c.multiply(x, x)).sqrt(c)))
+        doublings += 1
+    return c.multiply(_odd_series(x, -1), 2**doublings)
+
+
+def _asin(x):
+    c = _WIDE
+    return _atan(c.divide(x, c.multiply(c.subtract(1, x), c.add(1, x)).sqrt(c)))
+
+
+def _acos(x):
+    c = _WIDE
+    return c.multiply(2, _atan(c.divide(c.subtract(1, x), c.add(1, x)).sqrt(c)))
+
+
+def _atan2(y, x):
+    c = _WIDE
+    angle = _atan(c.divide(y, x))
+    if x > 0:
+        return angle
+    return c.add(angle, _pi()) if y > 0 else c.subtract(angle, _pi())
+
+
+def _log1p(u):
+    c = _WIDE
+    if u.copy_abs() < decimal.Decimal("0.5"):
+        # log(1 + u) = 2 atanh(u / (2 + u))
+        return c.multiply(2, _odd_series(c.divide(u, c.add(2, u)), 1))
+    return c.add(1, u).ln(c)
+
+
+def _sinh(x):
+    c = _WIDE
+    if x.copy_abs() < 1:
+        square = c.multiply(x, x)
+        total, term, n = x, x, 1
+        while True:
+            term = c.divide(c.multiply(term, square), (n + 1) * (n + 2))
+            n += 2
+            if term.copy_abs() < c.multiply(x.copy_abs(), decimal.Decimal(10) ** -85):
+                return total
+            total = c.add(total, term)
+    return c.divide(c.subtract(x.exp(c), x.copy_negate().exp(c)), 2)
+
+
+def _cosh(x):
+    c = _WIDE
+    return c.divide(c.add(x.exp(c), x.copy_negate().exp(c)), 2)
+
+
+def _tanh(x):
+    c = _WIDE
+    if x.copy_abs() < 1:
+        return c.divide(_sinh(x), _cosh(x))
+    decay = c.multiply(-2, x.copy_abs()).exp(c)
+    magnitude = c.divide(c.subtract(1, decay), c.add(1, decay))
+    return magnitude if x > 0 else magnitude.copy_negate()
+
+
+def _asinh(x):
+    c = _WIDE
+    square = c.multiply(x, x)
+    root = c.add(1, square).sqrt(c)
+    magnitude = _log1p(c.add(x.copy_abs(), c.divide(square, c.add(1, root))))
+    return magnitude if x > 0 else magnitude.copy_negate()
+
+
+def _acosh(x):
+    c = _WIDE
+    t = c.subtract(x, 1)
+    return _log1p(c.add(t, c.multiply(t, c.add(2, t)).sqrt(c)))
+
+
+def _atanh(x):
+    c = _WIDE
+    return c.divide(_log1p(c.divide(c.multiply(2, x), c.subtract(1, x))), 2)
+
+
+def _round_away(x):
+    # C11 7.12.9.6: halfway cases away from zero, which is decimal's ROUND_HALF_UP.
+    return x.to_integral_value(rounding=decimal.ROUND_HALF_UP)
+
+
+# Trigonometric references. The operand is reduced by pi/2 at 560 digits, with pi to 1700 bits (Machin's formula
+# in integer arithmetic), which leaves the remainder of every finite binary64 operand, at least 2^-62 away from a
+# multiple of pi/2, with more than 150 correct digits; the reduced sine and cosine are Taylor series at 80 digits.
+_PI_BITS = 1700
+_REDUCTION = decimal.Context(
+    prec=560,
+    Emax=decimal.MAX_EMAX,
+    Emin=decimal.MIN_EMIN,
+    traps=[decimal.InvalidOperation, decimal.DivisionByZero],
+)
+
+
+def _arctan_inverse(n, bits):
+    """``floor(atan(1/n) * 2^bits)`` within a few units, in integer arithmetic."""
+    guard = 32
+    unit = 1 << (bits + guard)
+    total, power, k = 0, unit // n, 0
+    while power:
+        term = power // (2 * k + 1)
+        total += -term if k % 2 else term
+        power //= n * n
+        k += 1
+    return total >> guard
+
+
+@functools.lru_cache(maxsize=None)
+def pi_scaled(bits=_PI_BITS):
+    """``pi * 2^bits`` rounded down to an integer (Machin: pi = 16 atan(1/5) - 4 atan(1/239)), 64 bits of guard."""
+    return (
+        16 * _arctan_inverse(5, bits + 64) - 4 * _arctan_inverse(239, bits + 64)
+    ) >> 64
+
+
+@functools.lru_cache(maxsize=None)
+def _half_pi():
+    c = _REDUCTION
+    return c.divide(
+        decimal.Decimal(pi_scaled()), c.power(decimal.Decimal(2), _PI_BITS + 1)
+    )
+
+
+def _quadrant(x):
+    """``(r, k mod 4)`` with ``x = k pi/2 + r`` and ``|r| <= pi/4``."""
+    c = _REDUCTION
+    k = c.divide(x, _half_pi()).to_integral_value(rounding=decimal.ROUND_HALF_EVEN)
+    return c.subtract(x, c.multiply(k, _half_pi())), int(k) % 4
+
+
+def _taylor(r, start):
+    """``sum (-1)^n r^(2n + start) / (2n + start)!``: the sine (``start = 1``) or cosine (``start = 0``) of ``r``."""
+    c = _WIDE
+    square = c.multiply(r, r)
+    term = r if start else _ONE
+    total, n = term, start
+    limit = c.multiply(term.copy_abs(), decimal.Decimal(10) ** -(c.prec + 5))
+    while True:
+        term = c.divide(c.multiply(term, square), (n + 1) * (n + 2)).copy_negate()
+        n += 2
+        if term.copy_abs() < limit:
+            return total
+        total = c.add(total, term)
+
+
+def _sin(x):
+    r, k = _quadrant(x)
+    return (_taylor(r, 1), _taylor(r, 0), -_taylor(r, 1), -_taylor(r, 0))[k]
+
+
+def _cos(x):
+    r, k = _quadrant(x)
+    return (_taylor(r, 0), -_taylor(r, 1), -_taylor(r, 0), _taylor(r, 1))[k]
+
+
+def _tan(x):
+    r, k = _quadrant(x)
+    if k % 2:
+        return _WIDE.divide(_taylor(r, 0), _taylor(r, 1)).copy_negate()
+    return _WIDE.divide(_taylor(r, 1), _taylor(r, 0))
+
+
+_REFERENCES = {
+    "__cgl_round_away": _round_away,
+    "asin": _asin,
+    "acos": _acos,
+    "atan": _atan,
+    "atan2": _atan2,
+    "sinh": _sinh,
+    "cosh": _cosh,
+    "tanh": _tanh,
+    "asinh": _asinh,
+    "acosh": _acosh,
+    "atanh": _atanh,
+    "sin": _sin,
+    "cos": _cos,
+    "tan": _tan,
+    "__cgl_libm_sin": _sin,
+    "__cgl_libm_cos": _cos,
+}
 
 
 _MAX = decimal.Decimal(np.finfo(F64).max.item())
@@ -603,7 +833,244 @@ def samples(function, count=1500, seed=0):
             & (magnitude > 0)
         )
         return (x[keep], y[keep])
+    if function in _SAMPLES:
+        return _SAMPLES[function](rng, count)
     raise KeyError(function)
+
+
+def _signed(rng, values):
+    values = np.asarray(values, F64)
+    return np.where(rng.integers(0, 2, values.size) == 1, -values, values)
+
+
+def _magnitudes(rng, count, low_exponent, high_exponent):
+    """Positive values with uniformly random binary exponents in ``[low_exponent, high_exponent)``."""
+    return np.ldexp(
+        rng.uniform(1.0, 2.0, count), rng.integers(low_exponent, high_exponent, count)
+    )
+
+
+def _unit_interval(rng, count, boundaries):
+    """Operands of asin, acos and atanh: inside (-1, 1), dense near 0 and near +-1, and around ``boundaries``."""
+    below_one = 1.0 - np.ldexp(
+        rng.uniform(0.5, 1.0, count // 3), -rng.integers(1, 54, count // 3)
+    )
+    values = np.concatenate(
+        [
+            rng.uniform(-1.0, 1.0, count),
+            _signed(rng, below_one),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, -1)),
+            _signed(rng, _neighbours(boundaries)),
+            _neighbours([1.0 - 2.0**-53, -1.0 + 2.0**-53], 0),
+        ]
+    )
+    return values[(np.abs(values) < 1.0) & (values != 0.0)]
+
+
+def _inverse_sine_samples(rng, count):
+    # 0.5 and the high word 0x3FEF3333 (0.975) switch formulas; asin returns x below 2^-27, acos pi/2 below 2^-57.
+    switch = _from_words([0x3FEF3333], [0])[0]
+    return (_unit_interval(rng, count, [0.5, switch, 2.0**-27, 2.0**-57]),)
+
+
+def _atan_samples(rng, count):
+    boundaries = [7 / 16, 11 / 16, 19 / 16, 39 / 16, 0.5, 1.0, 1.5, 2.0**66, 2.0**-27]
+    values = np.concatenate(
+        [
+            _signed(rng, _magnitudes(rng, count, -1074, 1024)),
+            rng.uniform(-3.0, 3.0, count // 2),
+            _signed(rng, _neighbours(boundaries)),
+        ]
+    )
+    return (values[np.isfinite(values) & (values != 0.0)],)
+
+
+def _atan2_samples(rng, count):
+    x = _signed(rng, _magnitudes(rng, count, -1000, 1000))
+    with np.errstate(over="ignore"):
+        y = _signed(
+            rng,
+            x * np.ldexp(rng.uniform(0.5, 2.0, count), rng.integers(-70, 70, count)),
+        )
+    edges = np.ldexp(1.0, np.array([60, 61, 62, -60, -61, -62]))
+    x2 = _signed(rng, np.repeat(_magnitudes(rng, 50, -100, 100), edges.size))
+    y2 = _signed(rng, x2 * np.tile(edges, 50))
+    near_one = np.ones(40)
+    y3 = _signed(rng, _magnitudes(rng, 40, -60, 60))
+    xs = np.concatenate([x, x2, near_one, rng.uniform(-4, 4, count // 2)])
+    ys = np.concatenate([y, y2, y3, rng.uniform(-4, 4, count // 2)])
+    keep = np.isfinite(xs) & np.isfinite(ys) & (xs != 0.0) & (ys != 0.0)
+    with np.errstate(all="ignore"):
+        keep &= np.isfinite(ys / xs) & (np.abs(ys / xs) > 2.0**-1000)
+    # atan2(y, x): the first operand is y.
+    return (ys[keep], xs[keep])
+
+
+def _sinh_samples(rng, count):
+    boundaries = [
+        22.0,
+        1.0,
+        2.0**-28,
+        709.782712893384,
+        710.4758600739439,
+        0.5 * math.log(2),
+    ]
+    values = np.concatenate(
+        [
+            rng.uniform(-710.47, 710.47, count),
+            rng.uniform(-23.0, 23.0, count // 2),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, 9)),
+            _signed(rng, _neighbours(boundaries)),
+        ]
+    )
+    return (values[(np.abs(values) < 710.4758600739439) & (values != 0.0)],)
+
+
+def _tanh_samples(rng, count):
+    values = np.concatenate(
+        [
+            rng.uniform(-23.0, 23.0, count),
+            rng.uniform(-1.5, 1.5, count // 2),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, 5)),
+            _signed(rng, _neighbours([1.0, 22.0, 2.0**-55, 0.5])),
+        ]
+    )
+    return (values[values != 0.0],)
+
+
+def _asinh_samples(rng, count):
+    boundaries = [2.0, 2.0**28, 2.0**-28, 1.0, 0.5]
+    values = np.concatenate(
+        [
+            _signed(rng, _magnitudes(rng, count, -1074, 1024)),
+            rng.uniform(-4.0, 4.0, count // 2),
+            _signed(rng, _neighbours(boundaries)),
+        ]
+    )
+    return (values[np.isfinite(values) & (values != 0.0)],)
+
+
+def _acosh_samples(rng, count):
+    above_one = 1.0 + np.ldexp(
+        rng.uniform(1.0, 2.0, count // 2), -rng.integers(1, 53, count // 2)
+    )
+    values = np.concatenate(
+        [
+            1.0 + _magnitudes(rng, count, -52, 1024),
+            above_one,
+            rng.uniform(1.0, 4.0, count // 2),
+            _neighbours([2.0, 2.0**28, 1.0 + 2.0**-52, 1.5]),
+        ]
+    )
+    return (values[np.isfinite(values) & (values > 1.0)],)
+
+
+def _atanh_samples(rng, count):
+    return (_unit_interval(rng, count, [0.5, 2.0**-28, 0.25]),)
+
+
+def _round_away_samples(rng, count):
+    # Every binade from the subnormals to 2^60, the halfway points of each integer magnitude below 2^53 that the
+    # word arithmetic treats differently (the high and the low word, the carry into the exponent) and their
+    # neighbours.
+    exponents = rng.integers(-1074, 61, count)
+    values = np.ldexp(rng.uniform(1.0, 2.0, count), exponents)
+    integers = np.concatenate(
+        [
+            np.arange(0, 64, dtype=F64),
+            np.ldexp(1.0, np.arange(0, 54)),
+            np.ldexp(1.0, np.arange(1, 54)) - 1.0,
+        ]
+    )
+    halves = np.concatenate(
+        [integers + 0.5, rng.integers(0, 2**52, count // 2).astype(F64) + 0.5]
+    )
+    halves = halves[halves < 2.0**52]
+    return (_signed(rng, np.concatenate([values, integers, _neighbours(halves, 1)])),)
+
+
+def _near_multiples_of_half_pi(exponents):
+    """For each binary exponent ``e``, the ``x = m 2^e`` (``2^52 <= m < 2^53``) closest to a multiple of pi/2 that the
+    continued fraction of ``2^e 2/pi mod 1`` gives: the operands whose reduction cancels the most bits.
+    """
+    import fractions
+
+    bits = _PI_BITS
+    # 2/pi to bits - 4 bits, as a fraction with a power-of-two denominator.
+    two_over_pi = fractions.Fraction(
+        (1 << (2 * bits - 3)) // pi_scaled(), 1 << (bits - 4)
+    )
+    values = []
+    for exponent in exponents:
+        alpha = (two_over_pi * fractions.Fraction(2) ** exponent) % 1
+        # Convergent denominators of alpha below 2^53.
+        best, previous, current, rest = 1, 0, 1, alpha
+        while rest:
+            rest = 1 / rest
+            quotient = int(rest)
+            rest -= quotient
+            previous, current = current, quotient * current + previous
+            if current >= 2**53:
+                break
+            best = current
+        m = best * -(-(2**52) // best)
+        if m < 2**53:
+            values.append(math.ldexp(float(m), exponent))
+    return np.asarray(values, F64)
+
+
+def _trig_samples(rng, count):
+    # The kernels switch formulas at 2^-28 and 2^-27, 0.3 (0x3FD33333), 0.6744 (0x3FE59428) and 0.78125
+    # (0x3FE90000); the reductions at pi/4, 2^19 pi/2 (high word 0x413921FB) and, in the Payne-Hanek one, every 24
+    # binary exponents from 2^50 on.
+    words = _from_words(
+        [0x3FD33333, 0x3FE59428, 0x3FE90000, 0x3FE921FB, 0x413921FB, 0x413921FC],
+        [0, 0, 0, 0x54442D18, 0xFFFFFFFF, 0],
+    )
+    boundaries = np.concatenate(
+        [
+            words,
+            [2.0**-28, 2.0**-27, 3 * math.pi / 4, 2.0**20, 2.0**23, 2.0**24],
+            np.ldexp(1.0, np.arange(50, 1024, 24)),
+            [np.finfo(F64).max],
+        ]
+    )
+    multiples = np.arange(1, 400) * (math.pi / 2)
+    with np.errstate(over="ignore"):
+        neighbours = _neighbours(boundaries)
+    values = np.concatenate(
+        [
+            _signed(rng, _magnitudes(rng, count, -1074, 1024)),
+            rng.uniform(-10.0, 10.0, count // 2),
+            rng.uniform(-1e6, 1e6, count // 4),
+            _signed(rng, neighbours),
+            _signed(rng, _neighbours(multiples, 1)),
+            _signed(rng, _near_multiples_of_half_pi(range(-52, 972, 7))),
+            # The binary64 operand closest to a multiple of pi/2 (Muller, Elementary Functions, section 11.3).
+            [6381956970095103 * 2.0**797, -6381956970095103 * 2.0**797],
+        ]
+    )
+    return (values[np.isfinite(values) & (values != 0.0)],)
+
+
+_SAMPLES = {
+    "__cgl_round_away": _round_away_samples,
+    "asin": _inverse_sine_samples,
+    "acos": _inverse_sine_samples,
+    "atan": _atan_samples,
+    "atan2": _atan2_samples,
+    "sinh": _sinh_samples,
+    "cosh": _sinh_samples,
+    "tanh": _tanh_samples,
+    "asinh": _asinh_samples,
+    "acosh": _acosh_samples,
+    "atanh": _atanh_samples,
+    "sin": _trig_samples,
+    "cos": _trig_samples,
+    "tan": _trig_samples,
+    "__cgl_libm_sin": _trig_samples,
+    "__cgl_libm_cos": _trig_samples,
+}
 
 
 def main(argv=None):

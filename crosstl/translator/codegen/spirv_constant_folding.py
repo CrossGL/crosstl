@@ -239,6 +239,28 @@ def _resolve_name(generator, name: str):
         # Specialization constants have no entry in the value tables, so
         # expressions over them keep the OpSpecConstantOp path.
         return _constant_value_of(generator, constant_id.id)
+    if name == "gl_WorkGroupSize":
+        # A fixed workgroup size is a constant expression (GLSL 4.60 section 7.1.3), so it folds.
+        # A specialized or host-chosen size has no value here; the OpSpecConstantOp path reads it
+        # from the WorkgroupSize composite, and entries of different sizes have no single value.
+        from .spirv_specialized_workgroup_size import (
+            stage_has_specialized_workgroup_size,
+        )
+
+        stage = generator.current_stage
+        if not generator.module_has_one_workgroup_size:
+            return None
+        if stage is None and generator.module_compute_entry_config is None:
+            return None
+        if stage_has_specialized_workgroup_size(generator, stage):
+            return None
+        try:
+            size = generator.compute_local_size(stage)
+        except Exception:
+            return None
+        return make_vector(
+            tuple(ScalarConstant("uint", dimension) for dimension in size)
+        )
     int_value = generator.active_literal_int_constants().get(name)
     if isinstance(int_value, int) and not isinstance(int_value, bool):
         return _integer_constant(int_value)
@@ -389,7 +411,9 @@ def _array_constructor_constant(generator, expr):
     element_type = generator.map_crossgl_type(element_type_name)
     elements = []
     for argument in arguments:
-        element = generator.process_constant_expression(argument, element_type)
+        element = generator.process_constant_expression(
+            argument, element_type, array_element=True
+        )
         if element is None or not generator.is_constant_instruction(element):
             return None
         elements.append(element)
@@ -397,7 +421,9 @@ def _array_constructor_constant(generator, expr):
     return generator.register_composite_constant(array_type, elements)
 
 
-def spirv_folded_constant(generator, expr, target_type) -> object | None:
+def spirv_folded_constant(
+    generator, expr, target_type, *, array_element=False
+) -> object | None:
     """Return a constant id for a foldable initializer, or ``None``."""
     if not isinstance(expr, _EVALUATED_NODES):
         return None
@@ -407,9 +433,21 @@ def spirv_folded_constant(generator, expr, target_type) -> object | None:
     if _defers_to_constructor_path(generator, expr):
         return None
     if target_type is not None and spirv_matrix_shape(generator, target_type):
-        return _register_matrix(
-            generator, spirv_fold_constant(generator, expr), target_type
-        )
+        folded = spirv_fold_constant(generator, expr)
+        if (
+            array_element
+            and isinstance(folded, ScalarConstant)
+            and folded.kind in {
+                "int",
+                "uint",
+                "float",
+                "double",
+            }
+        ):
+            # The typed array constructor will promote this value to a diagonal matrix.
+            scalar_type = generator.register_primitive_type(folded.kind)
+            return generator.register_constant(_python_value(folded), scalar_type)
+        return _register_matrix(generator, folded, target_type)
     if target_type is not None and spirv_vector_shape(generator, target_type):
         return _register_vector(
             generator, spirv_fold_constant(generator, expr), target_type

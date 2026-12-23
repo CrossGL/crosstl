@@ -1,8 +1,14 @@
 """Declarations in the CUDA to CrossGL converter: shaders, preprocessor lines, structs, enums, functions, kernels, variables, scoped name registries, packed launch arguments and shared and constant memory."""
 
+import re
+
 from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
-from ..array_extents import declare_enumerators, integral_constant_declaration_value
+from ..array_extents import (
+    declare_enumerators,
+    integral_constant_declaration_value,
+    size_unsized_array_declaration,
+)
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -10,6 +16,7 @@ from ..CudaAst import (
     InitializerListNode,
     UnaryOpNode,
 )
+from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
 from ..parameter_defaults import merge_declared_defaults
 from ..reference_parameters import ReferenceParameters
@@ -157,12 +164,16 @@ class CudaImportDeclarationMixin:
                 member_name = getattr(member, "name", str(member))
                 member_value = getattr(member, "value", None)
 
+            output_member = self.sanitize_enum_member_name(member_name)
             if member_value is not None:
                 value = self.visit(member_value)
-                member_name = self.sanitize_enum_member_name(member_name)
-                self.emit(f"{member_name} = {value},")
+                self.emit(f"{output_member} = {value},")
             else:
-                self.emit(f"{self.sanitize_enum_member_name(member_name)},")
+                self.emit(f"{output_member},")
+            if not getattr(node, "is_scoped", False):
+                # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
+                # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
+                self.register_enumerator_name(member_name, f"{name}::{output_member}")
 
         self.indent_level -= 1
         self.emit("};")
@@ -193,6 +204,7 @@ class CudaImportDeclarationMixin:
         return comments
 
     def visit_VariableNode(self, node):
+        size_unsized_array_declaration(node)
         self.register_variable_type(node.name, node.vtype)
         self.integer_constants.declare(
             node.name,
@@ -215,11 +227,7 @@ class CudaImportDeclarationMixin:
                 self.emit(
                     f"// cooperative_groups thread_block {node.name} maps to the current workgroup"
                 )
-            elif (
-                group_kind == "thread_block_tile"
-                and cooperative_group.get("tile_size")
-                and cooperative_group.get("parent_kind") == "thread_block"
-            ):
+            elif group_kind == "thread_block_tile" and tile_in_block(cooperative_group):
                 self.emit(
                     f"// cooperative_groups thread_block_tile<{cooperative_group['tile_size']}> "
                     f"{node.name} maps to a tiled partition of the current workgroup"
@@ -236,6 +244,14 @@ class CudaImportDeclarationMixin:
 
         self.register_packed_argument_list(node)
         self.register_unique_ptr_name(node.name, node.vtype)
+        surface = (
+            self.surface_global_declaration(var_type, node.name, output_name)
+            if self.namespace_scope_variable and not node.value
+            else None
+        )
+        if surface is not None:
+            self.emit(surface)
+            return
         if (
             self.namespace_scope_variable
             and is_device_memory(node)
@@ -535,7 +551,10 @@ class CudaImportDeclarationMixin:
             return False
 
         compact_type = getattr(node, "vtype", "").replace(" ", "")
-        return compact_type in {"void*[]", "void**"}
+        # ``void* args[] = {...}`` is sized from its initializer before it is registered.
+        return compact_type == "void**" or bool(
+            re.fullmatch(r"void\*\[\d*\]", compact_type)
+        )
 
     def get_initializer_list_elements(self, value):
         if isinstance(value, InitializerListNode):
@@ -611,6 +630,7 @@ class CudaImportDeclarationMixin:
 
     def visit_ConstantMemoryNode(self, node):
         # Convert to uniform buffer in CrossGL
+        size_unsized_array_declaration(node)
         var_type = self.convert_cuda_variable_type_to_crossgl(node.vtype, node.name)
         self.register_vector1_name(node.name, node.vtype)
         if (

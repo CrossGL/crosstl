@@ -27,6 +27,7 @@ from .glsl_shared_array_values import (
     allow_shared_array_value,
     shared_array_value_root,
 )
+from .glsl_version_floor import glsl_version_reaches
 from .opengl_values import (
     OpenGLCooperativeMatrixError,
     OpenGLTrailingZeroBuiltinError,
@@ -157,7 +158,9 @@ class OpenGLCooperativeMatrixMixin:
         *,
         source_location=None,
     ):
-        if func_name in self.function_return_types:
+        # Only min and max have an ordered boolean form; typing the arguments of every other builtin
+        # call made each nesting level retype the whole subtree below it.
+        if func_name not in {"min", "max"} or func_name in self.function_return_types:
             return None
         argument_types = [
             self.map_type(self.expression_result_type(argument)) for argument in args
@@ -281,7 +284,7 @@ class OpenGLCooperativeMatrixMixin:
             self.GLSL_TARGET_DISPLAY_NAME != "OpenGL"
             or self.glsl_version_is_es(version_line)
             or version_number is None
-            or version_number < 400
+            or not glsl_version_reaches(self, f"the OpenGL form of '{func_name}'", 400)
             or (
                 required_width == 64
                 and self.GLSL_INT64_EXTENSION in getattr(

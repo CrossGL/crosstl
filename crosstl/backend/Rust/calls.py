@@ -1,6 +1,10 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
+import re
+
 from .exact_methods import EXACT_METHODS
+from .glam_api import is_glam_method_name
+from .import_tables import RUST_GPU_ARCH_CALL_MAP
 from .RustAst import (
     ArrayNode,
     ClosureNode,
@@ -46,6 +50,13 @@ class RustCallMixin:
 
         if method_name == "len" and not args:
             return f"{obj}.length()"
+
+        if is_glam_method_name(method_name) or method_name in {"all", "any"}:
+            glam_call = self.format_glam_method_call(
+                method_name, obj, args, arg_nodes, receiver_type, receiver_node
+            )
+            if glam_call is not None:
+                return glam_call
 
         primitive_bitcast_call = self.format_primitive_float_bitcast_method_call(
             method_name,
@@ -262,6 +273,10 @@ class RustCallMixin:
             return True
         if base_method_name in EXACT_METHODS:
             return True
+        if is_glam_method_name(base_method_name):
+            return True
+        if base_method_name in {"all", "any"} and arg_count == 0:
+            return True
         if base_method_name in self.SCALAR_ZERO_ARG_METHOD_MAP:
             return True
         if base_method_name in {"is_nan_mask", "is_finite_mask"}:
@@ -391,6 +406,20 @@ class RustCallMixin:
         if mapped_resource_type is None:
             return None
 
+        components = self.image_texel_components(obj, receiver_type)
+        if method_name == "write" and args:
+            texel = self.widen_image_texel(args[-1], components, mapped_resource_type)
+            args = args[:-1] + [texel]
+        call = self.format_mapped_resource_method_call(
+            method_name, obj, args, mapped_resource_type
+        )
+        if call is None:
+            return None
+        return self.narrow_image_texel(method_name, call, components)
+
+    def format_mapped_resource_method_call(
+        self, method_name, obj, args, mapped_resource_type
+    ):
         sample_with_call = self.format_rust_gpu_sample_with_method_call(
             method_name,
             obj,
@@ -939,7 +968,9 @@ class RustCallMixin:
             return None
 
         type_name, constructor_name = function_name.rsplit("::", 1)
-        if constructor_name not in {"new", "splat", "from"}:
+        if constructor_name not in {"new", "splat", "from"} and not (
+            constructor_name.startswith("from_")
+        ):
             return None
 
         mapped_type = self.map_type(type_name)
@@ -951,6 +982,11 @@ class RustCallMixin:
             mapped_type = self.map_type(alias_target)
             if mapped_type == alias_target:
                 return None
+
+        if constructor_name not in {"new", "splat", "from"}:
+            return self.format_glam_associated_call(
+                mapped_type, constructor_name, args, arg_nodes or []
+            )
 
         if constructor_name == "from":
             return self.format_vector_from_constructor_call(
@@ -976,6 +1012,11 @@ class RustCallMixin:
             return None
 
         arg_node = arg_nodes[0]
+        if self.VECTOR_COMPONENT_COUNTS.get(
+            self.glam_operand_type(arg_node)
+        ) == self.VECTOR_COMPONENT_COUNTS.get(mapped_type):
+            # glam's From between vectors of one size (Vec3 from Vec3A, DVec3 from Vec3) converts each element.
+            return f"{mapped_type}({args[0]})"
         if isinstance(arg_node, TupleNode):
             values = self.split_wrapped_comma_values(args[0], "(", ")")
         elif isinstance(arg_node, ArrayNode) and arg_node.size is None:
@@ -1223,6 +1264,49 @@ class RustCallMixin:
             args,
         )
 
+    @staticmethod
+    def map_arch_control_barrier(type_args):
+        """The CrossGL barrier for ``control_barrier::<EXEC, MEMORY, SEMANTICS>``, or None when none matches."""
+        if len(type_args) != 3:
+            return None
+        scopes = []
+        for arg in type_args[:2]:
+            found = re.findall(r"Scope::(\w+)", str(arg))
+            if len(found) != 1:
+                return None
+            scopes.append(found[0])
+        if scopes[0] != scopes[1] or scopes[0] not in ("Workgroup", "Subgroup"):
+            return None
+        semantics = str(type_args[2])
+        flags = re.findall(r"Semantics::(\w+)", semantics)
+        known_words = {"spirv_std", "memory", "Semantics", "bits", "u32", "as"}
+        if not flags or any(
+            word not in known_words and word not in flags
+            for word in re.findall(r"[A-Za-z_]\w*", semantics)
+        ):
+            return None
+        ordering = {
+            "NONE",
+            "ACQUIRE",
+            "RELEASE",
+            "ACQUIRE_RELEASE",
+            "SEQUENTIALLY_CONSISTENT",
+        }
+        memory = {flag for flag in flags if flag not in ordering}
+        if scopes[0] == "Subgroup":
+            return "subgroupBarrier" if memory else "subgroupExecutionBarrier"
+        if not memory:
+            return "workgroupExecutionBarrier"
+        if memory == {"WORKGROUP_MEMORY"}:
+            return "workgroupBarrier"
+        return None
+
+    def format_arch_call_arguments(self, func_name, args):
+        """``spirv_std`` takes the new value before the comparator; CrossGL takes the comparator first."""
+        if func_name == "atomicCompareExchange" and len(args) == 3:
+            return [args[0], args[2], args[1]]
+        return args
+
     def map_function(self, rust_func):
         stripped_func, type_args = self.split_function_type_arguments(rust_func)
         if type_args and self.lookup_user_function_signature(stripped_func) is not None:
@@ -1233,6 +1317,27 @@ class RustCallMixin:
         local_callable = self.lookup_local_callable_name(stripped_func)
         if local_callable is not None:
             return local_callable
+
+        if isinstance(stripped_func, str):
+            arch_segments = stripped_func.split("::")
+            if (
+                arch_segments[-1] == "control_barrier"
+                and (len(arch_segments) == 1 or "arch" in arch_segments[:-1])
+                and not self.is_user_defined_function(stripped_func)
+            ):
+                barrier = self.map_arch_control_barrier(type_args)
+                if barrier is not None:
+                    return barrier
+                # No CrossGL barrier has these scopes and semantics: keep the call refused.
+                return rust_func
+            arch_mapped = RUST_GPU_ARCH_CALL_MAP.get(arch_segments[-1])
+            if (
+                arch_mapped is not None
+                and (len(arch_segments) == 1 or "arch" in arch_segments[:-1])
+                and not self.is_user_defined_function(stripped_func)
+            ):
+                # The const generic scope and semantics arguments are not CrossGL syntax.
+                return arch_mapped
 
         rust_func = self.resolve_imported_module_path(rust_func)
         if self.is_user_defined_function(rust_func):

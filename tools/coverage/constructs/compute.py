@@ -1,6 +1,7 @@
-"""Compute features: invocation, workgroup and subgroup ids, shared memory and barriers, specialization constants
-and buffer memory qualifiers."""
+"""Compute features: invocation, workgroup and subgroup ids, shared memory, barriers and atomic operations,
+specialization constants and buffer memory qualifiers."""
 
+from ..templates.builtin_helpers import BUILTINS
 from .base import c
 
 COMPUTE = (
@@ -122,4 +123,25 @@ COMPUTE = (
         "OpTypeArray",
         "OpControlBarrier",
     ),
+    c("compute", "atomic-add", "StorageClass.Workgroup", "OpAtomicIAdd"),
+    c("compute", "atomic-exchange", "StorageClass.Workgroup", "OpAtomicExchange"),
+    c(
+        "compute",
+        "atomic-compare-exchange",
+        "StorageClass.Workgroup",
+        "OpAtomicCompareExchange",
+    ),
+    c(
+        "compute",
+        "atomic-min-max",
+        "StorageClass.Workgroup",
+        "OpAtomicSMin",
+        "OpAtomicSMax",
+    ),
+)
+# Each built-in read in a helper function (:mod:`..templates.builtin_helpers`), with the built-in's anchor.
+COMPUTE += tuple(
+    c("compute", f"{construct.name}-in-helper", "OpFunctionCall", *construct.anchors)
+    for construct in COMPUTE
+    if construct.name in BUILTINS
 )

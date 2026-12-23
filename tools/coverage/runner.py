@@ -15,11 +15,13 @@ from pathlib import Path
 from . import (
     decorations,
     execution,
+    linking,
     metal_reflection,
     placeholders,
     probes,
     rustgpu,
     spirv_input,
+    tint,
     validators,
 )
 from .features.spirv import is_core
@@ -46,6 +48,8 @@ OUTPUT_BACKENDS = {
 CROSSGL_DIALECTS = {"webgl": "crossgl-es"}
 INPUT_BACKENDS = {
     "cuda": "cuda",
+    # GLSL ES 3.x, which the GLSL frontend reads under its #version 3x0 es line.
+    "gles": "glsl-es",
     "glsl": "opengl",
     "hip": "hip",
     "hlsl": "directx",
@@ -56,6 +60,7 @@ INPUT_BACKENDS = {
     "slang": "slang",
     "spirv": "vulkan",
     "webgl": "webgl",
+    "wgsl": "wgsl",
 }
 # The target a language's probes fall back to when the reference compiler rejects a native probe for its usual target.
 # slangc writes invalid SPIR-V for some operations its HLSL target compiles, such as an OpAtomicCompareExchange on
@@ -143,7 +148,10 @@ def _checker(language: str, target: str) -> str:
     versions = [
         validators.version(tool) for tool in validators.toolchain(language, target)
     ]
-    code = [Path(module.__file__).read_bytes() for module in (validators, rustgpu)]
+    code = [
+        Path(module.__file__).read_bytes() for module in (validators, rustgpu, tint)
+    ]
+    code.append(tint.SCRIPT.read_bytes())
     return "\n".join(versions + [hashlib.sha256(b"\0".join(code)).hexdigest()])
 
 
@@ -252,8 +260,10 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
 
 
 def _runs(feature: Feature, language: str) -> bool:
-    """Whether :mod:`.execution` can run ``feature``'s probes in ``language``."""
-    return feature.stage == "compute" and execution.runs(language)
+    """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
+    return (feature.stage == "compute" and execution.runs(language)) or linking.links(
+        feature, language
+    )
 
 
 def run_output(feature: Feature, language: str) -> Result:
@@ -324,17 +334,23 @@ def run_output(feature: Feature, language: str) -> Result:
     )
     if moved:
         return result("wrong", moved)
-    # The CrossGL probe reads its inputs like the native probe unless it calls a counterpart overload.
-    if _runs(feature, language) and not feature.counterpart:
+    if _runs(feature, language):
         try:
             native = (
                 spirv_input.build(feature)
                 if language == "spirv"
                 else probes.build(feature, language)
-            ).source
+            )
         except probes.ProbeError:
             return result("supported")
-        return replace(result("supported"), sources=(native, translated))
+        # A CrossGL probe that calls a counterpart overload runs only if it reads its inputs like the native probe; it
+        # links either way.
+        if (
+            not feature.counterpart
+            or native.reads == probe.reads
+            or linking.links(feature, language)
+        ):
+            return replace(result("supported"), sources=(native.source, translated))
     return result("supported")
 
 

@@ -8,7 +8,8 @@ argument that its callers pass on.
 The GPU index built-ins need no argument: every device function can read Mojo's ``global_idx``, ``thread_idx``,
 ``block_idx``, ``block_dim`` and ``grid_dim``, so a function that reads one declares it as a local.
 
-A private variable of each invocation becomes a local of the kernel (``mojo_private_globals``). A storage block or
+A private variable of each invocation becomes a local of the kernel (``mojo_private_globals``), and an HLSL
+structured or byte-address buffer object becomes a pointer argument (``mojo_buffer_objects``). A storage block or
 any other host-visible variable declared outside a function has no Mojo spelling yet, and the generator refuses the
 program instead of declaring it.
 """
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 from ..ast import (
     ArrayNode,
+    AssignmentNode,
+    ForNode,
     FunctionCallNode,
     IdentifierNode,
     VariableNode,
@@ -120,12 +123,94 @@ def mojo_declared_names(node, names=None, visited=None):
     return names
 
 
+def _statement_declarations(node):
+    """The names a statement declares in its own block: its variables, not those of the blocks it holds."""
+    if isinstance(node, VariableNode) and isinstance(getattr(node, "name", None), str):
+        return {node.name}
+    if isinstance(node, AssignmentNode):
+        return _statement_declarations(node.target)
+    return set()
+
+
+def _call_target(node):
+    function = getattr(node, "function", None)
+    if isinstance(function, str):
+        return function
+    if isinstance(function, IdentifierNode):
+        return function.name
+    return None
+
+
+def mojo_scoped_references(body, parameters):
+    """``(free, calls)`` of a function body whose parameters are ``parameters``.
+
+    ``free`` holds the names the body mentions (as :func:`mojo_referenced_names` collects them) where no parameter
+    or local of that name is in scope, so they name module-scope values or functions. ``calls`` holds a
+    ``(callee, visible)`` pair per call, where ``visible`` is the set of parameter and local names in scope at it.
+    """
+    free = set()
+    calls = []
+    visited = set()
+
+    def mention(name, visible):
+        if name not in visible:
+            free.add(name)
+
+    def visit(node, visible):
+        if node is None or isinstance(node, (int, float, bool)):
+            return
+        if isinstance(node, str):
+            mention(node, visible)
+            return
+        if isinstance(node, (list, tuple)):
+            scope = set(visible)
+            for item in node:
+                visit(item, scope)
+                scope |= _statement_declarations(item)
+            return
+        if isinstance(node, set):
+            for item in sorted(node, key=repr):
+                visit(item, visible)
+            return
+        if isinstance(node, dict):
+            for item in node.values():
+                visit(item, visible)
+            return
+        if id(node) in visited or not hasattr(node, "__dict__"):
+            return
+        visited.add(id(node))
+        if isinstance(node, IdentifierNode):
+            mention(node.name, visible)
+        if isinstance(node, FunctionCallNode):
+            callee = _call_target(node)
+            if callee is not None:
+                mention(callee, visible)
+                calls.append((callee, frozenset(visible)))
+        builtin_name = getattr(node, "builtin_name", None)
+        if isinstance(builtin_name, str):
+            mention(builtin_name, visible)
+        if isinstance(node, ForNode):
+            # The loop variable is in scope in the condition, the update and the body.
+            visit(node.init, visible)
+            visible = set(visible) | _statement_declarations(node.init)
+        for attribute, value in vars(node).items():
+            if attribute in _SKIPPED_ATTRIBUTES or isinstance(value, str):
+                continue
+            if isinstance(node, ForNode) and attribute == "init":
+                continue
+            visit(value, visible)
+
+    visit(body, set(parameters))
+    return free, calls
+
+
 class MojoKernelArgumentMixin:
     """Kernel-argument members of ``MojoCodeGen``."""
 
-    def reset_mojo_kernel_arguments(self):
+    def reset_mojo_kernel_arguments(self, ast=None):
         self.mojo_module_kernel_arguments = {}
         self.mojo_stage_kernel_arguments = {}
+        self.reset_mojo_buffer_objects(ast)
 
     def mojo_kernel_argument_type(self, node, variable_type):
         """The CrossGL type a module-scope declaration is passed to the kernel as, or None."""
@@ -135,6 +220,9 @@ class MojoKernelArgumentMixin:
             return None
         if self.parse_pointer_type_name(str(variable_type)) is not None:
             return variable_type
+        buffer_object_type = self.mojo_buffer_object_argument_type(node, variable_type)
+        if buffer_object_type is not None:
+            return buffer_object_type
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
@@ -159,15 +247,17 @@ class MojoKernelArgumentMixin:
         )
         arguments.setdefault(name, variable_type)
         self.register_variable_type(name, variable_type)
-        return ""
+        # A buffer object whose size the program queries also passes that size.
+        return self.declare_mojo_buffer_length_argument(name, arguments)
 
     def refuse_mojo_module_variable(self, name, what="a variable", type_name=None):
         """Refuse a module-scope declaration Mojo cannot hold."""
         described = f"{name}: {self.type_name(type_name)}" if type_name else name
         raise MojoRefusal(
             f"Mojo has no global variables, so {what} declared outside a function ({described}) has no Mojo "
-            "spelling; only uniform values and storage buffers of a runtime-sized array, which become kernel "
-            "arguments, private variables, which become kernel locals, and constants can be declared there"
+            "spelling; only uniform values, storage buffers of a runtime-sized array and HLSL structured and "
+            "byte-address buffers, which become kernel arguments, private variables, which become kernel locals, "
+            "and constants can be declared there"
         )
 
     def is_mojo_constant_declaration(self, node):
@@ -183,9 +273,9 @@ class MojoKernelArgumentMixin:
         Buffers and uniform values become kernel arguments and constants become ``comptime`` values. Mojo has no
         global variables: a private variable of each invocation becomes a local of the kernel (mojo_private_globals),
         a GPU index input variable becomes a local of each function that reads it, and a storage block or any
-        other host-visible variable raises a typed refusal. Textures, images, samplers, HLSL buffer objects and
-        structures holding them still keep the module-scope ``var`` the generator wrote before Mojo dropped global
-        variables (#2338).
+        other host-visible variable raises a typed refusal. An HLSL structured or byte-address buffer becomes a
+        pointer argument (mojo_buffer_objects). Textures, images, samplers and structures holding them still keep
+        the module-scope ``var`` the generator wrote before Mojo dropped global variables (#2338).
         """
         name = getattr(node, "name", None)
         if isinstance(node, ArrayNode):
@@ -384,8 +474,10 @@ class MojoKernelArgumentMixin:
         """The kernel arguments each function needs, directly or through its calls, keyed by function name."""
         if not arguments:
             return {}
+        companions = getattr(self, "mojo_kernel_argument_companions", {})
         direct = {}
         calls = {}
+        call_sites = {}
         for func in functions:
             name = getattr(func, "name", None)
             if not isinstance(name, str):
@@ -397,14 +489,17 @@ class MojoKernelArgumentMixin:
                 )
             }
             body = getattr(func, "body", None)
-            mentioned = mojo_referenced_names(body)
-            local_names = parameters | mojo_declared_names(body)
+            # A name read where a parameter or local of that name is in scope reads that variable.
+            mentioned, sites = mojo_scoped_references(body, parameters)
+            # A function that reads a buffer also receives the size argument passed beside it.
+            for argument, extras in companions.items():
+                if argument in mentioned:
+                    mentioned.update(extras)
             direct.setdefault(name, set()).update(
-                argument
-                for argument in arguments
-                if argument in mentioned and argument not in local_names
+                argument for argument in arguments if argument in mentioned
             )
             calls.setdefault(name, set()).update(mentioned)
+            call_sites.setdefault(name, []).extend(sites)
         captured = {name: set(found) for name, found in direct.items()}
         changed = True
         while changed:
@@ -417,6 +512,16 @@ class MojoKernelArgumentMixin:
                     if missing:
                         captured[name].update(missing)
                         changed = True
+        for name in sorted(call_sites):
+            for callee, visible in call_sites[name]:
+                hidden = sorted(captured.get(callee, set()) & visible)
+                if callee != name and hidden:
+                    # The call would pass the caller's own variable where the callee reads the module value.
+                    raise MojoRefusal(
+                        f"Mojo function '{name}' calls '{callee}' where its own '{hidden[0]}' hides the "
+                        f"module-scope value '{callee}' reads; Mojo has no global variables, so that value "
+                        "reaches the callee as an argument, which the caller cannot name there"
+                    )
         return {
             name: [
                 (argument, arguments[argument])

@@ -5,6 +5,7 @@ from ..ast import (
     IdentifierNode,
     VariableNode,
 )
+from .array_utils import split_array_type_suffix
 
 
 class SlangTextureQueriesMixin:
@@ -268,6 +269,12 @@ class SlangTextureQueriesMixin:
             "image1D": (("width",), False, False),
             "iimage1D": (("width",), False, False),
             "uimage1D": (("width",), False, False),
+            "samplerBuffer": (("width",), False, False),
+            "isamplerBuffer": (("width",), False, False),
+            "usamplerBuffer": (("width",), False, False),
+            "imageBuffer": (("width",), False, False),
+            "iimageBuffer": (("width",), False, False),
+            "uimageBuffer": (("width",), False, False),
             "image1DArray": (("width", "elements"), False, False),
             "iimage1DArray": (("width", "elements"), False, False),
             "uimage1DArray": (("width", "elements"), False, False),
@@ -393,7 +400,7 @@ class SlangTextureQueriesMixin:
         type_name = self.type_name_string(type_name)
         if not isinstance(type_name, str):
             return None
-        return type_name.split("[", 1)[0]
+        return split_array_type_suffix(type_name)[0]
 
     def is_multisample_sampler_type(self, type_name):
         return self.sampled_texture_shape_type(type_name) in {

@@ -57,6 +57,9 @@ class MetalCallResultTypeMixin:
             for arg in args[:2]:
                 if self.metal_expression_emulated_matrix_shape(arg) is not None:
                     return self.expression_result_type(arg)
+            matrix_type = self.metal_matrix_select_result_type(func_name, args)
+            if matrix_type is not None:
+                return matrix_type
         if func_name in self.METAL_WAVE_INTRINSIC_ARITIES:
             return self.metal_wave_result_type(func_name, args)
         numeric_result_type = numeric_trait_method_result_type(self, expr)
@@ -89,6 +92,17 @@ class MetalCallResultTypeMixin:
             return self.expression_result_type(args[0])
         if func_name == "lerp" and args and func_name not in self.user_function_names:
             return self.expression_result_type(args[0])
+        if (
+            func_name in {"abs", "sign"}
+            and len(args) == 1
+            and func_name not in self.user_function_names
+        ):
+            # CrossGL's abs and sign keep their argument's type, so HLSL's ``int2 r = sign(v)`` converts.
+            return self.expression_result_type(args[0])
+        if func_name == "step" and len(args) == 2:
+            if func_name not in self.user_function_names:
+                unified_type = self.metal_unified_builtin_result_type(func_name, args)
+                return unified_type or self.expression_result_type(args[1])
         componentwise_type = self.metal_componentwise_builtin_result_type(
             func_name, args
         )
@@ -110,6 +124,20 @@ class MetalCallResultTypeMixin:
         ):
             return self.expression_result_type(args[0])
         return UNHANDLED
+
+    def metal_matrix_select_result_type(self, func_name, args):
+        """The matrix type of a built-in ``select`` whose two value arguments share it, or ``None``.
+
+        Without it a nested matrix ``select`` or ``m *= select(...)`` would not see a matrix operand.
+        """
+        if func_name in self.user_function_names:
+            return None
+        value_types = [self.expression_result_type(arg) for arg in args[:2]]
+        if not all(self.is_matrix_value_type(vtype) for vtype in value_types):
+            return None
+        if self.map_type(value_types[0]) != self.map_type(value_types[1]):
+            return None
+        return value_types[0]
 
     def metal_conversion_and_texture_call_result_type(
         self,

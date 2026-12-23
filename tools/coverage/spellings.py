@@ -213,14 +213,13 @@ COUNTERPARTS = {
 }
 # Metal functions whose CrossGL operation takes other arguments. Compare-exchange takes the expected value through a
 # pointer and returns whether it swapped, where CrossGL's atomicCompSwap, like GLSL's, takes it by value and returns
-# the old value; a ballot returns a simd_vote mask, where CrossGL's returns a uvec4.
+# the old value.
 COUNTERPARTS["metal"].update(
     {
         "atomic_compare_exchange_weak": "int atomicCompSwap(inout int, int, int)",
         "atomic_compare_exchange_weak_explicit": (
             "int atomicCompSwap(inout int, int, int)"
         ),
-        "simd_ballot": "uvec4 subgroupBallot(bool)",
     }
 )
 # Metal's atomic functions, in forms with and without a memory order. CrossGL's, like GLSL's, are relaxed and take
@@ -373,6 +372,21 @@ OTHER_NAMES = {
         "unpackUnorm2x16ToHalf": "f16vec2(unpackUnorm2x16({}))",
         "unpackSnorm4x8ToHalf": "f16vec4(unpackSnorm4x8({}))",
         "unpackUnorm4x8ToHalf": "f16vec4(unpackUnorm4x8({}))",
+        # Outside Metal, Slang's sinpi, cospi and tanpi multiply by T.getPi() and call sin, cos and tan
+        # (hlsl.meta.slang), where CrossGL's, like MSL's, are exact at integers and half-integers. 3.14159274 is
+        # T.getPi() for the float probes.
+        "sinpi": "sin(3.14159274 * {})",
+        "cospi": "cos(3.14159274 * {})",
+        "tanpi": "tan(3.14159274 * {})",
+        # The core module's bit casts are CrossGL's as_type, with the result type the probe names
+        # (features.slang.explicit), and floatCast<T>(x) converts x to the floating-point type T, the probe's float.
+        "bit_cast": "as_type",
+        "reinterpret": "as_type",
+        "floatCast": "float({})",
+        # unused(x) and unmodified(x) only silence slangc's warnings about an out or inout parameter
+        # (core.meta.slang); they compute nothing, so CrossGL reads the variable.
+        "unused": "{}",
+        "unmodified": "{}",
     },
     # WGSL's quad operations are HLSL's. Its leading and trailing zero counts are Metal's clz and ctz, which count
     # every bit of a zero operand, as WGSL's do (MSL 4.1, "Integer Functions"). Mojo's are the same functions.
@@ -473,6 +487,15 @@ OTHER_NAMES = {
         "warp.vote": "subgroupBallot({0}).x",
         "warp.match_any": "__match_any_sync(4294967295u, {0})",
         "syncwarp": "subgroupBarrier",
+        # MAX's block functions (max/gpu/primitives/block.mojo) are CrossGL's workgroup collectives over the one
+        # workgroup whose block_size the probe names: sum, max and min give every thread the reduction (broadcast is
+        # True by default), prefix_sum is inclusive unless asked to be exclusive, and broadcast copies the value of
+        # thread 0, its default source.
+        "block.sum": "workgroupAdd",
+        "block.max": "workgroupMax",
+        "block.min": "workgroupMin",
+        "block.prefix_sum": "workgroupInclusiveAdd",
+        "block.broadcast": "workgroupBroadcast({0}, 0u)",
         # max.gpu's lane_id is the invocation's index in its warp, and warp_id divides the x index in the block by the
         # warp size (max/gpu/primitives/id.mojo), both as an Int. Atomic.fetch_add returns the value it replaced, and
         # Atomic.fetch_sub, which CrossGL has no operation of its own for, is an atomicAdd of the negated operand,
@@ -509,10 +532,11 @@ OTHER_NAMES = {
     },
     "rust": rust_spellings.OTHER_NAMES,
 }
-# Metal's other ballots return a simd_vote or quad_vote mask, whose vote_t integer CrossGL computes from its wave
-# ballot (crossgl.dialect.CrossGLDialect.reading). A SIMD-group's mask has a bit per lane, which is the first 64 bits
-# of the ballot. A quad's mask keeps 4 bits (metal_quadgroup masks quad_vote's vote_t with 0xf), those of the 4
-# consecutive lanes of the lane's quad. An active-threads mask is the ballot of true.
+# Metal's ballots return a simd_vote or quad_vote mask, whose vote_t integer CrossGL computes from its wave ballot
+# (crossgl.dialect.CrossGLDialect.reading), so the CrossGL probe stores the word the Metal probe stores and the two
+# run on the same inputs. A SIMD-group's mask has a bit per lane, which is the first 64 bits of the ballot. A quad's
+# mask keeps 4 bits (metal_quadgroup masks quad_vote's vote_t with 0xf), those of the 4 consecutive lanes of the
+# lane's quad. An active-threads mask is the ballot of true.
 _SIMD_MASK = (
     "(uint64(WaveActiveBallot({0}).x) | (uint64(WaveActiveBallot({0}).y) << 32))"
 )
@@ -520,6 +544,7 @@ _QUAD_MASK = "((WaveActiveBallot({0})[WaveGetLaneIndex() >> 5u] >> (WaveGetLaneI
 OTHER_NAMES["metal"].update(
     {
         "simd_active_threads_mask": _SIMD_MASK.format("true"),
+        "simd_ballot": _SIMD_MASK,
         "quad_active_threads_mask": _QUAD_MASK.format("true"),
         "quad_ballot": _QUAD_MASK,
     }
