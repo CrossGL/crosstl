@@ -7,6 +7,7 @@ OpenGL generator's view of collectives, calls, parameters and storage.
 from contextlib import contextmanager
 
 from ..ast import (
+    AssignmentNode,
     ASTNode,
     BinaryOpNode,
     BreakNode,
@@ -17,10 +18,13 @@ from ..ast import (
     ReferenceType,
     ReturnNode,
     TernaryOpNode,
+    UnaryOpNode,
+    VariableNode,
     WaveOpNode,
 )
 from .array_utils import evaluate_literal_int_expression
 from .lane_symmetry import SYMMETRIC, UNIFORM, LaneSymmetryAnalysis, SymmetryRules
+from .loop_induction import walk_control_scopes
 
 GLSL_LANE_SYMMETRY_REDUCTIONS = frozenset(
     {
@@ -324,3 +328,57 @@ class OpenGLLaneSymmetryExitMixin:
         """
         symmetry = getattr(self, "glsl_software_subgroup_symmetry", None)
         return symmetry is not None and symmetry.reach(node) == UNIFORM
+
+    def glsl_software_subgroup_loop_controls_preserved(
+        self, node, control_names, *, uniform_exits=False
+    ):
+        """Whether ``node``'s body leaves its counter, bound and stride alone.
+
+        With ``uniform_exits``, an exit every invocation takes together keeps
+        the trips of all invocations equal.
+        """
+        for child, visible in walk_control_scopes(
+            getattr(node, "body", None), control_names
+        ):
+            if isinstance(child, (BreakNode, ContinueNode, ReturnNode)):
+                if uniform_exits and self.glsl_software_subgroup_uniform_exit(child):
+                    continue
+                return False
+            if isinstance(child, VariableNode):
+                if child.name in visible:
+                    return False
+                if (
+                    isinstance(child.var_type, (PointerType, ReferenceType))
+                    and self.glsl_software_subgroup_call_mutations.get(
+                        id(child),
+                        self.glsl_software_subgroup_expression_identifier_names(
+                            child.initial_value
+                        ),
+                    )
+                    & visible
+                ):
+                    return False
+            if isinstance(child, AssignmentNode):
+                target_name = self.glsl_software_subgroup_assignment_target_name(child)
+                if target_name in visible:
+                    return False
+            if isinstance(child, UnaryOpNode) and self.map_operator(
+                getattr(child, "op", getattr(child, "operator", None))
+            ) in {"++", "--", "&"}:
+                target_name = self.expression_name(getattr(child, "operand", None))
+                if target_name in visible:
+                    return False
+            if isinstance(child, FunctionCallNode):
+                observed = self.glsl_software_subgroup_call_mutations.get(
+                    id(child),
+                    (
+                        set()
+                        if self.glsl_software_subgroup_exit_constructor(child)
+                        else self.glsl_software_subgroup_expression_identifier_names(
+                            child
+                        )
+                    ),
+                )
+                if observed & visible:
+                    return False
+        return True

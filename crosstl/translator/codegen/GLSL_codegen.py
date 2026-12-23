@@ -207,7 +207,6 @@ from .loop_induction import (
     metadata_loop_bindings,
     modular_stride_loops,
     static_loop_trip_count,
-    walk_control_scopes,
 )
 from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import (
@@ -2739,60 +2738,6 @@ class GLSLCodeGen(
         return self.glsl_software_subgroup_loop_controls_preserved(
             node, controls, uniform_exits=True
         )
-
-    def glsl_software_subgroup_loop_controls_preserved(
-        self, node, control_names, *, uniform_exits=False
-    ):
-        """Whether ``node``'s body leaves its counter, bound and stride alone.
-
-        With ``uniform_exits``, an exit every invocation takes together keeps
-        the trips of all invocations equal.
-        """
-        for child, visible in walk_control_scopes(
-            getattr(node, "body", None), control_names
-        ):
-            if isinstance(child, (BreakNode, ContinueNode, ReturnNode)):
-                if uniform_exits and self.glsl_software_subgroup_uniform_exit(child):
-                    continue
-                return False
-            if isinstance(child, VariableNode):
-                if child.name in visible:
-                    return False
-                if (
-                    isinstance(child.var_type, (PointerType, ReferenceType))
-                    and self.glsl_software_subgroup_call_mutations.get(
-                        id(child),
-                        self.glsl_software_subgroup_expression_identifier_names(
-                            child.initial_value
-                        ),
-                    )
-                    & visible
-                ):
-                    return False
-            if isinstance(child, AssignmentNode):
-                target_name = self.glsl_software_subgroup_assignment_target_name(child)
-                if target_name in visible:
-                    return False
-            if isinstance(child, UnaryOpNode) and self.map_operator(
-                getattr(child, "op", getattr(child, "operator", None))
-            ) in {"++", "--", "&"}:
-                target_name = self.expression_name(getattr(child, "operand", None))
-                if target_name in visible:
-                    return False
-            if isinstance(child, FunctionCallNode):
-                observed = self.glsl_software_subgroup_call_mutations.get(
-                    id(child),
-                    (
-                        set()
-                        if self.glsl_software_subgroup_exit_constructor(child)
-                        else self.glsl_software_subgroup_expression_identifier_names(
-                            child
-                        )
-                    ),
-                )
-                if observed & visible:
-                    return False
-        return True
 
     def glsl_wave_extension_lines(self, ast, target_stage=None):
         uses_matrix_multiply_accumulate = (
