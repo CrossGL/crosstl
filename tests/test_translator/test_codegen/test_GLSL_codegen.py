@@ -21269,6 +21269,52 @@ def test_translate_hlsl_8bit_pack_intrinsics_to_glsl_byte_operations(tmp_path):
     assert_glsl_compute_validates_if_available(generated, tmp_path, "pack")
 
 
+def test_translate_hlsl_16bit_unpack_intrinsics_to_glsl_byte_operations(tmp_path):
+    # unpack_s8s16/unpack_u8u16 widen each packed byte to a 16-bit lane; GLSL
+    # holds i16vec4 as ivec4 and u16vec4 as uvec4, so the byte split is the
+    # same one the 32-bit unpacks use, with the HLSL implicit conversion to a
+    # variable of the other signedness made explicit.
+    source_path = tmp_path / "unpack16.hlsl"
+    source_path.write_text(
+        """
+        RWStructuredBuffer<uint> iin;
+        RWStructuredBuffer<int> outp;
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            int16_t4 a = unpack_s8s16(iin[0]);
+            uint16_t4 b = unpack_u8u16(iin[1]);
+            int4 c = unpack_u8u16(iin[2]);
+            uint4 d = unpack_s8s16(iin[3]);
+            int p = int(iin[4]);
+            int4 e = unpack_s8s16(p);
+            outp[0] = int(a.x) + int(b.y) + c.z + int(d.w) + e.x;
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    generated = crosstl.translate(
+        str(source_path), backend="opengl", format_output=False
+    )
+
+    assert "((ivec4(int(iin[0])) << ivec4(24, 16, 8, 0)) >> ivec4(24))" in generated
+    assert (
+        "((uvec4(uint(iin[1])) >> uvec4(0u, 8u, 16u, 24u)) & uvec4(255u))" in generated
+    )
+    assert (
+        "ivec4 c = ivec4(((uvec4(uint(iin[2])) >> uvec4(0u, 8u, 16u, 24u)) "
+        "& uvec4(255u)));" in generated
+    )
+    assert (
+        "uvec4 d = uvec4(((ivec4(int(iin[3])) << ivec4(24, 16, 8, 0)) "
+        ">> ivec4(24)));" in generated
+    )
+    assert "((ivec4(int(p)) << ivec4(24, 16, 8, 0)) >> ivec4(24))" in generated
+    for name in ("unpack_s8s16", "unpack_u8u16"):
+        assert f"{name}(" not in generated
+    assert_glsl_compute_validates_if_available(generated, tmp_path, "unpack16")
+
+
 def test_glsl_8bit_pack_intrinsics_round_trip_every_byte():
     # packUnorm4x8 computes round(clamp(v, 0, 1) * 255.0) per lane; check in
     # float32 that the emitted scaling packs every byte exactly.

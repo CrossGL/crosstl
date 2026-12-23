@@ -39,7 +39,8 @@ EXECUTION_X = 770
 # The two lines of the legend under the rows.
 LEGEND = (
     "Score = supported / (supported + refused + wrong), per generated probe validated by the reference tool.",
-    "Executed compute probes also ran on the GPU or Mesa's software drivers; a compile-only language has no runtime.",
+    "Executed compute probes also ran on the GPU or Mesa's software drivers, linked ones linked in Mesa's OpenGL; "
+    "a compile-only language has neither.",
 )
 
 STYLE = """\
@@ -78,12 +79,14 @@ def _counts(row: dict) -> str:
 
 
 def execution(row: dict) -> str:
-    """Whether a row's probes ran: ``<n> executed``, ``compile-only`` when its language has no runtime, or nothing
-    for the CrossGL IR row and for a report measured without running any probe."""
+    """Whether a row's probes ran: ``<n> executed``, with ``<n> linked`` when :mod:`.linking` linked some,
+    ``compile-only`` when its language has no runtime and nothing linked, or nothing for the CrossGL IR row and for a
+    report measured without running any probe."""
+    linked = f"{row['linked']} linked" if row.get("linked") else ""
     if row.get("executes") is False:
-        return "compile-only"
+        return linked or "compile-only"
     if "executed" in row:
-        return f"{row['executed']} executed"
+        return f"{row['executed']} executed" + (f", {linked}" if linked else "")
     return ""
 
 

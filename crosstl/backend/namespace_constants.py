@@ -1,7 +1,8 @@
 """Namespace-scope ``const`` and ``constexpr`` constants of CUDA and HIP sources.
 
 A CUDA or HIP kernel can read a namespace-scope ``constexpr`` variable, and a ``const`` one of arithmetic type
-with a constant initializer, without ``__device__`` or ``__constant__``. Importing such a constant as a mutable
+with a constant initializer, without ``__device__`` or ``__constant__``; clang also lets it read a ``const`` array
+whose braced initializer is constant (nvcc only the scalars). Importing such a constant as a mutable
 CrossGL global (``var N: i32 = 3;``) loses that: the CUDA and HIP outputs then write a plain host variable, which
 device code cannot read, and the other targets treat it as writable state. The importers write a CrossGL
 ``const`` instead, when its initializer is a constant expression. One that calls a function or reads a variable,
@@ -49,7 +50,9 @@ def is_c_family_namespace_constant(node, constants) -> bool:
     if qualifiers & _NON_CONSTANT_QUALIFIERS:
         return False
     vtype = str(node.vtype or "")
-    if "*" in vtype or "&" in vtype or "[" in vtype:
+    if "*" in vtype or "&" in vtype:
+        return False
+    if "[" in vtype and not isinstance(node.value, InitializerListNode):
         return False
     if not {"const", "constexpr"} & (qualifiers | set(vtype.split())):
         return False

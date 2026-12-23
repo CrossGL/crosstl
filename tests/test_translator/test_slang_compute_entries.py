@@ -85,10 +85,16 @@ def test_bound_parameters_become_bound_globals(tmp_path):
 def test_an_imported_cuda_kernel_is_an_entry(tmp_path):
     code = _translate(tmp_path, CUDA_KERNEL, "cu")
     assert re.search(r'\[shader\("compute"\)\]\s*void vadd\(', code), code
-    for index, name in enumerate("abc"):
+    # The const float* parameters are read-only buffers.
+    for index, (buffer, name) in enumerate(
+        (
+            ("StructuredBuffer", "a"),
+            ("StructuredBuffer", "b"),
+            ("RWStructuredBuffer", "c"),
+        )
+    ):
         assert re.search(
-            rf"\[\[vk::binding\({index}, 0\)\]\] RWStructuredBuffer<float> {name} ",
-            code,
+            rf"\[\[vk::binding\({index}, 0\)\]\] {buffer}<float> {name} ", code
         ), code
     assert "cbuffer vadd_Args" in code
     assert not re.search(r"float \w+\[\]", code)

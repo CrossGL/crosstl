@@ -832,11 +832,7 @@ def test_vulkan_shader_examples_compute_atomic_const_generics_codegen():
     assert "void main(uvec3 global_id @ gl_GlobalInvocationID" in result
     assert "UBOOut ubo_out @ set(0) @ binding(3)" in result
     assert "int lod_count[6];" in result
-    assert (
-        "atomic_i_add<i32, {spirv_std::memory::Scope::Device as u32}, "
-        "{spirv_std::memory::Semantics::NONE.bits()}>"
-        "(ubo_out.lod_count[uint(lod_level)], 1);"
-    ) in result
+    assert "atomicAdd(ubo_out.lod_count[uint(lod_level)], 1);" in result
 
 
 def test_vulkan_shader_examples_emboss_2d_compute_image_macro_codegen():

@@ -29,6 +29,11 @@ from .slang_rasterizer_ordered_import import (
     import_rasterizer_ordered_views,
     is_rasterizer_ordered_declaration,
 )
+from .slang_select_import import (
+    renamed_user_select,
+    select_call_is_builtin,
+    user_select_signatures,
+)
 from .slang_specialization_import import (
     specialization_constant_defaults,
     specialization_ids,
@@ -605,6 +610,7 @@ class SlangToCrossGLConverter(
             ),
         }
         self.user_function_names = set()
+        self.user_select_signatures = set()
         self.patch_constant_function_names = frozenset()
         self.narrow_function_returns = {}
         self.function_name_map = {}
@@ -793,6 +799,12 @@ class SlangToCrossGLConverter(
         )
         self.collect_narrow_function_returns(functions)
         self.function_name_map = self.collect_function_name_map(functions)
+        self.user_select_signatures = user_select_signatures(functions)
+        if self.user_select_signatures:
+            # A CrossGL ``select`` is the built-in, so the source's own ``select`` takes a name of its own.
+            self.function_name_map["select"] = renamed_user_select(
+                ast, self.function_name_map.values()
+            )
         self.struct_name_map = self.collect_struct_name_map(
             [*ast.structs, *local_structs, *exported_structs]
         )
@@ -2710,6 +2722,7 @@ class SlangToCrossGLConverter(
                 and (
                     is_hlsl_namespace_builtin
                     or expr.name not in self.user_function_names
+                    or select_call_is_builtin(self, expr, f"select({args})")
                 )
             ):
                 # Slang select(cond, t, f) is HLSL's; CrossGL select(f, t, cond) is MSL's.

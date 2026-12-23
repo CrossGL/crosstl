@@ -127,8 +127,9 @@ def lower(
     numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), ``debug`` adds the
     compiler's debug information (:data:`DEBUG_INFO`), and ``dx_layout`` lays HLSL's resources out as Direct3D does
     (:data:`DX_LAYOUT`). GLSL is lowered with the Vulkan names of its vertex and
-    instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). Call only when
-    :func:`can_lower` is true.
+    instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). A translation
+    whose host chooses its workgroup size gets a size of one in each dimension, as its validation does. Call only
+    when :func:`can_lower` is true.
     """
     tool, arguments = SPIRV_COMPILERS[language]
     name = "probe" + (
@@ -150,6 +151,10 @@ def lower(
             source = validators.naga_source(source)
         Path(scratch, name).write_text(source)
         filled = [a.format(**fields) for a in arguments]
+        if language in ("hlsl", "slang"):
+            filled += validators.host_workgroup_defines(source)
+        elif language == "wgsl":
+            filled += validators.host_workgroup_overrides(source)
         if keep_bindings:
             filled += KEEP_BINDINGS.get(language, ())
         if auto_locations:

@@ -950,6 +950,19 @@ def _has_separate_types(ast, attributes=_TYPE_ATTRIBUTES):
     )
 
 
+def separate_texture_names(ast):
+    """The names ``ast`` declares with a separate texture type (``texture2D``, not ``sampler2D``)."""
+    return {
+        node.name
+        for node in _walk(ast)
+        if getattr(node, "name", None)
+        and any(
+            _base_type_name(getattr(node, attribute, None)) in _SEPARATE_TO_COMBINED
+            for attribute in _TYPE_ATTRIBUTES
+        )
+    }
+
+
 def _combine_remaining_separate_types(ast, attributes=_TYPE_ATTRIBUTES):
     """Spell every separate texture type the survey does not track (struct members, locals, results) as combined.
 

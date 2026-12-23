@@ -198,7 +198,7 @@ def _descriptor(name, pointee, defined):
     if opcode in {"OpTypeArray", "OpTypeRuntimeArray"}:
         if opcode == "OpTypeArray":
             length = defined.get(operands[1], ("", []))
-            if length[0] != "OpConstant":
+            if length[0] != "OpConstant" or len(length[1]) < 2:
                 raise InterfaceChanged(
                     f"The SPIR-V descriptor array {name} has no constant length"
                 )

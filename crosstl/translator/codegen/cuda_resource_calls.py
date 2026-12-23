@@ -3,7 +3,7 @@
 from ..unhandled import (
     UNHANDLED,
 )
-from .cuda_surface_texels import UnsupportedSurfaceTexel
+from .cuda_surface_texels import FormattedSurfaceTexel, UnsupportedSurfaceTexel
 
 
 class CudaResourceCallMixin:
@@ -496,6 +496,15 @@ class CudaResourceCallMixin:
                 else "((void)0)"
             )
             return self.surface_texel_refusal(func_name, image_name, texel, placeholder)
+        if isinstance(texel, FormattedSurfaceTexel):
+            return self.formatted_surface_call(
+                func_name,
+                raw_args,
+                args,
+                image_type,
+                texel,
+                self.surface_texel_load_width(raw_args),
+            )
         value_type = (
             texel.element if texel is not None else self.image_value_type(image_type)
         )

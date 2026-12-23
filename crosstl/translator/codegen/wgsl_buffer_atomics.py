@@ -10,7 +10,8 @@ as the first argument of every atomic built-in (section 17.8), and permits no ot
 a structure member, after zero or more subscripts. A CrossGL ``atomic<T>`` declaration is a slot too. On a copy of
 the AST it then rewrites every function:
 
-- the target of an atomic call keeps its l-value form, and the generator takes its address;
+- the target of an atomic call or of ``workgroupUniformLoad`` keeps its l-value form, and the generator takes its
+  address;
 - a read of a slot becomes ``atomicLoad``, ``slot = v`` becomes ``atomicStore``, and ``slot op= v`` or ``slot++``
   as a statement becomes ``atomicStore(slot, atomicLoad(slot) op v)``: the same non-atomic read-modify-write;
 - ``atomicCompSwap`` and ``atomicCompareExchange`` are strong compare-exchanges, while WGSL has only
@@ -843,6 +844,11 @@ class _Rewriter:
         if name in ("buffer_dimensions", "arrayLength") and len(arguments) == 1:
             arguments[0] = self.location(arguments[0], prelude, conditional)
             return call
+        # workgroupUniformLoad takes a pointer to atomic memory itself (WGSL section 17.11.4).
+        if name == "workgroupUniformLoad" and len(arguments) == 1:
+            if self.slot_at(arguments[0]) is not None:
+                arguments[0] = self.location(arguments[0], prelude, conditional)
+                return call
         writes = self.program.write_positions.get(name, set())
         for index, argument in enumerate(arguments):
             if index in writes:

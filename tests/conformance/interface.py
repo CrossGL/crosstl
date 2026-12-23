@@ -25,6 +25,11 @@ class InterfaceChanged(ValueError):
     """The artifact does not expose the storage-buffer compute interface of its source."""
 
 
+class WorkgroupSizeUnread(InterfaceChanged):
+    """The module states its workgroup size in a form the harness does not read, such as slangc's ``LocalSizeId`` for a
+    specialized one. That says nothing about the resources it binds."""
+
+
 ENTRY_PATTERNS = {
     "metal": r"\bkernel\s+void\s+(\w+)\s*\(",
     "hlsl": r"\[numthreads\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)\]\s*void\s+(\w+)",
@@ -348,7 +353,7 @@ def _spirv_group(text, entry):
 
     def constant(parts, what):
         if not all(part in values for part in parts):
-            raise InterfaceChanged(
+            raise WorkgroupSizeUnread(
                 f"The SPIR-V {what} is not made of integer constants"
             )
         return tuple(int(values[part]) for part in parts)
@@ -362,7 +367,7 @@ def _spirv_group(text, entry):
             re.M,
         )
         if composite is None:
-            raise InterfaceChanged(
+            raise WorkgroupSizeUnread(
                 "The SPIR-V workgroup size is not a constant composite"
             )
         return constant(composite.groups(), "workgroup size")
@@ -375,7 +380,7 @@ def _spirv_group(text, entry):
         text,
     )
     if identified is None:
-        raise InterfaceChanged("Missing literal SPIR-V workgroup size")
+        raise WorkgroupSizeUnread("Missing literal SPIR-V workgroup size")
     return constant(identified.groups(), "LocalSizeId operands")
 
 

@@ -1058,7 +1058,7 @@ def test_tiny_cuda_nn_precision_parameter_keyword_codegen_reparse():
 
     crossgl = cuda_to_crossgl(source)
 
-    assert "var<storage, read_write> precision_: array<T>" in crossgl
+    assert "@binding(1) var<storage, read> precision_: array<T>" in crossgl
     assert "full_precision[i] = f32(precision_[i]);" in crossgl
     assert " precision:" not in crossgl
     assert_crossgl_reparse(crossgl)
@@ -3904,7 +3904,7 @@ def test_current_hip_tests_member_function_pointer_typedef_and_ull_reparse():
     assert ast.structs[1].members == []
     assert "funPtr" not in crossgl
     assert "203277748ull" not in crossgl
-    assert "var expectedIters: array<u64> = {203277748u, 2147483648u};" in crossgl
+    assert "var expectedIters: array<u64, 2> = {203277748u, 2147483648u};" in crossgl
     assert_crossgl_reparse(crossgl)
 
 

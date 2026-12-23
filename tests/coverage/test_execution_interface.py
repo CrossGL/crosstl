@@ -1,5 +1,6 @@
 """The buffers, constants and inputs a translation must keep for its probe to run."""
 
+import re
 import xml.etree.ElementTree as ElementTree
 from dataclasses import replace
 
@@ -424,6 +425,29 @@ def test_multiple_inputs_keep_binding_and_constants_checks(
         )
         == ""
     )
+
+
+def test_a_specialized_workgroup_size_is_not_a_rebinding(tmp_path):
+    from tests.conformance import interface
+
+    # slangc writes LocalSizeId for a specialized workgroup size. The harness reads constant operands and has no size
+    # for others, such as a specialization expression.
+    source = _mixed_interface("spirv", 1, False)
+    literal, specialized = (tmp_path / name for name in ("literal", "specialized"))
+    literal.write_text(source)
+    changed, count = re.subn(
+        r"OpExecutionMode (%\w+) LocalSize \d+ \d+ \d+",
+        r"OpExecutionModeId \1 LocalSizeId %one %one %one",
+        source,
+    )
+    assert count == 1
+    specialized.write_text(changed)
+    assert execution.rebinding("spirv", literal, literal, False) == ""
+    assert execution.rebinding("spirv", literal, specialized, False) == ""
+    with pytest.raises(interface.WorkgroupSizeUnread):
+        interface.interface(specialized, "spirv", 1)
+    specialized.write_text(changed + "%one = OpSpecConstant %uint 1\n")
+    assert interface.interface(specialized, "spirv", 1)["group"] == (1, 1, 1)
 
 
 @pytest.mark.parametrize("language", ["metal", "glsl", "spirv"])

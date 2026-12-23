@@ -144,6 +144,7 @@ from .glsl_ray_queries import (
     glsl_ray_query_constant_expression,
 )
 from .glsl_refusals import input_attachment_refusal_reason
+from .glsl_software_subgroup_names import source_owned_name_node_ids
 from .glsl_source_directives import (
     glsl_source_directives,
     glsl_target_profile_is_es,
@@ -1965,6 +1966,8 @@ class GLSLCodeGen(
                 in self.GLSL_SOFTWARE_SUBGROUP_BARRIERS
             ):
                 execution_barrier_call_nodes.update((id(node), id(node.function)))
+        # A subgroup-prefixed name the program declares is a source name, not a hardware built-in.
+        source_owned_nodes = source_owned_name_node_ids(ast)
         for node in self.walk_ast(ast):
             name = None
             if isinstance(node, IdentifierNode):
@@ -1975,6 +1978,7 @@ class GLSLCodeGen(
             mapped_semantic = self.map_semantic(semantic) if semantic else None
             raw_hardware_name = (
                 id(node) not in execution_barrier_call_nodes
+                and id(node) not in source_owned_nodes
                 and isinstance(name, str)
                 and (
                     name == "gl_NumSubgroups"
@@ -10696,12 +10700,17 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
-            self, f"the OpenGL form of '{func_name}'", 400
-        ):
-            reject("unsupported-profile")
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
+        # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit
+        # operand needs double precision (GLSL 4.00, which GLSL ES lacks).
+        if any(info["bits"] == 64 for info in values) and (
+            self.GLSL_TARGET_DISPLAY_NAME != "OpenGL"
+            or not glsl_version_reaches(
+                self, f"the double-precision OpenGL form of '{func_name}'", 400
+            )
+        ):
+            reject("unsupported-profile")
         if any(
             info["family"] != "bool" and info["bits"] not in {32, 64} for info in values
         ):

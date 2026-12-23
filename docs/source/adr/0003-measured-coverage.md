@@ -75,8 +75,11 @@ native GLSL probe, or a 4.60 translation it can only compile as 4.50, both run a
 them on lavapipe. CI executes the Metal rows on the macOS job, the GLSL, SPIR-V, HLSL, Slang and WGSL rows on Mesa's
 llvmpipe and lavapipe in the Linux job, and the Rust rows on lavapipe in the Rust job. The chart and `COVERAGE.md`
 give each row the number of probes that ran, or mark it compile-only when the harness has no runtime for its language
-(CUDA, HIP, OpenCL C, Mojo, and WebGL 2, which has no compute stage), so that its score rests on the reference tool
-alone. The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
+(CUDA, HIP, OpenCL C and Mojo), so that its score rests on the reference tool alone. `tools/coverage/linking.py` also
+compiles and links the native probe and the translation of each supported GLSL graphics probe in an OpenGL 4.5 core
+context, and of each GLSL ES and WebGL 2 probe in an OpenGL ES 3.2 context, on llvmpipe, one stage at a time as a
+separable program; a translation the driver rejects or cannot link, where the native probe links, is wrong, and the
+row gives the number linked. The two outputs must match bit for bit, so a probe must compute a result that the compiler's permitted rewrites
 cannot change. A product that feeds a sum should scale by a power of two, which is exact, so contracting it into a
 fused multiply-add gives the same value. Constants should sum exactly before an input joins the sum, because Mesa
 reassociates additions that the SPIR-V does not mark `NoContraction`.

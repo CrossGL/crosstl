@@ -4,8 +4,8 @@
 #else
 #define CROSSGL_BINDING(s, vulkan, opengl) binding = opengl
 #endif
-layout(std430, binding = 0) buffer ABuffer { float A[]; };
-layout(std430, binding = 1) buffer BBuffer { float B[]; };
+layout(std430, binding = 0) readonly buffer ABuffer { float A[]; };
+layout(std430, binding = 1) readonly buffer BBuffer { float B[]; };
 layout(std430, binding = 2) buffer CBuffer { float C[]; };
 // Constant Buffers
 layout(std140, CROSSGL_BINDING(0, 3, 0)) uniform vectorAdd_numElements_Args {
