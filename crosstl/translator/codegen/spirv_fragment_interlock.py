@@ -1,10 +1,11 @@
 """Fragment shader interlock in SPIR-V output.
 
 A rasterizer-ordered resource (HLSL's ``RasterizerOrderedBuffer`` and ``RasterizerOrderedTexture2D``, CrossGL's
-``@rasterizer_ordered``) orders the accesses that the fragments covering one pixel make to it by the order of their
-primitives. SPIR-V expresses that with SPV_EXT_fragment_shader_interlock: the fragment entry point declares an
-interlock execution mode, and ``OpBeginInvocationInterlockEXT`` and ``OpEndInvocationInterlockEXT`` bracket the
-accesses. DXC lowers rasterizer-ordered views with one critical section around the whole entry point, and so does
+``@rasterizer_ordered`` on a declaration or a fragment entry parameter) orders the accesses that the fragments
+covering one pixel make to it by the order of their primitives. SPIR-V expresses that with
+SPV_EXT_fragment_shader_interlock: the fragment entry point declares an interlock execution mode, and
+``OpBeginInvocationInterlockEXT`` and ``OpEndInvocationInterlockEXT`` bracket the accesses. DXC lowers
+rasterizer-ordered views with one critical section around the whole entry point, and so does
 :mod:`.glsl_fragment_interlock` for GLSL; this generator does the same. ``OpBeginInvocationInterlockEXT`` comes
 after the entry point copies its stage inputs and before the first statement of its body, and
 ``OpEndInvocationInterlockEXT`` comes before its ``OpReturn``, after the outputs are written. Pixel ordering orders every pair of accesses that sample ordering orders, so the default mode,
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 from ..ast import FunctionCallNode, ReturnNode
 from .ast_walk import walk_ast_values
-from .stage_utils import collect_stage_local_variables
+from .stage_utils import collect_stage_entry_records, collect_stage_local_variables
 
 __all__ = [
     "INTERLOCK_CALLS",
@@ -91,6 +92,13 @@ def plan_fragment_interlock(codegen, ast) -> None:
     """Record which rasterizer-ordered resources ``ast`` declares and how its fragment stage orders them."""
     declarations = list(getattr(ast, "global_variables", None) or ())
     declarations += collect_stage_local_variables(ast, "fragment")
+    # Metal import writes ``[[raster_order_group(N)]]`` on a fragment argument as an entry parameter marked
+    # ``@rasterizer_ordered``, which this generator declares as a global storage buffer or image.
+    for _entry_id, stage_name, func in collect_stage_entry_records(
+        ast, None, {"fragment"}
+    ):
+        if stage_name == "fragment":
+            declarations += list(getattr(func, "parameters", None) or ())
     codegen.fragment_interlock_resources = tuple(
         sorted(
             {
