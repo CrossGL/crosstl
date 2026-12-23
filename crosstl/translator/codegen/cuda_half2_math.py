@@ -20,7 +20,9 @@ operand is left to the generator's other rules.
 
 from __future__ import annotations
 
-__all__ = ["generate_half2_math_call", "half2_math_result_type"]
+from .cuda_half_scalar_math import generate_scalar_half_math_call
+
+__all__ = ["generate_half_math_call", "half2_math_result_type"]
 
 # CrossGL built-in -> the parameter names of its helper, in GLSL's order.
 _PARAMETERS = {
@@ -155,3 +157,11 @@ def generate_half2_math_call(generator, func_name, raw_args, args):
             "}"
         )
     return f"{helper_name}({', '.join(args)})"
+
+
+def generate_half_math_call(generator, func_name, raw_args, args):
+    """The CUDA or HIP text of a math built-in on a scalar ``half`` or a native ``half2``, or ``None``."""
+    call = generate_scalar_half_math_call(generator, func_name, raw_args, args)
+    if call is not None:
+        return call
+    return generate_half2_math_call(generator, func_name, raw_args, args)
