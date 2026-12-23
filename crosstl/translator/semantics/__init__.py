@@ -24,6 +24,7 @@ from .binding_constants import BindingIndexUnresolvedError, fold_binding_constan
 from .bit_fields import BitFieldUnsupportedError, lower_bit_fields
 from .bit_functions import legalize_bit_functions
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
+from .bool_number_conversions import write_bool_number_conversions
 from .boolean_reductions import lower_boolean_reductions
 from .brace_initializers import type_brace_initializers
 from .buffer_strides import materialize_buffer_strides
@@ -429,6 +430,13 @@ def _shape_initializers(program, report):
     refuse_initializer_shape_mismatches(program, report.source, report.target)
 
 
+def _lower_boolean_operations(program, target):
+    """Vector ``&&``/``||``, then ``any``/``all``, then the conversions between ``bool`` and numbers."""
+    lower_vector_logic(program, target)
+    lower_boolean_reductions(program, target)
+    write_bool_number_conversions(program, target)
+
+
 def _lower_math_calls(program, target):
     """Built-in math calls ``target`` lacks: C's functions, ``dot`` of integers and Metal's spellings."""
     lower_portable_math(program, target)
@@ -481,7 +489,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     structures and arrays, ``==`` and ``!=`` on them compare member by member (:mod:`.aggregate_equality`).
     ``&&``/``||`` on boolean vectors become ``and``/``or`` for HLSL and GLSL, and both forms ``&``/``|`` for WGSL (:mod:`.vector_logic`). For GLSL, WGSL and MSL, ``any``
     and ``all`` of a numeric vector reduce its conversion to a boolean vector, and of a scalar become the scalar
-    converted to ``bool`` (:mod:`.boolean_reductions`). For OpenGL, SPIR-V,
+    converted to ``bool`` (:mod:`.boolean_reductions`). WGSL, Rust, Mojo and SPIR-V get the implicit conversions
+    between ``bool`` and numbers written out (:mod:`.bool_number_conversions`). For OpenGL, SPIR-V,
     Metal, CUDA and HIP, HLSL-style atomic calls that return the previous value through an ``out`` argument become the
     value-returning forms, and for HLSL value-returning atomics on group-shared and other non-buffer destinations take
     HLSL's ``out`` argument (:mod:`.atomic_forms`). Fragment outputs with a ``COLORn`` semantic become colour
@@ -652,8 +661,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     lower_aggregate_equality(program, report.target)
-    lower_vector_logic(program, report.target)
-    lower_boolean_reductions(program, report.target)
+    _lower_boolean_operations(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
     canonicalize_atomic_calls(program, report.target)

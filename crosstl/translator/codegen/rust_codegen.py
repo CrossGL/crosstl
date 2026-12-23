@@ -1244,7 +1244,7 @@ class RustCodeGen(
             element = type_name[:-2].strip()
             padded = PADDED_ELEMENTS.get(element)
             if padded is not None:
-                return f"[{padded[0]}]"
+                return f"[{padded}]"
             if self.normalize_scalar_type(element) == "bool" or element.startswith(
                 "bvec"
             ):

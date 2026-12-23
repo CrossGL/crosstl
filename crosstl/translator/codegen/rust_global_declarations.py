@@ -119,9 +119,9 @@ class RustGlobalDeclarationMixin:
                 var_type,
                 static_context=True,
             )
-            lazy_lock = self.static_array_literal_requires_lazy_lock(
-                var_type,
-                initial_value,
+            lazy_lock = (
+                rust_const_initializer_reason(self, initial_value, init_expr)
+                is not None
             )
         else:
             init_expr = self.rust_static_default_initializer(rust_type)
@@ -156,8 +156,9 @@ class RustGlobalDeclarationMixin:
                 initializer = self.generate_expression_with_type(
                     initial_value, target_type, static_context=True
                 )
-                lazy_lock = self.static_array_literal_requires_lazy_lock(
-                    target_type, initial_value
+                lazy_lock = (
+                    rust_const_initializer_reason(self, initial_value, initializer)
+                    is not None
                 )
             else:
                 initializer = self.rust_static_default_initializer(rust_type)
@@ -170,8 +171,9 @@ class RustGlobalDeclarationMixin:
                 initializer = self.generate_expression_with_type(
                     initial_value, target_type, static_context=True
                 )
-                lazy_lock = self.static_array_literal_requires_lazy_lock(
-                    target_type, initial_value
+                lazy_lock = (
+                    rust_const_initializer_reason(self, initial_value, initializer)
+                    is not None
                 )
             else:
                 initializer = self.rust_static_default_initializer(rust_type)
@@ -268,8 +270,10 @@ class RustGlobalDeclarationMixin:
                 f"#[inline]\n#[allow(non_snake_case)]\nfn {symbol}() -> {rust_type} {{\n"
                 f"    {initializer}\n}}\n"
             )
+        # rust-gpu has no statics (rust-lang's "globals are not supported yet"), and a written global is refused before
+        # this point, so every read of the name sees its initializer: it is a constant.
         self.lazy_static_names.discard(name)
-        return f"static {symbol}: {rust_type} = {initializer};\n"
+        return f"const {symbol}: {rust_type} = {initializer};\n"
 
     def static_initializer_requires_lazy_lock(self, rust_type, initializer):
         # Default::default() is not a const fn, so a static cannot call it, not even inside an array repeat.
@@ -286,19 +290,6 @@ class RustGlobalDeclarationMixin:
         }:
             return "0"
         return f"({initializer} as usize)"
-
-    def static_array_literal_requires_lazy_lock(self, target_type, initial_value):
-        if not isinstance(initial_value, ArrayLiteralNode):
-            return False
-        if not self.is_array_type_name(target_type):
-            return False
-
-        base_type, sizes = self.c_array_type_parts(target_type)
-        size = sizes[0] if sizes else None
-        if size is None:
-            return True
-
-        return self.is_rust_shader_pod_value_type(self.map_type(base_type))
 
     def rust_static_default_initializer(self, rust_type):
         return self.rust_gpu_default_value(rust_type)
