@@ -13,6 +13,9 @@ from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
 from crosstl.translator.codegen.wgsl_comparison_samplers import (
     WGSLComparisonSamplerUnsupportedError,
 )
+from crosstl.translator.codegen.wgsl_cube_texel_fetch import (
+    WGSLCubeTexelFetchUnsupportedError,
+)
 from crosstl.translator.codegen.wgsl_cube_texture_offsets import (
     WGSLCubeTextureOffsetUnsupportedError,
 )
@@ -4741,6 +4744,40 @@ def test_wgsl_codegen_refuses_offset_lookups_on_cube_textures(sampler_type, look
         WGSLCodeGen().generate(parse_shader(shader))
 
     assert raised.value.code == "project.translate.wgsl-cube-texture-offset-unsupported"
+
+
+@pytest.mark.parametrize(
+    ("sampler_type", "fetch"),
+    [
+        ("samplerCube", "texelFetch(tex, ivec3(1, 2, 3), 0)"),
+        ("samplerCubeArray", "texelFetch(tex, ivec4(1, 2, 3, 4), 0)"),
+        ("isamplerCube", "texelFetch(tex, ivec3(1, 2, 3), 0)"),
+        ("usamplerCubeArray", "texelFetch(tex, ivec4(1, 2, 3, 4), 0)"),
+        ("samplerCube", "texelFetchOffset(tex, ivec3(1, 2, 3), 0, ivec3(1))"),
+        ("samplerCubeArray", "texelFetchOffset(tex, ivec4(1, 2, 3, 4), 0, ivec3(1))"),
+    ],
+)
+def test_wgsl_codegen_refuses_texel_fetches_on_cube_textures(sampler_type, fetch):
+    shader = f"""
+    shader WGSLCubeTexelFetch {{
+        uniform {sampler_type} tex;
+        fragment {{
+            vec4 main(vec3 uv @ TEXCOORD0) @ gl_FragColor {{
+                return vec4({fetch});
+            }}
+        }}
+    }}
+    """
+
+    with pytest.raises(
+        WGSLCubeTexelFetchUnsupportedError,
+        match=r"cannot lower \w+\(\) on a cube texture \(tex\)",
+    ) as raised:
+        WGSLCodeGen().generate(parse_shader(shader))
+
+    assert raised.value.code == "project.translate.wgsl-cube-texel-fetch-unsupported"
+    assert raised.value.target == "wgsl"
+    assert raised.value.function_name == fetch.split("(")[0]
 
 
 def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
