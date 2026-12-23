@@ -567,16 +567,22 @@ def rebinding(
     input_count: int = 1,
 ) -> str:
     """Why the harness cannot bind the ``translated`` probe the way it binds the ``native`` one, or an empty string
-    when it can, or when it cannot bind the native probe either. ``constants`` says whether both get a constants
-    block. ``input_count`` is the number of storage inputs the host supplies to both probes.
+    when it can, or when it cannot bind the native probe or read either's workgroup size. ``constants`` says whether
+    both get a constants block. ``input_count`` is the number of storage inputs the host supplies to both probes.
     """
-    from tests.conformance.interface import InterfaceChanged, interface
+    from tests.conformance.interface import (
+        InterfaceChanged,
+        WorkgroupSizeUnread,
+        interface,
+    )
 
     objections = []
     for path in (native, translated):
         try:
             interface(path, runs_as, 1, constants, input_count=input_count)
             objections.append("")
+        except WorkgroupSizeUnread:
+            return ""
         except InterfaceChanged as error:
             objections.append(str(error))
     return "" if objections[0] else objections[1]
