@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import (
     abstractions,
     aggregates,
+    atomics,
     bindings,
     blocks,
     booleans,
@@ -118,6 +119,7 @@ GLSL = {
     **elements.GLSL,
     **blocks.GLSL,
     **workgroups.GLSL,
+    **atomics.GLSL,
     **records.GLSL,
     **identifiers.GLSL,
     **integers.GLSL,
