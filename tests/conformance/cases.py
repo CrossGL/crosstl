@@ -18,6 +18,7 @@ import numpy as np
 from . import (
     array_argument_cases,
     bfloat16_cases,
+    bool_number_cases,
     constants_cases,
     control_flow_cases,
     conversion_cases,
@@ -1999,6 +2000,16 @@ CASES = [
         np.float32,
         o_struct_stride,
         compare="ulp:0",
+        readings=BOTH,
+    ),
+    Case(
+        "h_bool_numbers",
+        "H18",
+        "numbers as conditions and bools as numbers: operands, indices, arguments, stores and results",
+        "HLSL implicit conversions, C++ [conv.bool] and [conv.prom]",
+        bool_number_cases.bool_number_inputs(),
+        np.uint32,
+        bool_number_cases.o_bool_numbers,
         readings=BOTH,
     ),
     Case(

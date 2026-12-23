@@ -7,6 +7,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
+from crosstl.translator.lexer import Lexer
+from crosstl.translator.parser import Parser
 
 PRELUDE = """shader Probe {
     const float OFFSET = +1.5;
@@ -88,6 +91,14 @@ def test_global_constant_initializer(tmp_path):
     assert "+1.5" not in output
 
 
-def test_boolean_unary_plus_is_refused(tmp_path):
+def test_boolean_unary_plus_is_an_int(tmp_path):
+    # HLSL and C++ promote the operand, as they do for `-b`.
+    output = translate(tmp_path, "int n = +b;\n values[i] = n;")
+    assert assignment(output, "var n: i32") == "i32(b)"
+
+
+def test_boolean_unary_plus_without_the_promotion_is_refused():
+    source = PRELUDE + "bool c = +b;\n values[i] = c ? 1.0 : 0.0;" + EPILOGUE
+    program = Parser(Lexer(source).tokens).parse()
     with pytest.raises(ValueError, match="unary plus"):
-        translate(tmp_path, "bool c = +b;\n values[i] = c ? 1.0 : 0.0;")
+        WGSLCodeGen().generate(program)
