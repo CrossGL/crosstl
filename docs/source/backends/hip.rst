@@ -34,6 +34,12 @@ The backend focuses on HIP compute code:
   initializer lists
 * selected runtime calls surfaced as comments during reverse translation when no
   direct CrossGL statement exists
+* storage buffers marked ``@buffer_layout(metal)`` or
+  ``@buffer_layout(hlsl_structured)`` whose element C++ lays out differently,
+  such as a Metal ``float3`` followed by a ``float``, declared as 32-bit words
+  and read and written at the marked offsets; an element the words cannot
+  carry (an HLSL-layout matrix, a 16- or 64-bit value) is refused with
+  ``project.translate.structured-layout-unsupported``
 
 Implementation Notes
 --------------------

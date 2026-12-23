@@ -37,14 +37,21 @@ def test_github_lists_only_marked_issues_across_pages():
     marked = issues.MARKER.format("tracking/hlsl/output")
     first = [_item(n, "no marker") for n in range(1, 100)] + [_item(100, marked)]
     second = [_item(101, marked, pull_request={}), _item(102, None)]
-    client = _FakeGitHub([first, second])
+    # The list filtered by label does not have issue 103 yet; the newest issues do.
+    newest = [
+        _item(103, marked, state="closed", state_reason="duplicate"),
+        _item(100, marked),
+    ]
+    client = _FakeGitHub([first, second, newest])
     found = client.managed()
-    assert [(i.number, i.key, i.labels) for i in found] == [
-        (100, "tracking/hlsl/output", ("coverage",))
+    assert [(i.number, i.key, i.labels, i.settled) for i in found] == [
+        (100, "tracking/hlsl/output", ("coverage",), False),
+        (103, "tracking/hlsl/output", ("coverage",), True),
     ]
     assert [call[1] for call in client.calls] == [
         "issues?state=all&labels=coverage&per_page=100&page=1",
         "issues?state=all&labels=coverage&per_page=100&page=2",
+        "issues?state=all&sort=created&direction=desc&per_page=100",
     ]
 
 

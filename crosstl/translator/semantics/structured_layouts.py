@@ -14,11 +14,16 @@ element type unchanged, so a translated program read and wrote other bytes than 
   CrossGL marks such buffers ``@buffer_layout(metal)`` where that differs from the HLSL or std430 layout;
 * GLSL's std430 rules, which OpenGL storage blocks and the SPIR-V emitter use, align a three- or four-component
   vector to 16 bytes and a two-component one to 8, size a ``vec3`` 12 bytes and align a struct to its widest member
-  (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes.
+  (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes;
+* CUDA and HIP lay a struct out by C++ rules with their built-in vector types: a two- or four-component vector is
+  aligned to its size, up to 16 bytes, and a three-component one to its scalar (CUDA C++ Programming Guide, "Built-in
+  Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array.
 
-:func:`legalize_structured_layouts` rewrites, for OpenGL and SPIR-V (std430) and for HLSL (structured-buffer
-rules), every marked buffer whose element type the target lays out differently into a buffer of ``uint`` words,
-and every access to it into word accesses at the declared offsets:
+:func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL and Slang
+(structured-buffer rules) and for CUDA and HIP, every marked buffer whose element type the target lays out differently
+into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
+WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform
+address space rounds to 16 bytes), so its rules are std430's:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
@@ -59,20 +64,33 @@ from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 __all__ = [
     "TARGETS",
     "StructuredLayoutUnsupportedError",
+    "declared_layout",
     "element_stride",
     "holds_boolean",
     "layouts_agree",
     "legalize_structured_layouts",
+    "metal_alignment",
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | HLSL_TARGETS
+# Slang declares HLSL's structured buffers and keeps their element layout.
+_HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
+CUDA_TARGETS = frozenset({"cuda", "hip"})
+# WGSL storage buffers follow std430 for every value this pass splits into words.
+WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
+TARGETS = (
+    frozenset({"opengl", "glsl", "vulkan", "spirv"})
+    | _HLSL_RULE_TARGETS
+    | WGSL_TARGETS
+    | CUDA_TARGETS
+)
 # ``@buffer_layout`` values this pass reproduces, and the rules they name.
 _SOURCE_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
 _RULE_NAMES = {
     "hlsl": "HLSL structured buffers",
     "std430": "std430",
     "metal": "MSL",
+    "cuda": "CUDA and HIP",
 }
 # The OpenGL generator stores the struct elements of global buffers as scalarized struct copies itself
 # (glsl_hlsl_structured); buffer parameters are lowered here.
@@ -198,7 +216,8 @@ def _vector_layout(scalar, lanes, rules, packed=False):
 
     HLSL structured buffers align a vector to its scalar (D3D11.3 section 5.3.7); std430 aligns a two-component
     vector to twice and a three- or four-component one to four times its scalar (GLSL 4.60 section 7.6.2.2); MSL
-    sizes and aligns ``T3`` like ``T4`` (MSL 3.2 table 2.4), and a ``packed`` vector like its scalars. A target
+    sizes and aligns ``T3`` like ``T4`` (MSL 3.2 table 2.4), and a ``packed`` vector like its scalars; CUDA aligns a
+    two- or four-component vector to its size, up to 16 bytes, and a three-component one to its scalar. A target
     declares a packed vector as a plain one, so only the MSL rules read ``packed``.
     """
     leaves = tuple((scalar * lane, scalar) for lane in range(lanes))
@@ -207,16 +226,21 @@ def _vector_layout(scalar, lanes, rules, packed=False):
     if rules == "metal":
         size = scalar * (4 if lanes == 3 else lanes)
         return size, size, leaves
+    if rules == "cuda":
+        size = scalar * lanes
+        return size, scalar if lanes == 3 else min(size, 16), leaves
     return scalar * lanes, scalar * (2 if lanes == 2 else 4), leaves
 
 
 def _opaque_layout(opaque, rules):
     kind, bits, rows, columns = opaque
-    # MSL bool is one byte; HLSL and GLSL store it in 32 bits.
-    scalar = (1 if rules == "metal" else 4) if kind == "b" else bits // 8
+    # MSL, CUDA and HIP bool is one byte; HLSL and GLSL store it in 32 bits.
+    scalar = (1 if rules in ("metal", "cuda") else 4) if kind == "b" else bits // 8
     if not columns:
         return _vector_layout(scalar, rows, rules)
-    size, alignment, leaves = _vector_layout(scalar, rows, rules)
+    # The matrix structs of CUDA and HIP output hold a scalar array, not vectors.
+    column_rules = "hlsl" if rules == "cuda" else rules
+    size, alignment, leaves = _vector_layout(scalar, rows, column_rules)
     stride = _round(size, alignment)
     return (
         stride * columns,
@@ -231,12 +255,11 @@ def _opaque_layout(opaque, rules):
 
 @lru_cache(maxsize=None)
 def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
-    """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430`` or ``metal``); leaves are
-    ``(offset, size)`` pairs of its scalars."""
-    if shape.form == "scalar":
-        return _vector_layout(4, 1, rules)
-    if shape.form == "vector":
-        return _vector_layout(4, shape.lanes, rules, shape.packed)
+    """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430``, ``metal`` or
+    ``cuda``); leaves are ``(offset, size)`` pairs of its scalars."""
+    if shape.form in ("scalar", "vector"):
+        scalar = 1 if rules == "cuda" and shape.kind == "b" else 4
+        return _vector_layout(scalar, shape.lanes, rules, shape.packed)
     if shape.form == "opaque":
         return _opaque_layout(shape.opaque, rules)
     if shape.form == "matrix":
@@ -265,7 +288,7 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     return _round(offset, alignment), alignment, tuple(leaves)
 
 
-def _metal_alignment(struct, context) -> int:
+def metal_alignment(struct, context) -> int:
     """The ``@metal_alignas(N)`` alignment of ``struct``, 0 without one.
 
     MSL raises a struct's alignment to its ``alignas`` and rounds its size to it (C++14 [dcl.align], which MSL 3.2
@@ -409,7 +432,7 @@ class _Shapes:
                 name=name,
                 members=tuple(members),
                 source=self.source,
-                alignment=_metal_alignment(struct, context),
+                alignment=metal_alignment(struct, context),
             )
         return self.cache[name]
 
@@ -1262,7 +1285,8 @@ def _store_lines(buffer, shape, offset, value, base="base"):
 # -- entry point -------------------------------------------------------------------------
 
 
-def _declared_layout(declaration):
+def declared_layout(declaration):
+    """The value of the ``@buffer_layout`` of ``declaration``, or ``None``."""
     for attribute in getattr(declaration, "attributes", None) or []:
         if str(getattr(attribute, "name", "")).lower() != "buffer_layout":
             continue
@@ -1278,7 +1302,7 @@ def _buffer_type(declaration):
     """
     slot = "param_type" if isinstance(declaration, A.ParameterNode) else "var_type"
     var_type = getattr(declaration, slot, None)
-    source = _SOURCE_RULES.get(_declared_layout(declaration))
+    source = _SOURCE_RULES.get(declared_layout(declaration))
     if source is None:
         return None
     if isinstance(var_type, A.PointerType):
@@ -1343,7 +1367,10 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if found is None:
         return None
     slot, var_type, element_type, source = found
-    target_rules = "hlsl" if target in HLSL_TARGETS else "std430"
+    if target in CUDA_TARGETS:
+        target_rules = "cuda"
+    else:
+        target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
     if source == target_rules:
         return None
     kind = "buffer parameter" if inline else "structured buffer"

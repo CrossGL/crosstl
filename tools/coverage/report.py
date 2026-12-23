@@ -83,11 +83,12 @@ def _execution(
 ) -> dict:
     """What a row or a cell records about running its probes.
 
-    ``executes`` says whether the conformance harness can run the row's language, or the cell's probes and
-    translations (:func:`.execution.runs_pair`), at all; a row without a runtime is compile-only. ``executed`` counts
-    the probes that ran, 0 included, once ``execute`` asked for them to run, and ``runtime`` names the runtimes they
-    ran on. ``links`` says whether :mod:`.linking` links the row's probes; ``linked`` then counts those it linked, 0
-    included once ``execute`` asked for it, and ``linker`` names the contexts.
+    ``executes`` says whether the conformance harness can run the row's language, or the cell's probes and translations
+    (:func:`.execution.runs_pair`), or those of its language constructs (:func:`.execution.stands_in`), at all; a row
+    without a runtime is compile-only. ``executed`` counts the probes that ran, 0 included, once ``execute`` asked for
+    them to run, and ``runtime`` names the runtimes they ran on. ``links`` says whether :mod:`.linking` links the row's
+    probes; ``linked`` then counts those it linked, 0 included once ``execute`` asked for it, and ``linker`` names the
+    contexts.
     """
     runtimes = Counter(r.runtime for r in group if r.runtime)
     executed = sum(runtimes.values())
@@ -132,7 +133,12 @@ def _pairs(
                 "source": source,
                 "target": target,
                 "validator": validators.TOOLS[target],
-                **_execution(execution.runs_pair(source, target), group, execute),
+                **_execution(
+                    execution.runs_pair(source, target)
+                    or execution.stands_in(source, target),
+                    group,
+                    execute,
+                ),
                 **_score(group),
                 "features": [
                     {
@@ -533,7 +539,7 @@ def write(report: dict, path: Path) -> None:
 
 
 def summary(report: dict) -> str:
-    """One line per language and direction, for terminals and CI logs."""
+    """One line per language and direction, for terminals and CI logs, then the matrix translations that ran wrong."""
     lines = [
         f"{'backend':<16}{'score':>7}  " + "  ".join(f"{name:>9}" for name in OUTCOMES)
     ]
@@ -558,4 +564,23 @@ def summary(report: dict) -> str:
             f"{label:<16}{score:>7}  "
             + "  ".join(f"{cell['counts'][o]:>9}" for o in OUTCOMES)
         )
-    return "\n".join(lines)
+    return "\n".join(lines + _failed_runs(report))
+
+
+def _failed_runs(report: dict) -> list[str]:
+    """The features of each translation matrix cell whose translation the reference tool accepts and a run finds wrong.
+
+    A CI log is all that is left of a cell measured on a branch, and one line names what to reproduce.
+    """
+    lines = []
+    for cell in report.get("pairs", []):
+        failed: dict[str, list[str]] = {}
+        for feature in cell["features"]:
+            failure = execution.failure(feature.get("detail") or "")
+            if failure:
+                failed.setdefault(failure, []).append(feature["name"])
+        for failure, names in sorted(failed.items()):
+            lines.append(
+                f"{cell['source']} to {cell['target']} {failure}: {', '.join(names)}"
+            )
+    return lines

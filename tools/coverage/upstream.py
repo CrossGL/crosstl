@@ -8,7 +8,10 @@ Downloads are cached under ``CROSSTL_COVERAGE_CACHE`` (default ``~/.cache/crosst
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -475,6 +478,12 @@ SOURCES = {
 }
 
 
+# A download that GitHub refuses because it is busy, or that is cut off, is tried again after each of these waits, in
+# seconds, or after the longer one its Retry-After header asks for, up to LONGEST_WAIT.
+RETRIES = (5, 20, 60)
+LONGEST_WAIT = 120
+
+
 class UpstreamError(RuntimeError):
     pass
 
@@ -482,6 +491,30 @@ class UpstreamError(RuntimeError):
 def cache_dir() -> Path:
     root = os.environ.get("CROSSTL_COVERAGE_CACHE")
     return Path(root) if root else Path.home() / ".cache" / "crosstl-coverage"
+
+
+def _retry_after(error: Exception) -> int:
+    """The seconds a refusal's Retry-After header asks for, or 0; the header can also hold a date, which is ignored."""
+    headers = getattr(error, "headers", None) or {}
+    value = (headers.get("Retry-After") or "").strip()
+    return min(int(value), LONGEST_WAIT) if value.isdecimal() else 0
+
+
+def _download(url: str) -> bytes:
+    waits = iter(RETRIES)
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except (OSError, http.client.HTTPException) as error:
+            # Any other answer than these, such as 404, would come again.
+            busy = not isinstance(error, urllib.error.HTTPError) or (
+                error.code == 429 or error.code >= 500
+            )
+            wait = next(waits, None) if busy else None
+            if wait is None:
+                raise UpstreamError(f"cannot download {url}: {error}") from error
+            time.sleep(max(wait, _retry_after(error)))
 
 
 def fetch(name: str, *, offline: bool = False) -> str:
@@ -493,11 +526,7 @@ def fetch(name: str, *, offline: bool = False) -> str:
     elif offline:
         raise UpstreamError(f"{source.label} is not cached and --offline was given")
     else:
-        try:
-            with urllib.request.urlopen(source.url, timeout=60) as response:
-                data = response.read()
-        except OSError as error:
-            raise UpstreamError(f"cannot download {source.url}: {error}") from error
+        data = _download(source.url)
     digest = hashlib.sha256(data).hexdigest()
     if digest != source.sha256:
         raise UpstreamError(

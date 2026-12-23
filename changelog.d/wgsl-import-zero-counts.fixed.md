@@ -1,1 +1,0 @@
-WGSL input writes `countLeadingZeros` and `countTrailingZeros` with CrossGL's bit scans `findMSB` and `findLSB`, as the Metal importer writes MSL's `clz` and `ctz`, so GLSL, HLSL, CUDA, HIP and Slang output translate them. They used to be imported as Metal's `clz` and `ctz`, which those generators refuse.

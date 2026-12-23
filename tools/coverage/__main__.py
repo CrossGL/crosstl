@@ -38,6 +38,7 @@ from . import (
     runner,
     spirv_input,
     tint,
+    upstream,
     validators,
 )
 from .model import DIRECTIONS
@@ -181,6 +182,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "tools", help="list each language's reference tool and the version found"
+    )
+    commands.add_parser(
+        "fetch", help="download every pinned upstream source that is not cached"
     )
     listing = commands.add_parser(
         "features", help="print the feature list of one language"
@@ -486,6 +490,11 @@ def main(argv: list[str] | None = None) -> int:
             return _tools()
         if args.command == "matrix-due":
             return _matrix_due(args)
+        if args.command == "fetch":
+            for name in upstream.SOURCES:
+                upstream.fetch(name)
+            print(f"{len(upstream.SOURCES)} upstream sources cached")
+            return 0
         if args.command == "compare":
             published, current = (
                 report.load(path) for path in (args.published, args.report)

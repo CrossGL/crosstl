@@ -219,12 +219,17 @@ shader main {
     one = source.replace("outer(PADDED)", "outer(packed)")
     assert stride_assignments(translate(tmp_path, "cuda", one, "cgl")) == [("s", "12")]
     other = source.replace("outer(packed)", "outer(padded)").replace("PADDED", "padded")
+    # CUDA stores the padded buffer as words, so the helpers have to declare the layout they take.
+    other = other.replace(
+        "(StructuredBuffer<vec3> b)",
+        "(@ buffer_layout(metal) StructuredBuffer<vec3> b)",
+    )
     assert stride_assignments(translate(tmp_path, "cuda", other, "cgl")) == [
         ("s", "16")
     ]
     mixed = source.replace("PADDED", "padded")
     with pytest.raises(StructuredLayoutUnsupportedError, match="strides 12, 16"):
-        translate(tmp_path, "cuda", mixed, "cgl")
+        translate(tmp_path, "rust", mixed, "cgl")
 
 
 OVERLOADED_HLSL = """

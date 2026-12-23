@@ -17,14 +17,14 @@ body:
     id: source
     attributes:
       label: Source language
-      options: [CrossGL, GLSL, HLSL, Metal, SPIR-V, CUDA, HIP, Slang, Rust, Mojo, Other]
+      options: [CrossGL, CUDA, GLSL, GLSL ES (WebGL), HIP, HLSL, Metal, Mojo, OpenCL C, Rust, Slang, SPIR-V, WGSL, Other]
     validations:
       required: true
   - type: dropdown
     id: target
     attributes:
       label: Target language
-      options: [CrossGL, GLSL, GLSL ES (WebGL), HLSL, Metal, SPIR-V, WGSL, CUDA, HIP, Slang, Rust, Mojo, Other]
+      options: [CrossGL, CUDA, GLSL, GLSL ES (WebGL), HIP, HLSL, Metal, Mojo, OpenCL C, Rust, Slang, SPIR-V, WGSL, Other]
     validations:
       required: true
   - type: textarea
