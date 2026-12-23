@@ -296,6 +296,7 @@ class MetalParameterAddressSpaceMixin:
             )
             if layout_storage is not None:
                 pointee_type = layout_storage[0]
+            pointee_type = self.metal_buffer_pointee_type(pointee_type)
             memory_qualifiers = self.metal_parameter_memory_qualifier_prefix(
                 node, raw_param_type, address_space
             )
@@ -321,6 +322,7 @@ class MetalParameterAddressSpaceMixin:
             ) or self.map_resource_type_with_format(
                 raw_param_type.referenced_type, node
             )
+            referenced_type = self.metal_buffer_pointee_type(referenced_type)
             memory_qualifiers = self.metal_parameter_memory_qualifier_prefix(
                 node, raw_param_type, address_space
             )
@@ -355,6 +357,7 @@ class MetalParameterAddressSpaceMixin:
                 )
                 if layout_storage is not None:
                     element_type = layout_storage[0]
+                element_type = self.metal_buffer_pointee_type(element_type)
                 memory_qualifiers = self.metal_parameter_memory_qualifier_prefix(
                     node, raw_param_type, address_space
                 )

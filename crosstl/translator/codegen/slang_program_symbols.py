@@ -89,8 +89,14 @@ class SlangProgramSymbolsMixin:
         helpers = self.generate_slang_glsl_buffer_aggregate_load_helpers()
         helpers += self.generate_slang_byteaddress_atomic_helpers()
         array_values = self.slang_array_values.declarations()
+        storage_arrays = self.slang_storage_array_elements.declarations()
         # Generated last: the helpers above call the three-component accessors too.
-        return array_values + self.slang_three_component_access.declarations() + helpers
+        return (
+            storage_arrays
+            + array_values
+            + self.slang_three_component_access.declarations()
+            + helpers
+        )
 
     def collect_user_function_names(self, node):
         names = set()
@@ -374,7 +380,10 @@ class SlangProgramSymbolsMixin:
     def slang_stage_parameter_dependency_declaration(self, parameter):
         param_type_name = self.slang_parameter_type_name(parameter) or "float"
         param_type = self.map_resource_type_with_format(param_type_name, parameter)
-        declaration = format_c_style_array_declaration(param_type, parameter.name)
+        declaration = format_c_style_array_declaration(
+            self.slang_storage_array_elements.wrapped_resource_type(param_type),
+            parameter.name,
+        )
         return self.slang_parameter_qualifier_prefix(parameter) + declaration
 
     def collect_user_structs(self, node):
@@ -661,6 +670,24 @@ class SlangProgramSymbolsMixin:
 
         collect(node)
         return declarations
+
+    def slang_generic_storage_buffer_types(self, ast):
+        """``{name: type}`` for the storage buffers declared in the shader or in one of its stages.
+
+        Each type is the one ``generate_global_variable`` registers for the buffer, so a generic call on
+        ``outp[i]`` deduces the same type arguments while specializations are collected as while it is emitted.
+        """
+        types = {}
+        for node in self.collect_slang_resource_declaration_nodes(ast):
+            name = getattr(node, "name", None)
+            if not name or name in types:
+                continue
+            buffer_type = self.slang_glsl_buffer_array_resource_type(
+                node
+            ) or self.slang_storage_buffer_resource_type(node)
+            if buffer_type is not None:
+                types[name] = buffer_type
+        return types
 
     def expression_root_identifier_name(self, node):
         if isinstance(node, IdentifierNode):

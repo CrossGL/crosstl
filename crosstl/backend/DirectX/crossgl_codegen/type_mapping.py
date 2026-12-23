@@ -300,7 +300,7 @@ class TypeMappingMixin:
     def map_template_vector_type(self, scalar_type, components):
         if components is None or components < 1 or components > 4:
             return None
-        scalar = self.canonical_composite_type(scalar_type)
+        scalar = self.resolve_type_alias(scalar_type)
         if components == 1:
             return self.map_type(scalar)
         if scalar in {"int64_t", "uint64_t"}:
@@ -339,7 +339,7 @@ class TypeMappingMixin:
             return self.map_template_vector_type(scalar_type, cols)
         if cols == 1:
             return self.map_template_vector_type(scalar_type, rows)
-        scalar_type = self.canonical_composite_type(scalar_type)
+        scalar_type = self.resolve_type_alias(scalar_type)
         prefixes = {
             "float": "mat",
             "half": "f16mat",

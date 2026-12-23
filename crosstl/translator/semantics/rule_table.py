@@ -136,6 +136,12 @@ SOURCE_RULES = {
             "0xFFFFFFFF for both the quotient and the remainder",
         ),
     ),
+    "wgsl": (
+        SourceRule(
+            WRAP,
+            "WGSL section 6.2.3: overflow of concrete integer types is modulo 2^bitwidth",
+        ),
+    ),
     "vulkan": (
         SourceRule(
             WRAP,

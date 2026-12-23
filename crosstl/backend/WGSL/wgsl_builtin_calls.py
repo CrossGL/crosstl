@@ -458,11 +458,8 @@ def _emit_builtin(converter, node, arg_types, want):
         else want_scalar
     )
     if name in _SAME_NAME_SAME_TYPE or name in _RENAMED_SAME_TYPE:
-        args = _emit_args(
-            converter, node, arg_types, _arg_scalar(name, arg_types, scalar)
-        )
         if name == "ldexp":
-            args = _emit_args(converter, node, arg_types[:1], scalar)[:1] + [
+            args = _emit_args(converter, node, arg_types[:1], scalar) + [
                 converter.emit(
                     node.args[1],
                     (
@@ -472,6 +469,10 @@ def _emit_builtin(converter, node, arg_types, want):
                     ),
                 )
             ]
+        else:
+            args = _emit_args(
+                converter, node, arg_types, _arg_scalar(name, arg_types, scalar)
+            )
         crossgl_name = _RENAMED_SAME_TYPE[name] if name in _RENAMED_SAME_TYPE else name
         return f"{crossgl_name}({', '.join(args)})"
     if name in _INT_RESULT_SAME_TYPE:

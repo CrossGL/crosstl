@@ -308,7 +308,7 @@ class HipLambdaMixin:
                 continue
             self.advance()
 
-        raise self.syntax_error("Unterminated lambda block body")
+        self.error("Unterminated lambda block body")
 
     def consume_balanced_lambda_tokens(self, open_token, close_token):
         depth = 0
@@ -324,7 +324,7 @@ class HipLambdaMixin:
                 continue
             self.advance()
 
-        raise self.syntax_error(f"Unterminated lambda {open_token}")
+        self.error(f"Unterminated lambda {open_token}")
 
     def format_lambda_raw_tokens(self, tokens):
         text = ""

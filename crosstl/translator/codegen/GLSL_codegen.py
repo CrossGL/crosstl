@@ -57,6 +57,8 @@ from ..matrix_shape import (
     crossgl_matrix_componentwise_type,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.hub_types import call_name
+from ..semantics.rewrite import is_pure, pure_user_function_names
 from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
 from ..validation import expression_debug_name
@@ -70,6 +72,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .assignment_values import assignment_value_expression
+from .ast_walk import walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
@@ -2951,6 +2954,7 @@ class GLSLCodeGen(
         self.function_definitions = {
             func.name: func for func in functions if getattr(func, "name", None)
         }
+        self.pure_user_function_names = pure_user_function_names(functions)
         self.validate_glsl_atomic_fences_before_resource_qualifiers(ast, target_stage)
         self.validate_typed_resource_memory_qualifier_contracts(ast, target_stage)
         self.glsl_function_overloads_by_name = {}
@@ -10649,6 +10653,27 @@ class GLSLCodeGen(
         else:
             return str(expr)
 
+    def glsl_matrix_select_value_is_repeatable(self, value):
+        """Whether a matrix ``select`` value argument may be skipped by the ternary it lowers to.
+
+        This is deliberately narrower than :meth:`glsl_side_effect_free_expression`: that predicate
+        also gates duplication, reordering and static resource resolution elsewhere, where a call —
+        even to a pure helper — must still count as an effect. Here only skipping matters, so a call
+        to a user function with no side effects is safe, as is any expression ``is_pure`` accepts.
+        """
+        if self.glsl_side_effect_free_expression(value):
+            return True
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        if not is_pure(value, pure_user_functions):
+            return False
+        # A user function shadowing a pure built-in name must not slip through ``is_pure``.
+        return not any(
+            isinstance(node, FunctionCallNode)
+            and call_name(node) in self.function_definitions
+            and call_name(node) not in pure_user_functions
+            for node in walk_ast_values(value)
+        )
+
     def generate_glsl_metal_math_call(self, func_name, args, *, call_node=None):
         arities = {"fabs": 1, "fmin": 2, "fmax": 2, "select": 3}
         if func_name not in arities or func_name in self.function_return_types:
@@ -10688,7 +10713,7 @@ class GLSLCodeGen(
                 reject("matrix-condition-not-scalar-bool")
             false_value, true_value, condition = args
             if not all(
-                self.glsl_side_effect_free_expression(value)
+                self.glsl_matrix_select_value_is_repeatable(value)
                 for value in (false_value, true_value)
             ):
                 reject("matrix-select-evaluates-both-value-arguments")

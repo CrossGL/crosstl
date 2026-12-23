@@ -1,5 +1,6 @@
 """Arrays whose extent reads ``gl_WorkGroupSize`` (GLSL 4.60 section 7.1.3: a constant expression)."""
 
+import re
 import shutil
 import subprocess
 
@@ -9,6 +10,9 @@ import crosstl
 from crosstl.translator.ast import MemberAccessNode
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.lowering_refusals import LoweringRefused
+from crosstl.translator.codegen.specialized_workgroup_size import (
+    SpecializedWorkgroupSizeError,
+)
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from crosstl.translator.codegen.workgroup_size_extents import (
     fold_workgroup_size_extents,
@@ -35,6 +39,22 @@ FIXED = "local_size_x = 64, local_size_y = 1, local_size_z = 1"
 SPECIALIZED = (
     "local_size_x = 64, local_size_y = 1, local_size_z = 1, local_size_x_id = 3"
 )
+
+# The issue's reproducer: a constant and two arrays sized by a specialized gl_WorkGroupSize.
+SPECARR = """#version 450
+layout(local_size_x = 64, local_size_x_id = 3) in;
+layout(std430, binding = 0) buffer Out { float data[]; };
+const uint W = gl_WorkGroupSize.x * 2u;
+shared float tile[gl_WorkGroupSize.x];
+shared float wide[W];
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    tile[i] = float(i);
+    wide[i] = 2.0 * float(i);
+    barrier();
+    data[gl_GlobalInvocationID.x] = tile[gl_WorkGroupSize.x - 1u - i] + wide[i];
+}
+"""
 
 TWO_SIZES = """
 shader main {
@@ -173,10 +193,120 @@ def test_an_extent_expression_of_components_is_folded(tmp_path, backend):
         assert "float tile[131];" in code
 
 
-@pytest.mark.parametrize("backend", ["metal", "vulkan"])
-def test_a_specialized_extent_is_refused(tmp_path, backend):
+def test_a_specialized_extent_is_refused_for_metal(tmp_path):
+    # MSL array bounds must be compile-time constants and HLSL has no specialization
+    # constants, so both keep refusing a specialized extent; SPIR-V expresses it below.
     with pytest.raises(REFUSED, match=r"gl_WorkGroupSize\.x.*specializes"):
-        _translate(tmp_path, _tile(SPECIALIZED), backend)
+        _translate(tmp_path, _tile(SPECIALIZED), "metal")
+    with pytest.raises(SpecializedWorkgroupSizeError, match="local_size_x_id = 3"):
+        _translate(tmp_path, SPECARR, "directx")
+
+
+def test_spirv_sizes_arrays_and_constants_by_a_specialized_workgroup_size(tmp_path):
+    code = _translate(tmp_path, SPECARR, "vulkan")
+
+    spec = re.search(r"OpDecorate %(\S+) SpecId 3\b", code)
+    assert spec, "no SpecId 3"
+    assert re.search(rf"%{spec.group(1)} = OpSpecConstant %uint 64\b", code)
+    assert (
+        "%gl_WorkGroupSize = OpSpecConstantComposite %v3uint "
+        f"%{spec.group(1)} %uint_1 %uint_1" in code
+    )
+    extract = re.search(
+        r"%(\S+) = OpSpecConstantOp %uint CompositeExtract %gl_WorkGroupSize 0\b",
+        code,
+    )
+    assert extract, "no CompositeExtract of the WorkgroupSize composite"
+    assert f"%W = OpSpecConstantOp %uint IMul %{extract.group(1)} %uint_2" in code
+    assert f"OpTypeArray %float %{extract.group(1)}" in code
+    assert "OpTypeArray %float %W" in code
+    assert "OpTypePointer Workgroup %_runtimearr" not in code
+    _spirv_val(tmp_path, code)
+
+
+def test_spirv_an_extent_expression_of_a_specialized_component_is_a_spec_op(tmp_path):
+    extent = "gl_WorkGroupSize.x * 2u + gl_WorkGroupSize.y"
+    code = _translate(
+        tmp_path,
+        _tile("local_size_x = 64, local_size_y = 3, local_size_x_id = 3", extent),
+        "vulkan",
+    )
+
+    assert "CompositeExtract %gl_WorkGroupSize 0" in code
+    assert "CompositeExtract %gl_WorkGroupSize 1" in code
+    assert re.search(r"OpSpecConstantOp %uint IMul %\S+ %uint_2", code)
+    length = re.search(r"%(\S+) = OpSpecConstantOp %uint IAdd %\S+ %\S+", code)
+    assert length and f"OpTypeArray %float %{length.group(1)}" in code
+    assert "OpTypePointer Workgroup %_runtimearr" not in code
+    _spirv_val(tmp_path, code)
+
+
+def test_spirv_a_fixed_workgroup_size_constant_folds(tmp_path):
+    code = _translate(tmp_path, SPECARR.replace(", local_size_x_id = 3", ""), "vulkan")
+
+    assert "OpSpecConstant" not in code
+    assert "OpTypeArray %float %int_64" in code
+    assert "%W = OpConstant %uint 128" in code
+    assert "OpTypeArray %float %W" in code
+    _spirv_val(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A struct member array.
+        """#version 450
+layout(local_size_x = 64, local_size_x_id = 3) in;
+struct Tile { float v[gl_WorkGroupSize.x]; };
+layout(std430, binding = 0) buffer Out { float data[]; };
+shared Tile tile;
+void main() { tile.v[0] = 1.0; data[0] = tile.v[0]; }
+""",
+        # A function-local array.
+        """#version 450
+layout(local_size_x = 64, local_size_x_id = 3) in;
+layout(std430, binding = 0) buffer Out { float data[]; };
+void main() {
+    float local[gl_WorkGroupSize.x];
+    local[0] = 1.0;
+    data[0] = local[0];
+}
+""",
+        # Extents built from values that follow the specialized size.
+        """#version 450
+layout(local_size_x = 64, local_size_x_id = 3) in;
+layout(std430, binding = 0) buffer Out { float data[]; };
+const uvec3 S = gl_WorkGroupSize;
+const uint W = S.x * 2u;
+shared float tile[S.x];
+shared float wide[W + 1u];
+void main() { tile[0] = 1.0; wide[0] = 2.0; data[0] = tile[0] + wide[0]; }
+""",
+    ],
+)
+def test_spirv_specialized_extents_in_other_positions(tmp_path, source):
+    code = _translate(tmp_path, source, "vulkan")
+
+    assert "CompositeExtract %gl_WorkGroupSize 0" in code
+    assert "OpTypeArray %float" in code
+    assert "OpTypePointer Workgroup %_runtimearr" not in code
+    assert "OpTypePointer Function %_runtimearr" not in code
+    _spirv_val(tmp_path, code)
+
+
+def test_spirv_entries_specializing_differently_leave_a_shared_extent_without_a_size(
+    tmp_path,
+):
+    source = TWO_SIZES.replace(
+        "local_size_x = 64, local_size_y = 1, local_size_z = 1",
+        "local_size_x = 64, local_size_y = 1, local_size_z = 1, local_size_x_id = 3",
+    ).replace(
+        "local_size_x = 8, local_size_y = 1, local_size_z = 1",
+        "local_size_x = 8, local_size_y = 1, local_size_z = 1, local_size_x_id = 4",
+    )
+
+    with pytest.raises(REFUSED, match="different sizes"):
+        _translate(tmp_path, source, "vulkan", suffix=".cgl")
 
 
 @pytest.mark.parametrize("backend", ["metal", "directx", "vulkan"])

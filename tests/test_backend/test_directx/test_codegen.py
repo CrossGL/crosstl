@@ -3505,6 +3505,57 @@ def test_codegen_block_scope_type_aliases_stay_typedefs():
     parse_crossgl(output)
 
 
+def test_codegen_typedef_element_in_template_vector_and_matrix():
+    hlsl = textwrap.dedent("""
+        typedef float real;
+        typedef real real2;
+        RWStructuredBuffer<float> outp : register(u0);
+
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            vector<real, 2> d = vector<real, 2>(outp[1], 2.0);
+            vector<real2, 3> v3 = vector<real2, 3>(outp[1], 2.0, 3.0);
+            matrix<real, 2, 2> m = matrix<real, 2, 2>(outp[1], 0.0, 0.0, 1.0);
+            real r = outp[2];
+            outp[0] = d.x + d.y + v3.z + r + m[0][0];
+        }
+    """)
+
+    output = generate_crossgl(hlsl)
+
+    assert "typedef float real;" in output
+    assert "typedef real real2;" in output
+    assert "vec2 d = vec2(outp[1], 2.0);" in output
+    assert "vec3 v3 = vec3(outp[1], 2.0, 3.0);" in output
+    assert "mat2 m = mat2(outp[1], 0.0, 0.0, 1.0);" in output
+    assert "None(" not in output
+    parse_crossgl(output)
+
+
+def test_codegen_unresolvable_template_vector_and_matrix_element_refused():
+    vector_hlsl = textwrap.dedent("""
+        void main() {
+            vector<UnknownScalar, 2> v = vector<UnknownScalar, 2>(1.0, 2.0);
+        }
+    """)
+    with pytest.raises(
+        DirectXImportRefused,
+        match=r"vector<UnknownScalar, 2> has no CrossGL vector type",
+    ):
+        generate_crossgl(vector_hlsl)
+
+    matrix_hlsl = textwrap.dedent("""
+        void main() {
+            matrix<UnknownScalar, 2, 2> m = matrix<UnknownScalar, 2, 2>(1.0, 0.0, 0.0, 1.0);
+        }
+    """)
+    with pytest.raises(
+        DirectXImportRefused,
+        match=r"matrix<UnknownScalar, 2, 2> has no CrossGL matrix type",
+    ):
+        generate_crossgl(matrix_hlsl)
+
+
 def test_codegen_block_scope_class_declarations_from_dxc_spec_reparse():
     # Source: https://github.com/microsoft/DirectXShaderCompiler
     # Commit: 517dd5eb5d8cbb46c15fc1230acac1d2f4779092

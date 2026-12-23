@@ -57,6 +57,7 @@ from .wgsl_bindings import WGSLBindingMixin
 from .wgsl_boolean_xor import wgsl_boolean_xor
 from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
 from .wgsl_buffer_dereferences import buffer_dereference_access
+from .wgsl_buffer_parameters import specialize_buffer_parameters
 from .wgsl_buffer_resources import WGSLBufferResourceMixin
 from .wgsl_builtin_options import WGSLBuiltinOptionMixin
 from .wgsl_call_lowering import WGSLCallLoweringMixin
@@ -132,6 +133,7 @@ from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
+from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
 from .wgsl_reference_argument_copies import WGSLReferenceArgumentCopiesMixin
 from .wgsl_resource_arrays import WGSLResourceArrayMixin
 from .wgsl_specialization_constants import WGSLSpecializationPlan
@@ -991,6 +993,7 @@ class WGSLCodeGen(
     def generate_program(self, ast, target_stage=None):
         refuse_cooperative_matrices(ast, label="WGSL", target="wgsl")
         refuse_precise_evaluation(ast, label="WGSL", target="wgsl")
+        refuse_rasterizer_ordered_resources(ast)
         ast = lower_union_storage(ast, "wgsl")
         target_stage = requested_stage_name(target_stage)
         # WGSL textures are separate objects: a separate CrossGL texture (texture2DShadow, utexture2D,
@@ -1000,6 +1003,8 @@ class WGSLCodeGen(
         lower_relational_builtins(ast)
         lower_workgroup_size_inputs(ast)
         hoist_workgroup_locals(ast, self._function_stage_name)
+        # Core WGSL has no storage pointer parameters: a helper taking a buffer is written once per buffer it gets.
+        ast = specialize_buffer_parameters(ast, self._function_stage_name)
         # Atomic built-ins address atomic<T> memory through pointers (wgsl_buffer_atomics). The entry points'
         # workgroup locals are module-scope variables by now, so their atomic slots are module slots.
         ast = self.plan_buffer_atomics(ast)
@@ -2145,7 +2150,8 @@ class WGSLCodeGen(
                 *unsigned_bitwise_operand_types(self, expr.left, expr.right)
             )
         if expr.operator in SHIFT_OPERATORS:
-            # A shift has its left operand's type: the amount is a u32, whatever the value is.
+            # A shift has the type of its left operand, so conversions that
+            # depend on the value's type apply as they do for & (#3720).
             return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
             return None

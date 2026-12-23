@@ -1,1 +1,0 @@
-In WGSL output, a shift has the type of its left operand. A signed shift stored in an unsigned value (`uint r = i >> 1`) is converted (`u32((i >> 1))`) instead of written as WGSL that no compiler accepts, and `findMSB(x >> 1u)` is no longer refused.

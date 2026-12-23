@@ -535,7 +535,10 @@ class SpirvCooperativeMatrixMixin:
         if size is None:
             return None
         size_text = self.struct_array_extent_expression_text(size)
-        if self.named_specialization_array_length(size_text) is not None:
+        named_length = self.named_constant_array_length(size_text)
+        if named_length is not None and self.is_specialization_constant_value(
+            named_length
+        ):
             return size_text
         literal_size = evaluate_literal_int_expression(
             size,
@@ -543,6 +546,8 @@ class SpirvCooperativeMatrixMixin:
         )
         if literal_size is not None:
             return literal_size
+        if named_length is not None:
+            return size_text
         if hasattr(size, "value"):
             return size.value
         return size_text
@@ -578,7 +583,7 @@ class SpirvCooperativeMatrixMixin:
             size_text = self.struct_array_extent_expression_text(size)
             if (
                 size is not None
-                and self.named_specialization_array_length(size_text) is None
+                and self.named_constant_array_length(size_text) is None
                 and evaluate_literal_int_expression(
                     size, self.active_literal_int_constants()
                 )
@@ -596,7 +601,7 @@ class SpirvCooperativeMatrixMixin:
             extent = extent.strip()
             if not extent:
                 continue
-            if self.named_specialization_array_length(extent) is not None:
+            if self.named_constant_array_length(extent) is not None:
                 continue
             if (
                 evaluate_literal_int_expression(

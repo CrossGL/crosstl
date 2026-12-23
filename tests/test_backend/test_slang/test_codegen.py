@@ -3656,6 +3656,82 @@ def test_generic_vector_and_matrix_type_codegen_from_language_reference():
     cgl_translator.parse(generated_code)
 
 
+def test_typedef_and_typealias_element_in_generic_vector_and_matrix():
+    code = """
+    typedef float real;
+    typealias real2 = real;
+    RWStructuredBuffer<float> outp : register(u0);
+
+    [numthreads(1, 1, 1)]
+    void main(uint3 id : SV_DispatchThreadID) {
+        vector<real, 2> d = vector<real, 2>(outp[1], 2.0);
+        vector<real2, 3> v3 = vector<real2, 3>(outp[1], 2.0, 3.0);
+        matrix<real, 2, 2> m = matrix<real, 2, 2>(outp[1], 0.0, 0.0, 1.0);
+        real r = outp[2];
+        outp[0] = d.x + d.y + v3.z + r + m[0][0];
+    }
+    """
+    tokens = tokenize_code(code)
+    ast = parse_code(tokens)
+    generated_code = generate_code(ast)
+
+    assert "typedef float real;" in generated_code
+    assert "typedef real real2;" in generated_code
+    assert "vec2 d = vec2(outp[1], 2.0);" in generated_code
+    assert "vec3 v3 = vec3(outp[1], 2.0, 3.0);" in generated_code
+    assert "mat2 m = mat2(outp[1], 0.0, 0.0, 1.0);" in generated_code
+    assert "vector<" not in generated_code
+    assert "matrix<" not in generated_code
+    cgl_translator.parse(generated_code)
+
+
+def test_unresolvable_generic_vector_and_matrix_element_refused():
+    vector_code = """
+    void main() {
+        vector<UnknownScalar, 2> v = vector<UnknownScalar, 2>(1.0, 2.0);
+    }
+    """
+    with pytest.raises(
+        SlangImportRefused,
+        match=r"vector<UnknownScalar, 2> has no CrossGL vector type",
+    ):
+        generate_code(parse_code(tokenize_code(vector_code)))
+
+    matrix_code = """
+    void main() {
+        matrix<UnknownScalar, 2, 2> m = matrix<UnknownScalar, 2, 2>(1.0, 0.0, 0.0, 1.0);
+    }
+    """
+    with pytest.raises(
+        SlangImportRefused,
+        match=r"matrix<UnknownScalar, 2, 2> has no CrossGL matrix type",
+    ):
+        generate_code(parse_code(tokenize_code(matrix_code)))
+
+
+def test_generic_vector_type_and_dimension_parameters_not_refused():
+    code = """
+    vector<T, N> copyVec<T, let N : int>(vector<T, N> v) {
+        vector<T, N> out = v;
+        return out;
+    }
+
+    __generic<T>
+    vector<T, 2> pairOf(T x, T y) {
+        vector<T, 2> v;
+        v.x = x;
+        v.y = y;
+        return v;
+    }
+    """
+    tokens = tokenize_code(code)
+    ast = parse_code(tokens)
+    generated_code = generate_code(ast)
+
+    assert "vector<T, N>" in generated_code
+    assert "vector<T, 2>" in generated_code
+
+
 def test_else_codegen():
     code = """
     [shader("vertex")]

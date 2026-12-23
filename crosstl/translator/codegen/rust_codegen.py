@@ -79,6 +79,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
+from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
 from .rust_memory_atomics import rust_memory_atomic_result_type
@@ -451,6 +452,7 @@ class RustCodeGen(
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
         self.validate_supported_stage_types(ast)
+        split_rust_leading_type_arguments(ast)
         # rust-gpu binds a byte-address buffer as the slice of 32-bit words it is (spirv-std's
         # ByteAddressableBuffer views the same slice), so its accesses become word accesses.
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)

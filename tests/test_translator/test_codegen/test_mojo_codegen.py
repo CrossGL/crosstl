@@ -25458,6 +25458,107 @@ def test_switch_statement_lowers_to_mojo_condition_chain():
     assert "break" not in generated_code
 
 
+def _switch_chain(generated_code, first_line, length):
+    lines = [line.strip() for line in generated_code.splitlines() if line.strip()]
+    start = lines.index(first_line)
+    return lines[start : start + length]
+
+
+def test_switch_shares_grouped_labels_and_falls_through_in_mojo():
+    code = """
+    shader TestShader {
+        compute {
+            void main() {
+                int x = 1;
+                int y = 0;
+                switch (x) {
+                    case 0:
+                    case 1:
+                        y = 1;
+                        break;
+                    case 2:
+                        y = 2;
+                    case 3:
+                        y += 3;
+                        break;
+                    default:
+                        y = 4;
+                }
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "if x == 0 or x == 1:", 9) == [
+        "if x == 0 or x == 1:",
+        "y = 1",
+        "elif x == 2:",
+        "y = 2",
+        "y += 3",
+        "elif x == 3:",
+        "y += 3",
+        "else:",
+        "y = 4",
+    ]
+
+
+def test_switch_default_label_before_a_case_falls_through_in_mojo():
+    code = """
+    shader TestShader {
+        compute {
+            void main() {
+                int x = 1;
+                int y = 0;
+                switch (x) {
+                    case 1:
+                        y = 1;
+                    default:
+                        y += 10;
+                    case 2:
+                        y += 100;
+                        break;
+                }
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "if x == 1:", 9) == [
+        "if x == 1:",
+        "y = 1",
+        "y += 10",
+        "y += 100",
+        "elif x == 2:",
+        "y += 100",
+        "else:",
+        "y += 10",
+        "y += 100",
+    ]
+
+
+def test_switch_with_only_a_default_label_runs_its_body_in_mojo():
+    code = """
+    shader TestShader {
+        compute {
+            void main() {
+                int x = 1;
+                int y = 0;
+                switch (x) {
+                    default:
+                        y = 4;
+                }
+            }
+        }
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "if True:", 2) == ["if True:", "y = 4"]
+    assert "else:" not in generated_code
+
+
 def test_match_statement_lowers_to_mojo_condition_chain():
     code = """
     shader main {

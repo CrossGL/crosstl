@@ -78,6 +78,43 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 }
 """
 
+# Metal import writes ``[[raster_order_group(N)]]`` on a fragment argument as an ordered entry parameter.
+ENTRY_BUFFER = """shader Probe {
+    struct FragmentIn {
+        vec4 coord @gl_Position;
+        vec2 uv;
+    }
+    fragment {
+        @ stage_entry
+        vec4 probe(FragmentIn in_, RWStructuredBuffer<vec4> accum @buffer(0) @rasterizer_ordered) {
+            uint k = uint(in_.coord.y) * 64u + uint(in_.coord.x);
+            buffer_store(accum, k, buffer_load(accum, k) + vec4(in_.uv, 0.0, 1.0));
+            return vec4(in_.uv, 0.0, 1.0);
+        }
+    }
+}
+"""
+
+ENTRY_IMAGE = """shader Probe {
+    struct FragmentIn {
+        vec4 coord @gl_Position;
+    }
+    fragment {
+        @ stage_entry
+        vec4 probe(FragmentIn in_, image2D accum @rgba32f @rasterizer_ordered) {
+            ivec2 p = ivec2(in_.coord.xy);
+            imageStore(accum, p, imageLoad(accum, p) + vec4(1.0));
+            return imageLoad(accum, p);
+        }
+    }
+}
+"""
+
+ENTRY_EARLY_RETURN = ENTRY_BUFFER.replace(
+    "            uint k =",
+    "            if (in_.coord.x < 1.0) {\n                return vec4(0.0);\n            }\n            uint k =",
+)
+
 GLSL_EXPLICIT = """#version 450
 #extension GL_ARB_fragment_shader_interlock : require
 layout(LAYOUT) in;
@@ -163,6 +200,22 @@ def test_rasterizer_ordered_resource_holds_the_entry_section(tmp_path, source, n
     _assert_whole_entry_section(code)
 
 
+@pytest.mark.parametrize(
+    "source", [ENTRY_BUFFER, ENTRY_IMAGE], ids=["entry-buffer", "entry-image"]
+)
+def test_rasterizer_ordered_entry_parameter_holds_the_entry_section(tmp_path, source):
+    code = _translate(tmp_path, source)
+    assert "OpCapability FragmentShaderPixelInterlockEXT" in code
+    assert 'OpExtension "SPV_EXT_fragment_shader_interlock"' in code
+    assert _interlock_modes(code) == ["PixelInterlockOrderedEXT"]
+    _assert_whole_entry_section(code)
+
+
+def test_rasterizer_ordered_entry_parameter_early_return_is_refused(tmp_path):
+    with pytest.raises(SpirvLoweringRefused, match="returns early"):
+        _translate(tmp_path, ENTRY_EARLY_RETURN)
+
+
 def test_unordered_resource_takes_no_interlock(tmp_path):
     code = _translate(tmp_path, UNORDERED)
     assert "Interlock" not in code
@@ -227,9 +280,11 @@ def _run(command):
         (BUFFER, "shader.cgl"),
         (IMAGE, "shader.cgl"),
         (HLSL_SOURCE, "shader.hlsl"),
+        (ENTRY_BUFFER, "shader.cgl"),
+        (ENTRY_IMAGE, "shader.cgl"),
         (GLSL_EXPLICIT.replace("LAYOUT", "sample_interlock_ordered"), "shader.frag"),
     ],
-    ids=["buffer", "image", "hlsl-rov", "explicit"],
+    ids=["buffer", "image", "hlsl-rov", "entry-buffer", "entry-image", "explicit"],
 )
 def test_interlock_validates_for_vulkan(tmp_path, source, name):
     if not (shutil.which("spirv-as") and shutil.which("spirv-val")):
