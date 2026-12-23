@@ -19,7 +19,8 @@ an expression that does not compile. :func:`write_bool_number_conversions` inser
 HLSL, Slang and GLSL output get only the conversions of a ``bool`` index, selector or built-in argument and of
 arithmetic on two ``bool`` operands. slangc writes a ``bool`` index or ``min`` operand into SPIR-V, which takes only
 integers there; GLSL refuses a ``bool`` index (4.60 section 5.7); and the HLSL generator gives arithmetic on two
-``bool`` operands a ``bool`` result. Their other conversions are implicit, or written by the GLSL generator. An operand whose type the pass cannot infer is left to the generator.
+``bool`` operands a ``bool`` result. Their other conversions are implicit, or written by the GLSL generator. An operand
+whose type the pass cannot infer is left to the generator.
 """
 
 from __future__ import annotations
