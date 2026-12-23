@@ -153,6 +153,9 @@ def entry_workgroup_size_value(generator, name: str, type_id):
     generator.emit(f'OpName %{id_value} "{name}"')
     value = SpirvId(id_value, type_id.type, name)
     generator.value_types[id_value] = type_id
+    generator.workgroup_size_composite_components[id_value] = components
+    if specialized:
+        generator.specialization_constant_result_ids.add(id_value)
     generator.entry_workgroup_size_values[key] = value
     return value
 
