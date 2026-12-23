@@ -143,7 +143,7 @@ class MojoResultTypeMixin:
                 return false_type
             if false_type is None:
                 return true_type
-            return None
+            return self.mojo_binary_common_type("?:", true_type, false_type)
         return UNHANDLED
 
     def mojo_function_call_result_type(

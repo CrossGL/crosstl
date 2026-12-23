@@ -27,6 +27,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..bit_field_members import declares_bit_fields
+
 __all__ = [
     "SHADER_RECORD_ATTRIBUTES",
     "HLSLShaderRecordError",
@@ -124,6 +126,8 @@ def _struct_shape(struct_name, structs_by_name, record, seen):
     if struct_name in seen:
         raise HLSLShaderRecordError(record, f"structure {struct_name} contains itself")
     struct = structs_by_name[struct_name]
+    if declares_bit_fields(struct):
+        raise HLSLShaderRecordError(record, f"structure {struct_name} has bit-fields")
     members = []
     for member in getattr(struct, "members", None) or []:
         shape = _member_shape(
