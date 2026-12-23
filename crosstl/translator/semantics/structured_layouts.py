@@ -19,11 +19,11 @@ element type unchanged, so a translated program read and wrote other bytes than 
   aligned to its size, up to 16 bytes, and a three-component one to its scalar (CUDA C++ Programming Guide, "Built-in
   Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array.
 
-:func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL (structured-buffer
-rules) and for CUDA and HIP, every marked buffer whose element type the target lays out differently into a buffer of
-``uint`` words, and every access to it into word accesses at the declared offsets. WGSL lays out a ``var<storage>``
-struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform address space rounds to 16
-bytes), so its rules are std430's:
+:func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL and Slang
+(structured-buffer rules) and for CUDA and HIP, every marked buffer whose element type the target lays out differently
+into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
+WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform
+address space rounds to 16 bytes), so its rules are std430's:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
@@ -73,12 +73,14 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+# Slang declares HLSL's structured buffers and keeps their element layout.
+_HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
 CUDA_TARGETS = frozenset({"cuda", "hip"})
 # WGSL storage buffers follow std430 for every value this pass splits into words.
 WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
 TARGETS = (
     frozenset({"opengl", "glsl", "vulkan", "spirv"})
-    | HLSL_TARGETS
+    | _HLSL_RULE_TARGETS
     | WGSL_TARGETS
     | CUDA_TARGETS
 )
@@ -1368,7 +1370,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if target in CUDA_TARGETS:
         target_rules = "cuda"
     else:
-        target_rules = "hlsl" if target in HLSL_TARGETS else "std430"
+        target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
     if source == target_rules:
         return None
     kind = "buffer parameter" if inline else "structured buffer"
