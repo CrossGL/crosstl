@@ -102,6 +102,13 @@ METAL_RECEIVER_DECLARATION_RE = re.compile(
 # Struct-method lowering leaves calls on receivers declared with them alone.
 METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATES = frozenset(
     {
+        # <metal_array>: size(), empty(), front(), back() (array_members.py).
+        "array",
+        # A mesh function's output object (mesh_import.py), a post-tessellation function's control points
+        # (post_tessellation_import.py) and a sparse texture read's result (sparse_color.py).
+        "mesh",
+        "patch_control_point",
+        "sparse_color",
         "simdgroup_matrix",
         "texture1d",
         "texture1d_array",

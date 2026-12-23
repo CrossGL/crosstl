@@ -4,6 +4,8 @@ import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
+from ..common_ast import InitializerListNode
+from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
@@ -24,6 +26,7 @@ from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
+from ..CUDA.unreferenced_functions import drop_unreferenced_functions
 from ..import_refusals import HipImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -123,6 +126,7 @@ class HipToCrossGLConverter(
     HipExpressionMixin,
     HipStatementMixin,
     HipTypeConversionMixin,
+    CompoundLiteralMixin,
     HipUnionLayoutMixin,
     ImportRefusalMixin,
 ):
@@ -658,6 +662,7 @@ class HipToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        drop_unreferenced_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
@@ -1864,8 +1869,11 @@ class HipToCrossGLConverter(
                 return self.format_thread_block_size_expression()
             if member_name == "thread_index":
                 return "gl_LocalInvocationID"
-            if member_name == "dim_threads":
+            # group_dim() is the legacy name of dim_threads(); group_index() is blockIdx.
+            if member_name in {"dim_threads", "group_dim"}:
                 return "gl_WorkGroupSize"
+            if member_name == "group_index":
+                return "gl_WorkGroupID"
 
         if group_kind == "thread_block_tile" and not args:
             tile_size = group_metadata.get("tile_size")
@@ -2123,8 +2131,24 @@ class HipToCrossGLConverter(
             node.expression, node.target_type, "explicit conversion"
         )
         target_type = self.convert_hip_type_to_crossgl(node.target_type)
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_hip_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        return self.record_definition_from_type(type_name)
+
+    def compound_literal_member_type(self, record, member):
+        return self.resolve_record_member_type_alias(getattr(member, "vtype", ""))
+
+    def compound_literal_expression_record(self, expression):
+        if isinstance(expression, InitializerListNode):
+            return None
+        return self.infer_record_expression_definition(expression)
 
     def convert_hip_type_to_crossgl(self, hip_type):
         """Map a HIP type name to the closest CrossGL type name."""

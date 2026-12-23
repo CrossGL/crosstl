@@ -16,7 +16,8 @@ An 8- or 16-bit integer channel (``rgba8ui``, ``r16i``) widens to the 32-bit int
 zero- or sign-extended, and a store keeps its low bits: an integer the format cannot represent is stored as an
 undefined value (Vulkan, "Texel Output Format Conversion"), so truncation is one of the values allowed. The packed
 formats have no conversion here and are refused. An image without a format or texel type keeps the generator's
-four-component default.
+four-component default. A normalized texel type without a format (``@texel(unorm, vec4)``) leaves the element to
+the bound view, so its accesses convert in hardware (:mod:`.cuda_formatted_surfaces`).
 """
 
 import re
@@ -24,6 +25,11 @@ from dataclasses import dataclass
 
 from ..ast import ArrayAccessNode, FunctionCallNode, IdentifierNode, VariableNode
 from ..validation import IMAGE_FORMAT_METADATA_NAMES
+from .cuda_formatted_surfaces import (
+    CudaFormattedSurfaceMixin,
+    FormattedSurfaceTexel,
+    formatted_surface_texel,
+)
 from .cuda_vector_conversions import convert_vector_value
 from .hlsl_image_formats import CROSSGL_TEXEL_TYPES, crossgl_image_component_kind
 
@@ -220,6 +226,9 @@ def format_surface_texel(image_format):
 def texel_type_surface_texel(arguments):
     """The surface element of an ``@texel`` attribute's arguments, or an :class:`UnsupportedSurfaceTexel`."""
     spelled = f"@texel({', '.join(arguments)})"
+    formatted = formatted_surface_texel(arguments, CROSSGL_TEXEL_TYPES)
+    if formatted is not None:
+        return formatted
     if len(arguments) != 1 or arguments[0] not in CROSSGL_TEXEL_TYPES:
         return UnsupportedSurfaceTexel(
             f"{spelled} leaves the size of a texel to the bound view, which a surface "
@@ -257,7 +266,10 @@ def declared_surface_texel(node, image_type, attribute_value_to_string):
     else:
         return None
     image_kind = crossgl_image_component_kind(image_type)
-    if isinstance(texel, SurfaceTexel) and texel.kind != image_kind:
+    if (
+        isinstance(texel, (SurfaceTexel, FormattedSurfaceTexel))
+        and texel.kind != image_kind
+    ):
         return UnsupportedSurfaceTexel(
             f"{image_type} holds {image_kind} texels, but its format or texel type "
             f"holds {texel.kind} ones"
@@ -345,7 +357,7 @@ def _call_arguments(node):
     return getattr(node, "args", getattr(node, "arguments", None))
 
 
-class CudaSurfaceTexelMixin:
+class CudaSurfaceTexelMixin(CudaFormattedSurfaceMixin):
     """Storage-image surface elements of the CUDA and HIP generators.
 
     The generator provides ``attribute_value_to_string``, ``is_storage_image_type``, ``resource_base_type``,
@@ -409,7 +421,10 @@ class CudaSurfaceTexelMixin:
             or width == 4
             or not arguments
             or self.raw_function_call_name(node) != "imageLoad"
-            or not isinstance(self.storage_image_texel(arguments[0]), SurfaceTexel)
+            or not isinstance(
+                self.storage_image_texel(arguments[0]),
+                (SurfaceTexel, FormattedSurfaceTexel),
+            )
         ):
             return convert_vector_value(self, node, target_type, self.visit(node))
         previous = self.surface_texel_context
@@ -441,6 +456,8 @@ class CudaSurfaceTexelMixin:
         width = cuda_value_width(self.expression_result_type(raw_value))
         if width not in {1, 2, 3}:
             width = 4
+        if isinstance(texel, FormattedSurfaceTexel):
+            return self.formatted_surface_value(value, width)
         if texel.passes_through(width):
             return value
         name, text = texel.store_helper(width)
@@ -451,7 +468,7 @@ class CudaSurfaceTexelMixin:
         """``imageLoad`` of an image with a surface element returns its four-component value."""
         if func_name == "imageLoad" and raw_args:
             texel = self.storage_image_texel(raw_args[0])
-            if isinstance(texel, SurfaceTexel):
+            if isinstance(texel, (SurfaceTexel, FormattedSurfaceTexel)):
                 width = self.surface_texel_load_width(raw_args)
                 return texel.vector if width == 4 else texel.value_type(width)
         return super().resource_call_result_type(func_name, raw_args)

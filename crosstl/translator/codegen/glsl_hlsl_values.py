@@ -14,6 +14,7 @@ from ..ast import FunctionCallNode
 from .array_utils import split_array_type_suffix
 from .float_remainder_assignment import float_remainder_assignment
 from .glsl_half_conversions import glsl_half_conversion_call
+from .glsl_packed_bytes import glsl_infinity_call, packed_byte_result_type
 from .glsl_version_floor import require_integer_mix
 
 
@@ -364,6 +365,11 @@ class GLSLHlslValueMixin:
         return common, width, operands
 
     def glsl_unified_builtin_result_type(self, func_name, args):
+        packed_type = packed_byte_result_type(self, func_name)
+        if packed_type is not None:
+            return packed_type
+        if glsl_infinity_call(self, func_name, args) is not None:
+            return "float"
         plan = self.glsl_unified_builtin_plan(func_name, args)
         if plan is None:
             return None
@@ -455,6 +461,9 @@ class GLSLHlslValueMixin:
         half_conversion = glsl_half_conversion_call(self, func_name, arguments)
         if half_conversion is not None:
             return half_conversion
+        infinity = glsl_infinity_call(self, func_name, arguments)
+        if infinity is not None:
+            return infinity
         if func_name == "dot" and len(arguments) == 2:
             integer_dot = self.generate_glsl_integer_dot(arguments)
             if integer_dot is not None:

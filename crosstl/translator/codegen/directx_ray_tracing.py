@@ -17,7 +17,10 @@ from ..ast import (
 from ..refusals import DirectXRefusal
 from .array_utils import split_array_type_suffix
 from .directx_values import DirectXContextualConversionError
-from .hlsl_extension_builtins import HLSL_NOPERSPECTIVE_BARYCENTRICS
+from .hlsl_extension_builtins import (
+    HLSL_NOPERSPECTIVE_BARYCENTRICS,
+    HLSL_SAMPLE_MASK_INPUT_TYPES,
+)
 from .hlsl_narrow_system_values import HLSL_NARROW_UNSIGNED_SYSTEM_VALUE_TYPES
 from .stage_refusals import RayStageInterfaceUnsupportedError
 
@@ -341,9 +344,31 @@ class DirectXRayTracingMixin:
                     "semantic"
                 )
 
-        self.validate_hlsl_exact_semantic_type(
-            parameters, "fragment", "SV_Coverage", "uint", "scalar uint"
-        )
+        for parameter in parameters:
+            if not self.hlsl_parameter_has_semantic(parameter, "SV_Coverage"):
+                continue
+            base_type, array_suffix = self.hlsl_parameter_mapped_base_and_array_suffix(
+                parameter
+            )
+            if base_type is None or (base_type == "uint" and not array_suffix):
+                continue
+            # The GLSL and SPIR-V input forms are read through a uint parameter (hlsl_extension_builtins).
+            qualifiers = {
+                str(q).lower() for q in getattr(parameter, "qualifiers", None) or []
+            }
+            if (
+                not qualifiers & {"out", "inout"}
+                and (
+                    base_type,
+                    array_suffix.replace(" ", ""),
+                )
+                in HLSL_SAMPLE_MASK_INPUT_TYPES
+            ):
+                continue
+            raise DirectXRefusal(
+                f"DirectX fragment stage SV_Coverage parameter '{parameter.name}' "
+                "must be scalar uint, or the one-word int, int[1] or uint[1] coverage input"
+            )
 
     def validate_hlsl_compute_system_value_types(self, parameters):
         # A 16-bit unsigned parameter is declared with the 32-bit system value

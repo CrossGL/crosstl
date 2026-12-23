@@ -41,9 +41,11 @@ GLSL_FUNCTION_MAP = {
     "ignoreIntersectionEXT": "IgnoreHit",
     "SetMeshOutputsEXT": "SetMeshOutputCounts",
     "EmitMeshTasksEXT": "DispatchMesh",
-    "interpolateAtCentroid": "interpolate_at_centroid",
-    "interpolateAtSample": "interpolate_at_sample",
-    "interpolateAtOffset": "interpolate_at_offset",
+    # CrossGL spells the interpolation functions as GLSL does; every other importer and generator uses
+    # the camelCase names, so the snake-case forms reached SPIR-V and Slang as unknown calls.
+    "interpolateAtCentroid": "interpolateAtCentroid",
+    "interpolateAtSample": "interpolateAtSample",
+    "interpolateAtOffset": "interpolateAtOffset",
     "dFdx": "ddx",
     "dFdy": "ddy",
     "fwidth": "fwidth",

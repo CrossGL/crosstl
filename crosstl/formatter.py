@@ -24,6 +24,7 @@ class ShaderLanguage(Enum):
     RUST = "rust"
     CUDA = "cuda"
     HIP = "hip"
+    OPENCL = "opencl"
     WGSL = "wgsl"
     UNKNOWN = "unknown"
 
@@ -100,6 +101,8 @@ class CodeFormatter:
             return ShaderLanguage.CUDA
         elif ext in [".hip"]:
             return ShaderLanguage.HIP
+        elif ext in [".cl"]:
+            return ShaderLanguage.OPENCL
         else:
             return ShaderLanguage.UNKNOWN
 
@@ -121,6 +124,7 @@ class CodeFormatter:
             ShaderLanguage.RUST,
             ShaderLanguage.CUDA,
             ShaderLanguage.HIP,
+            ShaderLanguage.OPENCL,
         ]:
             return self._format_with_clang(code, language)
         elif language == ShaderLanguage.SPIRV:
@@ -144,6 +148,7 @@ class CodeFormatter:
             ShaderLanguage.RUST: "LLVM",
             ShaderLanguage.CUDA: "Google",
             ShaderLanguage.HIP: "Google",
+            ShaderLanguage.OPENCL: "Google",
         }
         # The generated #include order is significant (hipcc needs hip_runtime.h first).
         # false rather than Never: clang-format 12 and older reject Never here.
@@ -179,6 +184,7 @@ class CodeFormatter:
                 ShaderLanguage.RUST: ".rs",
                 ShaderLanguage.CUDA: ".cu",
                 ShaderLanguage.HIP: ".hip",
+                ShaderLanguage.OPENCL: ".cl",
             }
             ext = ext_map.get(language, ".txt")
 
@@ -380,6 +386,8 @@ def format_shader_code(code, backend, output_path=None):
         "cuda": ShaderLanguage.CUDA,
         "cu": ShaderLanguage.CUDA,
         "hip": ShaderLanguage.HIP,
+        "opencl": ShaderLanguage.OPENCL,
+        "cl": ShaderLanguage.OPENCL,
         "slang": ShaderLanguage.SLANG,
         "slangh": ShaderLanguage.SLANG,
     }
@@ -426,6 +434,7 @@ def format_shader_code(code, backend, output_path=None):
         ".cuh": ShaderLanguage.CUDA,
         ".cuda": ShaderLanguage.CUDA,
         ".hip": ShaderLanguage.HIP,
+        ".cl": ShaderLanguage.OPENCL,
         ".wgsl": ShaderLanguage.WGSL,
         ".slang": ShaderLanguage.SLANG,
         ".slangh": ShaderLanguage.SLANG,

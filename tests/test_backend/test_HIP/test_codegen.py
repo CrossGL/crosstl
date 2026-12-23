@@ -3730,7 +3730,7 @@ class TestHipCodeGen:
         codegen = HipToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var packedArgs: array<ptr<void>> = {(&data), (&n)};" in result
+        assert "var packedArgs: array<ptr<void>, 2> = {(&data), (&n)};" in result
         assert "// Kernel launch: kernel<<<grid, block, 0, 0>>>()" in result
         assert "// Arguments: data, n" in result
         assert "hipLaunchKernelGGL" not in result
@@ -17737,7 +17737,7 @@ class TestHipCodeGen:
         codegen = HipToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var packedArgs: array<ptr<void>> = {(&data), (&n)};" in result
+        assert "var packedArgs: array<ptr<void>, 2> = {(&data), (&n)};" in result
         assert (
             "var matrix: array<array<f32, 2>, 2> = " "{{1.0f, 2.0f}, {3.0f, 4.0f}};"
         ) in result

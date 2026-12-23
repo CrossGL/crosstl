@@ -290,6 +290,28 @@ def test_failures_asks_once_for_the_failed_check_runs_of_every_commit():
     assert len(gh.calls) == 1
 
 
+def test_failures_asks_about_at_most_a_batch_of_commits_per_query():
+    # GitHub refuses one query for the failed check runs of 40 merge-group commits, so a queue of more groups than
+    # a batch needs several.
+    asked = []
+
+    def run(command, **kwargs):
+        values = dict(arg.split("=", 1) for arg in command[4::2])
+        shas = {key: value for key, value in values.items() if key[1:].isdigit()}
+        asked.append(sorted(shas.values()))
+        commits = {key: _suites((int(sha[:4]), ["leg"])) for key, sha in shas.items()}
+        return subprocess.CompletedProcess(
+            command, 0, json.dumps({"data": {"repository": commits}}), ""
+        )
+
+    count = 2 * orphaned_runs.BATCH + 3
+    shas = [f"{index:04d}".ljust(40, "a") for index in range(count, 0, -1)]
+    found = GitHub("o/r", run=run).failures(shas)
+    assert found == {sha: {int(sha[:4]): {"leg"}} for sha in shas}
+    assert [len(batch) for batch in asked] == [orphaned_runs.BATCH] * 2 + [3]
+    assert sum(asked, []) == sorted(shas)
+
+
 def test_failures_declares_one_variable_per_commit():
     commands = []
 

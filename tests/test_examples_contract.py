@@ -46,7 +46,8 @@ CUDA_WARP_EXAMPLE_DIAGNOSTICS = (("gpu_computing/MatrixMultiplication.cgl", "wgs
 # Mojo has no lowering of warp shuffles, so the same kernel is refused rather than given a one-lane stand-in.
 MOJO_WARP_EXAMPLE_REFUSALS = (("gpu_computing/MatrixMultiplication.cgl", "mojo"),)
 
-# CUDA and HIP declare only __global__ kernels, so every example with a vertex or fragment entry is refused there.
+# CUDA and HIP declare only __global__ kernels, and OpenCL C only __kernel functions, so every example with a vertex
+# or fragment entry is refused there.
 KERNEL_ONLY_EXAMPLE_REFUSALS = tuple(
     (relative_path, backend)
     for relative_path in (
@@ -57,7 +58,7 @@ KERNEL_ONLY_EXAMPLE_REFUSALS = tuple(
         "graphics/PerlinNoise.cgl",
         "graphics/SimpleShader.cgl",
     )
-    for backend in ("cuda", "hip")
+    for backend in ("cuda", "hip", "opencl")
 )
 
 MOJO_PLACEHOLDER_MARKERS = (
@@ -103,6 +104,21 @@ RUST_EXAMPLE_REFUSALS = (
         "'__shfl_down_sync' has no rust-gpu lowering",
     ),
 )
+# OpenCL C output refuses, by construct, what it has no faithful spelling for yet: a 3-lane vector inside a buffer
+# structure, whose OpenCL C float3 takes 16 bytes where the std430 vec3 leaves its last 4 to the next member
+# (OpenCL C 3.0 section 6.3.5), and warp shuffles.
+OPENCL_EXAMPLE_REFUSALS = (
+    (
+        "compute/ParticleSimulation.cgl",
+        "opencl",
+        "holds the 3-lane vector member",
+    ),
+    (
+        "gpu_computing/MatrixMultiplication.cgl",
+        "opencl",
+        "'__shfl_down_sync' is neither a program function nor an OpenCL C built-in",
+    ),
+)
 MOJO_PLACEHOLDER_EXAMPLE_CASE_KEYS = {
     (relative_path, backend)
     for relative_path, backend, _markers in MOJO_PLACEHOLDER_EXAMPLE_CASES
@@ -119,6 +135,8 @@ FULL_BACKEND_EXAMPLE_CASES = tuple(
     not in {(path, name) for path, name, _ in MOJO_MODULE_VARIABLE_EXAMPLE_REFUSALS}
     and (relative_path, backend)
     not in {(path, name) for path, name, _ in RUST_EXAMPLE_REFUSALS}
+    and (relative_path, backend)
+    not in {(path, name) for path, name, _ in OPENCL_EXAMPLE_REFUSALS}
     and (relative_path, backend) not in KERNEL_ONLY_EXAMPLE_REFUSALS
 )
 
@@ -306,6 +324,16 @@ def test_rust_examples_report_typed_refusals(relative_path, backend, construct):
             str(_example_path(relative_path)), backend=backend, format_output=False
         )
     assert raised.value.code == "project.translate.rust-lowering-unsupported"
+    assert construct in str(raised.value)
+
+
+@pytest.mark.parametrize("relative_path,backend,construct", OPENCL_EXAMPLE_REFUSALS)
+def test_opencl_examples_report_typed_refusals(relative_path, backend, construct):
+    with pytest.raises(TranslationDiagnostic) as raised:
+        crosstl.translate(
+            str(_example_path(relative_path)), backend=backend, format_output=False
+        )
+    assert raised.value.code == "project.translate.opencl-lowering-unsupported"
     assert construct in str(raised.value)
 
 

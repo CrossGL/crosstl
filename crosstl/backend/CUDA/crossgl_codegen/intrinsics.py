@@ -8,6 +8,7 @@ from ..CudaAst import UnaryOpNode
 from ..directed_rounding import directed_rounding_call, refuse_directed_rounding
 from ..float_classification import format_float_classification_intrinsic
 from ..function_templates import generic_call_name
+from ..half_intrinsics import format_half_intrinsic
 from ..pointer_math_import import format_pointer_output_call
 from ..sizeof_operands import sizeof_type_operand
 
@@ -97,6 +98,9 @@ class CudaImportIntrinsicMixin:
         classification = format_float_classification_intrinsic(raw_name, args)
         if classification is not None:
             return classification
+        half_intrinsic = format_half_intrinsic(self, raw_name, node.args, args, "CUDA")
+        if half_intrinsic is not None:
+            return half_intrinsic
         if raw_name == "sizeof" and len(args) == 1 and isinstance(node.args[0], str):
             # The type operand of ``sizeof(let)`` names the struct as its declaration does.
             args = [
@@ -114,6 +118,10 @@ class CudaImportIntrinsicMixin:
         unique_ptr_init = self.format_unique_ptr_constructor_call(raw_name, args)
         if unique_ptr_init is not None:
             return unique_ptr_init
+
+        if raw_name in {"dim3", "::dim3"} and len(args) <= 3:
+            # CUDA sets every dim3 component that is not given to 1: dim3(w, 4) is (w, 4, 1).
+            return f"vec3<u32>({', '.join(list(args) + ['1'] * (3 - len(args)))})"
 
         if self.is_cuda_intrinsic_override_function(raw_name):
             integer_intrinsic = self.format_cuda_integer_intrinsic_call(raw_name, args)

@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from . import chart, decorations, execution, ir, placeholders, publish
+from . import chart, decorations, execution, ir, linking, placeholders, publish
 from .causes import Causes, causes_of, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, ROUND_TRIPS, kept_folder
 
@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from .github import GitHub
 
 LABEL = "coverage"
+# A person closes an issue with this label when a target cannot express what it asks for. It is not reopened.
+LIMITATION = "limitation"
 NEW_BUGS = 10
 BODY_LIMIT = 60_000
 DETAIL_LIMIT = 2_000
@@ -74,6 +76,16 @@ class Issue:
     title: str
     body: str
     labels: tuple[str, ...] = ()
+    # Why a closed issue was closed: ``completed``, ``not_planned`` or ``duplicate``.
+    reason: str = ""
+
+    @property
+    def settled(self) -> bool:
+        """Whether a person decided that this closed issue stays closed. The reason ``not_planned`` does not say so,
+        because this module closes issues with it too."""
+        return self.state == "closed" and (
+            self.reason == "duplicate" or LIMITATION in self.labels
+        )
 
 
 @dataclass(frozen=True)
@@ -107,11 +119,14 @@ class _Plan:
     ) -> None:
         """Bring the issue for ``key`` to an open state with this title and body, creating it if needed.
 
-        ``comment`` explains a reopening; existing labels are kept and missing ones added.
+        ``comment`` explains a reopening; existing labels are kept and missing ones added. A settled issue is left as
+        it is.
         """
         issue = self.managed.get(key)
         if issue is None:
             self.actions.append(Action("create", key, title, body, labels))
+            return
+        if issue.settled:
             return
         missing = tuple(label for label in labels if label not in issue.labels)
         if issue.state == "closed":
@@ -350,8 +365,16 @@ def bug_body(row: dict, text: str, features: list[dict], repository: str) -> str
             f"{rejects}."
         )
     first = features[0]
-    executed = execution.found(first.get("detail") or "")
-    if executed:
+    linked = linking.found(first.get("detail") or "")
+    executed = linked or execution.found(first.get("detail") or "")
+    if linked:
+        probe = "CrossGL probe" if direction == "output" else "probe"
+        native = f"native {chart.name(language)} probe"
+        what = (
+            f"CrossTL translates the generated {probe} and {tool} accepts the result, but Mesa's OpenGL driver "
+            f"rejects it or cannot link it, where it links the {native}."
+        )
+    elif executed:
         probe = "CrossGL probe" if direction == "output" else "probe"
         native = f"native {chart.name(language)} probe"
         ran = (first.get("detail") or "").partition("\n")[0]
@@ -625,13 +648,23 @@ def plan(
 ) -> list[Action]:
     """The actions that bring the managed ``issues`` in line with ``report``.
 
-    When two issues carry the same key, the older one is managed and the other is left alone.
+    When two issues carry the same key, one is managed: an open one rather than a closed one, then the older one. The
+    other open ones are closed as its duplicates.
     """
     managed: dict[str, Issue] = {}
-    for issue in sorted(issues, key=lambda i: i.number):
-        if issue.key:
-            managed.setdefault(issue.key, issue)
+    copies: list[Issue] = []
+    for issue in sorted(issues, key=lambda i: (i.state != "open", i.settled, i.number)):
+        if issue.key and managed.setdefault(issue.key, issue) is not issue:
+            copies.append(issue)
     state = _Plan(managed, repository)
+    for issue in copies:
+        state.close(
+            issue,
+            issue.title,
+            issue.body,
+            f"Duplicate of #{managed[issue.key].number}.",
+            "duplicate",
+        )
     rows = _rows(report)
     measured = [(row, grouped(row)) for row in rows if row["language"] != ir.LANGUAGE]
     for row, causes in measured:
@@ -666,6 +699,7 @@ def applied(issues: Iterable[Issue], done: Iterable[tuple[Action, int]]) -> list
             old,
             key=action.key,
             state={"close": "closed", "reopen": "open"}.get(action.kind, old.state),
+            reason=action.reason if action.kind == "close" else old.reason,
             title=action.title,
             body=action.body,
             labels=labels,

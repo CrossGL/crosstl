@@ -197,11 +197,11 @@ def test_metal_patch_function_imports_as_a_tessellation_evaluation_stage(tmp_pat
 
     assert "tessellation_evaluation {" in crossgl
     assert "patch_control_point" not in crossgl
-    # The HLSL importer's spelling: the domain before the entry (an attribute after the parameter list is the
-    # return value's semantic) and the position in the patch as gl_TessCoord, which GLSL also reads.
+    # The HLSL importer's spelling: the domain before the entry, the position in the patch as gl_TessCoord, which
+    # GLSL also reads, and the float4 result as the position (MSL 5.2.3.3), after the parameter list.
     assert (
         '@domain("quad")\n        vec4 probe(Patch patch, OutputPatch<ControlPoint, 4> patch_points, '
-        "vec2 coord @gl_TessCoord, uint id @gl_PrimitiveID) {"
+        "vec2 coord @gl_TessCoord, uint id @gl_PrimitiveID) @gl_Position {"
     ) in crossgl
     assert "SV_DomainLocation" not in crossgl
     assert "patch_points[i].position" in crossgl
@@ -238,7 +238,7 @@ def test_metal_patch_function_without_patch_constants_drops_the_empty_structure(
     assert "struct Patch" not in crossgl
     assert (
         '@domain("tri")\n        vec4 probe(OutputPatch<ControlPoint, 3> patch_points, '
-        "vec3 coord @gl_TessCoord) {"
+        "vec3 coord @gl_TessCoord) @gl_Position {"
     ) in crossgl
     hlsl = crosstl.translate(str(path), backend="directx")
     assert '[domain("tri")]' in hlsl

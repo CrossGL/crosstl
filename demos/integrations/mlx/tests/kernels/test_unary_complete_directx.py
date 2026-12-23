@@ -40,7 +40,7 @@ UNARY_DIRECTX_CONTRACT_PATH = (
     / "unary.directx-translation.json"
 )
 UNARY_DIRECTX_CONTRACT_SHA256 = (
-    "3108c872ad4657cfb1385da7d85b26c8ca32a94e0479eb64abb3f837117da3e6"
+    "3d47c4869db123e0765099a2ae9c0baefb5b71e5c094c95a6c3bee3446ca55d6"
 )
 UNARY_METAL_CONTRACT_PATH = (
     ROOT / "demos" / "integrations" / "mlx" / "contracts" / "unary.metal-roundtrip.json"
@@ -185,7 +185,7 @@ def _target_shape_contracts() -> dict[str, object]:
             dispatch_binding = 3
         elif shape.startswith("gn"):
             shape_contract["hostResourceCountPerArtifact"] = 6
-            dispatch_binding = 0
+            dispatch_binding = 5
         if dispatch_binding is not None:
             shape_contract["hostResources"].append(
                 {
@@ -785,7 +785,7 @@ def _expected_resources(workload: UnaryDirectXWorkload) -> dict[str, tuple]:
                 "in_shape": ("buffer", 2, "read"),
                 "in_strides": ("buffer", 3, "read"),
                 "ndim": ("buffer", 4, "read"),
-                "CrossGLDispatchInfo": ("constant-buffer", 0, "read"),
+                "CrossGLDispatchInfo": ("constant-buffer", 5, "read"),
             }
         )
     else:

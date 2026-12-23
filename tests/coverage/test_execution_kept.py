@@ -1,7 +1,10 @@
 """Execution verdicts kept between coverage runs (tools/coverage/executed.py)."""
 
 import os
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -144,6 +147,128 @@ def test_the_code_digest_follows_the_installed_distributions(monkeypatch):
         assert executed.code_digest() != before
     finally:
         executed.code_digest.cache_clear()
+
+
+# An engine whose probes run from engine/run.py: helper.py is imported, harness.loop is imported inside a function and
+# harness.child is started with python -m. report.py and harness/unused.py are not reached; harness/budgets/ is data
+# only the harness's tests read.
+SMALL_TREE = {
+    "engine/__init__.py": "",
+    "engine/run.py": (
+        "from . import helper\n\n\ndef go():\n    from harness import loop\n"
+    ),
+    "engine/helper.py": "COMMAND = ['-m', 'harness.child']\n",
+    "engine/report.py": "from . import helper\n",
+    "harness/__init__.py": "",
+    "harness/loop.py": "",
+    "harness/child.py": "",
+    "harness/unused.py": "",
+    "harness/runner.mjs": "",
+    "harness/budgets/run.json": "{}",
+}
+
+
+@pytest.fixture
+def small_tree(monkeypatch, tmp_path):
+    for name, text in SMALL_TREE.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.setattr(executed, "ROOT", tmp_path)
+    monkeypatch.setattr(executed, "ENTRY", tmp_path / "engine" / "run.py")
+    monkeypatch.setattr(executed, "CODE", (tmp_path / "engine", tmp_path / "harness"))
+    monkeypatch.setattr(executed, "TEST_DATA", (tmp_path / "harness" / "budgets",))
+    executed.code_digest.cache_clear()
+    yield tmp_path
+    executed.code_digest.cache_clear()
+
+
+def test_the_code_digest_reads_the_modules_the_probes_reach(small_tree):
+    found = [path.relative_to(small_tree).as_posix() for path in executed.code_files()]
+    assert found == [
+        "engine/__init__.py",
+        "engine/helper.py",
+        "engine/run.py",
+        "harness/__init__.py",
+        "harness/child.py",
+        "harness/loop.py",
+        "harness/runner.mjs",
+    ]
+
+
+@pytest.mark.parametrize(
+    "name,changes",
+    [
+        ("engine/report.py", False),
+        ("harness/unused.py", False),
+        ("harness/budgets/run.json", False),
+        ("engine/helper.py", True),
+        ("harness/loop.py", True),
+        ("harness/child.py", True),
+        ("harness/runner.mjs", True),
+    ],
+)
+def test_only_a_change_to_the_code_the_probes_reach_runs_them_again(
+    small_tree, name, changes
+):
+    before = executed.code_digest()
+    executed.code_digest.cache_clear()
+    path = small_tree / name
+    path.write_text(path.read_text() + "\n# changed\n")
+    assert (executed.code_digest() != before) is changes
+
+
+def test_the_code_digest_holds_the_harness_the_probes_run_on():
+    found = {
+        path.relative_to(executed.ROOT).as_posix() for path in executed.code_files()
+    }
+    # The harness execution.py calls, the worker it starts with python -m, and the Vulkan and WebGPU runners.
+    for name in (
+        "tools/coverage/execution.py",
+        "tools/coverage/executed.py",
+        "tests/conformance/runner.py",
+        "tests/conformance/runtimes.py",
+        "tests/conformance/worker.py",
+        "tests/conformance/vkrun.c",
+        "tools/coverage/webgpu/tint.mjs",
+    ):
+        assert name in found, name
+    # The report, the probe templates, the harness's own tests and its size budgets run no probe.
+    for name in (
+        "tools/coverage/publish.py",
+        "tools/coverage/runner.py",
+        "tools/coverage/templates/__init__.py",
+        "tests/conformance/test_harness.py",
+    ):
+        assert name not in found, name
+    assert not any(name.startswith("tests/conformance/size_budgets/") for name in found)
+
+
+def test_every_module_the_probe_code_loads_is_in_the_code_digest():
+    # Reading imports statically must not miss one Python makes: what importing the probes' code loads from the two
+    # folders, packages included, is part of the digest.
+    script = (
+        "import sys\n"
+        "import tools.coverage.execution\n"
+        "import tests.conformance.cases, tests.conformance.interface, tests.conformance.runner\n"
+        "import tests.conformance.runtimes, tests.conformance.worker\n"
+        "print('\\n'.join(getattr(module, '__file__', None) or '' for module in list(sys.modules.values())))\n"
+    )
+    output = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=executed.ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    loaded = {Path(line).resolve() for line in output.splitlines() if line}
+    inside = {
+        path
+        for path in loaded
+        if any(path.is_relative_to(folder) for folder in executed.CODE)
+    }
+    assert len(inside) > 10
+    assert inside <= set(executed.code_files())
 
 
 def test_the_linux_coverage_leg_carries_its_executions_like_its_verdicts():

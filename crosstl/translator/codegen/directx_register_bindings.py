@@ -32,6 +32,8 @@ from .directx_values import (
     DirectXTextureOffsetError,
     _DirectXResourceRegisterAllocator,
 )
+from .hlsl_register_slots import next_shared_resource_slot
+from .hlsl_unbounded_array_spaces import hlsl_unbounded_array_spaces
 from .image_access_contracts import (
     is_projected_texture_basic_offset_operation,
     is_projected_texture_grad_offset_operation,
@@ -55,6 +57,18 @@ class DirectXRegisterBindingMixin:
     """Register binding members of ``HLSLCodeGen``."""
 
     def global_resource_register_metadata(self, node):
+        register_class = self.global_resource_register_class(node)
+        if register_class is None:
+            return None
+        prefix, attribute_names, resource_count, var_name = register_class
+        binding = self.explicit_resource_binding_index(node, attribute_names, (prefix,))
+        if binding is None:
+            return None
+        space = self.explicit_resource_register_space(node)
+        return prefix, binding, space, resource_count, var_name
+
+    def global_resource_register_class(self, node):
+        """``(prefix, binding attribute names, register count, name)`` of a global resource, or ``None``."""
         var_name = getattr(node, "name", getattr(node, "variable_name", None))
         if not var_name:
             return None
@@ -106,12 +120,7 @@ class DirectXRegisterBindingMixin:
                 attribute_names = {"binding", "sampler"}
             else:
                 return None
-
-        binding = self.explicit_resource_binding_index(node, attribute_names, (prefix,))
-        if binding is None:
-            return None
-        space = self.explicit_resource_register_space(node)
-        return prefix, binding, space, resource_count, var_name
+        return prefix, attribute_names, resource_count, var_name
 
     def new_directx_resource_register_allocator(self):
         allocator = _DirectXResourceRegisterAllocator()
@@ -122,6 +131,10 @@ class DirectXRegisterBindingMixin:
         self, global_vars, used_registers, cbuffers=()
     ):
         self.directx_resource_register_overrides = {}
+        self.hlsl_unbounded_array_space_overrides = {}
+        self.hlsl_unbounded_array_space_overrides = hlsl_unbounded_array_spaces(
+            self, global_vars, cbuffers
+        )
         relocatable_metadata = []
         # Fixed cbuffer registers are emitted after the globals, but an implicitly bound global resource must not
         # take them first, so they are reserved here too (generate_cbuffers re-reserves them idempotently).
@@ -305,8 +318,8 @@ class DirectXRegisterBindingMixin:
         count = max(count or 1, 1)
         binding = self.next_resource_register(register_cursors, space)
         if isinstance(used_registers, _DirectXResourceRegisterAllocator):
-            return used_registers.next_available(
-                (register_prefix, space), binding, count
+            return next_shared_resource_slot(
+                used_registers, register_prefix, register_cursors, space, binding, count
             )
 
         ranges = used_registers.get((register_prefix, space), [])

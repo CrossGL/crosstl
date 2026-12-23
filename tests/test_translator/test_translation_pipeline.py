@@ -163,8 +163,9 @@ WEBGL_NATIVE_COMPUTE_SOURCE_DIAGNOSTICS = frozenset({"cuda", "hip", "opencl", "v
 WEBGL_NATIVE_COMPUTE_EXTENSION_ALIAS_DIAGNOSTICS = frozenset(
     {"cuda_header", "cuda_long", "opencl_long"}
 )
-# CUDA and HIP declare only __global__ kernels, so graphics entry points are refused there.
-KERNEL_ONLY_TARGETS = ("cuda", "hip")
+# CUDA and HIP declare only __global__ kernels, and OpenCL C only __kernel functions, so graphics entry points are
+# refused there.
+KERNEL_ONLY_TARGETS = ("cuda", "hip", "opencl")
 KERNEL_ONLY_GRAPHICS_SOURCE_STAGES = {
     "directx": "fragment",
     "metal": "fragment",

@@ -72,6 +72,7 @@ from crosstl.translator.codegen.pointer_reinterpret import (
 from crosstl.translator.codegen.SPIRV_codegen import VulkanSPIRVCodeGen
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
+from crosstl.translator.semantics import apply_rule_carrying
 from tests.lowering_refusal_helpers import (
     metal_import_partial_output,
     refused_metal_import,
@@ -5971,9 +5972,15 @@ def test_codegen_fixed_texture_arrays_lower_resource_methods():
 
     assert "texture2D[2] textures @texture(0)" in result
     assert "image2D[2] images @texture(2) @readwrite" in result
-    assert "texture(textures[index], samp, vec2(0.5, 0.5))" in result
-    assert "imageLoad(images[index], uvec2(1, 2))" in result
-    assert "imageStore(images[index], uvec2(1, 2), c);" in result
+    # A varying index may differ between invocations (non_uniform_resource_indices.py).
+    assert (
+        "texture(textures[NonUniformResourceIndex(index)], samp, vec2(0.5, 0.5))"
+        in result
+    )
+    assert "imageLoad(images[NonUniformResourceIndex(index)], uvec2(1, 2))" in result
+    assert (
+        "imageStore(images[NonUniformResourceIndex(index)], uvec2(1, 2), c);" in result
+    )
     assert "array<texture" not in result
     assert "textureLoad(images" not in result
     assert "textureStore(images" not in result
@@ -6010,15 +6017,24 @@ def test_codegen_struct_member_storage_textures_lower_resource_methods():
     assert "image2DArray layers @readonly" in result
     assert "uint oldValue = imageLoad(pack.image, pixel).x;" in result
     assert "imageStore(pack.image, pixel, uvec4(oldValue));" in result
-    assert "uint arrayOld = imageLoad(pack.images[layer], pixel).x;" in result
-    assert "imageStore(pack.images[layer], pixel, uvec4(arrayOld));" in result
+    assert (
+        "uint arrayOld = imageLoad(pack.images[NonUniformResourceIndex(layer)], pixel).x;"
+        in result
+    )
+    assert (
+        "imageStore(pack.images[NonUniformResourceIndex(layer)], pixel, uvec4(arrayOld));"
+        in result
+    )
     assert "vec4 layered = imageLoad(pack.layers, uvec3(pixel, layer));" in result
     assert "textureLoad(pack.image" not in result
     assert "textureLoad(pack.images" not in result
     assert "textureLoad(pack.layers" not in result
     assert "unsupported Metal sampled texture write" not in result
 
-    metal = MetalCodeGen().generate(parse_crossgl(result))
+    # The rule-carrying passes drop the qualifier for Metal, which indexes resource arrays with any value.
+    program = parse_crossgl(result)
+    apply_rule_carrying(program, "metal", "metal")
+    metal = MetalCodeGen().generate(program)
     assert "texture2d<uint, access::read_write> image;" in metal
     assert "array<texture2d<uint, access::read_write>, 4> images;" in metal
     assert "texture2d_array<float, access::read> layers;" in metal

@@ -157,6 +157,7 @@ def prepare(
             case.group,
             case.constants is not None,
             input_count=len(case.input_buffers),
+            slots=case.slots,
         )
     except InterfaceChanged as error:
         cell.outcome = "harness-error" if route == "reference" else "interface-changed"

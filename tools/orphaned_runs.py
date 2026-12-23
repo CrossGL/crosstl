@@ -50,6 +50,10 @@ LIMIT = 200
 # Commits of the default branch searched for a group that landed; an older group's runs have timed out.
 HISTORY = 100
 PAGE = 100
+# Commits per GraphQL query for their failed check runs. GitHub answers a query for 30 merge-group commits of this
+# repository in about 6 s and refuses one for 40 ("Resource limits for this query exceeded"); the queue can hold
+# more groups than that.
+BATCH = 10
 # Seconds between sweeps with --watch, and the failed sweeps in a row that end it.
 INTERVAL = 300
 ERRORS = 3
@@ -250,10 +254,15 @@ class GitHub:
 
     def failures(self, shas: Iterable[str]) -> dict[str, dict[int, set[str]]]:
         """The workflow runs on the commits ``shas`` whose latest attempt has failed check runs, with the names of
-        those check runs, by commit, in one GraphQL query."""
+        those check runs, by commit, in one GraphQL query per ``BATCH`` commits."""
         shas = sorted(set(shas))
-        if not shas:
-            return {}
+        found: dict[str, dict[int, set[str]]] = {}
+        for start in range(0, len(shas), BATCH):
+            found.update(self._failures(shas[start : start + BATCH]))
+        return found
+
+    def _failures(self, shas: list[str]) -> dict[str, dict[int, set[str]]]:
+        """``failures`` of the commits ``shas``, in one GraphQL query."""
         owner, name = self.repository.split("/", 1)
         declared = "".join(f", $c{index}: GitObjectID!" for index in range(len(shas)))
         fields = " ".join(

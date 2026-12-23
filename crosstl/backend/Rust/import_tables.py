@@ -319,6 +319,29 @@ RUST_SPIRV_STAGES = {
 }
 
 
+# spirv_std::arch functions that take const generic scope and semantics arguments, as CrossGL calls.
+RUST_GPU_ARCH_CALL_MAP = {
+    "atomic_and": "atomicAnd",
+    "atomic_compare_exchange": "atomicCompareExchange",
+    "atomic_exchange": "atomicExchange",
+    "atomic_f_add": "atomicAdd",
+    "atomic_f_max": "atomicMax",
+    "atomic_f_min": "atomicMin",
+    "atomic_i_add": "atomicAdd",
+    "atomic_i_sub": "atomicSub",
+    "atomic_load": "atomicLoad",
+    "atomic_or": "atomicOr",
+    "atomic_s_max": "atomicMax",
+    "atomic_s_min": "atomicMin",
+    "atomic_store": "atomicStore",
+    "atomic_u_max": "atomicMax",
+    "atomic_u_min": "atomicMin",
+    "atomic_xor": "atomicXor",
+    "memory_barrier": "memoryBarrier",
+    "read_clock_khr": "clockARB",
+    "read_clock_uvec2_khr": "clock2x32ARB",
+}
+
 RUST_FUNCTION_MAP = {
     # Rust math functions to CrossGL
     "abs": "abs",
@@ -403,7 +426,19 @@ RUST_FUNCTION_MAP = {
     "tanh": "tanh",
     "degrees": "degrees",
     "radians": "radians",
-    "workgroup_memory_barrier_with_group_sync": "GroupMemoryBarrierWithGroupSync",
+    # spirv_std::arch barriers (crates/spirv-std/src/arch/barrier.rs) as CrossGL's: a barrier with group sync that
+    # orders more than workgroup memory is a fence on each side of the execution barrier (BARRIER_SEQUENCES).
+    "workgroup_memory_barrier_with_group_sync": "workgroupBarrier",
+    "workgroup_memory_barrier": "memoryBarrierShared",
+    "all_memory_barrier": "allMemoryBarrier",
+    "device_memory_barrier": "deviceMemoryBarrier",
+    "all_memory_barrier_with_group_sync": "AllMemoryBarrierWithGroupSync",
+    "device_memory_barrier_with_group_sync": "DeviceMemoryBarrierWithGroupSync",
+    "subgroup_barrier": "subgroupBarrier",
+    "subgroup_memory_barrier": "subgroupMemoryBarrier",
+    "subgroup_memory_barrier_buffer": "subgroupMemoryBarrierBuffer",
+    "subgroup_memory_barrier_shared": "subgroupMemoryBarrierShared",
+    "subgroup_memory_barrier_image": "subgroupMemoryBarrierImage",
     # Vector operations
     "dot": "dot",
     "cross": "cross",
@@ -540,4 +575,21 @@ RUST_ATTRIBUTES = {
     "builtin": "builtin",
     "stage": "stage",
     "workgroup_size": "workgroup_size",
+}
+
+
+# The CrossGL statements of a barrier with group sync that orders buffer and image memory too, as the HLSL importer
+# writes its AllMemoryBarrierWithGroupSync and DeviceMemoryBarrierWithGroupSync. A device barrier does not order
+# workgroup memory, so its execution barrier is workgroupExecutionBarrier.
+BARRIER_SEQUENCES = {
+    "AllMemoryBarrierWithGroupSync": (
+        "allMemoryBarrier",
+        "workgroupBarrier",
+        "allMemoryBarrier",
+    ),
+    "DeviceMemoryBarrierWithGroupSync": (
+        "deviceMemoryBarrier",
+        "workgroupExecutionBarrier",
+        "deviceMemoryBarrier",
+    ),
 }

@@ -73,6 +73,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLWorkgroupPointerError,
     OpenGLWorkgroupSizeError,
 )
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
@@ -6790,18 +6791,15 @@ def test_structured_buffer_alias_helper_call_passes_ssbo_data_array():
     }
     """
 
-    generated = generate_code(parse_code(tokenize_code(code)))
+    # GLSL has no unsized array parameter (``uint localCounts[]`` is rejected with
+    # "array size required"), and the copy of readOne that reads one buffer of the
+    # array directly needs a constant index; counts[which] is selected at run time.
+    with pytest.raises(OpenGLLoweringRefused) as exc_info:
+        generate_code(parse_code(tokenize_code(code)))
 
-    assert (
-        "layout(std430, binding = 3) buffer countsBuffer { uint data[]; } counts[2];"
-        in generated
-    )
-    assert "uint readOne(uint localCounts[], uint index)" in generated
-    assert "return bitfieldExtract(localCounts[index], 0, 16);" in generated
-    assert "return readOne(counts[which].data, index);" in generated
-    assert "readOne(counts[which], index)" not in generated
-    assert "buffer_load" not in generated
-    assert "uint16_t" not in generated
+    message = str(exc_info.value)
+    assert "structured-buffer array 'counts' selected by a run-time index" in message
+    assert "'readOne.localCounts'" in message
 
 
 def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters():
@@ -21269,6 +21267,52 @@ def test_translate_hlsl_8bit_pack_intrinsics_to_glsl_byte_operations(tmp_path):
     for name in ("pack_s8", "pack_u8", "pack_clamp_", "unpack_s8s32", "unpack_u8u32"):
         assert f"{name}(" not in generated
     assert_glsl_compute_validates_if_available(generated, tmp_path, "pack")
+
+
+def test_translate_hlsl_16bit_unpack_intrinsics_to_glsl_byte_operations(tmp_path):
+    # unpack_s8s16/unpack_u8u16 widen each packed byte to a 16-bit lane; GLSL
+    # holds i16vec4 as ivec4 and u16vec4 as uvec4, so the byte split is the
+    # same one the 32-bit unpacks use, with the HLSL implicit conversion to a
+    # variable of the other signedness made explicit.
+    source_path = tmp_path / "unpack16.hlsl"
+    source_path.write_text(
+        """
+        RWStructuredBuffer<uint> iin;
+        RWStructuredBuffer<int> outp;
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            int16_t4 a = unpack_s8s16(iin[0]);
+            uint16_t4 b = unpack_u8u16(iin[1]);
+            int4 c = unpack_u8u16(iin[2]);
+            uint4 d = unpack_s8s16(iin[3]);
+            int p = int(iin[4]);
+            int4 e = unpack_s8s16(p);
+            outp[0] = int(a.x) + int(b.y) + c.z + int(d.w) + e.x;
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    generated = crosstl.translate(
+        str(source_path), backend="opengl", format_output=False
+    )
+
+    assert "((ivec4(int(iin[0])) << ivec4(24, 16, 8, 0)) >> ivec4(24))" in generated
+    assert (
+        "((uvec4(uint(iin[1])) >> uvec4(0u, 8u, 16u, 24u)) & uvec4(255u))" in generated
+    )
+    assert (
+        "ivec4 c = ivec4(((uvec4(uint(iin[2])) >> uvec4(0u, 8u, 16u, 24u)) "
+        "& uvec4(255u)));" in generated
+    )
+    assert (
+        "uvec4 d = uvec4(((ivec4(int(iin[3])) << ivec4(24, 16, 8, 0)) "
+        ">> ivec4(24)));" in generated
+    )
+    assert "((ivec4(int(p)) << ivec4(24, 16, 8, 0)) >> ivec4(24))" in generated
+    for name in ("unpack_s8s16", "unpack_u8u16"):
+        assert f"{name}(" not in generated
+    assert_glsl_compute_validates_if_available(generated, tmp_path, "unpack16")
 
 
 def test_glsl_8bit_pack_intrinsics_round_trip_every_byte():

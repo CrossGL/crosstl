@@ -9,9 +9,27 @@ PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_CUDA_PRESERVED_INCLUDE__ "
 
 
 class CudaPreprocessor(HLSLPreprocessor):
-    """Small CUDA preprocessor used before lexing imported source files."""
+    """Small CUDA preprocessor used before lexing imported source files.
+
+    An imported source is read as NVCC's device compilation pass reads it (NVCC manual, "Supported Phases" and
+    the predefined macros ``__NVCC__``, ``__CUDACC__``, ``__CUDA_ARCH__`` and ``__CUDACC_VER_*__``): the
+    compiler macros are defined with the values NVCC 13.0 gives them for ``-arch=sm_80``, the architecture the
+    CUDA validators compile for, and ``CUDART_VERSION`` with the value of the ``cuda_runtime.h`` NVCC includes
+    implicitly. So ``#ifdef __CUDA_ARCH__`` selects the device code and ``#if __CUDA_ARCH__ >= N`` the code a
+    compute capability 8.0 device compiles. A caller's ``defines`` override any of them.
+    """
 
     macro_dialect = CPP_MACROS
+
+    DEVICE_PASS_DEFINES = {
+        "__NVCC__": "1",
+        "__CUDACC__": "1",
+        "__CUDA_ARCH__": "800",
+        "__CUDACC_VER_MAJOR__": "13",
+        "__CUDACC_VER_MINOR__": "0",
+        "__CUDACC_VER_BUILD__": "88",
+        "CUDART_VERSION": "13000",
+    }
 
     DEFAULT_PLATFORM_DEFINES = {
         "__linux__": "1",
@@ -42,7 +60,8 @@ class CudaPreprocessor(HLSLPreprocessor):
             if defines:
                 if any(name in defines for name in self.PLATFORM_DEFINE_NAMES):
                     merged_defines = {}
-                merged_defines.update(defines)
+            merged_defines.update(self.DEVICE_PASS_DEFINES)
+            merged_defines.update(defines or {})
 
         super().__init__(
             include_paths=include_paths,

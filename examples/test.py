@@ -36,6 +36,7 @@ BACKENDS = {
     "mojo": ".mojo",
     "cuda": ".cu",
     "hip": ".hip",
+    "opencl": ".cl",
     "slang": ".slang",
 }
 FORBIDDEN_OUTPUT_MARKERS = (
@@ -59,6 +60,7 @@ BACKEND_COMPATIBILITY = {
         "cuda",
         "hip",
         "slang",
+        "opencl",
     ],
     "advanced": [
         "metal",
@@ -72,6 +74,7 @@ BACKEND_COMPATIBILITY = {
         "cuda",
         "hip",
         "slang",
+        "opencl",
     ],
     "compute": [
         "metal",
@@ -82,6 +85,7 @@ BACKEND_COMPATIBILITY = {
         "vulkan",
         "cuda",
         "hip",
+        "opencl",
     ],
     "cross_platform": [
         "metal",
@@ -93,8 +97,9 @@ BACKEND_COMPATIBILITY = {
         "rust",
         "mojo",
         "slang",
+        "opencl",
     ],
-    "gpu_computing": ["cuda", "hip", "mojo", "rust", "webgl", "wgsl"],
+    "gpu_computing": ["cuda", "hip", "mojo", "opencl", "rust", "webgl", "wgsl"],
 }
 EXPECTED_REJECTIONS = {
     (
@@ -187,6 +192,37 @@ EXPECTED_REJECTIONS = {
         )
         for backend in ("cuda", "hip")
     },
+    # OpenCL C declares only __kernel functions, so a vertex or fragment entry has no form there either.
+    **{
+        (category, name, "opencl"): (
+            "OpenCL C has no graphics pipeline: a __kernel is its only entry point, so the "
+            "example's vertex and fragment entries are refused."
+        )
+        for category, name in (
+            ("advanced", "ArrayTest"),
+            ("advanced", "GenericPatternMatching"),
+            ("cross_platform", "UniversalPBRShader"),
+            ("graphics", "ComplexShader"),
+            ("graphics", "PerlinNoise"),
+            ("graphics", "SimpleShader"),
+        )
+    },
+    (
+        "compute",
+        "ParticleSimulation",
+        "opencl",
+    ): (
+        "OpenCL C pads a float3 inside a structure to 16 bytes, where the std430 vec3 "
+        "leaves its last 4 bytes to the next member, so the buffer structures are refused."
+    ),
+    (
+        "gpu_computing",
+        "MatrixMultiplication",
+        "opencl",
+    ): (
+        "OpenCL C output has no faithful lowering of a CUDA warp shuffle yet, so the "
+        "warp-optimized kernel is refused rather than given a stand-in."
+    ),
 }
 
 

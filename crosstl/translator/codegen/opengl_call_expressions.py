@@ -9,6 +9,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     reject_unresolved_generic_member_call,
 )
+from .glsl_expression_type_cache import glsl_expression_type_scope
 from .glsl_generic_vectors import (
     glsl_generic_vector_constructor_name,
 )
@@ -24,6 +25,11 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
         expr,
     ):
         """Render a function-call expression."""
+        # The arguments' types stay put while the call is rendered, so nested calls reuse them.
+        with glsl_expression_type_scope(self):
+            return self.generate_glsl_function_call_expression_in_scope(expr)
+
+    def generate_glsl_function_call_expression_in_scope(self, expr):
         reject_unresolved_generic_member_call(expr, "OpenGL")
         func_expr = getattr(expr, "function", getattr(expr, "name", expr))
         numeric_trait_call = generate_numeric_trait_method_call(

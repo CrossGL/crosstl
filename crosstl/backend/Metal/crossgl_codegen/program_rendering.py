@@ -338,6 +338,13 @@ class MetalProgramRenderingMixin:
                 code += "    };\n\n"
         for struct_node in structs:
             if isinstance(struct_node, StructNode):
+                if getattr(struct_node, "template_parameters", None) and "<" in str(
+                    struct_node.name or ""
+                ):
+                    # A partial specialization such as ``Limits<complex_t<T>>`` has no CrossGL form: CrossGL
+                    # generics never select one, so its generic declaration would only carry dependent
+                    # initializers no target can check.  Each use is materialized from it as a concrete struct.
+                    continue
                 previous_type_resolution_context = self.current_type_resolution_context
                 self.current_type_resolution_context = struct_node
                 is_union = getattr(struct_node, "aggregate_kind", None) == "union"

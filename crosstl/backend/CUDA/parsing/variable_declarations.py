@@ -20,10 +20,13 @@ class CudaVariableDeclarationMixin:
         return declarations if len(declarations) > 1 else declarations[0]
 
     def append_parsed_global_variable(self, target, variable):
-        if isinstance(variable, list):
-            target.extend(variable)
-        else:
-            target.append(variable)
+        variables = variable if isinstance(variable, list) else [variable]
+        target.extend(variables)
+        self.namespace_value_names.update(
+            item.name
+            for item in variables
+            if isinstance(getattr(item, "name", None), str)
+        )
 
     def parse_variable_declaration(self):
         qualifiers = self.parse_declaration_prefixes()

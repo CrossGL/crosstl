@@ -8,7 +8,8 @@ GLSL declaration, and glslang rejects the block GLSL output wrote for it ("membe
 sampler, image, or atomic_uint type").
 
 :func:`opaque_block_member` finds the first opaque member of a block's element type, through nested structures and
-arrays, so that the generator refuses the buffer with a typed diagnostic instead.
+arrays, so that the generator refuses the buffer with a typed diagnostic instead. A uniform block is refused the same
+way: Metal ``constant Slot& slot`` imports as a CrossGL uniform of the structure, which GLSL writes as a block.
 """
 
 from __future__ import annotations
@@ -69,5 +70,5 @@ def opaque_block_member_reason(generator, block_kind, name, element_type):
     return (
         f"{block_kind} '{name}': {where}its element type '{element_type}' is the opaque type "
         f"'{opaque}', which a GLSL interface block cannot hold (GLSL 4.60 section 4.3.9); declare the "
-        "resources as an array of textures or samplers instead of a buffer of structures"
+        "resources as separate textures and samplers (or arrays of them) instead of structure members"
     )

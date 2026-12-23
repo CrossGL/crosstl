@@ -162,11 +162,9 @@ def test_declared_struct_alignment_is_kept_or_refused():
 def test_cuda_import_marks_buffers_and_packed_members(tmp_path):
     code = _translate(tmp_path, STRUCTS, "cgl")
     flat = _flat(code)
-    assert (
-        "@buffer_layout(hlsl_structured) var<storage, read_write> p: array<P>" in flat
-    )
+    assert "@buffer_layout(hlsl_structured) var<storage, read> p: array<P>" in flat
     assert "@buffer_layout(metal) var<storage, read_write> r: array<R>" in flat
-    assert "@buffer_layout(metal) var<storage, read_write> q: array<Q>" in flat
+    assert "@buffer_layout(metal) var<storage, read> q: array<Q>" in flat
     assert "@binding(3) var<storage, read_write> f: array<vec4<f32>" in flat
     assert "struct R { @packed vec3<f32> a; vec2<f32> b; }" in flat
     assert "struct P { f32 a; vec3<f32> b; }" in flat
@@ -209,9 +207,9 @@ def test_opengl_reads_cuda_buffers_in_words(tmp_path):
 
 def test_hlsl_keeps_structured_elements_and_reads_others_in_words(tmp_path):
     code = _flat(_translate(tmp_path, STRUCTS, "directx"))
-    assert "RWStructuredBuffer<P> p : register(u0);" in code
+    assert "StructuredBuffer<P> p : register(t0);" in code
     assert "RWStructuredBuffer<uint> r : register(u1);" in code
-    assert "RWStructuredBuffer<uint> q : register(u2);" in code
+    assert "StructuredBuffer<uint> q : register(t2);" in code
     assert "RWStructuredBuffer<float4> f : register(u3);" in code
     # R.b is at word 4 of six; Q.b.x at word 2 of four.
     assert "asfloat(q[((uint(i) * 4u) + 2u)])" in code

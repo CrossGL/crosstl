@@ -8,6 +8,9 @@ attributes, and removes it from the entry's parameter list, so the body's refere
 
 - ``var<storage, read> a: array<T>`` becomes ``StructuredBuffer<T> a``, and ``var<storage, read_write>`` (or
   ``var<storage>``) becomes ``RWStructuredBuffer<T>``, the types a stage block's ``buffer T a[]`` lowers to;
+- ``var<uniform> n: T`` becomes a module ``var<uniform> n: T`` at the same binding, which WGSL keeps and Slang
+  declares as a constant block (:mod:`.uniform_variables`). Left as a parameter, it was an entry argument without
+  a binding, which naga rejects, and Slang made it an entry-point uniform, away from the binding the host sets;
 - a texture, sampler or buffer parameter with an ``@ binding`` keeps its type.
 
 Two entries may share a resource only when they declare it identically. A resource whose name or binding another
@@ -25,6 +28,7 @@ from .compute_entry_values import (
     _is_compute_entry,
 )
 from .opaque_structs import _is_opaque
+from .uniform_variables import lower_uniform_variables
 
 __all__ = ["ComputeEntryResourceError", "TARGETS", "hoist_compute_entry_resources"]
 
@@ -61,6 +65,8 @@ def _global_type(function, parameter, target):
         read_only = "read" in qualifiers and "read_write" not in qualifiers
         kind = "StructuredBuffer" if read_only else "RWStructuredBuffer"
         return A.NamedType(kind, [parameter_type.element_type])
+    if "uniform" in qualifiers:
+        return parameter_type
     if _binding_of(parameter)[1] is not None and _is_opaque(parameter_type):
         return parameter_type
     return None
@@ -82,8 +88,11 @@ def _hoist_entry(program, function, declared, global_names, taken, target) -> No
             parameter.name,
             resource_type,
             attributes=list(getattr(parameter, "attributes", None) or []),
+            qualifiers=["uniform"] if "uniform" in _qualifiers(parameter) else [],
         )
         variable.vtype = resource_type
+        # Declared as ``var<uniform>`` would be, so the targets that bind uniforms as blocks lower it the same way.
+        variable.is_var_address_space = bool(variable.qualifiers)
         signature = _signature(variable)
         if parameter.name in declared:
             if declared[parameter.name] != signature:
@@ -94,14 +103,18 @@ def _hoist_entry(program, function, declared, global_names, taken, target) -> No
                 )
             continue
         binding = _binding_of(variable)
-        if parameter.name in global_names or binding in taken:
+        # An unbound resource takes the generator's next free binding, so only explicit bindings can collide.
+        if parameter.name in global_names or (
+            binding[1] is not None and binding in taken
+        ):
             raise ComputeEntryResourceError(
                 f"compute entry {function.name} binds {parameter.name} at group {binding[0]}, binding "
                 f"{binding[1]}, but a module declaration already uses that name or binding",
                 target=target,
             )
         declared[parameter.name] = signature
-        taken.add(binding)
+        if binding[1] is not None:
+            taken.add(binding)
         program.global_variables.append(variable)
     function.parameters = kept
 
@@ -131,3 +144,5 @@ def hoist_compute_entry_resources(program, target) -> None:
     declared: dict = {}
     for function in entries:
         _hoist_entry(program, function, declared, global_names, taken, target)
+    # The module's own ``var<uniform>`` declarations are already blocks; this declares the hoisted ones the same way.
+    lower_uniform_variables(program, target)

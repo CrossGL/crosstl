@@ -25,10 +25,12 @@ FULL_PATHS = (
 # change confined to the ci-plan job.
 PLAN_JOB = f"{WORKFLOW}#ci-plan"
 PLANNER_PATHS = (
+    "demos/integrations/mlx/ci_leg_guard.py",
     "demos/integrations/mlx/ci_legs.py",
     "demos/integrations/mlx/ci_plan.py",
     "demos/integrations/mlx/smoke_canary.py",
     "demos/integrations/mlx/tests/test_ci_legs.py",
+    "demos/integrations/mlx/tests/test_ci_leg_selection.py",
     "demos/integrations/mlx/tests/test_ci_plan.py",
     "demos/integrations/mlx/tests/test_smoke_canary.py",
     "demos/integrations/mlx/*.md",

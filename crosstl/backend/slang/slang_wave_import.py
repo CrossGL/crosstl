@@ -12,7 +12,9 @@ Slang v2026.20 (``hlsl.meta.slang``) declares:
   ``WaveActiveBallot(true)``;
 - built-in values read through functions: ``WaveGetLane{Eq,Ge,Gt,Le,Lt}Mask()`` (``gl_Subgroup*Mask``),
   ``WaveGetNumWaves()`` (``gl_NumSubgroups``), ``WaveGetWaveIndex()`` (``gl_SubgroupID``), ``WorkgroupCount()``
-  (``gl_NumWorkGroups``) and ``WorkgroupSize()``, an ``int3`` (``ivec3(gl_WorkGroupSize)``).
+  (``gl_NumWorkGroups``) and ``WorkgroupSize()``, an ``int3`` (``ivec3(gl_WorkGroupSize)``);
+- ``IsHelperLane()``, which slangc accepts in fragment entry points only (E36107 elsewhere), and which CrossGL reads
+  as ``gl_HelperInvocation``, checked against the stage of every entry point that reaches it.
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ _VALUES = {
     "WaveGetWaveIndex": "gl_SubgroupID",
     "WorkgroupCount": "gl_NumWorkGroups",
     "WorkgroupSize": "ivec3(gl_WorkGroupSize)",
+    "IsHelperLane": "gl_HelperInvocation",
 }
 
 

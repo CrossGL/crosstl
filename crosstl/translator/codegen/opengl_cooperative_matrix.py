@@ -158,7 +158,9 @@ class OpenGLCooperativeMatrixMixin:
         *,
         source_location=None,
     ):
-        if func_name in self.function_return_types:
+        # Only min and max have an ordered boolean form; typing the arguments of every other builtin
+        # call made each nesting level retype the whole subtree below it.
+        if func_name not in {"min", "max"} or func_name in self.function_return_types:
             return None
         argument_types = [
             self.map_type(self.expression_result_type(argument)) for argument in args

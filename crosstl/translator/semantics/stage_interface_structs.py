@@ -199,6 +199,9 @@ class _Gatherer:
                 continue
             name = self._parameter_name(variable.name)
             builtin = _builtin_name(variable)
+            if builtin == "gl_SampleMask":
+                # GLSL names the sample-mask input gl_SampleMaskIn (GLSL 4.60 section 7.1.5).
+                builtin = "gl_SampleMaskIn"
             if builtin in _UNSIGNED_BUILTINS and _type_name(variable.var_type) == "int":
                 raw = self._parameter_name(f"{variable.name}_bits")
                 parameters.append(

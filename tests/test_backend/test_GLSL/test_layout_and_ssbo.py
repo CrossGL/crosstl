@@ -517,9 +517,10 @@ def test_parse_fragment_interpolation_helpers_roundtrip():
     crossgl = generate_crossgl(code, "fragment")
 
     assert "sample vec4 sampleColor @location(0);" in crossgl
-    assert "interpolate_at_sample(input.sampleColor, gl_SampleID)" in crossgl
-    assert "interpolate_at_offset(input.sampleColor, input.offset)" in crossgl
-    assert "interpolate_at_centroid(input.sampleColor)" in crossgl
+    assert "interpolateAtSample(input.sampleColor, gl_SampleID)" in crossgl
+    assert "interpolateAtOffset(input.sampleColor, input.offset)" in crossgl
+    assert "interpolateAtCentroid(input.sampleColor)" in crossgl
+    assert "interpolate_at_" not in crossgl
 
     glsl = GLSLCodeGen().generate(crosstl.translator.parse(crossgl))
 

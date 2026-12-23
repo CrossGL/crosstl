@@ -16,7 +16,7 @@ from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
 from .glsl_refusals import OpenGLLoweringRefused
-from .glsl_target_builtins import OPENGL_UNAVAILABLE_BUILTINS
+from .glsl_target_builtins import ES_STENCIL_EXPORT, OPENGL_UNAVAILABLE_BUILTINS
 from .image_access_contracts import is_glsl_storage_image_type
 from .stage_refusals import StageUnsupportedError
 from .stage_utils import normalize_stage_name, requested_stage_name
@@ -39,9 +39,7 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     GLSL_ES_VENDOR_EXTENSIONS = True
     GLSL_UNAVAILABLE_BUILTINS = {
         **OPENGL_UNAVAILABLE_BUILTINS,
-        "gl_FragStencilRefARB": (
-            "GLSL ES has no stencil reference output (GL_ARB_shader_stencil_export extends desktop GLSL only)"
-        ),
+        "gl_FragStencilRefARB": ES_STENCIL_EXPORT,
     }
     webgl_program_identifier_names = frozenset()
     # GLSL ES has no double-precision types (ESSL 3.20 section 4.1), so the subgroup helper overloads stop at float.

@@ -8,6 +8,7 @@ from ...CUDA.directed_rounding import directed_rounding_call, refuse_directed_ro
 from ...CUDA.float_classification import format_float_classification_intrinsic
 from ...CUDA.function_templates import generic_call_name
 from ...CUDA.group_parameters import tile_in_block
+from ...CUDA.half_intrinsics import format_half_intrinsic
 from ...CUDA.pointer_math_import import format_pointer_output_call
 from ..HipAst import FunctionCallNode, MemberAccessNode, UnaryOpNode
 
@@ -74,6 +75,9 @@ class HipIntrinsicMixin:
         classification = format_float_classification_intrinsic(func_name, args)
         if classification is not None:
             return classification
+        half_intrinsic = format_half_intrinsic(self, func_name, raw_args, args, "HIP")
+        if half_intrinsic is not None:
+            return half_intrinsic
 
         device_heap_call = self.format_device_heap_call(func_name, args)
         if device_heap_call is not None:

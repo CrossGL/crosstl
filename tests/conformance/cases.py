@@ -68,6 +68,9 @@ class Case:
     constants: bytes | None = (
         None  # constants block the host uploads, in the source's layout
     )
+    slots: tuple[int, ...] | None = (
+        None  # storage slots of the inputs, in order, then the output (default 0..n)
+    )
     v1: str | None = None
     note: str = ""
     lang: str = ""
@@ -89,6 +92,19 @@ class Case:
             raise ValueError(
                 "Case inputs must be an array or a non-empty sequence of arrays"
             )
+        if self.slots is not None:
+            self.slots = tuple(self.slots)
+            if (
+                len(self.slots) != len(self.input_buffers) + 1
+                or len(set(self.slots)) != len(self.slots)
+                or not all(
+                    isinstance(slot, int) and not isinstance(slot, bool) and slot >= 0
+                    for slot in self.slots
+                )
+            ):
+                raise ValueError(
+                    "Case slots must be one distinct non-negative slot per input and one for the output"
+                )
         if self.src is None:
             d = CASES_DIR / self.id
             srcs = sorted(p for p in d.iterdir() if p.suffix in EXT_LANG)

@@ -242,6 +242,19 @@ class CudaImportNameMixin:
             if hasattr(struct, "name")
         }
 
+    def collect_cuda_record_definitions(self, node):
+        """Map each record's CrossGL name to its definition; a name two records share maps to neither."""
+        definitions, shared = {}, set()
+        for struct in getattr(node, "structs", []) or []:
+            name = getattr(struct, "name", None)
+            if not name or not getattr(struct, "members", None):
+                continue
+            key = self.convert_cuda_record_name_to_crossgl(name)
+            if key in definitions:
+                shared.add(key)
+            definitions[key] = struct
+        return {key: struct for key, struct in definitions.items() if key not in shared}
+
     def convert_cuda_function_name_to_crossgl(self, name):
         operator_name = self.convert_cuda_operator_function_name_to_crossgl(name)
         if operator_name is not None:

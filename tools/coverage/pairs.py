@@ -12,7 +12,8 @@ the rules of B's output row (:func:`.runner.run_output`): a typed diagnostic is 
 it, a placeholder comment, a lost anchor or a crash is wrong. Only B's tool is needed, because A's probe is text;
 whether A's own compiler accepts the probe is recorded in A's input row, so a feature that row leaves untested is
 untested in A's cells too (:func:`plan`). Where both ends lower to SPIR-V, :mod:`.execution` runs the native probe and
-the translation on the same runtime, and a translation that computes something else is wrong.
+the translation on the same runtime, and a translation that computes something else is wrong. Where only B does, as in
+Metal to HLSL, the translation of a language construct runs beside B's own probe of it (:func:`stand_in`).
 
 ``python -m tools.coverage run --pairs REPORT --backend B`` measures the cells into B that a merged report of every
 row defines, and ``merge`` adds them to the rows as the report's ``pairs``, made to agree with the rows measured
@@ -74,6 +75,12 @@ _PIPELINE_MODES = {
         "4.4.1.1)",
     ),
 }
+
+
+# The constructs whose probe in a source language measures a layout of that language's own, so that another language's
+# probe computes something else: OpenCL C sizes a ``float3`` as 16 bytes, and its probes put a float after one at offset
+# 16 where every other language's has it at 12.
+_OWN_LAYOUT = {"opencl": frozenset({"struct-buffer-packing", "uniform-vector-packing"})}
 
 
 @dataclass(frozen=True, order=True)
@@ -458,15 +465,38 @@ def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
     return fallback if verdict.accepted and probed.target == fallback else ""
 
 
+def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> str:
+    """``target``'s own probe of the construct ``feature``, which stands in for ``source``'s native one where no runtime
+    runs that (:func:`.execution.stands_in`); empty when there is none.
+
+    A construct's probes compute the same results in every language, apart from those in :data:`_OWN_LAYOUT`, so the
+    translation of ``source``'s probe must compute what this one does.
+    """
+    if (
+        not execution.stands_in(source, target)
+        or not constructs.is_construct(feature)
+        or partner.name != feature.name
+        or feature.name in _OWN_LAYOUT.get(source, ())
+    ):
+        return ""
+    try:
+        if target == "spirv":
+            return spirv_input.build(partner).source
+        return probes.build(partner, target).source
+    except probes.ProbeError:
+        return ""
+
+
 def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Result:
     """Translate ``feature``'s native probe in ``source`` straight to ``target`` and classify the translation.
 
-    ``partner`` is the feature of ``target``'s row with the same semantic key (:func:`choose_partner`): the translation is
-    validated for its compiler target and must keep its anchors. When ``target``'s compiler rejects its own probe of
-    ``partner``, the target lacks the feature and the translation is untested, as the partner is in the target's
-    output row. A supported translation that :func:`.execution.runs_pair` can run with its native probe carries both
-    in ``sources``, for :mod:`.execution` to compare. Into a target without storage buffers the probe is uniform-shaped
-    (:func:`uniform_shaped`), and the source's compiler must accept it, as the source's input row checks the native one.
+    ``partner`` is the feature of ``target``'s row with the same semantic key (:func:`choose_partner`): the translation
+    is validated for its compiler target and must keep its anchors. When ``target``'s compiler rejects its own probe of
+    ``partner``, the target lacks the feature and the translation is untested, as the partner is in the target's output
+    row. A supported translation that :func:`.execution.runs_pair` can run with its native probe, or with the one that
+    stands in for it (:func:`stand_in`), carries both in ``sources``, for :mod:`.execution` to compare. Into a target
+    without storage buffers the probe is uniform-shaped (:func:`uniform_shaped`), and the source's compiler must accept
+    it, as the source's input row checks the native one.
     """
 
     def result(outcome: str, detail: str = "") -> Result:
@@ -536,6 +566,13 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         ignored = spirv_input.ignores_nan(partner, translated)
         if ignored:
             return result("wrong", ignored)
-    if stage == "compute" and execution.runs_pair(source, target):
+    if stage != "compute":
+        return result("supported")
+    if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
+    native = stand_in(feature, source, target, partner)
+    if native:
+        return replace(
+            result("supported"), sources=(native, translated), reference=target
+        )
     return result("supported")
