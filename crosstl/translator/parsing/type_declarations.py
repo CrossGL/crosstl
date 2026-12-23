@@ -167,7 +167,7 @@ class ParserTypeDeclarationMixin:
         member_type = self.parse_type()
         member_type = self.parse_array_suffixes(member_type)
 
-        if self.current_token[0] == "COLON":
+        if self.at_bit_width():
             # An unnamed bit-field only takes up space: ``uint : 3;``.
             member = StructMemberNode(
                 name=None, member_type=member_type, attributes=leading_attributes
@@ -189,9 +189,7 @@ class ParserTypeDeclarationMixin:
                 declarator_type, declaration_qualifiers, resource_qualifiers
             )
 
-            bit_width = (
-                self.parse_bit_width() if self.current_token[0] == "COLON" else None
-            )
+            bit_width = self.parse_bit_width() if self.at_bit_width() else None
             attributes = list(leading_attributes)
             attributes.extend(qualifier_attributes)
             attributes.extend(self.parse_post_declaration_attributes())
@@ -227,6 +225,12 @@ class ParserTypeDeclarationMixin:
                     "cannot read as a member function"
                 )
             self.reject_unexpected_token(f"structure member {name!r}")
+
+    def at_bit_width(self):
+        """Whether a bit-field's ``: 5`` or ``: (WIDTH)`` follows; a name after the colon is a semantic."""
+        return self.current_token[0] == "COLON" and (
+            self.peek()[0] in _INTEGER_TOKENS or self.peek()[0] == "LPAREN"
+        )
 
     def parse_bit_width(self):
         """Parse ``: width``, which makes a structure member a bit-field."""

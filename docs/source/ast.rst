@@ -102,7 +102,8 @@ use these nodes to preserve semantics such as bindings, qualifiers, generic
 arguments, and stage annotations.
 
 A ``StructMemberNode`` with a ``bit_width`` is a bit-field, written as in C++:
-``uint low : 5;``, or ``uint : 3;`` for bits without a name. Bit-fields fill a
+``uint low : 5;``, or ``uint : 3;`` for bits without a name. A width that is
+not a number needs parentheses, ``uint low : (WIDTH);``. Bit-fields fill a
 word of their type from its lowest bit, a field that does not fit starts the
 next word, and ``uint : 0;`` ends a word early. The ``bit_fields`` rule pass
 replaces them with the words and rewrites each access as shifts and masks, so

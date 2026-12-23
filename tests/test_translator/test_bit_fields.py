@@ -277,7 +277,7 @@ CGL = """shader Probe {
     [
         ("uint a : 33;", "constant from 1 to 32"),
         ("uint a : 0;", "constant from 1 to 32"),
-        ("uint a : COUNT;", "constant from 1 to 32"),
+        ("uint a : (COUNT);", "constant from 1 to 32"),
         ("float a : 3;", "is not of an integer type"),
         ("uvec2 a : 3;", "is not of an integer type"),
         # Compilers place these differently: DXC and slangc start a new word, C++ does not.
@@ -291,7 +291,7 @@ def test_widths_and_layouts_without_a_meaning_are_refused(tmp_path, members, rea
 
 
 def test_crossgl_widths_may_be_constants_and_types_may_come_last(tmp_path):
-    members = "uint a : WIDTH; uint : 3; uint b : 24; c: float;"
+    members = "uint a : (WIDTH); uint : 3; uint b : 24; c: float;"
     code = flat(translate(tmp_path, CGL % members, "opengl", ".cgl"))
     assert "struct P { uint bits0; float c; };" in code
 
