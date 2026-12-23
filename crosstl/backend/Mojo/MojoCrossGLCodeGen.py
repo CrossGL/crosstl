@@ -1704,6 +1704,9 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
             materialized = materialized_value(expr)
             if materialized is not None:
                 return self.generate_expression(materialized)
+            swizzled = self.generate_shuffle_swizzle(expr)
+            if swizzled is not None:
+                return swizzled
             callee = self.generate_expression(expr.callee)
             args = []
             if hasattr(expr, "args") and expr.args:
@@ -1754,6 +1757,27 @@ class MojoToCrossGLConverter(ImportRefusalMixin):
                 f"the Mojo expression {type(expr).__name__} has no CrossGL form in the importer",
                 placeholder="0",
             )
+
+    def generate_shuffle_swizzle(self, expr):
+        """``v.shuffle[3, 2, 1, 0]()`` as the swizzle ``v.wzyx``, or ``None`` for any other call."""
+        callee = expr.callee
+        if getattr(expr, "args", None) or not isinstance(callee, ArrayAccessNode):
+            return None
+        target = callee.array
+        if not isinstance(target, MemberAccessNode) or target.member != "shuffle":
+            return None
+        index = callee.index
+        elements = index.elements if isinstance(index, TupleNode) else [index]
+        letters = []
+        for element in elements:
+            text = self.generate_expression(element).strip()
+            if not text.isdigit() or int(text) > 3:
+                return None
+            letters.append("xyzw"[int(text)])
+        if not letters or len(letters) > 4:
+            return None
+        receiver = self.generate_member_receiver_expression(target.object)
+        return f"{receiver}.{''.join(letters)}"
 
     def generate_array_index(self, index):
         if isinstance(index, AssignmentNode) and isinstance(index.left, VariableNode):
