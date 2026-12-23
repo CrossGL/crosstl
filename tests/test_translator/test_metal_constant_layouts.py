@@ -279,14 +279,60 @@ def test_metal_import_keeps_packed_members_and_marks_the_constant_reference(
     assert "@buffer_layout(metal) constant Params& params @buffer(2)" in code
 
 
-def test_metal_constant_reference_without_packed_members_keeps_the_target_layout(
+def _constant_reference(tmp_path, members, backend, read="s.c"):
+    source = f"""#include <metal_stdlib>
+using namespace metal;
+struct S {{ {members} }};
+kernel void probe(constant S& s [[buffer(0)]], device float* outp [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {{
+    outp[i] = float({read});
+}}
+"""
+    return _translate(tmp_path, source, "shader.metal", backend)
+
+
+@pytest.mark.parametrize(
+    "members, register",
+    [
+        # c is at byte 16, 32 and 16 in MSL, and at 12, 28 (HLSL: 16) and 12 in the other targets' own rules.
+        ("float3 a; float c;", "[1].x"),
+        ("float a; float3 b; float c;", "[2].x"),
+        ("int3 a; int c;", "[1].x"),
+    ],
+)
+def test_metal_constant_reference_without_packed_members_keeps_msl_offsets(
+    tmp_path, members, register
+):
+    code = _constant_reference(tmp_path, members, "cgl")
+    assert "@buffer_layout(metal) constant S& s @buffer(0)" in code
+    for backend in ("opengl", "directx"):
+        code = _constant_reference(tmp_path, members, backend)
+        assert re.search(rf"s\.c = .*registers{re.escape(register)}", code)
+
+
+def test_metal_constant_reference_keeps_msl_offsets_where_only_hlsl_packing_differs(
     tmp_path,
 ):
-    # The project reflection reports the target's constant-buffer layout to the host for such references.
-    source = METAL_PARAMS.replace("packed_float3 shift;", "float3 shift;")
-    code = _translate(tmp_path, source, "shader.metal", "cgl")
+    # c is at byte 8 in MSL and std140, and at 4 in an HLSL constant buffer.
+    code = _constant_reference(tmp_path, "float a; float2 c;", "directx", "s.c.y")
+    assert "s.c = asfloat(__crossgl_s_block_registers[0].zw);" in code
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        "float4 a; float c;",
+        "float2 a; float2 c;",
+        "float4x4 a; float c;",
+        "float4 a[2]; float c;",
+    ],
+)
+def test_metal_constant_reference_with_the_same_offsets_everywhere_is_not_marked(
+    tmp_path, members
+):
+    read = "s.c.y" if "float2 c" in members else "s.c"
+    code = _constant_reference(tmp_path, members, "cgl", read)
     assert "buffer_layout" not in code
-    assert "constant Params& params @buffer(2)" in code
 
 
 def test_metal_import_leaves_constant_references_every_target_lays_out_alike(
