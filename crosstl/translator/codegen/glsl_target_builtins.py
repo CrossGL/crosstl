@@ -30,6 +30,9 @@ _ES_DENSITY = "GLSL ES 3.00 has no fragment density map queries (GL_EXT_fragment
 _ES_SHADING_RATE = (
     "GLSL ES 3.00 has no fragment shading rate (GL_EXT_fragment_shading_rate)"
 )
+# glslang declares ``gl_FragStencilRefARB`` for desktop GLSL 1.40 and later only; no OpenGL ES or WebGL 2
+# extension exports a stencil reference.
+ES_STENCIL_EXPORT = "GLSL ES has no stencil reference output (GL_ARB_shader_stencil_export extends desktop GLSL only)"
 
 # OpenGL ES Shading Language 3.00, section 7 (built-in variables) against GLSL 4.60 section 7.
 WEBGL_UNAVAILABLE_BUILTINS = {
@@ -87,6 +90,7 @@ WEBGL_UNAVAILABLE_BUILTINS = {
     "gl_FragFullyCoveredNV": (
         "GLSL ES 3.00 has no full-coverage query (GL_NV_conservative_raster_underestimation)"
     ),
+    "gl_FragStencilRefARB": ES_STENCIL_EXPORT,
 }
 
 WEBGL_UNAVAILABLE_FUNCTION_PATTERNS = (

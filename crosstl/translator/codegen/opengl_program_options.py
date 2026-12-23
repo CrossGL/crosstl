@@ -39,7 +39,13 @@ from .entry_selection import entry_type_references
 from .glsl_compute_derivative_groups import compute_derivative_group_extension_lines
 from .glsl_fragment_interlock import fragment_interlock_extension_lines
 from .glsl_scalar_block_layout import scalar_block_layout_extension_line
+from .glsl_source_directives import glsl_target_profile_is_es
 from .glsl_tessellation_modes import remember_scoped_control_sources
+from .glsl_version_floor import (
+    LOWEST_DESKTOP_VERSION_LINE,
+    RAY_TRACING_VERSION_LINE,
+    glsl_version_may_rise,
+)
 from .glsl_version_requirements import (
     generated_program_requirements,
     program_extensions,
@@ -68,6 +74,16 @@ from .texture_residency import (
 
 class OpenGLProgramOptionMixin:
     """Program option members of ``GLSLCodeGen``."""
+
+    def __new__(cls, *args, target_profile=None, **kwargs):
+        # A GLSL ES profile selects the GLSL ES generator (:mod:`.glsl_es_codegen`).
+        from .GLSL_codegen import GLSLCodeGen
+
+        if cls is GLSLCodeGen and glsl_target_profile_is_es(target_profile):
+            from .glsl_es_codegen import GLSLESCodeGen
+
+            cls = GLSLESCodeGen
+        return super().__new__(cls)
 
     def set_software_subgroup_width(self, width):
         """Configure the explicit, fail-closed OpenGL software subgroup mode."""
@@ -479,11 +495,12 @@ class OpenGLProgramOptionMixin:
         return stage_names
 
     def default_glsl_version_line(self, ast, target_stage=None):
+        """The lowest version of desktop GLSL, from which output rises per construct (:mod:`.glsl_version_floor`)."""
         if self.glsl_stage_names(
             ast, target_stage
         ) & self.RAY_STAGE_NAMES or self.uses_ray_extension_type(ast, target_stage):
-            return "#version 460 core"
-        return "#version 450 core"
+            return RAY_TRACING_VERSION_LINE
+        return LOWEST_DESKTOP_VERSION_LINE
 
     def glsl_version_number(self, version_line):
         parts = str(version_line or "").strip().split()
@@ -496,6 +513,9 @@ class OpenGLProgramOptionMixin:
 
     def glsl_resource_binding_layouts_supported(self, version_line):
         if self.glsl_extension_enabled("GL_ARB_shading_language_420pack"):
+            return True
+        if glsl_version_may_rise(self):
+            # The binding layout raises the version line to one that has it.
             return True
 
         version_number = self.glsl_version_number(version_line)
@@ -921,7 +941,8 @@ class OpenGLProgramOptionMixin:
         """Whether a call to ``function_name`` inside ``scope`` names a user function.
 
         A helper declared inside one stage block is emitted only in that stage, so
-        a call from any other stage still names the built-in.
+        a call from any other stage — or from a program-scope function, which is
+        emitted in every stage — still names the built-in.
         """
         if function_name not in self.function_return_types:
             return False

@@ -12,8 +12,12 @@ and the x byte offset counts elements of that size. A load widens the element to
 ones reading as 0 and alpha as 1, and maps 8- and 16-bit unorm and snorm components to floats; a store narrows the
 value to the element, converting a normalized component by clamping it and rounding to nearest. A 16-bit float
 channel is stored as the bits of a ``__half`` (cuda_fp16.h, hip_fp16.h) and converted with round to nearest even.
-The 8- and 16-bit integer and packed formats have no conversion here yet and are refused. An image without a
-format or texel type keeps the generator's four-component default.
+An 8- or 16-bit integer channel (``rgba8ui``, ``r16i``) widens to the 32-bit integer of its signedness on a load,
+zero- or sign-extended, and a store keeps its low bits: an integer the format cannot represent is stored as an
+undefined value (Vulkan, "Texel Output Format Conversion"), so truncation is one of the values allowed. The packed
+formats have no conversion here and are refused. An image without a format or texel type keeps the generator's
+four-component default. A normalized texel type without a format (``@texel(unorm, vec4)``) leaves the element to
+the bound view, so its accesses convert in hardware (:mod:`.cuda_formatted_surfaces`).
 """
 
 import re
@@ -21,6 +25,12 @@ from dataclasses import dataclass
 
 from ..ast import ArrayAccessNode, FunctionCallNode, IdentifierNode, VariableNode
 from ..validation import IMAGE_FORMAT_METADATA_NAMES
+from .cuda_formatted_surfaces import (
+    CudaFormattedSurfaceMixin,
+    FormattedSurfaceTexel,
+    formatted_surface_texel,
+)
+from .cuda_vector_conversions import convert_vector_value
 from .hlsl_image_formats import CROSSGL_TEXEL_TYPES, crossgl_image_component_kind
 
 COMPONENTS = "xyzw"
@@ -40,6 +50,9 @@ _STORAGE_VECTOR_PREFIXES = {
 TEXEL_VECTOR_TYPES = {"float": "float4", "int": "int4", "uint": "uint4"}
 
 _FILL = {"float": ("0.0f", "1.0f"), "int": ("0", "1"), "uint": ("0u", "1u")}
+
+# The 32-bit CUDA scalar that an 8- or 16-bit integer channel widens to.
+_INTEGER_SCALARS = {"int": "int", "uint": "unsigned int"}
 
 _FORMAT_SHAPE = re.compile(r"(rgba|rg|r)(8|16|32)(f|i|ui|_snorm)?")
 _CHANNEL_COUNTS = {"r": 1, "rg": 2, "rgba": 4}
@@ -143,6 +156,9 @@ class SurfaceTexel:
             return f"fmaxf({component} / {self._normalized_maximum()}, -1.0f)"
         if self.encoding == "half":
             return f"__half2float(__ushort_as_half({component}))"
+        if self.encoding == "integer":
+            # Zero- or sign-extended by the signedness of the storage type.
+            return f"({_INTEGER_SCALARS[self.kind]}){component}"
         return component
 
     def _store_component(self, component):
@@ -158,6 +174,8 @@ class SurfaceTexel:
             )
         if self.encoding == "half":
             return f"__half_as_ushort(__float2half_rn({component}))"
+        if self.encoding == "integer":
+            return f"({self.storage}){component}"
         return component
 
 
@@ -189,15 +207,28 @@ def format_surface_texel(image_format):
     if bits in (8, 16) and suffix == "_snorm":
         storage = "signed char" if bits == 8 else "short"
         return SurfaceTexel(image_format, "float", count, storage, "snorm", bits)
+    if bits in (8, 16) and suffix in {"i", "ui"}:
+        signed = suffix == "i"
+        storage = {
+            (8, True): "signed char",
+            (8, False): "unsigned char",
+            (16, True): "short",
+            (16, False): "unsigned short",
+        }[(bits, signed)]
+        kind = "int" if signed else "uint"
+        return SurfaceTexel(image_format, kind, count, storage, "integer", bits)
     return UnsupportedSurfaceTexel(
-        f"format {image_format} stores {bits}-bit integer channels, and the generator "
-        "has no conversion between them and the four-component value"
+        f"format {image_format} stores {bits}-bit channels without a type, and the "
+        "generator has no conversion between them and the four-component value"
     )
 
 
 def texel_type_surface_texel(arguments):
     """The surface element of an ``@texel`` attribute's arguments, or an :class:`UnsupportedSurfaceTexel`."""
     spelled = f"@texel({', '.join(arguments)})"
+    formatted = formatted_surface_texel(arguments, CROSSGL_TEXEL_TYPES)
+    if formatted is not None:
+        return formatted
     if len(arguments) != 1 or arguments[0] not in CROSSGL_TEXEL_TYPES:
         return UnsupportedSurfaceTexel(
             f"{spelled} leaves the size of a texel to the bound view, which a surface "
@@ -235,7 +266,10 @@ def declared_surface_texel(node, image_type, attribute_value_to_string):
     else:
         return None
     image_kind = crossgl_image_component_kind(image_type)
-    if isinstance(texel, SurfaceTexel) and texel.kind != image_kind:
+    if (
+        isinstance(texel, (SurfaceTexel, FormattedSurfaceTexel))
+        and texel.kind != image_kind
+    ):
         return UnsupportedSurfaceTexel(
             f"{image_type} holds {image_kind} texels, but its format or texel type "
             f"holds {texel.kind} ones"
@@ -246,24 +280,84 @@ def declared_surface_texel(node, image_type, attribute_value_to_string):
 _CUDA_VALUE_WIDTH = re.compile(
     r"(?:float|int|uint|half|double|bool|char|uchar|short|ushort|long|ulong|longlong|ulonglong)([1-4])?"
 )
+_CROSSGL_VECTOR_WIDTH = re.compile(
+    r"(?:(?:b|i|u|f16|float16|int16|uint16)?vec([2-4])|vec([2-4])<[^>]+>|cgl_half([2-4]))"
+)
+_SCALAR_VALUE_TYPES = frozenset(
+    {
+        "unsigned int",
+        "unsigned",
+        "signed int",
+        "unsigned char",
+        "signed char",
+        "unsigned short",
+        "short int",
+        "unsigned short int",
+        "long int",
+        "unsigned long",
+        "unsigned long int",
+        "long long",
+        "long long int",
+        "unsigned long long",
+        "unsigned long long int",
+        "int8_t",
+        "uint8_t",
+        "int16_t",
+        "uint16_t",
+        "int32_t",
+        "uint32_t",
+        "int64_t",
+        "uint64_t",
+        "__half",
+        "i8",
+        "u8",
+        "i16",
+        "u16",
+        "i32",
+        "u32",
+        "i64",
+        "u64",
+        "f16",
+        "f32",
+        "f64",
+        "int8",
+        "uint8",
+        "int16",
+        "uint16",
+        "int32",
+        "uint32",
+        "int64",
+        "uint64",
+        "float16",
+        "float32",
+        "float64",
+        "float16_t",
+        "min16float",
+        "min16int",
+        "min16uint",
+    }
+)
 
 
 def cuda_value_width(type_name):
-    """Components of a CUDA scalar or vector type: 1 for ``uint``, 2 for ``float2``; ``None`` otherwise."""
+    """Components of a scalar or vector value type: 1 for ``uint``/``u32``, 2 for ``float2``/``uvec2``; ``None`` otherwise."""
     text = str(type_name or "").strip()
-    if text in {"unsigned int", "unsigned", "signed int", "__half"}:
+    if text in _SCALAR_VALUE_TYPES:
         return 1
     match = _CUDA_VALUE_WIDTH.fullmatch(text)
-    if match is None:
-        return None
-    return int(match.group(1) or 1)
+    if match is not None:
+        return int(match.group(1) or 1)
+    vector_match = _CROSSGL_VECTOR_WIDTH.fullmatch(text)
+    if vector_match is not None:
+        return int(next(group for group in vector_match.groups() if group is not None))
+    return None
 
 
 def _call_arguments(node):
     return getattr(node, "args", getattr(node, "arguments", None))
 
 
-class CudaSurfaceTexelMixin:
+class CudaSurfaceTexelMixin(CudaFormattedSurfaceMixin):
     """Storage-image surface elements of the CUDA and HIP generators.
 
     The generator provides ``attribute_value_to_string``, ``is_storage_image_type``, ``resource_base_type``,
@@ -314,7 +408,10 @@ class CudaSurfaceTexelMixin:
         )
 
     def visit_in_texel_context(self, node, target_type):
-        """Render ``node`` for a value of ``target_type``; an ``imageLoad`` there loads that many components."""
+        """Render ``node`` for a value of ``target_type``; an ``imageLoad`` there loads that many components.
+
+        A vector of another component type is converted to ``target_type`` (:mod:`.cuda_vector_conversions`).
+        """
         width = cuda_value_width(target_type)
         arguments = (
             _call_arguments(node) if isinstance(node, FunctionCallNode) else None
@@ -324,9 +421,12 @@ class CudaSurfaceTexelMixin:
             or width == 4
             or not arguments
             or self.raw_function_call_name(node) != "imageLoad"
-            or not isinstance(self.storage_image_texel(arguments[0]), SurfaceTexel)
+            or not isinstance(
+                self.storage_image_texel(arguments[0]),
+                (SurfaceTexel, FormattedSurfaceTexel),
+            )
         ):
-            return self.visit(node)
+            return convert_vector_value(self, node, target_type, self.visit(node))
         previous = self.surface_texel_context
         self.surface_texel_context = (arguments, width)
         try:
@@ -356,6 +456,8 @@ class CudaSurfaceTexelMixin:
         width = cuda_value_width(self.expression_result_type(raw_value))
         if width not in {1, 2, 3}:
             width = 4
+        if isinstance(texel, FormattedSurfaceTexel):
+            return self.formatted_surface_value(value, width)
         if texel.passes_through(width):
             return value
         name, text = texel.store_helper(width)
@@ -366,7 +468,7 @@ class CudaSurfaceTexelMixin:
         """``imageLoad`` of an image with a surface element returns its four-component value."""
         if func_name == "imageLoad" and raw_args:
             texel = self.storage_image_texel(raw_args[0])
-            if isinstance(texel, SurfaceTexel):
+            if isinstance(texel, (SurfaceTexel, FormattedSurfaceTexel)):
                 width = self.surface_texel_load_width(raw_args)
                 return texel.vector if width == 4 else texel.value_type(width)
         return super().resource_call_result_type(func_name, raw_args)

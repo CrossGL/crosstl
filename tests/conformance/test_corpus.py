@@ -43,7 +43,9 @@ def test_manifest_is_complete_and_scoped():
                 and ".." not in Path(unit["path"]).parts
             )
         total += len(paths)
-    assert total == 1667
+    assert total == 1694
+    # Every source language is translated from by its own CrossTL frontend.
+    assert set(run.SOURCE_BACKENDS) == set(manifest.LANGUAGES)
     origin = {unit["path"] for unit in data["slices"]["sascha-glsl"]["units"]}
     assert {
         unit["source"] for unit in data["slices"]["sascha-spirv"]["units"]
@@ -54,9 +56,13 @@ def test_project_files_cover_licences_units_and_support():
     data = load()
     files = project_files(data, "candle")
     assert {"LICENSE-MIT", "LICENSE-APACHE"} <= set(files)
-    units = {unit["path"] for unit in data["slices"]["candle-metal"]["units"]}
-    assert units <= set(files)
-    assert all(files[path] for path in units)
+    for name in ("candle-metal", "candle-cuda"):
+        slice_ = data["slices"][name]
+        units = {unit["path"] for unit in slice_["units"]}
+        assert units <= set(files)
+        assert all(files[path] for path in units)
+        # Support files (the units' include closure) are fetched and verified too.
+        assert all(files[path] == digest for path, digest in slice_["support"].items())
 
 
 def _git(repo, *arguments):
@@ -647,6 +653,35 @@ def test_interrupted_translation_resumes_from_its_journal(tmp_path):
     )
     assert kept.read_text() == "; recorded earlier\n"
     assert set(run.load_translations(journal)) == {"kept", "lost"}
+
+
+def test_units_option_measures_only_the_named_programs(tmp_path, monkeypatch):
+    slice_ = manifest.load(manifest.MANIFEST)["slices"]["candle-metal"]
+    units = [
+        Unit(
+            "candle-metal",
+            slice_["language"],
+            slice_["tag"],
+            entry["path"],
+            entry["sha256"],
+            tuple(entry["stages"]),
+            tmp_path / entry["path"],
+        )
+        for entry in slice_["units"][:3]
+    ]
+    measured = []
+
+    def measure(chosen, *_):
+        measured.extend(unit.path for unit in chosen)
+        return []
+
+    monkeypatch.setattr(run, "rebuild", lambda *_: (units, []))
+    monkeypatch.setattr(run, "measure", measure)
+    command = ["--output", str(tmp_path / "out"), "--no-gate", "--units"]
+    assert run.main([*command, units[1].path]) == 0
+    assert measured == [units[1].path]
+    with pytest.raises(SystemExit, match="No such units: .'missing.metal'."):
+        run.main([*command, "missing.metal"])
 
 
 def test_unit_identity():

@@ -4,7 +4,11 @@ import re
 
 from crosstl.translator.refusals import HipSourceRefusal
 
-from ...CUDA.array_extents import integral_constant_declaration_value
+from ...CUDA.array_extents import (
+    integral_constant_declaration_value,
+    size_unsized_array_declaration,
+)
+from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.local_memory_spaces import crossgl_zero_value
 from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
@@ -21,6 +25,7 @@ class HipDeclarationMixin:
     """Declaration members of ``HipToCrossGLConverter``."""
 
     def visit_VariableNode(self, node):
+        size_unsized_array_declaration(node)
         raw_name = node.name
         raw_type = self.function_local_materialized_variable_type(node)
         record_definition = self.record_value_definition_from_type(raw_type)
@@ -60,11 +65,7 @@ class HipDeclarationMixin:
                 self.emit(
                     f"// cooperative_groups thread_block {output_name} maps to the current workgroup"
                 )
-            elif (
-                group_kind == "thread_block_tile"
-                and cooperative_group.get("tile_size")
-                and cooperative_group.get("parent_kind") == "thread_block"
-            ):
+            elif group_kind == "thread_block_tile" and tile_in_block(cooperative_group):
                 self.emit(
                     f"// cooperative_groups thread_block_tile<{cooperative_group['tile_size']}> "
                     f"{output_name} maps to a tiled partition of the current workgroup"
@@ -127,6 +128,15 @@ class HipDeclarationMixin:
                 self.emit(
                     f"@group(0) @binding({binding}) var<uniform> {output_name}: {var_type};"
                 )
+            return
+
+        surface = (
+            self.surface_global_declaration(var_type, raw_name, output_name)
+            if self.namespace_scope_variable and not getattr(node, "value", None)
+            else None
+        )
+        if surface is not None:
+            self.emit(surface)
             return
 
         if (
@@ -458,7 +468,10 @@ class HipDeclarationMixin:
             return False
 
         compact_type = getattr(node, "vtype", "").replace(" ", "")
-        return compact_type in {"void*[]", "void**"}
+        # ``void* args[] = {...}`` is sized from its initializer before it is registered.
+        return compact_type == "void**" or bool(
+            re.fullmatch(r"void\*\[\d*\]", compact_type)
+        )
 
     def get_initializer_list_elements(self, value):
         if isinstance(value, InitializerListNode):

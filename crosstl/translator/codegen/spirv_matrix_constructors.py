@@ -8,7 +8,32 @@ forms are built column by column here.
 
 from __future__ import annotations
 
-__all__ = ["one_argument_matrix_columns"]
+__all__ = ["matrix_array_element_from_scalar", "one_argument_matrix_columns"]
+
+
+def _diagonal_columns(construct_column, diagonal, zero, column_type, cols, rows):
+    return [
+        construct_column(
+            column_type, [diagonal if row == col else zero for row in range(rows)]
+        )
+        for col in range(cols)
+    ]
+
+
+def matrix_array_element_from_scalar(gen, scalar, matrix_type, *, constant):
+    """Make the diagonal matrix for a scalar element of a matrix array."""
+    if not constant:
+        name = matrix_type.type.base_type
+        return gen.spirv_matrix_constructor_call(name, [scalar], name)
+
+    column_type, cols = gen.matrix_type_info_from_type(matrix_type)
+    component_type, rows = gen.vector_type_info_from_type(column_type)
+    diagonal = gen.coerce_composite_component(scalar, component_type, constant=True)
+    zero = gen.register_constant(0.0, component_type)
+    columns = _diagonal_columns(
+        gen.register_vector_constant, diagonal, zero, column_type, cols, rows
+    )
+    return gen.register_composite_constant(matrix_type, columns)
 
 
 def one_argument_matrix_columns(
@@ -21,12 +46,9 @@ def one_argument_matrix_columns(
         diagonal = gen.convert_vector_constructor_scalar(
             arg, component_type, function_name
         )
-        return [
-            gen.composite_construct(
-                vector_type, [diagonal if row == col else zero for row in range(rows)]
-            )
-            for col in range(cols)
-        ]
+        return _diagonal_columns(
+            gen.composite_construct, diagonal, zero, vector_type, cols, rows
+        )
     matrix_info = gen.matrix_type_info_from_type(
         gen.find_registered_type_by_base(arg.type.base_type)
     )

@@ -9,7 +9,6 @@ from tools.coverage.upstream import UpstreamError
 from .execution_cases import metal_runs
 
 INT = Type("int")
-BOOL = Type("bool")
 ADD = Signature(INT, (Param(INT, "inout"), Param(INT, "in")))
 # The pinned features these tests use, written out so that the tests need no feature sources; the last test checks
 # them against the pinned lists where those are cached.
@@ -24,15 +23,15 @@ FEATURES = {
         stage="compute",
         counterpart=ADD,
     ),
-    ("metal", "simd_ballot"): Feature(
-        "metal",
+    ("wgsl", "textureNumLevels"): Feature(
+        "wgsl",
         "function",
-        "simd_ballot",
-        Signature(Type("", opaque="simd_vote"), (Param(BOOL, "in"),)),
-        group="simdgroup",
-        crossgl="subgroupBallot",
+        "textureNumLevels",
+        Signature(Type("uint"), (Param(Type("", opaque="texture_2d<T>"), "in"),)),
+        group="textures",
+        crossgl="textureQueryLevels",
         stage="compute",
-        counterpart=Signature(Type("uint", (4,)), (Param(BOOL, "in"),)),
+        counterpart=Signature(INT, (Param(Type("", opaque="sampler2D"), "in"),)),
     ),
     **{
         (language, name): Feature(
@@ -74,11 +73,9 @@ def test_a_counterpart_probe_records_the_elements_its_call_reads():
 
 
 def test_a_counterpart_probe_that_stores_another_result_reads_differently():
-    # simd_ballot stores a simd_vote as one word, where CrossGL's subgroupBallot stores a uvec4.
-    feature = _metal("simd_ballot")
-    assert (
-        probes.build(feature, "metal").reads != probes.build(feature, "crossgl").reads
-    )
+    # textureNumLevels stores a u32, where CrossGL's textureQueryLevels stores an int.
+    feature = FEATURES["wgsl", "textureNumLevels"]
+    assert probes.build(feature, "wgsl").reads != probes.build(feature, "crossgl").reads
 
 
 def test_the_output_row_runs_a_counterpart_probe_only_when_it_reads_alike(
@@ -91,7 +88,8 @@ def test_the_output_row_runs_a_counterpart_probe_only_when_it_reads_alike(
         probes.build(_metal("atomic_fetch_add_explicit"), "metal").source,
         "translated metal",
     )
-    assert runner.run_output(_metal("simd_ballot"), "metal").sources == ()
+    levels = runner.run_output(FEATURES["wgsl", "textureNumLevels"], "wgsl")
+    assert levels.outcome == "supported" and levels.sources == ()
 
 
 @pytest.mark.parametrize(

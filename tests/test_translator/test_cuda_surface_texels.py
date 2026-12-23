@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.cuda_formatted_surfaces import FormattedSurfaceTexel
 from crosstl.translator.codegen.cuda_surface_texels import (
     SurfaceTexel,
     UnsupportedSurfaceTexel,
@@ -155,17 +156,82 @@ def test_conversions_follow_the_format():
     assert "make_uint4(c, 0u, 0u, 1u)" in load
 
 
+def test_narrow_integer_channels_extend_and_keep_low_bits():
+    # A load zero- or sign-extends each channel to the 32-bit integer of its signedness; a store keeps the low
+    # bits, one of the values Vulkan allows for an integer the format cannot represent ("Texel Output Format
+    # Conversion").
+    r8ui = format_surface_texel("r8ui")
+    assert (r8ui.kind, r8ui.storage, r8ui.count) == ("uint", "unsigned char", 1)
+    _, load = r8ui.load_helper()
+    _, store = r8ui.store_helper()
+    assert "make_uint4((unsigned int)c, 0u, 0u, 1u)" in load
+    assert "(unsigned char)v.x" in store
+    rgba16i = format_surface_texel("rgba16i")
+    assert (rgba16i.kind, rgba16i.storage, rgba16i.count) == ("int", "short", 4)
+    _, load = rgba16i.load_helper()
+    _, store = rgba16i.store_helper()
+    assert "(int)c.x" in load and "(int)c.w" in load
+    assert "(short)v.x" in store and "(short)v.w" in store
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize(
+    ("declaration", "texel", "element", "helper"),
+    [
+        (
+            "layout(r8ui) uniform uimage2D img;",
+            "uvec4",
+            "unsigned char",
+            "cgl_r8ui_texel",
+        ),
+        ("layout(rg8i) uniform iimage2D img;", "ivec4", "char2", "cgl_rg8i_texel"),
+        (
+            "layout(rgba16i) uniform iimage2D img;",
+            "ivec4",
+            "short4",
+            "cgl_rgba16i_texel",
+        ),
+        (
+            "layout(r16ui) uniform uimage2D img;",
+            "uvec4",
+            "unsigned short",
+            "cgl_r16ui_texel",
+        ),
+    ],
+)
+def test_narrow_integer_formats_read_and_write_their_element(
+    tmp_path, backend, declaration, texel, element, helper
+):
+    code = _translate(tmp_path, backend, declaration, COPY.format(texel=texel))
+    read = f"{READ[backend]}<{element}>(img, p.x * sizeof({element}), p.y)"
+    assert f"= {helper}({read});" in code
+    write = re.search(r"surf2Dwrite\(([^;]*)\);", code)
+    assert write is not None, code
+    value = helper.removesuffix("_texel") + "_element(v)"
+    assert write.group(1).startswith(f"{value}, img, "), write.group(1)
+    _compile(tmp_path, code, backend)
+
+
 def test_texel_types_and_widths():
     assert texel_type_surface_texel(["uvec4"]) == SurfaceTexel(
         "texel_uvec4", "uint", 4, "uint"
     )
     assert isinstance(texel_type_surface_texel(["vec3"]), UnsupportedSurfaceTexel)
+    # A normalized texel type leaves the element to the bound view (test_cuda_formatted_surfaces.py).
+    assert texel_type_surface_texel(["unorm", "vec4"]) == FormattedSurfaceTexel(
+        "unorm_vec4", "unorm", 4
+    )
     assert isinstance(
-        texel_type_surface_texel(["unorm", "vec4"]), UnsupportedSurfaceTexel
+        texel_type_surface_texel(["unorm", "ivec4"]), UnsupportedSurfaceTexel
     )
     assert cuda_value_width("uint") == 1
     assert cuda_value_width("unsigned int") == 1
+    assert cuda_value_width("unsigned char") == 1
+    assert cuda_value_width("u32") == 1
+    assert cuda_value_width("f16") == 1
     assert cuda_value_width("float2") == 2
+    assert cuda_value_width("uvec2") == 2
+    assert cuda_value_width("vec3<u32>") == 3
     assert cuda_value_width("int4") == 4
     assert cuda_value_width("MyStruct") is None
 
@@ -208,8 +274,6 @@ def test_stored_scalar_is_splatted_into_a_converted_element(tmp_path, backend):
 @pytest.mark.parametrize(
     ("declaration", "reason"),
     [
-        ("layout(r8ui) uniform uimage2D img;", "8-bit integer channels"),
-        ("layout(rgba16i) uniform iimage2D img;", "16-bit integer channels"),
         ("layout(rgb10_a2) uniform image2D img;", "bit fields"),
         ("@format(unknown) @texel(vec3) image2D img;", "three components"),
     ],
@@ -224,3 +288,51 @@ def test_formats_without_a_surface_element_are_refused(
     )
     with pytest.raises(LoweringRefused, match=reason):
         _translate(tmp_path, backend, declaration, COPY.format(texel=texel))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_scalar_cast_store_passes_through_to_r32ui_surface(tmp_path, backend):
+    body = "imageStore(img, ivec2(0, 0), u32(fin[i]));"
+    code = _translate(tmp_path, backend, "@format(r32ui) uimage2D img;", body)
+    assert "cgl_r32ui_element" not in code
+    write = re.search(r"surf2Dwrite\(([^;]*)\);", code)
+    assert write is not None, code
+    assert write.group(1).startswith("static_cast<unsigned int>(fin[i]), img, "), write
+    _compile(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_crossgl_vector_store_uses_matching_width_helper(tmp_path, backend):
+    body = "imageStore(img, ivec2(0, 0), uvec2(u32(fin[i]), 0u));"
+    code = _translate(tmp_path, backend, "@format(r32ui) uimage2D img;", body)
+    assert "cgl_r32ui_element2(make_uint2(" in code, code
+    assert "cgl_r32ui_element(uint4" not in code
+    _compile(tmp_path, code, backend)
+
+
+@pytest.mark.parametrize(
+    ("backend", "source_suffix", "header", "surface_type"),
+    [
+        ("cuda", "cu", "cuda_runtime.h", "cudaSurfaceObject_t"),
+        ("hip", "hip", "hip/hip_runtime.h", "hipSurfaceObject_t"),
+    ],
+)
+def test_surface_round_trip_r32ui_scalar_cast(
+    tmp_path, backend, source_suffix, header, surface_type
+):
+    from tools.coverage import runner
+
+    src = (
+        f"#include <{header}>\n"
+        f"__global__ void probe(const float* fin, float* outp, int n, {surface_type} img) {{\n"
+        "    int i = blockIdx.x * blockDim.x + threadIdx.x;\n"
+        "    if (i >= n) return;\n"
+        "    surf2Dwrite((unsigned int)fin[i], img, 0, 0);\n"
+        "    outp[i] = 0.0f;\n"
+        "}\n"
+    )
+    cgl = runner.translate(src, f".{source_suffix}", "cgl", backend)
+    out = runner.translate(cgl, ".cgl", backend, "cgl")
+    assert "cgl_r32ui_element" not in out
+    assert "surf2Dwrite(static_cast<unsigned int>(fin[i]), img," in out
+    _compile(tmp_path, out, backend)

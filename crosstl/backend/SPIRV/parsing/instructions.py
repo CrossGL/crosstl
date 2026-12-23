@@ -9,6 +9,7 @@ from crosstl.translator.refusals import SpirvSyntaxError
 from ..assembly_validation import (
     check_defined_ids,
     check_type_declaration_order,
+    check_type_literal_operands,
     check_unique_result_ids,
 )
 
@@ -79,6 +80,7 @@ class VulkanInstructionMixin:
 
         check_unique_result_ids(instructions)
         check_type_declaration_order(instructions)
+        check_type_literal_operands(instructions)
         check_defined_ids(
             id_operands, {result_id for result_id, *_ in instructions if result_id}
         )

@@ -25,8 +25,11 @@ from . import (
     integer_cases,
     libm_cases,
     pack_cases,
+    portable_math_cases,
+    power_cases,
     rounding_cases,
     warp_cases,
+    workgroup_cases,
 )
 
 CASES_DIR = Path(__file__).resolve().parent / "cases"
@@ -65,6 +68,9 @@ class Case:
     constants: bytes | None = (
         None  # constants block the host uploads, in the source's layout
     )
+    slots: tuple[int, ...] | None = (
+        None  # storage slots of the inputs, in order, then the output (default 0..n)
+    )
     v1: str | None = None
     note: str = ""
     lang: str = ""
@@ -86,6 +92,19 @@ class Case:
             raise ValueError(
                 "Case inputs must be an array or a non-empty sequence of arrays"
             )
+        if self.slots is not None:
+            self.slots = tuple(self.slots)
+            if (
+                len(self.slots) != len(self.input_buffers) + 1
+                or len(set(self.slots)) != len(self.slots)
+                or not all(
+                    isinstance(slot, int) and not isinstance(slot, bool) and slot >= 0
+                    for slot in self.slots
+                )
+            ):
+                raise ValueError(
+                    "Case slots must be one distinct non-negative slot per input and one for the output"
+                )
         if self.src is None:
             d = CASES_DIR / self.id
             srcs = sorted(p for p in d.iterdir() if p.suffix in EXT_LANG)
@@ -1594,6 +1613,16 @@ CASES = [
         compare="ulp:16",
     ),
     Case(
+        "x_integer_powers",
+        "H8",
+        "powi of binary32 scalars and vectors to int powers in [-9, 9], with zeros, infinities and a NaN",
+        "CrossGL powi: C17 F.10.4.4 for an integral exponent; repeated squaring bounded at 16 ulp, signed zeros",
+        power_cases.power_inputs(),
+        np.float32,
+        power_cases.power_reference,
+        compare="ulp:16+sign",
+    ),
+    Case(
         "u_sinf",
         "H8",
         "sinf(x), |x| <= 1e5",
@@ -1642,6 +1671,36 @@ CASES = [
         np.float32,
         libm_cases.cos_reference,
         compare="ulp:4",
+    ),
+    Case(
+        "x_portable_pi",
+        "H8",
+        "sinpi and cospi of scalars and vectors at integers, half-integers, their neighbours and non-finite values",
+        "C17 7.12 / IEEE 754-2019 9.2 sinPi, cosPi: exact at integers and half-integers, sinPi(n) a zero with the "
+        "sign of n, cosPi(n + 1/2) = +0; CUDA Math API sinpif and cospif: 1 ulp",
+        portable_math_cases.pi_inputs(),
+        np.float32,
+        portable_math_cases.pi_reference,
+        compare="ulp:1+sign",
+    ),
+    Case(
+        "x_portable_pairs",
+        "H10",
+        "fdim, nextafter and copysign of scalars and vectors with NaN, signed zeros, infinities and subnormals",
+        "C17 7.12.12.1 fdim, 7.12.11.3 nextafter, 7.12.11.1 copysign: exact results",
+        portable_math_cases.pair_inputs(),
+        np.float32,
+        portable_math_cases.pair_reference,
+        compare="bits",
+    ),
+    Case(
+        "x_portable_ilogb",
+        "H10",
+        "ilogb of scalars and vectors over zeros, subnormals, every binade, infinities and NaN",
+        "C17 7.12.6.5 ilogb with the CUDA Math API's ilogbf values: INT_MIN for zero and NaN, INT_MAX for infinities",
+        portable_math_cases.ilogb_inputs(),
+        np.int32,
+        portable_math_cases.ilogb_reference,
     ),
     Case(
         "u_atan2f_zero",
@@ -2248,6 +2307,19 @@ CASES = [
         np.int32,
         o_workgroup_uniform_load,
         threads=128,
+    ),
+    Case(
+        "x_workgroup_collectives",
+        "H13",
+        "Workgroup reductions, inclusive and exclusive scans, votes and a broadcast over int, uint, float and ivec2",
+        "CrossGL workgroup<Op>, workgroupInclusive<Op>, workgroupExclusive<Op>, workgroupAll, workgroupAny and "
+        "workgroupBroadcast (OpenCL C 3.0 section 6.15.15 work_group_* functions): every invocation of the "
+        "workgroup receives the combination in local invocation index order",
+        SMALL,
+        np.int32,
+        workgroup_cases.reference,
+        threads=128,
+        out_count=128 * workgroup_cases.RESULTS,
     ),
     Case(
         "x_bfloat16_arithmetic",

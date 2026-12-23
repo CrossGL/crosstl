@@ -58,7 +58,6 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLIndexTypeError,
     OpenGLIsFiniteError,
     OpenGLMappedOverloadError,
-    OpenGLPreciseQualifierError,
     OpenGLPrivatePointerParameterError,
     OpenGLRecursiveFunctionError,
     OpenGLReferenceParameterError,
@@ -74,6 +73,7 @@ from crosstl.translator.codegen.GLSL_codegen import (
     OpenGLWorkgroupPointerError,
     OpenGLWorkgroupSizeError,
 )
+from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.pointer_reinterpret import (
     PointerReinterpretationError,
@@ -230,7 +230,7 @@ def test_glsl_clang_trailing_zero_builtins_preserve_width_and_signedness(
     )
 
     assert generated.startswith(
-        "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : require\n"
+        "#version 430 core\n#extension GL_ARB_gpu_shader_int64 : require\n"
     )
     assert "int crossgl_ctz_uint(uint value)" in generated
     assert "return value == 0u ? -1 : findLSB(value);" in generated
@@ -5346,6 +5346,61 @@ def test_glsl_unsigned_sample_mask_input_alias_indexes_builtin_array():
     assert "uint value = coverage;" in generated
 
 
+def test_glsl_unsigned_sample_mask_struct_member_reads_as_uint():
+    code = """
+    shader SampleMaskStructInput {
+        struct FragmentInput {
+            vec2 uv;
+            uint mask @ gl_SampleMaskIn;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float(input.mask & 1u), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleMaskIn[0]) & 1u" in generated
+    assert "(gl_SampleMaskIn[0] & 1u)" not in generated
+
+
+def test_glsl_unsigned_integer_builtin_struct_members_read_as_uint():
+    code = """
+    shader IntegerBuiltinStructInputs {
+        struct FragmentInput {
+            vec2 uv;
+            uint sid @ gl_SampleID;
+            uint pid @ gl_PrimitiveID;
+        }
+        struct FragmentOutput {
+            vec4 color;
+        }
+        fragment {
+            FragmentOutput main(FragmentInput input) {
+                FragmentOutput output;
+                output.color = vec4(input.uv, float((input.sid & 1u) + (input.pid & 1u)), 1.0);
+                return output;
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate_stage(crosstl.translator.parse(code), "fragment")
+
+    assert "uint(gl_SampleID) & 1u" in generated
+    assert "uint(gl_PrimitiveID) & 1u" in generated
+    assert "(gl_SampleID & 1u)" not in generated
+    assert "(gl_PrimitiveID & 1u)" not in generated
+
+
 def test_glsl_vertex_index_identifier_lowers_to_vertex_id_builtin():
     code = """
     shader VertexIndexAlias {
@@ -6736,18 +6791,15 @@ def test_structured_buffer_alias_helper_call_passes_ssbo_data_array():
     }
     """
 
-    generated = generate_code(parse_code(tokenize_code(code)))
+    # GLSL has no unsized array parameter (``uint localCounts[]`` is rejected with
+    # "array size required"), and the copy of readOne that reads one buffer of the
+    # array directly needs a constant index; counts[which] is selected at run time.
+    with pytest.raises(OpenGLLoweringRefused) as exc_info:
+        generate_code(parse_code(tokenize_code(code)))
 
-    assert (
-        "layout(std430, binding = 3) buffer countsBuffer { uint data[]; } counts[2];"
-        in generated
-    )
-    assert "uint readOne(uint localCounts[], uint index)" in generated
-    assert "return bitfieldExtract(localCounts[index], 0, 16);" in generated
-    assert "return readOne(counts[which].data, index);" in generated
-    assert "readOne(counts[which], index)" not in generated
-    assert "buffer_load" not in generated
-    assert "uint16_t" not in generated
+    message = str(exc_info.value)
+    assert "structured-buffer array 'counts' selected by a run-time index" in message
+    assert "'readOne.localCounts'" in message
 
 
 def test_structured_buffer_alias_array_helpers_expand_to_data_array_parameters():
@@ -7690,6 +7742,41 @@ def test_glsl_structured_buffer_get_dimensions_writes_count_and_std430_stride(
     assert "GetDimensions" not in generated
     assert_glsl_compute_validates_if_available(
         generated, tmp_path, f"structured_buffer_get_dimensions_{element}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("buffer_type", "index", "rendered_index"),
+    [("StructuredBuffer", "1", "1"), ("RWStructuredBuffer", "i", "i")],
+)
+def test_glsl_structured_buffer_array_element_get_dimensions_reads_its_block_member(
+    buffer_type, index, rendered_index, tmp_path
+):
+    # An array of structured buffers is an array of blocks whose elements sit in
+    # the data member, so the count is that member's length.
+    code = f"""
+    shader Probe {{
+        {buffer_type}<vec3> bufs[2];
+        RWStructuredBuffer<float> outp;
+        compute {{
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            void main() {{
+                uint i = 1u;
+                uint n;
+                uint s;
+                bufs[{index}].GetDimensions(n, s);
+                outp[0] = float(n) + float(s);
+            }}
+        }}
+    }}
+    """
+
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(code))
+
+    assert f"n = uint(bufs[{rendered_index}].data.length()), s = 16u;" in generated
+    assert "GetDimensions" not in generated
+    assert_glsl_compute_validates_if_available(
+        generated, tmp_path, f"structured_buffer_array_get_dimensions_{buffer_type}"
     )
 
 
@@ -16824,6 +16911,8 @@ shader PreciseProfile {{
         ("330 core", "#version 400 core"),
         ("430 core", "#version 430 core"),
         ("320 es", "#version 320 es"),
+        # GLSL ES has precise from GLSL ES 3.20, so a GLSL ES 3.10 line rises like a desktop one.
+        ("310 es", "#version 320 es"),
     ],
 )
 def test_glsl_precise_output_selects_a_profile_with_the_qualifier(version, expected):
@@ -16844,17 +16933,23 @@ def test_glsl_profile_is_unchanged_without_precise_output():
     assert "precise" not in generated_code.replace("mentions precise", "")
 
 
-def test_glsl_es_profile_without_precise_is_rejected():
-    with pytest.raises(OpenGLPreciseQualifierError) as exc_info:
-        GLSLCodeGen(target_profile="gles").generate(
-            crosstl.translator.parse(PRECISE_PROFILE_SHADER.format(version="310 es"))
-        )
-
-    assert exc_info.value.project_diagnostic_code == (
-        "project.translate.opengl-precise-unsupported"
+def test_glsl_es_precise_output_rises_to_glsl_es_320_and_compiles(tmp_path):
+    # GLSL ES output rises to GLSL ES 3.20 for precise instead of refusing a GLSL ES 3.10 line; WebGL 2, whose
+    # version is fixed at GLSL ES 3.00, still refuses (test_webgl_codegen).
+    generated_code = GLSLCodeGen(target_profile="gles").generate(
+        crosstl.translator.parse(PRECISE_PROFILE_SHADER.format(version="310 es"))
     )
-    assert exc_info.value.version_line == "#version 310 es"
-    assert "GLSL ES 3.20 or desktop GLSL 4.00" in str(exc_info.value)
+
+    assert generated_code.splitlines()[0] == "#version 320 es"
+    glslang = shutil.which("glslangValidator")
+    if glslang is None:
+        pytest.skip("glslangValidator is not installed")
+    shader_path = tmp_path / "precise.frag"
+    shader_path.write_text(generated_code, encoding="utf-8")
+    result = subprocess.run(
+        [glslang, str(shader_path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_glsl_global_fragment_integer_input_adds_required_flat_qualifier():
@@ -21174,6 +21269,52 @@ def test_translate_hlsl_8bit_pack_intrinsics_to_glsl_byte_operations(tmp_path):
     assert_glsl_compute_validates_if_available(generated, tmp_path, "pack")
 
 
+def test_translate_hlsl_16bit_unpack_intrinsics_to_glsl_byte_operations(tmp_path):
+    # unpack_s8s16/unpack_u8u16 widen each packed byte to a 16-bit lane; GLSL
+    # holds i16vec4 as ivec4 and u16vec4 as uvec4, so the byte split is the
+    # same one the 32-bit unpacks use, with the HLSL implicit conversion to a
+    # variable of the other signedness made explicit.
+    source_path = tmp_path / "unpack16.hlsl"
+    source_path.write_text(
+        """
+        RWStructuredBuffer<uint> iin;
+        RWStructuredBuffer<int> outp;
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID) {
+            int16_t4 a = unpack_s8s16(iin[0]);
+            uint16_t4 b = unpack_u8u16(iin[1]);
+            int4 c = unpack_u8u16(iin[2]);
+            uint4 d = unpack_s8s16(iin[3]);
+            int p = int(iin[4]);
+            int4 e = unpack_s8s16(p);
+            outp[0] = int(a.x) + int(b.y) + c.z + int(d.w) + e.x;
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    generated = crosstl.translate(
+        str(source_path), backend="opengl", format_output=False
+    )
+
+    assert "((ivec4(int(iin[0])) << ivec4(24, 16, 8, 0)) >> ivec4(24))" in generated
+    assert (
+        "((uvec4(uint(iin[1])) >> uvec4(0u, 8u, 16u, 24u)) & uvec4(255u))" in generated
+    )
+    assert (
+        "ivec4 c = ivec4(((uvec4(uint(iin[2])) >> uvec4(0u, 8u, 16u, 24u)) "
+        "& uvec4(255u)));" in generated
+    )
+    assert (
+        "uvec4 d = uvec4(((ivec4(int(iin[3])) << ivec4(24, 16, 8, 0)) "
+        ">> ivec4(24)));" in generated
+    )
+    assert "((ivec4(int(p)) << ivec4(24, 16, 8, 0)) >> ivec4(24))" in generated
+    for name in ("unpack_s8s16", "unpack_u8u16"):
+        assert f"{name}(" not in generated
+    assert_glsl_compute_validates_if_available(generated, tmp_path, "unpack16")
+
+
 def test_glsl_8bit_pack_intrinsics_round_trip_every_byte():
     # packUnorm4x8 computes round(clamp(v, 0, 1) * 255.0) per lane; check in
     # float32 that the emitted scaling packs every byte exactly.
@@ -24888,7 +25029,8 @@ def test_glsl_target_stage_ray_query_extensions_are_scoped_to_emitted_stage():
     compute_code = GLSLCodeGen().generate_stage(ast, "compute")
     combined_code = GLSLCodeGen().generate(ast)
 
-    assert vertex_code.lstrip().startswith("#version 450 core")
+    # The vertex stage needs nothing above GLSL 3.30; only the ray query stage needs GLSL 4.60.
+    assert vertex_code.lstrip().startswith("#version 330 core")
     assert "#extension GL_EXT_ray_query : require" not in vertex_code
     assert "rayQueryEXT" not in vertex_code
     assert "rayQueryProceedEXT" not in vertex_code
@@ -27088,7 +27230,7 @@ def test_codegen_emits_version_when_absent_in_crossgl():
     """
     ast = crosstl.translator.parse(shader)
     glsl_code = GLSLCodeGen().generate(ast)
-    assert glsl_code.lstrip().startswith("#version 450 core")
+    assert glsl_code.lstrip().startswith("#version 330 core")
 
 
 def test_geometry_stage_entrypoint():
@@ -47690,6 +47832,86 @@ def test_glsl_cube_storage_image_access_rejects_indexed_writeonly_load():
 
     with pytest.raises(ValueError, match="requires read-capable storage image access"):
         GLSLCodeGen().generate(ast)
+
+
+GLSL_ES_STORAGE_IMAGE_SHADER = """
+shader GLSLESStorageImageAccess {{
+    compute {{
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer vec4* outp;
+        layout({image_format}) uniform image2D img;
+        void main() {{
+            uint i = gl_GlobalInvocationID.x;
+            {body}
+        }}
+    }}
+}}
+"""
+
+
+def glsl_es_storage_image_code(body, image_format="rgba32f", target_profile="gles"):
+    shader = GLSL_ES_STORAGE_IMAGE_SHADER.format(image_format=image_format, body=body)
+    return GLSLCodeGen(target_profile=target_profile).generate(
+        crosstl.translator.parse(shader)
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "qualifier"),
+    [
+        pytest.param("outp[i] = imageLoad(img, ivec2(0, 0));", "readonly", id="load"),
+        pytest.param(
+            "outp[i] = vec4(float(imageSize(img).x));", "readonly", id="size-query"
+        ),
+        pytest.param("imageStore(img, ivec2(0, 0), outp[i]);", "writeonly", id="store"),
+    ],
+)
+def test_glsl_es_storage_image_gets_the_access_qualifier_its_format_requires(
+    tmp_path, body, qualifier
+):
+    # GLSL ES 3.10 section 4.10: only r32f, r32i and r32ui images may be both read and written.
+    generated_code = glsl_es_storage_image_code(body)
+
+    assert re.search(
+        rf"layout\(rgba32f, [^)]*\)\) {qualifier} uniform image2D img;", generated_code
+    )
+    glslang = shutil.which("glslangValidator")
+    if glslang is None:
+        pytest.skip("glslangValidator is not installed")
+    shader_path = tmp_path / "image.comp"
+    shader_path.write_text(generated_code, encoding="utf-8")
+    result = subprocess.run(
+        [glslang, str(shader_path)], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+GLSL_ES_READ_WRITE_IMAGE_BODY = (
+    "vec4 v = imageLoad(img, ivec2(0, 0)); imageStore(img, ivec2(0, 0), v + outp[i]);"
+)
+
+
+def test_glsl_es_refuses_a_read_write_storage_image_of_another_format():
+    with pytest.raises(
+        ValueError, match="read-write access only to r32f, r32i and r32ui images"
+    ):
+        glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+
+
+def test_glsl_es_read_write_storage_image_keeps_a_single_channel_format_unqualified():
+    generated_code = glsl_es_storage_image_code(
+        GLSL_ES_READ_WRITE_IMAGE_BODY, image_format="r32f"
+    )
+
+    assert re.search(r"layout\(r32f, [^)]*\)\) uniform image2D img;", generated_code)
+
+
+def test_desktop_glsl_storage_image_is_left_without_an_access_qualifier():
+    generated_code = glsl_es_storage_image_code(
+        "outp[i] = imageLoad(img, ivec2(0, 0));", target_profile=None
+    )
+
+    assert re.search(r"layout\(rgba32f, [^)]*\)\) uniform image2D img;", generated_code)
 
 
 def test_glsl_multisample_storage_images_lower_load_store_and_atomics():

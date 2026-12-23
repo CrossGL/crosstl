@@ -389,7 +389,9 @@ def _array_constructor_constant(generator, expr):
     element_type = generator.map_crossgl_type(element_type_name)
     elements = []
     for argument in arguments:
-        element = generator.process_constant_expression(argument, element_type)
+        element = generator.process_constant_expression(
+            argument, element_type, array_element=True
+        )
         if element is None or not generator.is_constant_instruction(element):
             return None
         elements.append(element)
@@ -397,7 +399,9 @@ def _array_constructor_constant(generator, expr):
     return generator.register_composite_constant(array_type, elements)
 
 
-def spirv_folded_constant(generator, expr, target_type) -> object | None:
+def spirv_folded_constant(
+    generator, expr, target_type, *, array_element=False
+) -> object | None:
     """Return a constant id for a foldable initializer, or ``None``."""
     if not isinstance(expr, _EVALUATED_NODES):
         return None
@@ -407,9 +411,21 @@ def spirv_folded_constant(generator, expr, target_type) -> object | None:
     if _defers_to_constructor_path(generator, expr):
         return None
     if target_type is not None and spirv_matrix_shape(generator, target_type):
-        return _register_matrix(
-            generator, spirv_fold_constant(generator, expr), target_type
-        )
+        folded = spirv_fold_constant(generator, expr)
+        if (
+            array_element
+            and isinstance(folded, ScalarConstant)
+            and folded.kind in {
+                "int",
+                "uint",
+                "float",
+                "double",
+            }
+        ):
+            # The typed array constructor will promote this value to a diagonal matrix.
+            scalar_type = generator.register_primitive_type(folded.kind)
+            return generator.register_constant(_python_value(folded), scalar_type)
+        return _register_matrix(generator, folded, target_type)
     if target_type is not None and spirv_vector_shape(generator, target_type):
         return _register_vector(
             generator, spirv_fold_constant(generator, expr), target_type

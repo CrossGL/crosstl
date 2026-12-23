@@ -12,16 +12,20 @@ the rules of B's output row (:func:`.runner.run_output`): a typed diagnostic is 
 it, a placeholder comment, a lost anchor or a crash is wrong. Only B's tool is needed, because A's probe is text;
 whether A's own compiler accepts the probe is recorded in A's input row, so a feature that row leaves untested is
 untested in A's cells too (:func:`plan`). Where both ends lower to SPIR-V, :mod:`.execution` runs the native probe and
-the translation on the same runtime, and a translation that computes something else is wrong.
+the translation on the same runtime, and a translation that computes something else is wrong. Where only B does, as in
+Metal to HLSL, the translation of a language construct runs beside B's own probe of it (:func:`stand_in`).
 
 ``python -m tools.coverage run --pairs REPORT --backend B`` measures the cells into B that a merged report of every
 row defines, and ``merge`` adds them to the rows as the report's ``pairs``, made to agree with the rows measured
-beside them (:func:`reconcile`). CI measures cells only in its nightly run, so ``publish`` carries the last measured
-matrix into the reports of the runs between, with the commit it was measured at.
+beside them (:func:`reconcile`). CI measures cells in its nightly and manual runs only, so ``publish`` carries the
+last measured matrix into the reports of the runs between, with the commit it was measured at. GitHub starts the
+nightly run hours late, so a push to ``main`` that finds the published matrix older than :data:`MAX_AGE` starts a
+manual run (:func:`due`).
 """
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -37,9 +41,10 @@ from . import (
     spirv_input,
     validators,
 )
-from .model import PAIR, ROUND_TRIPS, Feature, Result, Score, Type
+from .model import MATRIX_AGE_HOURS, PAIR, ROUND_TRIPS, Feature, Result, Score, Type
 
 DIRECTION = PAIR
+MAX_AGE = datetime.timedelta(hours=MATRIX_AGE_HOURS)
 # The stages a target cannot hold a program of, and why. Every WebGL probe is a fragment shader because GLSL ES 3.00
 # has no compute stage (:class:`.languages.WebGL`), so another language's compute probe has no translation to it.
 _MISSING_STAGES = {"webgl": {"compute": "GLSL ES 3.00 has no compute stage"}}
@@ -49,6 +54,33 @@ _PROBE_STAGES = {"webgl": {"compute": "fragment"}}
 # How a dialect says that its language has no such type at all ("Metal has no double type", "WGSL has no int
 # matrices"), as opposed to having no probe for it yet.
 _ABSENT_TYPE = re.compile(r"\bhas no \S+ (type|matrices)\b")
+# The targets without storage buffers, and why. A function's or a method's probe (:func:`.probes.build`) reads its
+# arguments from storage buffers and writes its result to one in every source language, so its translation would be
+# refused for the buffers whatever it does with the function. A cell into such a target translates the source's
+# uniform-shaped probe instead (:mod:`.uniform_probes`), as the target's own probes are (:class:`.languages.WebGL`).
+_NO_STORAGE_BUFFERS = {
+    "webgl": (
+        "GLSL ES 3.00 has no storage buffers: its storage qualifiers have no buffer (section 4.3)"
+    )
+}
+# The modes a source's programs of a stage leave to the pipeline and a target states only in that stage's shader, by
+# source and stage, with those targets and why. A translation has nothing to take the modes from, whatever the probe.
+_PIPELINE_MODES = {
+    ("metal", "tessellation-evaluation"): (
+        frozenset({"glsl", "gles"}),
+        "Metal sets a patch's partitioning and winding on the render pipeline (MTLRenderPipelineDescriptor's "
+        "tessellationPartitionMode and tessellationOutputWindingOrder, pow2 and clockwise by default), while GLSL "
+        "states the spacing and the vertex order only in the evaluation shader's input layout, as equal, "
+        "fractional even or fractional odd spacing, with no pow2 spacing (GLSL 4.60 and GLSL ES 3.20, section "
+        "4.4.1.1)",
+    ),
+}
+
+
+# The constructs whose probe in a source language measures a layout of that language's own, so that another language's
+# probe computes something else: OpenCL C sizes a ``float3`` as 16 bytes, and its probes put a float after one at offset
+# 16 where every other language's has it at 12.
+_OWN_LAYOUT = {"opencl": frozenset({"struct-buffer-packing", "uniform-vector-packing"})}
 
 
 @dataclass(frozen=True, order=True)
@@ -139,11 +171,24 @@ def cells(backends: list[dict]) -> dict[tuple[str, str], list[Member]]:
     return matrix
 
 
-def choose_partner(candidates: list[Feature]) -> Feature:
-    """The feature of the target whose checks a cell's translation gets: one probed for the target language's usual
-    compiler target when there is one, so the translation is validated as a user's would be.
+def choose_partner(candidates: list[Feature], feature: Feature) -> Feature:
+    """The feature of the target whose checks a cell's translation of ``feature`` gets.
+
+    The target's feature of the same name comes first, as HLSL's InterlockedCompareExchangeFloatBitwise translates
+    to Slang's: the translation is validated for the compiler target the target's row probes that feature for, which
+    is Slang's fallback target when SPIR-V cannot express it, though another feature of the same meaning compiles
+    for SPIR-V. Otherwise the partner is one probed for the target language's usual compiler target when there is
+    one, so the translation is validated as a user's would be.
     """
-    return min(candidates, key=lambda f: (f.target != "", f.category, f.name))
+    return min(
+        candidates,
+        key=lambda f: (
+            (f.category, f.name) != (feature.category, feature.name),
+            f.target != "",
+            f.category,
+            f.name,
+        ),
+    )
 
 
 def outside(feature: Feature, target: str) -> str:
@@ -167,6 +212,42 @@ def outside(feature: Feature, target: str) -> str:
             if _ABSENT_TYPE.search(str(error)):
                 return str(error)
     return ""
+
+
+def unmeasurable(feature: Feature, source: str, target: str) -> str:
+    """Why translating ``source``'s native probe of ``feature`` to ``target`` would show nothing about the feature,
+    which the cell then leaves untested; empty when the translation shows something.
+
+    The source leaves to the pipeline what the target must state in the shader (:data:`_PIPELINE_MODES`), so a
+    translation has nothing to take it from. Unlike a stage the target lacks (:func:`outside`), the target has the
+    feature, so the cell keeps it, untested.
+    """
+    targets, reason = _PIPELINE_MODES.get((source, feature.stage), ((), ""))
+    return reason if target in targets else ""
+
+
+def uniform_shaped(feature: Feature, source: str, target: str) -> bool:
+    """Whether the cell translates ``source``'s uniform-shaped probe of ``feature`` (:mod:`.uniform_probes`) rather
+    than its native one: ``target`` has no storage buffers (:data:`_NO_STORAGE_BUFFERS`), and the feature is a
+    function or a method, whose probe reads and writes them."""
+    return (
+        target in _NO_STORAGE_BUFFERS
+        and source != target
+        and not constructs.is_construct(feature)
+    )
+
+
+def _shaped_rejection(feature: Feature, source: str, probe: probes.Probe) -> str:
+    """Why ``source``'s uniform-shaped probe of ``feature`` cannot stand in for its native one, which its input row
+    checks: its reference compiler is missing or rejects it. Empty when the compiler accepts it.
+    """
+    if not validators.available(source, feature.target):
+        tool = validators.missing(source, feature.target) or validators.TOOLS[source]
+        return f"{tool} is not installed to check the uniform-shaped {source} probe"
+    _, verdict = runner._native_verdict(feature, source, probe.source, probe.entry)
+    if verdict.accepted:
+        return ""
+    return f"the uniform-shaped {source} probe is rejected: {verdict.log}"
 
 
 def _untested_in_row(source: str, reason: str) -> str:
@@ -197,7 +278,8 @@ def plan(
     one a report from another commit names, is left out, and so is a feature whose probe runs in a stage the target
     lacks (:func:`outside`). A feature its source's input row leaves untested is untested in each of its cells too:
     the source's compiler rejects the probe, or the row could not check it, so translating the probe would show
-    nothing about CrossTL.
+    nothing about CrossTL. So is one whose translation to the target would show nothing for another reason
+    (:func:`unmeasurable`).
     """
     wanted, only = set(targets), set(names)
     listed: dict[str, dict[tuple[str, str], Feature]] = {}
@@ -230,6 +312,12 @@ def plan(
                     Result(feature, DIRECTION, "untested", detail, into=target)
                 )
                 continue
+            reason = unmeasurable(feature, source, target)
+            if reason:
+                measured.results.append(
+                    Result(feature, DIRECTION, "untested", reason, into=target)
+                )
+                continue
             candidates = [
                 partner
                 for partner in (lookup(target, named) for named in member.partners)
@@ -237,7 +325,7 @@ def plan(
             ]
             if candidates:
                 measured.jobs.append(
-                    (feature, DIRECTION, target, choose_partner(candidates))
+                    (feature, DIRECTION, target, choose_partner(candidates, feature))
                 )
     return measured
 
@@ -303,6 +391,29 @@ def reconcile(report: dict, previous: dict | None = None) -> dict:
     return {**report, "pairs": kept, "matrix": stamp}
 
 
+def due(
+    published: dict | None,
+    now: datetime.datetime,
+    max_age: datetime.timedelta = MAX_AGE,
+) -> bool:
+    """Whether a run should measure the matrix again: ``published``, the report the coverage branch carries, has no
+    cells, or has cells measured more than ``max_age`` before ``now``.
+
+    The age is that of the stamp :func:`reconcile` writes, falling back to the report's own date; a stamp without a
+    readable date counts as old, so that a matrix is never kept for want of one.
+    """
+    if not published or not published.get("pairs"):
+        return True
+    stamp = published.get("matrix") or {"date": published.get("date", "")}
+    try:
+        measured = datetime.datetime.fromisoformat(str(stamp.get("date", "")))
+    except ValueError:
+        return True
+    if measured.tzinfo is None:
+        measured = measured.replace(tzinfo=datetime.UTC)
+    return now - measured > max_age
+
+
 def _partner_rejection(
     feature: Feature, source: str, target: str, partner: Feature
 ) -> tuple[Feature, str]:
@@ -327,29 +438,91 @@ def _partner_rejection(
     return partner, "" if verdict.accepted else verdict.log
 
 
+def _fallback_target(feature: Feature, target: str, partner: Feature) -> str:
+    """``target``'s fallback compiler target (:data:`.runner.FALLBACK_TARGETS`) when the target's own probe of
+    ``partner`` with the types of ``feature``'s probe compiles only for it; empty otherwise.
+
+    The partner's probe can use other types than the source's: Slang's InterlockedCompareStoreFloatBitwise is
+    generic, its probe stores ints and compiles for SPIR-V, while an HLSL probe stores floats, which slangc compiles
+    only for HLSL. A translation the usual compiler target rejects is then validated for the fallback one, as the
+    target's row validates its own probe of that program (:func:`.runner._native_verdict`).
+    """
+    fallback = runner.FALLBACK_TARGETS.get(target, "")
+    if (
+        not fallback
+        or partner.target
+        or feature.signature is None
+        or target not in probes.DIALECTS
+        or not validators.available(target, fallback)
+    ):
+        return ""
+    same = replace(partner, signature=feature.signature)
+    try:
+        native = probes.build(same, target)
+    except probes.ProbeError:
+        return ""
+    probed, verdict = runner._native_verdict(same, target, native.source, native.entry)
+    return fallback if verdict.accepted and probed.target == fallback else ""
+
+
+def stand_in(feature: Feature, source: str, target: str, partner: Feature) -> str:
+    """``target``'s own probe of the construct ``feature``, which stands in for ``source``'s native one where no runtime
+    runs that (:func:`.execution.stands_in`); empty when there is none.
+
+    A construct's probes compute the same results in every language, apart from those in :data:`_OWN_LAYOUT`, so the
+    translation of ``source``'s probe must compute what this one does.
+    """
+    if (
+        not execution.stands_in(source, target)
+        or not constructs.is_construct(feature)
+        or partner.name != feature.name
+        or feature.name in _OWN_LAYOUT.get(source, ())
+    ):
+        return ""
+    try:
+        if target == "spirv":
+            return spirv_input.build(partner).source
+        return probes.build(partner, target).source
+    except probes.ProbeError:
+        return ""
+
+
 def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Result:
     """Translate ``feature``'s native probe in ``source`` straight to ``target`` and classify the translation.
 
-    ``partner`` is the feature of ``target``'s row with the same semantic key (:func:`choose_partner`): the translation is
-    validated for its compiler target and must keep its anchors. When ``target``'s compiler rejects its own probe of
-    ``partner``, the target lacks the feature and the translation is untested, as the partner is in the target's
-    output row. A supported translation that :func:`.execution.runs_pair` can run with its native probe carries both
-    in ``sources``, for :mod:`.execution` to compare.
+    ``partner`` is the feature of ``target``'s row with the same semantic key (:func:`choose_partner`): the translation
+    is validated for its compiler target and must keep its anchors. When ``target``'s compiler rejects its own probe of
+    ``partner``, the target lacks the feature and the translation is untested, as the partner is in the target's output
+    row. A supported translation that :func:`.execution.runs_pair` can run with its native probe, or with the one that
+    stands in for it (:func:`stand_in`), carries both in ``sources``, for :mod:`.execution` to compare. Into a target
+    without storage buffers the probe is uniform-shaped (:func:`uniform_shaped`), and the source's compiler must accept
+    it, as the source's input row checks the native one.
     """
 
     def result(outcome: str, detail: str = "") -> Result:
         tool = validators.TOOLS[target] if outcome in ("supported", "wrong") else ""
         return Result(feature, DIRECTION, outcome, detail, tool, into=target)
 
+    uniforms = uniform_shaped(feature, source, target)
     try:
         if source == "spirv":
-            probe = spirv_input.build(feature)
+            probe = spirv_input.build(feature, uniforms=uniforms)
         else:
-            probe = probes.build(feature, source)
+            probe = probes.build(feature, source, uniforms=uniforms)
     except probes.ProbeError as error:
+        if uniforms:
+            return result(
+                "untested",
+                f"the {source} probe reads and writes storage buffers, and "
+                f"{_NO_STORAGE_BUFFERS[target]}; {error}",
+            )
         return result("untested", str(error))
     folder = f"to-{target}"
     runner._keep(feature, folder, source, "probe" + probe.suffix, probe.source)
+    if uniforms:
+        rejected = _shaped_rejection(feature, source, probe)
+        if rejected:
+            return result("untested", rejected)
     partner, rejected = _partner_rejection(feature, source, target, partner)
     if rejected:
         return result("untested", f"the target's own probe is rejected: {rejected}")
@@ -377,6 +550,11 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         return result("untested", f"{tool} is not installed")
     verdict = runner._validated(target, translated, stage, "", partner.target)
     if not verdict.accepted:
+        fallback = _fallback_target(feature, target, partner)
+        if fallback:
+            partner = replace(partner, target=fallback)
+            verdict = runner._validated(target, translated, stage, "", fallback)
+    if not verdict.accepted:
         return result("wrong", verdict.log)
     comment = placeholders.placeholder(translated)
     if comment:
@@ -388,6 +566,13 @@ def run_pair(feature: Feature, source: str, target: str, partner: Feature) -> Re
         ignored = spirv_input.ignores_nan(partner, translated)
         if ignored:
             return result("wrong", ignored)
-    if stage == "compute" and execution.runs_pair(source, target):
+    if stage != "compute":
+        return result("supported")
+    if execution.runs_pair(source, target):
         return replace(result("supported"), sources=(probe.source, translated))
+    native = stand_in(feature, source, target, partner)
+    if native:
+        return replace(
+            result("supported"), sources=(native, translated), reference=target
+        )
     return result("supported")

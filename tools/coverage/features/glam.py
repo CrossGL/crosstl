@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..model import Feature, Param, Signature, Type
+from ..rust_spellings import PI, acos_approx, any_orthonormal, axis_angle
 from . import rust
 
 # Each family's types in the order a method takes the first that has it.
@@ -90,6 +91,11 @@ def _each_column(size: int, template: str, joiner: str = " && ") -> str:
     return joiner.join(template.replace("#", str(n)) for n in range(size))
 
 
+def _per_element(vector: str, template: str) -> str:
+    """A CrossGL ``vector`` of ``template`` for each element name ``#`` of a three-element vector."""
+    return f"{vector}({', '.join(template.replace('#', c) for c in 'xyz')})"
+
+
 def _rotation(quat: str) -> list[str]:
     """The three columns of the rotation the quaternion ``quat`` makes, as glam's ``quat_to_axes`` computes them."""
     x, y, z, w = (f"{quat}.{c}" for c in "xyzw")
@@ -136,6 +142,151 @@ _ROTATED = _rotation("{1}")
 _ROTATED_FIRST = _rotation("{0}")
 _INVERSE_FINITE = _each_column(4, "all(isfinite(inverse({0})[#]))")
 
+# glam's quaternion thresholds (src/f32/scalar/quat.rs) as the shortest decimals that round to them: slerp's
+# 1 - f32::EPSILON and from_rotation_arc's 1 - 2 * f32::EPSILON.
+_DOT_THRESHOLD = "0.99999988"
+_ARC_THRESHOLD = "0.99999976"
+
+
+def _lerp_impl(start: str, end: str, s: str) -> str:
+    """glam's ``Quat::lerp_impl``: the normalized linear interpolation."""
+    return f"normalize({start} * (1.0 - {s}) + {end} * {s})"
+
+
+def _slerp_impl(start: str, end: str, cosine: str, s: str) -> str:
+    """glam's ``Quat::slerp_impl``: the quaternions weighted by the sines of the partial angles, over the sine of the
+    whole angle, which glam's approximate arc cosine gives."""
+    theta = acos_approx(cosine)
+    return (
+        f"(({start} * sin({theta} * (1.0 - {s}))) + ({end} * sin({theta} * {s}))) "
+        f"* (1.0 / sin({theta}))"
+    )
+
+
+def _slerp(start: str, end: str, s: str) -> str:
+    """glam's ``Quat::slerp``: towards the end or its negation, whichever is nearer, and linearly where the cosine
+    is too near 1 to divide by the sine. The cosine is used only through its magnitude and comparisons, where
+    ``|dot|`` is the ``-dot`` glam takes for a negative one."""
+    dot = f"dot({start}, {end})"
+    nearer = f"({dot} < 0.0 ? -{end} : {end})"
+    cosine = f"abs({dot})"
+    return (
+        f"({cosine} > {_DOT_THRESHOLD} ? {_lerp_impl(start, nearer, s)} "
+        f": {_slerp_impl(start, nearer, cosine, s)})"
+    )
+
+
+def _slerp_long(start: str, end: str, s: str) -> str:
+    """glam's ``Quat::slerp_long``: ``slerp`` without the turn towards the nearer end."""
+    dot = f"dot({start}, {end})"
+    return (
+        f"(abs({dot}) > {_DOT_THRESHOLD} ? {_lerp_impl(start, end, s)} "
+        f": {_slerp_impl(start, end, dot, s)})"
+    )
+
+
+def _rotate_towards(start: str, end: str, max_angle: str) -> str:
+    """glam's ``Quat::rotate_towards``: the end itself within 1e-4 radians, and otherwise ``slerp`` by the maximum
+    angle's fraction of the angle between them, clamped to [-1, 1]."""
+    angle = f"({acos_approx(f'abs(dot({start}, {end}))')} * 2.0)"
+    fraction = f"clamp({max_angle} / {angle}, -1.0, 1.0)"
+    return f"({angle} <= 0.0001 ? {end} : {_slerp(start, end, fraction)})"
+
+
+def _from_rotation_arc(start: str, end: str) -> str:
+    """glam's ``Quat::from_rotation_arc``: the identity for parallel vectors, a half turn about
+    ``any_orthonormal_vector`` for opposite ones, and otherwise the normalized ``(cross, 1 + dot)``.
+    """
+    dot = f"dot({start}, {end})"
+    xyz, w = axis_angle(any_orthonormal(start), PI)
+    return (
+        f"({dot} > {_ARC_THRESHOLD} ? vec4(0.0, 0.0, 0.0, 1.0) "
+        f": ({dot} < -{_ARC_THRESHOLD} ? vec4({xyz}, {w}) "
+        f": normalize(vec4(cross({start}, {end}), 1.0 + {dot}))))"
+    )
+
+
+def _from_rotation_arc_2d(start: str, end: str) -> str:
+    """glam's ``Quat::from_rotation_arc_2d``: a rotation about z, from the z of the cross product and ``1 + dot``
+    divided by their length."""
+    dot = f"dot({start}, {end})"
+    z = f"({start}.x * {end}.y - {end}.x * {start}.y)"
+    w = f"(1.0 + {dot})"
+    recip = f"(1.0 / sqrt({z} * {z} + {w} * {w}))"
+    return (
+        f"({dot} > {_ARC_THRESHOLD} ? vec4(0.0, 0.0, 0.0, 1.0) "
+        f": ({dot} < -{_ARC_THRESHOLD} ? vec4(0.0, 0.0, 1.0, 0.0) "
+        f": vec4(0.0, 0.0, {z} * {recip}, {w} * {recip})))"
+    )
+
+
+def _from_rotation_axes(x: str, y: str, z: str) -> str:
+    """glam's ``Quat::from_rotation_axes``, DirectXMath's ``XMQuaternionRotationMatrix``: the largest of the four
+    components comes from the square root of four times its square, and the others from sums and differences of
+    the off-diagonal elements scaled by its reciprocal."""
+    m = {
+        f"{c}{r}": f"{axis}.{e}"
+        for c, axis in enumerate((x, y, z))
+        for r, e in enumerate("xyz")
+    }
+    dif10, sum10 = f"({m['11']} - {m['00']})", f"({m['11']} + {m['00']})"
+    omm22, opm22 = f"(1.0 - {m['22']})", f"(1.0 + {m['22']})"
+
+    def scaled(square: str, parts: list[str]) -> str:
+        inverse = f"(0.5 / sqrt({square}))"
+        return "vec4(" + ", ".join(f"{part} * {inverse}" for part in parts) + ")"
+
+    def summed(a: str, b: str, operator: str) -> str:
+        return f"({m[a]} {operator} {m[b]})"
+
+    four_x, four_y = f"({omm22} - {dif10})", f"({omm22} + {dif10})"
+    four_z, four_w = f"({opm22} - {sum10})", f"({opm22} + {sum10})"
+    x_largest = scaled(
+        four_x,
+        [
+            four_x,
+            summed("01", "10", "+"),
+            summed("02", "20", "+"),
+            summed("12", "21", "-"),
+        ],
+    )
+    y_largest = scaled(
+        four_y,
+        [
+            summed("01", "10", "+"),
+            four_y,
+            summed("12", "21", "+"),
+            summed("20", "02", "-"),
+        ],
+    )
+    z_largest = scaled(
+        four_z,
+        [
+            summed("02", "20", "+"),
+            summed("12", "21", "+"),
+            four_z,
+            summed("01", "10", "-"),
+        ],
+    )
+    w_largest = scaled(
+        four_w,
+        [
+            summed("12", "21", "-"),
+            summed("20", "02", "-"),
+            summed("01", "10", "-"),
+            four_w,
+        ],
+    )
+    return (
+        f"({m['22']} <= 0.0 ? ({dif10} <= 0.0 ? {x_largest} : {y_largest}) "
+        f": ({sum10} <= 0.0 ? {z_largest} : {w_largest}))"
+    )
+
+
+_COLUMNS = ("{0}[0]", "{0}[1]", "{0}[2]")
+_MAT3 = (Param(Type("float", (3, 3))),)
+_SCALED_AXIS_LENGTH = "length({0}.xyz)"
+
 # CrossGL spellings, as the operations glam computes each method with. Each value is a CrossGL name or expression, or
 # the expression and the CrossGL operands it takes when they differ from the method's own, as for an array argument.
 SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
@@ -178,6 +329,17 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     "UVec3::wrapping_add_signed": "({0} + uvec3({1}))",
     "IVec3::saturating_add": "addsat",
     "IVec3::saturating_sub": "subsat",
+    # u32's saturating addition of an i32, per element, with the bound compared in wrapping unsigned arithmetic;
+    # i32's saturating_div saturates only i32::MIN / -1 and, like Rust's division, traps on a zero divisor.
+    "UVec3::saturating_add_signed": _per_element(
+        "uvec3",
+        "({1}.# >= 0 ? ({0}.# > 4294967295u - uint({1}.#) ? 4294967295u : {0}.# + uint({1}.#)) "
+        ": ({0}.# < uint(-{1}.#) ? 0u : {0}.# - uint(-{1}.#)))",
+    ),
+    "IVec3::saturating_div": _per_element(
+        "ivec3",
+        "({0}.# == -2147483647 - 1 && {1}.# == -1 ? 2147483647 : {0}.# / {1}.#)",
+    ),
     "IVec3::manhattan_distance": (
         "(absdiff({0}.x, {1}.x) + absdiff({0}.y, {1}.y) + absdiff({0}.z, {1}.z))"
     ),
@@ -394,6 +556,29 @@ SPELLINGS: dict[str, str | tuple[str, tuple[Param, ...]]] = {
     ),
     "Quat::as_dquat": "dvec4",
     "DQuat::as_quat": "vec4",
+    # glam's angles, interpolations and rotations between vectors and from rotation matrices, with its approximate
+    # arc cosine (the helpers above). An affine transform's rotation is its matrix3, the probe's matrix operand.
+    "Quat::angle_between": f"({acos_approx('abs(dot({0}, {1}))')} * 2.0)",
+    "Quat::is_near_identity": "(abs({0}.w) > 0.999999)",
+    "Quat::to_scaled_axis": (
+        f"({_SCALED_AXIS_LENGTH} >= 0.00000001 ? {{0}}.xyz / {_SCALED_AXIS_LENGTH} "
+        f"* (2.0 * atan({_SCALED_AXIS_LENGTH}, {{0}}.w)) : vec3(0.0))"
+    ),
+    "Quat::slerp": _slerp("{0}", "{1}", "{2}"),
+    "Quat::slerp_long": _slerp_long("{0}", "{1}", "{2}"),
+    "Quat::rotate_towards": _rotate_towards("{0}", "{1}", "{2}"),
+    "Quat::from_rotation_arc": _from_rotation_arc("{0}", "{1}"),
+    "Quat::from_rotation_arc_colinear": (
+        f"(dot({{0}}, {{1}}) < 0.0 ? {_from_rotation_arc('{0}', '-{1}')} "
+        f": {_from_rotation_arc('{0}', '{1}')})"
+    ),
+    "Quat::from_rotation_arc_2d": _from_rotation_arc_2d("{0}", "{1}"),
+    "Quat::from_rotation_axes": _from_rotation_axes("{0}", "{1}", "{2}"),
+    "Quat::from_mat3": _from_rotation_axes(*_COLUMNS),
+    "Quat::from_mat3a": _from_rotation_axes(*_COLUMNS),
+    "Quat::from_mat4": _from_rotation_axes(*(f"{column}.xyz" for column in _COLUMNS)),
+    "Quat::from_affine3": (_from_rotation_axes(*_COLUMNS), _MAT3),
+    "Quat::from_affine3a": (_from_rotation_axes(*_COLUMNS), _MAT3),
 }
 # Methods with no CrossGL spelling, and why.
 _OPTIONAL = "no CrossGL function returns an optional value"

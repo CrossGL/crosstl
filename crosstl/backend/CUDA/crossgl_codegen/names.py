@@ -91,6 +91,13 @@ class CudaImportNameMixin:
         if len(self.identifier_name_scopes) > 1:
             self.identifier_name_scopes.pop()
 
+    def register_enumerator_name(self, name, output_name):
+        if not self.is_simple_identifier(name):
+            return
+        if not self.identifier_name_scopes:
+            self.identifier_name_scopes.append({})
+        self.identifier_name_scopes[-1][name] = output_name
+
     def register_identifier_name(self, name):
         if not self.is_simple_identifier(name):
             return name
@@ -234,6 +241,19 @@ class CudaImportNameMixin:
             for struct in getattr(node, "structs", []) or []
             if hasattr(struct, "name")
         }
+
+    def collect_cuda_record_definitions(self, node):
+        """Map each record's CrossGL name to its definition; a name two records share maps to neither."""
+        definitions, shared = {}, set()
+        for struct in getattr(node, "structs", []) or []:
+            name = getattr(struct, "name", None)
+            if not name or not getattr(struct, "members", None):
+                continue
+            key = self.convert_cuda_record_name_to_crossgl(name)
+            if key in definitions:
+                shared.add(key)
+            definitions[key] = struct
+        return {key: struct for key, struct in definitions.items() if key not in shared}
 
     def convert_cuda_function_name_to_crossgl(self, name):
         operator_name = self.convert_cuda_operator_function_name_to_crossgl(name)

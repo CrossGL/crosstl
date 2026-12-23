@@ -405,7 +405,9 @@ def hlsl_profile(stage: str, target: str = "") -> str:
 # (crosstl/translator/codegen/host_workgroup_size_ids.py). Such a translation is compiled as its host compiles it,
 # with a size of one in each dimension, as the conformance harness does (tests/conformance/validators.py).
 HOST_WORKGROUP_SIZE = "1"
-
+_HOST_WORKGROUP_OVERRIDE = re.compile(
+    r"@id\((\d+)\)\s*override\s+crossgl_workgroup_size_[xyz]\s*:\s*u32\s*;"
+)
 
 _GLSL_VERSION_LINE = re.compile(r"^[ \t]*#[ \t]*version\b[^\n]*\n", re.M)
 
@@ -426,6 +428,19 @@ def host_workgroup_defines(source: str) -> list[str]:
         argument
         for macro in _host_workgroup_macros(source)
         for argument in ("-D", f"{macro}={HOST_WORKGROUP_SIZE}")
+    ]
+
+
+def host_workgroup_overrides(source: str) -> list[str]:
+    """naga's arguments that size a WGSL translation whose host chooses its workgroup size, or none for any other.
+
+    WGSL declares the size as override constants without a value
+    (crosstl/translator/codegen/wgsl_specialized_workgroup_size.py), and naga names a constant by its ``@id``.
+    """
+    return [
+        argument
+        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
+        for argument in ("--override", f"{found[1]}={HOST_WORKGROUP_SIZE}")
     ]
 
 
@@ -527,14 +542,39 @@ def _glsl(name: str, source: str, stage: str, target: str, scratch: str) -> Verd
     return run([*command("glslangValidator"), *environment, name], scratch)
 
 
+# The function a ``[shader("...")]`` attribute marks, past any other attributes before its return type.
+_SLANG_ATTRIBUTED_ENTRY = re.compile(
+    r"\[shader\(\s*\"(?P<kind>\w+)\"\s*\)\]\s*(?:\[[^\]]*\]\s*)*[\w<>:, ]*?\b(?P<name>\w+)\s*\("
+)
+# The other ``[shader(...)]`` kinds slangc accepts for a stage.
+_SLANG_STAGE_KINDS = {"fragment": ("pixel",)}
+
+
+def slang_entry(source: str, stage: str = "") -> str:
+    """The entry point of a Slang shader: the function a ``[shader(...)]`` attribute marks for ``stage``, else the
+    first function such an attribute marks, or ``main``.
+
+    A translation keeps every stage of its source, so the translation of a domain probe, which declares its hull
+    stage first, marks ``hull_main`` ahead of the domain entry ``main``."""
+    entries = list(_SLANG_ATTRIBUTED_ENTRY.finditer(source))
+    kinds = {stage, SLANG_STAGES.get(stage, stage), *_SLANG_STAGE_KINDS.get(stage, ())}
+    for match in entries:
+        if match["kind"] in kinds:
+            return match["name"]
+    return entries[0]["name"] if entries else "main"
+
+
 def _slang(
     name: str, source: str, stage: str, entry: str, target: str, scratch: str
 ) -> Verdict:
-    # A ``[shader(...)]`` attribute names the entry point and its stage; without one, slangc is told both. For a
-    # source target the output must follow the entry point it holds.
+    # A ``[shader(...)]`` attribute names the entry point and its stage; without one, slangc is told both. A
+    # compiler target other than the usual one needs the entry named even so, and a translation keeps the entry
+    # name of its source (a Metal probe's ``probe``), so the attributed function is the entry. For a source target
+    # the output must follow the entry point it holds.
     attributed = "[shader(" in source
+    entry = entry or slang_entry(source, stage)
     entry_point = [
-        *(["-entry", entry or "main"] if target or not attributed else []),
+        *(["-entry", entry] if target or not attributed else []),
         *([] if attributed else ["-stage", SLANG_STAGES.get(stage, stage)]),
     ]
     output = f"probe{SUFFIX[target]}" if target in SLANG_SOURCE_TARGETS else "probe.spv"
@@ -563,7 +603,8 @@ def _slang(
     dropped = _UNSUPPORTED_IN_HLSL.search(generated)
     if dropped:
         return Verdict(False, f"error: slangc emits {dropped.group(0)}")
-    return _dxc(output, generated, stage, "", scratch)
+    # slangc keeps the entry point's name.
+    return _dxc(output, generated, stage, entry, scratch)
 
 
 def spirv_environment(assemblies: list[str]) -> str:

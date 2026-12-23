@@ -1241,15 +1241,15 @@ def test_metal_reconstructs_retained_source_union_layout_and_compiles():
         ),
         (
             """
-            @union_layout(4, 4, little_endian, directx)
-            struct ForeignAbi {
-                @union_member_layout(0, 4, 4) uint word;
+            @union_layout(12, 4, little_endian, directx)
+            struct ForeignLayout {
+                @union_member_layout(0, 12, 4) vec3 value;
             }
             """,
-            "source-abi-unsupported",
+            "member-layout-mismatch",
         ),
     ],
-    ids=["missing-member", "nonzero-offset", "foreign-abi"],
+    ids=["missing-member", "nonzero-offset", "foreign-layout"],
 )
 def test_metal_retained_union_layout_rejects_ambiguous_contracts(declaration, reason):
     shader = f"shader InvalidMetalUnion {{ {declaration} }}"
@@ -16820,7 +16820,8 @@ def test_metal_hlsl_system_value_outputs_lower_to_msl_attributes():
         ("fragment", "vec3", "gl_FragCoord", "position", "float4"),
         ("fragment", "vec3", "gl_PointCoord", "point_coord", "float2"),
         ("fragment", "float", "gl_SampleID", "sample_id", "uint"),
-        ("fragment", "int", "gl_SampleMaskIn", "sample_mask", "uint"),
+        # GLSL's int mask is accepted (test_metal_sample_mask_input.py); a float is not.
+        ("fragment", "float", "gl_SampleMaskIn", "sample_mask", "uint"),
     ],
 )
 def test_graphics_builtin_parameter_types_are_validated(
@@ -18616,8 +18617,12 @@ def test_metal_array_member_semantics():
     ast = crosstl.translator.parse(code)
     generated_code = MetalCodeGen().generate(ast)
 
-    assert "float weights[4] [[attribute(5)]];" in generated_code
-    assert "float3 colors[2] [[attribute(13)]];" in generated_code
+    # VertexData is no entry's [[stage_in]], so its members keep their vertex attribute indices, except the
+    # arrays: Metal rejects [[attribute(n)]] on an array type ("'attribute' attribute cannot be applied to types"
+    # after the extent, "type 'float[4]' is not valid for attribute 'attribute'" before it).
+    assert "float weights[4];" in generated_code
+    assert "float3 colors[2];" in generated_code
+    assert "] [[attribute(" not in generated_code
     assert "float4 indexedColor [[attribute(13)]];" in generated_code
 
 

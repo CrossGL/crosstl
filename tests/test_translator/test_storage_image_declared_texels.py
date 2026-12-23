@@ -170,8 +170,10 @@ def test_slang_typed_uavs_import_their_format_or_texel_type(tmp_path):
     for declaration in (
         "image2D colors @format(rgba8);",
         "uimage2D counters @format(r32ui);",
-        "image2D pairs @format(unknown) @texel(snorm, vec2);",
-        "iimage2DArray layers @format(unknown) @texel(ivec2);",
+        # slangc gives a format-less typed UAV the format of its element type
+        # (OpTypeImage ... Rg8Snorm and Rg32i in its SPIR-V).
+        "image2D pairs @format(rg8_snorm);",
+        "iimage2DArray layers @format(rg32i);",
         "image2D plain @format(unknown);",
     ):
         assert declaration in crossgl, crossgl

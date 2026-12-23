@@ -23,6 +23,7 @@ from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
+from crosstl.translator.semantics import DeviceVariableUnsupportedError
 
 
 def parse_crossgl_from_opencl(source):
@@ -68,6 +69,50 @@ def test_opencl_kernel_codegen_reparses_and_lowers_builtin_ids():
     assert "@group(0) @binding(0) var<storage, read_write> out: array<f32>" in crossgl
     assert "var gid: u32 = gl_GlobalInvocationID.x;" in crossgl
     assert "var lid: u32 = gl_LocalInvocationID.x;" in crossgl
+
+
+DEVICE_GLOBAL_KERNEL = """
+__global float acc[64] = {1.0f, 2.0f, 4.0f};
+kernel void probe(global float *outp) {
+    uint i = get_global_id(0);
+    acc[i & 63] = acc[i & 63] * 2.0f;
+    outp[i] = acc[i & 63];
+}
+"""
+
+
+def test_opencl_program_scope_global_keeps_device_memory():
+    _cgl_ast, crossgl = parse_crossgl_from_opencl(DEVICE_GLOBAL_KERNEL)
+
+    assert "var<device> acc: array<f32, 64> = {1.0f, 2.0f, 4.0f};" in crossgl
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_opencl_program_scope_global_is_a_device_variable_in_cuda_and_hip(
+    tmp_path, target
+):
+    source = tmp_path / "probe.cl"
+    source.write_text(DEVICE_GLOBAL_KERNEL)
+
+    code = crosstl.translate(str(source), backend=target)
+
+    assert "__device__ float acc[64] = {1.0f, 2.0f, 4.0f};" in code
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["directx", "metal", "opengl", "wgsl", "vulkan", "slang", "rust", "mojo"],
+)
+def test_opencl_program_scope_global_is_refused_without_device_variables(
+    tmp_path, target
+):
+    # One acc is shared by every work-item; these targets would give each
+    # invocation its own copy, so the device-variable check refuses it.
+    source = tmp_path / "probe.cl"
+    source.write_text(DEVICE_GLOBAL_KERNEL)
+
+    with pytest.raises(DeviceVariableUnsupportedError, match="'acc'"):
+        crosstl.translate(str(source), backend=target)
 
 
 def test_opencl_explicit_atomics_drop_memory_order_and_scope():
@@ -473,11 +518,11 @@ def test_opencl_reduce_helpers_report_structured_target_contracts():
         "work_group_reduce_op(val: i32) -> i32",
         "sub_group_reduce_op(val: i32) -> i32",
     }
-    assert {
-        contract["signature"]
+    # A helper's pointer parameter is no contract of its own: the generators lower it or refuse it themselves.
+    assert not any(
+        contract["code"] == "opencl.target.pointer-helper-parameter"
         for contract in contracts
-        if contract["code"] == "opencl.target.pointer-helper-parameter"
-    } == {"read_local(shared_: ptr<i32>)"}
+    )
     assert {
         contract["signature"]
         for contract in contracts
@@ -666,7 +711,7 @@ def test_opencv_anonymous_enum_and_constant_array_codegen_reparse():
 
     assert "enum  {" not in crossgl
     assert "const i32 hsv_shift = 12;" in crossgl
-    assert "sector_data: array<array<i32, 3>>" in crossgl
+    assert "sector_data: array<array<i32, 3>, 2>" in crossgl
 
 
 CONSTANT_TABLE_KERNEL_SOURCE = """
@@ -1765,12 +1810,13 @@ def test_opencl_function_parameter_qualifier_split_across_lines():
         (
             "__global const float*",
             "restrict in",
-            "@group(0) @binding(0) var<storage, read> in_: array<f32>",
+            "@restrict @group(0) @binding(0) var<storage, read> in_: array<f32>",
         ),
+        # ``float* restrict const``: a constant restrict address of writable memory.
         (
             "__global float* restrict",
             "const in",
-            "@group(0) @binding(0) var<storage, read> in_: array<f32>",
+            "@restrict @group(0) @binding(0) var<storage, read_write> in_: array<f32>",
         ),
     ],
 )

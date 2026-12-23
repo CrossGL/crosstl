@@ -61,8 +61,10 @@ from .scoped_atomics import import_scoped_atomic_call
 from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
+from .std140_element_strides import std140_stride_is_std430_stride
 from .subgroup_import import import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
+from .view_index_import import import_view_index
 
 try:
     from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
@@ -1029,6 +1031,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             array_sizes = getattr(member, "array_sizes", None)
             if array_sizes is not None and list(array_sizes) != [None]:
                 return None
+            if "std140" in self.ssbo_block_layout_names(
+                var
+            ) and not std140_stride_is_std430_stride(member.vtype):
+                return None
             return member
 
         if getattr(var, "is_array", False):
@@ -1555,13 +1561,17 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return bool(return_type and str(return_type) != "void")
 
     def fragment_uses_direct_output_declarations(
-        self, fragment_writes_depth=False, fragment_writes_sample_mask=False
+        self, fragment_writes_builtin_output=False
     ):
+        """Whether the fragment entry keeps its colour outputs as declarations instead of returning one.
+
+        ``fragment_writes_builtin_output`` says whether ``main`` writes depth, the sample mask or the stencil
+        reference; those stay stage-level writes, so the colour outputs must stay stage-level too.
+        """
         return self.shader_type == "fragment" and (
             len(self.outputs) > 1
             or any(getattr(output, "is_array", False) for output in self.outputs)
-            or fragment_writes_depth
-            or fragment_writes_sample_mask
+            or fragment_writes_builtin_output
         )
 
     def main_writes_name(self, node, name, shader_type=None):
@@ -2951,6 +2961,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             ssbo_member = self.anonymous_ssbo_member_reference(node.name)
             if ssbo_member is not None:
                 return ssbo_member
+            view_index = import_view_index(node.name)
+            if view_index is not None:
+                return view_index
             return node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)
@@ -3129,7 +3142,10 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             name == "atan"
             and len(args) == 2
             and (name, len(args)) not in self.user_function_arities
+            and any(user == "atan" for user, _ in self.user_function_arities)
         ):
+            # CrossGL spells GLSL's atan(y, x) the same way; atan2 is Metal's.
+            # Keep atan2 only where a program function named atan would claim it.
             return "atan2"
         return self.function_map.get(name, self.format_function_name(name))
 

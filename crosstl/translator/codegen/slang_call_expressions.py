@@ -1,7 +1,11 @@
 """Slang rendering of CrossGL function-call expressions."""
 
 from ..ast import (
+    AssignmentNode,
+    BinaryOpNode,
+    FunctionCallNode,
     MemberAccessNode,
+    UnaryOpNode,
 )
 from .enum_utils import (
     generate_enum_constructor_call,
@@ -10,14 +14,22 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
+from .slang_binary64_math import slang_binary64_math_refusal
 from .slang_buffer_lengths import (
     slang_glsl_buffer_block_length,
     slang_structured_buffer_length,
 )
+from .slang_buffer_out_arguments import slang_buffer_out_argument_refusal
 from .slang_core_functions import generate_slang_core_function_call
 from .slang_shader_clocks import generate_slang_shader_clock_call
+from .slang_value_calls import (
+    generate_slang_double_word_call,
+    generate_slang_sincos_call,
+    slang_empty_value_constructor,
+)
 from .slang_value_resizes import slang_resize_constructor
 from .slang_wave_shuffles import (
     as_type_target,
@@ -63,6 +75,54 @@ class SlangCallExpressionMixin:
             callee = func_expr
         else:
             callee = self.generate_expression(func_expr)
+        if (
+            callee == "select"
+            and callee not in self.user_function_names
+            and len(node.args) == 3
+            and all(
+                self.is_matrix_value_type(self.expression_result_type(argument))
+                for argument in node.args[:2]
+            )
+        ):
+            false_value, true_value, condition = node.args
+            condition_is_matrix_comparison = (
+                isinstance(condition, BinaryOpNode)
+                and str(getattr(condition, "op", getattr(condition, "operator", "")))
+                in {"<", ">", "<=", ">=", "==", "!="}
+                and any(
+                    self.is_matrix_value_type(self.expression_result_type(operand))
+                    for operand in (condition.left, condition.right)
+                )
+            )
+            if (
+                self.convert_type(self.expression_result_type(condition)) != "bool"
+                or condition_is_matrix_comparison
+            ):
+                return self.refuse_lowering(
+                    "matrix select condition must be a scalar bool",
+                    self.generate_expression(false_value),
+                )
+            if any(
+                any(
+                    isinstance(item, (FunctionCallNode, AssignmentNode))
+                    or (
+                        isinstance(item, UnaryOpNode)
+                        and str(getattr(item, "op", "")) in {"++", "--"}
+                    )
+                    for item in self.walk_ast(value)
+                )
+                for value in (false_value, true_value)
+            ):
+                return self.refuse_lowering(
+                    "matrix select evaluates both value arguments, but a "
+                    "conditional expression would skip one side-effecting argument",
+                    self.generate_expression(false_value),
+                )
+            return (
+                f"({self.generate_expression(condition)} ? "
+                f"{self.generate_expression(true_value)} : "
+                f"{self.generate_expression(false_value)})"
+            )
         numeric_trait_call = generate_numeric_trait_method_call(
             self,
             func_expr,
@@ -74,7 +134,10 @@ class SlangCallExpressionMixin:
         if static_generic_call is not None:
             return static_generic_call
         specialized_callee = generic_function_call_name(self, callee, node.args)
+        user_call_args = node.args
         if specialized_callee is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            user_call_args = generic_function_value_arguments(self, callee, node.args)
             callee = specialized_callee
         else:
             reject_unresolved_generic_function_call(self, callee, "Slang")
@@ -142,6 +205,17 @@ class SlangCallExpressionMixin:
                 for argument in (condition, true_value, false_value)
             )
             return f"select({args})"
+        if callee == "sincos" and callee not in self.user_function_names:
+            sincos_call = generate_slang_sincos_call(self, node.args)
+            if sincos_call is not None:
+                return sincos_call
+        if isinstance(callee, str) and callee not in self.user_function_names:
+            double_word_call = generate_slang_double_word_call(self, callee, node.args)
+            if double_word_call is not None:
+                return double_word_call
+            binary64_refusal = slang_binary64_math_refusal(self, callee, node.args)
+            if binary64_refusal is not None:
+                return binary64_refusal
         if callee == "inverse" and callee not in self.user_function_names:
             if len(node.args) != 1:
                 fallback_type = self.current_expression_expected_type or "float"
@@ -178,7 +252,10 @@ class SlangCallExpressionMixin:
             return f"{self.convert_type(callee)}({args})"
         bitcast_callee = self.slang_bitcast_intrinsic_callee(callee)
         if isinstance(callee, str) and callee in self.user_function_names:
-            args = self.generate_user_function_arguments(callee, node.args)
+            buffer_argument_refusal = slang_buffer_out_argument_refusal(self, node)
+            if buffer_argument_refusal is not None:
+                return buffer_argument_refusal
+            args = self.generate_user_function_arguments(callee, user_call_args)
         elif bitcast_callee is not None:
             args = ", ".join(
                 [self.generate_expression_without_expected(arg) for arg in node.args]
@@ -220,4 +297,8 @@ class SlangCallExpressionMixin:
             if core_call is not None:
                 return core_call
             callee = self.slang_callee_name(callee)
+            if not node.args:
+                zero_value = slang_empty_value_constructor(callee)
+                if zero_value is not None:
+                    return zero_value
         return f"{callee}({args})"

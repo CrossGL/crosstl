@@ -277,7 +277,12 @@ class SlangSemanticsMixin:
         )
 
     def default_slang_stage_return_semantic(self, shader_type, return_type):
-        if shader_type == "vertex" and return_type == "float4":
+        # A float4 result without a semantic is the position of a vertex or a tessellated (domain) vertex, as a
+        # Metal post-tessellation vertex function's float4 result is.
+        if (
+            shader_type in {"vertex", "tessellation_evaluation", "domain"}
+            and return_type == "float4"
+        ):
             return "gl_Position"
         if shader_type == "fragment" and return_type == "float4":
             return "gl_FragColor"
@@ -375,7 +380,12 @@ class SlangSemanticsMixin:
             return ""
         base_type = self.resource_base_type(mapped_type)
         if not isinstance(base_type, str) or not base_type.startswith(
-            ("RWTexture", "RasterizerOrderedTexture")
+            (
+                "RWTexture",
+                "RasterizerOrderedTexture",
+                "RWBuffer",
+                "RasterizerOrderedBuffer",
+            )
         ):
             return ""
         return slang_image_format_prefix(self.explicit_image_format(node))

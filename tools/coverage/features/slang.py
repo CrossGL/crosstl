@@ -481,6 +481,11 @@ def parse(
             chosen, note = None, unprobed
         spelled = explicit(source, chosen) if chosen else ""
         crossgl = spellings.spelling("slang", name, glsl_names)
+        # CrossGL calls a function it has no name of its own for by Slang's name, and one it names differently, as
+        # as_type for bit_cast, by its own name, each with the generic arguments neither language infers from the
+        # result. An expression spelling already says what it computes.
+        if spelled.startswith(f"{name}<") and not spellings.is_expression(crossgl):
+            crossgl += spelled[len(name) :]
         features.append(
             Feature(
                 "slang",
@@ -488,8 +493,6 @@ def parse(
                 name,
                 chosen,
                 group=declared[0][0],
-                # CrossGL calls a function it has no name of its own for by Slang's name, with the same generic
-                # arguments, which neither language infers from the result.
                 crossgl=spelled if spelled and crossgl == name else crossgl,
                 stage=stage,
                 note=note,

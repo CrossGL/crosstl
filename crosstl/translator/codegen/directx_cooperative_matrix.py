@@ -31,6 +31,7 @@ from .directx_values import (
     DirectXContextualConversionError,
     _directx_cooperative_matrix_contract_type,
 )
+from .hlsl_atomic_fences import hlsl_atomic_fence_intrinsic
 
 
 class DirectXCooperativeMatrixMixin:
@@ -991,31 +992,14 @@ class DirectXCooperativeMatrixMixin:
                 source_location=source_location,
             )
 
-        if scope != "thread_scope_threadgroup":
-            reason = (
-                "unsupported-system-thread-scope"
-                if scope == "thread_scope_system"
-                else "unsupported-thread-scope"
-            )
+        intrinsic, reason = hlsl_atomic_fence_intrinsic(flags, scope)
+        if intrinsic is None:
             raise self.directx_atomic_fence_contract_error(
                 reason,
                 args,
                 source_location=source_location,
             )
-        if order != "memory_order_acq_rel":
-            raise self.directx_atomic_fence_contract_error(
-                "unsupported-memory-order",
-                args,
-                source_location=source_location,
-            )
-        if flags != frozenset({"mem_threadgroup"}):
-            raise self.directx_atomic_fence_contract_error(
-                "unsupported-memory-flags",
-                args,
-                source_location=source_location,
-            )
-
-        return "GroupMemoryBarrier()"
+        return f"{intrinsic}()"
 
     def synchronization_function_call(self, func_name, args, *, source_location=None):
         if not func_name or func_name in getattr(self, "function_return_types", {}):

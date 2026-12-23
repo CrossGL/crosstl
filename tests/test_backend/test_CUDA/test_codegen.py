@@ -321,9 +321,7 @@ class TestCudaCodeGen:
         assert (
             "@group(0) @binding(3) var<storage, read_write> out: array<f32>" in result
         )
-        assert (
-            "@group(0) @binding(4) var<storage, read_write> input: array<f32>" in result
-        )
+        assert "@group(0) @binding(4) var<storage, read> input: array<f32>" in result
         assert result.count("@group(0) @binding(0)") == 1
         assert "__constant__" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
@@ -402,10 +400,7 @@ class TestCudaCodeGen:
             "@group(0) @binding(0) var<storage, read_write> d_output: array<u32>"
             in result
         )
-        assert (
-            "@group(0) @binding(1) var<storage, read_write> d_input: array<u32>"
-            in result
-        )
+        assert "@group(0) @binding(1) var<storage, read> d_input: array<u32>" in result
         assert "var d_local: ptr<u32>;" in result
         assert "var d_shadow: ptr<u32>;" in result
         assert "d_output[0] = ((d_input[0] & 0xf00) >> 8);" in result
@@ -431,9 +426,9 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var<storage, read_write> kernel_: array<T>" in result
+        assert "var<storage, read> kernel_: array<T>" in result
         assert "output[idx] = (input[idx] + kernel_[idx]);" in result
-        assert "var<storage, read_write> kernel: array<T>" not in result
+        assert "kernel: array<T>" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
 
     def test_enum_class_declaration_conversion(self):
@@ -679,7 +674,7 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "var grid: vec3<u32> = vec3<u32>(16, 8, 1);" in result
-        assert "var block: vec3<u32> = vec3<u32>(32);" in result
+        assert "var block: vec3<u32> = vec3<u32>(32, 1, 1);" in result
         assert "var v: vec3<f32> = vec3<f32>(1.0f, 2.0f, 3.0f);" in result
         assert "var d: vec2<f64> = vec2<f64>(1.0, 2.0);" in result
         assert "var ids: vec4<u32> = vec4<u32>(1u, 2u, 3u, 4u);" in result
@@ -776,12 +771,12 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "const vec3<u32> windowSize = vec3<u32>(512, 512);" in result
+        assert "const vec3<u32> windowSize = vec3<u32>(512, 512, 1);" in result
         assert "const vec3<u32> windowBlockSize = vec3<u32>(16, 16, 1);" in result
         assert (
             "const vec3<u32> windowGridSize = "
             "vec3<u32>((windowSize.x / windowBlockSize.x), "
-            "(windowSize.y / windowBlockSize.y));"
+            "(windowSize.y / windowBlockSize.y), 1);"
         ) in result
         assert "const dim3(" not in result
 
@@ -1852,7 +1847,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var packedArgs: array<ptr<void>> = {(&data), (&n)};" in result
+        assert "var packedArgs: array<ptr<void>, 2> = {(&data), (&n)};" in result
         assert "// Kernel launch: kernel<<<grid, block, 0, stream>>>()" in result
         assert "// Arguments: data, n" in result
         assert "cudaLaunchKernel" not in result
@@ -8943,11 +8938,12 @@ class TestCudaCodeGen:
         result = CudaToCrossGLConverter().generate(ast)
 
         assert "var texRef: sampler2D;" in result
-        assert "var surfaceRef: image2D;" in result
+        # Each surface takes the format of the float4 texels it reads and writes.
+        assert "@format(rgba32f) var surfaceRef: image2D;" in result
         assert (
             "void resourcePointerOps("
             "ptr<sampler2D> textureObjects, ptr<image2D> surfaceObjects, "
-            "sampler2D legacyTex, image2D legacySurface, i32 index"
+            "sampler2D legacyTex, @format(rgba32f) image2D legacySurface, i32 index"
         ) in result
         assert (
             "var fromPointer: vec4<f32> = texture("
@@ -9026,9 +9022,17 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
+        # Every surface is read as float: one r32f channel, the .x of the texel imageLoad returns.
+        for declaration in (
+            "@format(r32f) image2D img,",
+            "@format(r32f) image1D line,",
+            "@format(r32f) image3D vol,",
+            "@format(r32f) imageCube cube,",
+        ):
+            assert declaration in result
         assert (
             "var clamped: f32 = imageLoad(img, clamp(vec2<i32>(x, y), "
-            "vec2<i32>(0, 0), imageSize(img) - vec2<i32>(1, 1)));" in result
+            "vec2<i32>(0, 0), imageSize(img) - vec2<i32>(1, 1))).x;" in result
         )
         # cudaBoundaryModeZero and a mode that is not a constant keep the CUDA call, which every target refuses.
         assert (
@@ -9036,20 +9040,20 @@ class TestCudaCodeGen:
             in result
         )
         assert "imageStore(img" not in result
-        assert "var trapped: f32 = imageLoad(img, vec2<i32>(x, y));" in result
-        assert "var plain: f32 = imageLoad(img, vec2<i32>(x, y));" in result
+        assert "var trapped: f32 = imageLoad(img, vec2<i32>(x, y)).x;" in result
+        assert "var plain: f32 = imageLoad(img, vec2<i32>(x, y)).x;" in result
         assert (
             "var lineClamped: f32 = imageLoad(line, "
-            "clamp(x, 0, imageSize(line) - 1));" in result
+            "clamp(x, 0, imageSize(line) - 1)).x;" in result
         )
         assert (
             "var voxelClamped: f32 = imageLoad(vol, clamp(vec3<i32>(x, y, z), "
-            "vec3<i32>(0, 0, 0), imageSize(vol) - vec3<i32>(1, 1, 1)));" in result
+            "vec3<i32>(0, 0, 0), imageSize(vol) - vec3<i32>(1, 1, 1))).x;" in result
         )
         assert (
             "var faceClamped: f32 = imageLoad(cube, vec3<i32>("
             "clamp(x, 0, imageSize(cube).x - 1), "
-            "clamp(y, 0, imageSize(cube).y - 1), z));" in result
+            "clamp(y, 0, imageSize(cube).y - 1), z)).x;" in result
         )
         assert (
             "var unknown: f32 = surf2Dread<float>(img, (x * sizeof(float)), y, "
@@ -9088,11 +9092,11 @@ class TestCudaCodeGen:
         assert (
             "var a: f32 = imageLoad(layers, vec3<i32>("
             "clamp(x, 0, imageSize(layers).x - 1), "
-            "clamp(y, 0, imageSize(layers).y - 1), layer));" in result
+            "clamp(y, 0, imageSize(layers).y - 1), layer)).x;" in result
         )
         assert (
             "var b: f32 = imageLoad(lines, vec2<i32>("
-            "clamp(x, 0, imageSize(lines).x - 1), layer));" in result
+            "clamp(x, 0, imageSize(lines).x - 1), layer)).x;" in result
         )
         assert (
             "imageStore(cubes, vec3<i32>(clamp(x, 0, imageSize(cubes).x - 1), "
@@ -9193,10 +9197,11 @@ class TestCudaCodeGen:
             CudaToCrossGLConverter().generate, ast
         )
 
-        assert "sampler1D lineTex" in result
-        assert "sampler1D objectTex" in result
-        assert "var fetched: vec4<f32> = texelFetch(lineTex, x, 0);" in result
-        assert "var objectFetched: vec4<f32> = texelFetch(objectTex, x, 0);" in result
+        # tex1Dfetch reads a texture bound to linear memory: a texel buffer, read by element.
+        assert "samplerBuffer lineTex" in result
+        assert "samplerBuffer objectTex" in result
+        assert "var fetched: vec4<f32> = texelFetch(lineTex, x);" in result
+        assert "var objectFetched: vec4<f32> = texelFetch(objectTex, x);" in result
         assert "CUDA texture.tex1Dfetch sparse residency has no CrossGL form" in message
         assert "tex1Dfetch<float4>(" not in result
 
@@ -10104,7 +10109,7 @@ class TestCudaCodeGen:
         # The pointer parameters are rust-gpu storage-buffer slices of the compute entry point.
         assert (
             "pub fn kernel(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] data: &mut [f32], "
-            "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &mut [i32])"
+            "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &[i32])"
             in result
         )
         assert "data[indices[0] as usize] = 1.0;" in result

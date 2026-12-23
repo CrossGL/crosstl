@@ -6,6 +6,9 @@ from .array_utils import (
 from .slang_constant_references import (
     slang_constant_reference_parameter,
 )
+from .slang_rasterizer_order import (
+    slang_rasterizer_ordered_parameter_type,
+)
 from .slang_resource_memory import (
     slang_resource_parameter_memory_prefix,
 )
@@ -19,6 +22,10 @@ from .stage_utils import (
     is_fragment_output_parameter,
     requests_early_fragment_tests,
 )
+
+# The interpolation modifier an implicit entry parameter needs besides its system value: SV_Barycentrics is the
+# perspective-correct barycentric unless the parameter is noperspective.
+SLANG_IMPLICIT_PARAMETER_MODIFIERS = {"gl_BaryCoordNoPerspEXT": "noperspective "}
 
 
 class SlangFunctionPartsMixin:
@@ -178,7 +185,10 @@ class SlangFunctionPartsMixin:
                         continue
 
                     declaration = format_c_style_array_declaration(
-                        param_type, param.name
+                        slang_rasterizer_ordered_parameter_type(
+                            self, getattr(node, "name", None), param_type, param
+                        ),
+                        param.name,
                     )
                     declaration = (
                         slang_resource_parameter_memory_prefix(self, param_type, param)
@@ -256,7 +266,10 @@ class SlangFunctionPartsMixin:
             body_statements, shader_type, effective_param_list, stage_role=stage_role
         ):
             self.register_variable_type(param_name, param_type)
-            params.append(f"{self.convert_type(param_type)} {param_name} : {semantic}")
+            modifier = SLANG_IMPLICIT_PARAMETER_MODIFIERS.get(param_name, "")
+            params.append(
+                f"{modifier}{self.convert_type(param_type)} {param_name} : {semantic}"
+            )
 
         if shader_type is None:
             existing_param_names = {

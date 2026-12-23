@@ -2,10 +2,12 @@
 
 The generator writes ``#![no_std]`` crates for rust-gpu 0.11: compute entry points whose storage buffers, uniform
 values, workgroup memory and built-in inputs are entry-point parameters (:mod:`.rust_gpu_interface`), glam vectors
-and matrices, structs, and the built-in functions :mod:`.rust_gpu_builtins` names. Other stages and resources
-(images, samplers, HLSL buffer objects, GLSL buffer blocks, constant buffers), and globals a program writes, which
-rust-gpu cannot declare as statics, are refused here by name before any code is written, so a program either
-compiles with rust-gpu or is refused with every reason listed.
+and matrices, structs, and the built-in functions :mod:`.rust_gpu_builtins` names. Images and samplers are
+spirv-std ``Image!`` and ``Sampler`` bindings (:mod:`.rust_gpu_images`), and inline ray queries spirv-std
+``RayQuery`` locals (:mod:`.rust_gpu_ray_queries`). Other stages and resources (HLSL buffer
+objects, GLSL buffer blocks, constant buffers), and globals a program writes, which rust-gpu cannot declare as
+statics, are refused here by name before any code is written, so a program either compiles with rust-gpu or is
+refused with every reason listed.
 """
 
 from __future__ import annotations
@@ -18,30 +20,45 @@ from ..ast import (
     BufferOpNode,
     CooperativeMatrixOpNode,
     IdentifierNode,
-    MeshOpNode,
     PointerReinterpretNode,
     PointerType,
-    RayQueryOpNode,
-    RayTracingOpNode,
     TextureNode,
     TextureOpNode,
     UnaryOpNode,
     VariableNode,
 )
+from ..ray_query_vocabulary import ray_query_constant
 from .ast_walk import walk_ast_values
+from .rust_gpu_images import rust_gpu_image_declaration_refusal
 from .rust_gpu_interface import COMPUTE_BUILTIN_INPUTS
 from .stage_utils import normalize_stage_name
 
 # Entry-point stages the generator writes for rust-gpu.
-RUST_GPU_STAGES = frozenset({"compute", "vertex", "fragment"})
+RUST_GPU_STAGES = frozenset(
+    {
+        "compute",
+        "vertex",
+        "fragment",
+        "geometry",
+        "tessellation_control",
+        "tessellation_evaluation",
+        "mesh",
+        "task",
+        "amplification",
+        "object",
+        "ray_generation",
+        "ray_closest_hit",
+        "ray_any_hit",
+        "ray_miss",
+        "ray_intersection",
+        "ray_callable",
+    }
+)
 _NODE_REASONS = (
     (TextureNode, "texture sampling"),
     (TextureOpNode, "texture operations"),
     (AtomicOpNode, "atomic operations"),
     (BufferOpNode, "buffer object operations"),
-    (RayTracingOpNode, "ray tracing operations"),
-    (RayQueryOpNode, "ray queries"),
-    (MeshOpNode, "mesh shader outputs"),
     (CooperativeMatrixOpNode, "cooperative matrix operations"),
     (PointerReinterpretNode, "pointer reinterpretation"),
 )
@@ -128,8 +145,8 @@ def refuse_outside_rust_gpu_subset(generator, ast) -> None:
     """Record a refusal on ``generator`` for each construct of ``ast`` the rust-gpu output does not lower."""
     for stage in sorted(_stage_names(ast) - RUST_GPU_STAGES):
         generator.refuse_lowering(
-            f"stage: Rust output writes rust-gpu compute, vertex and fragment entry points; {stage} entry "
-            "points are not lowered for rust-gpu"
+            f"stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, tessellation, mesh, task and ray "
+            f"tracing entry points; {stage} entry points are not lowered for rust-gpu"
         )
     written = written_names(ast)
     for node in _declarations(ast):
@@ -139,7 +156,10 @@ def refuse_outside_rust_gpu_subset(generator, ast) -> None:
             f"parameter: '{parameter}' of '{function}' points into a storage buffer; the rust-gpu output passes "
             "storage buffers only as entry-point slices"
         )
+    stage_values = getattr(generator, "rust_stage_values", None) or {}
     for name in _undeclared_builtin_names(ast):
+        if name in stage_values:
+            continue
         generator.refuse_lowering(
             f"built-in: '{name}' is used by name, and the rust-gpu output binds no entry-point parameter for it"
         )
@@ -186,6 +206,8 @@ def _undeclared_builtin_names(ast):
             and name.startswith("gl_")
             and name not in declared
             and COMPUTE_BUILTIN_INPUTS.get(name) is None
+            # GLSL's ray flag and intersection kind constants are values (rust_gpu_ray_queries).
+            and ray_query_constant(name) is None
         ):
             names.add(name)
     return sorted(names)
@@ -219,6 +241,12 @@ def _refuse_declaration(generator, node, written):
     if generator.rust_gpu_interface_info(node, type_name) is not None:
         return
     qualifiers = {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
+    image_refusal = rust_gpu_image_declaration_refusal(generator, node, type_name)
+    if image_refusal is not None:
+        # Images and samplers are spirv-std Image!/Sampler bindings (rust_gpu_images).
+        if image_refusal:
+            generator.refuse_lowering(image_refusal)
+        return
     if generator.rust_resource_kind(type_name, node=node) is not None:
         generator.refuse_lowering(
             f"resource: '{name}' ({type_name}) is not lowered to a rust-gpu resource binding"

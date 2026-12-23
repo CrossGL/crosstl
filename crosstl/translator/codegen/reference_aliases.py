@@ -344,7 +344,23 @@ class _Lowering:
         result.args = result.arguments
         return result
 
+    def may_alias(self):
+        """Whether some call could pass one location to two reference parameters, one of them writable.
+
+        Only a single, non-generic function with two reference parameters, one writable, gets a specialization
+        (:meth:`call`); without one the rewrite would only copy the program, so it is skipped.
+        """
+        for functions in self.functions.values():
+            if len(functions) != 1 or functions[0].generic_params:
+                continue
+            references = [p for p in functions[0].parameters if _reference(p)]
+            if len(references) > 1 and any(_writable(p) for p in references):
+                return True
+        return False
+
     def run(self):
+        if not self.may_alias():
+            return self.ast
         for functions in self.functions.values():
             for function in functions:
                 function.body = self.rewrite(function.body, {})

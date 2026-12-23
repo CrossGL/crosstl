@@ -165,6 +165,24 @@ def test_a_report_scores_each_cell_like_a_row():
     ]
 
 
+def test_the_summary_names_the_translations_that_ran_wrong():
+    mad, barrier = CATALOG["hlsl"]
+    ran = "on vulkan-lavapipe as SPIR-V from DXC, the translation"
+    results = [
+        Result(mad, PAIR, "wrong", f"{ran} {execution.DIVERGED}\n1 word", into="glsl"),
+        Result(
+            barrier, PAIR, "wrong", f"{ran} {execution.REJECTED}\nerror", into="glsl"
+        ),
+        Result(mad, PAIR, "wrong", "GLSL generation dropped: barrier", into="spirv"),
+    ]
+    cells = [("hlsl", "glsl"), ("hlsl", "spirv")]
+    data = report.build(results, ["glsl", "spirv"], [], cells=cells)
+    assert report.summary(data).splitlines()[3:] == [
+        "hlsl to glsl computes different results from the native probe: mad",
+        "hlsl to glsl is rejected by the runtime: barrier-in-loop",
+    ]
+
+
 def test_a_report_without_cells_has_no_pairs():
     assert "pairs" not in report.build(_results(), ["glsl"], [])
 
@@ -211,8 +229,8 @@ def test_only_cells_whose_ends_lower_to_spirv_run():
 def test_a_cell_lowers_each_source_with_its_own_language(monkeypatch, tmp_path):
     lowered = []
 
-    def as_spirv(language, source):
-        lowered.append(language)
+    def as_spirv(language, source, dx_layout=False):
+        lowered.append((language, dx_layout))
         return ""
 
     monkeypatch.setattr(execution, "as_spirv", as_spirv)
@@ -222,7 +240,8 @@ def test_a_cell_lowers_each_source_with_its_own_language(monkeypatch, tmp_path):
         {},
         {0: "dxc and glslangValidator write no SPIR-V for it"},
     )
-    assert lowered == ["hlsl", "glsl"]
+    # The native HLSL probe runs with Direct3D's layout, which its translation must keep.
+    assert lowered == [("hlsl", True), ("glsl", False)]
 
 
 def test_run_executes_a_cell_as_spirv_and_skips_one_on_two_runtimes(monkeypatch):
@@ -250,7 +269,7 @@ def test_a_diverging_cell_names_both_compilers():
         "00000-translated": np.array([1, 3], dtype=np.uint32),
     }
     judged = execution._judge(
-        result, native, dict(native), outputs, False, "", True, None, 0
+        result, native, dict(native), outputs, False, "", True, None, None, 0
     )
     assert judged.outcome == "wrong"
     assert judged.detail.startswith(
@@ -294,7 +313,7 @@ def test_each_end_of_a_cell_runs_in_the_environment_of_its_own_spirv(
     monkeypatch.setattr(
         execution,
         "as_spirv",
-        lambda language, source: f"; SPIR-V\n; Version: {versions[language]}\n",
+        lambda language, source, **_: f"; SPIR-V\n; Version: {versions[language]}\n",
     )
     runs = []
 

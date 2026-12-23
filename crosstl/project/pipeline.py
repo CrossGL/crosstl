@@ -58,6 +58,7 @@ from crosstl.backend.Metal.integral_constant_tags import (
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
+from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
@@ -71,6 +72,9 @@ from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
     strip_comments_outside_strings,
+)
+from crosstl.backend.Metal.unused_specialization_members import (
+    prune_unreferenced_specialization_members,
 )
 from crosstl.backend.Metal.variable_templates import (
     materialize_value_variable_templates,
@@ -157,6 +161,7 @@ from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
 from crosstl.translator.codegen.entry_selection import prepare_entry_scoped_target
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
+from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
     parse_index_range_assertions,
@@ -1656,6 +1661,7 @@ DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION = (
 DIRECTX_WIDEN_NATIVE_FLOAT16_SOURCE_OPTION = "widen_native_float16"
 DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION = "groupshared_bool_storage"
 METAL_PRESERVE_POINTER_POINTEE_CONST_SOURCE_OPTION = "preserve_pointer_pointee_const"
+METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION = "keep_target_constant_layouts"
 METAL_RESOLVE_STANDARD_REMOVE_CV_ALIASES_SOURCE_OPTION = (
     "resolve_standard_remove_cv_aliases"
 )
@@ -22687,6 +22693,10 @@ def _project_template_materialization_for_artifact(
         base_preprocessor_kwargs["promote_derived_pointer_members"] = source_options[
             "promote_derived_pointer_members"
         ]
+    if "cooperative_tensor_layout" in source_options:
+        base_preprocessor_kwargs["cooperative_tensor_layout"] = source_options[
+            "cooperative_tensor_layout"
+        ]
     materialization_work_limit = _metal_template_materialization_work_limit(
         source_options
     )
@@ -22814,6 +22824,7 @@ def _project_template_materialization_for_artifact(
             return cached
         preprocessor._configure_integral_constant_contracts(preprocessed)
         preprocessed = expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        preprocessed = lower_matmul2d_operations(preprocessor, preprocessed)
         preprocessed = _canonicalize_metal_struct_template_aliases(
             preprocessor,
             preprocessed,
@@ -23743,6 +23754,10 @@ def _project_template_materialization_for_artifact(
         materialized = preprocessor._evaluate_static_assertions(materialized)
     # Every concrete body exists now; read value variable templates at their uses.
     materialized = materialize_value_variable_templates(preprocessor, materialized)
+    # Member lowering writes every member of a materialized struct specialization; one that no entry reaches
+    # can name a helper specialization nothing materialized (`get_twiddle<float>` in a dead `write_strided`).
+    # Drop those members, as direct preprocessing does, before the residue scanners below.
+    materialized = prune_unreferenced_specialization_members(preprocessor, materialized)
 
     # Missing-argument records gathered before late member lowering are only
     # provisional.  Drop one when every reachable call for that helper was
@@ -27901,6 +27916,7 @@ def _project_workgroup_execution_metadata(
         else _configured_workgroup_size(config, variant)
     )
     consumed_entries: list[str] = []
+    host_sized_entries: set[str] = set()
     source_sizes: dict[str, tuple[int, int, int]] = {}
     source_paths: dict[str, str] = {}
     source_location = None
@@ -27924,6 +27940,8 @@ def _project_workgroup_execution_metadata(
                     source_location = getattr(parameter, "source_location", None)
 
         execution_config = dict(getattr(stage, "execution_config", {}) or {})
+        if is_host_sized_workgroup(execution_config):
+            host_sized_entries.add(entry_name)
         source_size, source_path, invalid = _crossgl_execution_workgroup_size(
             execution_config
         )
@@ -28004,11 +28022,19 @@ def _project_workgroup_execution_metadata(
         set(source_sizes) == set(source_entry_points)
         and len(distinct_source_sizes) == 1
     )
+    # Each pipeline of an entry its host sizes sets that entry's size, so an artifact whose only
+    # consumers are such entries, and which nothing else sizes, applies no one size to them.
+    consumers_are_host_sized = (
+        configured_size is None
+        and not source_sizes
+        and set(consumed_entries) <= host_sized_entries
+    )
     aggregate_size_is_unproven = (
         selected_entry_point is None
         and len(source_entry_points) > 1
         and not source_proves_shared_size
         and (configured_size is not None or len(consumed_entries) > 1)
+        and not consumers_are_host_sized
     )
     if aggregate_size_is_unproven:
         raise ProjectWorkgroupSizeError(
@@ -28035,13 +28061,19 @@ def _project_workgroup_execution_metadata(
             )
 
     effective_size = configured_size or source_size
-    if effective_size is None and consumed_entries:
+    # An entry the source's host sizes at dispatch (`@ host_workgroup_size`) reads the size its
+    # target generator emits for the host to choose, or that generator refuses it; only a size no
+    # host sets needs a concrete one here.
+    unsized_consumers = [
+        entry for entry in consumed_entries if entry not in host_sized_entries
+    ]
+    if effective_size is None and unsized_consumers:
         raise ProjectWorkgroupSizeError(
             "A consumed threads_per_threadgroup value requires a concrete project "
             "workgroup_size or source execution size for this target.",
             code="project.translate.workgroup-size-required",
             reason="consumed-source-value-unconfigured",
-            source_entry_points=consumed_entries,
+            source_entry_points=unsized_consumers,
             source_location=source_location,
         )
     if effective_size is None:
@@ -30010,6 +30042,12 @@ def _translate_project_impl(
                             translation_source_options[
                                 METAL_RESOLVE_STANDARD_REMOVE_CV_ALIASES_SOURCE_OPTION
                             ] = target != "metal"
+                    if translation_source_backend == "metal" and target != "cgl":
+                        # The runtime manifest reports the target's constant-buffer layout to the host.
+                        translation_source_options = {
+                            **translation_source_options,
+                            METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION: True,
+                        }
                     (
                         specialization_constants,
                         specialization_materialization,

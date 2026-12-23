@@ -448,6 +448,8 @@ class CudaLookaheadMixin:
 
     def is_plausible_function_parameter_at_index(self, index):
         index = self.skip_cuda_parameter_attributes_at_index(index)
+        if self.names_namespace_value_at_index(index):
+            return False
         type_end = self.skip_type_at_index(
             index, allow_unknown_identifier_declarator=True
         )
@@ -660,3 +662,21 @@ class CudaLookaheadMixin:
                 break
 
         return index
+
+    def names_namespace_value_at_index(self, index):
+        """Whether the token at ``index`` is a lone name of a namespace-scope variable or constant.
+
+        ``const dim3 BLOCK(N, N);`` declares a variable when ``N`` names a variable ([dcl.ambig.res]/1 applies only
+        to a parameter list that can be one), so its parentheses are a constructor's arguments, not parameters.
+        """
+        names = getattr(self, "namespace_value_names", None)
+        if not names or index + 1 >= len(self.tokens):
+            return False
+        token_type, token_value = self.tokens[index][:2]
+        return (
+            token_type == "IDENTIFIER"
+            and token_value in names
+            and token_value not in self.type_aliases
+            and token_value not in self.struct_names
+            and self.tokens[index + 1][0] in {"COMMA", "RPAREN"}
+        )

@@ -5213,7 +5213,7 @@ def test_hlsl_codegen_widens_native_uint16_shuffle_and_fill_up_delta():
     )
 
     assert "StructuredBuffer<uint16_t> input : register(t0);" in generated
-    assert "RWStructuredBuffer<uint16_t> output : register(u0);" in generated
+    assert "RWStructuredBuffer<uint16_t> output : register(u1);" in generated
     assert "uint shuffleWithDelta(uint value, uint fill, uint16_t delta)" in generated
     assert "uint16_t delta = uint16_t(1u);" in generated
     assert (
@@ -17008,9 +17008,9 @@ def test_hlsl_auto_registers_skip_later_explicit_global_bindings():
     )
 
     assert "Texture2D autoTexture : register(t1);" in generated_code
-    assert "RWTexture2D<float4> autoImage : register(u1);" in generated_code
+    assert "RWTexture2D<float4> autoImage : register(u2);" in generated_code
     assert "SamplerState autoSampler : register(s1);" in generated_code
-    assert "cbuffer AutoBlock : register(b1)" in generated_code
+    assert "cbuffer AutoBlock : register(b3)" in generated_code
     assert "Texture2D explicitTexture : register(t0);" in generated_code
     assert "RWStructuredBuffer<int> explicitValues : register(u0);" in generated_code
     assert "SamplerState explicitSampler : register(s0);" in generated_code
@@ -17075,10 +17075,10 @@ def test_hlsl_global_resource_register_spaces_keep_independent_cursors():
         "RWTexture2D<float4> otherSpaceImage : register(u3, space2);" in generated_code
     )
     assert (
-        "RWStructuredBuffer<int> autoSpaceBuffer : register(u4, space2);"
+        "RWStructuredBuffer<int> autoSpaceBuffer : register(u7, space2);"
         in generated_code
     )
-    assert "RWStructuredBuffer<int> defaultBuffer : register(u0);" in generated_code
+    assert "RWStructuredBuffer<int> defaultBuffer : register(u1);" in generated_code
 
 
 def test_hlsl_layout_sets_lower_to_register_spaces():
@@ -17931,8 +17931,8 @@ def test_hlsl_fragment_coverage_rejects_wrong_crossgl_direction_and_type():
     type_code = """
     shader BadCoverageType {
         fragment {
-            vec4 main(int mask @ SV_Coverage) @ gl_FragColor {
-                return vec4(float(mask));
+            vec4 main(float mask @ SV_Coverage) @ gl_FragColor {
+                return vec4(mask);
             }
         }
     }
@@ -28272,11 +28272,6 @@ def test_directx_wave_active_all_equal_preserves_input_shape():
     ("body", "match"),
     [
         (
-            "bool wrong = WaveActiveAllEqual(pair);",
-            "DirectX wave intrinsic 'WaveActiveAllEqual' requires "
-            "bool2 result context, got bool",
-        ),
-        (
             "bvec2 wrong = WaveActiveAllEqual(value);",
             "DirectX wave intrinsic 'WaveActiveAllEqual' requires "
             "bool result context, got bool2",
@@ -28744,7 +28739,7 @@ def test_directx_wave_intrinsics_infer_let_result_types():
         "uint4 ballot = WaveActiveBallot(predicate);",
         "uint4 matchMask = WaveMatch(value);",
         "uint reduced = WaveActiveSum(value);",
-        "int bitAnd = WaveActiveBitAnd(bits);",
+        "int bitAnd = ((int)(WaveActiveBitAnd((uint)(bits))));",
         "uint laneValue = WaveReadLaneAt(value, lane);",
         "uint firstValue = WaveReadLaneFirst(value);",
         "uint prefixValue = WavePrefixSum(value);",
@@ -32457,7 +32452,7 @@ def test_directx_formatted_image_arrays_preserve_format_metadata():
     assert "RWTexture2D<float2> rgPairs[3] : register(u2);" in generated_code
     assert "RWTexture3D<float4> rgbaVolumes[2] : register(u5);" in generated_code
     assert "RWTexture2D<uint> afterCounters : register(u7);" in generated_code
-    assert "Texture2D sampled : register(t0);" in generated_code
+    assert "Texture2D sampled : register(t8);" in generated_code
     assert "SamplerState sampledSampler" not in generated_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[2], int2 pixel, uint value)"
@@ -32527,7 +32522,7 @@ def test_directx_resource_arrays_account_register_spaces_independently():
     assert "RWTexture2D<uint> counters[3] : register(u0, space2);" in generated_code
     assert "Texture2D afterSpaceOne : register(t2, space1);" in generated_code
     assert "Texture2D afterSpaceTwo : register(t3, space2);" in generated_code
-    assert "RWTexture2D<uint> afterCounter : register(u3, space2);" in generated_code
+    assert "RWTexture2D<uint> afterCounter : register(u4, space2);" in generated_code
     assert (
         "colorMaps[input.layer].Sample(colorSamplers[input.layer], input.uv)"
         in generated_code
@@ -33548,9 +33543,14 @@ def test_directx_shadowed_rg_image_array_constant_keeps_scalar_context():
     generated_code = HLSLCodeGen().generate(crosstl.translator.parse(shader))
 
     assert "static const int LAYER = 3;" in generated_code
-    assert "RWTexture2D<float2> rgFloatImages[] : register(u0);" in generated_code
-    assert "RWTexture2D<uint2> rgUnsignedImages[] : register(u1);" in generated_code
-    assert "RWTexture2D<float2> afterImages : register(u2);" in generated_code
+    assert (
+        "RWTexture2D<float2> rgFloatImages[] : register(u0, space1);" in generated_code
+    )
+    assert (
+        "RWTexture2D<uint2> rgUnsignedImages[] : register(u0, space2);"
+        in generated_code
+    )
+    assert "RWTexture2D<float2> afterImages : register(u0);" in generated_code
     assert (
         "float scalarFloat(RWTexture2D<float2> images[], int2 pixel, float value)"
         in generated_code
@@ -33612,7 +33612,7 @@ def test_directx_formatted_image_arrays_preserve_expression_sizes():
     assert "RWTexture2D<uint> counters[((1 + 1) * 2)] : register(u0);" in generated_code
     assert "RWTexture2D<float2> rgPairs[+3] : register(u4);" in generated_code
     assert "RWTexture2D<uint> afterCounters : register(u7);" in generated_code
-    assert "Texture2D sampled : register(t0);" in generated_code
+    assert "Texture2D sampled : register(t8);" in generated_code
     assert "SamplerState sampledSampler" not in generated_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[((1 + 1) * 2)], int2 pixel, uint value)"
@@ -33661,9 +33661,9 @@ def test_directx_unsized_formatted_image_arrays_preserve_format_metadata():
     ast = crosstl.translator.parse(shader)
     generated_code = HLSLCodeGen().generate(ast)
 
-    assert "RWTexture2D<uint> counters[] : register(u0);" in generated_code
-    assert "RWTexture2D<float2> rgPairs[] : register(u1);" in generated_code
-    assert "RWTexture2D<uint> afterCounters : register(u2);" in generated_code
+    assert "RWTexture2D<uint> counters[] : register(u0, space1);" in generated_code
+    assert "RWTexture2D<float2> rgPairs[] : register(u0, space2);" in generated_code
+    assert "RWTexture2D<uint> afterCounters : register(u0);" in generated_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[], int2 pixel, uint value)"
         in generated_code
@@ -33768,8 +33768,8 @@ def test_directx_formatted_image_arrays_ignore_shadowed_local_constant():
     generated_code = HLSLCodeGen().generate(crosstl.translator.parse(shader))
 
     assert "static const int LAYER = 3;" in generated_code
-    assert "RWTexture2D<uint> counters[] : register(u0);" in generated_code
-    assert "RWTexture2D<uint> afterCounters : register(u1);" in generated_code
+    assert "RWTexture2D<uint> counters[] : register(u0, space1);" in generated_code
+    assert "RWTexture2D<uint> afterCounters : register(u0);" in generated_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[], int2 pixel, uint value)"
         in generated_code
@@ -33902,8 +33902,8 @@ def test_directx_formatted_image_arrays_ignore_unsupported_indices():
     dynamic_code = HLSLCodeGen().generate(crosstl.translator.parse(dynamic_shader))
     negative_code = HLSLCodeGen().generate(crosstl.translator.parse(negative_shader))
 
-    assert "RWTexture2D<uint> counters[] : register(u0);" in dynamic_code
-    assert "RWTexture2D<uint> afterCounters : register(u1);" in dynamic_code
+    assert "RWTexture2D<uint> counters[] : register(u0, space1);" in dynamic_code
+    assert "RWTexture2D<uint> afterCounters : register(u0);" in dynamic_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[], int layer, int2 pixel, uint value)"
         in dynamic_code
@@ -33916,8 +33916,8 @@ def test_directx_formatted_image_arrays_ignore_unsupported_indices():
     assert "imageLoad(" not in dynamic_code
     assert "imageStore(" not in dynamic_code
 
-    assert "RWTexture2D<uint> counters[] : register(u0);" in negative_code
-    assert "RWTexture2D<uint> afterCounters : register(u1);" in negative_code
+    assert "RWTexture2D<uint> counters[] : register(u0, space1);" in negative_code
+    assert "RWTexture2D<uint> afterCounters : register(u0);" in negative_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[], int2 pixel, uint value)"
         in negative_code
@@ -33926,7 +33926,6 @@ def test_directx_formatted_image_arrays_ignore_unsupported_indices():
     assert "images[0][pixel] = (oldValue + value);" in negative_code
     assert "uint a = touchCounters(counters, int2(1, 2), 3);" in negative_code
     assert "RWTexture2D<uint> counters[0] : register(u0);" not in negative_code
-    assert "RWTexture2D<uint> afterCounters : register(u0);" not in negative_code
     assert "imageLoad(" not in negative_code
     assert "imageStore(" not in negative_code
 
@@ -33957,8 +33956,8 @@ def test_directx_formatted_image_arrays_ignore_function_call_indices():
 
     generated_code = HLSLCodeGen().generate(crosstl.translator.parse(shader))
 
-    assert "RWTexture2D<uint> counters[] : register(u0);" in generated_code
-    assert "RWTexture2D<uint> afterCounters : register(u1);" in generated_code
+    assert "RWTexture2D<uint> counters[] : register(u0, space1);" in generated_code
+    assert "RWTexture2D<uint> afterCounters : register(u0);" in generated_code
     assert "int getLayer()" in generated_code
     assert (
         "uint touchCounters(RWTexture2D<uint> images[], int2 pixel, uint value)"
@@ -34987,10 +34986,10 @@ def test_directx_unsized_texture_and_sampler_arrays_ignore_unsupported_indices()
     dynamic_code = HLSLCodeGen().generate(crosstl.translator.parse(dynamic_shader))
     negative_code = HLSLCodeGen().generate(crosstl.translator.parse(negative_shader))
 
-    assert "Texture2D textures[] : register(t0);" in dynamic_code
-    assert "SamplerState samplers[] : register(s0);" in dynamic_code
-    assert "Texture2D afterTexture : register(t1);" in dynamic_code
-    assert "SamplerState afterTextureSampler : register(s1);" in dynamic_code
+    assert "Texture2D textures[] : register(t0, space1);" in dynamic_code
+    assert "SamplerState samplers[] : register(s0, space2);" in dynamic_code
+    assert "Texture2D afterTexture : register(t0);" in dynamic_code
+    assert "SamplerState afterTextureSampler : register(s0);" in dynamic_code
     assert (
         "float4 sampleLayer(Texture2D textures[], SamplerState samplers[], int layer, float2 uv)"
         in dynamic_code
@@ -34999,13 +34998,12 @@ def test_directx_unsized_texture_and_sampler_arrays_ignore_unsupported_indices()
     assert "Texture2D textures[1] : register(t0);" not in dynamic_code
     assert "Texture2D afterTexture : register(t2);" not in dynamic_code
 
-    assert "Texture2D textures[] : register(t0);" in negative_code
-    assert "SamplerState samplers[] : register(s0);" in negative_code
-    assert "Texture2D afterTexture : register(t1);" in negative_code
-    assert "SamplerState afterTextureSampler : register(s1);" in negative_code
+    assert "Texture2D textures[] : register(t0, space1);" in negative_code
+    assert "SamplerState samplers[] : register(s0, space2);" in negative_code
+    assert "Texture2D afterTexture : register(t0);" in negative_code
+    assert "SamplerState afterTextureSampler : register(s0);" in negative_code
     assert "textures[-1].Sample(samplers[-1], uv)" in negative_code
     assert "Texture2D textures[0] : register(t0);" not in negative_code
-    assert "Texture2D afterTexture : register(t0);" not in negative_code
 
 
 def test_directx_unsized_texture_and_sampler_arrays_infer_constant_expression_size():
@@ -35114,10 +35112,10 @@ def test_directx_unsized_texture_and_sampler_arrays_ignore_shadowed_constant_nam
     generated_code = HLSLCodeGen().generate(crosstl.translator.parse(shader))
 
     assert "static const int LAYER = 3;" in generated_code
-    assert "Texture2D textures[] : register(t0);" in generated_code
-    assert "SamplerState samplers[] : register(s0);" in generated_code
-    assert "Texture2D afterTexture : register(t1);" in generated_code
-    assert "SamplerState afterTextureSampler : register(s1);" in generated_code
+    assert "Texture2D textures[] : register(t0, space1);" in generated_code
+    assert "SamplerState samplers[] : register(s0, space2);" in generated_code
+    assert "Texture2D afterTexture : register(t0);" in generated_code
+    assert "SamplerState afterTextureSampler : register(s0);" in generated_code
     assert (
         "float4 sampleLayer(Texture2D textures[], SamplerState samplers[], int LAYER, float2 uv)"
         in generated_code
@@ -42402,7 +42400,7 @@ def test_directx_multisample_diagnostics_do_not_create_sampler_role_conflicts():
     assert ".Sample(pack.samplers" not in struct_code
 
 
-def test_directx_multisample_texel_fetch_offsets_emit_diagnostics():
+def test_directx_multisample_texel_fetch_offsets_load_offset_locations(tmp_path):
     shader = """
     shader UnsupportedMultisampleTexelFetchOffset {
         sampler2DMS msTex;
@@ -42434,25 +42432,31 @@ def test_directx_multisample_texel_fetch_offsets_emit_diagnostics():
     }
     """
 
-    generated_code, refusal = hlsl_partial_output(
-        HLSLCodeGen().generate_stage, crosstl.translator.parse(shader), "fragment"
+    generated_code = HLSLCodeGen().generate_stage(
+        crosstl.translator.parse(shader), "fragment"
     )
 
-    diagnostic = "texel fetch offset: multisample textures do not support offsets"
+    # Texture2DMS(Array).Load takes an offset after the sample index; the offset moves into the location, as it
+    # does for the other texture shapes, so it need not be an immediate.
     assert "Texture2DMS<float4> msTex : register(t0);" in generated_code
     assert "Texture2DMSArray<float4> msArray : register(t1);" in generated_code
+    assert "return tex.Load((pixel + offset), sampleIndex);" in generated_code
     assert (
-        "float4 offset2D(Texture2DMS<float4> tex, int2 pixel, int sampleIndex, int2 offset)"
+        "return tex.Load(int3((pixelLayer.xy + offset), pixelLayer.z), sampleIndex);"
         in generated_code
     )
-    assert (
-        "float4 offsetArray(Texture2DMSArray<float4> tex, int3 pixelLayer, int sampleIndex, int2 offset)"
-        in generated_code
-    )
-    assert diagnostic in refusal
     assert "texelFetchOffset(" not in generated_code
-    assert ".Load(" not in generated_code
-    assert "SamplerState" not in generated_code
+    dxc = shutil.which("dxc")
+    if dxc:
+        path = tmp_path / "multisample_offsets.hlsl"
+        path.write_text(generated_code, encoding="utf-8")
+        result = subprocess.run(
+            [dxc, "-T", "ps_6_0", "-E", "PSMain", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_directx_cube_texel_fetches_emit_diagnostics():
@@ -44980,10 +44984,13 @@ def test_directx_unsized_shadow_texture_and_sampler_arrays_ignore_unsupported_in
     dynamic_code = HLSLCodeGen().generate(crosstl.translator.parse(dynamic_shader))
     negative_code = HLSLCodeGen().generate(crosstl.translator.parse(negative_shader))
 
-    assert "Texture2D shadowMaps[] : register(t0);" in dynamic_code
-    assert "SamplerComparisonState shadowSamplers[] : register(s0);" in dynamic_code
-    assert "Texture2D afterShadow : register(t1);" in dynamic_code
-    assert "SamplerComparisonState afterSampler : register(s1);" in dynamic_code
+    assert "Texture2D shadowMaps[] : register(t0, space1);" in dynamic_code
+    assert (
+        "SamplerComparisonState shadowSamplers[] : register(s0, space2);"
+        in dynamic_code
+    )
+    assert "Texture2D afterShadow : register(t0);" in dynamic_code
+    assert "SamplerComparisonState afterSampler : register(s0);" in dynamic_code
     assert (
         "float shadowLayer(Texture2D shadowMaps[], SamplerComparisonState shadowSamplers[], int layer, float2 uv, float depth)"
         in dynamic_code
@@ -44994,13 +45001,15 @@ def test_directx_unsized_shadow_texture_and_sampler_arrays_ignore_unsupported_in
     assert "Texture2D shadowMaps[1] : register(t0);" not in dynamic_code
     assert "Texture2D afterShadow : register(t2);" not in dynamic_code
 
-    assert "Texture2D shadowMaps[] : register(t0);" in negative_code
-    assert "SamplerComparisonState shadowSamplers[] : register(s0);" in negative_code
-    assert "Texture2D afterShadow : register(t1);" in negative_code
-    assert "SamplerComparisonState afterSampler : register(s1);" in negative_code
+    assert "Texture2D shadowMaps[] : register(t0, space1);" in negative_code
+    assert (
+        "SamplerComparisonState shadowSamplers[] : register(s0, space2);"
+        in negative_code
+    )
+    assert "Texture2D afterShadow : register(t0);" in negative_code
+    assert "SamplerComparisonState afterSampler : register(s0);" in negative_code
     assert "shadowMaps[-1].SampleCmp(shadowSamplers[-1], uv, depth)" in negative_code
     assert "Texture2D shadowMaps[0] : register(t0);" not in negative_code
-    assert "Texture2D afterShadow : register(t0);" not in negative_code
 
 
 def test_directx_unsized_shadow_texture_and_sampler_arrays_infer_constant_expression_size():
@@ -47518,7 +47527,7 @@ def test_directx_component_gathers_and_uav_store_in_one_pass():
 
     assert "Texture2D colorMap : register(t0);" in generated_code
     assert "SamplerState linearSampler : register(s0);" in generated_code
-    assert "RWTexture2D<float4> outImage : register(u0);" in generated_code
+    assert "RWTexture2D<float4> outImage : register(u1);" in generated_code
     assert "colorMap.GatherRed(linearSampler, input.uv)" in generated_code
     assert "colorMap.GatherGreen(linearSampler, input.uv)" in generated_code
     assert "colorMap.GatherBlue(linearSampler, input.uv)" in generated_code

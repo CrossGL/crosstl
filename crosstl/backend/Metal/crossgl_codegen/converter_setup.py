@@ -30,14 +30,19 @@ class MetalConverterSetupMixin:
         binary32_power_accuracy_profile,
         floating_contraction_profile,
         preserve_resource_origins,
+        keep_target_constant_layouts,
         threadgroup_size,
     ):
-        """Check and store the threadgroup size, the resource-origin flag, and the contraction, power, FMA, division, binary16, comparison, atan2 and log profiles."""
+        """Check and store the threadgroup size, the resource-origin and constant-layout flags, and the contraction, power, FMA, division, binary16, comparison, atan2 and log profiles."""
         # The host picks a Metal kernel's threadgroup size at dispatch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
         if type(preserve_resource_origins) is not bool:
             raise MetalSourceRefusal("preserve_resource_origins must be a boolean")
         self.preserve_resource_origins = preserve_resource_origins
+        if type(keep_target_constant_layouts) is not bool:
+            raise MetalSourceRefusal("keep_target_constant_layouts must be a boolean")
+        # Set by the project pipeline, whose reflection reports the target's constant-buffer layout to the host.
+        self.keep_target_constant_layouts = keep_target_constant_layouts
         if floating_contraction_profile not in (None, "rne-gradual", "rne-flush"):
             raise MetalSourceRefusal(
                 "floating_contraction_profile must be 'rne-gradual', 'rne-flush', "
@@ -370,6 +375,7 @@ class MetalConverterSetupMixin:
         self.required_metal_precise_sqrt_widths = set()
         self.required_metal_precise_rsqrt_widths = set()
         self.required_metal_precise_trig_widths = {"sin": set(), "cos": set()}
+        self.required_metal_sincos_helpers = {}
         self.required_metal_fma_widths = set()
         self.required_metal_fmuladd_widths = set()
         self.required_metal_division_widths = set()

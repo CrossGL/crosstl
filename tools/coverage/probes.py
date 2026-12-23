@@ -12,10 +12,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import constructs, execution, lanes
+from . import constructs, execution, lanes, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
+    ATOMIC_OPERANDS,
     RAYTRACING_STAGES,
     VOID,
     Feature,
@@ -107,10 +108,6 @@ _STORAGE = {
 
 def _storage(scalar: str) -> str:
     return _STORAGE.get(scalar, scalar)
-
-
-# The parameter directions of an atomic operation's operand, which the probe makes of the output buffer's element.
-_ATOMIC_OPERANDS = ("inout", "atomic")
 
 
 class _Builder:
@@ -300,7 +297,7 @@ class _Builder:
                     kind = dialect.flat(kind)
                 self.inputs.append((kind, local))
                 arguments.append(dialect.stage_input(local))
-            elif param.direction in _ATOMIC_OPERANDS:
+            elif param.direction in ATOMIC_OPERANDS:
                 if output is not None:
                     raise ProbeError("more than one inout parameter")
                 if param.direction == "atomic":
@@ -447,11 +444,23 @@ class _Builder:
         ]
 
 
-def build(feature: Feature, language: str, *, baseline: bool = False) -> Probe:
+def build(
+    feature: Feature, language: str, *, baseline: bool = False, uniforms: bool = False
+) -> Probe:
     """The probe for ``feature`` in ``language``, a key of :data:`DIALECTS`: CrossGL (``crossgl``, or for WebGL
     ``crossgl-es``) for the output direction, the feature's own language for input and for lowering to SPIR-V.
+
+    With ``uniforms``, the probe of a function or a method is uniform-shaped (:mod:`.uniform_probes`).
     """
     dialect = DIALECTS[language]
+    if uniforms:
+        if constructs.is_construct(feature) or feature.stage != uniform_probes.STAGE:
+            raise ProbeError(
+                f"a uniform-shaped probe is a {uniform_probes.STAGE} shader of a function or a method"
+            )
+        if language not in uniform_probes.DIALECTS:
+            raise ProbeError(f"no uniform-shaped {language} probe yet")
+        dialect = uniform_probes.DIALECTS[language]
     crossgl = dialect.language == "crossgl"
     if constructs.is_construct(feature):
         if baseline:
@@ -507,7 +516,7 @@ def build(feature: Feature, language: str, *, baseline: bool = False) -> Probe:
     # call reads no argument still declares an input, unread, for :mod:`.execution` to run it.
     if not buffers and feature.stage == "compute" and execution.runs(feature.language):
         buffers.append((dialect.type(Type("float")), _BUFFERS["float"]))
-    atomic = any(p.direction in _ATOMIC_OPERANDS for p in signature.params)
+    atomic = signature.atomic
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}

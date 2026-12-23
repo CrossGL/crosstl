@@ -68,6 +68,8 @@ _SCALAR_KINDS = {
 _VECTOR_PREFIXES = {"": "float", "d": "double", "i": "int", "u": "uint", "b": "bool"}
 _CROSSGL_VECTOR = re.compile(r"([diub]?)vec([2-4])")
 _C_VECTOR = re.compile(r"(float|double|int|uint|bool)([2-4])")
+# The generic CrossGL spelling ``vec3<u32>``, which the CUDA and HIP importers write for ``dim3``.
+_GENERIC_VECTOR = re.compile(r"vec([2-4])\s*<\s*(\w+)\s*>")
 _CROSSGL_MATRIX = re.compile(r"(d?)mat([2-4])(?:x([2-4]))?")
 # The generators name a matrix type <scalar><columns>x<rows> (cuda_stage_checks, hip_stage_checks).
 _C_MATRIX = re.compile(r"(float|double)([2-4])x([2-4])")
@@ -154,6 +156,9 @@ def _type_shape(type_value):
     vector = _C_VECTOR.fullmatch(text)
     if vector:
         return ("vector", vector.group(1), int(vector.group(2)))
+    vector = _GENERIC_VECTOR.fullmatch(text)
+    if vector and vector.group(2) in _SCALAR_KINDS:
+        return ("vector", _SCALAR_KINDS[vector.group(2)], int(vector.group(1)))
     matrix = _CROSSGL_MATRIX.fullmatch(text)
     if matrix:
         columns = int(matrix.group(2))

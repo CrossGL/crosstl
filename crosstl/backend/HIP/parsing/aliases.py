@@ -443,7 +443,9 @@ class HipAliasMixin:
                 self.advance()
                 continue
 
+            start = self.pos
             stmt = self.parse_statement()
+            self.record_namespace_declarations(start, stmt)
             if stmt:
                 if isinstance(stmt, list):
                     statements.extend(stmt)

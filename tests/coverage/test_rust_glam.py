@@ -188,10 +188,14 @@ def test_glam_methods_take_crossgl_spellings_or_say_why_not():
     assert features["IVec3::wrapping_add"].crossgl == "({0} + {1})"
     checked = features["IVec3::checked_add"]
     assert checked.crossgl == "" and "optional" in checked.note
+    # slerp is written with glam's own operations, its approximate arc cosine among them.
     slerp = features["Quat::slerp"]
-    assert slerp.crossgl == "" and slerp.note
+    assert "0.99999988" in slerp.crossgl and "-0.0012624911" in slerp.crossgl
+    assert "sin(" in probes.build(slerp, "crossgl").source
+    euler = features["Mat4::to_euler"]
+    assert euler.crossgl == "" and euler.note == "no CrossGL built-in computes it"
     with pytest.raises(probes.NoSpelling):
-        probes.build(slerp, "crossgl")
+        probes.build(euler, "crossgl")
 
 
 def test_glam_matrices_are_crossgl_matrices():

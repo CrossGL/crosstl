@@ -14,6 +14,7 @@ yet.
 from __future__ import annotations
 
 from .base import ABSENT, Template
+from .builtin_helpers import in_helper
 from .cuda import CUDA
 from .family import C_FAMILY
 from .gles import GLES
@@ -31,17 +32,20 @@ from .wgsl import WGSL
 __all__ = ["ABSENT", "C_FAMILY", "TEMPLATES", "Template"]
 
 TEMPLATES = {
-    "cuda": CUDA,
-    "hip": HIP,
-    "mojo": MOJO,
-    "opencl": OPENCL,
-    "rust": RUST,
-    "gles": GLES,
-    "glsl": GLSL,
-    "hlsl": HLSL,
-    "metal": METAL,
-    "slang": SLANG,
-    "webgl": WEBGL,
-    "wgsl": WGSL,
-    "spirv": {},
+    language: {**table, **in_helper(table, language)}
+    for language, table in {
+        "cuda": CUDA,
+        "hip": HIP,
+        "mojo": MOJO,
+        "opencl": OPENCL,
+        "rust": RUST,
+        "gles": GLES,
+        "glsl": GLSL,
+        "hlsl": HLSL,
+        "metal": METAL,
+        "slang": SLANG,
+        "webgl": WEBGL,
+        "wgsl": WGSL,
+        "spirv": {},
+    }.items()
 }

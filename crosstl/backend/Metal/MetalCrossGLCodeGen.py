@@ -29,6 +29,7 @@ from .crossgl_codegen.import_tables import (
     FRAGMENT_EXECUTION_ATTRIBUTE_NAMES,
     FUNCTION_METADATA_ATTRIBUTE_NAMES,
     METAL_ATTRIBUTE_SEMANTICS,
+    METAL_INTERPOLATION_SEMANTICS,
     METAL_RAY_TRACING_STAGE_QUALIFIERS,
     METAL_TO_CROSSGL_TYPES,
     PARAMETER_DIRECTION_QUALIFIERS,
@@ -45,6 +46,7 @@ from .crossgl_codegen.operands import MetalOperandMixin
 from .crossgl_codegen.overload_resolution import MetalOverloadResolutionMixin
 from .crossgl_codegen.precise_math import MetalPreciseMathMixin
 from .crossgl_codegen.program_rendering import MetalProgramRenderingMixin
+from .crossgl_codegen.sincos_calls import MetalSincosMixin
 from .crossgl_codegen.source_overloads import MetalSourceOverloadMixin
 from .crossgl_codegen.statements import MetalStatementMixin
 from .crossgl_codegen.struct_declarations import MetalStructDeclarationMixin
@@ -81,6 +83,7 @@ from .crossgl_codegen.support import (
     MetalRemainderProfileError,
     MetalRoundLoweringError,
     MetalScalarAliasResolutionError,
+    MetalSincosLoweringError,
     MetalSizeofResolutionError,
     MetalSourceOverloadResolutionError,
     MetalStageEntryArrayResourceError,
@@ -145,6 +148,7 @@ __all__ = [
     "MetalRemainderProfileError",
     "MetalRoundLoweringError",
     "MetalScalarAliasResolutionError",
+    "MetalSincosLoweringError",
     "MetalSizeofResolutionError",
     "MetalSourceOverloadResolutionError",
     "MetalStageEntryArrayResourceError",
@@ -184,6 +188,7 @@ class MetalToCrossGLConverter(
     MetalSourceOverloadMixin,
     MetalOverloadResolutionMixin,
     MetalPreciseMathMixin,
+    MetalSincosMixin,
     MetalArithmeticProfileMixin,
     MetalMathBuiltinMixin,
     MetalOperandMixin,
@@ -279,6 +284,7 @@ class MetalToCrossGLConverter(
         binary32_power_accuracy_profile=None,
         floating_contraction_profile=None,
         preserve_resource_origins=False,
+        keep_target_constant_layouts=False,
         threadgroup_size=None,
     ):
         self.configure_dispatch_and_profile_options(
@@ -293,6 +299,7 @@ class MetalToCrossGLConverter(
             binary32_power_accuracy_profile,
             floating_contraction_profile,
             preserve_resource_origins,
+            keep_target_constant_layouts,
             threadgroup_size,
         )
         self.configure_log2_root_and_arithmetic_profiles(
@@ -585,6 +592,7 @@ class MetalToCrossGLConverter(
         if stage_entry:
             code += "    " * indent
             code += "@ stage_entry\n"
+        code += self.metal_post_tessellation_function_annotation(func, indent)
         linkage_annotations = []
         if not getattr(func, "qualifier", None):
             qualifiers = set(getattr(func, "declaration_qualifiers", ()) or ())
@@ -1165,6 +1173,8 @@ float {scalar}(float base, float exponent) {{
                 )
             elif has_barycentric_coord and "no_perspective" in str(name).lower():
                 continue
+            elif not has_barycentric_coord and name in METAL_INTERPOLATION_SEMANTICS:
+                out = METAL_INTERPOLATION_SEMANTICS[name]
             elif context_kind == "parameter" and name == "sample_mask":
                 out = "gl_SampleMaskIn"
             elif name == "attribute" and len(args) == 1:

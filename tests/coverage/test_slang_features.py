@@ -208,6 +208,12 @@ def test_slang_functions_crossgl_names_otherwise_take_crossgl_names():
     assert spellings.spelling("slang", "getRealtimeClockLow", set()) == (
         "clockRealtime2x32EXT().x"
     )
+    # Outside Metal, Slang's sinpi, cospi and tanpi call sin, cos and tan of pi times the argument, which CrossGL's
+    # exact functions of the same names are not (hlsl.meta.slang).
+    assert spellings.spelling("slang", "sinpi", {"sin"}) == "sin(3.14159274 * {})"
+    assert spellings.spelling("slang", "cospi", {"cos"}) == "cos(3.14159274 * {})"
+    assert spellings.spelling("slang", "tanpi", {"tan"}) == "tan(3.14159274 * {})"
+    assert spellings.spelling("metal", "sinpi", {"sin"}) == "sinpi"
 
 
 def test_other_names_are_names_crossgl_defines():
@@ -259,7 +265,14 @@ def test_slang_stages_targets_and_explicit_generic_arguments():
     assert traversable.note == slang.OPTIX_NOTE
     # No argument fixes bit_cast's result type, so the probe names it.
     assert features["bit_cast"].spelling == "bit_cast<int>"
+    # CrossGL's bit cast is as_type, which keeps the generic argument the probe names.
+    assert features["bit_cast"].crossgl == "as_type<int>"
     assert features["sin"].spelling == ""
+    assert spellings.spelling("slang", "reinterpret", set()) == "as_type"
+    # floatCast converts, and unused and unmodified compute nothing.
+    assert spellings.spelling("slang", "floatCast", set()) == "float({})"
+    assert spellings.spelling("slang", "unused", set()) == "{}"
+    assert spellings.spelling("slang", "unmodified", set()) == "{}"
 
 
 SLANG_TARGETED = """

@@ -76,6 +76,7 @@ from .glsl_refusals import stageless_entry_refusal_reason
 from .glsl_string_literals import string_literal_reasons
 from .glsl_target_builtins import unavailable_builtin_reasons
 from .glsl_tessellation_modes import program_control_sources
+from .glsl_untyped_globals import infer_untyped_global_types
 from .glsl_view_index import lower_view_index
 from .glsl_vulkan_binding_classes import with_distinct_vulkan_bindings
 from .loop_induction import (
@@ -151,7 +152,11 @@ class OpenGLProgramStructureMixin:
 
         fresh = init_less_counter_loops(entry_function, self.walk_ast, writes)
         self.glsl_software_subgroup_fresh_counter_loops = set(fresh)
-        loops = any_start_counter_loops(entry_function, self.walk_ast, writes)
+        # The flow analysis visits the entry in order, so it also tracks
+        # counters assigned outside every loop.
+        loops = any_start_counter_loops(
+            entry_function, self.walk_ast, writes, tracked_writes=True
+        )
         loops.update(fresh)
         return loops
 
@@ -268,12 +273,32 @@ class OpenGLProgramStructureMixin:
                 or any_start_counter_loop_terminates(
                     type_name, offset, stops, step, operator
                 )
+                or self.glsl_wrapping_offset_counter_loop_terminates(
+                    type_name, offset, stops, step, operator
+                )
             )
             or wrapping_counter_loop_uniform(type_name, offset, step, operator)
         ):
             return False
         return self.glsl_software_subgroup_loop_controls_preserved(
             node, {name} | bound_names | offset_names | stride_names
+        )
+
+    def glsl_wrapping_offset_counter_loop_terminates(
+        self, type_name, offset, stops, step, operator
+    ):
+        """Prove ``for (; c + offset OP stop; c += step)`` from any start in GLSL.
+
+        GLSL's 32-bit integer addition keeps the low 32 bits of the result
+        (GLSL 4.60 section 4.1.3, GLSL ES 3.20 section 4.1.3), so ``c +
+        offset`` advances by ``step`` exactly as ``c`` does. The loop is the
+        offset-free loop on that sum, entered with an unknown value, which
+        ``any_start_counter_loop_terminates`` proves.
+        """
+        return (
+            offset != 0
+            and self.map_type(type_name) in {"int", "uint"}
+            and any_start_counter_loop_terminates(type_name, 0, stops, step, operator)
         )
 
     def glsl_software_subgroup_trip_uniform_for(self, node, uniform_names):
@@ -631,23 +656,11 @@ class OpenGLProgramStructureMixin:
                 "uvec3",
                 "uvec4",
             )
-        return (
-            "int",
-            "ivec2",
-            "ivec3",
-            "ivec4",
-            "uint",
-            "uvec2",
-            "uvec3",
-            "uvec4",
-            "float",
-            "vec2",
-            "vec3",
-            "vec4",
-            "double",
-            "dvec2",
-            "dvec3",
-            "dvec4",
+        # Every non-boolean helper type the profile has (GLSL ES output has no double types).
+        return tuple(
+            value_type
+            for value_type in self.GLSL_WAVE_HELPER_VALUE_TYPES
+            if not value_type.startswith(("bool", "bvec"))
         )
 
     def uses_ray_extension_type(self, ast, target_stage=None):
@@ -1285,6 +1298,7 @@ class OpenGLProgramStructureMixin:
         error. A set 0 binding that several Vulkan descriptor types share
         then moves for the Vulkan compilation (:mod:`.glsl_vulkan_binding_classes`).
         """
+        infer_untyped_global_types(self, ast)
         retry = self.software_subgroup_width is not None and has_subgroup_early_exits(
             ast, self.walk_ast
         )

@@ -109,6 +109,7 @@ from .directx_statements import DirectXStatementMixin
 from .directx_struct_members import DirectXStructMemberMixin
 from .directx_subgroup_control_flow import DirectXSubgroupControlFlowMixin
 from .directx_subgroup_helpers import DirectXSubgroupHelperMixin
+from .directx_subgroup_uniform_locals import DirectXSubgroupUniformLocalMixin
 from .directx_tables import DirectXTableMixin
 from .directx_texture_operations import DirectXTextureOperationMixin
 from .directx_typed_buffer_atomics import DirectXTypedBufferAtomicMixin
@@ -210,8 +211,12 @@ from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_atomic_resources import HLSLAtomicResources
 from .hlsl_bfloat16_vectors import HLSLBfloat16Vectors
 from .hlsl_buffer_block_atomic_values import (
-    generate_hlsl_buffer_block_atomic_value_assignment,
     generate_hlsl_buffer_block_interlocked_statement,
+)
+from .hlsl_buffer_block_reference_arguments import (
+    generate_hlsl_buffer_block_assignment,
+    generate_hlsl_buffer_block_reference_call_statement,
+    generate_hlsl_buffer_block_reference_declaration,
 )
 from .hlsl_byte_address_atomics import (
     emit_hlsl_byte_address_atomic_helpers,
@@ -223,6 +228,10 @@ from .hlsl_call_cycles import validate_hlsl_call_cycles
 from .hlsl_exact_float_builtins import (
     emit_hlsl_exact_float_helpers,
     hlsl_exact_float_expression,
+)
+from .hlsl_expression_type_scope import (
+    expression_scoped_type_query,
+    expression_type_scope,
 )
 from .hlsl_extension_builtins import (
     HLSL_GLSL_SYSTEM_VALUES,
@@ -240,6 +249,7 @@ from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
 )
+from .hlsl_matrix_initializers import hlsl_matrix_aggregate_initializer
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
 from .hlsl_narrow_integers import HLSLNarrowIntegerMixin
@@ -247,9 +257,11 @@ from .hlsl_narrow_system_values import hlsl_narrow_compute_system_value_bridge
 from .hlsl_precise_functions import HLSLPreciseFunctionMixin
 from .hlsl_program_functions import HlslProgramFunctions
 from .hlsl_ray_queries import hlsl_ray_query_expression, hlsl_ray_query_helpers
+from .hlsl_register_slots import SharedResourceSlots
 from .hlsl_resource_access_variants import HLSLResourceAccessVariantsMixin
 from .hlsl_shader_records import HlslShaderRecords, is_shader_record_buffer
 from .hlsl_tall_matrix_rows import HlslTallMatrixRows
+from .hlsl_tessellation_varyings import collect_hlsl_tessellation_struct_names
 from .hlsl_texel_buffers import HLSL_TEXEL_BUFFER_TYPES, HLSLTexelBuffers
 from .hlsl_texture_residency import (
     hlsl_texture_residency_call,
@@ -259,6 +271,8 @@ from .hlsl_unavailable_builtins import hlsl_unavailable_builtin
 from .hlsl_vk_locations import hlsl_vk_location_prefix
 from .hlsl_wave_extended import (
     emit_hlsl_wave_extension_helpers,
+    hlsl_wave_all_equal_scalar_call,
+    hlsl_wave_bitwise_transport_call,
     hlsl_wave_extension_call,
 )
 from .hlsl_work_graph_nodes import HlslWorkGraphNodeMixin, is_hlsl_work_graph_attribute
@@ -282,7 +296,6 @@ from .image_access_contracts import (
     is_texture_sample_offset_operation,
     is_texture_sample_operation,
     record_explicit_image_metadata,
-    unsupported_multisample_texel_fetch_offset_expression,
 )
 from .lane_symmetry import SYMMETRIC, UNIFORM
 from .loop_induction import (
@@ -366,6 +379,7 @@ class HLSLCodeGen(
     DirectXTableMixin,
     DirectXProgramOptionMixin,
     DirectXSubgroupControlFlowMixin,
+    DirectXSubgroupUniformLocalMixin,
     DirectXSubgroupHelperMixin,
     DirectXPreciseHelperMixin,
     DirectXStructMemberMixin,
@@ -651,10 +665,12 @@ class HLSLCodeGen(
         self.fragment_entry_input_struct_names = set()
         self.fragment_entry_output_struct_names = set()
         self.geometry_entry_vertex_struct_names = set()
+        self.tessellation_entry_struct_names = set()
         self.hlsl_mesh_output_struct_offsets = {}
         self.hlsl_temp_variable_index = 0
         self.glsl_buffer_block_struct_names = set()
         self.lowered_glsl_buffer_blocks = {}
+        self.hlsl_rasterizer_ordered_block_names = frozenset()
         self.unsupported_glsl_buffer_block_variables = set()
         self.unsupported_glsl_buffer_block_variable_types = {}
         self.current_glsl_buffer_block_parameters = {}
@@ -1301,6 +1317,7 @@ class HLSLCodeGen(
         self.vertex_entry_output_struct_names = set()
         self.fragment_entry_input_struct_names = set()
         self.geometry_entry_vertex_struct_names = set()
+        self.tessellation_entry_struct_names = set()
         self.hlsl_mesh_output_struct_offsets = {}
         self.hlsl_temp_variable_index = 0
         self.current_glsl_buffer_block_parameters = {}
@@ -1517,6 +1534,9 @@ class HLSLCodeGen(
         self.geometry_entry_vertex_struct_names = (
             self.collect_hlsl_geometry_entry_vertex_struct_names(ast, target_stage)
         )
+        self.tessellation_entry_struct_names = collect_hlsl_tessellation_struct_names(
+            self, ast, target_stage
+        )
         self.hlsl_mesh_output_struct_offsets = (
             collect_hlsl_mesh_output_struct_offsets(self, ast)
             if stage_matches(target_stage, "mesh")
@@ -1566,6 +1586,13 @@ class HLSLCodeGen(
         self.lowered_glsl_buffer_block_struct_names = {
             block["type_name"] for block in self.lowered_glsl_buffer_blocks.values()
         }
+        # Writable blocks a fragment interlock section reaches are RasterizerOrderedByteAddressBuffer views.
+        self.hlsl_rasterizer_ordered_block_names = frozenset(
+            node.name
+            for node in global_vars
+            if getattr(node, "name", None) in self.lowered_glsl_buffer_blocks
+            and self.is_rasterizer_ordered_resource(node)
+        )
         self.unsupported_glsl_buffer_block_struct_names = set(
             self.glsl_buffer_block_struct_lowering_failures
         )
@@ -1830,10 +1857,9 @@ class HLSLCodeGen(
         implicit_member_samplers = self.collect_implicit_member_texture_samplers(ast)
         self.implicit_member_texture_samplers = implicit_member_samplers
 
-        texture_registers = {}
+        # Buffers, textures and constant buffers take their implicit registers from one slot sequence.
+        texture_registers = uav_registers = cbuffer_registers = SharedResourceSlots()
         sampler_registers = {}
-        uav_registers = {}
-        cbuffer_registers = {}
         used_resource_registers = self.new_directx_resource_register_allocator()
         self.reserve_explicit_global_resource_registers(
             global_vars, used_resource_registers, cbuffers
@@ -1927,7 +1953,9 @@ class HLSLCodeGen(
                 mapped_type = (
                     "ByteAddressBuffer"
                     if lowered_block["readonly"]
-                    else "RWByteAddressBuffer"
+                    else self.rasterizer_ordered_resource_type(
+                        "RWByteAddressBuffer", node
+                    )
                 )
                 if lowered_block["readonly"]:
                     space = self.explicit_resource_register_space(node)
@@ -2722,6 +2750,10 @@ class HLSLCodeGen(
                     operation = self.HLSL_METAL_SIMD_SHUFFLE_OPERATIONS[metal_name]
                 elif function_name in self.HLSL_WAVE_INTRINSIC_ARITIES:
                     operation = function_name
+            if operation == "WaveGetLaneIndex":
+                # A lane query exchanges nothing; see
+                # hlsl_software_subgroup_lane_query_nodes.
+                continue
             if operation in self.HLSL_WAVE_INTRINSIC_ARITIES:
                 records.append((operation, node))
         return records
@@ -2729,11 +2761,29 @@ class HLSLCodeGen(
     def hlsl_software_subgroup_uses_system_inputs(self, root):
         """Whether ``root`` reads a subgroup lane, ID, size or count input."""
         inputs = self.SOFTWARE_SUBGROUP_SYSTEM_INPUTS
-        return any(
+        return bool(self.hlsl_software_subgroup_lane_query_nodes(root)) or any(
             self.semantic_from_node(node) in inputs
             or (isinstance(node, IdentifierNode) and node.name in inputs)
             for node in self.walk_ast(root)
         )
+
+    def hlsl_software_subgroup_lane_query_nodes(self, root):
+        """``WaveGetLaneIndex()`` calls, which any function may make.
+
+        Under software lowering a lane is ``SV_GroupIndex`` modulo the subgroup
+        width under any control flow, so a query exchanges nothing and its
+        function reads the index from the entry's static global.
+        """
+        return [
+            node
+            for node in self.walk_ast(root)
+            if (isinstance(node, WaveOpNode) and node.operation == "WaveGetLaneIndex")
+            or (
+                isinstance(node, FunctionCallNode)
+                and self.function_call_name(node) == "WaveGetLaneIndex"
+                and "WaveGetLaneIndex" not in self.function_return_types
+            )
+        ]
 
     def hlsl_software_subgroup_lane_local_matrix_nodes(self, root):
         """Matrix fills and transfers, which software lowering keeps per lane."""
@@ -2813,7 +2863,9 @@ class HLSLCodeGen(
         # Loops entered with an unknown counter need the flow analysis to
         # prove the counter uniform where each loop starts.
         self.hlsl_software_subgroup_counter_loops = (
-            any_start_counter_loops(function, self.walk_ast, counter_writes)
+            any_start_counter_loops(
+                function, self.walk_ast, counter_writes, tracked_writes=True
+            )
             if entry
             else {}
         )
@@ -2987,15 +3039,22 @@ class HLSLCodeGen(
                 return
             if isinstance(node, AssignmentNode):
                 name = self.hlsl_software_subgroup_assignment_target_name(node)
-                if self.map_operator(
+                operator = self.map_operator(
                     getattr(node, "operator", getattr(node, "op", "="))
-                ) == "=" and self.hlsl_software_subgroup_uniform_expression(
+                )
+                value_uniform = self.hlsl_software_subgroup_uniform_expression(
                     getattr(node, "value", getattr(node, "right", None)),
                     names,
                     components,
-                ):
+                )
+                if operator == "=" and value_uniform:
                     names.add(name)
-                else:
+                elif not (
+                    value_uniform
+                    and self.hlsl_software_subgroup_uniform_compound_write(
+                        node, operator, names
+                    )
+                ):
                     names.discard(name)
                 return
             if isinstance(node, (BlockNode, list)):
@@ -3358,6 +3417,7 @@ class HLSLCodeGen(
         self.hlsl_software_subgroup_counter_loops = {}
         self.hlsl_software_subgroup_fresh_counter_loops = set()
         self.hlsl_software_subgroup_proven_counter_loops = set()
+        self.hlsl_software_subgroup_rebased_conditions = {}
         self.hlsl_software_subgroup_modular_stride_loops = set()
         self.hlsl_software_subgroup_symmetry = None
         if self.software_subgroup_width is None:
@@ -3456,9 +3516,10 @@ class HLSLCodeGen(
                     source_location=getattr(attribute, "source_location", None),
                 )
 
+        lane_query_nodes = self.hlsl_software_subgroup_lane_query_nodes(ast)
         if system_inputs_only:
             self.hlsl_software_subgroup_bind_lane_local_matrix_functions(
-                ast, lane_local_matrix_nodes
+                ast, lane_local_matrix_nodes + lane_query_nodes
             )
             return
         if not all_records:
@@ -3647,7 +3708,7 @@ class HLSLCodeGen(
                 functions_by_id[function_id].name
             ] = variable
         self.hlsl_software_subgroup_bind_lane_local_matrix_functions(
-            ast, lane_local_matrix_nodes
+            ast, lane_local_matrix_nodes + lane_query_nodes
         )
 
         calls = [
@@ -3674,11 +3735,16 @@ class HLSLCodeGen(
                 self.hlsl_software_subgroup_uniform_calls.add(id(node))
             elif storage_load_call(name, node.arguments):
                 storage_loads.add(id(node))
+        # Immutable program-scope values read alike by every invocation.
+        self.hlsl_software_subgroup_constant_names = (
+            self.hlsl_software_subgroup_program_constants(ast)
+        )
         self.hlsl_software_subgroup_uniform_returns = UniformReturnAnalysis(
             resolved_calls,
             self.hlsl_software_subgroup_uniform_calls,
             self.structs_by_name,
             storage_loads,
+            constants=self.hlsl_software_subgroup_constant_names,
         )
         call_mutations = {}
         for binding in declarations.values():
@@ -3814,9 +3880,10 @@ class HLSLCodeGen(
                     declaration,
                 )
             }
-            uniform_names = set(self.literal_int_constants) - {
-                parameter.name for parameter in parameters
-            }
+            uniform_names = (
+                set(self.literal_int_constants)
+                | self.hlsl_software_subgroup_constant_names
+            ) - {parameter.name for parameter in parameters}
             uniform_names.update(
                 parameter.name
                 for index, parameter in enumerate(parameters)
@@ -5230,6 +5297,11 @@ class HLSLCodeGen(
                     self.generate_statement(statement, indent)
                     for statement in (*effects, declaration)
                 )
+            reference_declaration = generate_hlsl_buffer_block_reference_declaration(
+                self, stmt, indent
+            )
+            if reference_declaration is not None:
+                return reference_declaration
             source_vtype = self.hlsl_source_variable_declared_type(stmt)
             vtype = self.local_variable_declared_type(stmt)
             self.local_variable_types[stmt.name] = self.type_name_string(vtype)
@@ -5438,13 +5510,11 @@ class HLSLCodeGen(
                 return self.hlsl_record_generated_statement_int_constants(
                     stmt, aggregate_assignment
                 )
-            block_atomic_assignment = (
-                generate_hlsl_buffer_block_atomic_value_assignment(self, stmt, indent)
+            block_assignment = generate_hlsl_buffer_block_assignment(
+                self, stmt, stmt, indent
             )
-            if block_atomic_assignment is not None:
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt, block_atomic_assignment
-                )
+            if block_assignment is not None:
+                return block_assignment
             ternary_assignment = (
                 self.generate_hlsl_typed_buffer_atomic_ternary_assignment_statement(
                     stmt, indent
@@ -5633,15 +5703,11 @@ class HLSLCodeGen(
                         return self.hlsl_record_generated_statement_int_constants(
                             stmt, aggregate_assignment
                         )
-                    block_atomic_assignment = (
-                        generate_hlsl_buffer_block_atomic_value_assignment(
-                            self, stmt.expression, indent
-                        )
+                    block_assignment = generate_hlsl_buffer_block_assignment(
+                        self, stmt, stmt.expression, indent
                     )
-                    if block_atomic_assignment is not None:
-                        return self.hlsl_record_generated_statement_int_constants(
-                            stmt, block_atomic_assignment
-                        )
+                    if block_assignment is not None:
+                        return block_assignment
                     ternary_assignment = self.generate_hlsl_typed_buffer_atomic_ternary_assignment_statement(
                         stmt.expression, indent
                     )
@@ -5681,6 +5747,11 @@ class HLSLCodeGen(
                 )
                 if interlocked_block is not None:
                     return interlocked_block
+                reference_call = generate_hlsl_buffer_block_reference_call_statement(
+                    self, stmt.expression, indent
+                )
+                if reference_call is not None:
+                    return reference_call
                 atomic_statement = self.generate_hlsl_typed_buffer_atomic_statement(
                     stmt.expression
                 )
@@ -5817,6 +5888,7 @@ class HLSLCodeGen(
             return True
         return str(getattr(attr, "name", "")).lower() in metadata
 
+    @expression_scoped_type_query
     @scoped_type_query
     def expression_result_type(self, expr):
         if expr is None:
@@ -6870,6 +6942,7 @@ class HLSLCodeGen(
         )
         return "\n".join(lines)
 
+    @expression_type_scope
     def generate_expression(self, expr):
         """Render a CrossGL AST expression into HLSL expression syntax."""
         storage_read = self.hlsl_half_storage.read(expr)
@@ -7004,7 +7077,26 @@ class HLSLCodeGen(
                 return f"asfloat({operation}(asuint({value})))"
 
         self.validate_hlsl_wave_intrinsic_arguments(operation, args)
+        whole_value_vote = hlsl_wave_all_equal_scalar_call(self, operation, args)
+        if whole_value_vote is not None:
+            return whole_value_vote
         self.validate_hlsl_wave_intrinsic_result_context(operation, args)
+        if self.software_subgroup_width is not None and operation == "WaveGetLaneIndex":
+            invocation = self.hlsl_software_subgroup_invocation_expressions.get(
+                self.current_function_name
+            )
+            if invocation is None:
+                raise self.hlsl_software_subgroup_error(
+                    "DirectX software subgroup lane query has no proven logical "
+                    "invocation index in the current function",
+                    workgroup_size=self.hlsl_software_subgroup_workgroup_size,
+                    operation=operation,
+                    reason="invocation-index-unavailable",
+                )
+            return f"(uint({invocation}) % {self.software_subgroup_width}u)"
+        transported = hlsl_wave_bitwise_transport_call(self, operation, args)
+        if transported is not None:
+            return transported
         if self.software_subgroup_width is not None and operation == "WaveReadLaneAt":
             value_type = self.expression_result_type(args[0])
             value = self.generate_expression_with_expected(args[0], value_type)
@@ -8579,80 +8671,8 @@ class HLSLCodeGen(
         self.current_hlsl_private_pointer_condition_interval_names = set()
 
     def hlsl_matrix_aggregate_initializer(self, expr, mapped_type):
-        """Lower ``{...}`` for a CrossGL matrix.
-
-        Nested lists are columns (GLSL 4.60 section 4.1.11) and a flat list fills the columns in
-        order; missing trailing elements are zero. HLSL constructors fill rows, so the columns are
-        built as the transposed matrix, which keeps the elements in evaluation order.
-        """
-        dimensions = self.hlsl_matrix_dimensions(mapped_type)
-        if dimensions is None:
-            return None
-        if self.hlsl_is_zero_aggregate_initializer(expr):
-            return self.hlsl_value_initialized_expression(expr, mapped_type)
-
-        component_type, rows, columns = dimensions
-        elements = list(getattr(expr, "elements", []) or [])
-        nested_count = sum(
-            isinstance(element, ArrayLiteralNode) for element in elements
-        )
-        if nested_count not in {0, len(elements)}:
-            self.hlsl_aggregate_error(
-                expr,
-                expected_type=mapped_type,
-                reason="matrix-shape-mismatch",
-                detail="matrix columns cannot mix nested and flat initializer elements",
-            )
-
-        rendered = []
-        if nested_count or not elements:
-            if len(elements) > columns:
-                self.hlsl_aggregate_error(
-                    expr,
-                    expected_type=mapped_type,
-                    reason="element-count-mismatch",
-                    expected_element_count=columns,
-                )
-            for column in elements:
-                column_elements = list(getattr(column, "elements", []) or [])
-                if len(column_elements) > rows:
-                    self.hlsl_aggregate_error(
-                        column,
-                        expected_type=mapped_type,
-                        reason="element-count-mismatch",
-                        expected_element_count=rows,
-                    )
-                rendered.extend(
-                    self.generate_expression_with_expected(element, component_type)
-                    for element in column_elements
-                )
-                rendered.extend(
-                    self.hlsl_value_initialized_expression(column, component_type)
-                    for _index in range(len(column_elements), rows)
-                )
-            rendered.extend(
-                self.hlsl_value_initialized_expression(expr, component_type)
-                for _index in range(len(elements) * rows, rows * columns)
-            )
-        else:
-            expected_count = rows * columns
-            if len(elements) > expected_count:
-                self.hlsl_aggregate_error(
-                    expr,
-                    expected_type=mapped_type,
-                    reason="element-count-mismatch",
-                    expected_element_count=expected_count,
-                )
-            rendered.extend(
-                self.generate_expression_with_expected(element, component_type)
-                for element in elements
-            )
-            rendered.extend(
-                self.hlsl_value_initialized_expression(expr, component_type)
-                for _index in range(len(elements), expected_count)
-            )
-        transposed_type = f"{component_type}{columns}x{rows}"
-        return f"transpose({transposed_type}({', '.join(rendered)}))"
+        """Lower ``{...}`` for a CrossGL matrix (:mod:`.hlsl_matrix_initializers`)."""
+        return hlsl_matrix_aggregate_initializer(self, expr, mapped_type)
 
     def generate_texture_call(self, func_name, args, *, call_node=None):
         if not func_name:
@@ -8947,7 +8967,12 @@ class HLSLCodeGen(
             if self.is_cube_texture_resource_type(texture_type):
                 return self.unsupported_cube_texel_fetch_call(func_name, texture_type)
             if self.is_multisample_texture_resource_type(texture_type):
-                return unsupported_multisample_texel_fetch_offset_expression("DirectX")
+                # The sample operand stays second; the offset moves into the location, as for the other shapes.
+                if shape_type == "Texture2DMSArray":
+                    coord_xy = self.vector_component(coord, "xy")
+                    layer = self.vector_component(coord, "z")
+                    return f"{texture_name}.Load(int3(({coord_xy} + {offset}), {layer}), {lod})"
+                return f"{texture_name}.Load(({coord} + {offset}), {lod})"
             if shape_type == "Texture2DArray":
                 coord_xy = self.vector_component(coord, "xy")
                 layer = self.vector_component(coord, "z")

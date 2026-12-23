@@ -232,5 +232,7 @@ def build(feature: Feature, dialect):
         prelude=_lines(template.prelude, spelled),
         declarations=_lines(template.declarations, spelled),
         params=_lines(template.params, spelled),
+        read_only=frozenset(read) if template.read_only else frozenset(),
+        **({"layouts": {"outp": template.layout}} if template.layout else {}),
     )
     return source, dialect.entry, dialect.suffix

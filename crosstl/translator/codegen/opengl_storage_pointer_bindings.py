@@ -28,6 +28,7 @@ from .generic_function_utils import (
     generic_function_call_name,
     generic_function_value_arguments,
 )
+from .glsl_buffer_array_elements import structured_buffer_array_element_binding
 from .glsl_guarded_offsets import composed_offset_range
 from .index_range_contracts import IntegerRange
 from .opengl_values import OpenGLWorkgroupPointerError
@@ -711,6 +712,11 @@ class OpenGLStoragePointerBindingMixin:
         )
         if pointer_array_element is not None:
             return pointer_array_element
+        buffer_array_element = structured_buffer_array_element_binding(
+            self, expression, aliases
+        )
+        if buffer_array_element is not None:
+            return buffer_array_element
 
         if isinstance(expression, PointerReinterpretNode):
             binding = self.glsl_storage_pointer_binding(expression.expression, aliases)

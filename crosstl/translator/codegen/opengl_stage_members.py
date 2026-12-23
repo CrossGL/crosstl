@@ -47,6 +47,7 @@ from .glsl_stage_builtin_members import (
     refuse_unmapped_vertex_output,
 )
 from .glsl_stage_distances import (
+    distance_array_redeclaration,
     distance_input_alias,
     distance_output_epilogue,
     distance_output_name,
@@ -115,6 +116,11 @@ class OpenGLStageMemberMixin:
         for member in getattr(node, "members", []) or []:
             output_name = self.vertex_output_member_name(member)
             if self.is_vertex_stage_builtin_output(output_name):
+                redeclaration = distance_array_redeclaration(self, member, "out")
+                if redeclaration is not None and self.reserve_stage_io_declaration(
+                    "vertex", "output", redeclaration.split()[2], redeclaration
+                ):
+                    entries.append((None, None, redeclaration))
                 continue
             private_distance = distance_private_output_declaration(self, member)
             if private_distance is not None:
@@ -180,9 +186,15 @@ class OpenGLStageMemberMixin:
             else {}
         )
         entries = []
+        code = ""
         for member in getattr(node, "members", []) or []:
             input_name = self.fragment_input_member_name(member, node.name)
             if input_name is None:
+                redeclaration = distance_array_redeclaration(self, member, "in")
+                if redeclaration is not None and self.reserve_stage_io_declaration(
+                    "fragment", "input", redeclaration.split()[2], redeclaration
+                ):
+                    code += redeclaration
                 continue
             refuse_nested_stage_builtins(self, member, "fragment", "input")
 
@@ -219,7 +231,6 @@ class OpenGLStageMemberMixin:
         locations = spirv_struct_varying_locations(
             self, [member for member, _name, _code in entries], "fragment", "in"
         )
-        code = ""
         for member, input_name, declaration in entries:
             declaration = spirv_location_prefixed(
                 self, declaration, locations.get(member.name)
@@ -400,8 +411,31 @@ class OpenGLStageMemberMixin:
             "gl_SamplePosition",
             "gl_SampleMaskIn",
         }:
-            return fragment_member_builtin_alias(self, semantic, mapped_semantic)
-        return self.stage_input_builtin_alias(semantic, "fragment")
+            alias = fragment_member_builtin_alias(self, semantic, mapped_semantic)
+            # A member of another integer type reads the built-in converted, as an entry parameter does
+            # (stage_builtin_parameter_local_alias_expression): GLSL ES has no implicit int-to-uint
+            # conversion (GLSL ES 3.20 section 4.1.10), so input.layer & 1u is an error on gl_Layer itself.
+            glsl_type = GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES.get(mapped_semantic)
+            member_type = self.member_type_name(member)
+            if (
+                alias is not None
+                and glsl_type is not None
+                and member_type in {"uint", "int"}
+                and member_type != glsl_type
+            ):
+                return f"{member_type}({alias})"
+            return alias
+        alias = self.stage_input_builtin_alias(semantic, "fragment")
+        # GLSL declares gl_SampleMaskIn as int[] and gl_SampleID / gl_PrimitiveID as int, so a struct
+        # member declared uint reads the built-in converted, matching the entry-parameter alias in
+        # stage_builtin_parameter_local_alias_expression. Without the conversion an expression such as
+        # input.mask & 1u becomes gl_SampleMaskIn[0] & 1u, which glslang rejects (no int & uint).
+        if (
+            mapped_semantic in {"gl_PrimitiveID", "gl_SampleID", "gl_SampleMaskIn"}
+            and self.member_type_name(member) == "uint"
+        ):
+            return f"uint({alias})"
+        return alias
 
     def combined_fragment_input_member_name(self, input_name):
         # Guarded stage sections are compiled one stage at a time, and a varying without a location links to the

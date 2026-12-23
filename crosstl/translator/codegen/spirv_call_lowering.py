@@ -108,7 +108,7 @@ class SpirvCallLoweringMixin:
     ):
         """Lower calls whose callee has a dedicated lowering."""
         if self.is_canonical_atomic_thread_fence_call(callee_name):
-            return self.reject_atomic_thread_fence(expr)
+            return self.lower_atomic_thread_fence(expr)
 
         instance_constructor = self.process_generic_struct_constructor_call(
             callee_name, expr

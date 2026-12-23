@@ -150,6 +150,7 @@ class SlangResourceBindingsMixin:
             (
                 "Sampler",
                 "Texture",
+                "Buffer<",
                 "StructuredBuffer",
                 "ByteAddressBuffer",
                 "RaytracingAccelerationStructure",

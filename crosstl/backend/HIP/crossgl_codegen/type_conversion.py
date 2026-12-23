@@ -3,6 +3,7 @@
 import re
 
 from ...CUDA.array_extents import declare_enumerators
+from ...CUDA.libm_names import LIBM_BINARY32_FUNCTIONS
 
 
 class HipTypeConversionMixin:
@@ -46,8 +47,15 @@ class HipTypeConversionMixin:
 
     def convert_hip_resource_object_base_type(self, hip_type, hint):
         hip_type = self.strip_type_qualifiers(hip_type)
-        if hip_type == "hipTextureObject_t" and hint.startswith("sampler"):
+        if hip_type == "hipTextureObject_t" and hint.startswith(
+            ("sampler", "isampler", "usampler")
+        ):
             return hint
+        if hint.endswith("samplerBuffer") and hip_type.startswith("texture<"):
+            # A 1D texture reference read by tex1Dfetch is bound to linear memory: a texel buffer.
+            return self.texture_reference_sampler(
+                hip_type, self.HIP_TEXTURE_TYPE_MAPPING, texel_buffer=True
+            )
         if hip_type == "hipSurfaceObject_t" and "image" in hint:
             return hint
         return None
@@ -106,8 +114,11 @@ class HipTypeConversionMixin:
 
     def convert_hip_resource_type(self, hip_type):
         base_name, template_args = self.parse_cpp_template(hip_type)
-        if base_name == "texture" and len(template_args) >= 2:
-            return self.HIP_TEXTURE_TYPE_MAPPING.get(template_args[1])
+        if base_name == "texture" and template_args:
+            # texture<T, dim, mode>: the sampler of the value its fetches return (CUDA/texture_elements).
+            return self.texture_reference_sampler(
+                hip_type, self.HIP_TEXTURE_TYPE_MAPPING
+            )
         if base_name == "surface" and len(template_args) >= 2:
             return self.HIP_SURFACE_TYPE_MAPPING.get(template_args[1])
         return None
@@ -291,11 +302,12 @@ class HipTypeConversionMixin:
         return mapped_type
 
     def is_readonly_pointer_type(self, hip_type):
-        base_type, pointer_depth = self.split_pointer_declarators(hip_type)
-        if pointer_depth <= 0:
+        """Whether a one-level pointer's pointee is ``const`` (``readonly``): ``T* const`` is not read-only."""
+        _, pointer_depth = self.split_pointer_declarators(hip_type)
+        if pointer_depth != 1:
             return False
-        qualifiers = set(re.findall(r"\b(?:const|readonly)\b", str(base_type)))
-        return bool(qualifiers)
+        pointee = str(hip_type).rsplit("*", 1)[0]
+        return bool(re.search(r"\b(?:const|readonly)\b", pointee))
 
     def strip_function_pointer_parameter_list(self, type_name):
         """Keep imported C++ function-pointer types reparsable in CrossGL."""
@@ -350,9 +362,7 @@ class HipTypeConversionMixin:
             "sinhf": "sinh",
             "coshf": "cosh",
             "tanhf": "tanh",
-            "asinhf": "asinh",
-            "acoshf": "acosh",
-            "atanhf": "atanh",
+            **LIBM_BINARY32_FUNCTIONS,
             "asinf": "asin",
             "acosf": "acos",
             "atanf": "atan",
@@ -507,12 +517,16 @@ class HipTypeConversionMixin:
                 member_name = getattr(member, "name", str(member))
                 member_value = getattr(member, "value", None)
 
+            output_member = self.sanitize_enum_member_name(member_name)
             if member_value is not None:
                 value = self.visit(member_value)
-                member_name = self.sanitize_enum_member_name(member_name)
-                self.emit(f"{member_name} = {value},")
+                self.emit(f"{output_member} = {value},")
             else:
-                self.emit(f"{self.sanitize_enum_member_name(member_name)},")
+                self.emit(f"{output_member},")
+            if not getattr(node, "is_scoped", False):
+                # An unscoped enumerator is in scope where its enum is ([dcl.enum]/11), and CrossGL names every
+                # enumerator through its enum: ``Low`` reads ``Mode::Low``. A later declaration of ``Low`` hides it.
+                self.register_enumerator_name(member_name, f"{name}::{output_member}")
 
         self.indent_level -= 1
         self.emit("};")

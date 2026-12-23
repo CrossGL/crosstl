@@ -4,6 +4,8 @@ CrossGL in :mod:`.crossgl`."""
 
 from __future__ import annotations
 
+import re
+
 from .crossgl import DIALECT as CROSSGL
 from .crossgl import ES_DIALECT as CROSSGL_ES
 from .dialect import UNIFORM_ARRAY_LENGTH, Buffer, Dialect, ProbeError, uniform_read
@@ -30,8 +32,11 @@ class GLSL(Dialect):
         return [self.version, *parts.get("prelude", ()), *self.precision]
 
     def _globals(self, buffers: list[Buffer], parts: dict) -> list[str]:
+        read_only = parts.get("read_only", ())
         lines = [
-            f"layout(std430, binding = {binding}) buffer B{binding} {{ {kind} {name}[]; }};"
+            f"layout(std430, binding = {binding}) "
+            + ("readonly " if name in read_only else "")
+            + f"buffer B{binding} {{ {kind} {name}[]; }};"
             for binding, (kind, name) in enumerate(buffers)
         ]
         return lines + list(parts.get("declarations", ()))
@@ -181,9 +186,11 @@ class Metal(Dialect):
             raise ProbeError(f"Metal has no {scalar} matrices")
         return f"{scalar}{columns}x{rows}"
 
-    def _params(self, buffers: list[Buffer]) -> list[str]:
+    def _params(self, buffers: list[Buffer], parts: dict) -> list[str]:
+        read_only = parts.get("read_only", ())
         return [
-            f"device {kind}* {name} [[buffer({binding})]]"
+            ("const " if name in read_only else "")
+            + f"device {kind}* {name} [[buffer({binding})]]"
             for binding, (kind, name) in enumerate(buffers)
         ]
 
@@ -197,7 +204,7 @@ class Metal(Dialect):
         ]
 
     def kernel(self, buffers: list[Buffer], body: list[str], **parts) -> str:
-        params = self._params(buffers)
+        params = self._params(buffers, parts)
         params.append("uint3 id [[thread_position_in_grid]]")
         params += parts.get("params", ())
         lines = [
@@ -209,7 +216,7 @@ class Metal(Dialect):
         return "\n".join(lines + ["}"]) + "\n"
 
     def fragment(self, buffers: list[Buffer], body: list[str], **parts) -> str:
-        params = [*self._params(buffers), *parts.get("params", ())]
+        params = [*self._params(buffers, parts), *parts.get("params", ())]
         lines = [
             *self._head(parts),
             f"fragment float4 probe({', '.join(params)}) {{",
@@ -265,6 +272,23 @@ class WGSL(Dialect):
     def buffer_element(self, kind: Type, atomic: bool) -> str:
         return f"atomic<{self.type(kind)}>" if atomic else self.type(kind)
 
+    # The predeclared structures frexp, modf and atomicCompareExchangeWeak return (WGSL sections 17.5.18, 17.5.31
+    # and 17.8.7), as :mod:`.features.wgsl` names them. A probe keeps the fraction frexp and modf compute, which the
+    # other languages' functions return; an atomic probe keeps the buffer element and drops the structure.
+    _RESULTS = re.compile(
+        r"__(frexp|modf|atomic_compare_exchange)_result(?:_vec([2-4]))?_(f32|i32|u32)"
+    )
+
+    def reading(self, opaque: str) -> tuple[Type, str] | None:
+        structure = self._RESULTS.fullmatch(opaque)
+        if not structure:
+            return None
+        function, width, scalar = structure.groups()
+        scalars = {spelling: name for name, spelling in self._SCALARS.items()}
+        kind = Type(scalars[scalar], (int(width),) if width else ())
+        member = "old_value" if function == "atomic_compare_exchange" else "fract"
+        return kind, f"{{}}.{member}"
+
     def enable(self, extension: str) -> list[str]:
         lines = [f"enable {extension};"]
         if extension == "subgroups":
@@ -284,9 +308,12 @@ class WGSL(Dialect):
         return f"_ = {expression};"
 
     def _globals(self, buffers: list[Buffer], parts: dict) -> list[str]:
+        read_only = parts.get("read_only", ())
         lines = list(parts.get("prelude", ()))
         lines += [
-            f"@group(0) @binding({binding}) var<storage, read_write> {name}: array<{kind}>;"
+            f"@group(0) @binding({binding}) var<storage, "
+            + ("read" if name in read_only else "read_write")
+            + f"> {name}: array<{kind}>;"
             for binding, (kind, name) in enumerate(buffers)
         ]
         return lines + list(parts.get("declarations", ()))

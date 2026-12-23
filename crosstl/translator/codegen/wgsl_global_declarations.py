@@ -3,7 +3,12 @@
 import re
 
 from ..refusals import WGSLRefusal
+from .wgsl_entry_resources import (
+    generate_entry_opaque_resource,
+    is_entry_opaque_resource_parameter,
+)
 from .wgsl_uniform_registers import wgsl_register_block_lines
+from .wgsl_variable_initializers import initialized_buffer_variable_declaration
 from .wgsl_workgroup_locals import WORKGROUP_QUALIFIERS
 
 
@@ -108,6 +113,17 @@ class WGSLGlobalDeclarationMixin:
             )
         storage_buffer_access = self.structured_buffer_access(node.var_type)
         if storage_buffer_access:
+            buffer_space = "storage"
+        elif "uniform" in qualifier_names:
+            buffer_space = "uniform"
+        elif qualifier_names & {"buffer", "storage"}:
+            buffer_space = "storage"
+        else:
+            buffer_space = None
+        initialized = initialized_buffer_variable_declaration(self, node, buffer_space)
+        if initialized is not None:
+            return initialized
+        if storage_buffer_access:
             address_space = "storage"
             access = f", {storage_buffer_access}"
             attributes = (
@@ -189,6 +205,8 @@ class WGSLGlobalDeclarationMixin:
                 f"{self.module_identifier_name(node.name)}: "
                 f"{self.type_name_string(param_type, allow_storage_resources=True)};"
             )
+        if is_entry_opaque_resource_parameter(self, node):
+            return generate_entry_opaque_resource(self, node)
         uniform_type = self.stage_uniform_parameter_type(node)
         if uniform_type is not None:
             self.validate_uniform_binding_type(uniform_type)
@@ -213,15 +231,16 @@ class WGSLGlobalDeclarationMixin:
         texture_attributes = (
             self.explicit_binding_attributes(node) or self.next_binding_attributes()
         )
-        sampler_attributes = self.sampler_binding_attributes_for_texture(
-            texture_attributes,
-            node=node,
-        )
         texture_name = self.module_identifier_name(node.name)
+        declaration = f"{texture_attributes}\nvar {texture_name}: {texture_type};"
         sampler_name = self.texture_sampler_name(texture_name)
+        sampler_attributes = self.companion_sampler_binding_attributes(
+            sampler_name, texture_attributes, node.name, node=node
+        )
+        if sampler_attributes is None:
+            return declaration
         return (
-            f"{texture_attributes}\nvar {texture_name}: {texture_type};\n"
-            f"{sampler_attributes}\nvar {sampler_name}: "
+            f"{declaration}\n{sampler_attributes}\nvar {sampler_name}: "
             f"{self.companion_sampler_type(node.var_type)};"
         )
 
@@ -268,14 +287,15 @@ class WGSLGlobalDeclarationMixin:
                     group=self.binding_group_for_resource_array(node),
                     start=next_texture_binding,
                 )
-            sampler_attributes = self.sampler_binding_attributes_for_texture(
-                texture_attributes
-            )
-            # Expanded elements follow their preceding sampler, even when the first binding is explicit.
-            next_texture_binding = (
-                int(re.search(r"@binding\((\d+)\)", sampler_attributes).group(1)) + 1
-            )
             sampler_name = self.texture_sampler_name(texture_name)
+            sampler_attributes = self.companion_sampler_binding_attributes(
+                sampler_name, texture_attributes, node.name
+            )
+            # Expanded elements follow the preceding element, even when the first binding is explicit.
+            preceding_attributes = sampler_attributes or texture_attributes
+            next_texture_binding = (
+                int(re.search(r"@binding\((\d+)\)", preceding_attributes).group(1)) + 1
+            )
             bindings.append(
                 {
                     "texture_name": texture_name,
@@ -284,9 +304,13 @@ class WGSLGlobalDeclarationMixin:
                 }
             )
             declarations.append(
-                f"{texture_attributes}\nvar {texture_name}: {texture_type};\n"
-                f"{sampler_attributes}\nvar {sampler_name}: {companion_sampler_type};"
+                f"{texture_attributes}\nvar {texture_name}: {texture_type};"
             )
+            if sampler_attributes is not None:
+                declarations.append(
+                    f"{sampler_attributes}\nvar {sampler_name}: "
+                    f"{companion_sampler_type};"
+                )
         self._sampled_texture_array_bindings[node.name] = {
             "source_name": node.name,
             "root_name": root_name,
@@ -345,14 +369,17 @@ class WGSLGlobalDeclarationMixin:
                 self.explicit_binding_attributes(member)
                 or self.next_binding_attributes()
             )
-            sampler_attributes = self.sampler_binding_attributes_for_texture(
-                texture_attributes,
-                node=member,
+            declaration = (
+                f"{texture_attributes}\nvar {binding_name}: {sampled_texture_type};"
             )
             sampler_name = self.texture_sampler_name(binding_name)
+            sampler_attributes = self.companion_sampler_binding_attributes(
+                sampler_name, texture_attributes, member.name, node=member
+            )
+            if sampler_attributes is None:
+                return declaration
             return (
-                f"{texture_attributes}\nvar {binding_name}: {sampled_texture_type};\n"
-                f"{sampler_attributes}\nvar {sampler_name}: "
+                f"{declaration}\n{sampler_attributes}\nvar {sampler_name}: "
                 f"{self.companion_sampler_type(info['member_type'])};"
             )
         if self.is_sampler_type(info["member_type"]):

@@ -7,6 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
 
 
 class CudaBufferCallMixin:
@@ -271,22 +272,33 @@ class CudaBufferCallMixin:
 
     def structured_buffer_atomic_operations(self):
         """Return generic atomic mappings for RWStructuredBuffer element targets."""
+        # CUDA C++ Programming Guide, "Atomic Functions": atomicAdd, atomicExch, atomicCAS, atomicAnd, atomicOr
+        # and atomicXor also take unsigned long long, and atomicMin and atomicMax long long and unsigned long long.
         integer_kinds = {"int", "uint"}
-        add_kinds = {*integer_kinds, "uint64", "float"}
-        add_exchange_kinds = {*integer_kinds, "float"}
+        word_kinds = {*integer_kinds, "uint64"}
+        min_max_kinds = {*word_kinds, "int64"}
+        # CrossGL's atomicCompSwap on a float compares bits (HLSL's InterlockedCompareExchangeFloatBitwise);
+        # float_compare_swap runs it on the int overload.
+        compare_kinds = {*word_kinds, "float"}
+        add_kinds = {*word_kinds, "float"}
         operations = {
             "atomicAdd": ("atomicAdd", 2, add_kinds, "int/uint/u64/float"),
             "atomicSub": ("atomicSub", 2, integer_kinds, "int/uint"),
-            "atomicMin": ("atomicMin", 2, integer_kinds, "int/uint"),
-            "atomicMax": ("atomicMax", 2, integer_kinds, "int/uint"),
-            "atomicAnd": ("atomicAnd", 2, integer_kinds, "int/uint"),
-            "atomicOr": ("atomicOr", 2, integer_kinds, "int/uint"),
-            "atomicXor": ("atomicXor", 2, integer_kinds, "int/uint"),
+            "atomicMin": ("atomicMin", 2, min_max_kinds, "int/uint/i64/u64"),
+            "atomicMax": ("atomicMax", 2, min_max_kinds, "int/uint/i64/u64"),
+            "atomicAnd": ("atomicAnd", 2, word_kinds, "int/uint/u64"),
+            "atomicOr": ("atomicOr", 2, word_kinds, "int/uint/u64"),
+            "atomicXor": ("atomicXor", 2, word_kinds, "int/uint/u64"),
             "atomicInc": ("atomicInc", 2, {"uint"}, "uint"),
             "atomicDec": ("atomicDec", 2, {"uint"}, "uint"),
-            "atomicExchange": ("atomicExch", 2, add_exchange_kinds, "int/uint/float"),
-            "atomicCompareExchange": ("atomicCAS", 3, integer_kinds, "int/uint"),
-            "atomicCompSwap": ("atomicCAS", 3, integer_kinds, "int/uint"),
+            "atomicExchange": ("atomicExch", 2, add_kinds, "int/uint/u64/float"),
+            "atomicCompareExchange": (
+                "atomicCAS",
+                3,
+                compare_kinds,
+                "int/uint/u64/float",
+            ),
+            "atomicCompSwap": ("atomicCAS", 3, compare_kinds, "int/uint/u64/float"),
         }
         # CUDA's block- and system-scoped atomics (atomicAdd_block,
         # atomicCAS_system, ...) take the same operands as the device-wide
@@ -352,8 +364,12 @@ class CudaBufferCallMixin:
             )
 
         target_expr = self.visit(target["target_expr"])
+        target_pointer = self.cuda_atomic_target_pointer(
+            f"&{target_expr}", target_type, scalar_kind
+        )
         value_args = ", ".join(args[1:])
-        return f"{intrinsic}(&{target_expr}, {value_args})"
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
+        return f"{intrinsic}({target_pointer}, {value_args})"
 
     def generate_plain_atomic_call(self, func_name, raw_args, args):
         """Lower CUDA atomics on ordinary scalar lvalues to pointer operands."""
@@ -439,8 +455,24 @@ class CudaBufferCallMixin:
             target_pointer = target_code
         else:
             target_pointer = f"&{target_code}"
+        target_pointer = self.cuda_atomic_target_pointer(
+            target_pointer, atomic_type, scalar_kind
+        )
         value_args = ", ".join(args[1:])
+        intrinsic = float_compare_swap(self, intrinsic, scalar_kind)
         return f"{intrinsic}({target_pointer}, {value_args})"
+
+    def cuda_atomic_target_pointer(self, target_pointer, atomic_type, scalar_kind):
+        """The target pointer of a ``scalar_kind`` atomic, cast where CUDA has no overload for its type.
+
+        CUDA declares its 64-bit atomics only for ``long long*`` and ``unsigned long long*``, which ``int64_t``
+        and ``uint64_t`` are not on 64-bit Linux (``long`` and ``unsigned long``).
+        """
+        return wide_atomic_pointer(
+            target_pointer,
+            self.convert_crossgl_type_to_cuda(self.type_name_string(atomic_type)),
+            scalar_kind,
+        )
 
     def is_plain_atomic_lvalue(self, expr):
         """Return whether an expression can be addressed for a CUDA atomic."""
@@ -595,6 +627,11 @@ class CudaBufferCallMixin:
             "unsigned long long int",
         }:
             return "uint64"
+        if type_name in {"i64", "int64", "int64_t"} or mapped_type in {
+            "long long",
+            "long long int",
+        }:
+            return "int64"
         if type_name in {"int", "i32"} or mapped_type == "int":
             return "int"
         if type_name in {"float", "f32"} or mapped_type == "float":

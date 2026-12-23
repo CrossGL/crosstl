@@ -80,6 +80,8 @@ class SlangResourceCallsMixin:
             "RWTexture1DArray<uint>": "uimage1DArray",
             "RWTexture2DArray<int>": "iimage2DArray",
             "RWTexture2DArray<uint>": "uimage2DArray",
+            "RWBuffer<int>": "iimageBuffer",
+            "RWBuffer<uint>": "uimageBuffer",
         }.get(image_type)
 
     def image_atomic_return_type(self, image_type):
@@ -89,7 +91,12 @@ class SlangResourceCallsMixin:
         return None
 
     def image_atomic_coord_type(self, image_type):
-        if image_type in {"RWTexture1D<int>", "RWTexture1D<uint>"}:
+        if image_type in {
+            "RWTexture1D<int>",
+            "RWTexture1D<uint>",
+            "RWBuffer<int>",
+            "RWBuffer<uint>",
+        }:
             return "int"
         if image_type in {"RWTexture1DArray<int>", "RWTexture1DArray<uint>"}:
             return "int2"
@@ -199,7 +206,7 @@ class SlangResourceCallsMixin:
         if not base_helper_name:
             reason = (
                 "requires scalar int or uint "
-                "image1D/image1DArray/image2D/image3D/image2DArray resource"
+                "image1D/image1DArray/image2D/image3D/image2DArray/imageBuffer resource"
             )
             return self.unsupported_image_atomic_call(
                 operation,
@@ -484,6 +491,12 @@ class SlangResourceCallsMixin:
         if func_name in {"textureGatherCompare", "textureGatherCompareOffset"}:
             return self.generate_texture_gather_compare(func_name, args)
 
+        if func_name in {
+            "texelFetch",
+            "texelFetchOffset",
+        } and self.is_sampled_texel_buffer(args[0] if args else None):
+            return self.texel_buffer_fetch_expression(func_name, args)
+
         if func_name in {"texelFetch", "texelFetchOffset"}:
             fetch_args = self.sampled_texture_operation_args(func_name, args)
             if fetch_args is None:
@@ -546,6 +559,40 @@ class SlangResourceCallsMixin:
             return self.generate_texture_query_lod(args)
 
         return None
+
+    def is_sampled_texel_buffer(self, arg):
+        if arg is None:
+            return False
+        return self.resource_base_type(self.get_expression_type(arg)) in {
+            "samplerBuffer",
+            "isamplerBuffer",
+            "usamplerBuffer",
+        }
+
+    def texel_buffer_fetch_expression(self, func_name, args):
+        """``Buffer<T>.Load(index)`` for ``texelFetch`` of a CrossGL ``samplerBuffer``."""
+        if func_name != "texelFetch":
+            return self.unsupported_sampled_texture_call(
+                func_name, "a texel buffer has no texel offsets"
+            )
+        if len(args) != 2:
+            return self.unsupported_sampled_texture_call(
+                func_name, "of a texel buffer takes the buffer and an index"
+            )
+        index_reason = self.scalar_integer_texture_argument_unsupported_reason(
+            args[1], "texel buffer index"
+        )
+        if index_reason:
+            return self.unsupported_sampled_texture_call(func_name, index_reason)
+        result_type = self.sampled_texture_value_type(self.get_expression_type(args[0]))
+        expected_reason = self.texture_result_expected_type_unsupported_reason(
+            func_name, result_type
+        )
+        if expected_reason:
+            return self.unsupported_sampled_texture_call(func_name, expected_reason)
+        buffer = self.generate_expression(args[0])
+        index = self.generate_expression(args[1])
+        return f"{buffer}.Load({index})"
 
     def generate_dimension_query(self, func_name, args):
         if not args:

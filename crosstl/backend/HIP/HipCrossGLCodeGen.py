@@ -4,9 +4,13 @@ import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
+from ..common_ast import InitializerListNode
+from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
+from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
+from ..CUDA.callee_resource_hints import CalleeResourceHintMixin
 from ..CUDA.directed_rounding import (
     DirectedRoundingLibrary,
     insert_directed_rounding_functions,
@@ -16,10 +20,13 @@ from ..CUDA.function_templates import (
     generic_prefix,
     template_parameters,
 )
+from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
+from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
+from ..CUDA.unreferenced_functions import drop_unreferenced_functions
 from ..import_refusals import HipImportRefused, ImportRefusalMixin
 from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
@@ -114,10 +121,12 @@ class HipToCrossGLConverter(
     HipIntrinsicMixin,
     HipMathIntrinsicMixin,
     HipTextureMixin,
+    CalleeResourceHintMixin,
     HipSurfaceMixin,
     HipExpressionMixin,
     HipStatementMixin,
     HipTypeConversionMixin,
+    CompoundLiteralMixin,
     HipUnionLayoutMixin,
     ImportRefusalMixin,
 ):
@@ -218,26 +227,6 @@ class HipToCrossGLConverter(
         "float1": "f32",
         "double1": "f64",
     }
-    HIP_SURFACE_VECTOR_COMPONENTS = ("x", "y", "z", "w")
-    HIP_SURFACE_SCALAR_TYPES = frozenset(
-        {
-            "char",
-            "uchar",
-            "short",
-            "ushort",
-            "int",
-            "uint",
-            "long",
-            "ulong",
-            "longlong",
-            "ulonglong",
-            "half",
-            "__half",
-            "float",
-            "double",
-            "bool",
-        }
-    )
     CROSSL_SCALAR_TYPES = {
         "bool",
         "f16",
@@ -626,8 +615,10 @@ class HipToCrossGLConverter(
         self.vector1_name_scopes = [{}]
         self.user_function_names = set()
         self.global_resource_object_type_hints = {}
+        self.global_surface_variable_types = {}
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = None
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
         self.device_property_source_scopes = [{}]
@@ -671,6 +662,7 @@ class HipToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        drop_unreferenced_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
@@ -689,11 +681,27 @@ class HipToCrossGLConverter(
             for stmt in getattr(ast_node, "statements", None) or []
             if isinstance(stmt, FunctionNode)
         )
+        # The HIP program keeps its globals among its statements.
+        self.global_surface_variable_types = {
+            var.name: var.vtype
+            for var in getattr(ast_node, "statements", []) or []
+            if isinstance(var, VariableNode) and var.name
+        }
         self.global_resource_object_type_hints = (
             self.collect_global_resource_object_type_hints(ast_node)
         )
+        self.collect_callee_parameter_resource_hints(
+            [
+                stmt
+                for stmt in getattr(ast_node, "statements", None) or []
+                if isinstance(stmt, FunctionNode)
+            ]
+        )
         self.resource_object_hint_scopes = []
         self.cooperative_group_scopes = [{}]
+        self.group_parameters = GroupParameters(
+            ast_node, self.cooperative_group_metadata_from_type
+        )
         self.variable_type_scopes = [{}]
         self.integer_constants = IntegerConstants()
         self.device_property_source_scopes = [{}]
@@ -830,6 +838,7 @@ class HipToCrossGLConverter(
 
     def collect_resource_object_type_hints(self, node, declared_names=None):
         hints = {}
+        variable_types = declared_variable_types(node)
 
         def collect(current):
             if current is None:
@@ -859,6 +868,11 @@ class HipToCrossGLConverter(
                             ),
                             resource_type,
                         )
+                self.collect_callee_resource_hints(hints, current)
+                # A global surface's element is merged over the whole program instead.
+                self.collect_surface_element_hint(
+                    hints, current, variable_types, declared_names
+                )
 
             for value in vars(current).values():
                 collect(value)
@@ -866,12 +880,19 @@ class HipToCrossGLConverter(
         collect(node)
         for name in declared_names or []:
             hints.setdefault(name, None)
+            # A local name hides the element of a global surface of the same name.
+            hints.setdefault(SurfaceElementKey(name), None)
         return hints
 
     def collect_global_resource_object_type_hints_from_function(
         self, node, global_names, hints
     ):
         local_names = self.collect_declared_variable_names(node)
+        variable_types = {
+            **self.global_surface_variable_types,
+            **declared_variable_types(node),
+        }
+        surface_names = set(global_names) - set(local_names)
 
         def collect(current):
             if current is None:
@@ -901,6 +922,9 @@ class HipToCrossGLConverter(
                             self.add_resource_object_type_hint(
                                 hints, name, resource_type
                             )
+                self.collect_surface_element_hint(
+                    hints, current, variable_types, surface_names
+                )
 
             for value in vars(current).values():
                 collect(value)
@@ -1301,9 +1325,15 @@ class HipToCrossGLConverter(
             self.integer_constants.declare(parameter.name)
         try:
             params = []
+            group_parameters = (
+                self.group_parameters.dropped(node) if self.group_parameters else {}
+            )
 
             if hasattr(node, "params") and node.params:
                 for index, param in enumerate(node.params):
+                    if index in group_parameters:
+                        # A block or tile handle: the body reads it from the invocation built-ins.
+                        continue
                     param_name = (
                         param.get("name", "param")
                         if isinstance(param, dict)
@@ -1314,8 +1344,9 @@ class HipToCrossGLConverter(
                         if isinstance(param, dict)
                         else getattr(param, "vtype", "int")
                     )
-                    param_type = self.convert_hip_variable_type_to_crossgl(
-                        raw_type, param_name
+                    param_type = self.surface_declaration_type(
+                        self.convert_hip_variable_type_to_crossgl(raw_type, param_name),
+                        param_name,
                     )
                     parameter_record = self.record_definition_from_type(raw_type)
                     self.validate_record_layout_use(
@@ -1366,6 +1397,16 @@ class HipToCrossGLConverter(
                 for param in node.params:
                     self.register_unique_ptr_parameter(param)
                     self.register_cooperative_group_parameter(param)
+                for index, metadata in group_parameters.items():
+                    param = node.params[index]
+                    self.register_cooperative_group_name(
+                        (
+                            param.get("name", "")
+                            if isinstance(param, dict)
+                            else param.name
+                        ),
+                        metadata,
+                    )
             if hasattr(node, "body") and node.body:
                 try:
                     self.function_body_depth += 1
@@ -1480,13 +1521,17 @@ class HipToCrossGLConverter(
                             element_type,
                         )
                         params.append(
+                            f"{buffer_memory_attributes(raw_type)}"
                             f"@group(0) @binding({self.global_resource_binding_count + len(params)}) "
                             f"var<storage, {access}> "
                             f"{output_name}: array<{element_type}>"
                         )
                     else:
-                        param_type = self.convert_hip_variable_type_to_crossgl(
-                            raw_type, param_name
+                        param_type = self.surface_declaration_type(
+                            self.convert_hip_variable_type_to_crossgl(
+                                raw_type, param_name
+                            ),
+                            param_name,
                         )
                         output_name = self.register_identifier_name(param_name)
                         self.register_vector1_name(param_name, raw_type)
@@ -1623,6 +1668,11 @@ class HipToCrossGLConverter(
 
         if function_name in {"__activemask", "__ballot_sync"}:
             return self.format_unsupported_hip_warp_intrinsic(function_name, args)
+
+        # __lane_id() is the lane's index in its wavefront (hip/amd_detail/amd_device_functions.h), the subgroup
+        # invocation index that warpSize, imported as the subgroup size, counts.
+        if function_name == "__lane_id" and not args:
+            return "WaveGetLaneIndex()"
 
         if function_name in {"__any", "__all"}:
             if len(args) != 1:
@@ -1819,19 +1869,23 @@ class HipToCrossGLConverter(
                 return self.format_thread_block_size_expression()
             if member_name == "thread_index":
                 return "gl_LocalInvocationID"
-            if member_name == "dim_threads":
+            # group_dim() is the legacy name of dim_threads(); group_index() is blockIdx.
+            if member_name in {"dim_threads", "group_dim"}:
                 return "gl_WorkGroupSize"
+            if member_name == "group_index":
+                return "gl_WorkGroupID"
 
         if group_kind == "thread_block_tile" and not args:
             tile_size = group_metadata.get("tile_size")
             if member_name in {"size", "num_threads"} and tile_size:
                 return tile_size
-            if (
-                member_name == "thread_rank"
-                and tile_size
-                and group_metadata.get("parent_kind") == "thread_block"
-            ):
+            if member_name == "thread_rank" and tile_in_block(group_metadata):
                 return f"(gl_LocalInvocationIndex % {tile_size})"
+            meta_group = tile_meta_group(
+                group_metadata, member_name, self.format_thread_block_size_expression()
+            )
+            if meta_group is not None:
+                return meta_group
 
         if group_kind == "thread_block_tile" and member_name in {
             "shfl",
@@ -1927,40 +1981,23 @@ class HipToCrossGLConverter(
     def format_unsupported_hip_resource_expression(self, kind, member, fallback):
         return self.refuse_import(f"HIP {kind}.{member} has no CrossGL form", fallback)
 
-    def scale_hip_surface_byte_offset(self, raw_offset, value_type, function_name):
+    def scale_hip_surface_byte_offset(self, raw_offset, element_size, function_name):
         """Scale a HIP surface x byte offset down to a texel coordinate.
 
-        HIP surface functions take x as a byte offset while CrossGL
-        ``imageLoad``/``imageStore`` take a texel coordinate, so the offset is divided by
-        the element size. The quotient is folded when the offset is provably a multiple of
-        the element size (``x * 4 + 4`` with a 4-byte element becomes ``x + 1``). Anything
-        else is refused: passing an unscaled byte offset through would silently address
-        the wrong texel.
+        HIP surface functions take x as a byte offset while CrossGL ``imageLoad``/``imageStore`` take a texel
+        coordinate, so the offset is divided by the element size. The quotient is folded when the offset is
+        provably a multiple of the element size (``x * 4 + 4`` with a 4-byte element becomes ``x + 1``). Anything
+        else is refused: passing an unscaled byte offset through would silently address the wrong texel.
         """
+        divided = self.divide_surface_byte_offset(raw_offset, element_size, None)
+        if divided is not None:
+            return divided[0]
         offset_text = self.visit(raw_offset) if raw_offset is not None else "?"
-        if value_type is None:
-            raise HipSurfaceByteOffsetError(
-                f"{function_name} cannot scale its x byte offset {offset_text}: "
-                "the element type is unknown, so the offset cannot be shown to be "
-                "a multiple of the element size"
-            )
-        byte_size = self.hip_surface_value_type_size(value_type)
-        divided = self.divide_hip_surface_byte_offset(raw_offset, byte_size, value_type)
-        if divided is None:
-            if byte_size is None:
-                raise HipSurfaceByteOffsetError(
-                    f"{function_name} cannot scale its x byte offset {offset_text}: "
-                    f"element type {value_type!r} has no known size, so the offset "
-                    "cannot be shown to be a multiple of the element size; write the "
-                    f"offset with sizeof({value_type}), for example "
-                    f"x * sizeof({value_type})"
-                )
-            raise HipSurfaceByteOffsetError(
-                f"{function_name} x byte offset {offset_text} is not provably a multiple "
-                f"of sizeof({value_type}) ({byte_size} bytes); write the offset as a "
-                f"multiple of the element size, for example x * sizeof({value_type})"
-            )
-        return divided[0]
+        raise HipSurfaceByteOffsetError(
+            f"{function_name} x byte offset {offset_text} is not provably a multiple "
+            f"of the {element_size}-byte surface element; write the offset as a "
+            "multiple of the element size, for example x * sizeof(T)"
+        )
 
     def visit_NewNode(self, node):
         placement_args = getattr(node, "placement_args", None)
@@ -2094,8 +2131,24 @@ class HipToCrossGLConverter(
             node.expression, node.target_type, "explicit conversion"
         )
         target_type = self.convert_hip_type_to_crossgl(node.target_type)
+        if self.is_value_compound_literal(node):
+            return self.format_compound_literal(node)
         expression = self.visit(node.expression)
         return f"{target_type}({expression})"
+
+    def compound_literal_crossgl_type(self, type_name):
+        return self.convert_hip_type_to_crossgl(type_name)
+
+    def compound_literal_record(self, type_name):
+        return self.record_definition_from_type(type_name)
+
+    def compound_literal_member_type(self, record, member):
+        return self.resolve_record_member_type_alias(getattr(member, "vtype", ""))
+
+    def compound_literal_expression_record(self, expression):
+        if isinstance(expression, InitializerListNode):
+            return None
+        return self.infer_record_expression_definition(expression)
 
     def convert_hip_type_to_crossgl(self, hip_type):
         """Map a HIP type name to the closest CrossGL type name."""

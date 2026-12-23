@@ -32,7 +32,9 @@ An array of storage blocks, ``RWStructuredBuffer<Block> v[N]``, is rewritten the
 variable keeps its array size (``RWStructuredBuffer<T> v[N]`` or ``Block v[N] @glsl_buffer_block(std430)``, the GLSL
 importer's forms for ``buffer B { ... } v[N]``).
 
-A variable used other than through ``v[0]`` (``v[k][0]`` for an array) or ``spirvArrayLength``, or whose name a local
+A variable that no function reads is rewritten too when its block ends in a runtime array, since no target can
+declare that block's struct: a module keeps the bindings of buffers its entry point never touches. A variable used
+other than through ``v[0]`` (``v[k][0]`` for an array) or ``spirvArrayLength``, or whose name a local
 declaration shadows, is left as it is. A ``spirvArrayLength`` call that is not rewritten is refused with
 :class:`SpirvArrayLengthUnsupportedError`, since no target defines that name, unless the program defines a function
 of that name itself.
@@ -43,7 +45,7 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
-from .rewrite import call, child_slots, clone, get_child, set_child
+from .rewrite import call, child_slot_list, clone, get_child, set_child
 
 __all__ = [
     "SPIRV_SOURCES",
@@ -100,7 +102,7 @@ def _parents(program):
     stack = [program]
     while stack:
         node = stack.pop()
-        for field, key in child_slots(node):
+        for field, key in child_slot_list(node):
             child = get_child(node, field, key)
             if id(child) not in parents:
                 parents[id(child)] = (node, field, key)
@@ -124,7 +126,7 @@ def _walk(node):
         elif isinstance(item, A.ASTNode) and id(item) not in seen:
             seen.add(id(item))
             yield item
-            stack.extend(get_child(item, f, k) for f, k in child_slots(item))
+            stack.extend(get_child(item, f, k) for f, k in child_slot_list(item))
 
 
 def _declared_names(program):
@@ -184,7 +186,11 @@ class StorageBlockNormalizer:
             self.collect_uses(blocks)
         changed = False
         for block in blocks.values():
-            if block.other or not (block.instances or block.lengths):
+            if block.other:
+                continue
+            if not (block.instances or block.lengths) and not _ends_in_runtime_array(
+                block.struct
+            ):
                 continue
             member = block.flat_member()
             if member is not None and self.flat_uses(block, member):
@@ -388,7 +394,7 @@ class StorageBlockNormalizer:
                     return True
             if isinstance(node, A.IdentifierNode) and node.name == name:
                 return True
-            stack.extend(get_child(node, f, k) for f, k in child_slots(node))
+            stack.extend(get_child(node, f, k) for f, k in child_slot_list(node))
             for field in ("structs", "local_structs", "global_variables"):
                 stack.extend(getattr(node, field, None) or [])
         return False

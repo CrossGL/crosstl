@@ -5,6 +5,8 @@ The rust-gpu output (:mod:`.rust_gpu_interface`) binds a storage buffer declared
 entry point, and a uniform value (``uniform float scale;``) as a ``#[spirv(uniform)]`` reference. CrossGL spells the
 same resources in other ways, and this pass rewrites each into that form before generation:
 
+- a GLSL buffer block whose one member is a runtime-sized array, ``buffer B { float data[]; } b;``, is
+  ``buffer float* b`` (:mod:`.rust_gpu_buffer_blocks`);
 - a structured buffer of elements, ``RWStructuredBuffer<T> b`` or ``StructuredBuffer<T> b``, declared at module or
   stage scope, is ``buffer T* b`` (``readonly`` for ``StructuredBuffer``); indexing ``b[i]`` reads element ``i`` in
   both spellings. The Rust and SPIR-V importers write runtime-sized buffers this way;
@@ -40,6 +42,7 @@ from ..ast import (
     VariableNode,
 )
 from ..semantics.rewrite import child_slots, get_child, set_child
+from .rust_gpu_buffer_blocks import lower_rust_gpu_buffer_blocks
 from .stage_utils import normalize_stage_name
 
 __all__ = [
@@ -210,7 +213,9 @@ def _same_resource(first, second) -> bool:
 
 
 def normalize_rust_gpu_buffers(generator, ast) -> None:
-    """Rewrite ``ast``'s structured buffers and bound compute-entry parameters as rust-gpu storage declarations."""
+    """Rewrite ``ast``'s structured buffers, buffer blocks of one runtime-sized array and bound compute-entry
+    parameters as rust-gpu storage declarations."""
+    lower_rust_gpu_buffer_blocks(generator, ast)
     _rewrite_declarations(generator, getattr(ast, "global_variables", None))
     for stage in (getattr(ast, "stages", None) or {}).values():
         _rewrite_declarations(generator, getattr(stage, "local_variables", None))

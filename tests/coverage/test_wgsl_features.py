@@ -2,6 +2,7 @@
 
 from tools.coverage import probes, spellings
 from tools.coverage.features import wgsl
+from tools.coverage.languages import WGSL
 from tools.coverage.model import Param, Signature, Type
 
 
@@ -174,3 +175,50 @@ def test_wgsl_array_length_reads_the_probe_buffer_as_crossgl_buffer_dimensions()
     assert "var r: u32 = arrayLength(&uin);" in native
     crossgl = probes.build(length, "crossgl").source
     assert "uint r = buffer_dimensions(uin);" in crossgl
+
+
+WGSL_RESULT_STRUCTURES = """
+match fa_f32_f16: fa | f32 | f16
+match iu32: i32 | u32
+
+////////////////////////////////////////////////////////////////////////////////
+// Builtin Functions                                                          //
+////////////////////////////////////////////////////////////////////////////////
+@must_use @const implicit(T: fa_f32_f16)
+  fn frexp(T) -> __frexp_result<T>
+@must_use @const implicit(N: num, T: fa_f32_f16)
+  fn frexp(vec<N, T>) -> __frexp_result_vec<N, T>
+@must_use @const implicit(N: num, T: fa_f32_f16)
+  fn modf(@test_value(-1.5) vec<N, T>) -> __modf_result_vec<N, T>
+
+//////////////////////////////////////////
+// atomics
+//////////////////////////////////////////
+@stage("fragment", "compute") implicit(T: iu32, S: workgroup_or_storage)
+  fn atomicCompareExchangeWeak(ptr<S, atomic<T>, read_write>, T, T) -> __atomic_compare_exchange_result<T>
+"""
+
+
+def test_wgsl_result_structures_name_their_concrete_types_and_probes_read_them():
+    features = by_name(wgsl.parse(WGSL_RESULT_STRUCTURES, {"frexp", "modf"}))
+    frexp, modf = features["frexp"], features["modf"]
+    exchange = features["atomicCompareExchangeWeak"]
+    # Tint's generic structures become the predeclared ones WGSL section 17.5 names.
+    assert frexp.signature.result == Type.other("__frexp_result_vec3_f32")
+    assert modf.signature.result == Type.other("__modf_result_vec3_f32")
+    assert exchange.signature.result == Type.other(
+        "__atomic_compare_exchange_result_i32"
+    )
+    # The probe keeps the fraction, which the other languages' frexp and modf return.
+    assert "var r: vec3<f32> = frexp(a0).fract;" in probes.build(frexp, "wgsl").source
+    assert "var r: vec3<f32> = modf(a0).fract;" in probes.build(modf, "wgsl").source
+    # An atomic probe keeps its buffer element, so it drops the structure.
+    exchanged = probes.build(exchange, "wgsl").source
+    assert "_ = atomicCompareExchangeWeak(&outp[i], a1, a2);" in exchanged
+    dialect = WGSL()
+    assert dialect.reading("__frexp_result_f32") == (Type("float"), "{}.fract")
+    assert dialect.reading("__atomic_compare_exchange_result_u32") == (
+        Type("uint"),
+        "{}.old_value",
+    )
+    assert dialect.reading("__frexp_result_vec<N, T>") is None

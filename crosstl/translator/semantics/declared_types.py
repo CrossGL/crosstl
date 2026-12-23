@@ -29,6 +29,7 @@ from contextvars import ContextVar
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_type_names import BUILTIN_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
 
@@ -42,6 +43,8 @@ __all__ = [
 ]
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# The annotation the kernel-parameter lowering puts on a hoisted resource: the name of the entry it belongs to.
+ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
 # ``id(program) -> (program, dead function ids)`` inside :func:`shared_dead_functions`, ``None`` outside it.
 _DEAD_FUNCTIONS: ContextVar[dict | None] = ContextVar(
     "crosstl_shared_dead_functions", default=None
@@ -189,7 +192,7 @@ def _referenced_names(node, skip):
     return names
 
 
-def _dead_functions(program):
+def _dead_functions(program, function_entries=False, selected=None):
     """Ids of the functions no stage entry reaches; none when there is no entry.
 
     A function is live when it is a stage's entry point, or when a live function, a stage or a module-level
@@ -197,16 +200,20 @@ def _dead_functions(program):
     passes read every function regardless, because no generator drops a plain function or an explicit
     specialization no stage entry reaches; only the
     passes that specifically model reachability consume this. A program without a stage entry is a library, so
-    every function is live.
+    every function is live. With ``function_entries``, a module-level function with a stage qualifier or attribute
+    (``@compute fn k``, the form the CUDA, HIP and OpenCL C importers write) is an entry as well. With ``selected``,
+    the name of the one entry a translation writes, only the entries of that name are roots, when there are any.
     Inside :func:`shared_dead_functions` the answer is computed once per program.
     """
     cache = _DEAD_FUNCTIONS.get()
     if cache is None:
-        return _find_dead_functions(program)
-    entry = cache.get(id(program))
+        return _find_dead_functions(program, function_entries, selected)
+    key = (id(program), function_entries, selected)
+    entry = cache.get(key)
     if entry is None or entry[0] is not program:
-        entry = (program, frozenset(_find_dead_functions(program)))
-        cache[id(program)] = entry
+        found = _find_dead_functions(program, function_entries, selected)
+        entry = (program, frozenset(found))
+        cache[key] = entry
     return set(entry[1])
 
 
@@ -224,7 +231,20 @@ def shared_dead_functions():
         _DEAD_FUNCTIONS.reset(token)
 
 
-def _find_dead_functions(program):
+def _is_function_form_entry(function) -> bool:
+    """Whether a module-level function is a stage entry by its own stage qualifier or attribute."""
+    names = list(getattr(function, "qualifiers", None) or [])[:1]
+    names.extend(
+        getattr(attribute, "name", attribute)
+        for attribute in getattr(function, "attributes", None) or []
+    )
+    return any(
+        isinstance(name, str) and normalize_stage_name(name) in STAGE_QUALIFIER_NAMES
+        for name in names
+    )
+
+
+def _find_dead_functions(program, function_entries=False, selected=None):
     """:func:`_dead_functions`, computed."""
     helpers = {}
     # A call to a generic primary is routed by the generators to its explicit
@@ -245,11 +265,27 @@ def _find_dead_functions(program):
         for stage in (getattr(program, "stages", None) or {}).values()
         if isinstance(getattr(stage, "entry_point", None), A.FunctionNode)
     ]
+    if function_entries:
+        entry_functions.extend(
+            function
+            for function in getattr(program, "functions", None) or []
+            if isinstance(function, A.FunctionNode)
+            and _is_function_form_entry(function)
+        )
     if not entry_functions:
         return set()
+    chosen = [function for function in entry_functions if function.name == selected]
+    # The other entries are dropped from the artifact like any function the chosen entry does not reach.
+    unchosen = (
+        {id(function) for function in entry_functions} - {id(f) for f in chosen}
+        if chosen
+        else set()
+    )
+    if chosen:
+        entry_functions = chosen
     entry_ids = {id(function) for function in entry_functions}
     every = {id(function) for group in helpers.values() for function in group}
-    skip = every - entry_ids
+    skip = (every - entry_ids) | unchosen
     live = set()
     pending = []
     seen = set()
@@ -274,7 +310,7 @@ def _find_dead_functions(program):
         seen.add(name)
         for function in helpers.get(name, []):
             activate(function)
-    return every - live
+    return (every - live) | unchosen
 
 
 def dead_function_ids(program) -> set:
@@ -287,13 +323,38 @@ def entry_dropped_function_ids(program, entry_point=None) -> set:
 
     A whole-program translation (``entry_point`` is ``None``) writes every plain function and explicit
     specialization, so none is skipped. A translation that selects one entry writes only the functions that entry
-    reaches (``entry_scoped_ast`` of the DirectX, Metal and OpenGL generators, the only ones that select entries),
-    so the functions no stage entry reaches are skipped: importers leave a call they cannot resolve in such a body
-    unchanged, because no entry evaluates it.
+    reaches (``entry_scoped_ast`` of the DirectX, Metal, OpenGL and SPIR-V generators, the only ones that select
+    entries, each of which also drops the program's other entries), so the other entries and the functions only they
+    reach are skipped: importers leave a call they cannot resolve in such a body unchanged, because no entry
+    evaluates it. A module-level function with a stage attribute is an entry here too: the OpenGL generator selects
+    such entries without moving them into stages, and drops the host code of a CUDA file that none of them calls.
+    The module-scope resources the CUDA, HIP and OpenCL C kernel lowering hoists out of another entry's parameters
+    (annotated ``entry_argument`` with that entry's name: buffers, and the blocks of its scalar parameters) are
+    dropped with it, so their ids are included as well.
     """
     if entry_point is None:
         return set()
-    return _dead_functions(program)
+    selected = entry_point.strip() if isinstance(entry_point, str) else entry_point
+    dropped = _dead_functions(program, function_entries=True, selected=selected)
+    entry_names = {
+        stage.entry_point.name
+        for stage in (getattr(program, "stages", None) or {}).values()
+        if isinstance(getattr(stage, "entry_point", None), A.FunctionNode)
+    } | {
+        function.name
+        for function in getattr(program, "functions", None) or []
+        if isinstance(function, A.FunctionNode) and _is_function_form_entry(function)
+    }
+    if selected not in entry_names:
+        return dropped
+    for variable in (getattr(program, "global_variables", None) or []) + (
+        getattr(program, "cbuffers", None) or []
+    ):
+        get = getattr(variable, "get_annotation", None)
+        owner = get(ENTRY_ARGUMENT_ANNOTATION) if callable(get) else None
+        if isinstance(owner, str) and owner in entry_names and owner != selected:
+            dropped.add(id(variable))
+    return dropped
 
 
 def _type_references(node, skip):

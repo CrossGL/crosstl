@@ -43,7 +43,7 @@ from .. import ast as A
 from ..artifact_contracts import FIXED_SAMPLER_PREFIX
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import iter_functions
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import child_slot_list, get_child, set_child
 from .sampler_states import SamplerState, decode_sampler_state, is_sampler_constructor
 
 __all__ = [
@@ -110,19 +110,39 @@ def _fixed_declaration_state(node):
     return SamplerState() if qualifiers & _FIXED_QUALIFIERS else None
 
 
+# A slot of the walk below whose child is read when the walk reaches it.
+_UNREAD = object()
+
+
 def _ordered_nodes(node, owner=None, field=None, key=None):
-    """``(node, owner, field, key)`` for every node under ``node`` in source order."""
-    if isinstance(node, list):
-        for index, item in enumerate(node):
-            yield from _ordered_nodes(item, owner, field, index)
-        return
-    if not isinstance(node, A.ASTNode):
-        return
-    yield node, owner, field, key
-    for child_field, child_key in child_slots(node):
-        yield from _ordered_nodes(
-            get_child(node, child_field, child_key), node, child_field, child_key
-        )
+    """``(node, owner, field, key)`` for every node under ``node`` in source order.
+
+    The walk keeps the slots still to visit on a stack and reads each when it reaches it, as a recursive walk does;
+    a recursive generator would pass every node through one frame per level of nesting.
+    """
+    pending = [(node, owner, field, key)]
+    pop = pending.pop
+    extend = pending.extend
+    node_type = A.ASTNode
+    while pending:
+        node, owner, field, key = pop()
+        if node is _UNREAD:
+            node = get_child(owner, field, key)
+        if isinstance(node, list):
+            items = [(item, owner, field, index) for index, item in enumerate(node)]
+            items.reverse()
+            extend(items)
+            continue
+        if not isinstance(node, node_type):
+            continue
+        yield node, owner, field, key
+        slots = child_slot_list(node)
+        if slots:
+            children = [
+                (_UNREAD, node, slot_field, slot_key) for slot_field, slot_key in slots
+            ]
+            children.reverse()
+            extend(children)
 
 
 def _declared_names(program):

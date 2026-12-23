@@ -33,18 +33,26 @@ from ..ast import (
     WhileNode,
 )
 from .array_utils import prepend_array_dimension
+from .rust_gpu_constant_blocks import CONSTANT_BLOCK_FLAG
+from .rust_gpu_images import rust_gpu_image_parameter_type
 from .rust_gpu_interface import (
     STORAGE_SLICE_KIND,
     UNIFORM_VALUE_KIND,
     WORKGROUP_KIND,
     builtin_input_infos,
+    declared_builtin_input_info,
     is_uniform_value,
     is_workgroup_array,
     slice_type_name,
     storage_slice_parts,
     workgroup_type_name,
 )
-from .rust_gpu_layouts import STD140, STD430, layout_mismatch
+from .rust_gpu_layouts import (
+    HLSL_STRUCTURED,
+    STD140,
+    layout_mismatch,
+    storage_buffer_rule,
+)
 from .rust_gpu_storage import PADDED_ELEMENTS
 from .rust_resource_bindings import (
     PROMOTABLE_RESOURCE_KINDS,
@@ -216,6 +224,12 @@ class RustProgramAnalysisMixin:
                 continue
             declared.add(name)
             type_name = self.rust_variable_source_type(node)
+            builtin = declared_builtin_input_info(node)
+            if builtin is not None and self.map_type(type_name) == self.map_type(
+                builtin["type_name"]
+            ):
+                resources[name] = builtin
+                continue
             interface = self.rust_gpu_interface_info(node, type_name)
             if interface is not None:
                 resources[name] = interface
@@ -226,20 +240,28 @@ class RustProgramAnalysisMixin:
         for name, info in builtin_input_infos(ast).items():
             if name not in declared:
                 resources[name] = info
+        for name, info in sorted(self.rust_stage_values.items()):
+            if name not in declared:
+                resources[name] = info
         for name, info in self.rust_spec_constant_infos.items():
             resources[name] = info
         return resources
 
     def rust_gpu_interface_info(self, node, type_name):
-        """The entry-parameter record of a storage buffer pointer, uniform value or workgroup variable, else None."""
+        """The entry-parameter record of a storage buffer pointer, uniform value, workgroup variable or geometry
+        input or output (:mod:`.rust_gpu_geometry`), else None."""
+        stage_values = getattr(self, "rust_stage_values", None) or {}
+        record = stage_values.get(getattr(node, "name", None))
+        if record is not None and record["node"] is node:
+            return record
         slice_parts = storage_slice_parts(node)
         if slice_parts is not None:
             pointee, writable = slice_parts
             element = self.convert_type_node_to_string(pointee)
-            if element not in PADDED_ELEMENTS:
-                self.refuse_rust_gpu_layout(
-                    node, element, STD430, element_of_slice=True
-                )
+            rule = storage_buffer_rule(node)
+            # A padded slice has a 16-byte stride (32 for doubles), as std430 and MSL do; an HLSL one is tight.
+            if element not in PADDED_ELEMENTS or rule == HLSL_STRUCTURED:
+                self.refuse_rust_gpu_layout(node, element, rule, element_of_slice=True)
             return {
                 "node": node,
                 "type_name": slice_type_name(element, writable),
@@ -252,9 +274,14 @@ class RustProgramAnalysisMixin:
                 "kind": WORKGROUP_KIND,
             }
         if is_uniform_value(node, self.type_name_string(type_name)):
-            self.refuse_rust_gpu_layout(
-                node, self.type_name_string(type_name), STD140, element_of_slice=False
-            )
+            # A constant block's struct already places every member at its block offset.
+            if not getattr(node, CONSTANT_BLOCK_FLAG, None):
+                self.refuse_rust_gpu_layout(
+                    node,
+                    self.type_name_string(type_name),
+                    STD140,
+                    element_of_slice=False,
+                )
             return {"node": node, "type_name": type_name, "kind": UNIFORM_VALUE_KIND}
         return None
 
@@ -357,7 +384,9 @@ class RustProgramAnalysisMixin:
         ):
             return True
         type_name = self.rust_variable_source_type(node)
-        if self.rust_gpu_interface_info(node, type_name) is None:
+        if self.rust_gpu_interface_info(node, type_name) is None and (
+            rust_gpu_image_parameter_type(self, type_name) is None
+        ):
             return False
         if not self.is_promoted_rust_entry_resource(node) and (
             node.name in self.rust_referenced_names
