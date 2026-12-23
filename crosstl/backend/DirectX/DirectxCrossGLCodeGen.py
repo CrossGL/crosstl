@@ -713,6 +713,14 @@ class HLSLToCrossGLConverter(
             alias.name: getattr(alias, "alias_type", None) or alias.original_type
             for alias in getattr(ast, "typedefs", []) or []
         }
+        self.program_template_type_names = frozenset(
+            param.name
+            for node in list(getattr(ast, "structs", []) or []) + list(
+                getattr(ast, "functions", []) or []
+            )
+            for param in getattr(node, "template_parameters", None) or []
+            if getattr(param, "is_type", False) and getattr(param, "name", None)
+        )
         self.integer_compound_helpers = {}
         self.integer_helper_reserved_names = set()
         self.reset_matrix_import_state()
