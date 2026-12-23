@@ -330,10 +330,15 @@ def entry_dropped_function_ids(program, entry_point=None) -> set:
     such entries without moving them into stages, and drops the host code of a CUDA file that none of them calls.
     The module-scope resources the CUDA, HIP and OpenCL C kernel lowering hoists out of another entry's parameters
     (annotated ``entry_argument`` with that entry's name: buffers, and the blocks of its scalar parameters) are
-    dropped with it, so their ids are included as well.
+    dropped with it, so their ids are included as well. ``entry_point`` may also be a sequence of names, for a
+    program each of whose artifacts writes one of those entries (:func:`crosstl.translate_entries`): then only what
+    every artifact drops is skipped.
     """
     if entry_point is None:
         return set()
+    if isinstance(entry_point, (list, tuple)):
+        dropped = [entry_dropped_function_ids(program, name) for name in entry_point]
+        return set.intersection(*dropped) if dropped else set()
     selected = entry_point.strip() if isinstance(entry_point, str) else entry_point
     dropped = _dead_functions(program, function_entries=True, selected=selected)
     entry_names = {

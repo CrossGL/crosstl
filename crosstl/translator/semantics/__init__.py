@@ -567,8 +567,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     exactly, :class:`NarrowIntegerUnsupportedError` for a narrow-integer construct it cannot carry, and
     :class:`CudaWarpIntrinsicUnsupportedError` for a CUDA warp intrinsic it cannot compute with CUDA's lanes.
     The report's JSON form is also stored in ``program.annotations["rule_carrying"]``.
-    ``entry_point`` names the one entry a translation writes, when it selects one: the undeclared-name checks then
-    skip the functions no stage entry reaches, which that translation drops (:mod:`.declared_types`).
+    ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
+    for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     declared_families = take_declared_families(program, report.target)

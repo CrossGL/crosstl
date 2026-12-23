@@ -1123,15 +1123,19 @@ def _entries(program):
 
 
 def _entry_selector(program, entry_point):
-    """Whether an entry is translated: every entry, or only the one ``entry_point`` names when it names one.
+    """Whether an entry is translated: every entry, or only those ``entry_point`` names when it names one.
 
     The DirectX, Metal, OpenGL and SPIR-V generators write a selected entry without the program's other entries and
-    the functions only those reach, so their warp intrinsics are neither emulated nor refused.
+    the functions only those reach, so their warp intrinsics are neither emulated nor refused. ``entry_point`` is the
+    name of one entry, or the sequence of names :func:`crosstl.translate_entries` writes one artifact each for.
     """
-    name = entry_point.strip() if isinstance(entry_point, str) else None
-    if not name or all(function.name != name for function in _entries(program)):
+    if isinstance(entry_point, str):
+        entry_point = [entry_point]
+    names = {str(name).strip() for name in entry_point or []}
+    names &= {function.name for function in _entries(program)}
+    if not names:
         return lambda function: True
-    return lambda function: function.name == name
+    return lambda function: function.name in names
 
 
 def _reached_functions(program, selected):

@@ -17,6 +17,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
 from crosstl.translator.semantics.warp import CudaWarpIntrinsicUnsupportedError
 
 TARGETS = ("metal", "directx", "opengl", "vulkan")
@@ -269,3 +270,48 @@ extern "C" __global__ void other(float *data) {
     assert "__shfl" not in translated
     with pytest.raises(CudaWarpIntrinsicUnsupportedError):
         _translate(tmp_path, code, "metal", size=64, entry_point="other")
+
+
+TWO_ENTRIES = """
+shader S {
+    buffer float* data @binding(0);
+    compute plain {
+        layout(local_size_x = 32) in;
+        void main() { data[gl_GlobalInvocationID.x] += 1.0; }
+    }
+    compute reduce {
+        layout(local_size_x = 32) in;
+        void main() {
+            float v = data[gl_GlobalInvocationID.x];
+            %s
+            data[gl_GlobalInvocationID.x] = v;
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["opengl", "directx", "metal", "vulkan"])
+def test_translate_entries_expands_the_warp_intrinsics_of_every_entry_it_writes(
+    tmp_path, backend
+):
+    path = tmp_path / "two.cgl"
+    path.write_text(
+        TWO_ENTRIES % "v += __shfl_down_sync(0xFFFFFFFF, v, 16);", encoding="utf-8"
+    )
+    artifacts = crosstl.translate_entries(
+        str(path), backend, ["plain", "reduce"], format_output=False
+    )
+    assert "__shfl" not in artifacts["reduce"]
+    for name, code in artifacts.items():
+        assert code == crosstl.translate(
+            str(path), backend=backend, format_output=False, entry_point=name
+        )
+
+
+def test_translate_entries_refuses_an_undeclared_call_in_any_entry_it_writes(tmp_path):
+    path = tmp_path / "two.cgl"
+    path.write_text(TWO_ENTRIES % "v = missing(v);", encoding="utf-8")
+    with pytest.raises(UndeclaredFunctionError, match="missing"):
+        crosstl.translate_entries(str(path), "opengl", ["plain", "reduce"])
+    assert crosstl.translate_entries(str(path), "opengl", ["plain"])
