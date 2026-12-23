@@ -152,6 +152,7 @@ from .mojo_vector_ops import MojoVectorOpMixin
 from .mojo_wave_ops import MOJO_WAVE_IMPORTS, MojoWaveOpMixin
 from .precise_evaluation import refuse_precise_evaluation
 from .sampler_pairs import canonicalize_separate_textures
+from .spirv_union_storage import lower_union_storage
 from .written_function_names import (
     MOJO_CALLABLE_FUNCTION_NAMES,
     MOJO_NON_CALLS,
@@ -567,6 +568,9 @@ class MojoCodeGen(
         """Render complete Mojo-like shader source for a CrossGL AST."""
         refuse_cooperative_matrices(ast, label="Mojo", target="mojo")
         refuse_precise_evaluation(ast, label="Mojo", target="mojo")
+        # A @union_layout structure keeps one storage word its members reinterpret, as in SPIR-V output; a view
+        # the words cannot express is refused typed instead of written with separate member storage.
+        ast = lower_union_storage(ast, "mojo")
         # A separate CrossGL texture is the same Mojo texture as a combined one sampled with explicit samplers.
         ast = canonicalize_separate_textures(ast)
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
