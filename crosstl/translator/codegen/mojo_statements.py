@@ -6,7 +6,6 @@ from ..ast import (
     AssignmentNode,
     BlockNode,
     BreakNode,
-    CaseNode,
     ContinueNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -26,6 +25,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import MojoRefusal
+from .wgsl_switch_clauses import wgsl_switch_clauses
 
 
 class MojoStatementMixin:
@@ -709,36 +709,33 @@ class MojoStatementMixin:
         return update + declaration
 
     def generate_switch(self, node, indent):
+        """A C ``switch`` as an ``if``/``elif`` chain with the default body as ``else``.
+
+        :func:`.wgsl_switch_clauses` gives each body every label that leads into it and the bodies it falls into,
+        so a case without statements shares the next body and a body without ``break`` runs the ones after it.
+        """
         indent_str = "    " * indent
         expression = self.generate_expression(getattr(node, "expression", ""))
         code = ""
-        emitted_condition = False
-        default_body = None
+        keyword = "if"
+        default_statements = []
 
-        for case in getattr(node, "cases", []) or []:
-            if not isinstance(case, CaseNode):
+        for clause in wgsl_switch_clauses(node):
+            if clause.is_default:
+                default_statements = clause.statements
                 continue
-            value = getattr(case, "value", None)
-            if value is None:
-                default_body = getattr(case, "statements", [])
-                continue
-
-            keyword = "if" if not emitted_condition else "elif"
-            condition = f"{expression} == {self.generate_expression(value)}"
-            code += f"{indent_str}{keyword} {condition}:\n"
-            code += self.generate_switch_case_body(
-                getattr(case, "statements", []), indent + 1
+            condition = " or ".join(
+                f"{expression} == {self.generate_expression(value)}"
+                for value in clause.selectors
             )
-            emitted_condition = True
+            code += f"{indent_str}{keyword} {condition}:\n"
+            code += self.generate_switch_case_body(clause.statements, indent + 1)
+            keyword = "elif"
 
-        explicit_default = getattr(node, "default_case", None)
-        if explicit_default is not None:
-            default_body = explicit_default
-
-        if default_body is not None:
-            code += f"{indent_str}else:\n"
-            code += self.generate_switch_case_body(default_body, indent + 1)
-        elif not emitted_condition:
+        if any(not isinstance(stmt, BreakNode) for stmt in default_statements):
+            code += f"{indent_str}{'else' if keyword == 'elif' else 'if True'}:\n"
+            code += self.generate_switch_case_body(default_statements, indent + 1)
+        elif keyword == "if":
             code += f"{indent_str}pass\n"
 
         return code
