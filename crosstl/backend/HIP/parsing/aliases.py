@@ -70,9 +70,7 @@ class HipAliasMixin:
             if self.current_token is not None
             else "end of input"
         )
-        raise self.syntax_error(
-            f"Expected declaration after template prefix, got {token_type}"
-        )
+        self.error(f"Expected declaration after template prefix, got {token_type}")
 
     def parse_explicit_template_instantiation(self):
         qualifiers = ["template"]
