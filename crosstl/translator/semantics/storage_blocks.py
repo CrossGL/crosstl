@@ -51,6 +51,7 @@ __all__ = [
     "SPIRV_SOURCES",
     "SpirvArrayLengthUnsupportedError",
     "normalize_spirv_storage_blocks",
+    "storage_block_struct_names",
 ]
 
 SPIRV_SOURCES = frozenset({"vulkan", "spirv"})
@@ -202,31 +203,11 @@ class StorageBlockNormalizer:
         return changed
 
     def find_blocks(self):
-        shadowed = _declared_names(self.program)
         blocks = {}
-        for variable in getattr(self.program, "global_variables", None) or []:
-            var_type = getattr(variable, "var_type", None)
-            array = None
-            if isinstance(var_type, A.ArrayType) and isinstance(
-                var_type.element_type, A.NamedType
-            ):
-                array, var_type = var_type, var_type.element_type
-            if not (
-                isinstance(variable, A.VariableNode)
-                and isinstance(var_type, A.NamedType)
-                and var_type.name in _STRUCTURED
-                and len(var_type.generic_args) == 1
-                and isinstance(var_type.generic_args[0], A.NamedType)
-                and variable.name not in shadowed
-            ):
-                continue
-            struct = self.structs.get(var_type.generic_args[0].name)
-            if self.runtime_blocks_only and not _ends_in_runtime_array(struct):
-                continue
-            if isinstance(struct, A.StructNode) and struct.members:
-                blocks[variable.name] = _Block(
-                    variable, struct, _STRUCTURED[var_type.name], array
-                )
+        for variable, struct, readonly, array in _block_variables(
+            self.program, self.structs, self.runtime_blocks_only
+        ):
+            blocks[variable.name] = _Block(variable, struct, readonly, array)
         return blocks
 
     def collect_uses(self, blocks):
@@ -431,6 +412,55 @@ def normalize_spirv_storage_blocks(program, source, target) -> bool:
     return StorageBlockNormalizer(
         program, str(target or ""), runtime_blocks_only=not from_spirv
     ).run()
+
+
+def _block_variables(program, structs, runtime_blocks_only):
+    """``(variable, struct, readonly, array)`` of each module-scope structured buffer of a block struct.
+
+    ``array`` is the ArrayType of an array of blocks, else None. With ``runtime_blocks_only``, only blocks whose
+    struct ends in a runtime array count. A variable whose name a local declaration shadows is skipped.
+    """
+    shadowed = _declared_names(program)
+    for variable in getattr(program, "global_variables", None) or []:
+        var_type = getattr(variable, "var_type", None)
+        array = None
+        if isinstance(var_type, A.ArrayType) and isinstance(
+            var_type.element_type, A.NamedType
+        ):
+            array, var_type = var_type, var_type.element_type
+        if not (
+            isinstance(variable, A.VariableNode)
+            and isinstance(var_type, A.NamedType)
+            and var_type.name in _STRUCTURED
+            and len(var_type.generic_args) == 1
+            and isinstance(var_type.generic_args[0], A.NamedType)
+            and variable.name not in shadowed
+        ):
+            continue
+        struct = structs.get(var_type.generic_args[0].name)
+        if runtime_blocks_only and not _ends_in_runtime_array(struct):
+            continue
+        if isinstance(struct, A.StructNode) and struct.members:
+            yield variable, struct, _STRUCTURED[var_type.name], array
+
+
+def storage_block_struct_names(program, source) -> set[str]:
+    """Names of the block structs :func:`normalize_spirv_storage_blocks` may later declare buffer blocks with.
+
+    Passes that run before it and treat GLSL buffer blocks apart, such as :mod:`.row_major_members`, read the same
+    blocks through this. The set may hold a block that the rewrite later leaves alone or flattens to a structured
+    buffer of its runtime array's element; it holds every block that becomes a buffer block.
+    """
+    from_spirv = str(source or "").lower() in SPIRV_SOURCES
+    if not from_spirv and not _has_runtime_block_forms(program):
+        return set()
+    structs = {s.name: s for s in iter_structs(program)}
+    return {
+        struct.name
+        for _variable, struct, _readonly, _array in _block_variables(
+            program, structs, not from_spirv
+        )
+    }
 
 
 def _ends_in_runtime_array(struct) -> bool:

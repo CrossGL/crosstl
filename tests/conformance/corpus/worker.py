@@ -103,7 +103,7 @@ def _failure(error, status, code, started, cpu_started):
         "status": status,
         "diagnosticCode": code,
         "exception": type(error).__name__,
-        "message": str(error)[-1000:],
+        "message": str(error)[:1000],
         "seconds": time.perf_counter() - started,
         "cpuSeconds": time.process_time() - cpu_started,
     }

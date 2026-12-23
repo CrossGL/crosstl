@@ -150,15 +150,13 @@ from .matrix_spellings import (
     refuse_ambiguous_matrix_spellings,
 )
 from .member_placements import refuse_unplaced_member_offsets
+from .metal_argument_buffers import legalize_metal_resource_types
 from .metal_math_spellings import lower_metal_math_spellings
 from .metal_ray_dispatch import (
     MetalRayDispatchUnsupportedError,
     lower_metal_ray_dispatch,
 )
-from .metal_runtime_types import (
-    MetalRuntimeTypeUnsupportedError,
-    refuse_metal_runtime_types,
-)
+from .metal_runtime_types import MetalRuntimeTypeUnsupportedError
 from .metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from .module_stage_outputs import adopt_module_stage_outputs
 from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
@@ -600,7 +598,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_ambiguous_matrix_spellings(program, report.target)
     refuse_hit_objects(program, report.target)
     refuse_shader_execution_reordering(program, report.target)
-    refuse_metal_runtime_types(program, report.target)
+    legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
@@ -614,7 +612,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_device_private_globals(program, report.target)
     lower_workgroup_uniform_loads(program, report.target)
     orient_row_major_buffer_struct_members(program, report.target)
-    store_row_major_members_transposed(program, report.target)
+    store_row_major_members_transposed(program, report.target, report.source)
     store_row_major_constant_members_transposed(program, report.target)
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)

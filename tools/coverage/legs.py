@@ -33,7 +33,8 @@ PIPELINE = "crosstl/__init__.py"
 CODEGEN = "crosstl/translator/codegen/"
 BACKEND = "crosstl/backend/"
 ENGINE = re.compile(
-    r"^(tools/coverage/|tests/coverage/|\.github/workflows/coverage\.yml$)"
+    r"^(tools/coverage/|tests/coverage/|\.github/workflows/coverage\.yml$"
+    r"|\.github/actions/coverage-sources/)"
 )
 
 
@@ -71,7 +72,8 @@ LEGS = {
     "rust": Leg(
         generators=(CODEGEN + "rust_",),
         frontends=(BACKEND + "Rust/",),
-        runtime=r"tests/conformance/(runner\.py|runtimes\.py|interface\.py|vkrun\.c)",
+        runtime=r"tests/conformance/(runner\.py|runtimes\.py|interface\.py|vkrun\.c)"
+        r"|\.github/actions/install-rust-gpu/action\.yml",
     ),
     "d3d12": Leg(
         generators=(CODEGEN + "directx_", CODEGEN + "hlsl_"),

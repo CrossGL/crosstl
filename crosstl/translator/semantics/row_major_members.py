@@ -35,6 +35,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, element_type_node, iter_functions
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, program_stages
+from .storage_blocks import storage_block_struct_names
 
 __all__ = [
     "BLOCK_ONLY_TARGETS",
@@ -119,9 +120,14 @@ def _program_structs(program):
     ]
 
 
-def _block_type_names(program):
-    """Names of the structs that GLSL buffer blocks (``@ glsl_buffer_block``) are declared with."""
-    names = set()
+def _block_type_names(program, source=""):
+    """Names of the structs that GLSL buffer blocks (``@ glsl_buffer_block``) are declared with.
+
+    That includes the block structs of SPIR-V storage buffers, which :mod:`.storage_blocks` rewrites into buffer
+    blocks after this pass: the SPIR-V importer declares them as ``RWStructuredBuffer<Block>``, and their members
+    carry the module's ``RowMajor`` decorations.
+    """
+    names = set(storage_block_struct_names(program, source))
     declarations = list(getattr(program, "global_variables", None) or [])
     for stage in program_stages(program):
         declarations.extend(getattr(stage, "local_variables", None) or [])
@@ -494,15 +500,18 @@ class _Rewriter:
         self.literal(node.initial_value, node.var_type)
 
 
-def store_row_major_members_transposed(program, target) -> int:
-    """Store row-major struct members transposed for ``target``; returns how many members changed."""
+def store_row_major_members_transposed(program, target, source="") -> int:
+    """Store row-major struct members transposed for ``target``; returns how many members changed.
+
+    ``source`` is the language translated from, which decides which SPIR-V storage blocks become buffer blocks.
+    """
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode):
         return 0
     if target in TARGETS:
         only = None
     elif target in BLOCK_ONLY_TARGETS:
-        only = _block_type_names(program)
+        only = _block_type_names(program, source)
         if not only:
             return 0
     else:

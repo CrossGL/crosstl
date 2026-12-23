@@ -77,11 +77,43 @@ compute is wrong.
 
 ## Picking an issue
 
-Issues labelled [`good first issue`](https://github.com/CrossGL/crosstl/labels/good%20first%20issue)
-are small and well scoped; [`help wanted`](https://github.com/CrossGL/crosstl/labels/help%20wanted)
-marks larger ones maintainers would welcome help with. `backend:<language>`
-labels say which language an issue concerns, and `area:` labels say which part
-of the code. Comment on an issue before starting so work is not duplicated.
+- [`good first issue`](https://github.com/CrossGL/crosstl/issues?q=is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee)
+  is small, well scoped, and can be checked with free tools on any computer.
+- [`help wanted`](https://github.com/CrossGL/crosstl/issues?q=is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee)
+  is larger, and just as welcome.
+
+Comment `/take` on its own line to have an issue assigned to you, so nobody
+else starts on it, and `/drop` if you change your mind. Ask in the issue when
+something in it is unclear.
+
+The other labels help you choose:
+
+| Label | Meaning |
+|---|---|
+| `backend:<language>`, `direction:` | The language, and whether importing or generating it is concerned |
+| `area:<part>` | The part of the code |
+| `priority:high`, `medium`, `low` | How much the issue holds CrossTL back |
+| `effort:small`, `medium`, `large` | An hour or two, a day or so, or several pull requests |
+| `automated` | Found by a scheduled check, which closes the issue once the problem is gone |
+| `limitation` | The target language cannot express it, so a clear diagnostic is the right result |
+
+Every issue belongs to a [milestone](https://github.com/CrossGL/crosstl/milestones),
+which says what fixing it brings closer, and to an epic, which collects the
+work on one language or area. [`epic`](https://github.com/CrossGL/crosstl/labels/epic)
+lists them, and `.github/roadmap.yml` defines them.
+
+Most issues are filed by the Issue tracker workflow, from the coverage tables,
+real programs, the conformance suite, fuzzing and failing scheduled jobs. To
+see what it would file or close, without changing anything:
+
+```bash
+git fetch origin coverage && git show FETCH_HEAD:coverage.json > coverage.json
+GH_TOKEN=$(gh auth token) python -m tools.tracker file --coverage coverage.json
+```
+
+Adding `--apply` makes the changes, so leave it out. If an automated issue
+describes something a target can never do, a maintainer adds `limitation` and
+closes it, and it is not filed again.
 
 ## Pull requests
 

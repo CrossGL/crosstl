@@ -25,6 +25,11 @@ class InterfaceChanged(ValueError):
     """The artifact does not expose the storage-buffer compute interface of its source."""
 
 
+class WorkgroupSizeUnread(InterfaceChanged):
+    """The module states its workgroup size in a form the harness does not read, such as slangc's ``LocalSizeId`` for a
+    specialized one. That says nothing about the resources it binds."""
+
+
 ENTRY_PATTERNS = {
     "metal": r"\bkernel\s+void\s+(\w+)\s*\(",
     "hlsl": r"\[numthreads\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)\]\s*void\s+(\w+)",
@@ -337,7 +342,7 @@ def _spirv(text, _group, constants, slots):
         r"OpExecutionMode\s+%\S+\s+LocalSize\s+(\d+)\s+(\d+)\s+(\d+)", text
     )
     if size is None:
-        raise InterfaceChanged("Missing literal SPIR-V workgroup size")
+        raise WorkgroupSizeUnread("Missing literal SPIR-V workgroup size")
     sets = {
         int(value)
         for value in re.findall(r"OpDecorate\s+%\S+\s+DescriptorSet\s+(\d+)", text)
