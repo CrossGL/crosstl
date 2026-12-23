@@ -174,13 +174,19 @@ _QUOTED_CHARS = 600
 _UNCOMPILED = frozenset({"invalid", "driver-rejected"})
 
 
+def failure(detail: str) -> str:
+    """What the translation of a wrong result does when it runs, as the diagnostic ``detail`` says it, or an empty string
+    when the diagnostic does not come from running it."""
+    first = detail.partition("\n")[0]
+    if not first.startswith("on "):
+        return ""
+    said = (DIVERGED, REBOUND, *_BROKEN.values())
+    return next((text for text in said if f"the translation {text}" in first), "")
+
+
 def found(detail: str) -> bool:
     """Whether the diagnostic ``detail`` of a wrong result comes from running its probe."""
-    first = detail.partition("\n")[0]
-    return first.startswith("on ") and any(
-        f"the translation {text}" in first
-        for text in (DIVERGED, REBOUND, *_BROKEN.values())
-    )
+    return bool(failure(detail))
 
 
 def _said(record: dict) -> str:
