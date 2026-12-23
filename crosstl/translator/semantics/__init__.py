@@ -129,6 +129,7 @@ from .initializer_shapes import (
     InitializerShapeMismatchError,
     refuse_initializer_shape_mismatches,
 )
+from .integer_dots import lower_integer_dots
 from .integer_math import IntegerMathError, lower_integer_math
 from .interface_block_instances import (
     InterfaceBlockInstanceUnsupportedError,
@@ -418,6 +419,13 @@ class RuleReport:
         }
 
 
+def _lower_math_calls(program, target):
+    """Built-in math calls ``target`` lacks: C's functions, ``dot`` of integers and Metal's spellings."""
+    lower_portable_math(program, target)
+    lower_integer_dots(program, target)
+    lower_metal_math_spellings(program, target)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -551,7 +559,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     ``uint`` results on targets without them, and bit counts, bit reversals and signed ``abs`` of 8- and 16-bit
     integers are spelled on 32-bit operands, so 32-bit carriers compute them at the value's width
     (:mod:`.bit_functions`). Calls of CrossGL's ``powi`` and ``powif`` become calls of CrossGL helpers on targets
-    other than CUDA and HIP, or are refused with :class:`PowiUnsupportedError` (:mod:`.powi_helpers`). Binary16 values
+    other than CUDA and HIP, or are refused with :class:`PowiUnsupportedError` (:mod:`.powi_helpers`), and ``dot`` of
+    integer vectors calls of helpers for targets with a floating-point ``dot`` only (:mod:`.integer_dots`). Binary16 values
     (:mod:`.half`) and narrow integers (:mod:`.narrow`) are then legalized for targets that compute them in 32-bit
     registers; on Metal, DirectX, CUDA and HIP, which compute them with integer promotion, the narrow results of a
     non-promoting source's arithmetic are converted back to their types (:mod:`.narrow_arithmetic`). A SPIR-V
@@ -624,8 +633,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     resolve_static_assertions(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
-    lower_portable_math(program, report.target)
-    lower_metal_math_spellings(program, report.target)
+    _lower_math_calls(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
