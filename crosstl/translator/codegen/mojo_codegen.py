@@ -359,10 +359,12 @@ class MojoCodeGen(
         self.current_shader_stage_count = 0
         self.expression_identifier_replacements = {}
         self.do_while_contexts = []
+        self.switch_contexts = []
         self.for_contexts = []
         self.loop_exit_alias_state_stack = []
         self.loop_depth = 0
         self.do_while_counter = 0
+        self.switch_counter = 0
         self.lambda_counter = 0
         self.match_expression_counter = 0
         self.match_subject_counter = 0
@@ -665,10 +667,12 @@ class MojoCodeGen(
         self.current_shader_stage_count = len(getattr(ast, "stages", {}) or {})
         self.expression_identifier_replacements = {}
         self.do_while_contexts = []
+        self.switch_contexts = []
         self.for_contexts = []
         self.loop_exit_alias_state_stack = []
         self.loop_depth = 0
         self.do_while_counter = 0
+        self.switch_counter = 0
         self.lambda_counter = 0
         self.match_expression_counter = 0
         self.match_subject_counter = 0
