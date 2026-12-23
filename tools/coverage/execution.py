@@ -63,8 +63,12 @@ is the exact saturated sum or difference (:func:`saturations`). Any other word s
 
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
-for HLSL and glslang for GLSL, on the Vulkan runtime. A cell with Metal, CUDA or another language at either end keeps
-its validation result, because the native probe and the translation would run on different runtimes.
+for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
+native probe that runs there. A language construct's probes compute the same results in every language, though, so the
+target's own probe of the construct stands in for the native one (:func:`stands_in`). Those languages, apart from Metal,
+leave the binding of a kernel's buffers to CrossTL, so a translation that binds them elsewhere is not wrong and only
+stays unrun. A function's probe has no stand-in, because two languages need not round a function alike. A cell into a
+language that does not lower to SPIR-V keeps its validation result.
 """
 
 from __future__ import annotations
@@ -85,6 +89,12 @@ SUFFIXES = {"glsl": ".comp", "hlsl": ".hlsl", "metal": ".metal", "spirv": ".spva
 # The languages that run as the SPIR-V their reference compiler lowers them to, HLSL only where the selected runtimes
 # have none for HLSL itself.
 VIA_SPIRV = frozenset({"hlsl", "rust", "slang", "wgsl"})
+# The languages of a matrix cell that run on the Vulkan runtime.
+_ON_VULKAN = VIA_SPIRV | {"glsl", "spirv"}
+# The source languages without a native probe that runs there, whose cells compare a construct's translation with the
+# target's own probe of it. Of these, only Metal states the binding of each buffer in the kernel's signature.
+_STOOD_IN = frozenset({"cuda", "hip", "metal", "mojo", "opencl"})
+_STATES_BINDINGS = frozenset({"metal"})
 THREADS = 64
 # Output words one thread may write: a 4x4 float matrix is the largest result a probe stores.
 WORDS = 16
@@ -149,6 +159,8 @@ _DXIL_MANTISSA = re.compile(r"\bfrexp\s*\(")
 _RUST_GPU_SATURATIONS = {"saturating_add_unsigned": 1, "saturating_sub_unsigned": -1}
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
+# How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
+STAND_IN = "The native probe is the target's own probe of the construct"
 REJECTED = "is rejected by the runtime"
 # Harness outcomes of a translation that ran, or failed to, where its native probe ran.
 _BROKEN = {
@@ -254,8 +266,9 @@ def executable(result: Result) -> bool:
 
 def _cell(result: Result) -> bool:
     """Whether ``result`` is a translation matrix result that runs as SPIR-V."""
-    native, translated = languages(result)
-    return native != translated and runs_pair(native, translated)
+    if not result.into or result.into == result.feature.language:
+        return False
+    return bool(result.reference) or runs_pair(result.feature.language, result.into)
 
 
 def bound_inputs(texts: list[str]) -> str:
@@ -294,8 +307,10 @@ def runs(language: str) -> bool:
 
 def languages(result: Result) -> tuple[str, str]:
     """The languages of ``result``'s native probe and of its translation: the feature's own for a row's result, and
-    the cell's source and target for a translation matrix result (:mod:`.pairs`)."""
-    return result.feature.language, result.into or result.feature.language
+    the cell's source and target for a translation matrix result (:mod:`.pairs`), whose native probe is the target's
+    too where that stands in for the source's (:func:`stands_in`)."""
+    own = result.feature.language
+    return result.reference or own, result.into or own
 
 
 def runs_pair(source: str, target: str) -> bool:
@@ -305,8 +320,13 @@ def runs_pair(source: str, target: str) -> bool:
     compiler lowers it. Two different runtimes, such as Metal's and Vulkan's, need not round a function alike, so a
     translation with either end in a language that does not lower to SPIR-V keeps its validation result.
     """
-    spirv = VIA_SPIRV | {"glsl", "spirv"}
-    return source != target and source in spirv and target in spirv
+    return source != target and source in _ON_VULKAN and target in _ON_VULKAN
+
+
+def stands_in(source: str, target: str) -> bool:
+    """Whether the ``target``'s own probe of a construct stands in for the ``source``'s, which no runtime runs beside
+    a translation into ``target``."""
+    return source in _STOOD_IN and target in _ON_VULKAN
 
 
 def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
@@ -582,10 +602,15 @@ def _execute(
         data = tuple(inputs(buffer) for buffer in input_buffers(result.sources[0]))
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
-            # what its translation must keep; the probes of a row share a language and so a layout.
+            # what its translation must keep; the probes of a row share a language and so a layout. A probe that
+            # stands in for another language's is compared under Direct3D's layout at both ends.
             cell = _cell(result)
             texts = [
-                as_spirv(spoken, text, dx_layout=cell and role == "native")
+                as_spirv(
+                    spoken,
+                    text,
+                    dx_layout=cell and (role == "native" or bool(result.reference)),
+                )
                 for role, spoken, text in zip(
                     ("native", "translated"), languages(result), result.sources
                 )
@@ -717,14 +742,20 @@ def _judge(
     where = f"on {runtime}" + (
         f" as SPIR-V from {compilers}" if via_spirv and compilers else ""
     )
+    stand_in = ""
+    if result.reference:
+        stand_in = f"\n{STAND_IN}, because no {result.feature.language} probe runs on this runtime."
     if rebound:
-        detail = f"{where}, the translation {REBOUND}\n{rebound}"
+        if result.reference and result.feature.language not in _STATES_BINDINGS:
+            return replace(result, unrun=f"the translation {REBOUND}\n{rebound}")
+        detail = f"{where}, the translation {REBOUND}\n{rebound}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     if translated["outcome"] in _BROKEN:
         detail = f"{where}, the translation {_BROKEN[translated['outcome']]}"
         message = _quoted(translated)
         if message:
             detail += "\n" + message
+        detail += stand_in
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     if translated["outcome"] != "preserved":
         return replace(result, unrun=_unran("the translation", translated))
@@ -733,7 +764,7 @@ def _judge(
     )
     if found:
         first, _, rest = found.partition("\n")
-        detail = f"{where}, the translation {first}\n{rest}"
+        detail = f"{where}, the translation {first}\n{rest}{stand_in}"
         return replace(result, outcome="wrong", detail=detail, runtime=runtime)
     return replace(result, runtime=runtime)
 
@@ -801,28 +832,24 @@ def run(results: list[Result], runtimes: str = "available", workers: int = 4):
     """Execute every :func:`executable` result where a runtime is available; return the results and the runtimes.
 
     ``runtimes`` is the harness's selection: ``available``, or a comma-separated list of runtime ids. A translation
-    matrix result runs with its native probe as SPIR-V when :func:`runs_pair` allows it. A result the selected runtime
-    did not run, or ran without a verdict, says why in ``unrun``.
+    matrix result runs with its native probe, or the probe that stands in for it, as SPIR-V when :func:`runs_pair` or
+    :func:`stands_in` allows it. A result the selected runtime did not run, or ran without a verdict, says why in
+    ``unrun``.
     """
     results = list(results)
     kept = _kept(runtimes)
     by_language: dict[tuple[str, str], list[tuple[int, Result]]] = {}
     used = set()
     for index, result in enumerate(results):
-        native, translated = languages(result)
-        if native == translated:
-            if not runs(native):
-                continue
-        elif not runs_pair(native, translated):
+        if not _attempted(result) or not executable(result):
             continue
-        if not executable(result):
-            continue
-        again = kept.lookup(result, (native, translated)) if kept else None
+        again = kept.lookup(result, languages(result)) if kept else None
         if again:
             results[index] = again
             used.add(again.runtime)
             continue
-        by_language.setdefault((native, translated), []).append((index, result))
+        own = result.feature.language
+        by_language.setdefault((own, result.into or own), []).append((index, result))
     with tempfile.TemporaryDirectory(prefix="crosstl-coverage-execution-") as scratch:
         for (language, into), items in by_language.items():
             found, runtime, skipped = {}, "", {}
@@ -894,15 +921,15 @@ def _kept(runtimes: str) -> executed.Kept | None:
 
 
 def _label(result: Result) -> str:
-    native, translated = languages(result)
-    return native if native == translated else f"{native} to {translated}"
+    own = result.feature.language
+    return f"{own} to {result.into}" if result.into and result.into != own else own
 
 
 def _attempted(result: Result) -> bool:
     """Whether :func:`run` tries to execute ``result``: a row's result in a language the harness runs, or a cell's
-    that :func:`runs_pair` allows."""
-    native, translated = languages(result)
-    return runs(native) if native == translated else runs_pair(native, translated)
+    that :func:`runs_pair` allows or another probe stands in for."""
+    own = result.feature.language
+    return runs(own) if result.into in ("", own) else _cell(result)
 
 
 def unlowered(results: list[Result]) -> list[str]:
@@ -930,9 +957,14 @@ def idle(results: list[Result]) -> list[str]:
 
     A runtime that rejects every native probe of a language, as one does for SPIR-V newer than it is told to accept,
     runs none of them, just as a missing runtime does. A cell that cannot run here (:func:`unlowered`) is not idle;
-    the caller reports it on its own.
+    the caller reports it on its own. Neither is one whose probes another language's stand in for: each of its
+    translations may bind its buffers elsewhere and stay unrun, and the target's row shows a missing runtime.
     """
     ran = {_label(r) for r in results if r.runtime}
     skipped = set(unlowered(results))
-    tried = {_label(r) for r in results if executable(r) and _attempted(r)}
+    tried = {
+        _label(r)
+        for r in results
+        if not r.reference and executable(r) and _attempted(r)
+    }
     return sorted(tried - skipped - ran)
