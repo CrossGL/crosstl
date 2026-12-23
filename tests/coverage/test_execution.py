@@ -57,6 +57,7 @@ def _module(inputs: tuple[str, ...], named: bool) -> str:
     scalars = {
         "fin": "OpTypeFloat 32",
         "iin": "OpTypeInt 32 1",
+        "uin": "OpTypeInt 32 0",
         "half": "OpTypeFloat 16",
     }
     lines = [
@@ -140,6 +141,21 @@ def test_a_cell_compares_the_inputs_its_two_modules_bind():
     assert execution.bound_inputs([native, _module((), True)]) == (
         "its translation binds the inputs (none) where its native probe binds (fin, iin)"
     )
+
+
+def test_a_cell_runs_a_translation_that_loads_its_inputs_from_raw_words():
+    # A GLSL block becomes a RWByteAddressBuffer in HLSL and Slang output, which DXC and slangc declare as an array of
+    # uint. The harness fills it with the words of the native probe's input.
+    native = _module(("fin", "iin"), named=True)
+    assert execution.bound_inputs([native, _module(("uin", "uin"), False)]) == ""
+    assert execution.bound_inputs([native, _module(("fin", "uin"), False)]) == ""
+    assert execution.bound_inputs([native, _module(("uin",), False)]) == (
+        "its translation binds the inputs (uin) where its native probe binds (fin, iin)"
+    )
+    # The other way round, a native probe that reads words says nothing about a translation that reads floats.
+    assert execution.bound_inputs(
+        [_module(("uin",), True), _module(("fin",), True)]
+    ) == ("its translation binds the inputs (fin) where its native probe binds (uin)")
 
 
 def test_a_cell_whose_lowered_translation_binds_other_inputs_does_not_run(

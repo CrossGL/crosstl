@@ -1661,6 +1661,7 @@ DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION = (
 DIRECTX_WIDEN_NATIVE_FLOAT16_SOURCE_OPTION = "widen_native_float16"
 DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION = "groupshared_bool_storage"
 METAL_PRESERVE_POINTER_POINTEE_CONST_SOURCE_OPTION = "preserve_pointer_pointee_const"
+METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION = "keep_target_constant_layouts"
 METAL_RESOLVE_STANDARD_REMOVE_CV_ALIASES_SOURCE_OPTION = (
     "resolve_standard_remove_cv_aliases"
 )
@@ -30041,6 +30042,12 @@ def _translate_project_impl(
                             translation_source_options[
                                 METAL_RESOLVE_STANDARD_REMOVE_CV_ALIASES_SOURCE_OPTION
                             ] = target != "metal"
+                    if translation_source_backend == "metal" and target != "cgl":
+                        # The runtime manifest reports the target's constant-buffer layout to the host.
+                        translation_source_options = {
+                            **translation_source_options,
+                            METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION: True,
+                        }
                     (
                         specialization_constants,
                         specialization_materialization,

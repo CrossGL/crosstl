@@ -33460,8 +33460,11 @@ class TestSpirvShaderValidation:
         assert "OpIAdd" in spv_code
         assert "WARNING" not in spv_code
 
-        params_block = spirv_named_id(spv_code, "write_value_2_paramsUniformBlock")
+        params_block = spirv_named_id(spv_code, "params_block")
         out_block = spirv_named_id(spv_code, "out_Buffer")
+        # MSL puts tail at byte 8, after two 4-byte array elements.
+        placed_params = spirv_layout_type_id(spv_code, "Params_2", "placed_metal")
+        assert f"OpMemberDecorate {placed_params} 1 Offset 8" in spv_code
         assert f"OpDecorate {params_block} Block" in spv_code
         assert f"OpDecorate {out_block} BufferBlock" in spv_code
         assert_spirv_module_validates(spv_code, tmp_path)

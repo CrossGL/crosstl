@@ -205,7 +205,7 @@ kernel void probe(device float* fin [[buffer(0)]], device float* outp [[buffer(1
     bindings = [
         line for line in output.splitlines() if line.startswith("@group(0) @binding(")
     ]
-    assert len(bindings) == len(set(bindings)) == 5
+    assert len(bindings) == len(set(bindings)) == 4
 
 
 def test_metal_fragment_texture_parameters(tmp_path):

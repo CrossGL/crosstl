@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import quote
 
-from . import chart, ir, trend
+from . import chart, execution, ir, trend
 from .causes import cause, diagnostic, grouped, headline
 from .model import MATRIX_AGE_HOURS, OUTCOMES, ROUND_TRIPS
 from .report import site
@@ -380,7 +380,10 @@ def _matrix(report: dict, repository: str) -> list[str]:
         "the source's cells, and so is a stage whose modes the source leaves to the pipeline while the target "
         "states them in the shader (Metal tessellation into GLSL). Where both languages lower to "
         "SPIR-V (GLSL, HLSL, Rust, Slang, SPIR-V and WGSL), the native probe and its translation also run on the "
-        "same runtime and must compute the same results; the other cells are compile-only.",
+        "same runtime and must compute the same results. No runtime here runs a Metal, CUDA, HIP, OpenCL C or Mojo "
+        "probe beside a translation, so into those languages a language construct's translation runs with the "
+        "target's own probe of the construct instead, and the other features are only compiled. A cell into any "
+        "other language is compile-only.",
         "",
         "Rows are source languages and columns are target languages. Each score links to the cell's gaps. A score "
         "in italics is the source's input row, which translates back into the source language (OpenCL C into "
@@ -413,11 +416,12 @@ def cell_markdown(cell: dict, report: dict, repository: str = "CrossGL/crosstl")
     source, target = chart.name(cell["source"]), chart.name(cell["target"])
     stamp = report.get("matrix") or {"commit": report["commit"], "date": report["date"]}
     counts = cell["counts"]
-    executes = (
-        "Its compute probes also ran on a runtime"
-        if cell.get("executes")
-        else "It is compile-only"
-    )
+    if not cell.get("executes"):
+        executes = "It is compile-only"
+    elif execution.stands_in(cell["source"], cell["target"]):
+        executes = f"The compute probes of its language constructs also ran on a runtime, compared with {target}'s own"
+    else:
+        executes = "Its compute probes also ran on a runtime"
     lines = [
         f"# CrossTL translation matrix: {source} to {target}",
         "",

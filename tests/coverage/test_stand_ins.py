@@ -1,0 +1,188 @@
+"""Matrix cells whose source language no runtime here runs: the target's own probe of a construct stands in for it."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from tools.coverage import execution, lowering, pairs, publish, report, validators
+from tools.coverage.model import PAIR, Feature, Param, Result, Signature, Type
+
+from .construct_grammar import construct_feature
+
+GLSL_SOURCE = "layout(std430) buffer B { float fin[]; }; void main() { fout = fin[0]; }"
+PRESERVED = {"outcome": "preserved", "runtime": "vulkan-lavapipe"}
+STRUCT = "struct-buffer-packing"
+
+
+def stood_in(source, target="glsl", name=STRUCT, sources=(GLSL_SOURCE,) * 2):
+    return Result(
+        construct_feature(source, name),
+        PAIR,
+        "supported",
+        sources=sources,
+        into=target,
+        reference=target,
+    )
+
+
+def judged(result, words=(1, 3), rebound=""):
+    outputs = {
+        "00000-native": np.array([1, 2], dtype=np.uint32),
+        "00000-translated": np.array(words, dtype=np.uint32),
+    }
+    return execution._judge(
+        result, PRESERVED, dict(PRESERVED), outputs, False, rebound, True, None, None, 0
+    )
+
+
+def test_only_a_source_without_a_runtime_beside_the_target_has_a_stand_in():
+    for source in ("cuda", "hip", "metal", "mojo", "opencl"):
+        assert execution.stands_in(source, "hlsl")
+        assert execution.stands_in(source, "spirv")
+        assert not execution.runs_pair(source, "hlsl")
+        # Neither end of these runs on the Vulkan runtime.
+        assert not execution.stands_in(source, "webgl")
+        assert not execution.stands_in(source, "cuda")
+    assert not execution.stands_in("glsl", "hlsl")
+
+
+def test_a_construct_is_compared_with_the_target_s_own_probe_of_it():
+    metal, hlsl = (
+        construct_feature(language, STRUCT) for language in ("metal", "hlsl")
+    )
+    native = pairs.stand_in(metal, "metal", "hlsl", hlsl)
+    assert "RWStructuredBuffer<Packed> outp" in native
+    # The probes of a source that runs beside the target are compared with each other.
+    assert pairs.stand_in(hlsl, "slang", "hlsl", hlsl) == ""
+    assert pairs.stand_in(metal, "metal", "webgl", hlsl) == ""
+    # OpenCL C's float3 takes 16 bytes, so its probe of the packed layout computes something else.
+    opencl = construct_feature("opencl", STRUCT)
+    assert pairs.stand_in(opencl, "opencl", "hlsl", hlsl) == ""
+    plain = construct_feature("opencl", "struct-buffer")
+    partner = construct_feature("hlsl", "struct-buffer")
+    assert pairs.stand_in(plain, "opencl", "hlsl", partner)
+
+
+def test_a_function_has_no_stand_in():
+    # Two languages need not round a function alike.
+    scalar = Type("float")
+    signature = Signature(scalar, (Param(scalar),))
+    metal, hlsl = (
+        Feature(language, "function", "exp", signature, crossgl="exp")
+        for language in ("metal", "hlsl")
+    )
+    assert pairs.stand_in(metal, "metal", "hlsl", hlsl) == ""
+
+
+def test_a_diverging_translation_says_which_probe_it_was_compared_with():
+    result = judged(stood_in("metal"))
+    assert result.outcome == "wrong"
+    first, *_, last = result.detail.splitlines()
+    assert first == (
+        "on vulkan-lavapipe as SPIR-V from glslangValidator, the translation "
+        + execution.DIVERGED
+    )
+    assert last == (
+        f"{execution.STAND_IN}, because no metal probe runs on this runtime."
+    )
+    same = judged(stood_in("metal"), words=(1, 2))
+    assert (same.outcome, same.runtime) == ("supported", "vulkan-lavapipe")
+
+
+def test_a_binding_the_source_does_not_state_is_not_wrong():
+    # A CUDA kernel's parameters and constant variables have no binding numbers, a Metal kernel's do.
+    slots = "Expected SPIR-V binding slots [0, 1], found [1, 2]"
+    cuda = judged(stood_in("cuda"), rebound=slots)
+    assert (cuda.outcome, cuda.runtime) == ("supported", "")
+    assert execution.REBOUND in cuda.unrun and slots in cuda.unrun
+    metal = judged(stood_in("metal"), rebound=slots)
+    assert metal.outcome == "wrong"
+    assert execution.REBOUND in metal.detail and execution.STAND_IN in metal.detail
+
+
+def test_both_ends_run_under_direct3d_s_layout(monkeypatch, tmp_path):
+    lowered = []
+
+    def as_spirv(language, source, dx_layout=False):
+        lowered.append((language, dx_layout))
+        return ""
+
+    monkeypatch.setattr(execution, "as_spirv", as_spirv)
+    _, skipped = execution._execute(
+        "metal", [(0, stood_in("metal", "hlsl"))], {}, tmp_path, True
+    )
+    assert lowered == [("hlsl", True), ("hlsl", True)]
+    assert skipped == {0: "dxc writes no SPIR-V for it"}
+
+
+def test_a_stand_in_cell_runs_as_spirv_apart_from_the_target_s_row(monkeypatch):
+    passes = []
+
+    def run_pass(language, items, runtimes, root, workers, via_spirv):
+        passes.append((language, root.name, via_spirv, len(items)))
+        return {}, "", {}
+
+    monkeypatch.setattr(execution, "_pass", run_pass)
+    row = Result(
+        construct_feature("glsl", STRUCT),
+        "output",
+        "supported",
+        sources=(GLSL_SOURCE,) * 2,
+    )
+    compiled_only = replace(stood_in("metal"), sources=(), reference="")
+    execution.run([stood_in("metal"), row, compiled_only])
+    assert ("metal", "metal-to-glsl-spirv", True, 1) in passes
+    assert ("glsl", "glsl", False, 1) in passes
+    assert len([p for p in passes if p[0] == "metal"]) == 1
+
+
+def test_a_stand_in_cell_in_which_nothing_ran_is_not_a_missing_runtime(monkeypatch):
+    monkeypatch.setattr(lowering, "can_lower", lambda language: True)
+    assert execution.idle([stood_in("cuda")]) == []
+
+
+def test_the_report_and_the_cell_s_page_say_what_ran():
+    ran = replace(stood_in("metal"), runtime="vulkan-lavapipe")
+    data = report.build([ran], ["glsl"], [], execute=True, cells=[("metal", "glsl")])
+    [cell] = data["pairs"]
+    assert (cell["executes"], cell["executed"]) == (True, 1)
+    page = publish.cell_markdown(cell, data)
+    assert "The compute probes of its language constructs also ran on a runtime" in page
+    assert "compared with GLSL's own" in page
+    [other] = report.build([], ["metal"], [], cells=[("cuda", "metal")])["pairs"]
+    assert not other["executes"]
+
+
+def _spirv_runtime():
+    try:
+        from tests.conformance import runner as harness
+
+        selection = harness.select_runtimes("available", ["spirv"])
+    except Exception:
+        return False
+    return any(available.available for _, available in selection.get("spirv", []))
+
+
+@pytest.mark.skipif(
+    not (validators.available("glsl") and lowering.can_lower("glsl")),
+    reason="glslang or spirv-dis is not installed",
+)
+@pytest.mark.skipif(not _spirv_runtime(), reason="no Vulkan runtime")
+def test_a_metal_struct_translated_to_glsl_writes_what_glsl_s_own_probe_writes():
+    metal, glsl = (
+        construct_feature(language, STRUCT) for language in ("metal", "glsl")
+    )
+    result = pairs.run_pair(metal, "metal", "glsl", glsl)
+    assert (result.outcome, result.reference) == ("supported", "glsl"), result.detail
+    native, translated = result.sources
+    # A member at another offset compiles, and only the run shows it.
+    assert translated.count("  float b;") == 1
+    moved = translated.replace("  float b;", "  float pad;\n  float b;")
+    other = replace(result, sources=(native, moved))
+    (same, diverged), _ = execution.run([result, other], workers=1)
+    assert same.outcome == "supported" and same.runtime, same.unrun
+    assert diverged.outcome == "wrong"
+    assert (
+        execution.DIVERGED in diverged.detail and execution.STAND_IN in diverged.detail
+    )

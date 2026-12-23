@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.coverage.issue_cases import backend_row, coverage_report
-from tools.coverage import causes, runner
+from tools.coverage import causes, execution, runner
 from tools.labels import load as load_labels
 from tools.tracker import text
 from tools.tracker.model import items_of
@@ -167,6 +167,52 @@ def test_output_the_reference_tool_accepts_but_that_computes_something_else_is_u
     )
     assert coverage._silent({"detail": detail})
     assert not coverage._silent({"detail": "probe.rs:3:4: error: no"})
+
+
+def test_a_construct_that_computes_something_else_is_one_issue_for_all_targets(
+    monkeypatch,
+):
+    monkeypatch.setattr(coverage.pairs, "keys", lambda rows: {})
+    differs = (
+        f"on vulkan-lavapipe as SPIR-V from dxc, the translation {execution.DIVERGED}\n64 output words differ.\n"
+        f"{execution.STAND_IN}, because no mojo probe runs on this runtime."
+    )
+    bump, divide = "inout-parameter", "signed-division"
+    into = {
+        target: matrix_cell(
+            "mojo", target, gap(bump, differs, "wrong"), gap(divide, *result)
+        )
+        for target, result in (
+            ("glsl", (differs, "wrong")),
+            ("hlsl", (differs, "wrong")),
+            ("wgsl", ("", "untested")),
+        )
+    }
+    report = coverage_report() | {
+        "pairs": [cell | {"executed": 2} for cell in into.values()]
+    }
+    scan = coverage.matrix(report, "o/r")
+    issues = {f.key: f for f in scan.findings if not f.structural}
+    assert set(issues) == {f"construct/mojo/{bump}", f"construct/mojo/{divide}"}
+    finding = issues[f"construct/mojo/{bump}"]
+    assert finding.title == (
+        "Mojo `inout-parameter` computes something else in GLSL, HLSL and WGSL output"
+    )
+    assert {"bug", "backend:mojo", "direction:input", "priority:high"} <= set(
+        finding.labels
+    )
+    assert set(finding.labels) <= DECLARED
+    assert finding.milestone == "Same results"
+    assert "--source-backend mojo --backend opengl" in finding.body
+    # One target without a result leaves the issue open.
+    assert items_of(finding.body) >= {f"mojo/wgsl/{bump}"}
+    assert f"mojo/wgsl/{divide}" in scan.unmeasured
+    assert "construct/mojo/" in scan.owned
+    # A matrix that was only compiled closes no issue about what a translation computes.
+    report["pairs"] = [
+        matrix_cell("mojo", "glsl", good(bump), good(divide)) | {"executed": 0}
+    ]
+    assert "construct/mojo/" not in coverage.matrix(report, "o/r").owned
 
 
 def test_a_report_without_a_matrix_leaves_its_issues_alone():

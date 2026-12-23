@@ -193,6 +193,7 @@ class Kept:
             _compilers(languages[1]),
             repr(result.feature),
             result.direction,
+            result.into,
             *result.sources,
         )
         return self.folder / hashlib.sha256("\0".join(parts).encode()).hexdigest()

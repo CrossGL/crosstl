@@ -1534,7 +1534,7 @@ def test_wgsl_hlsl_texture_and_sampler_registers_get_distinct_bindings():
 
     assert "@group(0) @binding(0)\nvar g_texture: texture_2d<f32>;" in generated
     assert "@group(0) @binding(1)\nvar g_sampler: sampler;" in generated
-    assert "@group(0) @binding(2)\nvar g_texture_sampler: sampler;" in generated
+    assert "g_texture_sampler" not in generated
     assert "return textureSample(g_texture, g_sampler, uv);" in generated
 
 
@@ -3407,8 +3407,69 @@ def test_wgsl_codegen_lowers_explicit_sampler_texture_calls():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "@group(0) @binding(2)\nvar linearSampler: sampler;" in generated
+    assert "@group(0) @binding(1)\nvar linearSampler: sampler;" in generated
+    assert "colorTex_sampler" not in generated
     assert "return textureSample(colorTex, linearSampler, uv);" in generated
+
+
+def wgsl_resource_bindings(generated):
+    return re.findall(r"@group\(\d+\) @binding\((\d+)\)\nvar (\w+):", generated)
+
+
+@pytest.mark.parametrize(
+    "declarations, body, bindings",
+    [
+        (
+            "texture2D first; texture2D second; sampler smp;",
+            "return texture(first, smp, uv) + texture(second, smp, uv);",
+            [("0", "first"), ("1", "second"), ("2", "smp")],
+        ),
+        (
+            "texture2D loaded; uniform sampler2D other;",
+            "return texelFetch(loaded, ivec2(uv), 0) + texture(other, uv);",
+            [("0", "loaded"), ("1", "other"), ("2", "other_sampler")],
+        ),
+        (
+            "texture2D pair[2]; sampler smp;",
+            "return texture(pair[0], smp, uv) + texture(pair[1], smp, uv);",
+            [("0", "pair_0"), ("1", "pair_1"), ("2", "smp")],
+        ),
+        (
+            "struct Maps { texture2D albedo; sampler linear; }; uniform Maps maps;",
+            "return texture(maps.albedo, maps.linear, uv);",
+            [("1", "maps_albedo"), ("2", "maps_linear")],
+        ),
+        (
+            "sampler2D both; sampler smp;",
+            "return texture(both, smp, uv) + texture(both, uv);",
+            [("0", "both"), ("1", "both_sampler"), ("2", "smp")],
+        ),
+        (
+            "@register(t0) texture2D albedo; @register(s0) sampler smp; "
+            "texture2D automatic;",
+            "return texture(albedo, smp, uv) + texture(automatic, smp, uv);",
+            [("0", "albedo"), ("1", "smp"), ("2", "automatic")],
+        ),
+    ],
+    ids=["one-sampler", "loaded", "array", "member", "both", "registers"],
+)
+def test_wgsl_codegen_declares_companion_samplers_only_where_needed(
+    declarations, body, bindings
+):
+    shader = f"""
+    shader WGSLCompanionSamplers {{
+        {declarations}
+        fragment {{
+            vec4 main(vec2 uv @ TEXCOORD0) @ gl_FragColor {{
+                {body}
+            }}
+        }}
+    }}
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert wgsl_resource_bindings(generated) == bindings
 
 
 def test_wgsl_codegen_lowers_texture_bias_to_texture_sample_bias(tmp_path):
@@ -6922,4 +6983,35 @@ def test_wgsl_codegen_types_logical_not_of_a_boolean_vector(tmp_path):
     assert "var ne: vec3<bool> = !eq;" in generated
     assert "var c: vec4<f32>" in generated
 
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
+@pytest.mark.parametrize(
+    "declarations, body",
+    [
+        (
+            "struct Maps { texture2D albedo; sampler smp; }; Maps maps;",
+            "return texture(maps.albedo, maps.smp, uv);",
+        ),
+        ("struct Tag { };", "Tag tag; return vec4(uv, 0.0, 1.0);"),
+    ],
+    ids=["resources-only", "empty"],
+)
+def test_wgsl_codegen_gives_a_struct_without_members_a_placeholder(
+    tmp_path, declarations, body
+):
+    shader = f"""
+    shader WGSLMemberlessStruct {{
+        {declarations}
+        fragment {{
+            vec4 main(vec2 uv @ TEXCOORD0) @ gl_FragColor {{
+                {body}
+            }}
+        }}
+    }}
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert re.search(r"struct (Maps|Tag) \{\n    unused: u32,\n\};", generated)
     validate_wgsl_with_naga(tmp_path, generated)
