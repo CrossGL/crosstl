@@ -36,6 +36,7 @@ from .comma_expressions import (
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
+from .cuda_hip_array_returns import array_returns, reset_array_returns
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_reserved_names import rename_reserved_program_names
 from .cuda_subscripts import matrix_column_type
@@ -330,6 +331,7 @@ class HipCodeGen(
         node = materialize_structured_buffer_counters(node, _refuse_buffer_counter)
         self.code_lines = []
         self.indent_level = 0
+        reset_array_returns(self)
         self.validate_supported_stage_types(node)
         self.variable_types = {}
         self.image_resource_accesses = {}
@@ -453,6 +455,8 @@ class HipCodeGen(
         saved_structured_buffer_length_parameters = (
             self.current_structured_buffer_length_parameters
         )
+        saved_array_return_locals = array_returns(self).locals
+        array_returns(self).locals = {}
         self.current_function_name = node.name
         self.current_generic_function_substitutions = (
             getattr(node, "_generic_substitutions", {}) or {}
@@ -512,6 +516,10 @@ class HipCodeGen(
         if is_kernel_entry:
             self.current_function_return_type = "void"
             return_type = "void"
+        else:
+            # C++ cannot return a built-in array; a fixed-size array result is
+            # returned in a generated wrapper struct (#3728).
+            return_type = array_returns(self).return_type_text(node) or return_type
 
         self.validate_hip_stage_parameter_semantics(stage_name, param_list)
         if stage_name == "geometry":
@@ -550,6 +558,7 @@ class HipCodeGen(
         self.add_line()
         self.current_function = None
         self.current_function_return_type = saved_current_function_return_type
+        array_returns(self).locals = saved_array_return_locals
         self.variable_types = saved_variable_types
         self.image_resource_accesses = saved_image_resource_accesses
         self.surface_texels = saved_surface_texels
@@ -581,8 +590,13 @@ class HipCodeGen(
         else:
             var_type = var_type or "int"
             self.register_variable_type(node.name, var_type, node, initial_value)
-            var_type = self.glsl_buffer_block_declaration_type(var_type, node)
-            declaration = self.format_typed_declarator(var_type, node.name)
+            declaration_type = self.glsl_buffer_block_declaration_type(var_type, node)
+            wrapper_type = array_returns(self).declaration_type(
+                node, self.type_name_string(var_type), initial_value
+            )
+            if wrapper_type is not None:
+                declaration_type = wrapper_type
+            declaration = self.format_typed_declarator(declaration_type, node.name)
 
         declaration = self.apply_resource_memory_qualifiers_to_declaration(
             declaration, node.name, node
