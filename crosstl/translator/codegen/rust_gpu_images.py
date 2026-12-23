@@ -680,6 +680,13 @@ def _propagate_parameter_formats(generator, ast):
             if _storage_format(param.param_type) != "":
                 continue
             formats = sorted(received.get((function, index), ()))
+            if not formats and getattr(function, "qualifiers", None):
+                # An entry point parameter has no caller to name its format: use the 4 channel format of its
+                # component type.
+                base = str(_type_base_name(param.param_type) or "")
+                default = {"i": "rgba32i", "u": "rgba32ui"}.get(base[:1], "rgba32f")
+                _set_parameter_type(param, _with_format(param.param_type, default))
+                continue
             if formats:
                 reason = (
                     f"receives images of the formats {', '.join(formats)}, and a rust-gpu Image! type has one "
