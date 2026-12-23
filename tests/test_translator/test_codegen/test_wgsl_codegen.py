@@ -6923,3 +6923,34 @@ def test_wgsl_codegen_types_logical_not_of_a_boolean_vector(tmp_path):
     assert "var c: vec4<f32>" in generated
 
     validate_wgsl_with_naga(tmp_path, generated)
+
+
+@pytest.mark.parametrize(
+    "declarations, body",
+    [
+        (
+            "struct Maps { texture2D albedo; sampler smp; }; Maps maps;",
+            "return texture(maps.albedo, maps.smp, uv);",
+        ),
+        ("struct Tag { };", "Tag tag; return vec4(uv, 0.0, 1.0);"),
+    ],
+    ids=["resources-only", "empty"],
+)
+def test_wgsl_codegen_gives_a_struct_without_members_a_placeholder(
+    tmp_path, declarations, body
+):
+    shader = f"""
+    shader WGSLMemberlessStruct {{
+        {declarations}
+        fragment {{
+            vec4 main(vec2 uv @ TEXCOORD0) @ gl_FragColor {{
+                {body}
+            }}
+        }}
+    }}
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert re.search(r"struct (Maps|Tag) \{\n    unused: u32,\n\};", generated)
+    validate_wgsl_with_naga(tmp_path, generated)
