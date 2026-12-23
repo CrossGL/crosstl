@@ -469,5 +469,9 @@ class WGSLValueTypeMixin:
                 )
             arguments.append(binding["binding_name"])
             if self.sampled_texture_type(info["member_type"]) is not None:
-                arguments.append(self.texture_sampler_name(binding["binding_name"]))
+                arguments.append(
+                    self.use_companion_sampler(
+                        self.texture_sampler_name(binding["binding_name"])
+                    )
+                )
         return arguments
