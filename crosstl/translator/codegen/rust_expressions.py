@@ -141,15 +141,11 @@ class RustExpressionMixin:
                 callee = func_expr
             else:
                 callee = self.generate_expression(func_expr)
+            args = getattr(expr, "arguments", getattr(expr, "args", []))
             if func_name in RUST_SHADER_CLOCKS and not self.is_user_defined_function(
                 func_name
             ):
-                return generate_rust_shader_clock_call(
-                    self,
-                    func_name,
-                    getattr(expr, "arguments", getattr(expr, "args", [])),
-                )
-            args = getattr(expr, "arguments", getattr(expr, "args", []))
+                return generate_rust_shader_clock_call(self, func_name, args)
 
             if isinstance(func_expr, MemberAccessNode):
                 texture_call = self.generate_texture_member_function_call(
