@@ -337,7 +337,6 @@ RUST_GPU_ARCH_CALL_MAP = {
     "atomic_u_max": "atomicMax",
     "atomic_u_min": "atomicMin",
     "atomic_xor": "atomicXor",
-    "control_barrier": "workgroupBarrier",
     "memory_barrier": "memoryBarrier",
     "read_clock_khr": "clockARB",
     "read_clock_uvec2_khr": "clock2x32ARB",

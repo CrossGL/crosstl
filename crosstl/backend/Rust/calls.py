@@ -1,5 +1,7 @@
 """Rust method, associated-function, constructor, resource and builtin calls as CrossGL calls."""
 
+import re
+
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
 from .import_tables import RUST_GPU_ARCH_CALL_MAP
@@ -1262,6 +1264,49 @@ class RustCallMixin:
             args,
         )
 
+    @staticmethod
+    def map_arch_control_barrier(type_args):
+        """The CrossGL barrier for ``control_barrier::<EXEC, MEMORY, SEMANTICS>``, or None when none matches."""
+        if len(type_args) != 3:
+            return None
+        scopes = []
+        for arg in type_args[:2]:
+            found = re.findall(r"Scope::(\w+)", str(arg))
+            if len(found) != 1:
+                return None
+            scopes.append(found[0])
+        if scopes[0] != scopes[1] or scopes[0] not in ("Workgroup", "Subgroup"):
+            return None
+        semantics = str(type_args[2])
+        flags = re.findall(r"Semantics::(\w+)", semantics)
+        known_words = {"spirv_std", "memory", "Semantics", "bits", "u32", "as"}
+        if not flags or any(
+            word not in known_words and word not in flags
+            for word in re.findall(r"[A-Za-z_]\w*", semantics)
+        ):
+            return None
+        ordering = {
+            "NONE",
+            "ACQUIRE",
+            "RELEASE",
+            "ACQUIRE_RELEASE",
+            "SEQUENTIALLY_CONSISTENT",
+        }
+        memory = {flag for flag in flags if flag not in ordering}
+        if scopes[0] == "Subgroup":
+            return "subgroupBarrier" if memory else "subgroupExecutionBarrier"
+        if not memory:
+            return "workgroupExecutionBarrier"
+        if memory == {"WORKGROUP_MEMORY"}:
+            return "workgroupBarrier"
+        return None
+
+    def format_arch_call_arguments(self, func_name, args):
+        """``spirv_std`` takes the new value before the comparator; CrossGL takes the comparator first."""
+        if func_name == "atomicCompareExchange" and len(args) == 3:
+            return [args[0], args[2], args[1]]
+        return args
+
     def map_function(self, rust_func):
         stripped_func, type_args = self.split_function_type_arguments(rust_func)
         if type_args and self.lookup_user_function_signature(stripped_func) is not None:
@@ -1275,6 +1320,16 @@ class RustCallMixin:
 
         if isinstance(stripped_func, str):
             arch_segments = stripped_func.split("::")
+            if (
+                arch_segments[-1] == "control_barrier"
+                and (len(arch_segments) == 1 or "arch" in arch_segments[:-1])
+                and not self.is_user_defined_function(stripped_func)
+            ):
+                barrier = self.map_arch_control_barrier(type_args)
+                if barrier is not None:
+                    return barrier
+                # No CrossGL barrier has these scopes and semantics: keep the call refused.
+                return rust_func
             arch_mapped = RUST_GPU_ARCH_CALL_MAP.get(arch_segments[-1])
             if (
                 arch_mapped is not None
