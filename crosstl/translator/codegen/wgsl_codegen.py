@@ -68,6 +68,7 @@ from .wgsl_clip_distances import (
 from .wgsl_composite_conditionals import WGSLCompositeConditionalMixin
 from .wgsl_conditional_effects import WGSLConditionalEffectsMixin
 from .wgsl_constructors import WGSLConstructorMixin
+from .wgsl_cube_texel_fetch import TEXEL_FETCHES, WGSLCubeTexelFetchUnsupportedError
 from .wgsl_cube_texture_offsets import (
     OFFSET_TEXTURE_LOOKUPS,
     WGSLCubeTextureOffsetUnsupportedError,
@@ -1811,6 +1812,8 @@ class WGSLCodeGen(
             self.refuse_integer_texture_sample(args[0], function_name)
         if normalized_name in OFFSET_TEXTURE_LOOKUPS and args:
             self.refuse_cube_texture_offset(args[0], function_name)
+        if normalized_name in TEXEL_FETCHES and args:
+            self.refuse_cube_texel_fetch(args[0], function_name)
         if len(args) > 1 and self.is_sampler_type(self.expression_type(args[1])):
             self._replaced_companion_samplers.add(self.companion_sampler_name(args[0]))
         if normalized_name == "texture":
@@ -1858,6 +1861,13 @@ class WGSLCodeGen(
         texture_type = self.sampled_texture_type(self.expression_type(texture_expr))
         if is_cube_texture_type(texture_type):
             raise WGSLCubeTextureOffsetUnsupportedError(
+                function_name, self.generate_expression(texture_expr)
+            )
+
+    def refuse_cube_texel_fetch(self, texture_expr, function_name):
+        texture_type = self.sampled_texture_type(self.expression_type(texture_expr))
+        if is_cube_texture_type(texture_type):
+            raise WGSLCubeTexelFetchUnsupportedError(
                 function_name, self.generate_expression(texture_expr)
             )
 

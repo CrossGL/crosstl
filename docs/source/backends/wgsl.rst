@@ -89,6 +89,9 @@ The initial WGSL target surface covers common portable shader output:
   for ``textureOffset``, ``textureLodOffset``, ``textureGradOffset``,
   ``textureCompareOffset`` and ``textureCompareLodOffset`` on cube array
   textures, for which WGSL has no offset lookup
+* typed diagnostics (``project.translate.wgsl-cube-texel-fetch-unsupported``)
+  for ``texelFetch`` and ``texelFetchOffset`` on cube and cube array textures,
+  for which WGSL has no ``textureLoad``
 
 Implementation Notes
 --------------------
