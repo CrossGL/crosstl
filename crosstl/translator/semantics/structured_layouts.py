@@ -22,8 +22,8 @@ element type unchanged, so a translated program read and wrote other bytes than 
 :func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL and Slang
 (structured-buffer rules) and for CUDA and HIP, every marked buffer whose element type the target lays out differently
 into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
-WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform address space rounds to 16
-bytes), so its rules are std430's:
+WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform
+address space rounds to 16 bytes), so its rules are std430's:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
