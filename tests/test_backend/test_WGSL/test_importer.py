@@ -187,6 +187,27 @@ def test_builtins_keep_wgsl_results(tmp_path):
     assert "((x > 0.5) ? 2.0 : 1.0)" in crossgl
 
 
+def test_zero_counts_are_bit_scans_every_target_writes(tmp_path):
+    source = _compute(
+        "    let x = iin[i];\n    let u = u32(x);\n    let v = vec2<u32>(u, 8u);\n"
+        "    let a = countLeadingZeros(x) + countTrailingZeros(x);\n"
+        "    let b = countLeadingZeros(u) + countTrailingZeros(u);\n"
+        "    let c = countLeadingZeros(v) + countTrailingZeros(v);\n"
+        "    outp[i] = f32(a) + f32(b) + f32(c.y);"
+    )
+    crossgl, _ = _round_trip(source, tmp_path)
+    assert "int(31 - findMSB(uint(x)))" in crossgl
+    assert "int(min(uint(findLSB(uint(x))), 32u))" in crossgl
+    assert "uint(31 - findMSB(u))" in crossgl
+    assert "uint(min(uint(findLSB(u)), 32u))" in crossgl
+    assert "uvec2(31 - findMSB(v))" in crossgl
+    assert "uvec2(min(uvec2(findLSB(v)), uvec2(32u)))" in crossgl
+    assert not re.search(r"\b(clz|ctz)\(", crossgl)
+    path = tmp_path / "probe.cgl"
+    for backend in ("opengl", "directx", "cuda", "slang"):
+        crosstl.translate(str(path), backend=backend, format_output=False)
+
+
 def test_pointers_are_the_memory_they_point_to(tmp_path):
     source = _compute(
         "    var k = iin[i] & 1;\n    let p = &outp[i + u32(k)];\n    k = 5;\n    *p = fin[i];\n"

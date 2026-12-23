@@ -13,6 +13,7 @@ from ..ast import (
 )
 from ..explicit_specializations import explicit_specialization_refusals
 from ..refusals import RustRefusal
+from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..unhandled import UNHANDLED
 from .c_reference_parameters import is_output_parameter
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
@@ -30,6 +31,7 @@ from .rust_function_signatures import RustFunctionSignatureMixin
 from .rust_global_declarations import RustGlobalDeclarationMixin
 from .rust_gpu_constant_blocks import lower_rust_gpu_constant_blocks
 from .rust_gpu_constants import rust_integer_constants
+from .rust_gpu_debug_printf import add_rust_debug_printf_feature
 from .rust_gpu_entry_buffers import normalize_rust_gpu_buffers
 from .rust_gpu_geometry import (
     GEOMETRY_STAGE,
@@ -54,6 +56,11 @@ from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
     prepare_rust_gpu_ray_queries,
 )
+from .rust_gpu_ray_stages import (
+    RAY_STAGES,
+    lower_rust_ray_stages,
+    rust_ray_stage_attribute,
+)
 from .rust_gpu_slice_length import RustGpuSliceLengthMixin
 from .rust_gpu_spec_constants import spec_constant_infos
 from .rust_gpu_spelling import glam_spelling
@@ -72,6 +79,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
+from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
 from .rust_memory_atomics import rust_memory_atomic_result_type
 from .rust_narrow_integers import RUST_EXACT_WIDTH_INTEGER_TYPES
@@ -370,6 +378,7 @@ class RustCodeGen(
         self.rust_entry_resource_infos = {}
         self.rust_stage_values = {}
         self.rust_geometry_modes = []
+        self.rust_ray_modes = {}
         self.rust_tessellation_modes = {}
         self.rust_mesh_modes = {}
         self.struct_member_types = {}
@@ -427,19 +436,24 @@ class RustCodeGen(
         # Rust GPU images are separate from their samplers: a separate CrossGL texture is the same image.
         refuse_cooperative_matrices(ast, label="Rust", target="rust")
         refuse_precise_evaluation(ast, label="Rust", target="rust")
-        if program_stage_names(ast) & MESH_STAGES:
-            # The mesh lowering rewrites the entry points it writes (rust_gpu_mesh), so it works on a copy.
+        if program_stage_names(ast) & (MESH_STAGES | set(RAY_STAGES)):
+            # The mesh and ray tracing lowerings rewrite the entry points they write (rust_gpu_mesh,
+            # rust_gpu_ray_stages), so they work on a copy.
             ast = copy.deepcopy(ast)
         # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
         ast = lower_rust_tessellation_program(ast)
         ast = canonicalize_separate_textures(ast)
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
-        return glam_spelling(self.refusals.run(self.generate_program, ast))
+        code = self.refusals.run(self.generate_program, ast)
+        return glam_spelling(type_negative_literal_casts(code))
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
         self.validate_supported_stage_types(ast)
+        # rust-gpu binds a byte-address buffer as the slice of 32-bit words it is (spirv-std's
+        # ByteAddressableBuffer views the same slice), so its accesses become word accesses.
+        ast = lower_byte_address_buffers(ast, self.refuse_lowering)
         normalize_rust_gpu_buffers(self, ast)
         ast = prepare_rust_gpu_images(self, ast)
         lower_rust_gpu_constant_blocks(self, ast)
@@ -452,6 +466,7 @@ class RustCodeGen(
         plan_rust_geometry_interface(self, ast, self.rust_gpu_program_stages)
         plan_rust_tessellation_interface(self, ast, self.rust_gpu_program_stages)
         lower_rust_mesh_stages(self, ast)
+        lower_rust_ray_stages(self, ast)
         refuse_outside_rust_gpu_subset(self, ast)
         self.variable_types = {}
         self.local_variable_names = set()
@@ -702,6 +717,7 @@ class RustCodeGen(
         refuse_host_only_rust(self, code)
         code = add_rust_gpu_image_imports(code)
         code = add_rust_gpu_ray_query_imports(code)
+        code = add_rust_debug_printf_feature(code)
         if re.search(r"\bf16\b", code):
             # f16 is a nightly primitive type, which rust-gpu's toolchain enables per crate.
             code = code.replace("#![no_std]\n", "#![no_std]\n#![feature(f16)]\n", 1)
@@ -928,6 +944,8 @@ class RustCodeGen(
             code += rust_tessellation_stage_attribute(self, shader_type)
         elif id(func) in self.rust_mesh_modes:
             code += rust_mesh_stage_attribute(self, func)
+        elif id(func) in self.rust_ray_modes:
+            code += rust_ray_stage_attribute(self, func)
         elif shader_type in self.rust_ray_stage_names():
             code += (
                 "// CrossGL ray stage: "

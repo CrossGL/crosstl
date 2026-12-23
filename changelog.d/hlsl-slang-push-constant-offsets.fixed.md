@@ -1,1 +1,0 @@
-Slang output refuses a push-constant block whose member offsets overlap with a typed error, as the DirectX, SPIR-V and GLSL backends already do, instead of writing `[[vk::offset]]` values that slangc compiles to SPIR-V that spirv-val rejects.

@@ -1,0 +1,26 @@
+name: Restore the coverage sources
+description: >-
+  Put every upstream file tools/coverage/upstream.py pins into the directory the coverage tools read them from, and
+  download the ones no earlier run cached. CrossTL has to be installed.
+
+# The cache always holds every pinned file, whichever of them a job reads. A cache with only the files of the first job
+# that saved it is never extended, because actions/cache does not save under a key that exists: every later run that
+# needs more files would download them again. A file's path holds its commit and the tools check its digest, so any
+# older cache is safe to start from.
+runs:
+  using: composite
+  steps:
+    - name: Restore upstream feature sources
+      id: sources
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/coverage-cache
+        key: coverage-upstream-${{ runner.os }}-${{ hashFiles('tools/coverage/upstream.py') }}
+        restore-keys: coverage-upstream-
+
+    - name: Download the missing sources
+      if: steps.sources.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
+      run: python -m tools.coverage fetch

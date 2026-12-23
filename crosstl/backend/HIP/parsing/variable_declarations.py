@@ -71,6 +71,13 @@ class HipVariableDeclarationMixin:
             self.skip_newlines()
             self.consume("SEMICOLON")
 
+        names = getattr(self, "namespace_value_names", None)
+        if self.block_depth == 0 and names is not None:
+            names.update(
+                declaration.name
+                for declaration in declarations
+                if isinstance(getattr(declaration, "name", None), str)
+            )
         return declarations
 
     def parse_declaration_qualifiers(self):

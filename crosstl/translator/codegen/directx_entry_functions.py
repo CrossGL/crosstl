@@ -21,6 +21,11 @@ from .directx_values import DirectXMappedOverloadError
 from .enum_utils import sanitize_type_name
 from .hlsl_expression_type_scope import expression_scoped_type_query
 from .hlsl_host_workgroup_size import hlsl_entry_local_size
+from .hlsl_sample_positions import (
+    HLSL_SAMPLE_POSITION,
+    hlsl_explicit_sample_position,
+    hlsl_sample_position_prologue,
+)
 from .stage_utils import (
     function_stage_name,
     normalize_stage_name,
@@ -1046,6 +1051,9 @@ class DirectXEntryFunctionMixin:
             member = self.hlsl_struct_member_with_semantic(parameter, "SV_Position")
             if member is not None and "gl_FragCoord" not in stage_parameters:
                 stage_parameters["gl_FragCoord"] = f"{parameter.name}.{member}"
+        sample_position = hlsl_explicit_sample_position(self, parameters)
+        if sample_position is not None:
+            stage_parameters[HLSL_SAMPLE_POSITION] = sample_position
         return stage_parameters
 
     def hlsl_struct_member_with_semantic(self, parameter, semantic):
@@ -1064,7 +1072,7 @@ class DirectXEntryFunctionMixin:
         return None
 
     def used_hlsl_fragment_builtin_names(self, body):
-        builtin_names = {"gl_FragCoord", "gl_FragSizeEXT"}
+        builtin_names = {"gl_FragCoord", "gl_FragSizeEXT", HLSL_SAMPLE_POSITION}
         used_names = set()
         for node in self.walk_ast(body):
             class_name = node.__class__.__name__
@@ -1080,6 +1088,7 @@ class DirectXEntryFunctionMixin:
         return {
             "gl_FragCoord": ("_crossglFragCoord", "float4"),
             "gl_FragSizeEXT": ("_crossglFragSize", "uint2"),
+            HLSL_SAMPLE_POSITION: ("_crossglSamplePosition", "float2"),
         }
 
     def hlsl_fragment_builtin_parameter_type(self, builtin_name):
@@ -1218,6 +1227,7 @@ class DirectXEntryFunctionMixin:
                 "uint",
                 "SV_ShadingRate",
             ),
+            (HLSL_SAMPLE_POSITION, "_crossglSampleIndex", "uint", "SV_SampleIndex"),
         ]
         required_parameters = []
         for builtin_name, base_name, param_type, semantic in builtin_parameters:
@@ -1241,6 +1251,8 @@ class DirectXEntryFunctionMixin:
                     f"uint2 {alias_name} = "
                     f"CrossGLFragmentSizeFromShadingRate({name});",
                 )
+            elif builtin_name == HLSL_SAMPLE_POSITION:
+                prologue = hlsl_sample_position_prologue(self, name, reserved_names)
             required_parameters.append(
                 (builtin_name, name, param_type, semantic, prologue)
             )

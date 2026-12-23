@@ -8896,7 +8896,7 @@ class TestCudaCodeGen:
         assert (
             "float oldMin = /* unsupported CUDA structured buffer atomic: "
             "atomicMin on RWStructuredBuffer<float> requires supported scalar "
-            "int/uint target */ 0.0f;" in cuda_code
+            "int/uint/i64/u64 target */ 0.0f;" in cuda_code
         )
         assert "float oldAdd = /* unsupported CUDA structured buffer atomic" not in (
             cuda_code

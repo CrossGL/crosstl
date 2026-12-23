@@ -119,6 +119,10 @@ class CudaImportIntrinsicMixin:
         if unique_ptr_init is not None:
             return unique_ptr_init
 
+        if raw_name in {"dim3", "::dim3"} and len(args) <= 3:
+            # CUDA sets every dim3 component that is not given to 1: dim3(w, 4) is (w, 4, 1).
+            return f"vec3<u32>({', '.join(list(args) + ['1'] * (3 - len(args)))})"
+
         if self.is_cuda_intrinsic_override_function(raw_name):
             integer_intrinsic = self.format_cuda_integer_intrinsic_call(raw_name, args)
             if integer_intrinsic is not None:

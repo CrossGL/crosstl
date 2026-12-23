@@ -6,10 +6,12 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
+    BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     SwizzleNode,
     TernaryOpNode,
     UnaryOpNode,
@@ -258,12 +260,73 @@ class DirectXTypedBufferAtomicMixin:
             "atomicCompareExchange": ("InterlockedCompareExchange", 2),
         }
 
+    def hlsl_is_pointer_atomic_target(self, target):
+        if self.hlsl_resource_pointer_alias_expression(target):
+            return True
+        if isinstance(target, PointerReinterpretNode):
+            return self.hlsl_resource_pointer_binding(target) is not None
+        if isinstance(target, BinaryOpNode) and target.op in {"+", "-"}:
+            return (
+                self.hlsl_resource_pointer_binding(target) is not None
+                or self.hlsl_static_workgroup_pointer_binding(
+                    target, self.current_hlsl_resource_pointer_aliases
+                )
+                is not None
+            )
+        return False
+
+    def hlsl_expand_pointer_member_access(self, target):
+        if isinstance(target, PointerAccessNode):
+            location = getattr(target, "source_location", None)
+            return MemberAccessNode(
+                UnaryOpNode(
+                    "*",
+                    self.hlsl_expand_pointer_member_access(target.pointer_expr),
+                    source_location=location,
+                ),
+                target.member,
+                source_location=location,
+            )
+        if isinstance(target, MemberAccessNode):
+            expanded = self.hlsl_expand_pointer_member_access(target.object)
+            if expanded is target.object:
+                return target
+            return MemberAccessNode(
+                expanded,
+                target.member,
+                source_location=getattr(target, "source_location", None),
+            )
+        if isinstance(target, ArrayAccessNode):
+            expanded = self.hlsl_expand_pointer_member_access(target.array)
+            if expanded is target.array:
+                return target
+            return ArrayAccessNode(
+                expanded,
+                target.index,
+                source_location=getattr(target, "source_location", None),
+            )
+        return target
+
+    def hlsl_atomic_destination_lvalue(self, target):
+        target = self.hlsl_expand_pointer_member_access(target)
+        if self.hlsl_is_pointer_atomic_target(target):
+            return UnaryOpNode(
+                "*",
+                target,
+                source_location=getattr(target, "source_location", None),
+            )
+        return target
+
     def hlsl_typed_buffer_atomic_target_resource_type(
         self, target, resource_types=None
     ):
         if isinstance(target, PointerAccessNode):
             target = ArrayAccessNode(target.pointer_expr, 0)
-        if isinstance(target, UnaryOpNode) and target.op == "*":
+        if (
+            isinstance(target, UnaryOpNode)
+            and target.op == "*"
+            and not getattr(target, "is_postfix", False)
+        ):
             target = ArrayAccessNode(target.operand, 0)
         load_access = self.hlsl_typed_buffer_atomic_load_access(target)
         if load_access is not None:
@@ -340,7 +403,11 @@ class DirectXTypedBufferAtomicMixin:
             target = MemberAccessNode(
                 ArrayAccessNode(target.pointer_expr, 0), target.member
             )
-        if isinstance(target, UnaryOpNode) and target.op == "*":
+        if (
+            isinstance(target, UnaryOpNode)
+            and target.op == "*"
+            and not getattr(target, "is_postfix", False)
+        ):
             target = ArrayAccessNode(target.operand, 0)
         load_access = self.hlsl_typed_buffer_atomic_load_access(target)
         if load_access is not None:
@@ -448,7 +515,8 @@ class DirectXTypedBufferAtomicMixin:
             raise DirectXRefusal(
                 "DirectX atomicCompareExchangeWeak requires target, expected and desired"
             )
-        kind = self.scalar_expression_kind(args[0])
+        target = self.hlsl_atomic_destination_lvalue(args[0])
+        kind = self.scalar_expression_kind(target)
         if (
             kind not in {"int", "uint", "float"}
             or self.scalar_expression_kind(args[1]) != kind
@@ -456,7 +524,7 @@ class DirectXTypedBufferAtomicMixin:
             raise DirectXRefusal(
                 "DirectX atomicCompareExchangeWeak requires matching int, uint or float target and expected"
             )
-        storage = self.hlsl_buffer_atomic_storage(args[0], allow_workgroup=True)
+        storage = self.hlsl_buffer_atomic_storage(target, allow_workgroup=True)
         if storage is None or (
             storage["resource_type"] and not storage["resource_type"].startswith("RW")
         ):
@@ -654,13 +722,22 @@ class DirectXTypedBufferAtomicMixin:
         ):
             return None
 
-        target = args[0]
+        target = self.hlsl_atomic_destination_lvalue(args[0])
         resource_type = self.hlsl_typed_buffer_atomic_target_resource_type(target)
         if resource_type is None:
-            shared = self.hlsl_static_workgroup_pointer_binding(
-                target, self.current_hlsl_resource_pointer_aliases
+            workgroup_target = (
+                ArrayAccessNode(target.operand, 0)
+                if isinstance(target, UnaryOpNode)
+                and target.op == "*"
+                and not getattr(target, "is_postfix", False)
+                else target
             )
-            if shared is not None or is_hlsl_groupshared_atomic_target(self, target):
+            shared = self.hlsl_static_workgroup_pointer_binding(
+                workgroup_target, self.current_hlsl_resource_pointer_aliases
+            )
+            if shared is not None or is_hlsl_groupshared_atomic_target(
+                self, workgroup_target
+            ):
                 resource_type = "groupshared"
         if resource_type is None:
             readonly_resource_type = self.hlsl_typed_buffer_atomic_target_resource_type(

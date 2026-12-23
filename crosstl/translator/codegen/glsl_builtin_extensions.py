@@ -22,6 +22,7 @@ _SUBGROUP_BASIC = "GL_KHR_shader_subgroup_basic"
 _SUBGROUP_BALLOT = "GL_KHR_shader_subgroup_ballot"
 _SM_BUILTINS = "GL_NV_shader_sm_builtins"
 _UNDERESTIMATION = "GL_NV_conservative_raster_underestimation"
+_STENCIL_EXPORT = "GL_ARB_shader_stencil_export"
 
 # Each extension's "New Built-in Variables" and "New Built-in Constants" sections (the Khronos GLSL extension
 # registry, GLSL_EXT_fragment_shader_barycentric.txt, GLSL_NV_fragment_shader_barycentric.txt,
@@ -66,6 +67,8 @@ BUILTIN_EXTENSIONS = {
     "gl_WarpsPerSMNV": _SM_BUILTINS,
     "gl_SMCountNV": _SM_BUILTINS,
     "gl_FragFullyCoveredNV": _UNDERESTIMATION,
+    # GL_ARB_shader_stencil_export, "New Built-in Variables": ``out int gl_FragStencilRefARB``.
+    "gl_FragStencilRefARB": _STENCIL_EXPORT,
 }
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)

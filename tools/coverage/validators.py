@@ -405,7 +405,9 @@ def hlsl_profile(stage: str, target: str = "") -> str:
 # (crosstl/translator/codegen/host_workgroup_size_ids.py). Such a translation is compiled as its host compiles it,
 # with a size of one in each dimension, as the conformance harness does (tests/conformance/validators.py).
 HOST_WORKGROUP_SIZE = "1"
-
+_HOST_WORKGROUP_OVERRIDE = re.compile(
+    r"@id\((\d+)\)\s*override\s+crossgl_workgroup_size_[xyz]\s*:\s*u32\s*;"
+)
 
 _GLSL_VERSION_LINE = re.compile(r"^[ \t]*#[ \t]*version\b[^\n]*\n", re.M)
 
@@ -426,6 +428,19 @@ def host_workgroup_defines(source: str) -> list[str]:
         argument
         for macro in _host_workgroup_macros(source)
         for argument in ("-D", f"{macro}={HOST_WORKGROUP_SIZE}")
+    ]
+
+
+def host_workgroup_overrides(source: str) -> list[str]:
+    """naga's arguments that size a WGSL translation whose host chooses its workgroup size, or none for any other.
+
+    WGSL declares the size as override constants without a value
+    (crosstl/translator/codegen/wgsl_specialized_workgroup_size.py), and naga names a constant by its ``@id``.
+    """
+    return [
+        argument
+        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
+        for argument in ("--override", f"{found[1]}={HOST_WORKGROUP_SIZE}")
     ]
 
 

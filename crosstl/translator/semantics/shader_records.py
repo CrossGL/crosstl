@@ -15,9 +15,10 @@ Before this module the qualifier was dropped on the way out: SPIR-V bound the bl
 at set 0, binding 0, and GLSL redeclared it with ``binding = 0``, so the stage read a descriptor the host never
 binds instead of its record. HLSL declares the block as a ``[[vk::shader_record_ext]]`` constant buffer that a
 local root signature feeds on Direct3D 12 (:mod:`crosstl.translator.codegen.hlsl_shader_records`), and Slang as a
-``[[vk::shader_record]]`` constant buffer (:mod:`crosstl.translator.codegen.slang_shader_records`).
+``[[vk::shader_record]]`` constant buffer (:mod:`crosstl.translator.codegen.slang_shader_records`), and rust-gpu
+as a ``#[spirv(shader_record_buffer)]`` entry parameter (:mod:`crosstl.translator.codegen.rust_gpu_ray_stages`).
 :func:`refuse_shader_record_buffers` refuses the targets that have no shader binding table: Metal, WGSL and the
-compute languages. On SPIR-V, GLSL and Slang it also refuses an entry point of a stage other than a ray tracing stage
+other compute languages. On SPIR-V, GLSL, Slang and rust-gpu it also refuses an entry point of a stage other than a ray tracing stage
 that reads a record: only ray generation, intersection, any-hit, closest-hit, miss and callable shaders may use the
 ``ShaderRecordBufferKHR`` storage class (VUID-StandaloneSpirv-ShaderRecordBufferKHR-07119), and glslang refuses
 ``shaderRecordEXT`` in other stages. HLSL output checks the same in :mod:`crosstl.translator.codegen.hlsl_shader_records`.
@@ -39,13 +40,26 @@ __all__ = [
     "shader_record_memory_layout",
 ]
 
-# Targets whose emitters declare a shader record buffer: GLSL (the Vulkan dialect for ray stages), SPIR-V, HLSL and
-# Slang.
+# Targets whose emitters declare a shader record buffer: GLSL (the Vulkan dialect for ray stages), SPIR-V, HLSL,
+# Slang and rust-gpu (an entry parameter in the ShaderRecordBufferKHR storage class).
 SHADER_RECORD_TARGETS = frozenset(
-    {"opengl", "glsl", "vulkan", "spirv", "directx", "hlsl", "slang", "cgl", "crossgl"}
+    {
+        "opengl",
+        "glsl",
+        "vulkan",
+        "spirv",
+        "directx",
+        "hlsl",
+        "slang",
+        "rust",
+        "cgl",
+        "crossgl",
+    }
 )
 # Targets on which this module refuses a record that a stage without a shader binding table reads.
-_STAGE_CHECKED_TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv", "slang"})
+_STAGE_CHECKED_TARGETS = frozenset(
+    {"opengl", "glsl", "vulkan", "spirv", "slang", "rust"}
+)
 RAY_TRACING_STAGES = frozenset(
     {
         "ray_generation",
@@ -148,7 +162,8 @@ def refuse_shader_record_buffers(program, target) -> None:
     """Raise for a shader record buffer ``target`` cannot declare, or that a stage without a record reads.
 
     :class:`ShaderRecordBufferUnsupportedError` names a record on a target without a shader binding table;
-    :class:`ShaderRecordStageError` names a non-ray-tracing entry point that reads one on SPIR-V, GLSL or Slang.
+    :class:`ShaderRecordStageError` names a non-ray-tracing entry point that reads one on SPIR-V, GLSL, Slang or
+    rust-gpu.
     """
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode):

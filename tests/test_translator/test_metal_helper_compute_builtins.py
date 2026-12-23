@@ -199,6 +199,17 @@ def test_stage_helpers_pass_the_threadgroup_size_through_calls(tmp_path):
     assert _words(outputs["o"]) == [64] * 128
 
 
+def test_helper_reuses_an_explicit_threadgroup_size(tmp_path):
+    source = WORKGROUP_SIZE.replace(
+        "void main()", "void main(uvec3 size @gl_WorkGroupSize)"
+    )
+    code = _translate(tmp_path, source, "cgl")
+    assert code.count("[[threads_per_threadgroup]]") == 1, code
+    assert _kernel_parameter(code, "threads_per_threadgroup") == ("uint3", "size")
+    assert re.search(r"\bflat_id\([^()]*\bsize\)", _flat(code)), code
+    _compile(tmp_path, code)
+
+
 def test_helpers_take_simdgroup_values(tmp_path):
     code = _translate(tmp_path, SUBGROUP_VALUES, "cgl")
     for attribute in (
@@ -240,9 +251,9 @@ def test_cooperative_block_size_in_a_device_function(tmp_path):
     assert result == expected
 
 
-@pytest.mark.parametrize("target", ["directx", "slang", "wgsl", "rust"])
+@pytest.mark.parametrize("target", ["slang", "wgsl", "rust"])
 def test_other_targets_keep_their_own_handling(target):
-    """Only Metal binds these values as kernel parameters; the other targets' generators decide for themselves."""
+    """Leave the workgroup-size reads to these targets' generators."""
     program = Parser(Lexer(WORKGROUP_SIZE).get_tokens()).parse()
     pass_builtin_inputs(program, target)
     helper = next(f for f in program.functions if f.name == "flat_id")
