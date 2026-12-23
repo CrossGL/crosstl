@@ -1663,6 +1663,10 @@ class WGSLCodeGen(
         bit_cast = self.BIT_CAST_FUNCTIONS.get(function_name)
         if bit_cast is not None and not self.is_user_function_name(function_name):
             return self.generate_bit_cast_call(node, function_name, bit_cast)
+        if function_name == "infinity" and not self.is_user_function_name(
+            function_name
+        ):
+            return self.generate_infinity_call(node)
         if function_name == "f32tof16" and not self.is_user_function_name(
             function_name
         ):

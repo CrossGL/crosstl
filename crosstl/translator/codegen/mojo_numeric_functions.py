@@ -12,6 +12,12 @@ from ``std.utils.numerics``) or by name (``std.bit``):
 - ``rcp(x)`` is ``recip(x)`` (``1 / x``) and ``tgamma(x)`` is ``gamma(x)``, for a floating-point operand;
 - ``nan()`` is ``nan[dtype]()`` of the floating-point type the context expects, ``Float32`` by default; OpenCL C's
   ``nan(nancode)``, whose payload Mojo cannot set, is left to the foreign-call refusal;
+- ``infinity()`` is positive infinity, a bit cast of its binary32 encoding, as the ``INFINITY`` constant is written;
+- HLSL's ``f32tof16`` and ``f16tof32`` convert each component between ``float`` and the binary16 bits in the low
+  16 bits of a ``uint`` (Shader Model 5). Mojo's ``SIMD`` cast rounds to ``Float16`` and ``memory.bitcast``
+  reinterprets the bits, so ``f32tof16(x)`` is ``bitcast[DType.uint16](x.cast[DType.float16]()).cast[DType.uint32]()``
+  and ``f16tof32(u)`` the reverse, of a scalar or a whole vector at once. An operand of another numeric type is
+  converted to ``Float32`` or ``UInt32`` first, as HLSL converts it;
 - ``clz(x)`` and ``ctz(x)`` are ``count_leading_zeros(x)`` and ``count_trailing_zeros(x)`` of ``std.bit``, for a
   32-bit integer operand, scalar or SIMD: like WGSL's ``countLeadingZeros`` and ``countTrailingZeros`` they count
   within the operand's 32 bits, so 0 gives 32, and they keep its type;
@@ -58,7 +64,10 @@ _FLOAT_RENAMES = {"rcp": "recip", "tgamma": "gamma"}
 _BIT_COUNTS = {"clz": "count_leading_zeros", "ctz": "count_trailing_zeros"}
 
 MOJO_NUMERIC_FUNCTIONS = frozenset(
-    _SAME_NAME | set(_FLOAT_RENAMES) | set(_BIT_COUNTS) | {"nextafter", "nan", "mulhi"}
+    _SAME_NAME
+    | set(_FLOAT_RENAMES)
+    | set(_BIT_COUNTS)
+    | {"nextafter", "nan", "mulhi", "infinity", "f32tof16", "f16tof32"}
 )
 # The functions the lowerings write that the Mojo callable-name list does not already have.
 MOJO_NUMERIC_CALLABLE_NAMES = frozenset(
@@ -77,6 +86,13 @@ def generate_mojo_numeric_function_call(generator, func_name, args, target_type=
             return None
         dtype = _NAN_DTYPES.get(generator.type_name(target_type), "DType.float32")
         return f"nan[{dtype}]()"
+    if func_name == "infinity":
+        if args:
+            return None
+        generator.requires_bitcast_import = True
+        return "bitcast[DType.float32](UInt32(0x7F800000))"
+    if func_name in {"f32tof16", "f16tof32"}:
+        return _half_conversion(generator, func_name, args)
     dtypes = [generator.expression_mojo_dtype(arg) for arg in args]
     if func_name == "nextafter":
         return _next_after(generator, args, dtypes)
@@ -118,6 +134,28 @@ def _refuse(func_name, dtypes):
             )
         )
     )
+
+
+def _half_conversion(generator, func_name, args):
+    if len(args) != 1:
+        return None
+    dtype = generator.expression_mojo_dtype(args[0])
+    if dtype not in _FLOAT_DTYPES | _INTEGER_DTYPES:
+        return None
+    info = generator.vector_type_info(generator.expression_result_type(args[0]))
+    width = f", {info[2]}" if info is not None else ""
+    value = f"({generator.generate_expression(args[0])})"
+    generator.requires_bitcast_import = True
+    if func_name == "f32tof16":
+        if dtype not in {"DType.float32", "DType.float16"}:
+            value = f"{value}.cast[DType.float32]()"
+        if dtype != "DType.float16":
+            value = f"{value}.cast[DType.float16]()"
+        return f"bitcast[DType.uint16{width}]({value}).cast[DType.uint32]()"
+    if dtype != "DType.uint32":
+        value = f"{value}.cast[DType.uint32]()"
+    value = f"{value}.cast[DType.uint16]()"
+    return f"bitcast[DType.float16{width}]({value}).cast[DType.float32]()"
 
 
 def _next_after(generator, args, dtypes):
@@ -196,8 +234,16 @@ def mojo_numeric_function_result_type(generator, func_name, args):
         func_name
     ):
         return None
-    if func_name == "nan":
+    if func_name in {"nan", "infinity"}:
         return None if args else "float"
+    if func_name in {"f32tof16", "f16tof32"}:
+        if len(args or []) != 1:
+            return None
+        dtype = "DType.uint32" if func_name == "f32tof16" else "DType.float32"
+        info = generator.vector_type_info(generator.expression_result_type(args[0]))
+        if info is None:
+            return "uint" if func_name == "f32tof16" else "float"
+        return generator.vector_type_name_for_dtype_width(dtype, info[1])
     if not args:
         return None
     if func_name == "mulhi":

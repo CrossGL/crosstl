@@ -26,6 +26,9 @@ Each lowering computes what CrossGL defines for the operand types, with every op
 - ``sincos(x, s, c)`` writes the sine of ``x`` to ``s`` and its cosine to ``c`` (``Float::sin_cos``);
 - GLSL's packing functions (section 8.4) are ``spirv_std::float``'s, which compute the GLSL.std.450 instructions
   of the same names: ``packHalf2x16`` is ``vec2_to_f16x2``, ``unpackSnorm4x8`` is ``u8x4_to_vec4_snorm``;
+- HLSL's ``f32tof16`` and ``f16tof32`` convert each component between ``float`` and the binary16 bits in the low
+  16 bits of a ``uint`` (Shader Model 5). They are the packing functions above on a lane padded with ``+0.0``,
+  whose bits are 0: ``vec2_to_f16x2(Vec2::new(x, 0.0))`` and ``f16x2_to_vec2(u).x``, per component for a vector;
 - ``nan()``, ``infinity()`` and ``epsilon()`` are ``f32``'s ``NAN``, ``INFINITY`` and ``EPSILON``;
 - ``subgroupBarrier``, ``subgroupMemoryBarrier`` and its ``Buffer``, ``Shared`` and ``Image`` forms are spirv_std's
   functions of the same names (crates/spirv-std/src/arch/subgroup.rs), the GL_KHR_shader_subgroup barriers;
@@ -116,6 +119,7 @@ RUST_GPU_MATH_CALL_NAMES = frozenset(
     | {"cbrt"}
     | set(_PACKING)
     | set(_FLOAT_CONSTANTS)
+    | {"f32tof16", "f16tof32"}
     | set(SUBGROUP_BARRIERS)
     | {
         "copysign",
@@ -191,6 +195,8 @@ def generate_rust_gpu_math_call(generator, name, args):
     values = [generator.generate_expression(arg) for arg in args]
     if name in _PACKING:
         return _packing_call(name, shapes, values)
+    if name in {"f32tof16", "f16tof32"}:
+        return _half_conversion_call(name, shapes, values)
     if name == "select":
         return _select_call(shapes, values)
     if name == "sincos":
@@ -244,6 +250,38 @@ def _packing_call(name, shapes, values):
     if shapes[0] != expected:
         return None
     return f"spirv_std::float::{function}({values[0]})"
+
+
+def _half_conversion_call(name, shapes, values):
+    if len(values) != 1:
+        return None
+    scalar, size = shapes[0]
+    if size not in (0, 2, 3, 4):
+        return None
+    if name == "f32tof16":
+        if scalar not in _FLOATS | _SIGNED | _UNSIGNED:
+            return None
+
+        def lane(value):
+            if scalar != "f32":
+                value = f"({value} as f32)"
+            return f"spirv_std::float::vec2_to_f16x2(Vec2::new({value}, 0.0))"
+
+        result = f"UVec{size}"
+    else:
+        if scalar not in _SIGNED | _UNSIGNED:
+            return None
+
+        def lane(value):
+            if scalar != "u32":
+                value = f"({value} as u32)"
+            return f"spirv_std::float::f16x2_to_vec2({value}).x"
+
+        result = f"Vec{size}"
+    if not size:
+        return lane(typed_receiver(values[0], scalar))
+    lanes = ", ".join(lane(f"__v.{component}") for component in _LANES[:size])
+    return f"{{ let __v = {values[0]}; {result}::new({lanes}) }}"
 
 
 def _select_call(shapes, values):
@@ -321,6 +359,12 @@ def rust_gpu_math_result_type(generator, name, arguments):
         return "float"
     if name in _PACKING_RESULTS:
         return _PACKING_RESULTS[name]
+    if name in {"f32tof16", "f16tof32"} and len(arguments) == 1:
+        _scalar, size = _shape(generator, arguments[0])
+        family = "uvec" if name == "f32tof16" else "vec"
+        return (
+            f"{family}{size}" if size else ("uint" if name == "f32tof16" else "float")
+        )
     if name in _PACKING:
         return "uint"
     if name == "IsHelperLane":

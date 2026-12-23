@@ -19,6 +19,9 @@ from .image_access_contracts import (
 from .metal_constructor_names import (
     METAL_CONSTRUCTOR_RESULT_TYPE_NAMES,
 )
+from .metal_half_conversions import (
+    metal_half_conversion_result_type,
+)
 from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
 )
@@ -145,6 +148,9 @@ class MetalCallResultTypeMixin:
         func_name,
     ):
         """Result types of reinterpretation, bitcast, integer-bit, packed-byte and angle-conversion built-ins, the unified min/max/mix family, and texture size queries, samples and fetches."""
+        half_conversion = metal_half_conversion_result_type(self, func_name, args)
+        if half_conversion is not None:
+            return half_conversion
         explicit_as_type = self.metal_explicit_as_type_target(func_name, args)
         if explicit_as_type is not None:
             return explicit_as_type
