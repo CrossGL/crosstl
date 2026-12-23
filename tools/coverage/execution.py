@@ -274,9 +274,14 @@ def _cell(result: Result) -> bool:
 def bound_inputs(texts: list[str]) -> str:
     """Why the native module and the translation in ``texts``, as SPIR-V assembly, cannot take the same inputs: an
     empty string when they bind the same storage inputs, in binding order with the same element types.
+
+    A 32-bit word holds any of the scalars :func:`inputs` fills, so an array of ``uint`` takes every input. HLSL and
+    Slang output loads a GLSL block's members from a ``ByteAddressBuffer``, which their compilers declare as one.
     """
     native, translated = (_spirv_inputs(text) for text in texts)
-    if native == translated:
+    if len(native) == len(translated) and all(
+        after in (before, "uin") for before, after in zip(native, translated)
+    ):
         return ""
     return (
         f"its translation binds the inputs ({', '.join(translated) or 'none'}) where its native probe binds "
