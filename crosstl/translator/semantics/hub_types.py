@@ -403,9 +403,7 @@ class TypeScope:
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
-            return arithmetic_result(
-                self.infer(expr.true_expr), self.infer(expr.false_expr)
-            )
+            return _common_type(self.infer(expr.true_expr), self.infer(expr.false_expr))
         if isinstance(expr, A.ArrayAccessNode):
             return self._infer_index(expr)
         if isinstance(expr, A.MemberAccessNode):
@@ -440,7 +438,9 @@ class TypeScope:
             if right is not None and right.lanes > promoted.lanes:
                 return promoted.with_lanes(right.lanes)
             return promoted
-        if op in ("+", "-", "*", "/", "%", "&", "|", "^"):
+        if op in ("&", "|", "^"):
+            return _common_type(left, right)
+        if op in ("+", "-", "*", "/", "%"):
             return arithmetic_result(left, right)
         return None
 
@@ -607,6 +607,16 @@ def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | 
     if unsigned.bits >= signed.bits:
         return HubType("u", unsigned.bits, lanes)
     return HubType("i", signed.bits, lanes)
+
+
+def _common_type(left: HubType | None, right: HubType | None) -> HubType | None:
+    """The type of ``?:``, ``&``, ``|`` and ``^``: ``bool`` for two ``bool`` operands, else as for arithmetic.
+
+    C++ promotes the operands of the bitwise operators to ``int``, but every target writes the ``bool`` operator.
+    """
+    if left is not None and right is not None and left.kind == right.kind == "b":
+        return BOOL.with_lanes(max(left.lanes, right.lanes))
+    return arithmetic_result(left, right)
 
 
 def _literal_type(literal):
