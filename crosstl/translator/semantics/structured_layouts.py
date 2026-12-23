@@ -59,10 +59,12 @@ from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 __all__ = [
     "TARGETS",
     "StructuredLayoutUnsupportedError",
+    "declared_layout",
     "element_stride",
     "holds_boolean",
     "layouts_agree",
     "legalize_structured_layouts",
+    "metal_alignment",
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -265,7 +267,7 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     return _round(offset, alignment), alignment, tuple(leaves)
 
 
-def _metal_alignment(struct, context) -> int:
+def metal_alignment(struct, context) -> int:
     """The ``@metal_alignas(N)`` alignment of ``struct``, 0 without one.
 
     MSL raises a struct's alignment to its ``alignas`` and rounds its size to it (C++14 [dcl.align], which MSL 3.2
@@ -409,7 +411,7 @@ class _Shapes:
                 name=name,
                 members=tuple(members),
                 source=self.source,
-                alignment=_metal_alignment(struct, context),
+                alignment=metal_alignment(struct, context),
             )
         return self.cache[name]
 
@@ -1262,7 +1264,8 @@ def _store_lines(buffer, shape, offset, value, base="base"):
 # -- entry point -------------------------------------------------------------------------
 
 
-def _declared_layout(declaration):
+def declared_layout(declaration):
+    """The value of the ``@buffer_layout`` of ``declaration``, or ``None``."""
     for attribute in getattr(declaration, "attributes", None) or []:
         if str(getattr(attribute, "name", "")).lower() != "buffer_layout":
             continue
@@ -1278,7 +1281,7 @@ def _buffer_type(declaration):
     """
     slot = "param_type" if isinstance(declaration, A.ParameterNode) else "var_type"
     var_type = getattr(declaration, slot, None)
-    source = _SOURCE_RULES.get(_declared_layout(declaration))
+    source = _SOURCE_RULES.get(declared_layout(declaration))
     if source is None:
         return None
     if isinstance(var_type, A.PointerType):
