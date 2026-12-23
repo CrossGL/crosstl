@@ -9,10 +9,13 @@ from contextlib import contextmanager
 from ..ast import (
     ASTNode,
     BinaryOpNode,
+    BreakNode,
+    ContinueNode,
     FunctionCallNode,
     IfNode,
     PointerType,
     ReferenceType,
+    ReturnNode,
     TernaryOpNode,
     WaveOpNode,
 )
@@ -136,10 +139,12 @@ class GLSLHelperSymmetry:
     reachable call is.
     """
 
-    def __init__(self, codegen, functions_by_id, invocation_count):
+    def __init__(self, codegen, functions_by_id):
         self.codegen = codegen
         self.analysis = glsl_lane_symmetry_analysis(
-            codegen, functions_by_id, invocation_count
+            codegen,
+            functions_by_id,
+            codegen.glsl_software_subgroup_workgroup_invocation_count,
         )
         self.facts = codegen.glsl_software_subgroup_symmetries
         self.parameters = {}
@@ -189,23 +194,32 @@ class GLSLHelperSymmetry:
             symmetry is not None and symmetry.entered_symmetrically(call)
         )
 
-    def validating(self, function):
-        return validating_function(self.codegen, function)
-
-
-@contextmanager
-def validating_function(codegen, function):
-    """Expose ``function``'s facts to the uniformity proofs of its body."""
-    facts = codegen.glsl_software_subgroup_symmetries.get(id(function))
-    codegen.glsl_software_subgroup_symmetry = facts
-    try:
-        yield
-    finally:
-        codegen.glsl_software_subgroup_symmetry = None
+    def uniform_arguments(self, function, uniform_names, **options):
+        """The generator's uniform call arguments, proven with ``function``'s facts."""
+        with self.codegen.validating_glsl_lane_symmetry(function):
+            return self.codegen.glsl_software_subgroup_uniform_arguments(
+                function, uniform_names, **options
+            )
 
 
 class OpenGLLaneSymmetryExitMixin:
     """Generator queries that read the lane-symmetry facts of one function."""
+
+    def reset_glsl_software_subgroup_symmetries(self):
+        """Forget the facts per function, and those of the function under validation."""
+        self.glsl_software_subgroup_symmetries = {}
+        self.glsl_software_subgroup_symmetry = None
+
+    @contextmanager
+    def validating_glsl_lane_symmetry(self, function):
+        """Expose ``function``'s facts to the uniformity proofs of its body."""
+        self.glsl_software_subgroup_symmetry = (
+            self.glsl_software_subgroup_symmetries.get(id(function))
+        )
+        try:
+            yield
+        finally:
+            self.glsl_software_subgroup_symmetry = None
 
     def glsl_software_subgroup_collective_uniform(self, node):
         """Whether ``node`` is a collective result every holder agrees on.
@@ -255,6 +269,51 @@ class OpenGLLaneSymmetryExitMixin:
                 calls.append(node)
             pending.extend(reversed(list(node.child_nodes())))
         return calls
+
+    def glsl_software_subgroup_condition_candidates(self, statement):
+        """Ids of the calls ``statement``'s first condition may make uniformly.
+
+        The argument facts admit a call under a short-circuit or conditional
+        operator once its condition is proven uniform.
+        """
+        if id(statement) in getattr(self, "glsl_software_subgroup_constant_guards", {}):
+            return set()
+        return {
+            id(call)
+            for call in self.glsl_software_subgroup_condition_calls(
+                statement, uniform=lambda _condition: True
+            )
+        }
+
+    def glsl_software_subgroup_condition_arguments(self, statement, names, components):
+        """The uniform argument indices of each call its first condition makes uniformly."""
+
+        def uniform(expression):
+            return self.glsl_software_subgroup_exit_uniform_expression(
+                expression, names, components
+            )
+
+        return {
+            id(call): {
+                index
+                for index, argument in enumerate(call.arguments)
+                if uniform(argument)
+            }
+            for call in self.glsl_software_subgroup_condition_calls(statement, uniform)
+        }
+
+    def glsl_software_subgroup_exits_uniform(self, root):
+        """Whether every invocation takes each reachable exit of ``root`` together.
+
+        All of them then reach the same later work.
+        """
+        dead_ids = getattr(self, "glsl_software_subgroup_dead_node_ids", set())
+        return all(
+            self.glsl_software_subgroup_uniform_exit(node)
+            for node in self.glsl_software_subgroup_reachable_nodes(root)
+            if isinstance(node, (ReturnNode, BreakNode, ContinueNode))
+            and id(node) not in dead_ids
+        )
 
     def glsl_software_subgroup_uniform_exit(self, node):
         """Whether every invocation takes the exit ``node`` together.
