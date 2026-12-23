@@ -17268,8 +17268,8 @@ def test_array_literals_emit_rust_array_initializers():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert ("static GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, 0.0, 0.0];") in generated_code
-    assert "static GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, Default" not in generated_code
+    assert ("const GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, 0.0, 0.0];") in generated_code
+    assert "const GLOBAL_WEIGHTS: [f32; 4] = [1.0, 2.0, Default" not in generated_code
     assert "let values: [f32; 4] = [1.0, 2.0, 3.0, 4.0];" in generated_code
     assert (
         "return [1.0, 2.0, Default::default(), Default::default()];"
