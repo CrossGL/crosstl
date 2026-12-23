@@ -120,11 +120,10 @@ REFUSAL_SHADER = """shader Probe {
 @pytest.mark.parametrize(
     "statement",
     [
-        "if (findMSB(x >> 1u) < 0) {\n                iout[0] = 1;\n            }",
         "iout[0] = findLSB(bitfieldReverse(x));",
         "iout[0] = bitCount(bitfieldReverse(x)) - 1;",
     ],
-    ids=["shift", "builtin-result", "bitcount"],
+    ids=["builtin-result", "bitcount"],
 )
 def test_bit_count_and_scan_refuse_an_argument_of_unknown_type(tmp_path, statement):
     # Left as u32, the result is still valid WGSL, but findMSB(0u) < 0 is false.
@@ -132,6 +131,15 @@ def test_bit_count_and_scan_refuse_an_argument_of_unknown_type(tmp_path, stateme
     path.write_text(REFUSAL_SHADER.replace("STATEMENT", statement))
     with pytest.raises(ValueError, match="cannot tell the type of"):
         crosstl.translate(str(path), backend="wgsl")
+
+
+def test_bit_scan_of_a_shift_is_converted_to_int(tmp_path):
+    # Left as u32, findMSB(0u) < 0 is false.
+    path = tmp_path / "probe.cgl"
+    statement = "if (findMSB(x >> 1u) < 0) { iout[0] = 1; }"
+    path.write_text(REFUSAL_SHADER.replace("STATEMENT", statement))
+    wgsl = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "(i32(firstLeadingBit((x >> 1u))) < 0)" in wgsl
 
 
 def test_bit_count_of_a_math_builtin_result_is_converted_to_int(tmp_path):

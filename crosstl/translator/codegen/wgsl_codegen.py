@@ -2144,6 +2144,9 @@ class WGSLCodeGen(
             return self._common_value_type(
                 *unsigned_bitwise_operand_types(self, expr.left, expr.right)
             )
+        if expr.operator in SHIFT_OPERATORS:
+            # A shift has its left operand's type: the amount is a u32, whatever the value is.
+            return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
             return None
         left_type = self.expression_type(expr.left)
