@@ -19,8 +19,9 @@ an expression that does not compile. :func:`write_bool_number_conversions` inser
 HLSL, Slang and GLSL output get only the conversions of a ``bool`` index, selector or built-in argument and of
 arithmetic on two ``bool`` operands. slangc writes a ``bool`` index or ``min`` operand into SPIR-V, which takes only
 integers there; GLSL refuses a ``bool`` index (4.60 section 5.7); and the HLSL generator gives arithmetic on two
-``bool`` operands a ``bool`` result. Their other conversions are implicit, or written by the GLSL generator. An operand
-whose type the pass cannot infer is left to the generator.
+``bool`` operands a ``bool`` result. Their other conversions are implicit, or written by the GLSL generator. The HLSL
+and GLSL generators write ``min`` and ``max`` of ``bool`` operands as ``&`` and ``|``, so those calls stay for them. An
+operand whose type the pass cannot infer is left to the generator.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ _TARGETS = frozenset({"wgsl", "rust", "mojo", "vulkan", "spirv"})
 _OPERAND_TARGETS = frozenset(
     {"directx", "hlsl", "slang", "opengl", "glsl", "webgl", "gles", "essl"}
 )
+_BOOL_MIN_MAX_TARGETS = _OPERAND_TARGETS - {"slang"}
 _LOGICAL = frozenset({"&&", "||", "^^"})
 _BITWISE = frozenset({"&", "|", "^"})
 _EQUALITY = frozenset({"==", "!="})
@@ -67,6 +69,7 @@ def write_bool_number_conversions(program, target) -> int:
         walker = _BoolNumberConversions(program)
     elif target in _OPERAND_TARGETS:
         walker = _OperandConversions(program)
+        walker.keeps_bool_min_max = target in _BOOL_MIN_MAX_TARGETS
     else:
         return 0
     walker.run_program()
@@ -93,6 +96,7 @@ class _OperandConversions(ScopedWalker):
     def __init__(self, program):
         super().__init__(program)
         self.converted = 0
+        self.keeps_bool_min_max = False
 
     def visit(self, node):
         if isinstance(node, A.ArrayAccessNode):
@@ -113,6 +117,12 @@ class _OperandConversions(ScopedWalker):
         arguments = node.arguments or []
         types = [self.scope.infer(argument) for argument in arguments]
         if not any(map(_is_bool, types)) or None in types:
+            return
+        if (
+            self.keeps_bool_min_max
+            and name in ("min", "max")
+            and all(map(_is_bool, types))
+        ):
             return
         result = types[0]
         for value in types[1:]:
