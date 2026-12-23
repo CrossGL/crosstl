@@ -104,6 +104,7 @@ from .wgsl_integer_operands import (
     mixed_integer_call_type,
     unsigned_bitwise_operand_types,
     wgsl_bitwise_operands,
+    wgsl_comparison_operands,
     wgsl_mixed_integer_call_arguments,
     wgsl_mixed_integer_operands,
     wgsl_shift_amount,
@@ -1403,6 +1404,10 @@ class WGSLCodeGen(
                     # C-style languages do implicitly (see wgsl_mixed_float_operands).
                     left, right = wgsl_mixed_float_operands(
                         self, expr.left, expr.right, left, right
+                    )
+                if expr.operator in self.BOOLEAN_COMPARISON_OPERATORS:
+                    left, right = wgsl_comparison_operands(
+                        self, expr.left, expr.right, (left, right)
                     )
                 return f"({left} {expr.operator} {right})"
             return (
