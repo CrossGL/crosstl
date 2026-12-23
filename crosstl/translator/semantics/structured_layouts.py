@@ -16,9 +16,11 @@ element type unchanged, so a translated program read and wrote other bytes than 
   vector to 16 bytes and a two-component one to 8, size a ``vec3`` 12 bytes and align a struct to its widest member
   (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes.
 
-:func:`legalize_structured_layouts` rewrites, for OpenGL and SPIR-V (std430) and for HLSL (structured-buffer
+:func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430) and for HLSL (structured-buffer
 rules), every marked buffer whose element type the target lays out differently into a buffer of ``uint`` words,
-and every access to it into word accesses at the declared offsets:
+and every access to it into word accesses at the declared offsets. WGSL lays out a ``var<storage>`` struct of 32-bit
+scalars, vectors, matrices and arrays as std430 does (only the uniform address space rounds to 16 bytes), so its
+rules are std430's:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
@@ -66,7 +68,9 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | HLSL_TARGETS
+# WGSL storage buffers follow std430 for every value this pass splits into words.
+WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
+TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | HLSL_TARGETS | WGSL_TARGETS
 # ``@buffer_layout`` values this pass reproduces, and the rules they name.
 _SOURCE_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
 _RULE_NAMES = {
