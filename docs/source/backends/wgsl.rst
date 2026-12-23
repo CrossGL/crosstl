@@ -61,8 +61,7 @@ The initial WGSL target surface covers common portable shader output:
   stride), declared as ``array<u32>`` and read and written through ``bitcast``
   words at the marked offsets, as the GLSL and SPIR-V outputs do; an element or
   access the words cannot carry (an HLSL-layout matrix, a Metal ``bool``, a
-  16- or 64-bit value, the buffer passed to a parameter without its layout) is
-  refused with ``project.translate.structured-layout-unsupported``. Uniform
+  16- or 64-bit value) is refused with ``project.translate.structured-layout-unsupported``. Uniform
   buffers, unmarked buffers and marked buffers whose layout WGSL already gives
   are declared as before
 * deterministic diagnostics for non-WebGPU stages and pointer types that do not
