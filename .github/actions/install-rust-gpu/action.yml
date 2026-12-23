@@ -1,0 +1,52 @@
+name: Install rust-gpu
+description: >-
+  Build rust-gpu, a rustc backend that compiles Rust to SPIR-V, or restore its build. The cache keeps the backend and
+  the core and spirv-std libraries rust-gpu's compile tests build for each SPIR-V target; tools/coverage/rustgpu.py
+  compiles each probe against them. Sets CROSSTL_COVERAGE_RUST_GPU for the steps after it.
+
+inputs:
+  version:
+    description: The rust-gpu release, without its leading v.
+    required: true
+  commit:
+    description: The commit the release's tag has to name.
+    required: true
+  targets:
+    description: The SPIR-V targets to build libraries for, separated by spaces, as a cache key cannot contain commas.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Restore rust-gpu
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/rust-gpu
+        key: rust-gpu-${{ inputs.commit }}-${{ inputs.targets }}-${{ runner.os }}
+
+    - name: Build and activate rust-gpu
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        COMMIT: ${{ inputs.commit }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/rust-gpu"
+        if [ ! -d "$root/.git" ]; then
+          git clone --quiet --depth 1 --branch "v$VERSION" https://github.com/Rust-GPU/rust-gpu "$root"
+        fi
+        test "$(git -C "$root" rev-parse HEAD)" = "$COMMIT"
+        cd "$root"
+        toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+        rustup toolchain install "$toolchain" --profile minimal --component rust-src,rustc-dev,llvm-tools
+        if [ ! -f target/release/librustc_codegen_spirv.so ]; then
+          cargo build --release -p rustc_codegen_spirv
+          cargo run --release -p compiletests -- --target-env "${TARGETS// /,}" lang/core/intrinsics/log10
+          # Keep only what a probe compiles against.
+          find target/release -mindepth 1 -maxdepth 1 ! -name librustc_codegen_spirv.so -exec rm -rf {} +
+          find target/compiletest-deps -type d -name incremental -prune -exec rm -rf {} +
+          rm -rf target/compiletest-results
+        fi
+        du -sh "$root"
+        echo "CROSSTL_COVERAGE_RUST_GPU=$root" >> "$GITHUB_ENV"

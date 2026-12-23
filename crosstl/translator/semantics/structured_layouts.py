@@ -19,9 +19,11 @@ element type unchanged, so a translated program read and wrote other bytes than 
   aligned to its size, up to 16 bytes, and a three-component one to its scalar (CUDA C++ Programming Guide, "Built-in
   Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array.
 
-:func:`legalize_structured_layouts` rewrites, for OpenGL and SPIR-V (std430), for HLSL (structured-buffer rules) and
-for CUDA and HIP, every marked buffer whose element type the target lays out differently into a buffer of ``uint`` words,
-and every access to it into word accesses at the declared offsets:
+:func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL (structured-buffer
+rules) and for CUDA and HIP, every marked buffer whose element type the target lays out differently into a buffer of
+``uint`` words, and every access to it into word accesses at the declared offsets. WGSL lays out a ``var<storage>``
+struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform address space rounds to 16
+bytes), so its rules are std430's:
 
 * a scalar read becomes ``asfloat(b[k])`` (``asint`` for ``int``, the word itself for ``uint``), a scalar write
   ``b[k] = asuint(value)``; a compound assignment, ``++`` or ``--`` statement reads and writes the word;
@@ -62,15 +64,24 @@ from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 __all__ = [
     "TARGETS",
     "StructuredLayoutUnsupportedError",
+    "declared_layout",
     "element_stride",
     "holds_boolean",
     "layouts_agree",
     "legalize_structured_layouts",
+    "metal_alignment",
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 CUDA_TARGETS = frozenset({"cuda", "hip"})
-TARGETS = frozenset({"opengl", "glsl", "vulkan", "spirv"}) | HLSL_TARGETS | CUDA_TARGETS
+# WGSL storage buffers follow std430 for every value this pass splits into words.
+WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
+TARGETS = (
+    frozenset({"opengl", "glsl", "vulkan", "spirv"})
+    | HLSL_TARGETS
+    | WGSL_TARGETS
+    | CUDA_TARGETS
+)
 # ``@buffer_layout`` values this pass reproduces, and the rules they name.
 _SOURCE_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
 _RULE_NAMES = {
@@ -275,7 +286,7 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     return _round(offset, alignment), alignment, tuple(leaves)
 
 
-def _metal_alignment(struct, context) -> int:
+def metal_alignment(struct, context) -> int:
     """The ``@metal_alignas(N)`` alignment of ``struct``, 0 without one.
 
     MSL raises a struct's alignment to its ``alignas`` and rounds its size to it (C++14 [dcl.align], which MSL 3.2
@@ -419,7 +430,7 @@ class _Shapes:
                 name=name,
                 members=tuple(members),
                 source=self.source,
-                alignment=_metal_alignment(struct, context),
+                alignment=metal_alignment(struct, context),
             )
         return self.cache[name]
 
@@ -1272,7 +1283,8 @@ def _store_lines(buffer, shape, offset, value, base="base"):
 # -- entry point -------------------------------------------------------------------------
 
 
-def _declared_layout(declaration):
+def declared_layout(declaration):
+    """The value of the ``@buffer_layout`` of ``declaration``, or ``None``."""
     for attribute in getattr(declaration, "attributes", None) or []:
         if str(getattr(attribute, "name", "")).lower() != "buffer_layout":
             continue
@@ -1288,7 +1300,7 @@ def _buffer_type(declaration):
     """
     slot = "param_type" if isinstance(declaration, A.ParameterNode) else "var_type"
     var_type = getattr(declaration, slot, None)
-    source = _SOURCE_RULES.get(_declared_layout(declaration))
+    source = _SOURCE_RULES.get(declared_layout(declaration))
     if source is None:
         return None
     if isinstance(var_type, A.PointerType):
