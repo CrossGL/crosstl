@@ -13,6 +13,7 @@ import pytest
 
 import crosstl
 from tests.test_translator.test_slang_value_resizes import run_compute
+from tools.coverage import validators
 
 SOURCE = """
 RWStructuredBuffer<int> values : register(u0);
@@ -38,7 +39,7 @@ CHECKS = {
     "opengl": ["glslangValidator", "-S", "comp", "out.opengl"],
     "wgsl": ["naga", "out.wgsl"],
     "vulkan": ["spirv-as", "--target-env", "vulkan1.1", "out.vulkan", "-o", "out.spv"],
-    "mojo": ["mojo", "build", "--emit", "object", "-o", "out.o", "out.mojo"],
+    "mojo": ["build", "--emit", "object", "-o", "out.o", "out.mojo"],
 }
 
 
@@ -47,6 +48,10 @@ def translate(tmp_path, target, source=SOURCE):
     path.write_text(source, encoding="utf-8")
     code = crosstl.translate(str(path), backend=target, format_output=False)
     command = CHECKS.get(target)
+    if target == "mojo":
+        # Another program can have this name: Perl's Mojolicious installs a mojo.
+        mojo = validators.command("mojo")
+        command = [*mojo, *command] if mojo else None
     if command and shutil.which(command[0]):
         (tmp_path / f"out.{target}").write_text(code, encoding="utf-8")
         done = subprocess.run(
