@@ -145,6 +145,9 @@ class MojoExpressionNodeMixin:
         branch_context = target_context or "ternary expression"
         condition = self.generate_expression(expr.condition)
         self.validate_condition_scalar(expr.condition, "ternary condition")
+        scalars = self.mojo_converted_conditional_branches(expr, target_type)
+        if scalars is not None:
+            return f"({scalars[0]} if {condition} else {scalars[1]})"
         true_expr = self.generate_expression(
             expr.true_expr, target_type, f"{branch_context} true branch"
         )
