@@ -3541,6 +3541,95 @@ def test_wgsl_codegen_lowers_texture_bias_on_every_biased_texture_type(
     validate_wgsl_with_naga(tmp_path, generated)
 
 
+@pytest.mark.parametrize(
+    ("sampler_type", "coordinate", "call", "expected"),
+    [
+        (
+            "sampler2D",
+            "ivec2",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, vec2<f32>(c))",
+        ),
+        (
+            "sampler2D",
+            "uvec2",
+            "texture(tex, c, 1.0)",
+            "textureSampleBias(tex, tex_sampler, vec2<f32>(c), 1.0)",
+        ),
+        (
+            "sampler3D",
+            "ivec3",
+            "textureLod(tex, c, 0.0)",
+            "textureSampleLevel(tex, tex_sampler, vec3<f32>(c), 0.0)",
+        ),
+        (
+            "sampler2D",
+            "ivec2",
+            "textureGrad(tex, c, vec2(0.1), vec2(0.1))",
+            "textureSampleGrad(tex, tex_sampler, vec2<f32>(c), "
+            "vec2<f32>(0.1), vec2<f32>(0.1))",
+        ),
+        (
+            "sampler2D",
+            "ivec2",
+            "textureGather(tex, c)",
+            "textureGather(0, tex, tex_sampler, vec2<f32>(c))",
+        ),
+        (
+            "sampler1D",
+            "int",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, f32(c))",
+        ),
+        (
+            "sampler2DArray",
+            "ivec3",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, (vec3<f32>(c)).xy, "
+            "i32(floor((vec3<f32>(c)).z + 0.5)))",
+        ),
+    ],
+)
+def test_wgsl_codegen_converts_an_integer_sample_coordinate_to_f32(
+    tmp_path, sampler_type, coordinate, call, expected
+):
+    # HLSL and CrossGL convert an integer coordinate implicitly; WGSL converts
+    # no i32 or u32 value, and its filtered lookups take only f32 coordinates.
+    shader = f"""
+    shader WGSLIntegerCoordinate {{
+        uniform {sampler_type} tex;
+        fragment {{
+            vec4 main(vec4 pos @ gl_FragCoord) @ gl_FragColor {{
+                {coordinate} c = {coordinate}(1);
+                return {call};
+            }}
+        }}
+    }}
+    """
+
+    code = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert f"return {expected};" in code
+    validate_wgsl_with_naga(tmp_path, code)
+
+
+def test_wgsl_codegen_converts_an_integer_coordinate_of_a_sampled_texture_array():
+    shader = """
+    shader WGSLIntegerCoordinateDispatch {
+        uniform sampler2D textures[2];
+        fragment {
+            vec4 main(int index @ TEXCOORD0) @ gl_FragColor {
+                return texture(textures[index], ivec2(1, 2));
+            }
+        }
+    }
+    """
+
+    code = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "textures_sample(i32(index), vec2<f32>(vec2<i32>(1, 2)))" in code
+
+
 def test_wgsl_codegen_converts_an_integer_texture_bias_to_f32(tmp_path):
     # GLSL converts an int bias to the float parameter; WGSL converts no i32
     # or u32 value implicitly, so naga rejects textureSampleBias(..., b).
