@@ -107,6 +107,7 @@ from .rust_values import RustValueMixin
 from .rust_vector_elements import RustVectorElementMixin
 from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
+from .spirv_union_storage import lower_union_storage
 from .stage_utils import is_fragment_output_parameter, normalize_stage_name
 
 
@@ -437,6 +438,9 @@ class RustCodeGen(
         # Rust GPU images are separate from their samplers: a separate CrossGL texture is the same image.
         refuse_cooperative_matrices(ast, label="Rust", target="rust")
         refuse_precise_evaluation(ast, label="Rust", target="rust")
+        # A @union_layout structure keeps one storage word its members reinterpret, as in SPIR-V output; a view
+        # the words cannot express is refused typed instead of written with separate member storage.
+        ast = lower_union_storage(ast, "rust")
         if program_stage_names(ast) & (MESH_STAGES | set(RAY_STAGES)):
             # The mesh and ray tracing lowerings rewrite the entry points they write (rust_gpu_mesh,
             # rust_gpu_ray_stages), so they work on a copy.

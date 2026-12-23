@@ -105,6 +105,7 @@ from .wgsl_integer_operands import (
     mixed_integer_call_type,
     unsigned_bitwise_operand_types,
     wgsl_bitwise_operands,
+    wgsl_comparison_operands,
     wgsl_mixed_integer_call_arguments,
     wgsl_mixed_integer_operands,
     wgsl_shift_amount,
@@ -1407,6 +1408,10 @@ class WGSLCodeGen(
                     left, right = wgsl_mixed_float_operands(
                         self, expr.left, expr.right, left, right
                     )
+                if expr.operator in self.BOOLEAN_COMPARISON_OPERATORS:
+                    left, right = wgsl_comparison_operands(
+                        self, expr.left, expr.right, (left, right)
+                    )
                 return f"({left} {expr.operator} {right})"
             return (
                 f"({self.generate_expression(expr.left)} {expr.operator} "
@@ -2149,6 +2154,10 @@ class WGSLCodeGen(
             return self._common_value_type(
                 *unsigned_bitwise_operand_types(self, expr.left, expr.right)
             )
+        if expr.operator in SHIFT_OPERATORS:
+            # A shift has the type of its left operand, so conversions that
+            # depend on the value's type apply as they do for & (#3720).
+            return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
             return None
         left_type = self.expression_type(expr.left)
