@@ -17,6 +17,7 @@ from .hlsl_alias_offsets import (
     hlsl_alias_offset_for_source,
     hlsl_source_identifier_name,
 )
+from .hlsl_interpolation_offsets import SNAPPED_OFFSET_FUNCTIONS, hlsl_snapped_offset
 from .hlsl_pointer_buffer_calls import hlsl_pointer_buffer_call
 
 
@@ -296,15 +297,17 @@ class DirectXWaveIntrinsicMixin:
         if intrinsic is None:
             return None
 
-        expected_args = 1 if func_name == "interpolateAtCentroid" else 2
+        expected_args = 1 if intrinsic == "EvaluateAttributeCentroid" else 2
         if len(args) != expected_args:
             raise DirectXRefusal(
                 f"DirectX interpolation builtin '{func_name}' requires "
                 f"{expected_args} argument(s), got {len(args)}"
             )
 
-        args_str = ", ".join(self.generate_expression(arg) for arg in args)
-        return f"{intrinsic}({args_str})"
+        rendered = [self.generate_expression(arg) for arg in args]
+        if func_name in SNAPPED_OFFSET_FUNCTIONS:
+            rendered[1] = hlsl_snapped_offset(self, args[1])
+        return f"{intrinsic}({', '.join(rendered)})"
 
     def interpolation_intrinsic_name(self, func_name):
         return self.HLSL_INTERPOLATION_INTRINSICS.get(func_name)

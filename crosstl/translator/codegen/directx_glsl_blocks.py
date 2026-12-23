@@ -762,6 +762,11 @@ class DirectXGlslBlockMixin:
             "ByteAddressBuffer" if access.get("readonly") else "RWByteAddressBuffer"
         )
         kind = "ro" if access.get("readonly") else "rw"
+        if (
+            not access.get("readonly")
+            and access.get("buffer") in self.hlsl_rasterizer_ordered_block_names
+        ):
+            buffer_type, kind = "RasterizerOrderedByteAddressBuffer", "rov"
         layout_hash = self.hlsl_buffer_aggregate_layout_signature(access)
         helper_name = (
             f"__crossgl_load_{kind}_glsl_buffer_"

@@ -7,6 +7,7 @@ version resolution sees them among the enabled extensions.
 
 from __future__ import annotations
 
+from .glsl_builtin_block_members import omit_implicit_es_builtin_blocks
 from .glsl_builtin_extensions import require_builtin_extensions
 from .glsl_es_extensions import require_es_extensions
 from .glsl_fragment_depth_layout import require_conservative_depth_extension
@@ -17,10 +18,12 @@ __all__ = ["finish_glsl_program_requirements"]
 
 def finish_glsl_program_requirements(codegen, code: str) -> str:
     """``code`` with the extensions and the lowest ``#version`` that express what it uses."""
-    code = require_conservative_depth_extension(
-        code,
-        codegen.glsl_version_is_es(getattr(codegen, "current_glsl_version_line", None)),
-    )
+    es = codegen.glsl_version_is_es(getattr(codegen, "current_glsl_version_line", None))
+    if es:
+        # Redeclarations the implicit gl_PerVertex covers go first: the version and extensions are read from
+        # what is left.
+        code = omit_implicit_es_builtin_blocks(code)
+    code = require_conservative_depth_extension(code, es)
     code = require_es_extensions(
         code, getattr(codegen, "GLSL_ES_VENDOR_EXTENSIONS", False)
     )

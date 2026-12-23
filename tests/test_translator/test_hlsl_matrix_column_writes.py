@@ -214,9 +214,12 @@ def test_buffer_block_column_increments_and_arguments_store_bytes(tmp_path):
         "b.Store((16 + k * 16), asuint((asfloat(b.Load((16 + k * 16))) - (1))));"
         in flat
     )
+    # The column is copied into a local, the call takes the local, and the local is stored back to the column's
+    # bytes (hlsl_buffer_block_reference_arguments).
     assert re.search(
-        r"bump\((__crossgl_argument\d+)\), \(b\.Store2\(\(__crossgl_integer_index \* 8\), "
-        r"asuint\(\1\)\)\)",
+        r"__crossgl_integer_index = k; float2 (__crossgl_reference_\d+) = [^;]*"
+        r"\[__crossgl_integer_index\]; bump\(\1\); "
+        r"b\.Store2\(\(__crossgl_integer_index \* 8\), asuint\(\1\)\);",
         flat,
     ), code
     assert not LOST_WRITE.search(flat), code

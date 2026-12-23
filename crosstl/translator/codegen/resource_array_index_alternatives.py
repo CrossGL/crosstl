@@ -252,41 +252,53 @@ class ResourceArrayIndexAlternativesMixin:
                 target.pop(key, None)
 
     def vector_alternative_names_for_expr(self, expr, index_hints):
-        names = set()
-        seen = set()
+        """The vectors whose components ``expr`` reads and ``index_hints`` gives alternatives for.
 
-        def visit(value):
+        Only a vector with an alternatives entry can be one, so ``expr`` is not walked when ``index_hints`` has none.
+        The walk keeps the values still to visit on a stack, so a deeply nested expression does not reach Python's
+        recursion limit.
+        """
+        names = set()
+        candidates = {
+            key[1] for key in index_hints if self.is_vector_alternatives_key(key)
+        }
+        if not candidates:
+            return names
+        seen = set()
+        pending = [expr]
+        while pending:
+            value = pending.pop()
             if value is None or isinstance(value, (str, int, float, bool)):
-                return
+                continue
             if isinstance(value, dict):
-                for child in value.values():
-                    visit(child)
-                return
+                pending.extend(value.values())
+                continue
             if isinstance(value, (list, tuple, set)):
-                for child in value:
-                    visit(child)
-                return
+                pending.extend(value)
+                continue
 
             value_id = id(value)
             if value_id in seen:
-                return
+                continue
             seen.add(value_id)
 
             component_parts = self.expression_component_parts(value)
             if component_parts is not None:
                 vector_name, _component = component_parts
-                if self.existing_vector_component_alternatives(
-                    vector_name, index_hints
+                if (
+                    vector_name in candidates
+                    and self.existing_vector_component_alternatives(
+                        vector_name, index_hints
+                    )
                 ):
                     names.add(vector_name)
 
             if hasattr(value, "__dict__"):
-                for key, child in vars(value).items():
-                    if key in {"parent", "annotations"}:
-                        continue
-                    visit(child)
-
-        visit(expr)
+                pending.extend(
+                    child
+                    for key, child in vars(value).items()
+                    if key not in {"parent", "annotations"}
+                )
         return names
 
     def alternative_bindings_for_names(self, names, index_hints):
@@ -436,8 +448,15 @@ class ResourceArrayIndexAlternativesMixin:
 
         return None
 
-    def correlated_resource_index_hint(self, expr, constants, index_hints, call_stack):
-        names = self.vector_alternative_names_for_expr(expr, index_hints)
+    def correlated_resource_index_hint(
+        self, expr, constants, index_hints, call_stack, names=None
+    ):
+        """The largest index ``expr`` takes over the alternatives of the vectors it reads, or ``None``.
+
+        ``names`` are those vectors when the caller has found them (:meth:`vector_alternative_names_for_expr`).
+        """
+        if names is None:
+            names = self.vector_alternative_names_for_expr(expr, index_hints)
         if not names:
             return None
         bindings = self.alternative_bindings_for_names(names, index_hints)

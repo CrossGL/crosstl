@@ -377,7 +377,10 @@ FLOAT_SPIRV_OPERATIONS = (
     "OpDot",
 )
 MESA_ENV = "CROSSTL_REQUIRE_MESA_NIR_EXACTNESS"
-NIR_INSTRUCTION = re.compile(r"^\s*\d+(?:x\d+)?\s+%\d+ = (\w+)(!?) ")
+# Mesa marks an exact operation as in `fadd! %1, %2`, and since 26.1 as in `fadd %1, %2 // exact`.
+NIR_INSTRUCTION = re.compile(
+    r"^\s*\d+(?:x\d+)?\s+%\d+ = (\w+)(?:(!) | .*(// exact\b)| )"
+)
 
 
 def test_opengl_evaluates_precise_functions_as_written(tmp_path):
@@ -443,6 +446,24 @@ def test_glslang_marks_every_float_operation_no_contraction(tmp_path):
     assert contractible == [], contractible
 
 
+@pytest.mark.parametrize(
+    "line,exact",
+    [
+        ("    32    %5 = fmul! %3, %4", True),
+        ("    32x4  %5 = fadd! %3.xyzw, %4", True),
+        ("    32    %5 = fmul %3, %4 // exact", True),
+        ("    32    %5 = fmul %3, %4 // exact, preserve:sz,inf,nan", True),
+        ("    32    %5 = fmul %3, %4", False),
+        ("    32    %5 = fmul %3, %4 // preserve:sz,inf,nan", False),
+        ("    32    %5 = fmul %3, %4 // no-reassoc", False),
+    ],
+)
+def test_the_exact_mark_of_each_mesa_version_is_read(line, exact):
+    match = NIR_INSTRUCTION.match(line)
+    assert match.group(1) in {"fadd", "fmul"}
+    assert bool(match.group(2) or match.group(3)) == exact
+
+
 def test_mesa_keeps_every_float_operation_exact(tmp_path):
     """Mesa marks the NIR it compiles from precise expressions exact."""
     if os.environ.get(MESA_ENV) != "1":
@@ -467,7 +488,7 @@ def test_mesa_keeps_every_float_operation_exact(tmp_path):
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output[-4000:]
     operations = [
-        (match.group(1), bool(match.group(2)))
+        (match.group(1), bool(match.group(2) or match.group(3)))
         for match in map(NIR_INSTRUCTION.match, output.splitlines())
         if match is not None and match.group(1) in {"fadd", "fmul", "ffma"}
     ]

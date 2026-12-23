@@ -335,6 +335,12 @@ class _Lowerer:
     def lower_global(self, variable):
         declared = variable.var_type
         element = self.check_value(variable, declared)
+        if getattr(variable, "initial_value", None) is not None:
+            # WGSL forbids an initializer on a storage variable ("Var Declarations"); the buffer forms would drop it.
+            self.refuse(
+                variable,
+                "has an initializer; a storage buffer has no initial contents a declaration can give",
+            )
         read_only = _is_read_only(variable)
         variable.is_var_address_space = False
         variable.address_space_qualifiers = []

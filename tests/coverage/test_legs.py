@@ -91,6 +91,10 @@ def _legs(*runs):
         ("tests/conformance/runtimes.py", ["metal", "rust", "d3d12"]),
         ("tools/coverage/probes.py", ["metal", "compute", "rust", "d3d12"]),
         (".github/workflows/coverage.yml", ["metal", "compute", "rust", "d3d12"]),
+        (
+            ".github/actions/coverage-sources/action.yml",
+            ["metal", "compute", "rust", "d3d12"],
+        ),
         ("README.md", []),
         # HLSL's own front end and generator modules, and the files the D3D12 runtime executes with.
         ("crosstl/translator/codegen/directx_codegen.py", ["d3d12"]),
@@ -98,6 +102,7 @@ def _legs(*runs):
         ("crosstl/backend/DirectX/__init__.py", ["d3d12"]),
         ("tests/conformance/toolchains.py", ["d3d12"]),
         ("crosstl/project/directx_runtime_worker.cpp", ["d3d12"]),
+        (".github/actions/install-rust-gpu/action.yml", ["rust"]),
         (".github/actions/install-windows-d3d12/action.yml", ["d3d12"]),
         # A module only HLSL imports, but under no HLSL prefix: the Linux leg measures HLSL on it.
         ("crosstl/translator/codegen/wave_names.py", []),
