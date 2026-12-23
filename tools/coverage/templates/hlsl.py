@@ -5,6 +5,7 @@ from __future__ import annotations
 from . import (
     abstractions,
     aggregates,
+    atomics,
     bindings,
     blocks,
     booleans,
@@ -116,6 +117,7 @@ HLSL = {
     **elements.FAMILY,
     **blocks.FAMILY,
     **workgroups.FAMILY,
+    **atomics.FAMILY,
     **records.FAMILY,
     **identifiers.FAMILY,
     **integers.FAMILY,

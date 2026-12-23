@@ -268,10 +268,19 @@ class Param:
     direction: str = "in"
 
 
+# The parameter directions of an atomic operation's operand, which a probe makes of the output buffer's element.
+ATOMIC_OPERANDS = ("inout", "atomic")
+
+
 @dataclass(frozen=True)
 class Signature:
     result: Type
     params: tuple[Param, ...]
+
+    @property
+    def atomic(self) -> bool:
+        """Whether a probe of it works on the output buffer's element in place."""
+        return any(p.direction in ATOMIC_OPERANDS for p in self.params)
 
     @property
     def unsupported(self) -> str:

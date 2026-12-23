@@ -43,7 +43,9 @@ also declares one uniform or constant buffer, the harness fills it with :data:`C
 translation must declare that block too. Probes with different ordered inputs keep their validation result, and so does
 one that reads a clock or queries a ray query, because two runs of it need not agree.
 Integer inputs are small and non-negative, so no probe shifts, extracts or inserts bits outside what every language
-defines.
+defines. An atomic operation works on the output element, which starts as the harness's fill word, and none of those
+inputs equals it or lies beyond it, so a compare-exchange with swapped arguments would write the same words as a right
+one. Its inputs therefore hold a few chosen words too (:data:`_ATOMIC_WORDS`).
 
 The two probes must write the same words, with three exceptions, each where the native probe's compiler or runtime
 computes another value than the function the languages define. CrossGL's ``fmod`` is the exact remainder of C and
@@ -166,6 +168,10 @@ _ROUNDING = 2.0**-20
 _LARGEST_DOT = 64.0
 # The word the harness fills an output buffer with, which a probe that does not write there leaves.
 _UNWRITTEN = 0xA5A5A5A5
+# The elements of every eight of an atomic probe's integer input that hold a word chosen for what the probe works on, an
+# output element that starts as :data:`_UNWRITTEN`: that word itself, so a compare-exchange finds it, and the two that
+# an unsigned maximum and a signed minimum keep instead of it, all in some of the invocations.
+_ATOMIC_WORDS = {0: _UNWRITTEN, 2: 0xFFFFFFF0, 5: 0x80000000}
 # The HLSL calls DXC lowers to DXIL as another value than the function's definition: an inexact remainder, and a
 # mantissa without the argument's sign.
 _DXIL_REMAINDER = re.compile(r"\bfmod\s*\(")
@@ -380,12 +386,14 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
     layout (:data:`.lowering.DX_LAYOUT`)."""
     if language == "spirv":
         return source
-    # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)].
-    entry = (
-        "main"
-        if language in ("glsl", "rust", "wgsl")
-        else validators.hlsl_entry(source, "compute")
-    )
+    # GLSL's entry point is main, and naga and rust-gpu take none; HLSL and Slang name theirs after [numthreads(...)],
+    # and Slang may mark it with [shader("compute")].
+    if language in ("glsl", "rust", "wgsl"):
+        entry = "main"
+    elif language == "slang" and "[shader(" in source:
+        entry = validators.slang_entry(source, "compute")
+    else:
+        entry = validators.hlsl_entry(source, "compute")
     assembly, _ = lowering.lower(
         language, source, entry, keep_bindings=True, dx_layout=dx_layout
     )
@@ -396,16 +404,25 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
     return assembly
 
 
-def inputs(buffer: str):
-    """The input every probe reading ``buffer`` gets, the same on every run."""
+def inputs(buffer: str, atomic: bool = False):
+    """The input every probe reading ``buffer`` gets, the same on every run; ``atomic`` for a probe of an atomic
+    operation, whose input also holds the words of :data:`_ATOMIC_WORDS`, of which a float one takes the first.
+    """
     import numpy as np
 
     count = THREADS + SPAN
     generator = np.random.default_rng(0)
     if buffer == "fin":
-        return generator.uniform(-4.0, 4.0, count).astype(np.float32)
-    dtype = np.int32 if buffer == "iin" else np.uint32
-    return generator.integers(0, 16, count).astype(dtype)
+        data = generator.uniform(-4.0, 4.0, count).astype(np.float32)
+    else:
+        dtype = np.int32 if buffer == "iin" else np.uint32
+        data = generator.integers(0, 16, count).astype(dtype)
+    if atomic:
+        words = data.view(np.uint32)
+        for element, word in _ATOMIC_WORDS.items():
+            if buffer != "fin" or word == _UNWRITTEN:
+                words[element::8] = word
+    return data
 
 
 def remainders(feature: Feature):
@@ -671,7 +688,9 @@ def _execute(
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
-        data = tuple(inputs(buffer) for buffer in input_buffers(result.sources[0]))
+        signature = result.feature.signature
+        atomic = signature is not None and signature.atomic
+        data = tuple(inputs(name, atomic) for name in input_buffers(result.sources[0]))
         if via_spirv:
             # A matrix cell's native HLSL probe runs with the memory layout Direct3D gives its buffers, which is
             # what its translation must keep; the probes of a row share a language and so a layout. A probe that

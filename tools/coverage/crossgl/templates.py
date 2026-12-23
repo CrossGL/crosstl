@@ -13,6 +13,7 @@ from ..templates.abstractions import FAMILY as ABSTRACTIONS
 from ..templates.abstractions import GENERIC, SPAN, TWICE, WEIGH, scoped_enum
 from ..templates.aggregates import ABSORB
 from ..templates.aggregates import FAMILY as AGGREGATES
+from ..templates.atomics import CROSSGL as ATOMICS
 from ..templates.bindings import CROSSGL as BINDINGS
 from ..templates.blocks import CROSSGL as BLOCKS_CROSSGL
 from ..templates.booleans import CROSSGL as BOOLEANS_CROSSGL
@@ -280,6 +281,7 @@ CONSTRUCTS: dict[str, Template] = {
     **ELEMENTS_CROSSGL,
     **BLOCKS_CROSSGL,
     **WORKGROUPS_CROSSGL,
+    **ATOMICS,
     **RECORDS_CROSSGL,
     **IDENTIFIERS_CROSSGL,
     **INTEGERS_CROSSGL,
