@@ -1883,26 +1883,27 @@ class SlangParser:
             self.eat("IDENTIFIER")
             array_sizes = self.parse_array_suffixes()
             semantic = None
+            bit_width = None
             if self.current_token[0] == "COLON":
                 if self.is_numeric_bitfield_width_start():
-                    self.parse_bitfield_width()
+                    bit_width = self.parse_bitfield_width()
                 else:
                     semantic = self.parse_semantic_annotations()
             value = None
             if self.current_token[0] == "EQUALS":
                 self.eat("EQUALS")
                 value = self.parse_expression()
-            members.append(
-                VariableNode(
-                    vtype,
-                    var_name,
-                    value=value,
-                    qualifiers=qualifiers,
-                    attributes=attributes,
-                    array_sizes=array_sizes,
-                    semantic=semantic,
-                )
+            member = VariableNode(
+                vtype,
+                var_name,
+                value=value,
+                qualifiers=qualifiers,
+                attributes=attributes,
+                array_sizes=array_sizes,
+                semantic=semantic,
             )
+            member.bit_width = bit_width
+            members.append(member)
             if self.current_token[0] != "COMMA":
                 break
             self.eat("COMMA")
@@ -1918,7 +1919,7 @@ class SlangParser:
 
     def parse_bitfield_width(self):
         self.eat("COLON")
-        self.parse_expression()
+        return self.parse_expression()
 
     def is_property_declaration_start(self):
         current_pos = self.skip_declaration_prefix_tokens(self.pos)

@@ -18,6 +18,7 @@ import numpy as np
 from . import (
     array_argument_cases,
     bfloat16_cases,
+    bit_field_cases,
     constants_cases,
     control_flow_cases,
     conversion_cases,
@@ -1999,6 +2000,16 @@ CASES = [
         np.float32,
         o_struct_stride,
         compare="ulp:0",
+        readings=BOTH,
+    ),
+    Case(
+        "h_bit_fields",
+        "H16",
+        "bit-fields of a structured buffer element, a function's result and an inout parameter: 32-bit units",
+        "HLSL 2021 bit-fields",
+        bit_field_cases.bit_field_inputs(),
+        np.uint32,
+        bit_field_cases.o_bit_fields,
         readings=BOTH,
     ),
     Case(

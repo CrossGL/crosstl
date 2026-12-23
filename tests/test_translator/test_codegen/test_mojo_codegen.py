@@ -25559,6 +25559,156 @@ def test_switch_with_only_a_default_label_runs_its_body_in_mojo():
     assert "else:" not in generated_code
 
 
+def _run_mojo_function(source, name, *arguments):
+    """Translate ``source`` and call its function ``name``.
+
+    A function of scalars, branches and loops is valid Python once ``var`` is dropped, and ``break`` and
+    ``continue`` mean the same there, so no Mojo compiler is needed.
+    """
+    generated_code = generate_code(parse_code(tokenize_code(source)))
+    functions = generated_code[generated_code.index("def ") :].replace("var ", "")
+    namespace = {"Int32": int, "Bool": bool}
+    exec(functions, namespace)
+    return namespace[name](*arguments)
+
+
+def test_break_nested_in_a_switch_case_leaves_the_switch_in_mojo():
+    code = """
+    int f(int x, int c) {
+        int y = 0;
+        for (int i = 0; i < 3; i++) {
+            switch (x) {
+                case 0:
+                    if (c > i) { break; }
+                    y += 1;
+                case 1:
+                    { if (c == 5) { y += 10; break; } }
+                    y += 100;
+                    break;
+                default:
+                    y += 1000;
+            }
+            y += 10000;
+        }
+        return y;
+    }
+    """
+    assert _run_mojo_function(code, "f", 0, 1) == 30202
+    assert _run_mojo_function(code, "f", 0, 5) == 30000
+    assert _run_mojo_function(code, "f", 1, 5) == 30030
+    assert _run_mojo_function(code, "f", 1, 0) == 30300
+    assert _run_mojo_function(code, "f", 2, 0) == 33000
+
+
+def test_break_nested_in_a_switch_case_without_a_loop_in_mojo():
+    code = """
+    int f(int x, int c) {
+        int y = 0;
+        switch (x) {
+            case 0:
+                if (c > 0) { break; }
+                y = 5;
+                break;
+            default:
+                y = 7;
+        }
+        return y;
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert _switch_chain(generated_code, "while True:", 8) == [
+        "while True:",
+        "if x == 0:",
+        "if (c > 0):",
+        "break",
+        "y = 5",
+        "else:",
+        "y = 7",
+        "break",
+    ]
+
+
+def test_break_that_ends_a_braced_switch_case_needs_no_loop_in_mojo():
+    code = """
+    int f(int x) {
+        int y = 0;
+        switch (x) {
+            case 0: { y = 1; break; }
+            case 1: y = 2; break; y = 3;
+            default: { y = 4; { break; } }
+        }
+        return y;
+    }
+    """
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    assert "break" not in generated_code
+    assert "while" not in generated_code
+    assert [_run_mojo_function(code, "f", x) for x in range(3)] == [1, 2, 4]
+
+
+def test_loops_and_switches_in_a_switch_case_keep_their_breaks_in_mojo():
+    code = """
+    int f(int x, int c) {
+        int y = 0;
+        switch (x) {
+            case 0:
+                for (int i = 0; i < 5; i++) {
+                    if (i == c) { break; }
+                    y += 1;
+                }
+                switch (c) {
+                    case 2: { if (y == 2) { break; } y += 10; break; }
+                    default: y += 100;
+                }
+                if (c == 3) { break; }
+                y += 1000;
+                break;
+            default:
+                y = 7;
+        }
+        return y;
+    }
+    """
+    assert _run_mojo_function(code, "f", 0, 2) == 1002
+    assert _run_mojo_function(code, "f", 0, 3) == 103
+    assert _run_mojo_function(code, "f", 0, 4) == 1104
+    assert _run_mojo_function(code, "f", 1, 0) == 7
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "for (int i = 0; i < 4; i++) { %s }",
+        "int i = -1; while (i < 3) { i++; %s }",
+        "int i = -1; do { i++; %s } while (i < 3);",
+    ],
+    ids=["for", "while", "do-while"],
+)
+def test_continue_in_a_switch_with_a_nested_break_reaches_the_loop_in_mojo(loop):
+    body = """
+    switch (x) {
+        case 0:
+            if (i == 0) { break; }
+            switch (i) {
+                case 1: { if (y > 0) { continue; } break; }
+                default: if (i == 3) { break; } y += 1;
+            }
+            y += 10;
+            break;
+        default:
+            continue;
+    }
+    y += 100;
+    """
+    code = "int f(int x) { int y = 0; " + loop % body + " return y; }"
+
+    # i == 0 adds 100, i == 1 continues, i == 2 adds 111 and i == 3 adds 110.
+    assert _run_mojo_function(code, "f", 0) == 321
+    assert _run_mojo_function(code, "f", 1) == 0
+
+
 def test_match_statement_lowers_to_mojo_condition_chain():
     code = """
     shader main {
