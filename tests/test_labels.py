@@ -14,7 +14,9 @@ from tools.labels import Change, GitHub, Label, load, plan
 ROOT = Path(__file__).resolve().parents[1]
 TAXONOMY = {
     "bug",
+    "regression",
     "enhancement",
+    "performance",
     "question",
     "good first issue",
     "help wanted",
@@ -32,13 +34,25 @@ TAXONOMY = {
             "slang",
             "rust",
             "mojo",
+            "opencl",
             "crossgl",
         )
     ),
     "direction:input",
     "direction:output",
     *(f"area:{name}" for name in ("frontend", "codegen", "runtime", "ci", "docs")),
+    *(f"priority:{level}" for level in ("high", "medium", "low")),
+    *(f"effort:{size}" for size in ("small", "medium", "large")),
+    "needs triage",
+    "blocked",
+    "limitation",
+    "epic",
+    "automated",
     "coverage",
+    "corpus",
+    "conformance",
+    "fuzz",
+    "ci-failure",
     "stale",
 }
 
@@ -56,7 +70,7 @@ def _many(count=labels.MINIMUM):
 def test_the_label_file_defines_the_taxonomy_and_little_else():
     names = {label.name for label in load()}
     assert TAXONOMY <= names
-    assert len(names) <= 30
+    assert len(names) <= len(TAXONOMY) + 3
 
 
 def test_labels_that_workflows_and_dependabot_apply_are_defined():
@@ -261,6 +275,64 @@ def test_only_pull_requests_without_labels_are_labelled():
         )
     ]
     assert not any(path.startswith("pulls/6/") for _, path, _ in recorder.calls)
+
+
+def test_one_pull_request_github_cannot_read_does_not_stop_the_others(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(labels, "RETRIES", (0, 0))
+    recorder = _Recorder(
+        {
+            ("GET", "pulls?state=open&per_page=100&page=1"): [
+                {"number": 5, "labels": []},
+                {"number": 7, "labels": []},
+            ],
+            ("GET", "pulls/7/files?per_page=100&page=1"): [
+                {"filename": "crosstl/translator/codegen/wgsl_codegen.py"}
+            ],
+        }
+    )
+
+    def run(command, **options):
+        done = recorder(command, **options)
+        if "/pulls/5/" in command[4]:
+            return subprocess.CompletedProcess(
+                command, 1, "", "gh: Server Error: diff unavailable (HTTP 500)"
+            )
+        return done
+
+    github = GitHub("CrossGL/crosstl", run)
+    assert labels.label_pull_requests(github, load(), apply=True) == 1
+    assert [path for _, path, _ in recorder.calls] == [
+        "pulls?state=open&per_page=100&page=1",
+        *["pulls/5/files?per_page=100&page=1"] * 3,
+        "pulls/7/files?per_page=100&page=1",
+        "issues/7/labels",
+    ]
+    assert "cannot read #5" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "method, error, calls",
+    [
+        ("GET", "gh: You have exceeded a secondary rate limit (HTTP 429)", 3),
+        ("GET", "gh: Not Found (HTTP 404)", 1),
+        ("POST", "gh: Server Error (HTTP 502)", 1),
+    ],
+)
+def test_only_a_read_that_can_succeed_later_is_tried_again(
+    monkeypatch, method, error, calls
+):
+    monkeypatch.setattr(labels, "RETRIES", (0, 0))
+    made = []
+
+    def run(command, **_):
+        made.append(command)
+        return subprocess.CompletedProcess(command, 1, "", error)
+
+    with pytest.raises(labels.GitHubError, match="gh api"):
+        GitHub("CrossGL/crosstl", run)._api(method, "x")
+    assert len(made) == calls
 
 
 def _workflow(name):

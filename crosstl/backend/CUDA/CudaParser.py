@@ -382,6 +382,8 @@ class CudaParser(
         self.struct_names = self.collect_struct_names()
         self.user_function_names = self.collect_user_function_names()
         self.block_depth = 0
+        # Namespace-scope variables and constants parsed so far: ``const dim3 B(N, N);`` constructs B from N.
+        self.namespace_value_names = set()
 
     def parse(self):
         includes = []

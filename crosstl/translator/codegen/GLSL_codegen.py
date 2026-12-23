@@ -144,6 +144,7 @@ from .glsl_ray_queries import (
     glsl_ray_query_constant_expression,
 )
 from .glsl_refusals import input_attachment_refusal_reason
+from .glsl_software_subgroup_names import source_owned_name_node_ids
 from .glsl_source_directives import (
     glsl_source_directives,
     glsl_target_profile_is_es,
@@ -1965,6 +1966,8 @@ class GLSLCodeGen(
                 in self.GLSL_SOFTWARE_SUBGROUP_BARRIERS
             ):
                 execution_barrier_call_nodes.update((id(node), id(node.function)))
+        # A subgroup-prefixed name the program declares is a source name, not a hardware built-in.
+        source_owned_nodes = source_owned_name_node_ids(ast)
         for node in self.walk_ast(ast):
             name = None
             if isinstance(node, IdentifierNode):
@@ -1975,6 +1978,7 @@ class GLSLCodeGen(
             mapped_semantic = self.map_semantic(semantic) if semantic else None
             raw_hardware_name = (
                 id(node) not in execution_barrier_call_nodes
+                and id(node) not in source_owned_nodes
                 and isinstance(name, str)
                 and (
                     name == "gl_NumSubgroups"

@@ -2,6 +2,12 @@ name: Feature request or backend gap
 description: A language feature, backend or option CrossTL does not support yet
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: >
+        A feature that the [coverage tables](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md) already
+        count as a gap has an issue or will get one, so search the
+        [open issues](https://github.com/CrossGL/crosstl/issues) for its name first.
   - type: textarea
     id: feature
     attributes:
@@ -9,6 +15,13 @@ body:
       description: The feature, and the languages and direction (import into CrossGL or generate from it) it concerns.
     validations:
       required: true
+  - type: dropdown
+    id: languages
+    attributes:
+      label: Languages
+      description: Every language it concerns, as a source or a target.
+      multiple: true
+      options: [CrossGL, CUDA, GLSL, GLSL ES (WebGL), HIP, HLSL, Metal, Mojo, OpenCL C, Rust, Slang, SPIR-V, WGSL, Other]
   - type: textarea
     id: example
     attributes:

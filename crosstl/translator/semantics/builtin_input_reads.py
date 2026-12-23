@@ -39,6 +39,9 @@ read. The generators spell the draw
 parameters from the parameter's built-in and refuse the ones a target lacks: HLSL, MSL and WGSL have no draw index,
 WGSL has no base vertex or base instance, and HLSL has them only from Shader Model 6.8.
 
+HLSL also passes the workgroup size to helpers. Each compute entry supplies the full vector from its own
+``numthreads`` dimensions, including the macros used when the host picks the size.
+
 A fragment shader's ``gl_Layer``, ``gl_ViewportIndex``, ``gl_ViewIndex`` and ``gl_SampleMaskIn`` (GLSL 4.60 section
 7.1.5, ``GL_EXT_multiview``) are bound by no generator, so every read of them is passed. They arrive as ``uint``
 (``SV_RenderTargetArrayIndex``, ``SV_ViewportArrayIndex``, ``SV_ViewID``, ``SV_Coverage`` and their MSL attributes).
@@ -104,13 +107,14 @@ _COMPUTE_INPUTS = {
     "gl_LocalInvocationIndex": "uint",
     "gl_NumWorkGroups": "uvec3",
 }
+_WORKGROUP_SIZE = "gl_WorkGroupSize"
 # MSL delivers the threadgroup size and the SIMD-group values only as kernel parameters too
 # (``[[threads_per_threadgroup]]``, ``[[threads_per_simdgroup]]``, ``[[thread_index_in_simdgroup]]``,
 # ``[[simdgroup_index_in_threadgroup]]``, ``[[simdgroups_per_threadgroup]]``; MSL 4.0 section 5.2.3.6). The Metal
 # generator binds the ones a kernel reads, so a helper's read is passed here. A CUDA ``blockDim`` and a
 # cooperative-group ``block.size()`` import as ``gl_WorkGroupSize``.
 _METAL_COMPUTE_INPUTS = {
-    "gl_WorkGroupSize": "uvec3",
+    _WORKGROUP_SIZE: "uvec3",
     "gl_SubgroupSize": "uint",
     "gl_SubgroupInvocationID": "uint",
     "gl_SubgroupID": "uint",
@@ -138,10 +142,12 @@ _INPUT_TYPES = {
 
 
 def _stage_inputs(target, kind):
-    inputs = _STAGE_INPUTS.get(kind)
-    if inputs is not None and kind == "compute" and target == "metal":
-        return {**inputs, **_METAL_COMPUTE_INPUTS}
-    return inputs
+    if kind == "compute":
+        if target == "metal":
+            return {**_COMPUTE_INPUTS, **_METAL_COMPUTE_INPUTS}
+        if target in _HLSL_TARGETS:
+            return {**_COMPUTE_INPUTS, _WORKGROUP_SIZE: _INPUT_TYPES[_WORKGROUP_SIZE]}
+    return _STAGE_INPUTS.get(kind)
 
 
 # HLSL SV_SampleIndex, SV_PrimitiveID, SV_VertexID, SV_InstanceID, SV_StartInstanceLocation and SV_ShadingRate,
@@ -290,8 +296,9 @@ def _declared(function):
 
 def _program_names(program):
     names = set()
-    for variable in getattr(program, "global_variables", None) or []:
-        names.add(variable.name)
+    for field in ("global_variables", "constants"):
+        for declaration in getattr(program, field, None) or []:
+            names.add(declaration.name)
     for stage in _stages(program):
         for variable in getattr(stage, "local_variables", None) or []:
             names.add(variable.name)
@@ -519,6 +526,7 @@ def pass_builtin_inputs(program, target) -> int:
             (builtins, {name: declared_inputs[name] for name in declared}),
             _all_names(program),
             threaded,
+            target,
         )
         # Threading adds parameters and replaces reads, so later stages see the functions afresh.
         index.clear()
@@ -526,13 +534,19 @@ def pass_builtin_inputs(program, target) -> int:
     return changed
 
 
-def _thread(program, entry, helpers, direct, inputs, taken, threaded):
+def _thread(program, entry, helpers, direct, inputs, taken, threaded, target):
     """Pass ``inputs``, the built-ins and the declared stage inputs ``(builtins, {name: variable})``, as parameters."""
     builtins, declared = inputs
+    hlsl_size_input = _WORKGROUP_SIZE if target in _HLSL_TARGETS else None
     earlier = set(threaded)
     sources, conversions = {}, []
     for builtin in builtins:
-        existing = _existing_source(program, entry, builtin)
+        # An explicit workgroup-size parameter may hold only the x component.
+        existing = (
+            None
+            if builtin == hlsl_size_input
+            else _existing_source(program, entry, builtin)
+        )
         if existing is not None:
             sources[builtin] = existing
             continue
@@ -567,7 +581,10 @@ def _thread(program, entry, helpers, direct, inputs, taken, threaded):
         types[name] = variable.var_type
         prefixes[name] = f"cgl_{name[3:] if name.startswith('gl_') else name}"
     keys = [*builtins, *declared]
-    local_sources = {builtin: sources[builtin] for builtin in builtins}
+    # Keep entry-point size reads as compile-time expressions in HLSL.
+    local_sources = {
+        builtin: sources[builtin] for builtin in builtins if builtin != hlsl_size_input
+    }
 
     # The built-ins each helper needs: the ones it reads, and the ones the helpers it calls need.
     calls = {

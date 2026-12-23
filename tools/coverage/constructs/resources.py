@@ -169,6 +169,13 @@ RESOURCES = (
     ),
     c(
         "resource",
+        "struct-buffer-metal-vector",
+        "StorageClass.StorageBuffer",
+        "OpTypeStruct",
+        "Decoration.Offset",
+    ),
+    c(
+        "resource",
         "struct-array-buffer",
         "StorageClass.StorageBuffer",
         "OpTypeArray",
@@ -287,6 +294,12 @@ RESOURCES = (
     c(
         "resource",
         "uniform-cbuffer-vector",
+        "StorageClass.Uniform",
+        "Decoration.Offset",
+    ),
+    c(
+        "resource",
+        "uniform-metal-vector",
         "StorageClass.Uniform",
         "Decoration.Offset",
     ),

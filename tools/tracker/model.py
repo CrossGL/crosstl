@@ -1,0 +1,126 @@
+"""The data the sources (:mod:`.sources`) and the planner (:mod:`.engine`) exchange."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from urllib.parse import quote, unquote
+
+LABEL = "automated"
+MARKER = "<!-- crosstl-tracker key={} -->"
+ITEMS = "<!-- crosstl-tracker items={} -->"
+_MARKER = re.compile(r"<!-- crosstl-(?:tracker|coverage) key=([^\s>]+) -->")
+_ITEMS = re.compile(r"<!-- crosstl-tracker items=(\S*) -->")
+_UNSAFE = re.compile(r"[^\w.:+-]")
+
+# People change these after an issue is filed, so they are set when it is created and never put back.
+TRIAGE = ("priority:", "effort:")
+INVITATIONS = ("good first issue", "help wanted")
+# An issue with this label describes something a target cannot do. Once closed it stays closed.
+LIMITATION = "limitation"
+
+
+@dataclass(frozen=True)
+class Issue:
+    number: int
+    key: str
+    state: str
+    title: str
+    body: str
+    labels: tuple[str, ...] = ()
+    # ``completed``, ``not_planned``, ``duplicate`` or ``""`` for an open issue.
+    reason: str = ""
+    # The database id, which the sub-issue calls take.
+    id: int = 0
+    milestone: str = ""
+    # Whether the issue is a sub-issue, and how many it has.
+    has_parent: bool = False
+    children: int = 0
+
+
+@dataclass(frozen=True)
+class Finding:
+    """One thing that should have an open issue.
+
+    ``file`` is False for a gap that is too small for an issue of its own: an issue it already has is kept, but none
+    is created, and the tracking issue lists it instead.
+    """
+
+    key: str
+    title: str
+    body: str
+    labels: tuple[str, ...]
+    parent: str = ""
+    milestone: str = ""
+    weight: int = 1
+    file: bool = True
+    # Epics and tracking issues are not counted against a run's limit of new issues.
+    structural: bool = False
+
+
+@dataclass(frozen=True)
+class Scan:
+    """What one source measured.
+
+    ``owned`` holds the keys the source decided about this time, or prefixes of keys that end in ``/``. An open issue
+    with such a key that no finding claims is closed with ``fixed`` as the comment. ``unmeasured`` names items without a result in this run;
+    an issue that covers one of them is left open.
+    """
+
+    name: str
+    findings: list[Finding]
+    owned: tuple[str, ...] = ()
+    fixed: str = "This no longer happens, so the issue is closed."
+    unmeasured: frozenset[str] = field(default_factory=frozenset)
+    # The commit that was measured. An issue closed by a later fix is not reopened by an older measurement.
+    commit: str = ""
+
+    def owns(self, key: str) -> bool:
+        return any(
+            key == name or (name.endswith("/") and key.startswith(name))
+            for name in self.owned
+        )
+
+
+@dataclass(frozen=True)
+class Action:
+    kind: str
+    key: str
+    number: int | None = None
+    title: str = ""
+    body: str = ""
+    labels: tuple[str, ...] = ()
+    milestone: str = ""
+    comment: str = ""
+    reason: str = ""
+    # For ``link``: the key of the parent issue.
+    parent: str = ""
+
+    def describe(self) -> str:
+        target = f"#{self.number}" if self.number else "new"
+        if self.kind == "link":
+            return f"{'link':<9} {target:<7} under {self.parent}"
+        extra = f" ({self.reason})" if self.reason else ""
+        return f"{self.kind:<9} {target:<7} {self.title or self.key}{extra}"
+
+
+def make_key(*parts: str) -> str:
+    return "/".join(_UNSAFE.sub("_", part) for part in parts)
+
+
+def key_of(body: str | None) -> str:
+    """The key in an issue body's marker, this package's or the coverage workflow's; ``""`` for any other issue."""
+    found = _MARKER.search(body or "")
+    return found.group(1) if found else ""
+
+
+def items_marker(items: Iterable[str]) -> str:
+    """A hidden record of the features or programs an issue covers."""
+    return ITEMS.format(",".join(quote(item, safe="/.") for item in sorted(set(items))))
+
+
+def items_of(body: str | None) -> frozenset[str]:
+    found = _ITEMS.search(body or "")
+    names = found.group(1).split(",") if found and found.group(1) else []
+    return frozenset(unquote(name) for name in names)

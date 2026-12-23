@@ -16,8 +16,9 @@ CI rebuilds this chart on every push to `main` and every night. Each language ha
 pinned upstream specifications and compiler tables. Every feature gets a probe: CrossTL translates it, and the
 language's reference compiler or validator checks the result. Where CI has a runtime for the language, on a GPU, on
 Mesa's software drivers or on Direct3D 12 WARP, the translated compute probes also run and must compute what the
-native probes compute.
-CI has no runtime for CUDA, HIP, OpenCL C, Mojo, GLSL ES or WebGL, so the chart marks those rows compile-only. The
+native probes compute. The GLSL graphics probes and every GLSL ES and WebGL probe are also linked in Mesa's OpenGL
+and OpenGL ES, and a translation must link wherever the native probe links.
+CI has no runtime for CUDA, HIP, OpenCL C or Mojo, so the chart marks those rows compile-only. The
 score is supported / (supported + refused + wrong). [COVERAGE.md](https://github.com/CrossGL/crosstl/blob/coverage/COVERAGE.md)
 defines each outcome and lists every gap behind each bar.
 
@@ -148,6 +149,9 @@ docs.crossgl.net still serves a copy of these pages from May 2026
 ([#5292](https://github.com/CrossGL/crosstl/issues/5292)).
 
 ## Contributing
+
+The [roadmap](https://github.com/CrossGL/crosstl/issues/5396) lists what is left to do for each language, and every open issue belongs to one
+of its epics.
 
 Read [CONTRIBUTING.md](https://github.com/CrossGL/crosstl/blob/main/CONTRIBUTING.md) for setup, the test tiers and the pull request flow. Issues labelled
 [good first issue](https://github.com/CrossGL/crosstl/labels/good%20first%20issue) are a good place to start, and

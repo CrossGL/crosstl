@@ -1266,7 +1266,10 @@ class OpenGLTableMixin:
     # the top bit of every byte back to two's complement.
     # unpack_u8u32 and unpack_s8s32 split the bytes into a four-lane vector,
     # sign-extending a signed lane by shifting it into the top byte and
-    # arithmetically shifting it back down.
+    # arithmetically shifting it back down. unpack_u8u16 and unpack_s8s16
+    # widen each byte to a 16-bit lane instead, which GLSL holds in the same
+    # uvec4/ivec4 lanes (i16vec4 is an ivec4 and u16vec4 a uvec4 here), and a
+    # widened byte already fits a 16-bit lane, so the split is the same.
     PACKED_BYTE_INTRINSICS = {
         "pack_u8": "packUnorm4x8(vec4(uvec4({value}) & uvec4(255u)) / 255.0)",
         "pack_s8": "packUnorm4x8(vec4(uvec4({value}) & uvec4(255u)) / 255.0)",
@@ -1278,6 +1281,10 @@ class OpenGLTableMixin:
             "((uvec4(uint({value})) >> uvec4(0u, 8u, 16u, 24u)) & uvec4(255u))"
         ),
         "unpack_s8s32": "((ivec4(int({value})) << ivec4(24, 16, 8, 0)) >> ivec4(24))",
+        "unpack_u8u16": (
+            "((uvec4(uint({value})) >> uvec4(0u, 8u, 16u, 24u)) & uvec4(255u))"
+        ),
+        "unpack_s8s16": "((ivec4(int({value})) << ivec4(24, 16, 8, 0)) >> ivec4(24))",
     }
 
     # HLSL dot4add_i8packed(a, b, acc) and dot4add_u8packed(a, b, acc) add the

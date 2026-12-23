@@ -1,7 +1,7 @@
 """Result types of HLSL's 8-bit packing intrinsics, and CrossGL ``infinity()``, in GLSL output.
 
 The GLSL generator lowers HLSL ``pack_u8``, ``pack_s8``, ``pack_clamp_u8``, ``pack_clamp_s8``, ``unpack_u8u32``,
-``unpack_s8s32``, ``dot4add_u8packed`` and ``dot4add_i8packed`` to bit operations
+``unpack_s8s32``, ``unpack_u8u16``, ``unpack_s8s16``, ``dot4add_u8packed`` and ``dot4add_i8packed`` to bit operations
 (``OpenGLTables.PACKED_BYTE_INTRINSICS`` and ``PACKED_DOT4ADD_LANES``). HLSL converts their results implicitly to a
 variable of the other signedness, as in ``int4 v = unpack_u8u32(p);``; GLSL has no implicit conversion from an
 unsigned to a signed integer type (GLSL 4.60 section 4.1.10), so the generator converts such an assignment when it
@@ -19,6 +19,10 @@ PACKED_BYTE_RESULT_TYPES = {
     "pack_clamp_s8": "uint",
     "unpack_u8u32": "uvec4",
     "unpack_s8s32": "ivec4",
+    # The 16-bit unpacks return uint16_t4/int16_t4, which GLSL output holds
+    # as uvec4/ivec4, the same lanes the byte split produces.
+    "unpack_u8u16": "uvec4",
+    "unpack_s8s16": "ivec4",
     "dot4add_u8packed": "uint",
     "dot4add_i8packed": "int",
 }

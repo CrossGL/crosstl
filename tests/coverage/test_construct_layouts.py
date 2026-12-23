@@ -1,5 +1,7 @@
 """Probes for the memory layout of uniform and storage buffers: arrays, structs, matrices, booleans and packing."""
 
+import re
+
 import pytest
 
 from tools.coverage import constructs, execution, lowering, probes
@@ -273,6 +275,53 @@ def test_packing_probes_name_the_layout_rule_and_declare_its_offsets():
             construct_feature(language, "uniform-std140-vector"), language
         )
         assert padded in source.source and "pad3" in source.source, language
+
+
+def test_metal_layout_probes_put_a_float_16_bytes_after_a_vec3():
+    uniform, storage = "uniform-metal-vector", "struct-buffer-metal-vector"
+    crossgl = {
+        name: probes.build(construct_feature("glsl", name), "crossgl").source
+        for name in (uniform, storage)
+    }
+    assert "cbuffer Params @binding(3) @buffer_layout(metal) {" in crossgl[uniform]
+    assert "@buffer_layout(metal) buffer Aligned* outp;" in crossgl[storage]
+    # A float3 is 16 bytes in MSL and OpenCL C, which declare no padding, unlike the languages where it is 12.
+    for language in ("metal", "opencl"):
+        for name in (uniform, storage):
+            source = probes.build(construct_feature(language, name), language).source
+            assert "    float3 a;\n    float b;" in source and "pad" not in source
+    for language, padded in (
+        ("glsl", "vec3 a;\n    float pad0;\n    float b;"),
+        ("wgsl", "a: vec3<f32>,\n    pad0: f32,\n    b: f32,"),
+        ("cuda", "float3 a;\n    float pad0;\n    float b;"),
+        ("rust", "a: Vec3,\n    pad0: f32,\n    b: f32,"),
+    ):
+        for name in (uniform, storage):
+            source = probes.build(construct_feature(language, name), language).source
+            assert padded in source, (language, name)
+    for language in ("hlsl", "slang"):
+        source = probes.build(construct_feature(language, uniform), language).source
+        assert "float3 a : packoffset(c0);\n    float b : packoffset(c1);" in source
+    # Mojo has no three-component vector. Its probe writes three lanes of four, as every other probe does.
+    mojo = probes.build(construct_feature("mojo", storage), "mojo").source
+    assert "var a: SIMD[DType.float32, 4]" in mojo and "outp[i].a[3]" not in mojo
+
+
+@pytest.mark.skipif(not lowering.can_lower("glsl"), reason="glslang is not installed")
+def test_the_padding_of_the_metal_layout_probes_gives_metal_s_offsets():
+    for name, offsets, stride in (
+        ("uniform-metal-vector", [0, 12, 16, 20, 24], None),
+        ("struct-buffer-metal-vector", [0, 12, 16, 20, 24, 28], 32),
+    ):
+        probe = probes.build(construct_feature("glsl", name), "glsl")
+        assembly, log = lowering.lower("glsl", probe.source, "main")
+        found = {}
+        for struct, offset in re.findall(
+            r"OpMemberDecorate (%\S+) \d+ Offset (\d+)", assembly
+        ):
+            found.setdefault(struct, []).append(int(offset))
+        assert offsets in found.values(), log or found
+        assert stride is None or f"ArrayStride {stride}" in assembly
 
 
 def test_uniform_integer_probes_keep_each_member_s_signedness_in_every_language():
