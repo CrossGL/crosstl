@@ -60,6 +60,7 @@ def test_every_language_and_backend_label_has_an_epic(plan):
         ("pair/cuda/metal", ("matrix/metal", "epic/metal"), "Every language pair"),
         ("matrix/hlsl", ("epic/hlsl",), "Every language pair"),
         ("matrix/hlsl/1", ("matrix/hlsl", "epic/hlsl"), "Every language pair"),
+        ("construct/mojo/inout-parameter", ("epic/mojo",), "Same results"),
         ("corpus/cuda", ("epic/cuda",), "Real programs"),
         ("conformance", ("epic/quality",), "Same results"),
     ],

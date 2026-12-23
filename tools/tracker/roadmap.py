@@ -131,6 +131,8 @@ def _by_key(key: str, roadmap: Roadmap) -> tuple[tuple[str, ...], str] | None:
         return ((f"matrix/{parts[0]}", epic) if len(parts) > 1 else (epic,)), (
             coverage.MATRIX
         )
+    if kind == "construct":
+        return (epic,), coverage.RESULTS
     if kind == "corpus" and epic != ROOT:
         return (epic,), corpus.MILESTONE
     if key == "conformance":

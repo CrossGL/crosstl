@@ -284,6 +284,7 @@ class MetalToCrossGLConverter(
         binary32_power_accuracy_profile=None,
         floating_contraction_profile=None,
         preserve_resource_origins=False,
+        keep_target_constant_layouts=False,
         threadgroup_size=None,
     ):
         self.configure_dispatch_and_profile_options(
@@ -298,6 +299,7 @@ class MetalToCrossGLConverter(
             binary32_power_accuracy_profile,
             floating_contraction_profile,
             preserve_resource_origins,
+            keep_target_constant_layouts,
             threadgroup_size,
         )
         self.configure_log2_root_and_arithmetic_profiles(

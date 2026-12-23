@@ -1,0 +1,29 @@
+name: Install slangc
+description: Download a Slang release for Linux x86_64, check its digest, and put slangc on PATH.
+
+inputs:
+  version:
+    description: The Slang release, without its leading v.
+    required: true
+  sha256:
+    description: The SHA-256 digest of the release's linux-x86_64-glibc-2.27 archive.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download and activate slangc
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        archive="$RUNNER_TEMP/slang.tar.gz"
+        curl -fsSLo "$archive" --retry 5 --retry-all-errors --connect-timeout 30 \
+          "https://github.com/shader-slang/slang/releases/download/v${VERSION}/slang-${VERSION}-linux-x86_64-glibc-2.27.tar.gz"
+        echo "$SHA256  $archive" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/slang"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/slang"
+        echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/slang/bin/slangc" -version

@@ -59,6 +59,7 @@ from ..templates.lexical import FILL, SPREAD4, reserved
 from ..templates.memory import CROSSGL as MEMORY
 from ..templates.meshes import CROSSGL as MESHES
 from ..templates.meshes import METAL_CROSSGL as METAL_MESHES
+from ..templates.natural import CROSSGL as NATURAL
 from ..templates.orientation import CROSSGL as ORIENTATION_CROSSGL
 from ..templates.packing import CROSSGL as PACKING_CROSSGL
 from ..templates.pipeline import CROSSGL as PIPELINE
@@ -285,6 +286,7 @@ CONSTRUCTS: dict[str, Template] = {
     **COLUMNS_CROSSGL,
     **BOOLEANS_CROSSGL,
     **PACKING_CROSSGL,
+    **NATURAL,
     **ORIENTATION_CROSSGL,
     **ROWS_CROSSGL,
     **VECTORS,

@@ -193,6 +193,9 @@ class WGSLGenericStructMixin:
             )
             prefix = f"{attributes} " if attributes else ""
             lines.append(f"    {prefix}{member_name}: {member_type_name},")
+        if len(lines) == 1:
+            # A WGSL struct has at least one member; this one was empty or held only resources.
+            lines.append("    unused: u32,")
         lines.append("};")
         return "\n".join(lines)
 

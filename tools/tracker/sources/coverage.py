@@ -7,6 +7,10 @@ feature family and the diagnostic's code: the functions of one library type that
 A gap of the matrix is taken only when neither the source's input row nor the target's output row has it, since a fix
 there closes it too. The rest are grouped by target and cause. A cause with one gap has no issue of its own unless
 its output is wrong; the tracking issue of the target lists it.
+
+A language construct whose translation runs beside the target's own probe (:func:`tools.coverage.execution.stands_in`)
+and computes something else says nothing about the cause, and an importer that misreads it is wrong into every target.
+So each construct of a source language is one issue, whatever the targets.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from ..model import LABEL, MARKER, Finding, Scan, items_marker, make_key
 
 ROWS = "Every feature"
 MATRIX = "Every language pair"
+RESULTS = "Same results"
 FIXED = "No coverage probe fails this way any more, so the issue is closed."
 _GAPS = ("refused", "wrong")
 # The refusal of a whole stage says that the target has no such programs, which no change to CrossTL can lift.
@@ -270,6 +275,89 @@ def _silent(feature: dict) -> bool:
     )
 
 
+def _computes_otherwise(feature: dict) -> bool:
+    """Whether ``feature`` is a construct whose translation computes something else than the target's own probe."""
+    detail = feature.get("detail") or ""
+    return execution.DIVERGED in detail and execution.STAND_IN in detail
+
+
+def _construct(
+    source: str, name: str, gaps: list[tuple[dict, dict]], repository: str
+) -> Finding:
+    """The issue for the construct ``name`` of ``source``, which computes something else in the targets of ``gaps``."""
+    key = make_key("construct", source, name)
+    targets = [cell["target"] for cell, _ in gaps]
+    cell, first = gaps[0]
+    target = cell["target"]
+    names = text.names(text.name(t) for t in targets)
+    folder = issues.kept_folder(source, "input", name)
+    return Finding(
+        key,
+        text.short(
+            f"{text.name(source)} `{name}` computes something else in {names} output"
+        ),
+        text.body(
+            [
+                MARKER.format(key),
+                items_marker(f"{source}/{c['target']}/{name}" for c, _ in gaps),
+            ],
+            [
+                [
+                    f"CrossTL translates the {text.name(source)} probe of `{name}` to {names} without a diagnostic, and"
+                    " the reference tool accepts the output. Run on the same inputs, it does not compute what the"
+                    " target's own probe of the construct computes. The probes of a construct compute the same results in"
+                    " every language, so the translation changes the program.",
+                ],
+                [text.fence(first["detail"])],
+                [
+                    "### Reproduce",
+                    "",
+                    f"To write the {text.name(source)} probe and translate it, which needs no reference tool:",
+                    "",
+                    "```bash",
+                    f"python -m tools.coverage run --backend {source} --direction input"
+                    f" --feature {shlex.quote(name)} --keep probes",
+                    f"python -m crosstl translate probes/{folder}/probe.*"
+                    f" --source-backend {runner.INPUT_BACKENDS[source]}"
+                    f" --backend {runner.OUTPUT_BACKENDS[target]} --output -",
+                    "```",
+                    "",
+                    "Compare the output with the probe by reading: a changed operator, a lost reference parameter, a"
+                    " narrower type or a member at another offset are the usual causes.",
+                ],
+                [
+                    "### Where to look",
+                    "",
+                    *text.paths(
+                        importers=[source],
+                        generators=targets if len(targets) == 1 else (),
+                    ),
+                ],
+                [
+                    "### Done when",
+                    "",
+                    f"The translation computes what the {text.name(source)} source does, or raises a typed diagnostic,"
+                    " with a test for the construct.",
+                ],
+            ],
+            repository,
+            "each target computes the same result",
+        ),
+        (
+            LABEL,
+            "bug",
+            text.backend_label(source),
+            "direction:input",
+            "area:frontend",
+            "priority:high",
+            "effort:medium",
+            "help wanted",
+        ),
+        milestone=RESULTS,
+        weight=len(gaps),
+    )
+
+
 def matrix_key(target: str) -> str:
     return make_key("matrix", target)
 
@@ -460,10 +548,17 @@ def matrix(report: dict, repository: str) -> Scan:
     if not cells:
         return Scan("translation matrix", [])
     groups: dict[tuple[str, str, str], list] = defaultdict(list)
+    constructs: dict[tuple[str, str], list] = defaultdict(list)
     for cell, feature in own_gaps(report):
+        if _computes_otherwise(feature):
+            constructs[(cell["source"], feature["name"])].append((cell, feature))
+            continue
         cause = causes.cause(feature, cell["source"])
         groups[(cell["target"], feature["outcome"], cause)].append((cell, feature))
-    findings = []
+    findings = [
+        _construct(source, name, gaps, repository)
+        for (source, name), gaps in sorted(constructs.items())
+    ]
     small: dict[str, list] = defaultdict(list)
     for (target, outcome, cause), gaps in sorted(groups.items()):
         finding = _matrix_cause(target, outcome, cause, gaps, repository)
@@ -483,11 +578,17 @@ def matrix(report: dict, repository: str) -> Scan:
         if feature["outcome"] == "untested"
     )
     measured = tuple(matrix_key(target) for target in sorted(by_target))
+    # A matrix measured without a runtime shows nothing about what its translations compute.
+    ran = {
+        f"{make_key('construct', cell['source'])}/"
+        for cell in cells
+        if cell.get("executed") and execution.stands_in(cell["source"], cell["target"])
+    }
     stamp = report.get("matrix") or {}
     return Scan(
         "translation matrix",
         findings,
-        tuple(f"{key}/" for key in measured) + measured,
+        tuple(f"{key}/" for key in measured) + measured + tuple(sorted(ran)),
         "No cell of the translation matrix fails this way any more, so the issue is closed.",
         unmeasured,
         stamp.get("commit") or report.get("commit") or "",
