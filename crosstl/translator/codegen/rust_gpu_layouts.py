@@ -37,7 +37,13 @@ STD430 = "std430"
 STD140 = "std140"
 METAL = "metal"
 HLSL_STRUCTURED = "hlsl_structured"
-_RULE_NAMES = {METAL: "MSL", HLSL_STRUCTURED: "HLSL structured buffer"}
+_MARKED_RULES = frozenset({METAL, HLSL_STRUCTURED})
+_RULE_NAMES = {
+    STD430: STD430,
+    STD140: STD140,
+    METAL: "MSL",
+    HLSL_STRUCTURED: "HLSL structured buffer",
+}
 
 # Component sizes of the Rust scalar types the generator spells (``RustCodeGen.map_type``).
 _COMPONENT_SIZES = {
@@ -104,7 +110,7 @@ def _value_kind(rust_type):
 def storage_buffer_rule(node):
     """The layout rule the ``@buffer_layout`` of storage buffer ``node`` names, std430 without one."""
     declared = declared_layout(node)
-    return declared if declared in _RULE_NAMES else STD430
+    return declared if declared in _MARKED_RULES else STD430
 
 
 def _std_vector(component, count, rule):
@@ -304,7 +310,7 @@ class _RelaxedBlockCheck:
 
 def _first_difference(rule, crossgl, rust):
     rust_offsets = dict(rust.offsets)
-    rule = _RULE_NAMES.get(rule, rule)
+    rule = _RULE_NAMES[rule]
     for name, offset in crossgl.offsets:
         other = rust_offsets.get(name)
         if other != offset:
@@ -334,10 +340,10 @@ def layout_mismatch(generator, type_name, rule, element_of_slice):
         stride = align_to(crossgl.size, crossgl.align)
         if stride != rust.size:
             return (
-                f"its {type_name} elements have the {_RULE_NAMES.get(rule, rule)} array stride {stride}, rust-gpu lays them out with "
+                f"its {type_name} elements have the {_RULE_NAMES[rule]} array stride {stride}, rust-gpu lays them out with "
                 f"stride {rust.size}"
             )
-    if rule in _RULE_NAMES and layout_mismatch(
+    if rule in _MARKED_RULES and layout_mismatch(
         generator, type_name, STD430, element_of_slice
     ):
         try:
