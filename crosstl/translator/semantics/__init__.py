@@ -104,6 +104,10 @@ from .fragment_rate_barycentrics import (
     lower_shading_rate_flags,
     refuse_mixed_metal_barycentrics,
 )
+from .function_call_arity import (
+    WrongArgumentCountError,
+    refuse_wrong_argument_count_calls,
+)
 from .function_name_collisions import rename_colliding_functions
 from .generic_struct_defaults import fill_generic_struct_defaults
 from .geometry_streams import GeometryStreamUnsupportedError, lower_geometry_streams
@@ -388,6 +392,7 @@ __all__ = [
     "UnsizedArrayUnsupportedError",
     "VoidCastError",
     "VoidValueError",
+    "WrongArgumentCountError",
     "apply_rule_carrying",
     "generate_refusing_undeclared_identifiers",
     "check_texture_operands",
@@ -567,8 +572,9 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     exactly, :class:`NarrowIntegerUnsupportedError` for a narrow-integer construct it cannot carry, and
     :class:`CudaWarpIntrinsicUnsupportedError` for a CUDA warp intrinsic it cannot compute with CUDA's lanes.
     The report's JSON form is also stored in ``program.annotations["rule_carrying"]``.
-    ``entry_point`` names the one entry a translation writes, when it selects one: the undeclared-name checks then
-    skip the functions no stage entry reaches, which that translation drops (:mod:`.declared_types`).
+    ``entry_point`` names the one entry a translation writes, when it selects one: the undeclared-name and
+    argument-count checks then skip the functions no stage entry reaches, which that translation drops
+    (:mod:`.declared_types`).
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     declared_families = take_declared_families(program, report.target)
@@ -583,11 +589,12 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     resolve_template_assertions(program, report.target)
     refuse_work_graph_nodes(program, report.target)
     check_work_graph_nodes(program, report.target)
-    # These three passes only read the program, so they share one computation of its unreachable functions.
+    # These passes only read the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         refuse_undeclared_types(program, report.target, entry_point)
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
+        refuse_wrong_argument_count_calls(program, report.target, entry_point)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

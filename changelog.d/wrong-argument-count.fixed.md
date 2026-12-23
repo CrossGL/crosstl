@@ -1,0 +1,1 @@
+A call whose argument count no overload of a user function takes, and no built-in of that name takes, is now refused with a typed diagnostic naming the function and the argument count on every target, instead of being written unchanged into Metal, HLSL, GLSL, Slang, WGSL, Mojo, CUDA and HIP output or inlined into SPIR-V output with the extra arguments dropped.
