@@ -40,6 +40,7 @@ from .cuda_function_prototypes import (
     prototype_of,
 )
 from .cuda_gather import CudaGatherMixin
+from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
@@ -1470,6 +1471,9 @@ class CudaCodeGen(
             )
             if componentwise_type is not None:
                 return componentwise_type
+            half2_math_type = half2_math_result_type(self, func_name, raw_args)
+            if half2_math_type is not None:
+                return half2_math_type
             if func_name in CUDA_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,
