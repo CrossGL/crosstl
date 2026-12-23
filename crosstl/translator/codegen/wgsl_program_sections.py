@@ -1,6 +1,7 @@
 """Steps of ``WGSLCodeGen.generate_program`` after the AST rewrites: resetting the per-program state, collecting the struct, constant, resource and function tables, recording module variable types and binding access modes, and rendering the module sections in output order."""
 
 from ..ast import (
+    FunctionNode,
     NamedType,
 )
 from ..refusals import (
@@ -9,6 +10,8 @@ from ..refusals import (
 from ..semantics.enum_values import (
     enum_values,
 )
+from ..semantics.rewrite import pure_user_function_names
+from .ast_walk import walk_ast_values
 from .enum_utils import (
     collect_enum_type_names,
     collect_enum_variant_constants,
@@ -75,6 +78,9 @@ class WGSLProgramSectionMixin:
     ):
         """Reset every per-program table before a new module is generated."""
         self._workgroup_size_overrides = WorkgroupSizeOverrides(ast)
+        self.pure_user_function_names = pure_user_function_names(
+            node for node in walk_ast_values(ast) if isinstance(node, FunctionNode)
+        )
         self._location_counters = {"in": 0, "out": 0, "generic": 0}
         self._next_implicit_binding_by_group = {}
         self._identifier_scopes = []

@@ -29,6 +29,7 @@ from ..ast import (
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.rewrite import pure_user_function_names
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -93,6 +94,7 @@ from .glsl_buffer_layout import glsl_buffer_block_node_type
 from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_image_formats import texel_shape
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
+from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import infer_match_expression_result_type
 from .relational_builtins import lower_relational_builtins
@@ -357,6 +359,7 @@ class SlangCodeGen(
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.required_byteaddress_atomic_helpers = set()
         self.slang_array_values = HlslArrayValueArguments(self)
+        self.slang_storage_array_elements = HlslStorageArrayElements(self)
         self.slang_three_component_access = SlangThreeComponentAccess()
         self.slang_byteaddress_temp_variable_index = 0
         self.slang_mesh_payload_parameter_types = set()
@@ -533,6 +536,9 @@ class SlangCodeGen(
             self.current_expression_expected_type = None
             self.user_function_names = self.collect_user_function_names(ast)
             self.user_functions_by_name = self.collect_user_functions_by_name(ast)
+            self.pure_user_function_names = pure_user_function_names(
+                self.user_functions_by_name.values()
+            )
             self.user_function_return_types = self.collect_user_function_return_types(
                 ast
             )
@@ -632,10 +638,12 @@ class SlangCodeGen(
                 )
             )
             # A generic call deduces its arguments' types before the globals are declared, so it reads the
-            # written types of the value, texture and buffer globals (``outp[i]`` of a structured buffer).
+            # written types of the value, texture and buffer globals (``outp[i]`` of a structured buffer),
+            # including the ones a stage declares.
             generic_global_types = metal_generic_global_types(
-                self, getattr(ast, "global_variables", None)
+                self, self.collect_slang_resource_declaration_nodes(ast)
             )
+            generic_global_types.update(self.slang_generic_storage_buffer_types(ast))
             generic_global_types.update(
                 collect_constant_and_cbuffer_member_types(
                     self, ast, type_renderer=self.convert_type_node_to_string
@@ -685,6 +693,7 @@ class SlangCodeGen(
             self.required_glsl_buffer_aggregate_load_helpers = {}
             self.required_byteaddress_atomic_helpers = set()
             self.slang_array_values = HlslArrayValueArguments(self)
+            self.slang_storage_array_elements = HlslStorageArrayElements(self)
             self.slang_three_component_access = SlangThreeComponentAccess()
             self.slang_byteaddress_temp_variable_index = 0
             self.slang_mesh_payload_parameter_types = set()
@@ -1022,7 +1031,10 @@ class SlangCodeGen(
             declaration = self.slang_resource_memory_qualifier_prefix(
                 direct_buffer_type, node
             ) + format_c_style_array_declaration(
-                slang_rasterizer_ordered_type(self, direct_buffer_type, node), node.name
+                self.slang_storage_array_elements.wrapped_resource_type(
+                    slang_rasterizer_ordered_type(self, direct_buffer_type, node)
+                ),
+                node.name,
             )
             declaration = self.apply_slang_resource_binding_decorations(
                 declaration, node, direct_buffer_type, auto_assign=True
@@ -1050,7 +1062,9 @@ class SlangCodeGen(
             if self.skip_duplicate_slang_global_variable(node, storage_buffer_type):
                 return ""
             declaration = format_c_style_array_declaration(
-                slang_rasterizer_ordered_type(self, storage_buffer_type, node),
+                self.slang_storage_array_elements.wrapped_resource_type(
+                    slang_rasterizer_ordered_type(self, storage_buffer_type, node)
+                ),
                 node.name,
             )
             declaration = (
@@ -1417,7 +1431,7 @@ class SlangCodeGen(
                 return None
         if isinstance(expr, ArrayAccessNode):
             array_type = self.type_name_string(self.expression_result_type(expr.array))
-            if array_type and "[" in array_type and "]" in array_type:
+            if array_type and split_array_type_suffix(array_type)[1]:
                 return self.array_element_type(array_type)
             if self.is_structured_buffer_resource_type(array_type):
                 return self.structured_buffer_element_type(array_type)

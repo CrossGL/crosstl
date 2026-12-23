@@ -2,6 +2,7 @@
 
 from ..ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
@@ -103,6 +104,18 @@ NUMERIC_SCALARS = FLOAT_SCALARS | INTEGER_SCALARS
 REFLECTION_BUILTIN_ARITIES = {"reflect": 2, "refract": 3, "faceforward": 3}
 # Component-wise on vectors (GLSL 4.60 section 8.3); CUDA and HIP declare them for scalars only.
 FLOAT_CLASSIFICATION_FUNCTIONS = frozenset({"isnan", "isinf"})
+
+
+def _may_have_side_effects(expression):
+    walk = getattr(expression, "walk", None)
+    if walk is None:
+        return False
+    for node in walk():
+        if isinstance(node, (AssignmentNode, FunctionCallNode)):
+            return True
+        if isinstance(node, UnaryOpNode) and node.operator in {"++", "--"}:
+            return True
+    return False
 
 
 class VectorArithmeticMixin:
@@ -2351,10 +2364,24 @@ class VectorArithmeticMixin:
                 return f"{helper_name}({args[0]})"
             return None
 
-        component_type = self.scalar_component_type(arg_type) or "float"
+        component_type = self.scalar_component_type(arg_type)
         if component_type == "bool":
             return None
-        return self.format_sign_component(component_type, args[0])
+        if component_type not in {None, "uint"} and _may_have_side_effects(raw_args[0]):
+            # The inline form reads its operand twice, so a call or i++ would run twice.
+            if not isinstance(arg_type, str):
+                arg_type = self.convert_type_node_to_string(arg_type)
+            scalar_type = self.map_vector_arithmetic_type(arg_type)
+            helper_name = f"cgl_{scalar_type.replace(' ', '_')}_sign"
+            if helper_name not in self.helper_functions:
+                self.helper_functions[helper_name] = (
+                    f"__device__ inline {scalar_type} {helper_name}({scalar_type} value)\n"
+                    "{\n"
+                    f"    return {self.format_sign_component(component_type, 'value')};\n"
+                    "}"
+                )
+            return f"{helper_name}({args[0]})"
+        return self.format_sign_component(component_type or "float", args[0])
 
     def require_vector_sign_helper(self, vector_info):
         component_type = vector_info["component_type"]

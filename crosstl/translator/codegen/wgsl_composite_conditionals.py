@@ -35,6 +35,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.hub_types import call_name
 
 SELECT_SCALAR_TYPES = frozenset({"bool", "i32", "u32", "f32", "f16"})
 
@@ -132,10 +133,20 @@ class WGSLCompositeConditionalMixin:
             )
         return TernaryOpNode(condition, true_value, false_value)
 
-    @staticmethod
-    def composite_select_value_has_side_effects(expression):
+    def composite_select_value_has_side_effects(self, expression):
+        """Whether lowering ``expression`` to an if/else arm could skip an effect.
+
+        Every call counts as side-effecting except a call to a user function
+        with no side effects; its arguments are still walked, so a side effect
+        nested inside them still refuses.
+        """
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
         return any(
-            isinstance(node, (FunctionCallNode, AssignmentNode))
+            (
+                isinstance(node, FunctionCallNode)
+                and call_name(node) not in pure_user_functions
+            )
+            or isinstance(node, AssignmentNode)
             or (
                 isinstance(node, UnaryOpNode)
                 and str(getattr(node, "operator", getattr(node, "op", "")))
