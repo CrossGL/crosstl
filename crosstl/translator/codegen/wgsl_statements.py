@@ -45,14 +45,9 @@ from .wgsl_switch_clauses import (
     is_discard_statement,
     wgsl_switch_clauses,
 )
+from .wgsl_swizzle_assignments import generate_swizzle_assignment_statement
 from .wgsl_unsigned_builtin_members import refuse_int_builtin_member_write
 from .wgsl_value_side_effects import is_increment
-
-SWIZZLE_COMPONENT_NAMES = {
-    **dict(zip("xyzw", "xyzw")),
-    **dict(zip("rgba", "xyzw")),
-    **dict(zip("stpq", "xyzw")),
-}
 
 
 class WGSLStatementMixin:
@@ -313,7 +308,7 @@ class WGSLStatementMixin:
         )
         if stage_matrix_assignment is not None:
             return stage_matrix_assignment
-        swizzle_assignment = self.generate_swizzle_assignment_statement(node, indent)
+        swizzle_assignment = generate_swizzle_assignment_statement(self, node, indent)
         if swizzle_assignment is not None:
             return swizzle_assignment
         boolean_xor = wgsl_boolean_xor_assignment_statement(self, node, indent)
@@ -495,50 +490,6 @@ class WGSLStatementMixin:
         for index in range(access["columns"]):
             field = self.stage_interface_matrix_access_field(access, index)
             lines.append(f"{pad}{field} {operator} {temp_name};")
-        return "\n".join(lines)
-
-    def generate_swizzle_assignment_statement(self, node, indent):
-        target = getattr(node, "target", None)
-        target_info = self.swizzle_assignment_target_info(target)
-        if target_info is None:
-            return None
-        base, components = target_info
-        # WGSL writes one component at a time; GLSL's colour and texture-coordinate names (rgba, stpq) name the
-        # same components as xyzw, and WGSL has no stpq names.
-        if any(component not in SWIZZLE_COMPONENT_NAMES for component in components):
-            return None
-        components = [SWIZZLE_COMPONENT_NAMES[component] for component in components]
-        if not self.assignable_swizzle_components(components):
-            return None
-
-        pad = "    " * indent
-        target_type = self.expression_type(target)
-        # A compound assignment applies a scalar value to each component in turn, so it stays a scalar.
-        value = self.generate_expression_for_target(
-            node.value, target_type, splat_scalars=node.operator == "="
-        )
-        value_type = self.expression_type(node.value)
-
-        if node.operator != "=":
-            lines = []
-            for index, component in enumerate(components):
-                rhs = self.swizzle_assignment_value_component(
-                    value, value_type, index, len(components)
-                )
-                lines.append(f"{pad}{base}.{component} {node.operator} {rhs};")
-            return "\n".join(lines)
-
-        temp_name = self.declare_synthetic_local_identifier(
-            f"{self.swizzle_base_name(base)}_{''.join(components)}"
-        )
-        lines = [
-            f"{pad}let {temp_name}: {self.type_name_string(target_type)} = {value};"
-        ]
-        for index, component in enumerate(components):
-            rhs = self.swizzle_assignment_value_component(
-                temp_name, target_type, index, len(components)
-            )
-            lines.append(f"{pad}{base}.{component} = {rhs};")
         return "\n".join(lines)
 
     def swizzle_assignment_target_info(self, target):

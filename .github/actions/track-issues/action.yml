@@ -1,0 +1,60 @@
+name: Track issues
+description: Compare the collected measurements with the open issues, and print or make the changes
+
+inputs:
+  token:
+    description: A token that can read issues and runs, and write issues when apply is true
+    required: true
+  new:
+    description: Most new issues to file
+    default: "25"
+  apply:
+    description: Whether to make the changes
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.13"
+    - name: Install PyYAML
+      shell: bash
+      run: python -m pip install --disable-pip-version-check "PyYAML>=6,<7"
+    # Outside the workspace, so nothing in the artifact can stand in for a checked-out file.
+    - uses: actions/download-artifact@v8
+      with:
+        name: measured
+        path: ${{ runner.temp }}/measured
+    - name: Track issues
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        NEW: ${{ inputs.new }}
+        APPLY: ${{ inputs.apply }}
+      run: |
+        set -euo pipefail
+        case "$NEW" in ''|*[!0-9]*) echo "new must be a non-negative integer" >&2; exit 1;; esac
+        measured="$RUNNER_TEMP/measured"
+        mode=()
+        if [ "$APPLY" = true ]; then mode=(--apply); fi
+        sources=(--coverage "$measured/coverage/coverage.json" --conformance --runs)
+        mapfile -t corpus < <(find "$measured/corpus" -name results.jsonl 2> /dev/null | sort)
+        if [ "${#corpus[@]}" -gt 0 ]; then
+          sources+=(--corpus "${corpus[@]}" --corpus-commit "$(cat "$measured/corpus/commit.txt")")
+        fi
+        fuzz="$(find "$measured/fuzz" -name summary.json 2> /dev/null | head -n 1)"
+        if [ -n "$fuzz" ]; then sources+=(--fuzz "$(dirname "$fuzz")"); fi
+        # The epics come first, because the issues are linked under them; the second pass places what was filed.
+        {
+          python -m tools.tracker --repository "$GITHUB_REPOSITORY" organise "${mode[@]}"
+          python -m tools.tracker --repository "$GITHUB_REPOSITORY" file "${sources[@]}" --new "$NEW" "${mode[@]}"
+          python -m tools.tracker --repository "$GITHUB_REPOSITORY" organise "${mode[@]}"
+        } | tee changes.txt
+        {
+          echo "### Issue changes"
+          echo
+          echo '```'
+          head -c 900000 changes.txt
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"

@@ -150,6 +150,9 @@ docs.crossgl.net still serves a copy of these pages from May 2026
 
 ## Contributing
 
+The [roadmap](https://github.com/CrossGL/crosstl/issues/5396) lists what is left to do for each language, and every open issue belongs to one
+of its epics.
+
 Read [CONTRIBUTING.md](https://github.com/CrossGL/crosstl/blob/main/CONTRIBUTING.md) for setup, the test tiers and the pull request flow. Issues labelled
 [good first issue](https://github.com/CrossGL/crosstl/labels/good%20first%20issue) are a good place to start, and
 questions belong in [Discussions](https://github.com/CrossGL/crosstl/discussions) or on

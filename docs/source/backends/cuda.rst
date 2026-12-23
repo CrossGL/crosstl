@@ -34,6 +34,12 @@ The backend focuses on CUDA compute code:
   array declarators
 * runtime calls surfaced as comments during reverse translation when there is no
   direct CrossGL statement equivalent
+* storage buffers marked ``@buffer_layout(metal)`` or
+  ``@buffer_layout(hlsl_structured)`` whose element C++ lays out differently,
+  such as a Metal ``float3`` followed by a ``float``, declared as 32-bit words
+  and read and written at the marked offsets; an element the words cannot
+  carry (an HLSL-layout matrix, a 16- or 64-bit value) is refused with
+  ``project.translate.structured-layout-unsupported``
 
 Implementation Notes
 --------------------
