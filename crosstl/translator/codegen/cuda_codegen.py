@@ -40,6 +40,7 @@ from .cuda_function_prototypes import (
     prototype_of,
 )
 from .cuda_gather import CudaGatherMixin
+from .cuda_generic_structs import CudaGenericStructMixin
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
@@ -153,6 +154,7 @@ class CudaCodeGen(
     CudaTexelBufferMixin,
     CudaSurfaceTexelMixin,
     CudaGatherMixin,
+    CudaGenericStructMixin,
     LoweringRefusalMixin,
     PreciseEvaluationMixin,
     CommaExpressionVisitorMixin,
@@ -390,6 +392,7 @@ class CudaCodeGen(
             self.struct_member_types,
             self.struct_member_image_accesses,
         ) = self.collect_struct_member_metadata(ast_node)
+        self.setup_cuda_generic_structs(ast_node, module_structs(ast_node, "CUDA"))
         self.struct_member_semantics = {}
         self.function_return_types = self.collect_function_return_types(ast_node)
         self.function_parameters_by_name = collect_function_parameters_by_name(
@@ -533,8 +536,11 @@ class CudaCodeGen(
         if self.has_mesh_task_stage(node):
             self.emit_generated_code(self.generate_cuda_mesh_task_helpers())
 
-        for struct in module_structs(node, "CUDA"):
-            self.visit(struct)
+        for struct in self.cuda_struct_declaration_order(module_structs(node, "CUDA")):
+            if isinstance(struct, dict):
+                self.emit_cuda_generic_struct_specialization(struct)
+            else:
+                self.visit(struct)
             self.emit("")
 
         cbuffers = getattr(node, "cbuffers", [])
@@ -1108,6 +1114,10 @@ class CudaCodeGen(
         if crossgl_type is None:
             return "void"
         crossgl_type = generic_narrow_vector_spelling(crossgl_type) or crossgl_type
+
+        generic_struct_type = self.cuda_generic_struct_type(crossgl_type)
+        if generic_struct_type is not None:
+            return generic_struct_type
 
         geometry_stream_type = self.cuda_geometry_stream_mapped_type(crossgl_type)
         if geometry_stream_type is not None:
