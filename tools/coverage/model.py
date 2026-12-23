@@ -335,6 +335,9 @@ class Result:
     # The language a cell of the translation matrix (:mod:`.pairs`) translates the feature's native probe into; empty
     # for a row's result, whose translation is in the feature's own language.
     into: str = ""
+    # The language of the first of ``sources`` when it is not the feature's own: a matrix cell whose source language no
+    # runtime here runs is compared with the target's probe of the same construct (:func:`.execution.stands_in`).
+    reference: str = ""
     # Why :mod:`.execution` did not run a supported compute probe on the runtime it selected, starting with
     # ``on <runtime>``; empty when the probe ran, or when no runtime was there to run it. For a probe :mod:`.linking`
     # links, why it did not link.

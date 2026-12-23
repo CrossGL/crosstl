@@ -45,6 +45,7 @@ from .lexical import FAMILY as _LEXICAL
 from .lexical import WEBGL as _LEXICAL_WEBGL
 from .memory import ELSEWHERE as _MEMORY
 from .meshes import WEBGL as _MESHES
+from .natural import WEBGL as _NATURAL
 from .orientation import WEBGL as _ORIENTATION
 from .packing import WEBGL as _PACKING
 from .pipeline import WEBGL as _PIPELINE
@@ -135,6 +136,7 @@ WEBGL = {
     **_COLUMNS,
     **_BOOLEANS,
     **_PACKING,
+    **_NATURAL,
     **_ORIENTATION,
     **_ROWS,
     **_VECTORS,
