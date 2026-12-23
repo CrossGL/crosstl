@@ -88,6 +88,8 @@ class WGSLTextureCallMixin:
             return ""
         helpers = []
         for info in self._sampled_texture_array_dispatch_helpers.values():
+            for binding in info["array_info"]["bindings"]:
+                self.use_companion_sampler(binding["sampler_name"])
             if info.get("kind") == "texture_sample":
                 helpers.append(self.generate_sampled_texture_array_sample_helper(info))
             else:
@@ -887,7 +889,11 @@ class WGSLTextureCallMixin:
         coordinate, layer = split
         return f"{coordinate}, i32(floor({layer} + 0.5))"
 
-    def texture_sampler_expression(self, texture_expr):
+    def use_companion_sampler(self, sampler_name):
+        self._used_companion_samplers.add(sampler_name)
+        return sampler_name
+
+    def companion_sampler_name(self, texture_expr):
         array_binding = self.sampled_texture_array_element_binding(texture_expr)
         if array_binding is not None:
             return array_binding["sampler_name"]
@@ -896,6 +902,12 @@ class WGSLTextureCallMixin:
             return self.texture_sampler_name(resource_binding["binding_name"])
         if isinstance(texture_expr, IdentifierNode):
             return self.texture_sampler_name(self.identifier_name(texture_expr.name))
+        return None
+
+    def texture_sampler_expression(self, texture_expr):
+        sampler_name = self.companion_sampler_name(texture_expr)
+        if sampler_name is not None:
+            return self.use_companion_sampler(sampler_name)
         raise WGSLRefusal(
             "WGSL target cannot infer a companion sampler for texture expression "
             f"{self.generate_expression(texture_expr)}; pass an explicit sampler"

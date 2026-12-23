@@ -231,15 +231,16 @@ class WGSLGlobalDeclarationMixin:
         texture_attributes = (
             self.explicit_binding_attributes(node) or self.next_binding_attributes()
         )
-        sampler_attributes = self.sampler_binding_attributes_for_texture(
-            texture_attributes,
-            node=node,
-        )
         texture_name = self.module_identifier_name(node.name)
+        declaration = f"{texture_attributes}\nvar {texture_name}: {texture_type};"
         sampler_name = self.texture_sampler_name(texture_name)
+        sampler_attributes = self.companion_sampler_binding_attributes(
+            sampler_name, texture_attributes, node.name, node=node
+        )
+        if sampler_attributes is None:
+            return declaration
         return (
-            f"{texture_attributes}\nvar {texture_name}: {texture_type};\n"
-            f"{sampler_attributes}\nvar {sampler_name}: "
+            f"{declaration}\n{sampler_attributes}\nvar {sampler_name}: "
             f"{self.companion_sampler_type(node.var_type)};"
         )
 
@@ -286,14 +287,15 @@ class WGSLGlobalDeclarationMixin:
                     group=self.binding_group_for_resource_array(node),
                     start=next_texture_binding,
                 )
-            sampler_attributes = self.sampler_binding_attributes_for_texture(
-                texture_attributes
-            )
-            # Expanded elements follow their preceding sampler, even when the first binding is explicit.
-            next_texture_binding = (
-                int(re.search(r"@binding\((\d+)\)", sampler_attributes).group(1)) + 1
-            )
             sampler_name = self.texture_sampler_name(texture_name)
+            sampler_attributes = self.companion_sampler_binding_attributes(
+                sampler_name, texture_attributes, node.name
+            )
+            # Expanded elements follow the preceding element, even when the first binding is explicit.
+            preceding_attributes = sampler_attributes or texture_attributes
+            next_texture_binding = (
+                int(re.search(r"@binding\((\d+)\)", preceding_attributes).group(1)) + 1
+            )
             bindings.append(
                 {
                     "texture_name": texture_name,
@@ -302,9 +304,13 @@ class WGSLGlobalDeclarationMixin:
                 }
             )
             declarations.append(
-                f"{texture_attributes}\nvar {texture_name}: {texture_type};\n"
-                f"{sampler_attributes}\nvar {sampler_name}: {companion_sampler_type};"
+                f"{texture_attributes}\nvar {texture_name}: {texture_type};"
             )
+            if sampler_attributes is not None:
+                declarations.append(
+                    f"{sampler_attributes}\nvar {sampler_name}: "
+                    f"{companion_sampler_type};"
+                )
         self._sampled_texture_array_bindings[node.name] = {
             "source_name": node.name,
             "root_name": root_name,
@@ -363,14 +369,17 @@ class WGSLGlobalDeclarationMixin:
                 self.explicit_binding_attributes(member)
                 or self.next_binding_attributes()
             )
-            sampler_attributes = self.sampler_binding_attributes_for_texture(
-                texture_attributes,
-                node=member,
+            declaration = (
+                f"{texture_attributes}\nvar {binding_name}: {sampled_texture_type};"
             )
             sampler_name = self.texture_sampler_name(binding_name)
+            sampler_attributes = self.companion_sampler_binding_attributes(
+                sampler_name, texture_attributes, member.name, node=member
+            )
+            if sampler_attributes is None:
+                return declaration
             return (
-                f"{texture_attributes}\nvar {binding_name}: {sampled_texture_type};\n"
-                f"{sampler_attributes}\nvar {sampler_name}: "
+                f"{declaration}\n{sampler_attributes}\nvar {sampler_name}: "
                 f"{self.companion_sampler_type(info['member_type'])};"
             )
         if self.is_sampler_type(info["member_type"]):
