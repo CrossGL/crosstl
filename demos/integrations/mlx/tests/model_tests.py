@@ -4,7 +4,7 @@ Many kernel gates check their own reference data before any translation runs:
 a Python model of the kernel recomputes the pinned expectations, every seeded
 defect must change them, and the OpenGL index assertions must name real buffer
 elements. Those tests never call CrossTL, so their outcome can only change
-with ``demos/integrations/mlx/**``. They also take most of the MLX share of the
+with the files of this demo. They also take most of the MLX share of the
 complete test suite.
 
 :func:`mark_model_tests` gives such tests the ``mlx_model`` marker, so a CI
@@ -37,10 +37,12 @@ import pytest
 MARKER = "mlx_model"
 MARKER_DESCRIPTION = (
     f"{MARKER}: pure-Python model of MLX expectation data; its outcome only "
-    "changes with demos/integrations/mlx/**"
+    "changes with the files of the MLX demo"
 )
 
-LANE_PACKAGE = "demos.integrations.mlx"
+# This demo's package, taken from the module's own name: the CI leg planner reads a string that spells the package as
+# a use of every file below it, and conftest.py loads this module into every leg.
+LANE_PACKAGE = __name__.rpartition(".tests.")[0]
 REPOSITORY_PACKAGES = ("crosstl", "tests", "tools", "demos")
 FORBIDDEN_MODULES = ("subprocess",)
 
@@ -110,7 +112,9 @@ class _Walk:
     """One reachability walk from a test function."""
 
     def __init__(self) -> None:
-        self.seen: set[int] = set()
+        # Every visited object by id. Keeping the object alive keeps its id from being reused by a later one, which
+        # would then be skipped as already seen.
+        self.seen: dict[int, object] = {}
         self.foreign: list[str] = []
         # Names a lane function's code uses. A lane module's attributes are
         # followed for each of these names, whichever function used it.
@@ -133,7 +137,7 @@ class _Walk:
     def visit(self, value: object, via: str) -> None:
         if id(value) in self.seen:
             return
-        self.seen.add(id(value))
+        self.seen[id(value)] = value
         if isinstance(value, types.ModuleType):
             self._module(value, via)
         elif isinstance(value, (types.FunctionType, types.MethodType)):
