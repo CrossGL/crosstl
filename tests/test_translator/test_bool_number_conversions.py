@@ -18,6 +18,7 @@ from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.bool_number_conversions import (
     write_bool_number_conversions,
 )
+from tools.coverage import validators
 
 HLSL = """
 RWStructuredBuffer<uint> r : register(u0);
@@ -53,6 +54,11 @@ CHECKS = {
 }
 
 
+def installed(program):
+    # Perl's Mojolicious installs another program called mojo.
+    return validators.command("mojo") if program == "mojo" else shutil.which(program)
+
+
 def flat(text):
     return " ".join(text.split())
 
@@ -62,7 +68,7 @@ def translate(tmp_path, body, target, source=HLSL, suffix=".hlsl"):
     path.write_text(source.replace("BODY", body), encoding="utf-8")
     code = crosstl.translate(str(path), backend=target, format_output=False)
     commands = CHECKS.get(target, [])
-    if all(shutil.which(command[0]) for command in commands):
+    if all(installed(command[0]) for command in commands):
         (tmp_path / f"out.{target}").write_text(code, encoding="utf-8")
         for command in commands:
             done = subprocess.run(
