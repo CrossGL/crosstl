@@ -190,3 +190,13 @@ def test_static_members_take_no_value(tmp_path):
 def test_too_many_values_are_refused(tmp_path, target):
     with pytest.raises(Exception, match=r"[Ii]nitializ|expect|values"):
         translate(tmp_path, "P p = {x, 2.0, 3.0, 4.0}; r[0] = p.a;", target)
+
+
+def test_hlsl_keeps_a_matrix_written_as_scalars(tmp_path):
+    """The order of the scalars in the matrix is HLSL's, so the list stays; it has more values than ``M`` members."""
+    module = "struct M { float a; float2x2 m; };"
+    body = "M m = {x, 1.0, 2.0, 3.0, 4.0}; r[0] = m.m[1][0];"
+    code = translate(tmp_path, body, "directx", module=module)
+    assert "M m = {x, 1.0, 2.0, 3.0, 4.0};" in code
+    with pytest.raises(Exception, match="'M' expects at most 5 elements, got 6"):
+        translate(tmp_path, body.replace("4.0}", "4.0, x}"), "directx", module=module)
