@@ -35,6 +35,8 @@ from crosstl.translator.codegen.glsl_block_layout import (
 )
 from crosstl.translator.codegen.hlsl_buffer_layout import HlslLayoutError, align_to
 
+from ..bit_field_members import declares_bit_fields
+
 __all__ = ["HLSLPushConstantLayoutError", "member_offsets", "vk_offset"]
 
 PUSH_CONSTANT_ATTRIBUTE = "vk::push_constant"
@@ -126,6 +128,8 @@ class _Planner:
         struct = self.structs_by_name.get(self.crossgl_names.get(crossgl_name))
         if struct is None:
             return None
+        if declares_bit_fields(struct):
+            raise HlslLayoutError(f"structure '{struct.name}' has bit-fields")
         return [
             (
                 str(member.name),

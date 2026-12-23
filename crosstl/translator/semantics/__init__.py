@@ -21,6 +21,7 @@ from .array_parameters import copy_written_array_parameters
 from .array_values import ArrayConstructorUnsupportedError, hoist_array_constructors
 from .atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from .binding_constants import BindingIndexUnresolvedError, fold_binding_constants
+from .bit_fields import BitFieldUnsupportedError, lower_bit_fields
 from .bit_functions import legalize_bit_functions
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
 from .boolean_reductions import lower_boolean_reductions
@@ -301,6 +302,7 @@ __all__ = [
     "ArrayConstructorUnsupportedError",
     "Binary64MathError",
     "BindingIndexUnresolvedError",
+    "BitFieldUnsupportedError",
     "BlockMatrixOrderError",
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
@@ -539,8 +541,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     Implicit-LOD samples reached from vertex, geometry, tessellation and ray stages take an explicit base level for
     targets that sample implicitly only in fragment shaders, and bias, derivative and LOD-query operations there are
     refused (:mod:`.implicit_lod`).
-    Structs holding samplers,
-    textures or images are flattened into separate resources for SPIR-V, or refused with
+    Structs holding samplers, textures or images are flattened into separate resources for SPIR-V, or refused with
     :class:`OpaqueStructUnsupportedError` (:mod:`.opaque_structs`), and arrays of arrays of resources become
     one-dimensional descriptor arrays (:mod:`.descriptor_arrays`).
     CUDA warp shuffles are then emulated or refused for targets without CUDA warps (:mod:`.warp`), and partitioned
@@ -558,9 +559,9 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     operation the importer kept as a call is then refused with :class:`SpirvOperationUnsupportedError` for every
     target but CrossGL (:mod:`.spirv_instructions`). After the rule intrinsics are lowered, binary64 ``exp``,
     ``exp2``, ``log``, ``log2`` and ``pow`` calls become calls of CrossGL helpers on the targets whose built-ins
-    take binary32 at most (:mod:`.libm_binary64`). Families a target meets for the whole program, such as
-    ``fp_ieee``, are discharged last (:mod:`.program_families`). The AST is
-    rewritten in place. Raises :class:`RuleInexpressibleError` when the target
+    take binary32 at most (:mod:`.libm_binary64`). Bit-field members are packed into unsigned words
+    (:mod:`.bit_fields`). Families a target meets for the whole program, such as ``fp_ieee``, are discharged last
+    (:mod:`.program_families`). The AST is rewritten in place. Raises :class:`RuleInexpressibleError` when the target
     cannot express a rule, :class:`HalfFloatUnsupportedError` for a binary16 construct the target cannot compute
     exactly, :class:`NarrowIntegerUnsupportedError` for a narrow-integer construct it cannot carry, and
     :class:`CudaWarpIntrinsicUnsupportedError` for a CUDA warp intrinsic it cannot compute with CUDA's lanes.
@@ -617,6 +618,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
     lower_uniform_variables(program, report.target)

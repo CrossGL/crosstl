@@ -9,6 +9,7 @@ from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
 from crosstl.translator.refusals import DirectXSourceRefusal
 
 from ...translator.unhandled import UNHANDLED
+from ..bit_field_members import BitFieldRun, declares_bit_fields
 from ..comma_expressions import crossgl_comma_expression
 from ..common_ast import (
     ArrayAccessNode,
@@ -832,10 +833,14 @@ class HLSLToCrossGLConverter(
                     self, "current_template_type_names", ()
                 )
                 self.current_template_type_names = struct_template_type_names(node)
+                bit_fields = self.bit_field_run(node)
                 for member in node.members:
                     if isinstance(member, EnumNode):
                         code += self.generate_enum(member, 2)
                         continue
+                    member_type = self.map_variable_type(member)
+                    for line in bit_fields.before(member, member_type):
+                        code += f"        {line}\n"
                     array_suffix = self.format_array_suffixes(member)
                     attributes = self.format_semantic_and_interpolation_attributes(
                         member, member.semantic
@@ -848,10 +853,14 @@ class HLSLToCrossGLConverter(
                     qualifier_prefix = self.format_precise_qualifier_prefix(member)
                     code += self.format_matrix_layout_attributes(member, 2)
                     code += (
-                        f"        {qualifier_prefix}{self.map_variable_type(member)} "
+                        f"        {qualifier_prefix}{member_type} "
                         f"{self.render_identifier(member.name)}"
-                        f"{array_suffix}{attributes};\n"
+                        f"{array_suffix}{bit_fields.width_suffix(member)}{attributes};\n"
                     )
+                for line in bit_fields.unnamed(
+                    getattr(node, "unnamed_bit_fields", None)
+                ):
+                    code += f"        {line}\n"
                 self.current_template_type_names = previous_template_type_names
                 code += "    }\n"
             elif isinstance(node, PragmaNode):
@@ -932,6 +941,23 @@ class HLSLToCrossGLConverter(
         code += "}\n"
         return code
 
+    def bit_field_run(self, node):
+        """The bit-fields of a structure, laid out as DXC lays them out."""
+        fields = [
+            (member.vtype, getattr(member, "bit_width", None))
+            for member in node.members
+            if not isinstance(member, EnumNode)
+        ]
+        for vtype, width in fields:
+            if width is not None and str(vtype).startswith("min"):
+                raise DirectXSourceRefusal(
+                    f"structure '{node.name}' has a bit-field of type '{vtype}', whose size depends on the "
+                    "device; declare it with a type of a fixed size"
+                )
+        return BitFieldRun(
+            self.map_type, self.generate_expression, splits_on_type_size=True
+        )
+
     def generate_cbuffers(self, ast):
         code = ""
         used_names = self.collect_cbuffer_reserved_names(ast)
@@ -941,6 +967,10 @@ class HLSLToCrossGLConverter(
                     shader_record_layout(node, self.structs_by_name, is_cbuffer=True)
                 cbuffer_name = self.unique_cbuffer_name(node.name, used_names)
                 used_names.add(cbuffer_name)
+                if declares_bit_fields(node):
+                    raise DirectXSourceRefusal(
+                        f"cbuffer '{node.name}' declares a bit-field, which HLSL allows only in a structure"
+                    )
                 attributes = list(getattr(node, "attributes", []) or [])
                 if getattr(node, "is_tbuffer", False):
                     attributes = [AttributeNode("tbuffer")] + attributes

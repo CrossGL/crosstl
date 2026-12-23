@@ -4748,10 +4748,8 @@ def test_generic_prefix_struct_and_bitfield_codegen_from_official_tests_reparse(
     generated_code = generate_code(ast)
 
     assert "struct GenStruct<T>" in generated_code
-    assert "int foo;" in generated_code
-    assert "uint bar;" in generated_code
-    assert "foo : 8" not in generated_code
-    assert "bar : 24" not in generated_code
+    assert "int foo : 8;" in generated_code
+    assert "uint bar : 24;" in generated_code
     cgl_translator.parse(generated_code)
 
 

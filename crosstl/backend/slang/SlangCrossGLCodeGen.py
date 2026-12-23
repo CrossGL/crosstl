@@ -7,6 +7,7 @@ from crosstl.translator.integer_literals import crossgl_legacy_octal
 from crosstl.translator.renames import renamed
 from crosstl.translator.stage_utils import requested_stage_name
 
+from ..bit_field_members import BitFieldRun
 from ..import_refusals import SlangImportRefused
 from ..storage_image_texels import (
     IMAGE_FORMAT_ATTRIBUTES,
@@ -15,6 +16,7 @@ from ..storage_image_texels import (
     texel_attribute_arguments,
 )
 from .float_literals import check_float_literal_range
+from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
 from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
@@ -768,6 +770,7 @@ class SlangToCrossGLConverter(
 
     def generate(self, ast):
         self.raise_for_unsupported_conformance_constructs(ast)
+        refuse_bit_field_initializer_lists(ast)
         exported_functions = [
             exp.item
             for exp in getattr(ast, "exports", [])
@@ -886,9 +889,7 @@ class SlangToCrossGLConverter(
             if isinstance(node, StructNode):
                 self.refuse_struct_subscripts(node)
                 code += f"    struct {self.format_struct_declaration_name(node)} {{\n"
-                for member in node.members:
-                    code += self.matrix_layout_attributes(member, 2)
-                    code += f"        {self.generate_struct_member(node, member)};\n"
+                code += self.generate_struct_members(node, 2)
                 code += self.generate_struct_methods(node)
                 code += "    }\n"
         for node in ast.global_vars:
@@ -1318,8 +1319,7 @@ class SlangToCrossGLConverter(
             if self.is_forward_struct_declaration(item):
                 return ""
             code = f"    struct {self.format_struct_declaration_name(item)} {{\n"
-            for member in item.members:
-                code += f"        {self.generate_struct_member(item, member)};\n"
+            code += self.generate_struct_members(item, 2)
             code += "    }\n"
             return code
         if isinstance(item, (VariableNode, AssignmentNode)):
@@ -1398,9 +1398,7 @@ class SlangToCrossGLConverter(
 
     def generate_glsl_storage_block(self, node):
         code = f"    struct {self.format_struct_declaration_name(node)} {{\n"
-        for member in node.members:
-            code += self.matrix_layout_attributes(member, 2)
-            code += f"        {self.generate_struct_member(node, member)};\n"
+        code += self.generate_struct_members(node, 2)
         code += "    }\n"
         for instance in getattr(node, "instances", []) or []:
             code += f"    {self.generate_variable_declaration(instance)};\n"
@@ -1880,9 +1878,7 @@ class SlangToCrossGLConverter(
             )
         pad = "    " * indent
         code = f"{pad}struct {self.format_struct_declaration_name(node)} {{\n"
-        for member in node.members:
-            code += self.matrix_layout_attributes(member, indent + 1)
-            code += f"{pad}    {self.generate_struct_member(node, member)};\n"
+        code += self.generate_struct_members(node, indent + 1)
         # The semicolon keeps a following statement from reading as a declarator.
         return code + f"{pad}}};\n"
 
@@ -2266,6 +2262,25 @@ class SlangToCrossGLConverter(
         }
         return "const" in qualifiers and "static" not in qualifiers
 
+    def generate_struct_members(self, node, indent):
+        """The member lines of a structure, its bit-fields laid out as slangc lays them out."""
+        pad = "    " * indent
+        bit_fields = BitFieldRun(
+            self.map_type, self.generate_expression, splits_on_type_size=False
+        )
+        code = ""
+        for member in node.members:
+            width = getattr(member, "bit_width", None)
+            for line in bit_fields.before(member, self.map_type(member.vtype)):
+                code += f"{pad}{line}\n"
+            if width is not None and self.generate_expression(width) == "0":
+                # Slang names the bit-field of width 0 that ends a storage unit.
+                code += f"{pad}{self.map_type(member.vtype)} : 0;\n"
+                continue
+            code += self.matrix_layout_attributes(member, indent)
+            code += f"{pad}{self.generate_struct_member(node, member)};\n"
+        return code
+
     def generate_struct_member(self, struct_node, member):
         qualifiers = self.format_struct_member_qualifiers(member)
         if qualifiers:
@@ -2276,6 +2291,8 @@ class SlangToCrossGLConverter(
             f"{self.format_array_suffixes(member)}"
             f"{self.format_member_offset(member)}"
         )
+        if getattr(member, "bit_width", None) is not None:
+            declaration += f" : {self.generate_expression(member.bit_width)}"
         if getattr(member, "value", None) is not None:
             declaration += f" = {self.generate_expression(member.value)}"
         stage = "vertex" if struct_node.name in self.vertex_input_structs else None
