@@ -832,7 +832,9 @@ def test_vulkan_shader_examples_compute_atomic_const_generics_codegen():
     assert "void main(uvec3 global_id @ gl_GlobalInvocationID" in result
     assert "UBOOut ubo_out @ set(0) @ binding(3)" in result
     assert "int lod_count[6];" in result
+    # A relaxed device-scope OpAtomicIAdd is CrossGL's atomicAdd.
     assert "atomicAdd(ubo_out.lod_count[uint(lod_level)], 1);" in result
+    assert "atomic_i_add" not in result.split("compute main_cs", 1)[1]
 
 
 def test_vulkan_shader_examples_emboss_2d_compute_image_macro_codegen():
@@ -1399,7 +1401,13 @@ def test_vulkan_shader_examples_oit_block_scoped_use_codegen():
         #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] geometry_sbo: &mut GeometrySbo,
         #[spirv(descriptor_set = 0, binding = 2)] head_index_image: &Image2d,
     ) {
-        let node_idx = unsafe { atomic_i_add(&mut geometry_sbo.count, 1) };
+        let node_idx = unsafe {
+            atomic_i_add::<
+                _,
+                { spirv_std::memory::Scope::Device as u32 },
+                { spirv_std::memory::Semantics::NONE.bits() },
+            >(&mut geometry_sbo.count, 1)
+        };
         if node_idx < geometry_sbo.max_node_count {
             let coord = IVec2::new(frag_coord.x as i32, frag_coord.y as i32);
             let prev_head_idx = unsafe {
@@ -1419,6 +1427,7 @@ def test_vulkan_shader_examples_oit_block_scoped_use_codegen():
     assert "// use spirv_std::arch::atomic_exchange" in result
     assert "current = imageLoad(head_index_image, coord).x;" in result
     assert "prev_head_idx = current;" in result
+    assert "atomicAdd(geometry_sbo.count, 1)" in result
 
 
 def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletests():

@@ -532,6 +532,11 @@ class RustValueTypeMixin:
         raw_function_name = self.function_call_name(expression.name)
         if raw_function_name is None:
             return None
+        arch_return_type = self.infer_spirv_arch_return_type(
+            raw_function_name, expression.args
+        )
+        if arch_return_type is not None:
+            return arch_return_type
         builtin_return_type = self.infer_builtin_function_return_type(
             raw_function_name,
             expression.args,
