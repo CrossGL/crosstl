@@ -61,6 +61,10 @@ argument (:func:`mantissas`). rust-gpu sets the overflow flag of a signed add or
 saturate where the sum is exact. Where a Rust native probe calls one of them, a translated word also matches when it
 is the exact saturated sum or difference (:func:`saturations`). Any other word still differs.
 
+The two probes of a translation matrix cell come from different compilers, which may compute a function that need not
+round correctly, such as ``normalize``, in other steps, and may lose the sign of a zero. Vulkan allows both, so a cell's
+floats match within a few rounding errors there (:func:`rounding`).
+
 A cell of the translation matrix (:mod:`.pairs`) translates a native probe in one language into another. The two run
 on the same runtime only as SPIR-V (:func:`runs_pair`): each through its own language's reference compiler, as DXC
 for HLSL and glslang for GLSL, on the Vulkan runtime. A translation out of Metal, CUDA, HIP, OpenCL C or Mojo has no
@@ -148,6 +152,20 @@ _UNREPEATABLE = re.compile(r"\b(OpReadClockKHR|OpTypeRayQueryKHR)\b")
 _UNREPEATABLE_HLSL = re.compile(r"\bRayQuery\s*<")
 # The SPIR-V remainder whose precision Vulkan inherits from x - y * trunc(x / y).
 _INEXACT_REMAINDER = re.compile(r"\bOpFRem\b")
+# The SPIR-V instructions Vulkan does not ask to round correctly: products of vectors and matrices, which inherit the
+# errors of their additions and multiplications, and functions a driver approximates. One compiler may keep the
+# instruction where the other, or CrossTL, expands it, and the two round differently.
+_INEXACT = re.compile(
+    r"\b(?:OpDot|OpVectorTimesMatrix|OpMatrixTimesVector|OpMatrixTimesMatrix)\b|\bOpExtInst\s+%\S+\s+%\S+\s+"
+    r"(?:Length|Distance|Cross|Normalize|FaceForward|Reflect|Refract|Determinant|MatrixInverse|Sin|Cos|Tan|Asin|Acos"
+    r"|Atan|Atan2|Sinh|Cosh|Tanh|Asinh|Acosh|Atanh|Pow|Exp|Log|Exp2|Log2|Sqrt|InverseSqrt)\b"
+)
+# How far apart two such results may be: 2^-20 of the larger, and of 64 at least, the largest product of two
+# four-component vectors whose components are inputs, which are smaller than 4. That is 16 rounding errors.
+_ROUNDING = 2.0**-20
+_LARGEST_DOT = 64.0
+# The word the harness fills an output buffer with, which a probe that does not write there leaves.
+_UNWRITTEN = 0xA5A5A5A5
 # The HLSL calls DXC lowers to DXIL as another value than the function's definition: an inexact remainder, and a
 # mantissa without the argument's sign.
 _DXIL_REMAINDER = re.compile(r"\bfmod\s*\(")
@@ -224,10 +242,9 @@ def input_buffers(source: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(_INPUT.findall(source)))
 
 
-def _spirv_inputs(assembly: str) -> tuple[str, ...]:
-    """The inputs of a SPIR-V module: the variables it binds to a block of one runtime array, in binding order and
-    without the last one, the output. Each is named for the array's scalar type as :func:`inputs` fills it, or for
-    the instruction that declares any other element type."""
+def _spirv_buffers(assembly: str) -> tuple[dict, list[str]]:
+    """The definitions of a SPIR-V module, each identifier's opcode and operands, and the element types of the
+    variables it binds to a block of one runtime array, in binding order."""
     defined = {}
     for line in assembly.splitlines():
         found = lowering.DEFINITION.match(line)
@@ -243,11 +260,28 @@ def _spirv_inputs(assembly: str) -> tuple[str, ...]:
         block = operand(operand(variable, "OpVariable", 0), "OpTypePointer", -1)
         op, members = defined.get(block, ("", []))
         array = members[0] if op == "OpTypeStruct" and len(members) == 1 else ""
-        scalar = operand(array, "OpTypeRuntimeArray", 0)
-        if scalar in defined:
-            kind = " ".join((defined[scalar][0], *defined[scalar][1]))
-            buffers.append((int(slot), _SCALAR_INPUTS.get(kind, kind)))
-    return tuple(name for _, name in sorted(buffers)[:-1])
+        element = operand(array, "OpTypeRuntimeArray", 0)
+        if element in defined:
+            buffers.append((int(slot), element))
+    return defined, [element for _, element in sorted(buffers)]
+
+
+def _spirv_inputs(assembly: str) -> tuple[str, ...]:
+    """The inputs of a SPIR-V module: its buffers without the last one, the output. Each is named for the array's scalar
+    type as :func:`inputs` fills it, or for the instruction that declares any other element type.
+    """
+    defined, buffers = _spirv_buffers(assembly)
+    kinds = [" ".join((defined[e][0], *defined[e][1])) for e in buffers[:-1]]
+    return tuple(_SCALAR_INPUTS.get(kind, kind) for kind in kinds)
+
+
+def _writes_floats(assembly: str) -> bool:
+    """Whether the output buffer of a SPIR-V module holds nothing but 32-bit floats, alone or in vectors or matrices."""
+    defined, buffers = _spirv_buffers(assembly)
+    op, words = defined[buffers[-1]] if buffers else ("", [])
+    while op in ("OpTypeVector", "OpTypeMatrix", "OpTypeArray"):
+        op, words = defined.get(words[0], ("", []))
+    return (op, words) == ("OpTypeFloat", ["32"])
 
 
 def executable(result: Result) -> bool:
@@ -500,12 +534,27 @@ def exact_words(feature: Feature, runs_as: str, native: str):
     return None
 
 
-def difference(native, translated, exact=None) -> str:
+def rounding(texts: list[str]) -> float | None:
+    """How far apart a matrix cell's two modules ``texts``, as SPIR-V assembly, may round a float, for
+    :func:`difference`, or ``None`` when they must write the same words.
+
+    The two come from different compilers, which one row's probes do not. Without ``SignedZeroInfNanPreserve``, which
+    no probe asks for, Vulkan lets a driver drop the sign of a zero, and lavapipe does so for ``x * 0.0`` where it sees
+    the constant, which depends on whether the compiler unrolled a loop. Where either module holds an instruction that
+    need not round correctly (:data:`_INEXACT`), the other may compute its result in other steps.
+    """
+    if not _writes_floats(texts[0]):
+        return None
+    return _ROUNDING if any(_INEXACT.search(text) for text in texts) else 0.0
+
+
+def difference(native, translated, exact=None, within: float | None = None) -> str:
     """How the output words ``translated`` differ from ``native``, or an empty string when they match.
 
     Two words that are both NaN as 32-bit floats match, whatever their payload. ``exact``, when given, holds the words
     the exact result writes at the start of the output (:func:`exact_words`); a translated word there also matches
-    when it is the exact one.
+    when it is the exact one. ``within``, when given, is the relative distance of :func:`rounding` at which two floats
+    still match; 0 lets only zeros of either sign match.
     """
     import numpy as np
 
@@ -516,6 +565,11 @@ def difference(native, translated, exact=None) -> str:
         written = translated[:count]
         nan = np.isnan(written.view(np.float32)) & np.isnan(exact.view(np.float32))
         differ[:count] &= (written != exact) & ~nan
+    if within is not None:
+        wide = [np.where(np.isfinite(f), f, np.nan).astype(np.float64) for f in floats]
+        largest = np.fmax(np.fmax(np.abs(wide[0]), np.abs(wide[1])), _LARGEST_DOT)
+        near = np.abs(wide[0] - wide[1]) <= within * largest
+        differ &= ~near | (native == _UNWRITTEN) | (translated == _UNWRITTEN)
     if not differ.any():
         return ""
     word = int(np.argmax(differ))
@@ -602,17 +656,18 @@ def _execute(
     via_spirv: bool,
 ):
     """Run one chunk of results, as SPIR-V when ``via_spirv``; return ``{index: (native record, translated record,
-    outputs, lowered, rebound, via_spirv, exact)}`` and ``{index: reason}`` for the results it does not run.
+    outputs, lowered, rebound, via_spirv, exact, within)}`` and ``{index: reason}`` for the results it does not run.
 
     ``lowered`` says whether the runtime compiles the translation at a lower language version than it declares,
     ``rebound`` is :func:`rebinding`'s objection to the translation's resources, and ``exact`` holds the words of an
-    exact result where the native probe's compiler computes another (:func:`exact_words`), or ``None``.
+    exact result where the native probe's compiler computes another (:func:`exact_words`), or ``None``. ``within`` is
+    how far apart the two may round (:func:`rounding`).
     """
     from tests.conformance import runner
 
     runs_as = "spirv" if via_spirv else language
     suffix, cases, outputs, lowered = SUFFIXES[runs_as], [], {}, set()
-    rebound, exact, skipped = {}, {}, {}
+    rebound, exact, within, skipped = {}, {}, {}, {}
     # Each case's Vulkan environment, by the case's identity.
     environments = {}
     for index, result in chunk:
@@ -663,6 +718,7 @@ def _execute(
             skipped[index] = "it reads a ray query, which no second run repeats"
             continue
         exact[index] = exact_words(result.feature, runs_as, texts[0])
+        within[index] = rounding(texts) if _cell(result) else None
         paths = []
         for role, text in zip(("native", "translated"), texts):
             path = root / "sources" / f"{index:05d}-{role}{suffix}"
@@ -717,6 +773,7 @@ def _execute(
             rebound.get(index, ""),
             via_spirv,
             exact.get(index),
+            within.get(index),
         )
         for index, roles in found.items()
     }, skipped | {
@@ -735,6 +792,7 @@ def _judge(
     rebound: str,
     via_spirv: bool,
     exact,
+    within: float | None,
     index: int,
 ) -> Result:
     """``result`` with the verdict of its run, or with the reason the run gave none in ``unrun``."""
@@ -777,7 +835,10 @@ def _judge(
     if translated["outcome"] != "preserved":
         return replace(result, unrun=_unran("the translation", translated))
     found = difference(
-        outputs[f"{index:05d}-native"], outputs[f"{index:05d}-translated"], exact
+        outputs[f"{index:05d}-native"],
+        outputs[f"{index:05d}-translated"],
+        exact,
+        within,
     )
     if found:
         first, _, rest = found.partition("\n")

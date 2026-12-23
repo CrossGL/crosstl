@@ -269,7 +269,7 @@ def test_a_diverging_cell_names_both_compilers():
         "00000-translated": np.array([1, 3], dtype=np.uint32),
     }
     judged = execution._judge(
-        result, native, dict(native), outputs, False, "", True, None, 0
+        result, native, dict(native), outputs, False, "", True, None, None, 0
     )
     assert judged.outcome == "wrong"
     assert judged.detail.startswith(

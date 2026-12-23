@@ -32,7 +32,7 @@ def judged(result, words=(1, 3), rebound=""):
         "00000-translated": np.array(words, dtype=np.uint32),
     }
     return execution._judge(
-        result, PRESERVED, dict(PRESERVED), outputs, False, rebound, True, None, 0
+        result, PRESERVED, dict(PRESERVED), outputs, False, rebound, True, None, None, 0
     )
 
 
