@@ -11,6 +11,8 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.hub_types import arithmetic_result
+from ..semantics.hub_types import type_from_name as hub_type_from_name
 from .image_access_contracts import numeric_expression_component_count
 from .operator_spellings import c_family_operator_spelling
 
@@ -471,6 +473,9 @@ class SlangValueTypesMixin:
         )
         if matrix_type is not None:
             return matrix_type
+        wide_type = self.wide_integer_result_type(expr.op, left_type, right_type)
+        if wide_type is not None:
+            return wide_type
         if self.is_vector_value_type(left_type):
             return left_type
         if self.is_vector_value_type(right_type):
@@ -478,6 +483,21 @@ class SlangValueTypesMixin:
         if left_type == "float" or right_type == "float":
             return "float"
         return left_type or right_type
+
+    def wide_integer_result_type(self, operator, left_type, right_type):
+        """The type of an operation on integers of which one has 64 bits, or ``None`` for other operands."""
+        left, right = (
+            hub_type_from_name(self.type_name_string(name) or "")
+            for name in (left_type, right_type)
+        )
+        if operator in {"<<", ">>"}:
+            result = left
+        else:
+            result = arithmetic_result(left, right)
+        if result is None or result.kind == "f" or result.bits != 64:
+            return None
+        lanes = "" if result.lanes == 1 else result.lanes
+        return f"{'int64_t' if result.kind == 'i' else 'uint64_t'}{lanes}"
 
     def comparison_expression_result_type(self, left_type, right_type):
         left_info = self.vector_value_info(left_type)

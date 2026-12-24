@@ -29,6 +29,7 @@ from ..ast import (
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.hub_types import type_from_name as hub_type_from_name
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
@@ -1617,44 +1618,7 @@ class SlangCodeGen(
                 return structured_result_type
             if isinstance(func_name, str) and func_name in self.user_struct_names:
                 return func_name
-            if isinstance(func_name, str) and func_name in {
-                "float",
-                "half",
-                "half2",
-                "half3",
-                "half4",
-                "f16vec2",
-                "f16vec3",
-                "f16vec4",
-                "double",
-                "int",
-                "uint",
-                "bool",
-                "vec2",
-                "vec3",
-                "vec4",
-                "ivec2",
-                "ivec3",
-                "ivec4",
-                "uvec2",
-                "uvec3",
-                "uvec4",
-                "bvec2",
-                "bvec3",
-                "bvec4",
-                "float2",
-                "float3",
-                "float4",
-                "int2",
-                "int3",
-                "int4",
-                "uint2",
-                "uint3",
-                "uint4",
-                "bool2",
-                "bool3",
-                "bool4",
-            }:
+            if isinstance(func_name, str) and hub_type_from_name(func_name) is not None:
                 return str(func_name)
             if isinstance(func_name, str) and self.matrix_value_info(func_name):
                 return str(func_name)
