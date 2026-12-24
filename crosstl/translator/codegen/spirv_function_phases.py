@@ -9,6 +9,7 @@ from .spirv_entry_bindings import reserve_entry_buffer_bindings
 from .spirv_fragment_interlock import begin_entry_interlock
 from .spirv_function_parameters import SpirvFunctionParameterContext
 from .spirv_mesh_builtins import glsl_mesh_builtin_output_infos
+from .spirv_written_parameters import store_written_value_parameters
 
 
 class SpirvFunctionPhaseMixin:
@@ -164,10 +165,11 @@ class SpirvFunctionPhaseMixin:
 
     def declare_spirv_function_parameters(
         self,
+        function_node,
         entry_point_uses_void_signature,
         signature,
     ):
-        """Declare the runtime parameters of a function that keeps its signature, open its entry block, and copy by-value array parameters into function storage."""
+        """Declare the runtime parameters of a function that keeps its signature, open its entry block, and copy by-value array parameters and the by-value parameters the body writes into function storage."""
         for i, (param, param_type, param_value_type) in enumerate(
             signature.runtime_parameters
         ):
@@ -207,6 +209,16 @@ class SpirvFunctionPhaseMixin:
                 )
                 if local_copy is not None:
                     self.local_variables[param_name] = local_copy
+            store_written_value_parameters(
+                self,
+                function_node,
+                [
+                    getattr(param, "name", f"param{i}")
+                    for i, (param, _type, _value_type) in enumerate(
+                        signature.runtime_parameters
+                    )
+                ],
+            )
 
     def bind_spirv_function_interface(
         self,

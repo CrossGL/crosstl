@@ -5,10 +5,10 @@
       "generated": {
         "column": 1,
         "endColumn": 1,
-        "endLine": 192,
-        "endOffset": 4235,
+        "endLine": 198,
+        "endOffset": 4387,
         "file": "crosstl-out/vulkan/lib.spvasm",
-        "length": 4235,
+        "length": 4387,
         "line": 1,
         "offset": 0
       },

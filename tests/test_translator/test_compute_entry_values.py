@@ -7,7 +7,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import ComputeEntryValueNameError
 from tools.coverage import validators
 
 KERNEL = """
@@ -145,10 +144,12 @@ def test_a_written_value_becomes_a_local_copy(tmp_path, backend):
         assert re.search(r"OpName %count_value \"count_value\"", code)
 
 
-def test_a_value_named_like_a_global_is_refused(tmp_path):
+def test_a_value_named_like_a_global_is_renamed(tmp_path):
     source = _kernel(globals="const int n = 4;")
-    with pytest.raises(ComputeEntryValueNameError, match="passes n by value"):
-        _translate(tmp_path, source, "directx")
+    code = _translate(tmp_path, source, "directx")
+    assert "static const int n = 4;" in code
+    assert "scale_n;" in code
+    assert "< scale_n" in code
 
 
 def test_glsl_keeps_its_own_value_blocks(tmp_path):

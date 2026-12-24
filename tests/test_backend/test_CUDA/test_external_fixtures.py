@@ -1783,7 +1783,7 @@ def test_cuda_programming_guide_scoped_atomics_codegen_reparse():
     assert "/*" not in crossgl
     assert "atomicAdd_system(g_odata[0], 10)" in crossgl
     assert "atomicMax(g_odata[gl_LocalInvocationID.x], old)" in crossgl
-    assert "atomicCAS_system(flags, 0u, 1u)" in crossgl
+    assert "atomicCAS_system(flags[0], 0u, 1u)" in crossgl
     assert "atomicMax_block(" not in crossgl
     assert_crossgl_reparse(crossgl)
 
