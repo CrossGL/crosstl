@@ -34,7 +34,10 @@ _SQUARE_MATRIX = re.compile(r"mat([234])(?:x\1)?")
 def builtin_result(name, scope, arguments):
     """The type of the built-in call ``name(arguments)``, or ``None`` when this table does not have it."""
     from .hub_types import BOOL, FLOAT32, UINT32
+    from .wide_bit_casts import WIDE_BIT_CASTS
 
+    if name in WIDE_BIT_CASTS:
+        return WIDE_BIT_CASTS[name][1]
     if name in _PACKS:
         return UINT32
     if name in _UNPACKED_LANES:

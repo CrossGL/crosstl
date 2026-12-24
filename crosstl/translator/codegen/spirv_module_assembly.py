@@ -36,6 +36,7 @@ from .spirv_compute_derivative_groups import (
 from .spirv_conservative_depth import depth_layout_execution_modes
 from .spirv_dead_types import drop_unused_runtime_array_structs
 from .spirv_device_memory import physical_memory_model
+from .spirv_empty_structs import fill_empty_structs
 from .spirv_entry_interfaces import complete_entry_point_interfaces
 from .spirv_entry_resources import scope_spirv_entry_resources
 from .spirv_entry_workgroup_sizes import emit_entry_local_size_id
@@ -287,6 +288,7 @@ class SpirvModuleAssemblyMixin:
             return result
 
         body = self.ordered_function_body_lines(body)
+        declarations, body = fill_empty_structs(declarations, body)
         debug_names, annotations, declarations = drop_unused_runtime_array_structs(
             debug_names,
             annotations,

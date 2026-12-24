@@ -24,6 +24,7 @@ from .slang_type_names import (
     substitute,
     type_identifier,
     unify,
+    vector_parts,
 )
 from .SlangAst import (
     AssignmentNode,
@@ -35,6 +36,25 @@ from .SlangAst import (
 __all__ = ["GenericCopies"]
 
 _MAX_COPIES = 256
+
+
+_FLOATS = frozenset({"double", "float", "float16_t", "float32_t", "float64_t", "half"})
+_SIGNED = frozenset({"int", "int8_t", "int16_t", "int32_t", "int64_t", "intptr_t"})
+_UNSIGNED = frozenset({f"u{name}" for name in _SIGNED})
+_INTEGERS = _SIGNED | _UNSIGNED
+# The scalars that conform to each interface of Slang's core module; their vectors do as well.
+_BUILTIN_INTERFACES = {
+    "IArithmetic": _INTEGERS | _FLOATS,
+    "IComparable": _INTEGERS | _FLOATS,
+    "IFloat": _FLOATS,
+    "IInteger": _INTEGERS,
+    "ILogical": _INTEGERS | {"bool"},
+    "__BuiltinArithmeticType": _INTEGERS | _FLOATS,
+    "__BuiltinFloatingPointType": _FLOATS,
+    "__BuiltinIntegerType": _INTEGERS,
+    "__BuiltinLogicalType": _INTEGERS | {"bool"},
+    "__BuiltinSignedArithmeticType": _SIGNED | _FLOATS,
+}
 
 
 class GenericCopies:
@@ -171,9 +191,31 @@ class GenericCopies:
         made.generic_parameters = None
         made.generic_parameters_from_prefix = False
         made.generic_constraints = []
+        made.methods = [
+            method for method in made.methods if self.copy_has_method(method)
+        ]
         self.structs[name] = made
         self.write_struct(made)
         return name
+
+    def copy_has_method(self, method):
+        """Whether a copy of a structure has the method, which an extension may give to some types alone."""
+        return all(
+            self.satisfies(str(item.parameter), str(item.constraint_type))
+            for item in getattr(method, "requirements", None) or []
+        )
+
+    def satisfies(self, name, bound):
+        """Whether the concrete type ``name`` conforms to ``bound``, an interface of the program or of Slang."""
+        bound = split_generic(bound)[0]
+        struct = self.struct_of(name)
+        if struct is not None:
+            return self.conforms(getattr(struct, "conformances", None) or [], bound)
+        scalars = _BUILTIN_INTERFACES.get(bound)
+        if scalars is None:
+            raise ObjectProblem(f"the constraint '{name} : {bound}' of an extension")
+        parts = vector_parts(name)
+        return (parts[0] if parts else name) in scalars
 
     def substituted(self, node, values):
         """A copy of ``node`` with the generic parameters in ``values`` replaced."""

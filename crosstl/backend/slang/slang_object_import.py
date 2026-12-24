@@ -63,6 +63,7 @@ from .SlangAst import (
     CastNode,
     FunctionCallNode,
     FunctionNode,
+    GenericConstraintNode,
     InitializerListNode,
     MemberAccessNode,
     MethodCallNode,
@@ -354,8 +355,22 @@ class _Importer(
                 own = [item.name for item in generic_parameters_of(extension)]
                 if generic is not None and own == arguments:
                     names = [item.name for item in generic_parameters_of(generic)]
+                    bounds = [
+                        GenericConstraintNode(item.name, bound)
+                        for item in generic_parameters_of(extension)
+                        for bound in item.bounds
+                    ]
+                    extension.generic_constraints = [
+                        *(getattr(extension, "generic_constraints", None) or []),
+                        *bounds,
+                    ]
                     extension = self.substituted(extension, dict(zip(own, names)))
                     struct = generic
+                    for method in extension.methods or []:
+                        # Which copies of the structure have the method (``instance``).
+                        method.requirements = copy.deepcopy(
+                            extension.generic_constraints
+                        )
             if struct is not None:
                 struct.methods.extend(extension.methods or [])
                 struct.members.extend(getattr(extension, "members", None) or [])

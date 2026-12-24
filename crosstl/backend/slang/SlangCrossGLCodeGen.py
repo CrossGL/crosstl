@@ -45,6 +45,7 @@ from .slang_rasterizer_ordered_import import (
     is_rasterizer_ordered_declaration,
 )
 from .slang_select_import import (
+    converted_select_arms,
     renamed_user_select,
     select_call_is_builtin,
     user_select_signatures,
@@ -78,6 +79,7 @@ from .slang_texture_import import (
     status_texel_declarations,
     texel_subscript,
 )
+from .slang_type_names import sized_vector_names
 from .slang_value_casts import crossgl_slang_cast_call, is_slang_marker_statement
 from .slang_wave_import import crossgl_slang_wave_call
 from .SlangAst import *
@@ -2849,7 +2851,9 @@ class SlangToCrossGLConverter(
                 )
             ):
                 # Slang select(cond, t, f) is HLSL's; CrossGL select(f, t, cond) is MSL's.
-                condition, true_value, false_value = rendered_args
+                condition, true_value, false_value = converted_select_arms(
+                    self, expr.args, rendered_args
+                )
                 return f"select({false_value}, {true_value}, {condition})"
             if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
                 for import_call in (
@@ -3087,6 +3091,7 @@ class SlangToCrossGLConverter(
             matrix_type = self.map_slang_matrix_type(slang_type)
             if matrix_type:
                 return f"{matrix_type}{pointer_suffix}"
+            slang_type = sized_vector_names(slang_type)
             generic_vector_or_matrix = self.map_generic_vector_or_matrix_type(
                 slang_type
             )
@@ -3762,7 +3767,11 @@ class SlangToCrossGLConverter(
         if isinstance(expr, VariableNode):
             if expr.vtype:
                 return expr.vtype
-            return self.lookup_variable_type(expr.name)
+            declared = self.lookup_variable_type(expr.name)
+            if declared is None:
+                member = self.matrix_cbuffer_member_types.get(expr.name)
+                return member[0] if member is not None else None
+            return declared
         if isinstance(expr, ArrayAccessNode):
             return self.expression_type(expr.array)
         if isinstance(expr, MemberAccessNode):

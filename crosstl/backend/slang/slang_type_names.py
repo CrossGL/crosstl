@@ -15,6 +15,7 @@ __all__ = [
     "array_length",
     "evaluated",
     "literal_type",
+    "sized_vector_names",
     "split_generic",
     "strip_array",
     "substitute",
@@ -109,6 +110,16 @@ def vector_parts(name) -> tuple[str, str] | None:
     if generic == "vector" and arguments and len(arguments) == 2:
         return arguments[0], arguments[1]
     return None
+
+
+_GENERIC_VECTOR = re.compile(
+    r"\bvector<\s*(bool|half|float|double|int|uint|(?:u?int|float)(?:8|16|32|64)_t)\s*,\s*([2-4])\s*>"
+)
+
+
+def sized_vector_names(name) -> str:
+    """``name`` with ``float3`` for ``vector<float, 3>``, as in ``StructuredBuffer<vector<float, 3>>``."""
+    return _GENERIC_VECTOR.sub(r"\1\2", str(name))
 
 
 def literal_type(text) -> str | None:

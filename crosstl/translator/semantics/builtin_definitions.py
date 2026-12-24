@@ -47,6 +47,7 @@ from .integer_types import replace_call
 from .metal_packed_colors import METAL_PACKS, metal_pack_definition
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
+from .wide_bit_casts import WIDE_BIT_CASTS
 
 __all__ = ["BuiltinDefinitionError", "MISSING", "PREFIX", "define_builtin_functions"]
 
@@ -99,6 +100,8 @@ MISSING = {
 for _target in MISSING:
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
+    if _target != "opengl":
+        MISSING[_target] |= WIDE_BIT_CASTS.keys()
 # The WGSL generator writes these itself, the sign bit as a test of one bit.
 MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
@@ -415,7 +418,7 @@ _VECTOR_SPELLINGS = {
 }
 
 
-def _spelling(value):
+def value_spelling(value):
     key = (value.kind, value.bits)
     if value.lanes == 1:
         return _SCALAR_SPELLINGS[key]
@@ -447,7 +450,7 @@ def _component_definitions(name, value):
     _kinds, result, parameters, body = _COMPONENTS[name]
     prefix = _WRITING_PREFIX if "out " in parameters else PREFIX
     helper = f"{prefix}{name.replace('.', '_')}_{value.kind}{value.bits}"
-    scalar = _spelling(value.scalar)
+    scalar = value_spelling(value.scalar)
     if name == "findMSB":
         folded = "uint(x < 0 ? ~x : x)" if value.kind == "i" else "x"
         body = body.replace("$FOLDED", folded)
@@ -466,7 +469,7 @@ def _component_definitions(name, value):
     def spelled(letter, lanes):
         if letter == "void":
             return "void"
-        return _spelling(_letter_type(letter, value, lanes))
+        return value_spelling(_letter_type(letter, value, lanes))
 
     def signature(function, lanes):
         listed = ", ".join(
@@ -531,7 +534,7 @@ _GEOMETRIC = {
 def _geometric(name, value):
     """``distance``, ``faceforward`` and MSL's squared lengths, which take whole vectors."""
     helper = f"{PREFIX}{name}_{value.kind}{value.bits}_v{value.lanes}"
-    vector, scalar = _spelling(value), _spelling(value.scalar)
+    vector, scalar = value_spelling(value), value_spelling(value.scalar)
     if name.endswith("_squared"):
         two = name == "distance_squared"
         parameters = f"{vector} a, {vector} b" if two else f"{vector} a"
@@ -563,7 +566,7 @@ def _outer_product(column, row):
     columns = ", ".join(f"c * r.{lane}" for lane in _LANES[: row.lanes])
     return helper, {
         helper: (
-            f"{shape} {helper}({_spelling(column)} c, {_spelling(row)} r) {{\n"
+            f"{shape} {helper}({value_spelling(column)} c, {value_spelling(row)} r) {{\n"
             f"    return {shape}({columns});\n}}"
         )
     }
@@ -620,6 +623,15 @@ class _Calls(ScopedWalker):
             return
         if name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
+        elif name in WIDE_BIT_CASTS:
+            operand, result, spelling, parameter, body = WIDE_BIT_CASTS[name]
+            if len(types) == 1 and types[0].lanes == operand.lanes:
+                if types != [operand]:
+                    # ``doubleBitsToInt64(2.5)`` takes the operand as a double.
+                    arguments = [call(parameter.split()[0], arguments)]
+                helper = PREFIX + name
+                text = f"{spelling} {helper}({parameter}) {{\n    {body}\n}}"
+                self._write(node, (helper, {helper: text}), arguments, result)
         elif name in METAL_PACKS:
             self._write_metal_pack(node, name, arguments, types)
         elif name in _GEOMETRIC:
@@ -712,7 +724,7 @@ class _Calls(ScopedWalker):
             if value != wanted:
                 if is_out or value.lanes not in (1, wanted.lanes):
                     return
-                argument = call(_spelling(wanted), [argument])
+                argument = call(value_spelling(wanted), [argument])
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
         self._write(

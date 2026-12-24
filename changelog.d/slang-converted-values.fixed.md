@@ -1,0 +1,1 @@
+Slang input converts an argument of an `out` or `inout` parameter both ways (`uint c; next(c);` with `inout int`), joins the two values of `select(c, 1, 2.5)`, reads `bit_cast` between `double` and 64-bit integers and between `half` and 16-bit ones, and gives a generic structure the methods of an extension only where the extension's constraint holds.
