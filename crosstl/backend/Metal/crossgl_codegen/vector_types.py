@@ -501,6 +501,9 @@ class MetalVectorTypeMixin:
         return {
             "root": root,
             "container_type": container_type,
+            "layout": self.metal_buffer_element_layout(
+                container_source_type, "a buffer whose vector component is selected"
+            ),
             "root_index_type": root_index_type,
             "path": tuple(descriptor_path),
             "path_index_expressions": path_index_expressions,
@@ -554,6 +557,7 @@ class MetalVectorTypeMixin:
             "right_type": right_type,
             "computation_type": computation_type,
             "container_type": access["container_type"],
+            "layout": access["layout"],
             "root_index_type": access["root_index_type"],
             "path": access["path"],
         }
@@ -676,8 +680,10 @@ class MetalVectorTypeMixin:
             operation = descriptor["operation"]
             has_right = self.small_vector_index_operation_has_right(operation)
             right_name = "selected" if operation == "set" else "right"
+            layout = descriptor["layout"]
             parameters = [
-                f"device {descriptor['container_type']}* data",
+                (f"@buffer_layout({layout}) " if layout else "")
+                + f"device {descriptor['container_type']}* data",
                 f"{descriptor['root_index_type']} element_index",
             ]
             value_path = "value"

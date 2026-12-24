@@ -1,7 +1,8 @@
-"""``narrow_buffer_layout="source"``: storage buffers keep the source's 8- and 16-bit values in GLSL output.
+"""``narrow_buffer_layout="source"``: storage buffers keep the source's 8- and 16-bit values in GLSL and HLSL output.
 
-GLSL output widens ``uchar``, ``short`` and ``half`` to 32 bits by default, so a struct of 8 bytes is read as one of
-16. With the setting the output reads the source program's bytes. The kernels run on Mesa's Vulkan driver, on bytes that numpy lays out by the C rules.
+GLSL output widens ``uchar``, ``short`` and ``half`` to 32 bits by default and HLSL output ``uchar``, so a struct of 8
+bytes is read as a longer one. With the setting the output reads the source program's bytes. The kernels run on Mesa's
+Vulkan driver, on bytes that numpy lays out by the C rules.
 """
 
 import re
@@ -14,6 +15,7 @@ import pytest
 import crosstl
 from crosstl._crosstl import main
 from crosstl.project import ProjectConfig, translate_project
+from crosstl.project.directx_toolchain import dxc_compiler_arguments_for_source
 from crosstl.translator.semantics.narrow_storage import NarrowBufferLayoutError
 from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
@@ -53,23 +55,49 @@ def _translate(tmp_path, source, suffix, backend="opengl", layout="source"):
     )
 
 
-def _spirv(tmp_path, code):
-    glslang = shutil.which("glslangValidator")
-    if glslang is None:
-        pytest.skip("glslangValidator is not installed")
-    source, binary = tmp_path / "out.comp", tmp_path / "out.spv"
+@pytest.fixture(params=["opengl", "directx"])
+def backend(request):
+    return request.param
+
+
+def _tool(name):
+    tool = shutil.which(name)
+    if tool is None:
+        pytest.skip(f"{name} is not installed")
+    return tool
+
+
+def _compile(command):
+    built = subprocess.run(command, capture_output=True, text=True)
+    assert built.returncode == 0, built.stdout + built.stderr
+
+
+def _spirv(tmp_path, code, backend):
+    binary = tmp_path / "out.spv"
+    if backend == "opengl":
+        source = tmp_path / "out.comp"
+        source.write_text(code)
+        command = [_tool("glslangValidator"), "-V", "--target-env", "vulkan1.1"]
+        _compile([*command, "-S", "comp", str(source), "-o", str(binary)])
+        return binary
+    source = tmp_path / "out.hlsl"
     source.write_text(code)
-    command = [glslang, "-V", "--target-env", "vulkan1.1", "-S", "comp"]
-    built = subprocess.run(
-        [*command, str(source), "-o", str(binary)], capture_output=True, text=True
+    command = [_tool("dxc"), "-T", "cs_6_2", "-E", "CSMain", "-WX", str(source)]
+    command += dxc_compiler_arguments_for_source(code)
+    # The size of a CUDA block is the host's choice.
+    command += [f"-DCROSSGL_WORKGROUP_SIZE_{axis}=1" for axis in "XYZ"]
+    _compile([*command, "-Fo", str(tmp_path / "out.dxil")])
+    _compile(
+        [*command, "-spirv", "-fspv-target-env=vulkan1.1", "-fvk-use-dx-layout"]
+        + ["-Fo", str(binary)]
     )
-    assert built.returncode == 0, built.stdout + code
     return binary
 
 
-def _run(tmp_path, code, *arrays):
+def _run(tmp_path, code, backend, *arrays):
     """The buffers at bindings 0, 1, ... after ``COUNT`` invocations of ``code``."""
-    binary = _spirv(tmp_path, code)
+    binary = _spirv(tmp_path, code, backend)
+    entry = "main" if backend == "opengl" else "CSMain"
     provisioned = provision("vulkan-lavapipe")
     runner = dict(provisioned.env or {}).get("CROSSTL_CONFORMANCE_VKRUN")
     if not provisioned.available or provisioned.mode != "host" or not runner:
@@ -79,7 +107,7 @@ def _run(tmp_path, code, *arrays):
         data = array.tobytes()
         path.write_bytes(data + bytes(-len(data) % 4))
     ran = subprocess.run(
-        [runner, str(binary), "main", str(COUNT), "1", "1"]
+        [runner, str(binary), entry, str(COUNT), "1", "1"]
         + [f"{index}:inout:{path}" for index, path in enumerate(files)],
         capture_output=True,
         text=True,
@@ -99,11 +127,12 @@ def _random(dtype, count=COUNT):
 
 
 @pytest.mark.parametrize("suffix", MIXED)
-def test_mixed_width_structs_keep_their_bytes(tmp_path, suffix):
+def test_mixed_width_structs_keep_their_bytes(tmp_path, backend, suffix):
     pixels = _random(PIXEL)
     out, results = _run(
         tmp_path,
-        _translate(tmp_path, MIXED[suffix], suffix),
+        _translate(tmp_path, MIXED[suffix], suffix, backend),
+        backend,
         pixels,
         np.zeros(COUNT, "<u4"),
     )
@@ -123,7 +152,7 @@ def test_unformatted_output_declares_words(tmp_path):
     assert "bitfieldExtract(uint((p[(uint(i) * 2u)] >> 8u)), 0, 8)" in code, code
 
 
-def test_elements_that_start_inside_a_word(tmp_path):
+def test_elements_that_start_inside_a_word(tmp_path, backend):
     """Neighbouring invocations write bytes of one word, and none of the writes is lost."""
     source = METAL + (
         "struct R { uchar r, g, b; };\n"
@@ -132,7 +161,9 @@ def test_elements_that_start_inside_a_word(tmp_path):
     )
     dtype = np.dtype([("r", "u1"), ("g", "u1"), ("b", "u1")])
     pixels = _random(dtype)
-    (out,) = _run(tmp_path, _translate(tmp_path, source, "metal"), pixels)
+    (out,) = _run(
+        tmp_path, _translate(tmp_path, source, "metal", backend), backend, pixels
+    )
     expected = pixels.copy()
     expected["g"], expected["r"] = pixels["r"] // 2, np.arange(COUNT)
     expected["b"] = pixels["b"] + np.uint8(9)
@@ -159,7 +190,7 @@ kernel void k(device P* p [[buffer(0)]], device N* n [[buffer(1)]], device uint*
 }"""
 
 
-def test_nested_structs_arrays_vectors_and_helpers(tmp_path):
+def test_nested_structs_arrays_vectors_and_helpers(tmp_path, backend):
     nested = np.dtype(
         {
             "names": ["q", "v", "t", "h", "f", "s", "w"],
@@ -178,7 +209,8 @@ def test_nested_structs_arrays_vectors_and_helpers(tmp_path):
     index = np.arange(COUNT)
     out, after, results = _run(
         tmp_path,
-        _translate(tmp_path, NESTED, "metal"),
+        _translate(tmp_path, NESTED, "metal", backend),
+        backend,
         pixels,
         records,
         np.zeros(COUNT, "<u4"),
@@ -210,7 +242,7 @@ def test_nested_structs_arrays_vectors_and_helpers(tmp_path):
     )
 
 
-def test_float_matrices_beside_16_bit_members(tmp_path):
+def test_float_matrices_beside_16_bit_members(tmp_path, backend):
     source = """struct M { uint16_t a; float3x3 m; uint16_t b; row_major float2x3 r; };
 RWStructuredBuffer<M> p : register(u0); RWStructuredBuffer<float> o : register(u1);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) {
@@ -236,14 +268,18 @@ RWStructuredBuffer<M> p : register(u0); RWStructuredBuffer<float> o : register(u
     expected["m"][:, 2, 1] = 5
     results = records["m"][:, :, 1] @ np.array([1, 2, 3], "<f4") + records["r"][:, 1, 0]
     after, found = _run(
-        tmp_path, _translate(tmp_path, source, "hlsl"), records, np.zeros(COUNT, "<f4")
+        tmp_path,
+        _translate(tmp_path, source, "hlsl", backend),
+        backend,
+        records,
+        np.zeros(COUNT, "<f4"),
     )
     for name in layout.names:
         np.testing.assert_array_equal(after[name], expected[name], err_msg=name)
     np.testing.assert_array_equal(found, results)
 
 
-def test_hlsl_structured_buffers_pack_16_bit_vectors(tmp_path):
+def test_hlsl_structured_buffers_pack_16_bit_vectors(tmp_path, backend):
     source = """struct P { uint16_t a; int16_t3 c; float16_t h; uint d; };
 RWStructuredBuffer<P> p : register(u0); RWStructuredBuffer<uint> o : register(u1);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) {
@@ -256,7 +292,11 @@ RWStructuredBuffer<P> p : register(u0); RWStructuredBuffer<uint> o : register(u1
     )
     records = _random(dtype)
     out, results = _run(
-        tmp_path, _translate(tmp_path, source, "hlsl"), records, np.zeros(COUNT, "<u4")
+        tmp_path,
+        _translate(tmp_path, source, "hlsl", backend),
+        backend,
+        records,
+        np.zeros(COUNT, "<u4"),
     )
     expected = records.copy()
     expected["c"][:, 1], expected["c"][:, 2] = -5, 6
@@ -269,7 +309,7 @@ RWStructuredBuffer<P> p : register(u0); RWStructuredBuffer<uint> o : register(u1
     )
 
 
-def test_64_bit_members_beside_narrow_ones(tmp_path):
+def test_64_bit_members_beside_narrow_ones(tmp_path, backend):
     source = METAL + (
         "struct W { uchar a; long b; ushort c; ulong2 d; };\n"
         "kernel void k(device W* p [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
@@ -284,13 +324,15 @@ def test_64_bit_members_beside_narrow_ones(tmp_path):
         }
     )
     records = _random(dtype)
-    (out,) = _run(tmp_path, _translate(tmp_path, source, "metal"), records)
+    (out,) = _run(
+        tmp_path, _translate(tmp_path, source, "metal", backend), backend, records
+    )
     np.testing.assert_array_equal(out["b"], records["b"] + records["a"])
     np.testing.assert_array_equal(out["d"][:, 1], records["d"][:, 0] + records["c"])
     np.testing.assert_array_equal(out["c"], records["c"])
 
 
-def test_buffers_of_plain_narrow_values(tmp_path):
+def test_buffers_of_plain_narrow_values(tmp_path, backend):
     """``uchar*``, ``short2*`` and ``half*`` hold one, four and two bytes for each element."""
     source = METAL + (
         "uchar twice(device const uchar* p, uint i) { return p[i] * 2; }\n"
@@ -302,7 +344,8 @@ def test_buffers_of_plain_narrow_values(tmp_path):
     halves = np.linspace(-3, 3, COUNT).astype("<f2")
     a, b, c, results = _run(
         tmp_path,
-        _translate(tmp_path, source, "metal"),
+        _translate(tmp_path, source, "metal", backend),
+        backend,
         narrow,
         pairs,
         halves,
@@ -313,6 +356,94 @@ def test_buffers_of_plain_narrow_values(tmp_path):
     np.testing.assert_array_equal(b["y"], pairs["y"])
     np.testing.assert_array_equal(c, halves * np.float16(2))
     np.testing.assert_array_equal(results, narrow + pairs["y"].astype("<f4") + halves)
+
+
+def test_hlsl_keeps_buffers_of_16_bit_values(tmp_path):
+    """HLSL has 16-bit types, so only 8-bit numbers and one-byte flags make a buffer one of words."""
+    source = METAL + (
+        "struct S { half h; packed_half3 p; ushort3 v; };\n"
+        "struct F { bool f; ushort c; };\n"
+        "kernel void k(device S* s [[buffer(0)]], device F* f [[buffer(1)]], device uchar* b [[buffer(2)]],\n"
+        "              uint i [[thread_position_in_grid]]) { s[i].h = 1; f[i].c = 2; b[i] = 3; }"
+    )
+    code = _translate(tmp_path, source, "metal", "directx")
+    assert re.findall(r"RWStructuredBuffer<(\w+)> (\w)", code) == [
+        ("__crossgl_half_storage_S_layout", "s"),
+        ("uint", "f"),
+        ("uint", "b"),
+    ]
+
+
+HALF_MATRICES = (
+    METAL + """struct S { half h; packed_half3 g; half2x2 m; ushort3 v; half r[3]; };
+kernel void k(device S* p [[buffer(0)]], device float* o [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    S s = p[i];
+    o[i] = s.h + s.g.z + s.m[1].x + s.v.z + s.r[2];
+    p[i].m[1] *= 2.0h;
+    p[i].m[0] += p[i].g.xy;
+    p[i].m[0][1] = 9;
+    p[i].g.y = s.r[0];
+    p[i].v.x += 3;
+    p[i].r[i % 3] = 7;
+}"""
+)
+
+
+@pytest.mark.parametrize("layout", ["widened", "source"])
+def test_hlsl_members_of_halves_and_half_matrices(tmp_path, layout):
+    dtype = np.dtype(
+        {
+            "names": ["h", "g", "m", "v", "r"],
+            "formats": ["<f2", ("<f2", 3), ("<f2", (2, 2)), ("<u2", 3), ("<f2", 3)],
+            "offsets": [0, 2, 8, 16, 24],
+            "itemsize": 32,
+        }
+    )
+    records = np.zeros(COUNT, dtype)
+    for scale, name in enumerate(dtype.names, 1):
+        values = np.arange(records[name].size) * scale / (1 if name == "v" else 4)
+        records[name] = values.reshape(records[name].shape)
+    code = _translate(tmp_path, HALF_MATRICES, "metal", "directx", layout)
+    after, results = _run(tmp_path, code, "directx", records, np.zeros(COUNT, "<f4"))
+    expected = records.copy()
+    expected["m"][:, 1] *= 2
+    expected["m"][:, 0] += records["g"][:, :2]
+    expected["m"][:, 0, 1] = 9
+    expected["g"][:, 1] = records["r"][:, 0]
+    expected["v"][:, 0] += 3
+    index = np.arange(COUNT)
+    expected["r"][index, index % 3] = 7
+    for name in dtype.names:
+        np.testing.assert_array_equal(after[name], expected[name], err_msg=name)
+    total = records["h"] + records["g"][:, 2] + records["m"][:, 1, 0]
+    np.testing.assert_array_equal(
+        results, total + records["v"][:, 2] + records["r"][:, 2]
+    )
+
+
+def test_a_vector_lane_of_a_padded_buffer_is_stored(tmp_path):
+    """The Metal reader's helper that stores one lane takes the buffer with its declared layout."""
+    source = METAL + (
+        "struct S { float a; float3 b; float2x2 m; };\n"
+        "kernel void k(device S* p [[buffer(0)]], uint i [[thread_position_in_grid]]) { p[i].m[i & 1][1] = 2; }"
+    )
+    dtype = np.dtype(
+        {
+            "names": ["a", "b", "m"],
+            "formats": ["<f4", ("<f4", 3), ("<f4", (2, 2))],
+            "offsets": [0, 16, 32],
+            "itemsize": 48,
+        }
+    )
+    records = np.zeros(COUNT, dtype)
+    records["b"] = 5
+    code = _translate(tmp_path, source, "metal", "directx", "widened")
+    (after,) = _run(tmp_path, code, "directx", records)
+    expected = records.copy()
+    index = np.arange(COUNT)
+    expected["m"][index, index % 2, 1] = 2
+    for name in dtype.names:
+        np.testing.assert_array_equal(after[name], expected[name], err_msg=name)
 
 
 def test_the_default_widens(tmp_path):
@@ -327,7 +458,9 @@ def test_the_setting_is_checked(tmp_path):
     with pytest.raises(NarrowBufferLayoutError, match="must be 'widened' or 'source'"):
         _translate(tmp_path, MIXED["metal"], "metal", layout="packed")
     for backend in ("cgl", "vulkan"):
-        with pytest.raises(NarrowBufferLayoutError, match="only by the OpenGL target"):
+        with pytest.raises(
+            NarrowBufferLayoutError, match="only by the OpenGL and DirectX"
+        ):
             _translate(tmp_path, MIXED["metal"], "metal", backend=backend)
 
 
@@ -365,5 +498,5 @@ def test_what_words_cannot_hold_is_refused(tmp_path):
     source = """struct M { uint16_t a; float16_t3x3 m; };
 RWStructuredBuffer<M> p : register(u0);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) { p[i.x].a = 1; }"""
-    with pytest.raises(StructuredLayoutUnsupportedError, match="no word layout"):
+    with pytest.raises(StructuredLayoutUnsupportedError, match="cannot be split into words"):
         _translate(tmp_path, source, "hlsl")
