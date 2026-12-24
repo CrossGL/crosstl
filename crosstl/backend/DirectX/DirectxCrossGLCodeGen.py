@@ -687,12 +687,16 @@ class HLSLToCrossGLConverter(
         """
         return self.refusals.run(self.render_program, ast)
 
-    def render_program(self, ast):
+    def resolve_names(self, ast):
+        """Resolve the namespaces, default arguments and template instances of ``ast``."""
         add_default_argument_overloads(ast)
         resolve_namespaces(ast, self.refuse_import)
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
+
+    def render_program(self, ast):
+        self.resolve_names(ast)
         structs = [
             struct
             for struct in getattr(ast, "structs", []) or []

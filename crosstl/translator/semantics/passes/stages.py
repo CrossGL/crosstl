@@ -26,12 +26,12 @@ from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..inout_sample_masks import separate_inout_sample_masks
 from ..inout_stage_parameters import (
     release_unused_colour_structures,
     return_integer_builtin_outputs,
     split_inout_stage_parameters,
 )
-from ..inout_sample_masks import separate_inout_sample_masks
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
