@@ -60,13 +60,17 @@ EXPECTED = [
     *(-3.0, 1.5, 2.25, 15.0, -0.5, -44.0, 2.5, -8.0, 1 / 3.5),
     *(0.25, 0.0, 0.0, 1.0, 14.0, 60.0),
 ]
+# What the translated kernels use of the CUDA and HIP headers, for one thread.
 HOST = """
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #define __host__
 #define __device__
 #define __global__
+#define __launch_bounds__(threads)
+typedef unsigned int uint;
 #define VECTORS(T) \\
     struct T##2 { T x, y; }; struct T##3 { T x, y, z; }; struct T##4 { T x, y, z, w; }; \\
     inline T##2 make_##T##2(T x, T y) { return {x, y}; } \\
@@ -74,15 +78,39 @@ HOST = """
     inline T##4 make_##T##4(T x, T y, T z, T w) { return {x, y, z, w}; }
 VECTORS(float)
 VECTORS(double)
+VECTORS(int)
+VECTORS(uint)
+static const uint3 threadIdx = {0, 0, 0}, blockIdx = {0, 0, 0}, blockDim = {1, 1, 1};
 """
-MAIN = """
-int main() {
-    static float data[24] = { %s };
-    a_2.a = data;
-    compute_main();
-    for (float value : data) { printf("%%.9g\\n", value); }
-}
-"""
+
+
+def run_on_host(tmp_path, code, buffers):
+    """Run the kernel ``compute_main`` of ``code`` once as C++ and return the float ``buffers`` afterwards, by name."""
+    compiler = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
+    if compiler is None:
+        pytest.skip("no C++ compiler is installed")
+    lines = ["int main() {"]
+    arrays = {name: f"data{index}" for index, name in enumerate(buffers)}
+    for name, values in buffers.items():
+        numbers = ", ".join(f"{float(value)!r}f" for value in values)
+        lines.append(f"    static float {arrays[name]}[] = {{{numbers}}};")
+        lines.append(
+            f"    {name} = reinterpret_cast<decltype({name})>({arrays[name]});"
+        )
+    lines.append("    compute_main();")
+    for array in arrays.values():
+        lines.append(f'    for (float value : {array}) {{ printf("%.9g\\n", value); }}')
+    source, binary = tmp_path / "host.cpp", tmp_path / "host"
+    program = re.sub(r"^#include .*$", "", code, flags=re.MULTILINE)
+    source.write_text("\n".join([HOST, program, *lines, "}\n"]), encoding="utf-8")
+    command = [compiler, "-std=c++17", str(source), "-o", str(binary)]
+    build = subprocess.run(command, capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr
+    result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
+    printed = iter(result.stdout.split())
+    return {
+        name: [float(next(printed)) for _ in values] for name, values in buffers.items()
+    }
 
 
 def translate(tmp_path, source, backend):
@@ -94,22 +122,8 @@ def translate(tmp_path, source, backend):
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_matrix_functions_and_operators_compute_the_glsl_values(tmp_path, backend):
     code = translate(tmp_path, PROGRAM, backend)
-    compiler = shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
-    if compiler is None:
-        pytest.skip("no C++ compiler is installed")
-    source, binary = tmp_path / "host.cpp", tmp_path / "host"
-    values = ", ".join(f"{value}f" for value in FIRST)
-    program = re.sub(r"^#include .*$", "", code, flags=re.MULTILINE)
-    source.write_text(HOST + program + MAIN % values, encoding="utf-8")
-    build = subprocess.run(
-        [compiler, "-std=c++17", str(source), "-o", str(binary)],
-        capture_output=True,
-        text=True,
-    )
-    assert build.returncode == 0, build.stderr
-    result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
-    values = [float(line) for line in result.stdout.split()]
-    assert values == pytest.approx(FIRST + EXPECTED, rel=1e-5, abs=1e-5)
+    result = run_on_host(tmp_path, code, {"a_2.a": FIRST + [0.0] * len(EXPECTED)})
+    assert result["a_2.a"] == pytest.approx(FIRST + EXPECTED, rel=1e-5, abs=1e-5)
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
