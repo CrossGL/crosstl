@@ -15,6 +15,8 @@ from ..ast import (
 from ..refusals import SlangRefusal
 from .array_utils import split_array_type_suffix
 
+_NUMBERS = frozenset({"int", "uint", "half", "float", "double"})
+
 
 class SlangRayTracingMixin:
     """Ray-tracing members of ``SlangCodeGen``."""
@@ -768,7 +770,8 @@ class SlangRayTracingMixin:
             return None
         if result_type == "void":
             return f"returns void but target expects {expected_type}"
-        if expected_type == result_type:
+        if expected_type == result_type or {expected_type, result_type} <= _NUMBERS:
+            # Slang converts one number to another where it is used.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -873,7 +876,8 @@ class SlangRayTracingMixin:
             return f"returns void but target expects {expected_type}"
         if not self.is_slang_ray_query_value_type(result_type):
             return None
-        if expected_type == result_type:
+        if expected_type == result_type or {expected_type, result_type} <= _NUMBERS:
+            # Slang converts one number to another where it is used.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 

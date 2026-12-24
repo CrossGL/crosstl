@@ -257,9 +257,9 @@ def test_wgsl_hoists_discarded_operands_into_statements(tmp_path):
         run_tool([naga, str(write(tmp_path, "probe.wgsl", generated))])
 
 
-def test_wgsl_refuses_an_effectful_comma_in_a_ternary_arm(tmp_path):
-    with pytest.raises(ValueError, match="comma expression whose discarded operand"):
-        translate(tmp_path, "wgsl")
+def test_wgsl_runs_an_effectful_comma_in_the_chosen_ternary_arm(tmp_path):
+    generated = " ".join(translate(tmp_path, "wgsl").split())
+    assert "{ c = 1; r = 2.0; } else { c = 3; r = 4.0; }" in generated
 
 
 def test_wgsl_drops_a_pure_discarded_operand_in_a_ternary_arm(tmp_path):
