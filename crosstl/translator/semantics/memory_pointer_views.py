@@ -253,9 +253,24 @@ class ViewWriter:
     def _loaded(self, place, leaf, kind):
         if ViewWords.is_word(leaf):
             return converted(leaf.shape.kind, kind, self._word(place, leaf))
+        if place.space == "local" and not leaf.swizzle:
+            return self._part(place, leaf, kind)
         name = self._helper("load", place, kind, leaf.shape)
         value = call(name, [self._address(leaf)])
         return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
+
+    def _part(self, place, leaf, kind):
+        """The scalar ``leaf``, smaller than a word, of a local variable."""
+        try:
+            name = self.lowering.views.part_helper(leaf.shape)
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+        word = A.IdentifierNode(renamed(self.renames, place.root))
+        address = self._address(leaf)
+        if isinstance(self._memory(place), A.ArrayType):
+            index = A.BinaryOpNode(copy.deepcopy(address), ">>", _uint(2))
+            word = A.ArrayAccessNode(word, index)
+        return call(name, [converted("u", kind, word), address])
 
     # Stores -------------------------------------------------------------------------------------------------------
 

@@ -335,6 +335,24 @@ class ViewWords:
             self.helpers[key] = (name, write(name, root, kind, shape))
         return self.helpers[key][0]
 
+    def part_helper(self, shape):
+        """The name of the function that takes the scalar ``shape`` at a byte address from the word that holds it."""
+        text = spelling(shape)
+        if _lanes(shape) != 1 or _scalar_of(shape)[1] >= 32:
+            raise _ViewError(f"{text} in a variable")
+        key = (None, "part", text)
+        if key not in self.helpers:
+            name, suffix = f"cgl_part_{text}", 1
+            while name in self.names:
+                name, suffix = f"cgl_part_{text}_{suffix}", suffix + 1
+            self.names.add(name)
+            value = self._value(shape, 0, lambda _offset: "word")
+            self.helpers[key] = (
+                name,
+                f"{text} {name}(uint word, uint at) {{ return {value}; }}",
+            )
+        return self.helpers[key][0]
+
     def choosing_helper(self, action, root, memories, shape):
         """The name of the function that loads or stores ``shape`` in one of ``memories``, told by its number."""
         text = spelling(shape)
