@@ -9,7 +9,10 @@ from ..device_private_globals import lower_device_private_globals
 from ..function_name_collisions import rename_colliding_functions
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
-from ..stage_private_variables import hoist_stage_private_variables
+from ..stage_private_variables import (
+    assign_stage_values_in_entry_points,
+    hoist_stage_private_variables,
+)
 from ..static_locals import hoist_static_locals
 from ..vulkan_slots import bind_vulkan_slots
 
@@ -27,5 +30,6 @@ def run(program, report, entry_point=None) -> None:
     rename_colliding_functions(program)
     lower_integer_math(program, report.target)
     hoist_stage_private_variables(program, report.target)
+    assign_stage_values_in_entry_points(program, report.target)
     hoist_static_locals(program, report.target)
     lower_device_private_globals(program, report.target)

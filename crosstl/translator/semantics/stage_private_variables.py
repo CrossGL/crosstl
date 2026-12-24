@@ -33,6 +33,9 @@ import re
 from copy import deepcopy
 
 from .. import ast as A
+from ..float_limit_constants import float_limit_constant
+from .hub_types import call_name, iter_functions
+from .rewrite import child_slots, get_child
 from .static_locals import (
     _constant_names,
     _declared_names,
@@ -41,7 +44,11 @@ from .static_locals import (
     _Renamer,
 )
 
-__all__ = ["TARGETS", "hoist_stage_private_variables"]
+__all__ = [
+    "TARGETS",
+    "assign_stage_values_in_entry_points",
+    "hoist_stage_private_variables",
+]
 
 _HELPER_ONLY_TARGETS = frozenset({"metal"})
 TARGETS = (
@@ -65,6 +72,10 @@ TARGETS = (
     )
     | _HELPER_ONLY_TARGETS
 )
+
+# Targets whose generators keep a stage's variables where they are, but whose module-scope initializers are constant
+# expressions (WGSL section 7.3, SPIR-V section 2.4: ``Initializer`` is a constant instruction).
+_CONSTANT_INITIALIZER_TARGETS = frozenset({"wgsl", "vulkan", "spirv"})
 
 _SCALAR_NAMES = frozenset({"bool", "int", "uint", "float", "half", "double"})
 _SIZED_SCALAR = re.compile(r"u?int(?:8|16|32|64)_t|float(?:16|32|64)_t")
@@ -163,6 +174,77 @@ def hoist_stage_private_variables(program, target) -> int:
         )
         program.global_variables.extend(hoisted)
     return len(hoisted)
+
+
+def assign_stage_values_in_entry_points(program, target) -> int:
+    """Move initializers that read other values into the entry point, for WGSL and SPIR-V; returns how many moved.
+
+    ``float b = a * 3.0;`` at stage scope, where ``a`` is a variable, a built-in input or the result of a function of
+    the program, is a variable that the entry point assigns first. A constant initialized so becomes a variable that
+    nothing else writes. A constant expression, calls of built-in functions included, stays where it is.
+    """
+    target = str(target or "").lower()
+    if (
+        not isinstance(program, A.ShaderNode)
+        or target not in _CONSTANT_INITIALIZER_TARGETS
+    ):
+        return 0
+    structs = {
+        getattr(struct, "name", None): struct
+        for struct in getattr(program, "structs", None) or []
+    }
+    program_aliases = _aliases(getattr(program, "global_variables", None), {})
+    functions = {function.name for function in iter_functions(program)}
+    program_constants = _constant_names(program)
+    moved = 0
+    for stage in _stages(program):
+        entry = getattr(stage, "entry_point", None)
+        if entry is None:
+            continue
+        aliases = _aliases(getattr(stage, "local_variables", None), program_aliases)
+        constants = set(program_constants)
+        assignments = []
+        for variable in getattr(stage, "local_variables", None) or []:
+            value = getattr(variable, "initial_value", None)
+            constant = _is_constant_value(variable, structs, aliases)
+            if value is None or not (
+                constant or _is_private(variable, structs, aliases)
+            ):
+                continue
+            if not _reads_values(value, constants, functions):
+                if constant:
+                    constants.add(variable.name)
+                continue
+            variable.initial_value = None
+            variable.is_mutable = True
+            variable.qualifiers = [
+                qualifier
+                for qualifier in variable.qualifiers
+                if str(qualifier).lower() not in _CONSTANT_QUALIFIERS
+            ]
+            assignments.append(
+                A.AssignmentNode(A.IdentifierNode(variable.name), value, "=")
+            )
+        if assignments:
+            _prepend(entry, assignments)
+            moved += len(assignments)
+    return moved
+
+
+def _reads_values(node, constants, functions):
+    """Whether ``node`` names a value other than ``constants`` or calls one of ``functions``."""
+    if isinstance(node, A.IdentifierNode):
+        return node.name not in constants and float_limit_constant(node.name) is None
+    if isinstance(node, A.FunctionCallNode):
+        # The callee is an identifier too, and names no value.
+        return call_name(node) in functions or any(
+            _reads_values(argument, constants, functions)
+            for argument in node.arguments or []
+        )
+    return isinstance(node, A.ASTNode) and any(
+        _reads_values(get_child(node, field, key), constants, functions)
+        for field, key in child_slots(node)
+    )
 
 
 def _stages(program):

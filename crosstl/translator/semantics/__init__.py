@@ -117,6 +117,7 @@ from .unsized_arrays import (
     StorageBufferParameterUnsupportedError,
     UnsizedArrayUnsupportedError,
 )
+from .untyped_declarations import UntypedDeclarationError
 from .vertex_input_positions import VertexInputPositionUnsupportedError
 from .void_casts import VoidCastError
 from .void_values import VoidValueError
@@ -218,6 +219,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "UntypedDeclarationError",
     "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",
