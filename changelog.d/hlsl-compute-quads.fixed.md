@@ -1,1 +1,0 @@
-HLSL compute, mesh and amplification shaders now read the right threads in their quad operations and derivatives: the thread group size picks 2x2 or linear quads, as in Shader Model 6.6, and the translation declares them. GLSL output accepts derivatives in a compute stage that declares its quads, and constant `[numthreads]` expressions are written as numbers.

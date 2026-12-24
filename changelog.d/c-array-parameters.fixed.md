@@ -1,1 +1,0 @@
-CUDA, HIP and OpenCL C functions that write an array parameter (`float v[3]`, `float v[]`, `float m[2][3]`) now write the caller's array. The parameter was imported by value, so every target lost the writes, and `float v[]` gave GLSL output that does not compile.

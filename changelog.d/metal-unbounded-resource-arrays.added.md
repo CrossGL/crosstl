@@ -1,1 +1,0 @@
-Metal output accepts an array of samplers or buffers without a length (`SamplerState s[]`, `StructuredBuffer<T> b[]`, `buffer Block { ... } b[]`) that a shader indexes with an unbounded value. The array becomes an argument buffer, as texture arrays already do.
