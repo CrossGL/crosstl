@@ -4,6 +4,7 @@ import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
 from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
+from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
     EnumNode,
     FunctionCallNode,
@@ -392,10 +393,10 @@ class MetalIdentifierMixin:
         if operand_type in self.local_struct_type_aliases:
             local_alias = self.local_struct_type_aliases[operand_type]
         resolved_type = self.resolve_type_alias(local_alias)
-        layout = self.metal_concrete_type_layout(resolved_type)
-        if layout is not None:
+        size = self.metal_sizeof_bytes(resolved_type)
+        if size is not None:
             self.record_elided_parameter_uses(operand)
-            return str(layout[0])
+            return str(size)
 
         normalized_type = self.normalized_metal_type(resolved_type)
         if normalized_type in self.struct_name_map:
@@ -411,6 +412,19 @@ class MetalIdentifierMixin:
                 getattr(expr, "source_location", None),
             )
         return None
+
+    def metal_sizeof_bytes(self, resolved_type):
+        """The size of a type or of a C array ``T[N]``, which has no padding, or ``None`` when it is not known."""
+        layout = self.metal_concrete_type_layout(resolved_type)
+        if layout is not None:
+            return layout[0]
+        array = declarator_array_parts(resolved_type)
+        if array is None:
+            return None
+        element, extent = array
+        extent = self.evaluate_concrete_array_extent(extent)
+        size = self.metal_sizeof_bytes(self.resolve_type_alias(element))
+        return extent * size if isinstance(extent, int) and size else None
 
     def metal_concrete_type_layout(self, metal_type, resolving=None):
         resolved_type = self.resolve_type_alias(metal_type)

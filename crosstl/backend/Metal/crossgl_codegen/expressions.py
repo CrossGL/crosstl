@@ -10,6 +10,7 @@ from ..aggregate_scalar_conversions import (
     render_explicit_aggregate_scalar_conversion,
 )
 from ..array_members import import_array_member_call
+from ..half_texels import render_half_texel_operand
 from ..imageblocks import import_imageblock_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
 from ..instance_static_members import render_instance_static_struct_member
@@ -137,6 +138,12 @@ class MetalExpressionMixin:
         source_types = [
             self.expression_metal_type(operand) for operand in (expr.left, expr.right)
         ]
+        left, right = (
+            render_half_texel_operand(self, expr.op, operand, rendered, source_type)
+            for operand, rendered, source_type in zip(
+                (expr.left, expr.right), (left, right), source_types
+            )
+        )
         if self.binary16_widening_profile is not None and expr.op in {
             "+",
             "-",
