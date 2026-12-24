@@ -21,6 +21,7 @@ from ..common_ast import (
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
 from .aggregate_casts import HLSLAggregateCastMixin
 from .compute_quad_groups import compute_quad_group_layout
+from .converted_out_arguments import HLSLConvertedOutArgumentMixin
 from .crossgl_codegen.call_expressions import CallExpressionMixin
 from .crossgl_codegen.control_flow import ControlFlowMixin
 from .crossgl_codegen.function_statements import FunctionStatementMixin
@@ -60,6 +61,7 @@ from .import_tables import (
     HLSL_TEXTURE_GATHER_COMPONENTS,
     HLSL_TEXTURE_METHODS,
 )
+from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .namespaces import resolve_namespaces
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
@@ -79,6 +81,7 @@ from .struct_templates import (
 )
 from .texel_access import HLSLTexelAccessMixin
 from .texel_buffers import HLSLTexelBufferMixin
+from .thin_matrix_import import HLSLThinMatrixMixin
 from .trigonometric_reduction import HLSLTrigonometricReductionMixin
 from .unorm_store_rounding import HLSLUnormStoreRoundingMixin
 from .value_shapes import HLSLValueShapeMixin
@@ -120,6 +123,10 @@ class HLSLToCrossGLConverter(
     ControlFlowMixin,
     TypeMappingMixin,
     HLSLMatrixImportMixin,
+    HLSLIntrinsicArgumentMixin,
+    HLSLThinMatrixMixin,
+    HLSLConvertedOutArgumentMixin,
+    HLSLAggregateCastMixin,
     ImportRefusalMixin,
     HLSLPreciseArithmeticMixin,
     HLSLUnormStoreRoundingMixin,
@@ -129,7 +136,6 @@ class HLSLToCrossGLConverter(
     HLSLTrigonometricReductionMixin,
     HLSLValueShapeMixin,
     HLSLImplicitVectorTruncationMixin,
-    HLSLAggregateCastMixin,
     HLSLResourceElementTypeMixin,
     CallExpressionMixin,
     TextureMethodDescriptorMixin,
@@ -589,6 +595,8 @@ class HLSLToCrossGLConverter(
                     for t in returns
                 ):
                     raise HLSLIntegerConversionError("ambiguous-function-result")
+                if return_type is None:
+                    return self.intrinsic_result_raw_type(expr)
                 return return_type
             return None
 
@@ -675,12 +683,16 @@ class HLSLToCrossGLConverter(
         """
         return self.refusals.run(self.render_program, ast)
 
-    def render_program(self, ast):
+    def resolve_names(self, ast):
+        """Resolve the namespaces, element types and default arguments of ``ast``."""
         add_default_argument_overloads(ast)
         resolve_namespaces(ast, self.refuse_import)
         self.name_resource_element_types(ast)
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
+
+    def render_program(self, ast):
+        self.resolve_names(ast)
         structs = [
             struct
             for struct in getattr(ast, "structs", []) or []
@@ -965,6 +977,7 @@ class HLSLToCrossGLConverter(
 
         code += self.generate_integer_compound_helpers()
         code += self.generate_matrix_row_setters()
+        code += self.generate_converted_out_helpers()
         reduction_helpers = (
             self.generate_trigonometric_helpers()
             + self.generate_precise_arithmetic_helpers()
@@ -1083,6 +1096,7 @@ class HLSLToCrossGLConverter(
             matrix_product = self.matrix_product_expression(expr, left, right)
             if matrix_product is not None:
                 return matrix_product
+            left, right = self.integer_quotient_operands(expr, left, right)
             return f"{left} {expr.op} {right}"
 
         elif isinstance(expr, AssignmentNode):
@@ -1158,6 +1172,7 @@ class HLSLToCrossGLConverter(
                 return base_value
             target_type = self.map_type(expr.target_type)
             expression = self.generate_expression(expr.expression, is_main)
+            expression = self.first_component_text(expr, expression)
             return f"{target_type}({expression})"
         elif isinstance(expr, TextureSampleNode):
             # Sample returns the texture's element type; CrossGL returns four.

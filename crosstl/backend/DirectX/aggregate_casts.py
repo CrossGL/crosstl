@@ -25,6 +25,7 @@ from .DirectxAst import (
     VariableNode,
     VectorConstructorNode,
 )
+from .struct_templates import struct_template_parameters
 
 __all__ = ["ArrayRank", "HLSLAggregateCastMixin"]
 
@@ -71,7 +72,11 @@ class HLSLAggregateCastMixin:
         if type(operand) in (int, float) and operand == 0:
             if target[1] or not self._is_aggregate(target):
                 return None  # the zero constructor of the type
-            if self.zero_value_expression(cast.target_type) is not None:
+            # No target has a zero constructor for an instance of a struct template.
+            if (
+                not self._holds_template(target[0])
+                and self.zero_value_expression(cast.target_type) is not None
+            ):
                 return None
             return self._zero_structure(*target, is_main)
         source = self._aggregate_operand_type(operand)
@@ -200,16 +205,54 @@ class HLSLAggregateCastMixin:
 
     def _members(self, type_name):
         """The data members of a structure as ``(name, element type, extents)``."""
-        if "<" in type_name:
-            raise _Unwritten(f"'{type_name}' is an instance of a template")
-        for member in self.structs_by_name[type_name].members or []:
+        struct = self.structs_by_name[self.raw_type_base(type_name)]
+        bindings = self._template_arguments(struct, type_name)
+
+        def bound(spelling):
+            for name, argument in bindings.items():
+                spelling = re.sub(rf"\b{name}\b", argument, spelling)
+            return spelling
+
+        for member in struct.members or []:
             if not isinstance(member, VariableNode):
                 raise _Unwritten(f"'{type_name}' declares more than data members")
             if getattr(member, "bit_width", None) is not None:
                 raise _Unwritten(f"'{type_name}' has bit-fields")
-            element, inner = self._aggregate_type(member.vtype)
-            extents = tuple(map(self._extent, member.array_sizes or [])) + inner
+            element, inner = self._aggregate_type(bound(str(member.vtype)))
+            sizes = [
+                (
+                    bound(str(getattr(size, "name", size)))
+                    if bindings and not isinstance(size, int)
+                    else size
+                )
+                for size in member.array_sizes or []
+            ]
+            extents = tuple(map(self._extent, sizes)) + inner
             yield member.name, element, extents
+
+    def _template_arguments(self, struct, type_name):
+        """The template arguments of the structure type ``type_name`` by parameter name."""
+        parameters = struct_template_parameters(struct) or []
+        spelled = type_name.partition("<")[2].rstrip()[:-1]
+        arguments = self.split_generic_arguments(spelled) if spelled else []
+        if len(arguments) != len(parameters):
+            raise _Unwritten(f"'{type_name}' does not give every template argument")
+        return {
+            parameter.name: argument
+            for parameter, argument in zip(parameters, arguments)
+        }
+
+    def _holds_template(self, type_name):
+        """Whether a structure is an instance of a struct template or has one among its members."""
+        if self.raw_type_base(type_name) not in self.structs_by_name:
+            return False
+        try:
+            return "<" in type_name or any(
+                self._holds_template(element)
+                for _name, element, _extents in self._members(type_name)
+            )
+        except _Unwritten:
+            return False
 
     def _components(self, value, type_name, extents):
         """The scalars of ``value`` in HLSL's order, each with its type."""
@@ -242,9 +285,10 @@ class HLSLAggregateCastMixin:
         else:
             yield value, scalar
 
-    def _converted_component(self, components, scalar):
-        value, source = next(components)
+    def _converted_component(self, value, source, scalar):
         if source == scalar and type(value) not in (int, float):
+            return value
+        if type(value) is int and scalar == "int":
             return value
         if type(value) in (int, float) and value == 0:
             return "false" if scalar == "bool" else VectorConstructorNode(scalar, [0])
@@ -259,17 +303,32 @@ class HLSLAggregateCastMixin:
             ]
             sizes = "".join(f"[{extent}]" for extent in extents)
             return f"{self.map_type(type_name)}{sizes}({', '.join(elements)})"
-        if type_name in self.structs_by_name:
+        if self.raw_type_base(type_name) in self.structs_by_name:
             members = [
                 self._aggregate_value(components, element, inner, is_main)
                 for _name, element, inner in self._members(type_name)
             ]
-            return f"{self.render_type_identifier(type_name)}({', '.join(members)})"
+            name = (
+                self.map_type(type_name)
+                if "<" in type_name
+                else self.render_type_identifier(type_name)
+            )
+            return f"{name}({', '.join(members)})"
         match = _NUMERIC.fullmatch(type_name)
         count = int(match["first"] or 1) * int(match["second"] or 1)
-        values = [
-            self._converted_component(components, match["scalar"]) for _ in range(count)
-        ]
+        sources = [next(components) for _ in range(count)]
+        if (
+            count > 1
+            and match["second"] is None
+            and all(value is sources[0][0] for value, _type in sources)
+        ):
+            # One scalar in every component; the constructor converts and repeats it.
+            values = [sources[0][0]]
+        else:
+            values = [
+                self._converted_component(value, source, match["scalar"])
+                for value, source in sources
+            ]
         if match["first"] is None and len(values) == 1:
             return self.generate_expression(values[0], is_main)
         return self.generate_expression(
