@@ -3912,7 +3912,7 @@ def test_translate_hlsl_sample_bias_to_wgsl_texture_sample_bias(tmp_path):
 
     generated = crosstl.translate(str(source_path), backend="wgsl")
 
-    assert "textureSampleBias(colorMap, samp, uvw.xy, f32(1))" in generated
+    assert "textureSampleBias(colorMap, samp, uvw.xy, 1.0)" in generated
     assert (
         "textureSampleBias(layers, samp, uvw.xy, i32(floor(uvw.z + 0.5)), 0.5)"
         in generated
