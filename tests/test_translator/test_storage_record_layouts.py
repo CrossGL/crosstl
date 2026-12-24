@@ -109,14 +109,12 @@ def test_mixed_scalar_reflection(tmp_path, target, fields, offsets, stride):
     "body",
     [
         "int rank; half weight;",
-        "int rank; float2 vector;",
         "int rank; float weights[];",
         "int rank; float weights[0];",
         "int rank; float weights[COUNT];",
         "int rank; float weights[-2];",
         "int rank; float weights[2 + ];",
         "int rank; float weights[4097];",
-        "int rank; float weights[2][2];",
         "int rank; half weights[2];",
         "int rank; bool flags[2];",
         "int rank; Metadata nested;",
@@ -125,6 +123,24 @@ def test_mixed_scalar_reflection(tmp_path, target, fields, offsets, stride):
 )
 def test_unproven_record_fields_stay_unavailable(tmp_path, target, body):
     assert "scalarLayout" not in _reflect(tmp_path, target, body)
+
+
+@pytest.mark.parametrize("target", STORAGE)
+@pytest.mark.parametrize(
+    "body, stride",
+    [("int rank; float2 vector;", 12), ("int rank; float weights[2][2];", 20)],
+)
+def test_vectors_and_nested_arrays_are_records_in_structured_buffers(
+    tmp_path, target, body, stride
+):
+    # The strides are those of DXC's layout report; the other targets' rules are not described yet.
+    resource = _reflect(tmp_path, target, body)
+    if target != "directx":
+        assert "scalarLayout" not in resource
+        return
+    assert validate_storage_record_layout(resource["scalarLayout"]) == stride
+    vector = resource["scalarLayout"]["structMembers"][1]
+    assert (vector["offsetBytes"], vector["sizeBytes"]) == (4, stride - 4)
 
 
 # MLXConvParams<2> from MLX's steel/conv/params.h, as CrossTL emits it. The

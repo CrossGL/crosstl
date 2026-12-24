@@ -119,8 +119,10 @@ def hlsl_record_layout(type_name: str, source: str) -> dict[str, Any] | None:
     try:
         record.alignment(type_name)
         record.structure(type_name)
-        return storage_record_layout(
+        layout = storage_record_layout(
             type_name, record.fields, storage_layout="hlsl-structured-buffer"
         )
     except (_Unsupported, ValueError):
         return None
+    # Hosts pass records as 32-bit words.
+    return layout if layout["elementStrideBytes"] % 4 == 0 else None

@@ -117,8 +117,6 @@ def storage_record_layout(
         offset += member["sizeBytes"]
         alignment = max(alignment, size)
     stride = (offset + alignment - 1) // alignment * alignment
-    if stride % 4:
-        raise ValueError("Storage records require a whole number of 32-bit words.")
     return {
         "physicalType": type_name,
         "elementType": "record",

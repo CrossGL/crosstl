@@ -596,9 +596,13 @@ class _Rewriter:
     def function_call(self, node):
         callee = node.function
         if isinstance(callee, A.MemberAccessNode):
-            # A method of a buffer, such as GetDimensions, is not an access to an element.
-            if self.buffer(callee.object_expr) is None:
-                callee.object_expr = self.expression(callee.object_expr)
+            # A method of a buffer or of an array of buffers, such as GetDimensions, is not an access to an element.
+            owner = callee.object_expr
+            if self.buffer(owner) is not None:
+                if isinstance(owner, A.ArrayAccessNode):
+                    owner.index_expr = self.expression(owner.index_expr)
+            elif getattr(owner, "name", None) not in self.buffers:
+                callee.object_expr = self.expression(owner)
         name = call_name(node)
         for index, argument in enumerate(node.arguments or []):
             if not self.buffer_argument(name, index, argument):

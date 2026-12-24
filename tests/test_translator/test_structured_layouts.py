@@ -270,6 +270,8 @@ def test_get_dimensions_method_on_a_padded_hlsl_buffer_reports_std430_elements(
     assert "struct vec3_stride16 { float3 value; uint padding0; };" in hlsl, hlsl
     assert "StructuredBuffer<vec3_stride16> values" in hlsl, hlsl
     assert "values.GetDimensions(a, s)" in hlsl, hlsl
+    assert "StructuredBuffer<vec3_stride16> many[2]" in hlsl, hlsl
+    assert "many[k].GetDimensions(c, t)" in hlsl, hlsl
 
 
 @pytest.mark.parametrize(
