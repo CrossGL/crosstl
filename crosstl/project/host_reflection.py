@@ -14,6 +14,7 @@ from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
 )
+from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
@@ -1301,6 +1302,8 @@ def _reflect_hlsl_source(
                     struct_declarations,
                     storage_layout="hlsl-structured-buffer",
                 )
+                if scalar_layout is None:
+                    scalar_layout = hlsl_record_layout(struct_match.group(1), source)
         if scalar_layout is None:
             constant_match = re.fullmatch(
                 r"ConstantBuffer\s*<\s*([A-Za-z_]\w*)\s*>", type_name
@@ -1374,6 +1377,15 @@ def _reflect_hlsl_source(
         for match in HLSL_CONSTANT_RE.finditer(source)
         if not any(start <= match.start() < end for start, end in specialization_spans)
     ]
+    # A thread-group dimension can name a constant, as one that a specialization constant sets does.
+    values = {constant["name"]: constant["value"] for constant in constants}
+    for entry in entry_points:
+        operands = entry["executionConfig"].get("numthreads")
+        if operands:
+            entry["executionConfig"]["numthreads"] = [
+                values.get(operand, operand) if isinstance(operand, str) else operand
+                for operand in operands
+            ]
     return _finalize_reflection(
         parser="directx-reflection",
         artifact_format=artifact_format,

@@ -97,7 +97,7 @@ from .rust_precise_arithmetic import (
 from .rust_program_analysis import RustProgramAnalysisMixin
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
-from .rust_resource_bindings import referenced_identifier_names
+from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
 from .rust_resource_calls import RustResourceCallMixin
 from .rust_result_types import RustResultTypeMixin
 from .rust_return_values import RustReturnValueMixin
@@ -116,7 +116,7 @@ from .rust_vector_elements import RustVectorElementMixin
 from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .spirv_union_storage import lower_union_storage
-from .stage_utils import is_fragment_output_parameter, normalize_stage_name
+from .stage_utils import normalize_stage_name
 
 
 def tail_expression_as_return(statements):
@@ -385,6 +385,7 @@ class RustCodeGen(
         self.rust_entry_resource_params_by_function_id = {}
         self.rust_promoted_resource_node_ids = set()
         self.rust_referenced_names = frozenset()
+        self.rust_free_names = frozenset()
         self.rust_resource_capture_params = {}
         self.rust_spec_constant_infos = {}
         self.rust_entry_resource_infos = {}
@@ -478,6 +479,7 @@ class RustCodeGen(
         prepare_rust_gpu_ray_queries(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
         self.rust_referenced_names = referenced_identifier_names(ast)
+        self.rust_free_names = free_identifier_names(ast)
         self.struct_member_types = {}
         self.collect_rust_gpu_struct_nodes(ast)
         self.rust_stage_values = {}
@@ -551,6 +553,7 @@ class RustCodeGen(
         self.force_move_lambda_depth = 0
         self.nested_lambda_capture_preclone_depth = 0
         self.rust_referenced_names = referenced_identifier_names(ast)
+        self.rust_free_names = free_identifier_names(ast)
         self.reserve_explicit_rust_resource_bindings(ast)
         self.rust_entry_resource_params_by_function_id = (
             self.collect_rust_entry_resource_params(ast)
@@ -841,17 +844,12 @@ class RustCodeGen(
         return_semantic = self.node_semantic(func)
         fragment_output_info = None
         if self.map_type(return_type) == "()" and return_semantic is None:
-            for param in param_list:
-                semantic = self.node_semantic(param)
-                if is_fragment_output_parameter(shader_type, param, semantic):
-                    output_type = self.function_parameter_type(param)
-                    fragment_output_info = (param, output_type, semantic)
-                    return_type = output_type
-                    self.current_return_type = return_type
-                    return_semantic = semantic
-                    break
+            fragment_output_info = self.rust_single_fragment_output(
+                shader_type, param_list
+            )
         if fragment_output_info is not None:
-            output_param = fragment_output_info[0]
+            output_param, return_type, return_semantic = fragment_output_info
+            self.current_return_type = return_type
             param_list = [param for param in param_list if param is not output_param]
         if shader_type == GEOMETRY_STAGE:
             if param_list and not getattr(stage_node, "layout_qualifiers", None):
@@ -1032,7 +1030,7 @@ class RustCodeGen(
             body_statements = body.statements
         elif isinstance(body, list):
             body_statements = body
-        if self.current_rust_stage_outputs:
+        if self.current_rust_stage_outputs and self.map_type(return_type) != "()":
             # The entry's result goes to output parameters, so a trailing value expression is its return.
             body_statements = tail_expression_as_return(body_statements)
         for stmt in body_statements:
@@ -1041,6 +1039,10 @@ class RustCodeGen(
             body_statements
         ):
             code += self.rust_output_parameter_copy_back("    " * (indent + 1))
+        if any(
+            output[-1] for output in self.current_rust_stage_outputs
+        ) and not self.statement_body_terminates(body_statements):
+            code += self.generate_rust_stage_output_return("  " * (indent + 1), None)
         if fragment_output_info is not None and not self.statement_body_terminates(
             body_statements
         ):

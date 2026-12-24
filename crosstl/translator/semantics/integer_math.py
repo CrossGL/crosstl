@@ -41,6 +41,14 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import HubType, arithmetic_result, call_name, iter_functions
+from .integer_types import (
+    SCALAR_NAMES,
+    VECTOR_PREFIXES,
+    converted_operand,
+    narrow_vector_type,
+    replace_call,
+    type_spelling,
+)
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 
@@ -65,30 +73,6 @@ FUNCTIONS = {
 _KEEPING_TARGETS = frozenset({"", "cgl", "crossgl"})
 _MARK = "integer_math"
 _LANE_NAMES = "xyzw"
-_SCALAR_NAMES = {
-    ("i", 32): "int",
-    ("u", 32): "uint",
-    ("i", 64): "int64_t",
-    ("u", 64): "uint64_t",
-}
-_VECTOR_PREFIXES = {
-    ("i", 32): "ivec",
-    ("u", 32): "uvec",
-    ("i", 64): "i64vec",
-    ("u", 64): "u64vec",
-}
-_NARROW_NAMES = {
-    ("i", 8): "int8_t",
-    ("u", 8): "uint8_t",
-    ("i", 16): "int16_t",
-    ("u", 16): "uint16_t",
-}
-_NARROW_VECTOR_PREFIXES = {
-    ("i", 8): "i8vec",
-    ("u", 8): "u8vec",
-    ("i", 16): "i16vec",
-    ("u", 16): "u16vec",
-}
 
 
 class IntegerMathError(TranslationDiagnostic):
@@ -214,8 +198,8 @@ _SIGNED = {
 
 def _render(text, bits):
     """``text`` for ``bits``-bit operands, with the reserved prefix."""
-    unsigned = _SCALAR_NAMES[("u", bits)]
-    signed = _SCALAR_NAMES[("i", bits)]
+    unsigned = SCALAR_NAMES[("u", bits)]
+    signed = SCALAR_NAMES[("i", bits)]
     text = text.replace("{p}", PREFIX).replace("$W", str(bits))
     text = re.sub(r"\bU\b", unsigned, text)
     return re.sub(r"\bS\b", signed, text)
@@ -266,7 +250,7 @@ def _lift_name(helper, lanes):
 
 
 def _lift_source(helper, kind, bits, arity, lanes):
-    vector = f"{_VECTOR_PREFIXES[(kind, bits)]}{lanes}"
+    vector = f"{VECTOR_PREFIXES[(kind, bits)]}{lanes}"
     parameters = ", ".join(f"{vector} x{index}" for index in range(arity))
     per_lane = ", ".join(
         f"{helper}({', '.join(f'x{index}.{lane}' for index in range(arity))})"
@@ -314,15 +298,6 @@ def _computed_type(value):
     return HubType(value.kind, bits, value.lanes)
 
 
-def _type_spelling(value):
-    """The CrossGL spelling of an integer type."""
-    key = (value.kind, value.bits)
-    if value.lanes == 1:
-        return _SCALAR_NAMES.get(key) or _NARROW_NAMES[key]
-    prefix = _VECTOR_PREFIXES.get(key) or _NARROW_VECTOR_PREFIXES[key]
-    return f"{prefix}{value.lanes}"
-
-
 class _Calls(ScopedWalker):
     """Rewrites the calls in place and records the helpers they need."""
 
@@ -339,10 +314,10 @@ class _Calls(ScopedWalker):
         if value is not None:
             return value
         if isinstance(argument, A.FunctionCallNode):
-            return _narrow_vector_type(call_name(argument))
+            return narrow_vector_type(call_name(argument))
         if isinstance(argument, A.IdentifierNode):
             declared = self.scope.lookup(argument.name)
-            return _narrow_vector_type(getattr(declared, "name", declared))
+            return narrow_vector_type(getattr(declared, "name", declared))
         return None
 
     def visit(self, node):
@@ -393,7 +368,7 @@ class _Calls(ScopedWalker):
             if lift not in self.needed:
                 self.needed.append(lift)
         operands = [
-            _converted(argument, value, computed)
+            converted_operand(argument, value, computed)
             for argument, value in zip(arguments, types)
         ]
         node.function = node.name = A.IdentifierNode(_lift_name(helper, computed.lanes))
@@ -402,34 +377,9 @@ class _Calls(ScopedWalker):
         self.count += 1
         if computed != common:
             # A narrow operand type computes in 32 bits; the result converts back to it.
-            replacement = call(_type_spelling(common), [clone(node)])
+            replacement = call(type_spelling(common), [clone(node)])
             replacement.annotations["cgl_rule_type"] = common
-            _replace(node, replacement)
-
-
-_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
-
-
-def _narrow_vector_type(name):
-    """The type of a CrossGL 8- or 16-bit integer vector spelling (``i16vec2``), which :mod:`.hub_types` lacks."""
-    match = _NARROW_VECTOR.fullmatch(str(name or ""))
-    if match is None:
-        return None
-    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
-
-
-def _converted(argument, value, computed):
-    """``argument`` as an operand of the ``computed`` type: converted or splat when its type differs."""
-    if value == computed:
-        return argument
-    return call(_type_spelling(computed), [argument])
-
-
-def _replace(node, replacement):
-    """Make ``node`` the call ``replacement`` describes, in place, so its parent needs no update."""
-    node.function = node.name = replacement.function
-    node.arguments = node.args = replacement.arguments
-    node.annotations = dict(replacement.annotations)
+            replace_call(node, replacement)
 
 
 def _order_key(key, order):

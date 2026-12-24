@@ -30,6 +30,7 @@ __all__ = [
     "mixed_integer_call_type",
     "unsigned_bitwise_operand_types",
     "wgsl_bitwise_operands",
+    "wgsl_bitwise_result_type",
     "wgsl_comparison_operands",
     "wgsl_mixed_integer_call_arguments",
     "wgsl_mixed_integer_operands",
@@ -284,6 +285,17 @@ def unsigned_bitwise_operand_types(codegen, left, right):
         )
         for operand, operand_type in zip(operands, types)
     )
+
+
+def wgsl_bitwise_result_type(codegen, left, right):
+    """The type of a bitwise expression: the one its operands share, or the other operand's beside a literal."""
+    types = unsigned_bitwise_operand_types(codegen, left, right)
+    for literal, other in ((left, types[1]), (right, types[0])):
+        if is_abstract_integer_literal(literal) and _integer_component(
+            codegen, other
+        ) in ("i32", "u32"):
+            return other
+    return codegen._common_value_type(*types)
 
 
 def wgsl_bitwise_operands(codegen, left, right):

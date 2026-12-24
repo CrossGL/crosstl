@@ -20,7 +20,8 @@ name to a parameter of any type. Every overload then fits, and the call used to 
   (MSL 4, section 4), and never loses ``const`` ([conv.qual]). A non-``const`` reference binds only an object of its own
   address space.
 * A function converts to a template parameter of function type only when the two types are the same
-  ([temp.arg.nontype]/5).
+  ([temp.arg.nontype]/5). Template arguments that ``impl<float>`` leaves out are deduced from the parameter's type
+  ([temp.deduct.funcaddr]).
 * Of two viable functions, the one that converts no argument worse and at least one better is selected
   ([over.match.best]/2.1). Two conversions are compared only where both parameters are built-in values, or pointers to
   one type that differ in ``const``.
@@ -187,8 +188,11 @@ def _function_type_parameters(
 
 def _declared_functions(
     pre: Any, argument: str, source: str
-) -> list[tuple[str, ...]] | None:
-    """The parameter types of each function that a template argument such as ``impl<float>`` can name."""
+) -> list[tuple[tuple[str, ...], frozenset[str]]] | None:
+    """The parameter types of each function that a template argument such as ``impl<float>`` can name.
+
+    The second item of a pair has the template parameters that the argument leaves out.
+    """
     match = _TEMPLATE_ID_RE.fullmatch(argument.strip().lstrip("&").strip())
     if match is None:
         return None
@@ -206,9 +210,11 @@ def _declared_functions(
             parameters = _parenthesized(pre, template.source, opening.end() - 1)
             if parameters is None:
                 return None
-            signatures.append(
-                _parameter_types(pre, pre._replace_identifiers(parameters, bindings))
+            unbound = frozenset(template.template_parameters) - set(bindings)
+            types = _parameter_types(
+                pre, pre._replace_identifiers(parameters, bindings)
             )
+            signatures.append((types, unbound))
         return signatures or None
     spans = pre._find_template_declaration_spans(source)
     for function in pre._find_non_template_function_definitions(source, spans):
@@ -221,8 +227,27 @@ def _declared_functions(
         )
         if parameters is None:
             return None
-        signatures.append(_parameter_types(pre, parameters))
+        signatures.append((_parameter_types(pre, parameters), frozenset()))
     return signatures or None
+
+
+def _is_function_type(
+    expected: Sequence[str], declared: Sequence[str], unbound: frozenset[str]
+) -> bool:
+    """Whether one choice of the ``unbound`` template parameters makes ``declared`` the types ``expected``."""
+    seen: set[str] = set()
+
+    def pattern(token: re.Match[str]) -> str:
+        name = token.group()
+        if name not in unbound:
+            return re.escape(name)
+        if name in seen:
+            return f"(?P={name})"
+        seen.add(name)
+        return f"(?P<{name}>[^,]+?)"
+
+    spelled = _TOKEN_RE.sub(pattern, ",".join(declared))
+    return re.fullmatch(spelled, ",".join(expected)) is not None
 
 
 def _function_arguments_fit(
@@ -235,7 +260,9 @@ def _function_arguments_fit(
         if expected is None:
             continue
         declared = _declared_functions(pre, argument, source)
-        if declared is not None and expected not in declared:
+        if declared is not None and not any(
+            _is_function_type(expected, types, unbound) for types, unbound in declared
+        ):
             return False
     return True
 

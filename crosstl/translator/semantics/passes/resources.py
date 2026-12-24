@@ -18,9 +18,11 @@ from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
 from ..shadow_samples import legalize_shadow_samples
+from ..texture_float_operands import convert_texture_operands
 from ..texture_lod_clamp import refuse_texture_lod_clamp
 from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
+from ..webgl_sampler_arrays import select_sampler_array_elements
 
 __all__ = ["run"]
 
@@ -33,6 +35,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_shader_record_buffers(program, report.target)
     refuse_debug_printf(program, report.target)
     refuse_debug_printf_values(program, report.source, report.target)
+    convert_texture_operands(program, report.target)
     check_texture_operands(program, report.target)
     refuse_texture_lod_clamp(program, report.target)
     refuse_texture_residency(program, report.target)
@@ -48,3 +51,4 @@ def run(program, report, entry_point=None) -> None:
     flatten_descriptor_arrays(program, report.target)
     legalize_shadow_samples(program, report.target)
     legalize_implicit_lod(program, report.target)
+    select_sampler_array_elements(program, report.target)

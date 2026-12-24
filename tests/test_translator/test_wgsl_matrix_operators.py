@@ -105,7 +105,7 @@ shader S {
         ("m = m / n;", "m = crosstl_matrix_divide_mat2x2_f32(m, n);"),
         ("m /= n;", "m = crosstl_matrix_divide_mat2x2_f32(m, n);"),
         ("m = m + k;", "m = mat2x2<f32>(m[0] + f32(k), m[1] + f32(k));"),
-        ("m -= 2u;", "m = mat2x2<f32>(m[0] - f32(2u), m[1] - f32(2u));"),
+        ("m -= 2u;", "m = mat2x2<f32>(m[0] - 2.0, m[1] - 2.0);"),
         # Operands that can be repeated need no helper.
         ("m = 1.0 / m;", "m = mat2x2<f32>(1.0 / m[0], 1.0 / m[1]);"),
         ("m += n;", "m += n;"),
