@@ -1417,10 +1417,12 @@ def _load_project_runtime_executors(
     *,
     native_adapter_specs=(),
     validate_native_runtime=True,
+    native_timeout_seconds=None,
 ):
     executors = _load_project_native_runtime_adapters(
         native_adapter_specs,
         validate=validate_native_runtime,
+        timeout_seconds=native_timeout_seconds,
     )
     for spec in specs or ():
         key, separator, reference = spec.partition("=")
@@ -1433,7 +1435,7 @@ def _load_project_runtime_executors(
     return executors
 
 
-def _load_project_native_runtime_adapters(specs, *, validate):
+def _load_project_native_runtime_adapters(specs, *, validate, timeout_seconds=None):
     if not specs:
         return {}
     from .project import native_runtime_parity_adapter
@@ -1461,6 +1463,7 @@ def _load_project_native_runtime_adapters(specs, *, validate):
             normalized_target,
             runtime=runtime,
             validate=validate,
+            timeout_seconds=timeout_seconds if runtime is None else None,
         )
     return executors
 
@@ -1738,6 +1741,7 @@ def _run_execute_project_test_runner(args):
             args.runtime_executor,
             native_adapter_specs=args.native_runtime_adapter,
             validate_native_runtime=not args.no_native_runtime_validation,
+            native_timeout_seconds=args.native_runtime_timeout,
         ),
     )
     if args.format == "sarif":
@@ -7734,6 +7738,15 @@ def _build_parser():
         help=(
             "Use a built-in native runtime parity adapter for TARGET; repeatable. "
             "MODULE:OBJECT may provide the backend runtime driver."
+        ),
+    )
+    execute_test_runner_parser.add_argument(
+        "--native-runtime-timeout",
+        type=float,
+        metavar="SECONDS",
+        help=(
+            "Deadline of each operation of a built-in native runtime driver "
+            "(default: 120)"
         ),
     )
     execute_test_runner_parser.add_argument(

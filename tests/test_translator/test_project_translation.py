@@ -645,6 +645,7 @@ def test_project_package_exposes_public_api_surface():
         "REFLECTION_UNSUPPORTED_FORMAT",
         "ReflectionDiagnostic",
         "DirectXComputeRuntime",
+        "IsolatedComputeRuntime",
         "DirectXRuntimeParityAdapter",
         "MetalComputeRuntime",
         "MetalRuntimeParityAdapter",
