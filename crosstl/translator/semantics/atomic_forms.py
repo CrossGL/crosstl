@@ -261,7 +261,9 @@ class _OutArgumentWalker(ScopedWalker):
         value = variable.initial_value
         name = call_name(value) if isinstance(value, A.FunctionCallNode) else None
         if name in self.defined or not (
-            name in _HLSL_INTERLOCKED or str(name).startswith("imageAtomic")
+            name in _HLSL_INTERLOCKED
+            or name == "atomicLoad"
+            or str(name).startswith("imageAtomic")
         ):
             return
         variable.qualifiers = [
