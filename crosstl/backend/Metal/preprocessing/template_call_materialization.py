@@ -11,6 +11,7 @@ from typing import (
 )
 
 from ..class_argument_precedence import class_identity_template_outranks
+from ..class_scope_calls import with_class_scope_spans
 from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
@@ -262,8 +263,10 @@ class MetalTemplateCallMaterializationMixin:
                 and template_name_counts[template.name] == 1
             }
             template_spans = self._find_template_declaration_spans(working)
-            reachable_function_spans = self._reachable_function_spans(
-                working, template_spans
+            reachable_function_spans = with_class_scope_spans(
+                self,
+                working,
+                self._reachable_function_spans(working, template_spans),
             )
             explicit_specialization_keys = (
                 self._find_explicit_template_specialization_keys(working)

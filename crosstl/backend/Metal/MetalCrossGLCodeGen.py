@@ -5,6 +5,7 @@ import re
 from ...translator.precise_power import binary32_power_support
 from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
+from ..switch_scope_declarations import share_switch_declarations
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
@@ -475,6 +476,7 @@ class MetalToCrossGLConverter(
         several namespaces declare and lookup cannot bind to one of them.
         """
         resolve_namespace_scope_variables(ast)
+        share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
         mark_const_cast_written_buffers(ast)

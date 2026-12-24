@@ -46,6 +46,11 @@ from crosstl.backend.Metal.auto_placeholders import (
     is_auto_placeholder,
 )
 from crosstl.backend.Metal.bool_dispatch_callbacks import expand_bool_dispatch_callbacks
+from crosstl.backend.Metal.class_scope_calls import (
+    class_scope_definitions,
+    definitions_with_calls,
+    with_class_scope_spans,
+)
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
@@ -15150,10 +15155,7 @@ def _metal_find_implicit_template_function_calls(
 ) -> list[tuple[str, list[str], tuple[int, int]]]:
     calls: list[tuple[str, list[str], tuple[int, int]]] = []
     environment_cache = type_cache or _MetalMaterializationTypeEnvironmentCache()
-    functions = preprocessor._find_non_template_function_definitions(
-        source,
-        list(excluded_spans),
-    )
+    functions = definitions_with_calls(preprocessor, source, list(excluded_spans))
     constant_owner_spans = [(0, len(source))]
     constant_type_aliases = preprocessor._collect_local_type_alias_bindings(
         source,
@@ -15541,7 +15543,7 @@ def _materialize_implicit_template_function_calls(
         materialized,
         templates_by_name,
         template_spans,
-        reachable_function_spans,
+        with_class_scope_spans(preprocessor, materialized, reachable_function_spans),
         return_types,
         type_cache=type_cache,
         work_budget=work_budget,
@@ -18621,7 +18623,9 @@ def _materialize_plain_template_helper_calls(
             )
         )
         concrete_function_names = {function.name for function in functions}
-        reachable = set(reachable_function_spans)
+        class_scopes = class_scope_definitions(preprocessor, working)
+        functions = functions + class_scopes
+        reachable = {*reachable_function_spans, *(scope.span for scope in class_scopes)}
         replacements: list[tuple[int, int, str]] = []
         new_materializations: list[str] = []
         unresolved_template_names: set[str] = set()

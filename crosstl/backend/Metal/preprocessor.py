@@ -18,6 +18,7 @@ from .alias_template_types import (
 from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
+from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constrained_call_arguments import constrained_call_argument_types
 from .constrained_call_carriers import constrained_call_carriers
@@ -597,7 +598,7 @@ class MetalPreprocessor(
             by_name.setdefault(template.name, []).append(template)
 
         template_spans = self._find_template_declaration_spans(code)
-        functions = self._find_non_template_function_definitions(code, template_spans)
+        functions = definitions_with_calls(self, code, template_spans)
         all_body_spans = [function.body_span for function in functions]
         # Unconstrained templates whose bodies call a constrained template are
         # instantiated here too, so those calls bind before the templates go.
@@ -626,8 +627,9 @@ class MetalPreprocessor(
             by_name[template.name] = [template]
         masked_code = self._mask_comments_and_literals(code)
         # Unreachable bodies join while unreachable_constrained_callers.py resolves them softly.
-        reachable_spans = unreachable_caller_scope(self).extend(
-            self._reachable_function_spans(code, template_spans)
+        reachable = self._reachable_function_spans(code, template_spans)
+        reachable_spans = with_class_scope_spans(
+            self, code, unreachable_caller_scope(self).extend(reachable)
         )
         if reachable_spans is not None:
             # Concrete functions called from reached template bodies are reached too.
