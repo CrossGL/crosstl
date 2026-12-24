@@ -53195,7 +53195,7 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     }
 
 
-def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
+def test_translate_project_writes_reinterpreted_pointers_by_word(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "reinterpret_write.metal").write_text(
@@ -53220,31 +53220,12 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 2
-    assert all(artifact["status"] == "failed" for artifact in payload["artifacts"])
-    diagnostics = [
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.pointer-reinterpret-unsupported"
-    ]
-    assert {diagnostic["target"] for diagnostic in diagnostics} == {
-        "directx",
-        "opengl",
-    }
-    for diagnostic in diagnostics:
-        assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-        details = diagnostic["details"]
-        assert details["sourcePath"] == "reinterpret_write.metal"
-        assert details["targetArtifact"]
-        assert details["pointerReinterpretation"] == {
-            "access": "write",
-            "addressSpace": "storage",
-            "alignment": 1,
-            "reason": "write-requires-byte-address-storage",
-            "sourceType": "uint",
-            "targetType": "uint8",
-        }
+    assert payload["summary"]["translatedCount"] == 2, payload["diagnostics"]
+    assert payload["summary"]["failedCount"] == 0
+    exchange = {"directx": "InterlockedOr(words[", "opengl": "atomicOr(words["}
+    for artifact in payload["artifacts"]:
+        code = (repo / artifact["path"]).read_text(encoding="utf-8")
+        assert exchange[artifact["target"]] in code
 
 
 def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_path):

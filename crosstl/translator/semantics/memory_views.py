@@ -212,6 +212,15 @@ class ViewWords:
         size, alignment, _leaves = _layout(shape, self.rules)
         return _round(size, alignment)
 
+    def repeats(self, shape, element):
+        """Whether the vector ``shape`` is laid out as its lanes would be in an array of the scalar ``element``."""
+        lanes = vector_lanes(shape)
+        return (
+            vector_lanes(element) == 1
+            and _scalar_of(element) == _scalar_of(shape)
+            and self.stride(shape) == lanes * self.stride(element)
+        )
+
     def members(self, shape):
         """``(name, shape, byte offset)`` of the members of a struct shape."""
         offset = 0

@@ -12,9 +12,37 @@ program's buffer, since a pointer to another type reads them together.
 
 from __future__ import annotations
 
+import re
+
+from ..codegen.directx_values import (
+    DirectXContextualConversionError,
+    DirectXPrivatePointerParameterError,
+    DirectXResourcePointerParameterError,
+    DirectXWorkgroupPointerError,
+)
+from ..codegen.opengl_values import (
+    OpenGLPrivatePointerParameterError,
+    OpenGLStoragePointerError,
+    OpenGLWorkgroupPointerError,
+)
+from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from .memory_pointers import WORD_VIEWS
 
 __all__ = ["generate_or_view_words", "request_word_views"]
+
+# What the generators raise for a pointer, or a reference to its element, that they cannot write.
+_POINTER_REFUSALS = (
+    PointerReinterpretationError,
+    DirectXContextualConversionError,
+    DirectXPrivatePointerParameterError,
+    DirectXResourcePointerParameterError,
+    DirectXWorkgroupPointerError,
+    OpenGLPrivatePointerParameterError,
+    OpenGLStoragePointerError,
+    OpenGLWorkgroupPointerError,
+)
+# The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
+_PROGRAM_FAULT = re.compile(r"out-of-bounds|read-?only")
 
 
 def request_word_views(program):
@@ -22,16 +50,25 @@ def request_word_views(program):
     program.annotations[WORD_VIEWS] = True
 
 
+def _refuses_a_pointer(error):
+    return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
+        str(getattr(error, "reason", ""))
+    )
+
+
 def generate_or_view_words(program, generate, reimport):
     """``generate(program)``, or ``generate(reimport())`` where the generator refuses reinterpreted pointers.
 
     ``reimport`` returns the program again with :func:`request_word_views` applied before its rules are lowered.
-    The generator's own refusal is raised if this form is refused too.
+    The generator's own refusal is raised if this form is refused too, or where the program writes through a pointer to
+    constant data or leaves an object. A refused index is raised too, since this form doesn't check its range.
     """
     try:
         return generate(program)
     except ValueError as error:
-        if program.annotations.get(WORD_VIEWS) is not False:
+        if program.annotations.get(WORD_VIEWS) is not False or not _refuses_a_pointer(
+            error
+        ):
             raise
         refusal = error
     try:

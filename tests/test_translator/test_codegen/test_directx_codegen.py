@@ -110,6 +110,7 @@ from tests.lowering_refusal_helpers import (
 from tests.test_backend.test_SPIRV.test_codegen import (
     SPIRV_TOOLS_GLPERVERTEX_ACCESS_CHAIN_ASSEMBLY,
 )
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_project_translation import (
     assert_directx_compute_validates_if_available,
     assert_materialized_aggregate_conditional_hlsl,
@@ -49229,30 +49230,33 @@ def test_hlsl_metal_storage_struct_view_preserves_word_bits(
 
 
 @pytest.mark.parametrize(
-    ("source_type", "struct_body", "reason"),
+    ("source_type", "struct_body", "value", "expected"),
     [
         pytest.param(
             "uint",
             "uint tag; uint words[2];",
-            "heterogeneous-storage-view-layout",
+            "local.words[1]",
+            3,
             id="heterogeneous",
         ),
         pytest.param(
             "uint",
             "uint2 words[2];",
-            "unsupported-storage-view-target-layout",
+            "local.words[1].y",
+            4,
             id="vector-words",
         ),
         pytest.param(
             "ulong",
             "uint words[2];",
-            "unsupported-storage-view-source-layout",
+            "local.words[1]",
+            2,
             id="wide-source",
         ),
     ],
 )
-def test_hlsl_metal_storage_struct_view_rejects_unsupported_layouts(
-    tmp_path, source_type, struct_body, reason
+def test_hlsl_metal_storage_struct_view_reads_other_layouts(
+    tmp_path, source_type, struct_body, value, expected
 ):
     shader = f"""
     #include <metal_stdlib>
@@ -49266,43 +49270,32 @@ def test_hlsl_metal_storage_struct_view_rejects_unsupported_layouts(
         const device {source_type}* input [[buffer(0)]],
         device uint* output [[buffer(1)]]) {{
         thread WordBlock local = *((const device WordBlock*)input);
-        output[0] = 0;
+        output[0] = {value};
     }}
     """
-    shader_path = tmp_path / f"rejected_storage_struct_view_{reason}.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(PointerReinterpretationError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = excinfo.value
-    assert diagnostic.reason == reason
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
+    _input, output = _results(
+        tmp_path, "directx", shader, ".metal", [[1, 2, 3, 4], [0]]
+    )
+    assert output == [expected]
 
 
 @pytest.mark.parametrize(
-    ("source_expression", "reason"),
+    ("source_expression", "expected"),
     [
         pytest.param(
             "input + index++",
-            "side-effecting-storage-view-offset",
+            5 + 1,
             id="side-effecting",
         ),
         pytest.param(
             "choose ? input + 1 : input + 2",
-            "unprovable-storage-view-offset",
+            7,
             id="conditional-offset",
         ),
     ],
 )
-def test_hlsl_metal_storage_struct_view_rejects_unstable_offsets(
-    tmp_path, source_expression, reason
+def test_hlsl_metal_storage_struct_view_evaluates_its_offset_once(
+    tmp_path, source_expression, expected
 ):
     shader = f"""
     #include <metal_stdlib>
@@ -49319,27 +49312,16 @@ def test_hlsl_metal_storage_struct_view_rejects_unstable_offsets(
         bool choose = index != 0;
         thread WordBlock local =
             *((const device WordBlock*)({source_expression}));
-        output[0] = local.words[0];
+        output[0] = local.words[0] + index;
     }}
     """
-    shader_path = tmp_path / f"rejected_storage_offset_{reason}.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(PointerReinterpretationError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = excinfo.value
-    assert diagnostic.reason == reason
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "read"
+    _input, output = _results(
+        tmp_path, "directx", shader, ".metal", [[5, 6, 7, 8], [0]]
+    )
+    assert output == [expected]
 
 
-def test_hlsl_metal_storage_struct_view_rejects_write(tmp_path):
+def test_hlsl_metal_storage_struct_view_writes_words(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -49356,22 +49338,8 @@ def test_hlsl_metal_storage_struct_view_rejects_write(tmp_path):
         *((device WordBlock*)output) = local;
     }
     """
-    shader_path = tmp_path / "rejected_storage_write.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(PointerReinterpretationError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = excinfo.value
-    assert diagnostic.reason == "storage-view-write-unsupported"
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "write"
+    (words,) = _results(tmp_path, "directx", shader, ".metal", [[0, 0, 9]])
+    assert words == [1, 2, 9]
 
 
 @pytest.mark.parametrize(

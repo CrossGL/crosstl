@@ -43,7 +43,7 @@ from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .declaration_scopes import separate_pointer_names
-from .hub_types import call_name
+from .hub_types import call_name, element_type_node
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -88,7 +88,8 @@ _PASSES_BUFFERS = frozenset({"slang"})
 _NATIVE_POINTERS = frozenset({"wgsl"})
 # The targets that write their pointers themselves and get this form for programs with reinterpreted ones: always, or
 # when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
-_ON_REQUEST = frozenset({"directx", "opengl"})
+_GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
+_ON_REQUEST = frozenset({"directx"}) | _GLSL_TARGETS
 _VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _ON_REQUEST
 _VIEW_TARGETS = frozenset({"slang", "wgsl"}) | _VIEWS_ONLY
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
@@ -1021,21 +1022,48 @@ def _refuse_view(node, language, target):
 def _misread(program, target, source):
     """The first view of a buffer that the HLSL and GLSL generators would read at other bytes than ``source`` does.
 
-    They read each lane of a vector from a 32-bit word of its own. The lanes of a ``uchar4`` or ``half2`` share
-    words, and a ``float3`` of Metal is 16 bytes long. The HLSL generator reads workgroup memory that way too.
+    They read each lane of a vector from an element of its own, and an element of 8 or 16 bits as a 32-bit word. The
+    lanes of a ``uchar4`` or ``half2`` share the words of a ``uint`` buffer, and a ``float3`` of Metal is 16 bytes
+    long. The HLSL generator reads workgroup memory that way too.
     """
     views = ViewWords(program, layout_rules(source))
     spaces = _BUFFER_SPACES | (_WORKGROUP_SPACES if target == "directx" else set())
-    for node in program.walk():
-        if not _is_view(node) or _space(node.target_type) not in spaces:
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        try:
-            shape = views.shape(node.target_type.pointee_type)
-        except _ViewError:
-            continue
-        lanes = vector_lanes(shape) or 1
-        if lanes > 1 and views.stride(shape) != 4 * lanes:
-            return node
+        for node in function_body_nodes(function):
+            if not _is_view(node) or _space(node.target_type) not in spaces:
+                continue
+            try:
+                shape = views.shape(node.target_type.pointee_type)
+                lanes = vector_lanes(shape) or 1
+                if lanes > 1 and views.stride(shape) != 4 * lanes:
+                    own = _entry_element(program, function, node.expression)
+                    if own is None or not views.repeats(shape, views.shape(own)):
+                        return node
+            except _ViewError:
+                continue
+    return None
+
+
+def _entry_element(program, function, pointer):
+    """The element type of the buffer parameter of an entry point that ``pointer`` points into, or ``None``."""
+    while isinstance(pointer, A.BinaryOpNode) and pointer.operator in ("+", "-"):
+        pointer = pointer.left
+    if isinstance(pointer, A.UnaryOpNode) and pointer.operator == "&":
+        pointer = pointer.operand
+        while isinstance(pointer, A.ArrayAccessNode):
+            pointer = pointer.array_expr
+    if not isinstance(pointer, A.IdentifierNode) or not _is_entry(program, function):
+        return None
+    if any(
+        isinstance(node, A.VariableNode) and node.name == pointer.name
+        for node in function_body_nodes(function)
+    ):
+        return None
+    for parameter in function.parameters or []:
+        if parameter.name == pointer.name:
+            return element_type_node(parameter.param_type)
     return None
 
 
@@ -1088,13 +1116,15 @@ def lower_memory_pointers(program, target, source="") -> None:
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return
-    if not (
-        any(_is_view(node) for node in program.walk())
-        or any(_moved_buffers(program, f) for f in program_function_nodes(program))
-        or any(_reads_a_sum(node) for node in program.walk())
-        or (
-            not views_only
-            and _mentions_pointers(program, target not in _PASSES_BUFFERS)
+    if not any(_is_view(node) for node in program.walk()) and (
+        target in _ON_REQUEST
+        or not (
+            any(_moved_buffers(program, f) for f in program_function_nodes(program))
+            or any(_reads_a_sum(node) for node in program.walk())
+            or (
+                not views_only
+                and _mentions_pointers(program, target not in _PASSES_BUFFERS)
+            )
         )
     ):
         return
@@ -1108,6 +1138,6 @@ def lower_memory_pointers(program, target, source="") -> None:
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif misread is not None:
-        _refuse_view(misread, {"directx": "HLSL", "opengl": "GLSL"}[target], target)
+        _refuse_view(misread, "GLSL" if target in _GLSL_TARGETS else "HLSL", target)
     elif views_only:
         _refuse_views(program, target)
