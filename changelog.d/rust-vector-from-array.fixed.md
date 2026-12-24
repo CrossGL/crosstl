@@ -1,0 +1,1 @@
+Rust input now translates `Vec4::from(a)` for any array `a`, and the same for the other glam vectors. This includes `Vec4::from(m.to_cols_array_2d()[0])` and `Vec4::from(v.to_array())`. Only array literals worked before; other arrays kept the Rust call, which every target refused.

@@ -7,8 +7,9 @@ CrossGL has no quaternion type: ``Quat`` is the ``vec4`` of its elements, and ``
 keeps the Rust type of a value beside its text, so ``q * r`` and ``q * v`` are the Hamilton product and the rotation,
 not the elementwise products. A structure the program declares under one of glam's names is the program's own.
 
-Arrays and slices are read element by element: ``Vec3::from_array(a)`` is ``vec3(a[0], a[1], a[2])``, for a named
-array, an array literal, or a slice of a buffer.
+Arrays and slices are read element by element: ``Vec3::from_array(a)`` and ``Vec3::from(a)`` are
+``vec3(a[0], a[1], a[2])``, for a named array, an array literal, or a slice of a buffer. An array taken from a vector
+or a matrix column is that vector: ``Vec4::from(m.to_cols_array_2d()[0])`` is ``vec4(m[0])``.
 """
 
 from __future__ import annotations
@@ -65,6 +66,13 @@ def _crossgl_type(type_name):
     if type_name in _RUST_TYPES:
         return _QUATERNION_VECTORS[_RUST_TYPES[type_name]]
     return type_name
+
+
+def _referent(node):
+    """``node`` without the ``&`` and ``*`` before it, which CrossGL does not write for a value."""
+    while isinstance(node, (ReferenceNode, DereferenceNode)):
+        node = node.expression
+    return node
 
 
 class RustGlamLibraryMixin:
@@ -279,7 +287,12 @@ class RustGlamLibraryMixin:
         if name == "from_rows" and _MATRIX.match(type_name):
             return f"transpose({type_name}({', '.join(args)}))"
         if name in {"from_vec4", "from"} and len(args) == 1:
-            return self._format_glam_conversion(type_name, args[0], arg_nodes)
+            converted = self._format_glam_conversion(type_name, args[0], arg_nodes)
+            if converted is not None or name != "from":
+                return converted
+            if _VECTOR.match(type_name) and self._is_array_value(arg_nodes[0]):
+                return self._format_glam_from_array(type_name, name, arg_nodes[0])
+            return None
         if name.startswith("from_") and _ARRAY_FUNCTION.match(name) and len(args) == 1:
             return self._format_glam_from_array(type_name, name, arg_nodes[0])
         return None
@@ -462,10 +475,57 @@ class RustGlamLibraryMixin:
             return f"{obj}[{column}][{row}]"
         return f"{obj}[{index} / {matrix[2]}u][{index} % {matrix[2]}u]"
 
+    def _is_array_value(self, node):
+        """Whether ``node`` is a Rust array, which ``Vec4::from`` reads as ``Vec4::from_array`` does."""
+        node = _referent(node)
+        if isinstance(node, ArrayNode):
+            return True
+        indices = 0
+        while isinstance(node, ArrayAccessNode):
+            node, indices = node.array, indices + 1
+        # ``[[f32; 4]; 2]``, ``float[2][4]`` and ``StructuredBuffer<float[4]>`` each take two indices to a float.
+        value_type = self.infer_value_type(node) or ""
+        return value_type.count("[") + value_type.count("StructuredBuffer<") > indices
+
+    def _glam_array_vector(self, type_name, node):
+        """The vector of type ``type_name`` whose elements the array ``node`` lists, or ``None``.
+
+        That is ``v`` for ``v.to_array()``, and the column for an element of ``m.to_cols_array_2d()``.
+        """
+        node = _referent(node)
+        call = node.array if isinstance(node, ArrayAccessNode) else node
+        if (
+            not isinstance(call, FunctionCallNode)
+            or call.args
+            or not isinstance(call.name, MemberAccessNode)
+        ):
+            return None
+        source, method = call.name.object, call.name.member
+        source_type = self.glam_library_type(self.infer_value_type(source))
+        if source_type is None:
+            return None
+        if call is node:
+            if method == "to_array" and source_type == type_name:
+                return self.generate_expression(source)
+            return None
+        matrix = _MATRIX.match(source_type)
+        if (
+            matrix
+            and method in {"to_cols_array_2d", "to_rows_array_2d"}
+            and type_name == f"{matrix[1]}vec{matrix[2]}"
+        ):
+            return self.generate_expression(node)
+        return None
+
     def _format_glam_from_array(self, type_name, name, node):
-        shape = self._glam_array_shape(name, type_name)
+        shape = self._glam_array_shape(
+            "from_array" if name == "from" else name, type_name
+        )
         if shape is None:
             return None
+        vector = self._glam_array_vector(type_name, node)
+        if vector is not None:
+            return f"{_crossgl_type(type_name)}({vector})"
         _, count, nested = shape
         if nested:
             columns = self._glam_array_elements(node, count, texts=False)
@@ -489,8 +549,7 @@ class RustGlamLibraryMixin:
 
     def _glam_array_elements(self, node, count, texts=True):
         """The first ``count`` elements of an array or slice as CrossGL texts, or as nodes, or ``None``."""
-        while isinstance(node, (ReferenceNode, DereferenceNode)):
-            node = node.expression
+        node = _referent(node)
         if isinstance(node, ArrayNode):
             if node.size is not None or len(node.elements) != count:
                 return None
