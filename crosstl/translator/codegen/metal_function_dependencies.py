@@ -17,6 +17,7 @@ from .array_utils import (
 from .generic_function_utils import (
     generic_function_call_name,
     generic_function_definition_name,
+    generic_function_parameters,
 )
 from .image_access_contracts import (
     image_format_channel_count,
@@ -237,14 +238,21 @@ class MetalFunctionDependencyMixin:
 
     def called_user_function_names(self, func):
         called_names = set()
+        # The body of a generic function is not emitted, only its specializations are. Its locals have no concrete
+        # types here, so naming the specialization of a call in it would instantiate one no caller asked for.
+        generic = bool(generic_function_parameters(func))
         for node in self.metal_render_walks.body_nodes_of_type(func, FunctionCallNode):
             func_name = self.function_call_name(node)
             if not func_name:
                 continue
-            specialized_name = generic_function_call_name(
-                self,
-                func_name,
-                getattr(node, "arguments", getattr(node, "args", [])),
+            specialized_name = (
+                None
+                if generic
+                else generic_function_call_name(
+                    self,
+                    func_name,
+                    getattr(node, "arguments", getattr(node, "args", [])),
+                )
             )
             if specialized_name:
                 candidates = (specialized_name,)

@@ -21,6 +21,7 @@ from ..namespaced_specializations import (
     specialization_reference,
 )
 from ..overload_precedence import exact_declaration_outranks, exact_template_outranks
+from ..simd_group_template_overloads import overloads_simd_group_function
 from ..template_overloads import (
     declared_type_names,
     select_instantiated_overload,
@@ -574,31 +575,58 @@ class MetalTemplateCallMaterializationMixin:
         happens after materialization, and references in other template bodies,
         function-pointer expressions and declarations conservatively retain it.
 
-        Pruning repeats until nothing changes: a primary named only by another
-        pruned primary (a helper called from a default template argument such as
-        ``uint W = work_per_thread<T>()``) loses its last reference with it.
+        A primary named only by other primaries that go is dropped with them: a
+        helper called from a default template argument such as ``uint W =
+        work_per_thread<T>()``, or two overloads that call each other.
+
+        A template named like a SIMD-group function (``simd_shuffle`` for a struct
+        template) has been chosen or not for every concrete call by now, so only
+        another template keeps it: the calls that still have its name call the
+        library function or an ordinary overload.
         """
         if not self._materialized_function_templates:
             return code
-        while True:
-            masked = self._mask_comments_and_literals(code)
-            replacements = []
-            for template in self._find_template_functions(code):
-                if (
-                    template.namespace,
-                    template.source,
-                ) not in self._materialized_function_templates:
+        templates = self._find_template_functions(code)
+        instantiated = [
+            template
+            for template in templates
+            if (template.namespace, template.source)
+            in self._materialized_function_templates
+        ]
+        if not instantiated:
+            return code
+        masked = self._mask_comments_and_literals(code)
+        spans = sorted(template.span for template in instantiated)
+        template_spans = sorted(template.span for template in templates)
+        names = "|".join(
+            re.escape(name) for name in sorted({t.name for t in instantiated})
+        )
+        # The template a name is written in, or None outside every instantiated one.
+        uses: Dict[str, List[Tuple[Optional[Tuple[int, int]], bool]]] = {}
+        for match in re.finditer(rf"\b(?:{names})\b", masked):
+            uses.setdefault(match.group(0), []).append(
+                (
+                    self._containing_span(match.start(), spans),
+                    self._containing_span(match.start(), template_spans) is None,
+                )
+            )
+        kept: Set[Tuple[int, int]] = set()
+        changed = True
+        while changed:
+            changed = False
+            for template in instantiated:
+                if template.span in kept:
                     continue
-                start, end = template.span
+                bound = overloads_simd_group_function(template)
                 if any(
-                    not start <= match.start() < end
-                    for match in re.finditer(rf"\b{re.escape(template.name)}\b", masked)
+                    not (bound and concrete) if owner is None else owner in kept
+                    for owner, concrete in uses[template.name]
                 ):
-                    continue
-                replacements.append((start, end, ""))
-            if not replacements:
-                return code
-            code = self._apply_text_replacements(code, replacements)
+                    kept.add(template.span)
+                    changed = True
+        return self._apply_text_replacements(
+            code, [(*span, "") for span in spans if span not in kept]
+        )
 
     def _find_free_function_overload_declarations(
         self,

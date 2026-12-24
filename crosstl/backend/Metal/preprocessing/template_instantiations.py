@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from typing import (
+    Any,
     Dict,
     Iterable,
     List,
@@ -780,6 +781,36 @@ class MetalTemplateInstantiationMixin:
         if re.fullmatch(r"(?:true|false|[-+]?\d+[uUlL]*)", normalized):
             return normalized
         return f"({normalized})"
+
+    def _typed_static_initializer_reference(
+        self, initializer: str, member: Any, masked: str, span: Tuple[int, int]
+    ) -> str:
+        """The initializer as a value of the member's type where only the type tells what it means.
+
+        ``static constexpr constant long init = 0;`` passed as ``f(x, Op::init)`` is a ``long`` argument, which selects
+        another overload of ``f`` than the ``int`` of ``f(x, 0)``. An integer for a floating-point member is one too.
+        """
+        reference = self._static_initializer_reference(initializer)
+        if not re.fullmatch(r"[-+]?\d+[uUlL]*", reference) or member.array_suffix:
+            return reference
+        words = [
+            word
+            for word in IDENTIFIER_RE.findall(member.type_text)
+            if word not in {"static", "constexpr", "constant", "const"}
+        ]
+        if len(words) != 1:
+            return reference
+        if words[0] in {"float", "half", "bfloat"}:
+            return f"{words[0]}({reference})"
+        before = masked[max(0, span[0] - 80) : span[0]]
+        after = masked[span[1] : span[1] + 80]
+        if (
+            re.search(r"(?:,|[\w>]\s*\()\s*$", before)
+            and words[0] in {"long", "ulong", "int64_t", "uint64_t"}
+            and after.lstrip()[:1] in {",", ")"}
+        ):
+            return f"{words[0]}({reference})"
+        return reference
 
     def _substitute_static_constants_in_declarations(
         self,

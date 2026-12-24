@@ -20,7 +20,7 @@ provides ``metal::enable_if`` and ``metal::enable_if_t`` with the same meaning (
 import re
 from typing import Any, List, Optional, Tuple
 
-from .constraint_variables import ConstraintVariables
+from .constraint_variables import ConstraintVariables, variable_template_condition
 
 # ``[typename] [::][metal::]enable_if_t<`` or ``[typename] [::][metal::]enable_if<``, not part of a longer
 # qualified name.
@@ -103,7 +103,7 @@ def fold_concrete_enablers(preprocessor: Any, code: str) -> str:
         try:
             enabled = _evaluate_condition(arguments[0])
         except _NotConstant:
-            enabled = _variable_template_condition(
+            enabled = variable_template_condition(
                 preprocessor, variables, arguments[0], match.start()
             )
         if enabled is None:
@@ -113,25 +113,6 @@ def fold_concrete_enablers(preprocessor: Any, code: str) -> str:
         value_type = arguments[1].strip() if len(arguments) == 2 else "void"
         replacements.append((match.start(), end, value_type))
     return preprocessor._apply_text_replacements(code, replacements)
-
-
-def _variable_template_condition(
-    preprocessor: Any, variables: ConstraintVariables, condition: str, position: int
-) -> Optional[bool]:
-    """The value of a condition over the source's variable templates (``is_scalar_floating_point_v<half>``)."""
-    templates, visibility = variables.at(preprocessor)
-    if not templates:
-        return None
-    try:
-        return preprocessor._evaluate_template_constraint(
-            condition,
-            {},
-            boolean_templates=templates,
-            namespace_visibility=visibility,
-            lookup_position=position,
-        )
-    except preprocessor._UnrecognizedConstraint:
-        return None
 
 
 def _refuse(

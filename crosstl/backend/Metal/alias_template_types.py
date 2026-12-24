@@ -33,6 +33,7 @@ from .struct_member_types import StructMemberTypes
 
 __all__ = [
     "AliasTemplate",
+    "AliasTemplateTypes",
     "expand_alias_template_types",
     "expand_concrete_alias_template_references",
     "find_alias_templates",
@@ -355,6 +356,38 @@ def expand_concrete_alias_template_references(preprocessor: Any, code: str) -> s
         _USING_DIRECTIVE_RE.findall(preprocessor._mask_comments_and_literals(code)),
         StructMemberTypes(preprocessor, code),
     )
+
+
+class AliasTemplateTypes:
+    """The built-in types that references to the alias templates of ``code`` denote, read on first use.
+
+    Only a name declared once, and by no aggregate, is expanded: another one may mean either declaration.
+    """
+
+    def __init__(self, preprocessor: Any, code: str):
+        self._preprocessor = preprocessor
+        self._code = code
+        self._members = StructMemberTypes(preprocessor, code)
+        self._aliases: dict[str, Any] | None = None
+
+    def expand(self, text: str) -> str:
+        if "<" not in text:
+            return text
+        if self._aliases is None:
+            aliases = find_alias_templates(self._preprocessor, self._code)
+            hidden = (
+                member_alias_template_names(self._preprocessor, self._code)
+                if aliases
+                else set()
+            )
+            self._aliases = {
+                name: declared
+                for name, declared in aliases.items()
+                if len(declared) == 1 and name not in hidden
+            }
+        return expand_alias_template_types(
+            self._preprocessor, text, self._aliases, member_types=self._members
+        )
 
 
 def expand_plain_alias_templates(preprocessor: Any, code: str) -> str:

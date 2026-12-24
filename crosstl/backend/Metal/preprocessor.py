@@ -11,7 +11,12 @@ from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MA
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
 from crosstl.translator.refusals import MetalSourceRefusal
 
+from .address_space_overloads import (
+    address_space_overload_names,
+    without_void_pointer_conversions,
+)
 from .alias_template_types import (
+    AliasTemplateTypes,
     expand_concrete_alias_template_references,
     fold_expression_decltypes,
 )
@@ -37,6 +42,10 @@ from .defaulted_template_arguments import canonical_struct_template_arguments
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .elided_static_members import (
+    name_elided_static_members,
+    record_elided_static_member,
+)
 from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
@@ -81,6 +90,10 @@ from .namespaced_specialization_bodies import (
 )
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
+from .numeric_limits_constants import (
+    fold_numeric_limits_constants,
+    numeric_limits_constant_template_names,
+)
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
 from .overload_partial_order import most_specialized_templates
 from .parameter_packs import expand_parameter_packs
@@ -89,6 +102,8 @@ from .pending_receiver_structs import (
     deferred_receiver_structs,
     final_member_lowering,
     keeps_members_for_a_later_pass,
+    parameter_receiver_template_names,
+    receiver_keeps_members,
     reset_deferred_receiver_structs,
 )
 from .pointer_conversions import explicit_conversion_type
@@ -191,10 +206,14 @@ from .template_constants import unresolved_constant_references
 from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
+    precise_call_template_names,
     prune_unreferenced_constrained_templates,
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
-from .variable_templates import materialize_value_variable_templates
+from .variable_templates import (
+    fold_boolean_variable_templates,
+    materialize_value_variable_templates,
+)
 
 # The preprocessor members live in the ``preprocessing`` subpackage. These names stay importable from here.
 __all__ = [
@@ -219,6 +238,10 @@ __all__ = [
 ]
 
 ENTRY_DISCOVERY_CACHE_LIMIT = 8
+
+
+# Each round instantiates calls whose arguments an earlier round made typable.
+_MAX_DEFERRED_RECEIVER_ROUNDS = 8
 
 
 class MetalPreprocessor(
@@ -349,6 +372,8 @@ class MetalPreprocessor(
         ] = {}
         self._materialized_function_names: Set[str] = set()
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
+        # Static data members that were folded into their uses (elided_static_members.py).
+        self._elided_static_members: Dict[Tuple[str, str], Tuple[Any, str, bool]] = {}
         # Explicit free-function template calls materialized by `preprocess`,
         # shared by its passes so a call first reached after member lowering
         # reuses the helper an earlier pass emitted instead of redefining it.
@@ -445,6 +470,7 @@ class MetalPreprocessor(
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
+        self._elided_static_members.clear()
         self._explicit_template_function_names.clear()
         self._active_static_constexpr_functions.clear()
         self._source_type_alias_bindings.clear()
@@ -536,26 +562,48 @@ class MetalPreprocessor(
             processed = self._materialize_explicit_template_struct_instantiations(
                 processed
             )
+        for _round in range(_MAX_DEFERRED_RECEIVER_ROUNDS):
+            # `shift(scan(op, x), op.first(), 1)`: the call can be bound once `scan` is instantiated, while the
+            # structure of `op` still has the members that its arguments and the new body call.
+            if processed == constrained_source or not deferred_receiver_structs(self):
+                break
+            constrained_source = processed
+            processed = self._materialize_explicit_template_struct_instantiations(
+                self._materialize_inferred_constrained_template_function_calls(
+                    processed, simd_group_overloads=True
+                )
+            )
         if processed != lowered_source or deferred_receiver_structs(self):
             # A body instantiated since member lowering that names a functor struct template (`Less<T> op; op(a, b)`,
             # `Decode<4>{}(x)`) spells it concretely only now, and a struct a pending template call needed has kept its
             # members until now (pending_receiver_structs.py); member lowering lowers both.
-            processed = name_lowered_static_calls(self, processed)
+            processed = name_elided_static_members(
+                self, name_lowered_static_calls(self, processed)
+            )
             before_members = processed
             with final_member_lowering(self):
                 processed = lower_late_member_functions(self, processed)
             if processed != before_members:
                 # A member lowered only now is a concrete caller the constrained pass has not seen: `add_helper(data,
-                # offset, value)` in `Atomic<half>::add` binds a carrier whose union needs `T`.
+                # offset, value)` in `Atomic<half>::add` binds a carrier whose union needs `T`, and `make_pair<half,
+                # float>(v, 0)` in a static member of a functor names a specialization nothing else may call.
                 processed = (
                     self._materialize_inferred_constrained_template_function_calls(
-                        processed, simd_group_overloads=True
+                        self._materialize_explicit_template_struct_instantiations(
+                            self._materialize_explicit_template_function_calls(
+                                processed
+                            )
+                        ),
+                        simd_group_overloads=True,
                     )
                 )
         processed = self._prune_unreferenced_materialized_function_templates(processed)
         # A constrained overload nothing calls would reach CrossGL without its constraint.
         processed = prune_unreferenced_constrained_templates(self, processed)
         processed = prune_unreferenced_specialization_members(self, processed)
+        processed = name_elided_static_members(self, processed)
+        processed = fold_numeric_limits_constants(self, processed)
+        processed = fold_boolean_variable_templates(self, processed)
         processed = materialize_value_variable_templates(self, processed)
         processed = self._substitute_local_integral_constant_array_extents(processed)
         # A dependent member type substituted before its owner was materialized
@@ -639,9 +687,13 @@ class MetalPreprocessor(
             | dependent_static_member_template_names(self, code, templates)
             | specialized_member_type_template_names(self, code, templates)
             | method_struct_template_names(self, code, templates)
+            | parameter_receiver_template_names(self, code, templates)
+            | numeric_limits_constant_template_names(self, code, templates)
+            | address_space_overload_names(self, code, templates)
             | atomic_handle_template_names(self, code, templates)
             | local_aggregate_template_names(self, code, templates)
             | dependent_vector_template_names(self, code, templates)
+            | precise_call_template_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
                 template.name for template in templates
@@ -683,11 +735,12 @@ class MetalPreprocessor(
             for template in templates
             if self._containing_span(template.span[0], aggregate_spans) is None
         ]
+        concrete_function_names = {function.name for function in functions}
         carriers = constrained_call_carriers(
             self,
             free_templates,
             set(by_name),
-            {function.name for function in functions},
+            concrete_function_names,
             [
                 reference
                 for reference in self._find_static_constexpr_calls(
@@ -1012,13 +1065,25 @@ class MetalPreprocessor(
                     "a viable SFINAE constraint is not recognized",
                 )
             if len(enabled) > 1:
-                enabled = most_specialized_templates(self, enabled)
+                enabled = most_specialized_templates(
+                    self,
+                    without_void_pointer_conversions(self, enabled, argument_types),
+                )
             if len(enabled) > 1:
                 self._raise_constrained_free_function_error(
                     code,
                     call,
                     "multiple constrained overloads are enabled",
                 )
+            if (
+                not enabled
+                and call.name in carrier_names & concrete_function_names
+                and None not in argument_types
+            ):
+                # `shift(d.index, n)` is a call of the concrete `shift(long)`, not of the carrier `shift(Pair<T>)`.
+                handled_template_spans |= {item.span for item in visible_candidates}
+                native_fallback_names.add(call.name)
+                continue
             if not enabled and call.name in carrier_names:
                 # Deduction failed; the generic path instantiates the carrier.
                 keep_carrier(call, owner_key, lookup_position)
@@ -1150,17 +1215,13 @@ class MetalPreprocessor(
                 preferred_name = self._template_specialization_identifier(
                     template.name, list(ordered_arguments)
                 )
-                prior_owner = generated_name_owners.get(preferred_name)
-                if prior_owner is not None and prior_owner != key:
-                    self._raise_constrained_free_function_error(
-                        code,
-                        call,
-                        "enabled specializations would produce the same concrete "
-                        "helper name",
-                    )
                 specialized_name = preferred_name
                 suffix = 1
-                while specialized_name in reserved_identifiers:
+                while (
+                    specialized_name in reserved_identifiers
+                    # Two overloads with the same arguments: `load<float>` from `device` and from `constant`.
+                    or generated_name_owners.get(specialized_name, key) != key
+                ):
                     specialized_name = f"{preferred_name}_{suffix}"
                     suffix += 1
                 if specialization is not None:
@@ -1189,7 +1250,7 @@ class MetalPreprocessor(
                     {struct.name for struct in structs},
                 )
                 reserved_identifiers.add(specialized_name)
-                generated_name_owners[preferred_name] = key
+                generated_name_owners[specialized_name] = key
                 materialized_names[key] = specialized_name
                 unreachable_caller_scope(self).record_instantiation(
                     template, tuple(ordered_arguments), specialized_name
@@ -1214,8 +1275,8 @@ class MetalPreprocessor(
                     if set(IDENTIFIER_RE.findall(declared_type))
                     & set(template.template_parameters)
                 }
-                for nested in self._find_static_constexpr_calls(
-                    code, set(by_name), materialization_start
+                for nested in constrained_call_references(
+                    self, code, set(by_name), materialization_start, carrier_names
                 ):
                     if nested.span[0] <= materialization_start + body_start:
                         continue
@@ -1435,7 +1496,9 @@ class MetalPreprocessor(
                 (
                     match.start(),
                     match.end(),
-                    self._static_initializer_reference(initializer),
+                    self._typed_static_initializer_reference(
+                        initializer, candidate[1], masked_code, match.span()
+                    ),
                 )
             )
             used_members.add(key)
@@ -1582,7 +1645,9 @@ class MetalPreprocessor(
                 (
                     match.start(),
                     match.end(),
-                    self._static_initializer_reference(initializer),
+                    self._typed_static_initializer_reference(
+                        initializer, candidate[1], masked_code, match.span()
+                    ),
                 )
             )
             used_members.add(key)
@@ -1607,6 +1672,7 @@ class MetalPreprocessor(
             reference_name = (
                 f"{namespace}::{generated_name}" if namespace else generated_name
             )
+            record_elided_static_member(self, owner_name, member, reference_name, True)
             for start, end in storage_use_spans.get(key, ()):
                 replacements.append((start, end, reference_name))
 
@@ -1634,7 +1700,17 @@ class MetalPreprocessor(
 
         removable_members = (used_members - blocked_members) | hoisted_members
         for key in sorted(removable_members):
-            _struct, member, _initializer = candidate_members[key]
+            struct, member, initializer = candidate_members[key]
+            if key not in hoisted_members:
+                record_elided_static_member(
+                    self,
+                    struct.qualified_name or struct.name,
+                    member,
+                    self._resolve_qualified_static_constant_expression(
+                        initializer, structs_by_owner, resolving={key}
+                    ),
+                    False,
+                )
             assert member.span is not None
             replacements.append((member.span[0], member.span[1], ""))
 
@@ -2068,6 +2144,7 @@ class MetalPreprocessor(
                     or self._receiver_alias_names_library_type(
                         code, receiver_declaration
                     )
+                    or receiver_keeps_members(self, receiver_declaration)
                 ):
                     return None
                 arg_close = self._find_matching_delimiter(code, arg_open, "(", ")")
@@ -3116,6 +3193,7 @@ class MetalPreprocessor(
         # the reference need not be followed by "(", so that trailing guard is
         # dropped. References inside template declarations (excluded_spans) are
         # skipped: they are only materialized once their enclosing template is.
+        alias_types = AliasTemplateTypes(self, code)
         concrete_structs = self._find_concrete_struct_definitions(code)
         namespace_spans = self._find_namespace_spans(code)
         concrete_structs_by_name = {struct.name: struct for struct in concrete_structs}
@@ -3629,6 +3707,7 @@ class MetalPreprocessor(
                     primary_template,
                     template_arguments,
                     discovered_materialized_structs,
+                    alias_types,
                 )
             span_start = self._scoped_identifier_start(code, i)
             instantiations.append(

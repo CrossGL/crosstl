@@ -159,6 +159,7 @@ class MetalProgramRenderingMixin:
             if isinstance(function, FunctionNode) and function.name
         }
         self.user_function_overloads_by_name = {}
+        self.unread_operators = getattr(ast, "unread_operators", frozenset())
         for function in effective_functions:
             if isinstance(function, FunctionNode) and function.name:
                 self.user_function_overloads_by_name.setdefault(

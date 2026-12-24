@@ -145,6 +145,14 @@ class MetalSourceOverloadMixin:
         )
         mapped_type = self.map_type(resolved_type)
 
+        vector = re.fullmatch(r"(?!packed_)([a-z]\w*?)([234])", resolved_type)
+        if vector is not None:
+            # The limits of a vector type are those of its component type in every component.
+            component = self.metal_numeric_limits_expression(
+                f"metal::numeric_limits<{vector.group(1)}>::{operation}"
+            )
+            return None if component is None else f"{mapped_type}({component})"
+
         float_bits = {
             "max": "0x7f7fffffu",
             "min": "0x00800000u",
@@ -226,7 +234,10 @@ class MetalSourceOverloadMixin:
                 # The positive magnitude of LONG_MIN is not a signed literal.
                 value = maximum + "l" if operation == "max" else f"(-{maximum}l - 1l)"
             return f"{mapped_type}({value})"
-        if resolved_type == "bool" and operation in {"min", "lowest", "max"}:
+        if resolved_type in integer_ranges:
+            # No infinity, NaN, epsilon or subnormals: the members are `T()`.
+            return f"{mapped_type}(0)"
+        if resolved_type == "bool":
             return "true" if operation == "max" else "false"
         return None
 

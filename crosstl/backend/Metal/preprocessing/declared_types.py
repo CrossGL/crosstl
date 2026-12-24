@@ -856,8 +856,16 @@ class MetalDeclaredTypeMixin:
         return declarations
 
     def _collect_buffer_element_types(
-        self, code: str, struct_spans: List[Tuple[int, int]]
+        self,
+        code: str,
+        struct_spans: List[Tuple[int, int]],
+        type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
+        struct_type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
     ) -> _MetalPositionedBufferTypes:
+        # ``type_aliases`` are the aliases of ``code`` itself; without them those of
+        # the struct-lowering pass are used, whose positions only fit its own text.
+        # ``struct_type_aliases`` also resolve a name through a struct's member alias
+        # (`using pair_t = typename Op::pair_t;`).
         # Map each subscriptable name to the POSITION-ORDERED list of declarations
         # that give it an ELEMENT type, so `name[expr]` can be element-typed. Three
         # declaration shapes contribute:
@@ -944,8 +952,18 @@ class MetalDeclaredTypeMixin:
                 # untyped rather than being guessed from the call site.
                 resolved = self._canonicalize_type_aliases_at(
                     normalized,
-                    getattr(self, "_source_type_alias_bindings", {}),
+                    (
+                        getattr(self, "_source_type_alias_bindings", {})
+                        if type_aliases is None
+                        else type_aliases
+                    ),
                     match.start(),
+                )
+                resolved = (
+                    self._resolve_struct_type_alias_at(
+                        struct_type_aliases or {}, normalized, match.start()
+                    )
+                    or resolved
                 )
                 normalized = self._normalize_inferred_type(resolved or "")
                 if (
@@ -1289,7 +1307,11 @@ class MetalDeclaredTypeMixin:
                 return None
             return _MetalSubscriptableType(
                 array_subscript_element_type(element_type, extents),
-                self._normalize_known_address_space_pointer_type(f"{type_text}*"),
+                self._normalize_known_address_space_pointer_type(f"{type_text}*")
+                # Without a written address space, the Metal compiler puts it in `thread`.
+                or self._normalize_known_address_space_pointer_type(
+                    f"thread {type_text}*"
+                ),
             )
         star = text.rfind("*")
         if star != -1:

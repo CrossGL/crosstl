@@ -31,9 +31,9 @@ import re
 from typing import Any
 
 from .alias_template_types import (
+    AliasTemplateTypes,
     expand_alias_template_types,
     find_alias_templates,
-    member_alias_template_names,
 )
 from .constraint_variables import ConstraintVariables, constraint_variables
 from .signedness_traits import expand_signedness_traits
@@ -104,7 +104,7 @@ class InstantiatedAliasTypes:
         self._templates: set[str] = set()
         self._typedefs: dict[str, Any] = {}
         self._aliases: dict[str, Any] = {}
-        self._unique_aliases: dict[str, Any] | None = None
+        self._alias_types = AliasTemplateTypes(preprocessor, code)
         self._members = StructMemberTypes(preprocessor, code)
         self._variables = ConstraintVariables(code)
         self._results: dict[tuple[str, ...], str | None] = {}
@@ -112,7 +112,7 @@ class InstantiatedAliasTypes:
     def expand(self, text: str) -> str:
         """``text`` with each reference whose function object and arguments are concrete written as its type."""
 
-        text = expand_signedness_traits(self._expand_type_aliases(text), self._code)
+        text = expand_signedness_traits(self._alias_types.expand(text), self._code)
         if self._reference_re is None:
             return text
         pieces: list[str] = []
@@ -140,23 +140,6 @@ class InstantiatedAliasTypes:
             position = search = close + 1
         pieces.append(text[position:])
         return "".join(pieces)
-
-    def _expand_type_aliases(self, text: str) -> str:
-        if self._unique_aliases is None:
-            aliases = find_alias_templates(self._preprocessor, self._code)
-            hidden = (
-                member_alias_template_names(self._preprocessor, self._code)
-                if aliases
-                else set()
-            )
-            self._unique_aliases = {
-                name: declared
-                for name, declared in aliases.items()
-                if len(declared) == 1 and name not in hidden
-            }
-        return expand_alias_template_types(
-            self._preprocessor, text, self._unique_aliases, member_types=self._members
-        )
 
     def _result(self, arguments: tuple[str, ...]) -> str | None:
         if arguments not in self._results:

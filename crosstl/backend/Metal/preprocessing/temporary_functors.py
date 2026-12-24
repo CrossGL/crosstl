@@ -10,6 +10,7 @@ from typing import (
     Tuple,
 )
 
+from ..address_space_overloads import as_void_pointer
 from ..deduction_arguments import deduction_argument_type
 from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
 from ..library_alias_templates import without_library_template_qualifier
@@ -1009,7 +1010,7 @@ class MetalTemporaryFunctorMixin:
                     declared, owner_struct, structs_by_name
                 )
             normalized = self._normalize_inferred_type(declared)
-            if normalized and normalized != "void":
+            if normalized and (normalized != "void" or subscriptable is not None):
                 declared_parameter_types.append(normalized)
                 declared_parameter_is_indirect.append(subscriptable is not None)
                 declarator = self._strip_top_level_default_value(
@@ -1059,6 +1060,9 @@ class MetalTemporaryFunctorMixin:
             concrete_value_type = (
                 self._normalize_template_binding_type(concrete_type).rstrip("&").strip()
             )
+            if is_indirect and declared_type == "void":
+                # Every object pointer of the same address space converts to `void*` ([conv.ptr]/2).
+                concrete_value_type = as_void_pointer(concrete_value_type)
             if is_indirect and concrete_value_type.endswith("*"):
                 canonical_declared_pointer = (
                     canonicalize_declared_aliases(

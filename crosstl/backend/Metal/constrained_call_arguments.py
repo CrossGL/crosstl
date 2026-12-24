@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 from .member_address_types import decayed_member_array_type
@@ -34,6 +35,12 @@ def constrained_call_argument_types(
                 call.argument_open,
             )
             argument_type = infer(resolved)
+        if argument_type is None:
+            argument_type = _static_member_type(
+                preprocessor, argument, context.structs_by_name
+            ) or _functor_result_type(
+                preprocessor, argument, infer, context.structs_by_name
+            )
         if argument_type is not None and argument_type.endswith("]"):
             # `message->text` is an array where the message is; the parameter it is passed to is a pointer.
             decayed = decayed_member_array_type(preprocessor, argument.strip(), *views)
@@ -43,5 +50,64 @@ def constrained_call_argument_types(
             argument_type = preprocessor._resolve_type_aliases_at(
                 argument_type, context.source_type_aliases, call.argument_open
             )
+        aliases = preprocessor._instantiated_aliases
+        if aliases is not None and argument_type is not None and "<" in argument_type:
+            # A static member of `Sum<half>` is declared `accum_t<half>`, which names `float`.
+            argument_type = aliases.expand(argument_type)
         types.append(argument_type)
     return types
+
+
+def _functor_result_type(
+    preprocessor: Any, argument: str, infer: Any, structs_by_name: Any
+) -> str | None:
+    """The type of ``op(a, b)`` for an object ``op`` whose call operators all return one type."""
+    called = re.match(r"\s*([A-Za-z_]\w*)\s*(?=\()", argument)
+    if called is None:
+        return None
+    close = preprocessor._find_matching_delimiter(argument, called.end(), "(", ")")
+    struct = structs_by_name.get(infer(called.group(1)))
+    if close is None or argument[close + 1 :].strip() or struct is None:
+        return None
+    if any(method.is_operator_call for method in struct.template_methods):
+        return None
+    results = {
+        preprocessor._canonicalize_struct_scoped_type(
+            method.return_type, struct, structs_by_name
+        )
+        for method in struct.methods
+        if method.is_operator_call
+    }
+    return results.pop() if len(results) == 1 else None
+
+
+def _static_member_type(
+    preprocessor: Any, argument: str, structs_by_name: Any
+) -> str | None:
+    """The type of ``Sum_float::init``, a static data member of a concrete structure or one member lowering removed."""
+    named = re.fullmatch(
+        r"((?:[A-Za-z_]\w*\s*::\s*)*([A-Za-z_]\w*))\s*::\s*([A-Za-z_]\w*)",
+        argument.strip(),
+    )
+    if named is None:
+        return None
+    struct = structs_by_name.get(named.group(2))
+    members = [
+        member
+        for member in getattr(struct, "data_members", None) or ()
+        if member.name == named.group(3)
+    ]
+    elided = preprocessor._elided_static_members.get(
+        (re.sub(r"\s+", "", named.group(1)), named.group(3))
+    )
+    if elided is not None:
+        members.append(elided[0])
+    for member in members:
+        words = member.type_text.split()
+        if "static" in words and not member.array_suffix:
+            return " ".join(
+                word
+                for word in words
+                if word not in {"static", "constexpr", "constant", "const"}
+            )
+    return None

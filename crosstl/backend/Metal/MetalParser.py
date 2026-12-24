@@ -233,6 +233,8 @@ class MetalParser(
         self.local_type_scopes = []
         self.pending_block_scope_names = []
         self.known_variable_templates = set()
+        # Spellings of the free operators whose declarations are skipped, being templates nothing instantiated.
+        self.unread_operators = set()
         self.known_function_templates = set()
         # Names of the function prototypes the parser drops (see external_functions).
         self.function_prototypes = {}
@@ -568,6 +570,7 @@ class MetalParser(
         shader.using_namespace_directives = list(self.using_namespace_directives)
         shader.using_declarations = list(self.using_declarations)
         shader.namespace_aliases = dict(self.namespace_aliases)
+        shader.unread_operators = frozenset(self.unread_operators)
         shader.declared_namespaces = sorted(self.declared_namespaces)
         shader.function_prototypes = dict(self.function_prototypes)
         shader.function_declarations = list(self.function_declarations)

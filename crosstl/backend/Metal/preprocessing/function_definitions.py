@@ -159,6 +159,8 @@ class MetalFunctionDefinitionMixin:
         buffer_element_types = self._collect_buffer_element_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            struct_type_aliases,
         )
         local_variable_types = self._collect_local_variable_types(
             code,
