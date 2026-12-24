@@ -482,7 +482,7 @@ def test_collect_lowered_glsl_buffer_blocks_tracks_readonly_qualifier():
 
 def test_collect_lowered_glsl_buffer_blocks_records_unsupported_type_failure():
     struct = block_struct(
-        member("flag", primitive("double")),
+        member("flag", primitive("quadruple")),
         member("data", ArrayType(primitive("float"), size=None)),
     )
 

@@ -29,8 +29,8 @@ CrossGL carries ray tracing stages in two spellings, the one each importer reads
   differ (``gl_PrimitiveID`` is an ``int``, ``PrimitiveIndex()`` a ``uint``); ray flag and hit kind constants become
   the DXR names of the same values.
 
-What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT``
-and ``gl_HitTriangleVertexPositionsEXT`` (no DXR equivalent before shader model 6.9), a payload location no variable
+What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT`` and
+``gl_HitTriangleVertexPositionsEXT`` (shader model 6.9 has no function that reads them), a payload location no variable
 declares, ``IgnoreHit``/``AcceptHitAndEndSearch`` outside the entry point of a stage with an ``inout`` parameter,
 and module-scope interface variables shared by several ray stages of one program.
 """
@@ -108,11 +108,14 @@ _BUILTINS = {
     "gl_InstanceID": ("InstanceIndex", "int"),
     "gl_InstanceCustomIndexEXT": ("InstanceID", "int"),
     "gl_GeometryIndexEXT": ("GeometryIndex", "int"),
-    # CrossGL's mat4x3 is HLSL's 3x4 matrix, so GLSL's 3x4 forms, the transposes, are DXR's 4x3 ones.
-    "gl_ObjectToWorldEXT": ("ObjectToWorld3x4", None),
-    "gl_WorldToObjectEXT": ("WorldToObject3x4", None),
-    "gl_ObjectToWorld3x4EXT": ("ObjectToWorld4x3", None),
-    "gl_WorldToObject3x4EXT": ("WorldToObject4x3", None),
+}
+# CrossGL's mat4x3 and HLSL's float3x4 are both three rows of four numbers, so GLSL's ``gl_ObjectToWorldEXT`` is
+# ``ObjectToWorld3x4()``, and its transpose ``gl_ObjectToWorld3x4EXT`` is ``ObjectToWorld4x3()``.
+_TRANSFORMS = {
+    "gl_ObjectToWorldEXT": ("ObjectToWorld3x4", 4, 3),
+    "gl_WorldToObjectEXT": ("WorldToObject3x4", 4, 3),
+    "gl_ObjectToWorld3x4EXT": ("ObjectToWorld4x3", 3, 4),
+    "gl_WorldToObject3x4EXT": ("WorldToObject4x3", 3, 4),
 }
 _UNSUPPORTED_BUILTINS = {
     "gl_CullMaskEXT": "the cull mask",
@@ -453,6 +456,13 @@ class _Lowering:
             self.refuse(
                 "ray-builtin",
                 f"{name} ({_UNSUPPORTED_BUILTINS[name]}) has no DXR lowering in CrossTL yet",
+            )
+        if name in _TRANSFORMS:
+            intrinsic, columns, rows = _TRANSFORMS[name]
+            # The constructor gives the value a type that column reads and products need.
+            return A.FunctionCallNode(
+                A.IdentifierNode(f"mat{columns}x{rows}"),
+                [A.FunctionCallNode(A.IdentifierNode(intrinsic), [])],
             )
         if name in _BUILTINS:
             intrinsic, glsl_type = _BUILTINS[name]

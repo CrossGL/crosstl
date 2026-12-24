@@ -26,6 +26,8 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_is_typed_access,
     hlsl_byteaddress_typed_load,
     hlsl_byteaddress_typed_store,
+    hlsl_byteaddress_wide_column,
+    is_stored_value_path,
 )
 from .slang_byte_address_words import typed_byte_address_atomic_helper
 
@@ -146,9 +148,17 @@ class SlangGlslBufferAccessMixin:
             )
         if access.get("matrix_columns"):
             columns = []
+            wide_column = hlsl_byteaddress_wide_column(access)
             for _, column_offset in matrix_column_offsets(
                 offset, access["matrix_columns"], access["column_stride"]
             ):
+                if wide_column is not None:
+                    columns.append(
+                        hlsl_byteaddress_typed_load(
+                            self, buffer_name, column_offset, wide_column
+                        )
+                    )
+                    continue
                 load = self.slang_byteaddress_word_load(
                     buffer_name, access["matrix_rows"], column_offset
                 )
@@ -215,8 +225,12 @@ class SlangGlslBufferAccessMixin:
         return f"({expression})"
 
     def slang_byteaddress_matrix_store(self, buffer_name, offset, value, access):
-        value_expr = self.slang_indexable_expression(value)
         lines = []
+        value_expr = str(value)
+        if not is_stored_value_path(value):
+            value_expr = self.next_slang_byteaddress_temp_variable("matrix_store")
+            lines.append(f"{access['slang_type']} {value_expr} = {value}")
+        wide_column = hlsl_byteaddress_wide_column(access)
         for column, column_offset in matrix_column_offsets(
             offset, access["matrix_columns"], access["column_stride"]
         ):
@@ -224,12 +238,20 @@ class SlangGlslBufferAccessMixin:
             swizzle = "".join(
                 f"_m{row}{column}" for row in range(access["matrix_rows"])
             )
+            column_value = f"{value_expr}.{swizzle}"
+            if wide_column is not None:
+                lines.append(
+                    hlsl_byteaddress_typed_store(
+                        self, buffer_name, column_offset, column_value, wide_column
+                    )
+                )
+                continue
             lines.append(
                 self.slang_byteaddress_word_store(
                     buffer_name,
                     access["matrix_rows"],
                     column_offset,
-                    f"asuint({value_expr}.{swizzle})",
+                    f"asuint({column_value})",
                 )
             )
         return "\n".join(lines)

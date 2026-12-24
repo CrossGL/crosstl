@@ -2208,6 +2208,72 @@ class WebGPURuntimeParityAdapter(NativeRuntimeParityAdapter):
     targets = ("wgsl",)
 
 
+class CudaRuntimeParityAdapter(NativeRuntimeParityAdapter):
+    """Compiles a CUDA artifact to PTX with nvcc, and runs it on an NVIDIA device."""
+
+    name = "cuda-native-runtime"
+    target = "cuda"
+    targets = ("cuda",)
+    required_tools = ("nvcc",)
+
+    def validation_commands(self, state, artifact_path, *, temp_dir):
+        _ = state
+        module = temp_dir / "kernel.ptx"
+        # Relocatable code keeps the names of the global variables, which the host fills.
+        options = ("--ptx", "-rdc=true", "-x", "cu")
+        return (
+            NativeRuntimeValidationCommand(
+                command=(
+                    self._tool_command("nvcc"),
+                    *options,
+                    str(artifact_path),
+                    "-o",
+                    str(module),
+                ),
+                action="compile-cuda-for-native-runtime",
+                module_path=module,
+            ),
+        )
+
+
+class HipRuntimeParityAdapter(NativeRuntimeParityAdapter):
+    """Compiles a HIP artifact to a code object with hipcc, and runs it on an AMD device.
+
+    ``offload_arch`` names the device to compile for. By default hipcc asks the machine for its own.
+    """
+
+    name = "hip-native-runtime"
+    target = "hip"
+    targets = ("hip",)
+    required_tools = ("hipcc",)
+
+    def __init__(self, runtime=None, *, offload_arch="native", **kwargs):
+        if re.fullmatch(r"native|gfx[0-9a-f]+(?::\w+[+-])*", offload_arch) is None:
+            raise ValueError("offload_arch must be 'native' or a gfx target.")
+        self.offload_arch = offload_arch
+        super().__init__(runtime=runtime, **kwargs)
+
+    def validation_commands(self, state, artifact_path, *, temp_dir):
+        _ = state
+        module = temp_dir / "kernel.hsaco"
+        return (
+            NativeRuntimeValidationCommand(
+                command=(
+                    self._tool_command("hipcc"),
+                    "--genco",
+                    f"--offload-arch={self.offload_arch}",
+                    "-x",
+                    "hip",
+                    str(artifact_path),
+                    "-o",
+                    str(module),
+                ),
+                action="compile-hip-for-native-runtime",
+                module_path=module,
+            ),
+        )
+
+
 def native_runtime_parity_adapter(
     target: str,
     runtime: Any | None = None,
@@ -2218,7 +2284,7 @@ def native_runtime_parity_adapter(
     """Create a native runtime parity adapter for a supported target.
 
     ``timeout_seconds`` (120 by default) is the deadline of each operation of the default runtime, which runs Direct3D,
-    OpenGL, Vulkan and WebGPU artifacts in a process of their own (:mod:`.isolated_runtime`).
+    OpenGL, Vulkan, WebGPU, CUDA and HIP artifacts in a process of their own (:mod:`.isolated_runtime`).
     """
 
     normalized = _normalize_target(target)
@@ -2228,6 +2294,8 @@ def native_runtime_parity_adapter(
         "opengl": OpenGLRuntimeParityAdapter,
         "vulkan": VulkanRuntimeParityAdapter,
         "wgsl": WebGPURuntimeParityAdapter,
+        "cuda": CudaRuntimeParityAdapter,
+        "hip": HipRuntimeParityAdapter,
     }
     adapter_class = adapter_classes.get(normalized)
     if adapter_class is None:
@@ -2270,7 +2338,15 @@ def native_runtime_parity_adapters(
             runtime=runtime_by_target.get(target),
             **kwargs,
         )
-        for target in ("directx", "opengl", "vulkan", "metal", "wgsl")
+        for target in (
+            "directx",
+            "opengl",
+            "vulkan",
+            "metal",
+            "wgsl",
+            "cuda",
+            "hip",
+        )
     }
 
 

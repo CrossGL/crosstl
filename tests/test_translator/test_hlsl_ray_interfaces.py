@@ -92,13 +92,18 @@ void main()
 }
 """
 
-CULL_MASK = """#version 460
+TRANSFORM = """#version 460
 #extension GL_EXT_ray_tracing : require
 layout(location = 0) rayPayloadInEXT vec3 hitValue;
 hitAttributeEXT vec2 attribs;
+vec3 up() { return gl_ObjectToWorldEXT[1]; }
 void main()
 {
-    hitValue = vec3(gl_CullMaskEXT);
+    mat4x3 transform = gl_ObjectToWorldEXT;
+    vec3 position = gl_ObjectToWorldEXT * vec4(attribs, 0.0, 1.0);
+    vec3 normal = vec3(position * gl_WorldToObjectEXT);
+    vec3 same = vec4(position, 1.0) * gl_ObjectToWorld3x4EXT;
+    hitValue = position + normal + same + up() + transform[2] + gl_WorldToObject3x4EXT[0].xyz;
 }
 """
 
@@ -226,8 +231,21 @@ def test_glsl_targets_keep_the_glsl_spelling(tmp_path):
     assert "crossgl_payload" not in glsl and "CrossGLRayPayload" not in glsl
 
 
-def test_the_cull_mask_is_refused(tmp_path):
+def test_transform_matrices_become_the_dxr_intrinsics(tmp_path):
+    hlsl = _hlsl(tmp_path, "shader.rchit", TRANSFORM)
+    # GLSL's mat4x3 and HLSL's float3x4 are both three rows of four numbers.
+    assert "float3x4 transform = float3x4(ObjectToWorld3x4());" in hlsl
+    assert "mul(float3x4(ObjectToWorld3x4()), float4(attribs.value, 0.0, 1.0))" in hlsl
+    assert "mul(position, float3x4(WorldToObject3x4()))" in hlsl
+    assert "mul(float4(position, 1.0), float4x3(ObjectToWorld4x3()))" in hlsl
+    # The second column of the transform.
+    assert "return (float3x4(ObjectToWorld3x4()))._m01_m11_m21;" in hlsl
+    _validate(tmp_path, hlsl)
+
+
+def test_hit_triangle_positions_are_refused(tmp_path):
+    source = TRANSFORM.replace("transform[2]", "gl_HitTriangleVertexPositionsEXT[0]")
     with pytest.raises(RayInterfaceUnsupportedError) as caught:
-        _hlsl(tmp_path, "shader.rchit", CULL_MASK)
+        _hlsl(tmp_path, "shader.rchit", source)
     assert caught.value.missing_capabilities == ("directx.ray-builtin",)
-    assert "gl_CullMaskEXT" in str(caught.value)
+    assert "gl_HitTriangleVertexPositionsEXT" in str(caught.value)
