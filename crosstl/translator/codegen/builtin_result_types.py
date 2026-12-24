@@ -11,7 +11,7 @@ argument's family; ``None`` means the rule cannot decide, and the emitter must n
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..ast import ArrayAccessNode, FunctionCallNode
 
@@ -138,7 +138,7 @@ _COMPONENTWISE = frozenset(
     {
         "abs", "sign", "floor", "trunc", "round", "roundEven", "ceil", "fract", "frac", "mod", "fmod",
         "min", "max", "clamp", "mix", "lerp", "step", "smoothstep", "saturate", "fma", "ldexp", "frexp", "modf",
-        "pow", "exp", "exp2", "log", "log2", "sqrt", "inversesqrt", "rsqrt",
+        "pow", "exp", "exp2", "log", "log2", "log10", "sqrt", "inversesqrt", "rsqrt",
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
         "radians", "degrees", "normalize", "faceforward", "reflect", "refract", "cross",
         "dFdx", "dFdy", "dFdxFine", "dFdyFine", "dFdxCoarse", "dFdyCoarse", "fwidth", "fwidthFine", "fwidthCoarse",
@@ -159,6 +159,12 @@ _BOOL_SCALAR = frozenset({"any", "all"})
 BOOLEAN_RESULT_BUILTINS = _BOOL_SCALAR | {"isnan", "isinf", "and", "or"}
 # Componentwise logical functions (HLSL 2021): a scalar operand applies to every component.
 _LOGICAL = frozenset({"and", "or"})
+# Functions of floating-point values only: an integer argument is converted, so it does not type the result.
+_FLOAT_ONLY = frozenset(
+    {"log10", "fmod", "ldexp", "step", "smoothstep", "length", "distance", "pow", "faceforward", "refract"}
+)  # fmt: skip
+# Built-ins that the HLSL generator types with builtin_call_result_type.
+HLSL_TYPED_BUILTINS = _LOGICAL | _FLOAT_ONLY | {"f16tof32", "f32tof16"}
 # Functions with a fixed result scalar and their argument's width (sections 8.3 and 8.8).
 _FIXED_SCALAR = {
     "floatBitsToInt": "int",
@@ -202,6 +208,13 @@ _TEXTURE_SIZE_WIDTHS = (
 )
 
 
+def _as_floating(shape):
+    """``shape`` with ``float`` for an integer or boolean scalar type."""
+    if shape is None or shape.scalar not in {"int", "uint", "bool"}:
+        return shape
+    return replace(shape, scalar="float")
+
+
 def builtin_call_result_type(name, argument_types, family):
     """The CrossGL result type of built-in ``name`` applied to ``argument_types``, spelled for the emitter.
 
@@ -219,6 +232,8 @@ def builtin_call_result_type(name, argument_types, family):
         return _texture_size_type(argument_types, family)
     if not shapes or shapes[0] is None:
         return None
+    if name in _FLOAT_ONLY:
+        shapes = [_as_floating(shape) for shape in shapes]
     first = shapes[0]
     result_family = next(
         (shape.family for shape in shapes if shape and shape.family), family

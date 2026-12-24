@@ -132,3 +132,25 @@ def test_converted_calls_validate_for_spirv(tmp_path, body):
         _write(tmp_path, body), backend="vulkan", format_output=False
     )
     assert "OpEntryPoint GLCompute" in text
+
+
+def test_a_sum_with_a_float_intrinsic_stays_a_float(tmp_path):
+    path = tmp_path / "shader.hlsl"
+    path.write_text("""
+        RWStructuredBuffer<float> values : register(u0);
+        [numthreads(1, 1, 1)]
+        void main(uint3 id : SV_DispatchThreadID)
+        {
+            float x = values[0];
+            uint u = id.x;
+            values[0] = log10(x) + u;
+            values[1] = ldexp(x, 2) + u;
+            values[2] = fmod(x, 3) + u;
+            values[3] = smoothstep(0, 9, x) + u;
+            values[4] = distance(float2(x, 1), 1) + u;
+            values[5] = f16tof32(u) + u;
+            values[6] = step(1, x) + u;
+        }
+        """)
+    text = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert text.count("+ __crossgl_uint_to_float1(u))") == 7

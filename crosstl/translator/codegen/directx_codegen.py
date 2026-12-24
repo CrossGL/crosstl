@@ -63,6 +63,7 @@ from .buffer_length import HlslBufferLength
 from .buffer_member_layout import MEMBER_LAYOUT_QUALIFIERS
 from .builtin_result_types import (
     C_FAMILY,
+    HLSL_TYPED_BUILTINS,
     builtin_call_result_type,
     component_access_type,
 )
@@ -6453,7 +6454,7 @@ class HLSLCodeGen(
                     return self.hlsl_boolean_expression_result_type(argument_type)
             if func_name in {"any", "all"} and len(args) == 1:
                 return "bool"
-            if func_name in {"and", "or"}:
+            if func_name in HLSL_TYPED_BUILTINS:
                 return builtin_call_result_type(
                     func_name,
                     [self.map_type(self.expression_result_type(arg)) for arg in args],
