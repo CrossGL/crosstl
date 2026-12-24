@@ -1,5 +1,7 @@
 """Assignments, operators, function calls and intrinsics in the CUDA to CrossGL converter: time, sleep, cache-load, fence, warp, half-precision, conversion, integer and floating-point intrinsics."""
 
+import re
+
 from ...assignment_operands import grouped_operand
 from ...bfloat16_conversions import format_bfloat16_conversion
 from ...thread_hierarchy import global_invocation_axis
@@ -395,7 +397,8 @@ class CudaImportIntrinsicMixin:
             function_name = function_name[2:]
 
         if (
-            function_name in {
+            function_name
+            in {
                 "__float2half",
                 "__float2half_rn",
                 "__float2half_rd",
@@ -513,6 +516,15 @@ class CudaImportIntrinsicMixin:
             return f"{target_type}({value})"
         return f"{target_type}({rounding_function}({value}))"
 
+    def is_unsigned_operand(self, operand):
+        """Whether the CrossGL text ``operand`` is an unsigned conversion, or a variable or element of that type."""
+        match = re.fullmatch(r"\(*(u32|\w+)(?:\(.*|\[.*)?", str(operand), re.S)
+        if match is None:
+            return False
+        declared = self.lookup_variable_type(match[1]) or match[1]
+        words = set(re.findall(r"\w+", self.resolve_type_alias(str(declared))))
+        return bool(words & {"unsigned", "uint", "uint32_t", "u32"})
+
     def format_cuda_integer_intrinsic_call(self, function_name, args):
         if isinstance(function_name, str) and function_name.startswith("::"):
             function_name = function_name[2:]
@@ -524,7 +536,10 @@ class CudaImportIntrinsicMixin:
         if function_name == "__umul24" and len(args) == 2:
             return f"(({args[0]} & 0x00ffffffu) * ({args[1]} & 0x00ffffffu))"
         if function_name == "__dp4a" and len(args) == 3:
-            return f"(dot4I8Packed({args[0]}, {args[1]}) + {args[2]})"
+            if self.is_unsigned_operand(args[0]):
+                return f"dot4add_u8packed({', '.join(args)})"
+            # The packed operands are ``uint`` for both signs.
+            return f"dot4add_i8packed(u32({args[0]}), u32({args[1]}), {args[2]})"
         if function_name in {"__ffs", "__ffsll"} and len(args) == 1:
             return f"(findLSB({args[0]}) + 1)"
         if function_name in {"__brev", "__brevll"} and len(args) == 1:
@@ -622,7 +637,8 @@ class CudaImportIntrinsicMixin:
             return f"clamp({args[0]}, 0.0f, 1.0f)"
         # fdivide and fdividef return a / b unless fast math is on (__clang_cuda_math.h); __fdividef is the fast form.
         if (
-            function_name in {
+            function_name
+            in {
                 "fdivide",
                 "fdividef",
                 "__fdividef",
@@ -655,7 +671,8 @@ class CudaImportIntrinsicMixin:
         ):
             return f"(1.0f / {args[0]})"
         if (
-            function_name in {
+            function_name
+            in {
                 "__fmaf_rd",
                 "__fmaf_rn",
                 "__fmaf_ru",

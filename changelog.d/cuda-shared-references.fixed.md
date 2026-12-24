@@ -1,0 +1,1 @@
+CUDA and HIP calls that pass elements of shared memory by reference, such as `swap(row[i], row[j])`, are written as the body of the function, so both elements keep their writes. `__dp4a` and comparisons of a buffer with `nullptr` are read too.

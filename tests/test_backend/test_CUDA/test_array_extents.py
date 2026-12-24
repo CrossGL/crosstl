@@ -94,12 +94,17 @@ def test_extent_keeps_an_unknown_expression():
     assert extent("(K << 0x2)") == "(K << 2)"
     assert extent("-K + 010") == "(-K + 8)"
     assert extent("N - 4") == "(N - 4)"
+    assert extent("K > 2 ? 4 : 8") == "(K > 2 ? 4 : 8)"
+    assert extent("((K - 1) > 0) ? K - 1 : 1") == "(((K - 1) > 0) ? K - 1 : 1)"
     # Any other extent has no CrossGL spelling and is refused.
     for other in (
         "FFT::storage_size",
         "cosize_v<Layout>",
         "sizeof(float) * K",
-        "K > 2 ? 4 : 8",
+        "K > 2",
+        "K ? 4",
+        "(K ? 4) : 8",
+        "K : 8",
         "f(K)",
         "K K",
         "(K",
@@ -110,7 +115,10 @@ def test_extent_keeps_an_unknown_expression():
         "FFT::storage_size",
         "cosize_v<Layout>",
         "sizeof(float) * K",
-        "K > 2 ? 4 : 8",
+        "K > 2",
+        "K ? 4",
+        "(K ? 4) : 8",
+        "K : 8",
         "f(K)",
         "K K",
         "(K",

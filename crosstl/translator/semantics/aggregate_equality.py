@@ -26,6 +26,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
+from .declared_types import _nodes
 from .enum_values import scalar_enum_names
 from .hub_types import call_name, type_from_node
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
@@ -42,6 +43,11 @@ __all__ = [
 # GLSL ES 3.20 section 5.9), and CrossGL itself.
 NATIVE_AGGREGATE_EQUALITY = frozenset(
     {"opengl", "glsl", "webgl", "gles", "essl", "cgl", "crossgl"}
+)
+# Targets where a storage buffer is a pointer that the host may pass as null, or whose generators decide themselves
+# what a comparison with ``nullptr`` means.
+_POINTER_BUFFER_TARGETS = frozenset(
+    {"cuda", "hip", "opencl", "metal", "directx", "hlsl"}
 )
 
 # The leaves one comparison may expand to. A larger aggregate would need a loop, which an expression cannot hold.
@@ -67,11 +73,13 @@ class AggregateEqualityUnsupportedError(TranslationDiagnostic):
 
 def lower_aggregate_equality(program, target) -> int:
     """Rewrite structure and array ``==``/``!=`` in ``program`` for ``target``, in place; return how many."""
-    if str(target or "").lower() in NATIVE_AGGREGATE_EQUALITY:
-        return 0
     if not isinstance(program, A.ShaderNode):
         return 0
     walker = _AggregateEquality(program, str(target or ""))
+    if walker.target.lower() in NATIVE_AGGREGATE_EQUALITY:
+        if walker.target.lower() not in ("cgl", "crossgl"):
+            walker.refuse_null_comparisons()
+        return 0
     walker.run_program()
     return walker.rewritten
 
@@ -138,6 +146,10 @@ class _AggregateEquality(ScopedWalker):
         if self._is_pointer_operand(node.left) or self._is_pointer_operand(node.right):
             # A pointer comparison is left to the generator, which emits or refuses pointer values itself.
             return None
+        if _is_null(node.left) or _is_null(node.right):
+            if self.target.lower() in _POINTER_BUFFER_TARGETS:
+                return None
+            self._refuse_null(node)
         left_type, right_type = self._operand_type(node.left), self._operand_type(
             node.right
         )
@@ -176,6 +188,22 @@ class _AggregateEquality(ScopedWalker):
             result = A.BinaryOpNode(result, combine, term)
             _locate(result, location)
         return result
+
+    def refuse_null_comparisons(self):
+        """Refuse each ``==`` and ``!=`` with ``nullptr``, for a target that keeps every other comparison."""
+        for node in _nodes(self.program):
+            if (
+                isinstance(node, A.BinaryOpNode)
+                and node.op in _EQUALITY
+                and (_is_null(node.left) or _is_null(node.right))
+            ):
+                self._refuse_null(node)
+
+    def _refuse_null(self, node):
+        self._refuse(
+            f"'{node.op}' compares with nullptr, but the target's buffers are always bound and have no null state",
+            getattr(node, "source_location", None),
+        )
 
     def _operand_type(self, expr):
         declared = self.scope.node_type(expr)
@@ -294,6 +322,10 @@ class _AggregateEquality(ScopedWalker):
         raise AggregateEqualityUnsupportedError(
             reason, span=_span(location), target=self.target
         )
+
+
+def _is_null(expr):
+    return isinstance(expr, A.IdentifierNode) and expr.name == "nullptr"
 
 
 def _strip_reference(type_node):

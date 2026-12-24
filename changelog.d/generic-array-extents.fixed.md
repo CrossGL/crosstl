@@ -1,0 +1,1 @@
+A generic function can size an array by an expression of its value parameters, conditions included, in CUDA, HIP, OpenCL C, Rust and SPIR-V output, and in programs read from CUDA and HIP. OpenCL C output takes every generic function, and CUDA, HIP and Mojo output deduce type arguments from buffer elements and built-in calls.

@@ -2414,7 +2414,7 @@ def test_llama_cpp_dp4a_integer_dot_product_codegen_reparse():
 
     assert body[0].value.name == "__dp4a"
     assert_crossgl_reparse(crossgl)
-    assert "return (dot4I8Packed(a, b) + c);" in crossgl
+    assert "return dot4add_i8packed(u32(a), u32(b), c);" in crossgl
     assert "__dp4a" not in crossgl
 
 
