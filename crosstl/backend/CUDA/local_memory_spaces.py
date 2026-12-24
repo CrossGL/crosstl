@@ -18,7 +18,14 @@ from __future__ import annotations
 import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
-from ..common_ast import ASTNode, FunctionNode, RangeForNode, VariableNode
+from ..common_ast import (
+    ASTNode,
+    FunctionNode,
+    IfNode,
+    RangeForNode,
+    SwitchNode,
+    VariableNode,
+)
 
 __all__ = [
     "LocalMemorySpaceError",
@@ -70,44 +77,55 @@ def drop_block_scope_externs(program, language, refuse):
     # A switch reaches each case, and a case its statements, through more than one attribute.
     visited = set()
 
-    def names_module_variable(node, local_names):
-        """Whether ``node`` is such a declaration, after refusing one that CrossGL cannot express."""
-        if not _is_static_storage_variable(node) or "extern" not in node.qualifiers:
-            return False
+    def refused(node, local_names):
+        """Whether CrossGL cannot express the declaration ``node``, after recording why."""
         if node.name not in module_names:
             refuse(
                 f"{language} extern declaration of '{node.name}' in a function body names no namespace-scope "
                 "variable of the program"
             )
-        elif node.name in local_names:
+            return True
+        if node.name in local_names:
             refuse(
                 f"{language} extern declaration of '{node.name}' in a function body names a namespace-scope "
                 "variable that a local variable or parameter hides"
             )
-        return True
+            return True
+        return False
 
     def drop(node, local_names):
         """Drop the declarations under ``node``, adding the names it declares to ``local_names``."""
-        if not isinstance(node, (list, tuple, ASTNode)) or id(node) in visited:
+        if not isinstance(node, (list, ASTNode)) or id(node) in visited:
             return
         visited.add(id(node))
         if isinstance(node, list):
-            node[:] = [
-                item for item in node if not names_module_variable(item, local_names)
-            ]
-        if isinstance(node, (list, tuple)):
+            # A list in a list is one statement that declares several names, in the scope of the outer list.
+            kept = []
             for item in node:
-                nested = isinstance(item, (list, tuple))
-                drop(item, set(local_names) if nested else local_names)
-        else:
-            scope = set(local_names)
-            if isinstance(node, RangeForNode):
-                scope.add(node.name)
-            for attribute, value in vars(node).items():
-                # A loop's init declares names for the whole loop; any other list is a scope of its own.
-                drop(value, scope if attribute == "init" else set(scope))
-            if isinstance(node, VariableNode):
-                local_names.add(node.name)
+                if _is_static_storage_variable(item) and "extern" in item.qualifiers:
+                    # A refused declaration stays, so that converting the same tree again refuses it again.
+                    if refused(item, local_names):
+                        kept.append(item)
+                else:
+                    drop(item, local_names)
+                    kept.append(item)
+            node[:] = kept
+            return
+        scope = set(local_names)
+        if isinstance(node, RangeForNode):
+            scope.add(node.name)
+        elif isinstance(node, IfNode):
+            # A name the condition declares is in scope in both branches.
+            drop(node.condition, scope)
+        elif isinstance(node, SwitchNode):
+            # The labels of a switch share the scope of its body, in source order.
+            for case in getattr(node, "ordered_cases", node.cases):
+                drop(case.body, scope)
+        for attribute, value in vars(node).items():
+            # A loop's init declares names for the whole loop; any other list is a scope of its own.
+            drop(value, scope if attribute == "init" else set(scope))
+        if isinstance(node, VariableNode):
+            local_names.add(node.name)
 
     for function in items:
         if isinstance(function, FunctionNode):

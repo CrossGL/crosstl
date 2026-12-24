@@ -12,16 +12,20 @@ from crosstl.backend.HIP.HipParser import HipParser
 from crosstl.backend.import_refusals import ImportRefused
 
 
+def parse_cuda(source):
+    return CudaParser(CudaLexer(source).tokenize()).parse()
+
+
+def parse_hip(source):
+    return HipParser(HipLexer(source).tokenize()).parse()
+
+
 def cuda_to_crossgl(source):
-    return CudaToCrossGLConverter().generate(
-        CudaParser(CudaLexer(source).tokenize()).parse()
-    )
+    return CudaToCrossGLConverter().generate(parse_cuda(source))
 
 
 def hip_to_crossgl(source):
-    return HipToCrossGLConverter().generate(
-        HipParser(HipLexer(source).tokenize()).parse()
-    )
+    return HipToCrossGLConverter().generate(parse_hip(source))
 
 
 both_importers = pytest.mark.parametrize(
@@ -122,6 +126,83 @@ def test_extern_declaration_under_a_local_of_the_same_name_is_refused(
     """
     with pytest.raises(ImportRefused, match="'table' .* hides"):
         convert(source)
+
+
+@both_importers
+@pytest.mark.parametrize(
+    "body",
+    [
+        "switch (tag) { case 0: int table = 7, other = 0; { EXTERN } break; }",
+        "switch (tag) { case 0: int table; table = 7; case 1: { EXTERN } break; }",
+        "switch (tag) { case 0: int table; table = 7; default: { EXTERN } }",
+        "if (int table = out[1]) { EXTERN }",
+        "if (int table = out[1]) { out[1] = 0; } else { EXTERN }",
+        "if (int table = out[1]) { out[1] = 0; } else if (tag) { EXTERN }",
+        "if (int table = 1; table) { out[1] = 0; } EXTERN",
+    ],
+    ids=[
+        "declaration-group-in-a-case",
+        "earlier-case",
+        "case-before-default",
+        "if-condition",
+        "if-condition-else",
+        "if-condition-else-if",
+        "after-an-if-init",
+    ],
+)
+def test_extern_declaration_in_the_scope_of_a_local_is_refused(convert, body):
+    body = body.replace("EXTERN", "extern __device__ int table; out[0] = table;")
+    source = f"""
+    __device__ int table;
+
+    __global__ void first(int* out, int tag) {{
+        {body}
+    }}
+    """
+    with pytest.raises(ImportRefused, match="'table' .* hides"):
+        convert(source)
+
+
+@both_importers
+def test_extern_declaration_after_the_scope_of_a_local_reads_the_module_variable(
+    convert,
+):
+    source = """
+    __device__ int table;
+
+    __global__ void first(int* out, int tag) {
+        switch (tag) {
+            case 0: { int table = 7; out[1] = table; } break;
+            case 1: extern __device__ int table; out[0] = table; break;
+        }
+        if (int table = out[1]) { out[1] = table; }
+        { extern __device__ int table; out[2] = table; }
+    }
+    """
+    assert convert(source) == convert(
+        source.replace("extern __device__ int table;", "")
+    )
+
+
+@pytest.mark.parametrize(
+    "parse, converter",
+    [(parse_cuda, CudaToCrossGLConverter), (parse_hip, HipToCrossGLConverter)],
+    ids=["cuda", "hip"],
+)
+@pytest.mark.parametrize(
+    "parameter, reason", [("int table", "hides"), ("int unused", "names no")]
+)
+def test_refused_declaration_is_refused_again(parse, converter, parameter, reason):
+    definition = "__device__ int table;" if reason == "hides" else ""
+    program = parse(f"""
+    {definition}
+    __global__ void first(int* out, {parameter}) {{
+        {{ extern __device__ int table; out[0] = table; }}
+    }}
+    """)
+    for _ in range(2):
+        with pytest.raises(ImportRefused, match=f"'table' .* {reason}"):
+            converter().generate(program)
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
