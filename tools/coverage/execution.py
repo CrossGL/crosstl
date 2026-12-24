@@ -403,7 +403,7 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
         shift_samplers=True,
     )
     if language == "hlsl":
-        return lowering.without_unused_counters(assembly)
+        return lowering.with_image_bindings(lowering.without_unused_counters(assembly))
     if language == "rust" and assembly:
         return lowering.without_unused_capabilities(assembly)
     return assembly

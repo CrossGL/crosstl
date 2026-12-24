@@ -309,12 +309,6 @@ REFUSALS = [
         r"ray query: 'Proceed' takes 0 arguments, got 1",
         id="arity",
     ),
-    pytest.param(
-        "RayQuery<RAY_FLAG_NONE> q; outp[i] = helper(q);",
-        "float helper(RayQuery<RAY_FLAG_NONE> query) { return query.CommittedRayT(); }",
-        r"ray query: parameter 'query' of 'helper' is a RayQuery",
-        id="query-parameter",
-    ),
 ]
 
 

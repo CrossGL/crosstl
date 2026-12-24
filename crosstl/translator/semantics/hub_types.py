@@ -259,6 +259,9 @@ def type_from_name(name) -> HubType | None:
     return None
 
 
+_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
     if node is None or isinstance(node, HubType):
@@ -278,6 +281,14 @@ def type_from_node(node) -> HubType | None:
     if isinstance(node, A.ReferenceType):
         return type_from_node(node.referenced_type)
     return None
+
+
+def buffer_value_type(node) -> HubType | None:
+    """:func:`type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
+    match = _NARROW_VECTOR.fullmatch(str(getattr(node, "name", "") or ""))
+    if match is None or getattr(node, "generic_args", None):
+        return type_from_node(node)
+    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
 
 
 def element_type_node(node):

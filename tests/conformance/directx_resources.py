@@ -16,10 +16,11 @@ that ordinal and its index, written in the view's format, so two resources of on
 
 Every sampler has the same state: point filtering, wrapping addresses and every mip level; a comparison sampler
 passes when the reference is at most the texel. A texture that a comparison sampler may sample is a single-channel
-32-bit float texture, the format Direct3D can compare, and every texture has one mip level. Textures and typed
-buffers have 64 elements along the first axis of a one-dimensional shape and 4 along each axis of the others, with 2
-array layers. A consume buffer holds one value in every element and starts with a counter of 64, so the elements it
-hands out do not depend on the order the threads consume them in.
+32-bit float texture, the format Direct3D can compare. A texture that is only read has 2 mip levels, whose texels
+differ at every coordinate; one a kernel may write has one. Textures and typed buffers have 64 elements along the
+first axis of a one-dimensional shape and 4 along each axis of the others, with 2 array layers. A consume buffer
+holds one value in every element and starts with a counter of 64, so the elements it hands out do not depend on the
+order the threads consume them in.
 
 Resources the harness cannot give a value both runs agree on raise :class:`InterfaceChanged`: a counter the threads
 increment or decrement, whose values they take in no fixed order; an interlocked operation on one of these resources
@@ -53,6 +54,7 @@ BUFFERS = frozenset(
 # Texture types: (dimension, width, height, layers) as the worker's request takes them. A cube's layers count its
 # faces.
 _WIDE, _SIDE, _LAYERS = 64, 4, 2
+_LEVELS = 2
 _TEXTURES = {
     "Texture1D": (1, _WIDE, 1, 1),
     "Texture1DArray": (2, _WIDE, 1, _LAYERS),
@@ -305,6 +307,7 @@ def _describe(record: dict, comparable: bool) -> dict:
             "components": components,
             "dimension": dimension,
             "extent": (width, height, layers),
+            "levels": 1 if writable else _LEVELS,
         }
     if kind in _TYPED_BUFFERS:
         writable = _TYPED_BUFFERS[kind] == "u"
@@ -342,16 +345,35 @@ def _value(seed: int, component: str):
     return step + 1
 
 
+def _subresources(record: dict):
+    """``(level, first texel, texels)`` of the subresources of a texture in Direct3D's order: every level of the first
+    array slice, then those of the next. A level numbers its texels through all slices.
+    """
+    width, height, layers = record["extent"]
+    volume = record["dimension"] == _TEXTURES["Texture3D"][0]
+    for layer in range(1 if volume else layers):
+        for level in range(record["levels"]):
+            texels = max(1, width >> level) * max(1, height >> level)
+            if volume:
+                texels *= max(1, layers >> level)
+            yield level, layer * texels, texels
+
+
 def contents(record: dict) -> bytes:
     """The bytes of the resource ``record`` describes, in its format and with no row padding."""
     base = record["ordinal"] * 1021
     if record["kind"] in {"texture", "typed"}:
-        width, height, layers = record.get("extent", (_ELEMENTS, 1, 1))
         _, size, code = _FORMATS[record["component"]]
-        count = width * height * layers
+        if record["kind"] == "typed":
+            parts = [(0, 0, _ELEMENTS)]
+        else:
+            parts = _subresources(record)
+        # 247 is -4 modulo 251: a texel of the second level holds the value of the one before it in the first, and the
+        # first level's texel at the same coordinate never comes before it.
         values = [
-            _value(base + texel * 4 + component, record["component"])
-            for texel in range(count)
+            _value(base + texel * 4 + component + level * 247, record["component"])
+            for level, first, count in parts
+            for texel in range(first, first + count)
             for component in range(record["components"])
         ]
         return struct.pack(f"<{len(values)}{code}", *values)
@@ -436,7 +458,7 @@ def views(extras: list[dict], first_allocation: int) -> tuple[list[bytes], list[
         allocation_index, stride, offset, length = fields
         encoded.append(
             struct.pack("<4I2Q", kind, slot, allocation_index, stride, offset, length)
-            + struct.pack("<8I", *trailer, 0)
+            + struct.pack("<8I", *trailer, record.get("levels", 0))
         )
         previous = record
     return allocations, encoded
