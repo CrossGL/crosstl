@@ -10,6 +10,8 @@
 - GLSL's ``packDouble2x32(uvec2)`` and ``unpackDouble2x32(double)`` (GLSL 4.60 section 8.4), which the binary64 math
   helpers read and write words with, are HLSL's ``asdouble(lowbits, highbits)`` and ``asuint(value, out lowbits,
   out highbits)`` in Slang, written through helpers so that the operand is evaluated once.
+- ``float[2][3](...)`` constructs an array of two ``float[3]``, as in GLSL. Slang applies array suffixes to a type from
+  the left, so there the same type is ``float[3][2]``.
 """
 
 from __future__ import annotations
@@ -19,9 +21,13 @@ import re
 __all__ = [
     "generate_slang_double_word_call",
     "generate_slang_sincos_call",
+    "slang_array_constructor_type",
     "slang_empty_value_constructor",
 ]
 
+_NESTED_ARRAY_TYPE = re.compile(
+    r"(?P<element>\w+(?:<[^\[\]]*>)?)(?P<sizes>(?:\s*\[[^\[\]]*\])+)"
+)
 # CrossGL name -> (helper base name, helper source with {name}).
 _DOUBLE_WORD_HELPERS = {
     "packDouble2x32": (
@@ -57,6 +63,17 @@ _VALUE_TYPE = re.compile(
     rf"(?P<named>{_SCALAR})(?:[234](?:x[234])?)?"
     rf"|(?:vector|matrix)<\s*(?P<generic>{_SCALAR})\s*(?:,\s*\d+\s*)+>"
 )
+
+
+def slang_array_constructor_type(callee):
+    """The Slang spelling of a constructor's type name, with the sizes of a nested array innermost first."""
+    if not isinstance(callee, str) or callee.count("[") < 2:
+        return callee
+    match = _NESTED_ARRAY_TYPE.fullmatch(callee)
+    if match is None:
+        return callee
+    sizes = re.findall(r"\[[^\[\]]*\]", match.group("sizes"))
+    return match.group("element") + "".join(reversed(sizes))
 
 
 def slang_empty_value_constructor(slang_type):

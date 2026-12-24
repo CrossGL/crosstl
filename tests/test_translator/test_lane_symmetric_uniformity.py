@@ -29,12 +29,14 @@ from crosstl.translator.ast import (
     ReturnNode,
 )
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
+from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.lane_symmetry import (
     SYMMETRIC,
     UNIFORM,
     VARYING,
     _may_fall_through,
 )
+from crosstl.translator.codegen.opengl_values import OpenGLSoftwareSubgroupError
 from tests.runtime_helpers import _prepare_native_package
 from tests.test_translator.test_directx_software_reductions import _codegen, _source
 from tests.test_translator.test_loop_updates import _execute
@@ -160,26 +162,22 @@ def _codes(report):
     return [item["code"] for item in report.to_json()["diagnostics"]]
 
 
-def _reasons(report):
-    return [
-        item.get("details", {}).get("executionSpecialization", {}).get("reason")
-        for item in report.to_json()["diagnostics"]
-    ]
-
-
-def test_directx_schedules_tiles_from_lane_symmetric_reductions(tmp_path):
-    report = _report(tmp_path, "directx", _kernel())
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_schedules_tiles_from_lane_symmetric_reductions(tmp_path, target):
+    report = _report(tmp_path, target, _kernel())
     assert _codes(report) == [], report.to_json()["diagnostics"]
     (artifact,) = report.to_json()["artifacts"]
     generated = (tmp_path / artifact["path"]).read_text()
     # The helper keeps its software-subgroup reduction, shuffles and early
     # return; the entry leaves when it returns false.
-    assert "bool schedule_row_tile_16(" in generated
-    assert "__crossgl_software_subgroup_sum_int" in generated
-    assert "__crossgl_software_subgroup_read_lane_at_int" in generated
-    _compile(generated, "directx", tmp_path)
+    assert "bool schedule_row_tile_16" in generated
+    if target == "directx":
+        assert "__crossgl_software_subgroup_sum_int" in generated
+        assert "__crossgl_software_subgroup_read_lane_at_int" in generated
+    _compile(generated, target, tmp_path)
 
 
+@pytest.mark.parametrize("target", ["directx", "opengl"])
 @pytest.mark.parametrize(
     ("owner", "options"),
     [
@@ -193,20 +191,22 @@ def test_directx_schedules_tiles_from_lane_symmetric_reductions(tmp_path):
         (OWNER, {"immutable": False}),
     ],
 )
-def test_directx_refuses_exits_on_values_that_are_not_uniform(tmp_path, owner, options):
-    report = _report(tmp_path, "directx", _kernel(owner), **options)
-    assert _codes(report) == ["project.translate.directx-software-subgroup-invalid"]
+def test_refuses_exits_on_values_that_are_not_uniform(tmp_path, target, owner, options):
+    report = _report(tmp_path, target, _kernel(owner), **options)
+    assert _codes(report) == [f"project.translate.{target}-software-subgroup-invalid"]
 
 
-def test_directx_receives_uniform_results_through_reference_parameters(tmp_path):
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+def test_receives_uniform_results_through_reference_parameters(tmp_path, target):
     # rows comes from a broadcast at owner_lane, a uniform unsigned local the
     # helper's condition bounds below the subgroup width.
-    report = _report(tmp_path, "directx", _kernel(consumer=ROWS_LOOP))
+    report = _report(tmp_path, target, _kernel(consumer=ROWS_LOOP))
     assert _codes(report) == [], report.to_json()["diagnostics"]
     (artifact,) = report.to_json()["artifacts"]
-    _compile((tmp_path / artifact["path"]).read_text(), "directx", tmp_path)
+    _compile((tmp_path / artifact["path"]).read_text(), target, tmp_path)
 
 
+@pytest.mark.parametrize("target", ["directx", "opengl"])
 @pytest.mark.parametrize(
     ("owner", "lane_type"),
     [
@@ -216,20 +216,14 @@ def test_directx_receives_uniform_results_through_reference_parameters(tmp_path)
         ("ushort(simd_shuffle(int(tiles_through <= tile), simd_lane_id))", "ushort"),
     ],
 )
-def test_directx_refuses_reference_results_from_unproven_lanes(
-    tmp_path, owner, lane_type
+def test_refuses_reference_results_from_unproven_lanes(
+    tmp_path, target, owner, lane_type
 ):
     source = _kernel(owner, ROWS_LOOP).replace(
         "const ushort owner_lane", f"const {lane_type} owner_lane"
     )
-    report = _report(tmp_path, "directx", source)
-    assert _codes(report) == ["project.translate.directx-software-subgroup-invalid"]
-
-
-def test_opengl_still_requires_entry_level_collective_helpers(tmp_path):
-    report = _report(tmp_path, "opengl", _kernel())
-    assert _codes(report) == ["project.translate.opengl-software-subgroup-invalid"]
-    assert _reasons(report) == ["helper-call-not-uniform"]
+    report = _report(tmp_path, target, source)
+    assert _codes(report) == [f"project.translate.{target}-software-subgroup-invalid"]
 
 
 @pytest.mark.parametrize(
@@ -250,6 +244,57 @@ def test_full_subgroup_reduction_bounds_a_collective_loop(threads, accepted):
     else:
         with pytest.raises(DirectXSoftwareSubgroupError):
             _codegen().generate_stage(parse(source), "compute")
+
+
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        # Every invocation sees the same sum, so all of them leave together.
+        ("if (WaveActiveSum(step) > 40u) { break; }", True),
+        # Some invocations leave, alone or inside a branch the others take too.
+        ("if (index > 3u) { break; }", False),
+        ("if (WaveActiveSum(step) > 40u) { if (index > 2u) { break; } }", False),
+        # The sum of a value that differs between subgroups differs as well.
+        ("if (WaveActiveSum(index) > 40u) { break; }", False),
+    ],
+)
+def test_opengl_loops_leave_only_where_every_invocation_does(body, accepted):
+    source = _source(
+        "uint",
+        "for (uint step = 0u; step < 4u; ++step) {"
+        f" {body} outputWords[index] = WaveActiveSum(index); }}",
+    )
+    generator = GLSLCodeGen(software_subgroup_width=32)
+    if accepted:
+        assert "break;" in generator.generate_stage(parse(source), "compute")
+    else:
+        with pytest.raises(OpenGLSoftwareSubgroupError):
+            generator.generate_stage(parse(source), "compute")
+
+
+@pytest.mark.parametrize(
+    ("stop", "threads", "accepted"),
+    [
+        ("WaveActiveSum(1u)", "32, 4, 1", True),
+        ("WaveActiveSum(1u)", "48, 1, 1", False),
+        ("WaveActiveSum(index)", "32, 4, 1", False),
+    ],
+)
+def test_opengl_full_subgroup_reduction_bounds_a_collective_loop(
+    stop, threads, accepted
+):
+    source = _source(
+        "uint",
+        f"uint stop = {stop};"
+        "for (uint step = 0u; step < stop; ++step) {"
+        " outputWords[index] = WaveActiveSum(index); }",
+    ).replace("@numthreads(32, 4, 1)", f"@numthreads({threads})")
+    generator = GLSLCodeGen(software_subgroup_width=32)
+    if accepted:
+        assert "step < stop" in generator.generate_stage(parse(source), "compute")
+    else:
+        with pytest.raises(OpenGLSoftwareSubgroupError):
+            generator.generate_stage(parse(source), "compute")
 
 
 def _literal(value):
@@ -354,11 +399,7 @@ def test_expected_tiles_cover_every_branch():
 def test_lane_symmetric_schedule_executes(tmp_path, consumer):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required lane-symmetric execution")
-    target = {"darwin": "metal", "win32": "directx"}.get(sys.platform)
-    if target is None:
-        pytest.skip(
-            "OpenGL software subgroups refuse this helper (CrossGL/crosstl#2546)"
-        )
+    target = {"darwin": "metal", "win32": "directx"}.get(sys.platform, "opengl")
     source = _kernel(consumer=consumer)
     report = _report(tmp_path, target, source)
     assert _codes(report) == []
