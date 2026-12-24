@@ -1028,35 +1028,6 @@ def _reads_a_sum(node):
     )
 
 
-def _indexes_one_object(program):
-    """Whether a call passes ``&object`` to a function that reads or writes ``p[i]`` through that parameter."""
-    functions = list(program_function_nodes(program))
-    indexed = {}
-    for function in functions:
-        names = {
-            node.array_expr.name
-            for node in function_body_nodes(function)
-            if isinstance(node, A.ArrayAccessNode)
-            and isinstance(node.array_expr, A.IdentifierNode)
-            and not is_zero_literal(node.index_expr)
-        }
-        indexed[function.name] = [
-            index
-            for index, parameter in enumerate(function.parameters or [])
-            if parameter.name in names and pointee_type(parameter, "param_type")
-        ]
-    return any(
-        index < len(node.arguments)
-        and isinstance(node.arguments[index], A.UnaryOpNode)
-        and node.arguments[index].operator == "&"
-        and not isinstance(node.arguments[index].operand, A.ArrayAccessNode)
-        for function in functions
-        for node in function_body_nodes(function)
-        if isinstance(node, A.FunctionCallNode)
-        for index in indexed.get(call_name(node), ())
-    )
-
-
 def _mentions_pointers(program, structured_parameters):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -1627,7 +1598,6 @@ def lower_memory_pointers(program, target, source="") -> None:
         or _passes_null_pointers(program)
         or any(pointer_array(node) for node in program.walk())
         or _opened_unions(program)
-        or (views_only and _indexes_one_object(program))
         or (
             not views_only
             and _mentions_pointers(program, target not in _PASSES_BUFFERS)
