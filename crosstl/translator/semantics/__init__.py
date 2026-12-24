@@ -560,8 +560,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), std430
     blocks into structured buffers for Rust and Mojo (:mod:`.block_buffers`), and ``buffer T name[]`` declarations
     into structured buffers or buffer blocks, any other unsized array of values being refused with
-    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). For GLSL, buffers whose structs have 8- or
-    16-bit members become buffers of words (:mod:`.narrow_storage`). Buffers with a declared
+    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Where the source's layout was
+    requested, buffers with 8- or 16-bit values become buffers of words (:mod:`.narrow_storage`). Buffers with a declared
     layout the target lays out differently become buffers of words (:mod:`.structured_layouts`), a
     ``buffer_dimensions`` stride output the target cannot query becomes the element stride as a constant
     (:mod:`.buffer_strides`), ``ConstantBuffer<T>`` declarations with a layout the target's constant buffers do not

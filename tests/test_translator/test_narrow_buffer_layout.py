@@ -1,7 +1,7 @@
-"""Storage buffers of structs with 8- and 16-bit members keep the source's byte offsets in GLSL output.
+"""``narrow_buffer_layout="source"``: storage buffers keep the source's 8- and 16-bit values in GLSL output.
 
-GLSL output widens ``uchar``, ``short`` and ``half`` to 32 bits, which moved the members after them: a struct of 8
-bytes was read as one of 16. The kernels run on Mesa's Vulkan driver, on bytes that numpy lays out by the C rules.
+GLSL output widens ``uchar``, ``short`` and ``half`` to 32 bits by default, so a struct of 8 bytes is read as one of
+16. With the setting the output reads the source program's bytes. The kernels run on Mesa's Vulkan driver, on bytes that numpy lays out by the C rules.
 """
 
 import re
@@ -12,6 +12,9 @@ import numpy as np
 import pytest
 
 import crosstl
+from crosstl._crosstl import main
+from crosstl.project import ProjectConfig, translate_project
+from crosstl.translator.semantics.narrow_storage import NarrowBufferLayoutError
 from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
 )
@@ -42,10 +45,12 @@ kernel void k(global P* p, global uint* o) { size_t i = get_global_id(0); %s }""
 }
 
 
-def _translate(tmp_path, source, suffix):
+def _translate(tmp_path, source, suffix, backend="opengl", layout="source"):
     path = tmp_path / f"kernel.{suffix}"
     path.write_text(source)
-    return crosstl.translate(str(path), backend="opengl", format_output=False)
+    return crosstl.translate(
+        str(path), backend=backend, format_output=False, narrow_buffer_layout=layout
+    )
 
 
 def _spirv(tmp_path, code):
@@ -252,13 +257,75 @@ def test_64_bit_members_beside_narrow_ones(tmp_path):
     np.testing.assert_array_equal(out["c"], records["c"])
 
 
-def test_homogeneous_half_structs_stay_widened(tmp_path):
-    """The host is told that a buffer of ``half`` values holds ``float`` ones (project-porting guide)."""
+def test_buffers_of_plain_narrow_values(tmp_path):
+    """``uchar*``, ``short2*`` and ``half*`` hold one, four and two bytes for each element."""
     source = METAL + (
-        "struct Cell { half x; half y; };\n"
-        "kernel void k(device Cell* p [[buffer(0)]], uint i [[thread_position_in_grid]]) { p[i].x = p[i].y; }"
+        "uchar twice(device const uchar* p, uint i) { return p[i] * 2; }\n"
+        "kernel void k(device uchar* a [[buffer(0)]], device short2* b [[buffer(1)]], device half* c [[buffer(2)]],\n"
+        "              device float* o [[buffer(3)]], uint i [[thread_position_in_grid]]) {\n"
+        "    o[i] = float(a[i]) + float(b[i].y) + float(c[i]); a[i] = twice(a, i); b[i].x = short(i) - 4; c[i] *= 2.0h;\n}"
     )
-    assert "Cell p[]" in _translate(tmp_path, source, "metal")
+    narrow, pairs = _random("u1"), _random(np.dtype([("x", "<i2"), ("y", "<i2")]))
+    halves = np.linspace(-3, 3, COUNT).astype("<f2")
+    a, b, c, results = _run(
+        tmp_path,
+        _translate(tmp_path, source, "metal"),
+        narrow,
+        pairs,
+        halves,
+        np.zeros(COUNT, "<f4"),
+    )
+    np.testing.assert_array_equal(a, narrow * np.uint8(2))
+    np.testing.assert_array_equal(b["x"], np.arange(COUNT) - 4)
+    np.testing.assert_array_equal(b["y"], pairs["y"])
+    np.testing.assert_array_equal(c, halves * np.float16(2))
+    np.testing.assert_array_equal(results, narrow + pairs["y"].astype("<f4") + halves)
+
+
+def test_the_default_widens(tmp_path):
+    """Each narrow value takes 32 bits, the layout the runtime binding manifest reports."""
+    code = _translate(tmp_path, MIXED["metal"], "metal", layout="widened")
+    assert "P p[]" in code
+    path = tmp_path / "kernel.metal"
+    assert code == crosstl.translate(str(path), backend="opengl", format_output=False)
+
+
+def test_the_setting_is_checked(tmp_path):
+    with pytest.raises(NarrowBufferLayoutError, match="must be 'widened' or 'source'"):
+        _translate(tmp_path, MIXED["metal"], "metal", layout="packed")
+    for backend in ("cgl", "vulkan"):
+        with pytest.raises(NarrowBufferLayoutError, match="only by the OpenGL target"):
+            _translate(tmp_path, MIXED["metal"], "metal", backend=backend)
+
+
+def test_command_line(tmp_path):
+    source, output = tmp_path / "kernel.metal", tmp_path / "kernel.glsl"
+    source.write_text(MIXED["metal"])
+    command = ["translate", str(source), "--backend", "opengl", "--output", str(output)]
+    assert main([*command, "--narrow-buffer-layout", "source"]) == 0
+    assert re.search(r"uint p\[\];", output.read_text())
+
+
+def test_project_option(tmp_path):
+    (tmp_path / "kernel.metal").write_text(MIXED["metal"])
+    options = {
+        "metal": {"target_options": {"opengl": {"narrow_buffer_layout": "source"}}}
+    }
+    config = ProjectConfig(
+        root=tmp_path,
+        source_roots=(".",),
+        include_patterns=("*.metal",),
+        targets=("opengl", "directx"),
+        output_dir="out",
+        source_options=options,
+    )
+    report = translate_project(config).to_json()
+    artifacts = {artifact["target"]: artifact for artifact in report["artifacts"]}
+    assert {a["status"] for a in artifacts.values()} == {"translated"}, report
+    assert artifacts["opengl"]["provenance"]["narrowBufferLayout"] == "source"
+    assert "narrowBufferLayout" not in artifacts["directx"]["provenance"]
+    code = (tmp_path / artifacts["opengl"]["path"]).read_text()
+    assert re.search(r"uint p\[\];", code)
 
 
 def test_what_words_cannot_hold_is_refused(tmp_path):

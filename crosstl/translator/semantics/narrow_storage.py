@@ -1,30 +1,29 @@
-"""Storage buffers whose structs hold 8- and 16-bit members, as 32-bit words read and written at byte offsets.
+"""Storage buffers with 8- and 16-bit values in the source's own layout, as 32-bit words read and written at byte
+offsets.
 
-GLSL has 8- and 16-bit storage only through Vulkan extensions, so the GLSL generator widens ``uchar``, ``short`` and
-``half`` to 32 bits. A struct's members then moved: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
-in Metal, CUDA, HIP, OpenCL C and HLSL and took 16 in the output, so the kernel read and wrote other bytes than the
-host without a diagnostic.
+GLSL has 8- and 16-bit storage only through Vulkan extensions, so GLSL output gives every ``uchar``, ``short`` and
+``half`` of a storage buffer 32 bits, and the runtime binding manifest reports that layout to the host. A host that
+keeps the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
+in Metal, CUDA, HIP, OpenCL C and HLSL and 16 in the output.
 
-:func:`legalize_narrow_storage` rewrites each buffer whose element holds a struct with such members into a buffer of
-``uint`` words, and every access into reads and writes of the bits at the member's own offset:
+``narrow_buffer_layout="source"`` asks for the source's bytes. :func:`legalize_narrow_storage` then rewrites each
+buffer whose element holds such a value into a buffer of ``uint`` words, and every access into reads and writes of the
+bits at the value's own offset:
 
 .. code-block:: glsl
 
     o[i] = p[i].b;     o[i] = uint8(p[i * 2u] >> 8u);
     p[i].b = v;        atomicAnd(p[i * 2u], 0xFFFF00FFu); atomicOr(p[i * 2u], (uint(v) & 0xFFu) << 8u);
 
-- A member that shares its word with others is written with ``atomicAnd`` and ``atomicOr``: two invocations may write
+- A value that shares its word with others is written with ``atomicAnd`` and ``atomicOr``: two invocations may write
   neighbouring bytes at the same time, and a plain read, change and write of the word would lose one of them. A store
   of a whole struct writes each word it fills with a plain assignment. Padding is not written.
-- An element whose size is not a multiple of four (``struct { uchar r, g, b; }``) starts inside a word, so its
-  offsets are computed in bytes. The host has to bind a whole number of words.
+- An element whose size is not a multiple of four (``uchar``, ``struct { uchar r, g, b; }``) starts inside a word, so
+  its offsets are computed in bytes. The host has to bind a whole number of words.
 - The offsets follow the buffer's ``@buffer_layout``, or std430's rules without one (docs/source/adr/0005), which give
   an 8- or 16-bit scalar the alignment of its size.
-- ``bool`` takes one byte in the C languages and 32 bits elsewhere.
-
-A buffer of plain scalars or vectors (``device uchar* p``) and one of structs that hold only ``half`` values keep one
-32-bit value for each narrow one, the layout the runtime binding manifest reports to the host as ``physicalType`` and
-``elementStrideBytes``.
+- ``bool`` takes one byte in the C languages and 32 bits elsewhere. A buffer with no 8- or 16-bit number keeps the
+  target's ``bool``.
 
 The pass shares the traversal of :mod:`.structured_layouts`, whose diagnostics it raises for the accesses neither can
 follow.
@@ -35,6 +34,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
+from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import HubType, type_from_node
 from .rewrite import call, is_pure
 from .structured_layouts import (
@@ -62,12 +62,29 @@ from .structured_layouts import (
     rewrite_buffers,
 )
 
-__all__ = ["TARGETS", "legalize_narrow_storage"]
+__all__ = [
+    "LAYOUTS",
+    "NarrowBufferLayoutError",
+    "TARGETS",
+    "check_narrow_buffer_layout",
+    "legalize_narrow_storage",
+    "request_narrow_buffer_layout",
+]
+
+LAYOUTS = ("widened", "source")
 
 TARGETS = frozenset({"opengl", "glsl"})
+# The program annotation that holds the requested layout.
+_REQUEST = "narrow_buffer_layout"
 # Languages whose ``bool`` takes one byte in a buffer.
 _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo", "rust"})
 _NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
+class NarrowBufferLayoutError(TranslationDiagnostic):
+    """A ``narrow_buffer_layout`` that does not exist or that the target does not write."""
+
+    code = f"{CODE_PREFIX}narrow-buffer-layout-unsupported"
 
 
 def _value_type(type_node):
@@ -111,33 +128,6 @@ def _has_narrow_scalar(shape):
         kind, bits, _rows, _columns = shape.opaque
         return kind != "b" and bits < 32
     return shape.kind != "b" and shape.bits < 32
-
-
-def _scalar_types(shape):
-    """The ``(kind, bits)`` of the scalars in ``shape``."""
-    if shape.form == "array":
-        return _scalar_types(shape.element)
-    if shape.form == "struct":
-        return {
-            pair for _n, member, _o in shape.members for pair in _scalar_types(member)
-        }
-    if shape.form == "opaque":
-        return {shape.opaque[:2]}
-    return {(shape.kind, shape.bits)}
-
-
-def _has_moved_members(shape):
-    """Whether widening the narrow scalars of ``shape`` moves the members of a struct in it.
-
-    A struct of ``half`` values alone is widened as a whole, which the host is told about.
-    """
-    while shape.form == "array":
-        shape = shape.element
-    return (
-        shape.form == "struct"
-        and _has_narrow_scalar(shape)
-        and _scalar_types(shape) != {("f", 16)}
-    )
 
 
 # -- planning ----------------------------------------------------------------------------
@@ -188,7 +178,7 @@ class _Planner:
         return self.shapes[rules].of(element, context)
 
     def __call__(self, declaration, inline, passed):
-        """A :class:`_Buffer` for a buffer whose structs have narrow members, else ``None``."""
+        """A :class:`_Buffer` for a buffer whose elements hold narrow values, else ``None``."""
         found = _storage_element(declaration)
         if found is None:
             return None
@@ -200,13 +190,13 @@ class _Planner:
         except StructuredLayoutUnsupportedError:
             # Its element has no computable layout, which the later layout passes report where it matters.
             return None
-        if not _has_moved_members(shape):
+        if not _has_narrow_scalar(shape):
             return None
         declared = getattr(declaration, slot)
         name = getattr(declared, "name", "")
         if name in _QUEUES:
             raise StructuredLayoutUnsupportedError(
-                f"{context}: an append or consume buffer of a struct with 8- or 16-bit members",
+                f"{context}: an append or consume buffer with 8- or 16-bit members",
                 target=self.target,
             )
         if not shape.lowerable:
@@ -555,7 +545,7 @@ class _ByteRewriter(_Rewriter):
             for plans in self.parameter_plans.get(name, [])
         ):
             self.refuse(
-                f"{name} takes a buffer of a struct with 8- or 16-bit members and is called with memory that is not "
+                f"{name} takes a buffer with 8- or 16-bit members and is called with memory that is not "
                 "such a buffer"
             )
         return passed
@@ -585,10 +575,33 @@ def _scaled(index, factor):
     return _uint(index) if factor == 1 else _product(_uint(index), _literal(factor))
 
 
+def check_narrow_buffer_layout(layout, target) -> None:
+    """Refuse a ``narrow_buffer_layout`` that does not exist or that ``target`` does not write."""
+    if layout not in LAYOUTS:
+        raise NarrowBufferLayoutError(
+            f"narrow_buffer_layout must be 'widened' or 'source', got {layout!r}",
+            target=target,
+        )
+    if layout == "source" and str(target or "").lower() not in TARGETS:
+        raise NarrowBufferLayoutError(
+            f"narrow_buffer_layout='source' is supported only by the OpenGL target, not by {target!r}",
+            target=target,
+        )
+
+
+def request_narrow_buffer_layout(program, layout, target) -> None:
+    """Record on ``program`` the layout its storage buffers give 8- and 16-bit values in ``target`` output."""
+    check_narrow_buffer_layout(layout, target)
+    program.annotations[_REQUEST] = layout
+
+
 def legalize_narrow_storage(program, source, target) -> int:
-    """Rewrite the buffers whose structs have 8- or 16-bit members for ``target``; returns how many."""
+    """Rewrite the buffers with 8- or 16-bit values for ``target`` where the source's layout was requested; returns
+    how many."""
     target = str(target or "").lower()
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    if program.annotations.get(_REQUEST) != "source":
         return 0
     planner = _Planner(program, str(source or "").lower(), target)
     return rewrite_buffers(program, target, planner, _ByteRewriter)
