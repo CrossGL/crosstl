@@ -46,10 +46,7 @@ from crosstl.backend.Metal.auto_placeholders import (
     is_auto_placeholder,
 )
 from crosstl.backend.Metal.bool_dispatch_callbacks import expand_bool_dispatch_callbacks
-from crosstl.backend.Metal.deduction_operand_types import (
-    is_unary_sign_position,
-    operand_expression_type,
-)
+from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
@@ -72,7 +69,6 @@ from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
-from crosstl.backend.Metal.pointer_conversions import pointer_conversion_type
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
 from crosstl.backend.Metal.template_overloads import (
     declared_type_names,
@@ -81,7 +77,6 @@ from crosstl.backend.Metal.template_overloads import (
 from crosstl.backend.Metal.text_scanners import (
     brace_block_spans,
     mask_comments_and_literals,
-    strip_comments_outside_strings,
 )
 from crosstl.backend.Metal.unused_specialization_members import (
     prune_unreferenced_specialization_members,
@@ -91,7 +86,6 @@ from crosstl.backend.Metal.variable_templates import (
 )
 from crosstl.glsl_builtins import GLSL_BUILTIN_INT_LIMITS
 from crosstl.project import preprocessed_locations
-from crosstl.project.arithmetic_result_types import arithmetic_result_type
 from crosstl.project.directx_toolchain import (
     directx_target_profiles_for_source,
     dxc_compiler_arguments_for_source,
@@ -128,10 +122,22 @@ from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
 )
+from crosstl.project.metal_declaration_scopes import (
+    DeclarationScan,
+    declaration_scan,
+    scoped_statement_spans,
+    statement_spans,
+)
 from crosstl.project.metal_declared_type_names import DeclaredTypeNames
+from crosstl.project.metal_expression_types import (
+    MetalSourceTypes,
+    MetalTypeEnvironment,
+    metal_expression_type,
+    strip_parentheses,
+)
 from crosstl.project.metal_source_scans import (
     next_identifier_scan_stop,
-    next_statement_scan_stop,
+    read_metal_string,
 )
 from crosstl.project.namespace_alias_scopes import (
     alias_visible_at,
@@ -15271,7 +15277,7 @@ class _ImplicitTemplateMaterialization:
 class _MetalMaterializationTypeEnvironmentCache:
     environments: dict[
         tuple[int, int, bool, int | None, tuple[tuple[str, str], ...]],
-        dict[str, str],
+        MetalTypeEnvironment,
     ] = field(default_factory=dict)
     resolved_types: dict[
         tuple[str, tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]], str
@@ -15281,16 +15287,28 @@ class _MetalMaterializationTypeEnvironmentCache:
     ) = None
     struct_fields_by_name: dict[str, dict[str, str]] | None = None
     lexical_scopes: list[tuple[int, int]] | None = None
-    # The whole scoped statement scan of each function body, by body span, of ``statement_scan_source``.
-    statement_scans: dict[tuple[int, int], list[tuple[int, int]]] = field(
+    # The declaration scan of each function body, by body span, of ``statement_scan_source``.
+    statement_scans: dict[tuple[int, int], DeclarationScan] = field(
         default_factory=dict
     )
     statement_scan_source: str | None = None
+    source_types: MetalSourceTypes | None = None
 
-    def statement_scans_of(
-        self, source: str
-    ) -> dict[tuple[int, int], list[tuple[int, int]]]:
-        """The statement scans of ``source``, dropping any kept for other text."""
+    def source_types_of(
+        self, source: str, struct_fields: Mapping[str, Mapping[str, str]]
+    ) -> MetalSourceTypes:
+        """The declared types of ``source``, dropping any kept for other text."""
+        known = self.source_types
+        if (
+            known is None
+            or known.source is not source
+            or known.struct_fields is not struct_fields
+        ):
+            known = self.source_types = MetalSourceTypes(source, struct_fields)
+        return known
+
+    def statement_scans_of(self, source: str) -> dict[tuple[int, int], DeclarationScan]:
+        """The declaration scans of ``source``, dropping any kept for other text."""
         if self.statement_scan_source is not source:
             self.statement_scans = {}
             self.statement_scan_source = source
@@ -15985,7 +16003,7 @@ def _metal_decay_array_argument_for_value_template_deduction(
     if len(address_spaces) > 1:
         return None
     if not address_spaces:
-        binding = _metal_strip_outer_parentheses(argument)
+        binding = strip_parentheses(argument)
         if (
             re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", binding) is None
             or _normalize_metal_type_text(type_environment.get(binding, ""))
@@ -16652,7 +16670,7 @@ def _canonical_metal_function_fingerprint_text(source: str) -> bytes:
             i = len(source) if comment_end == -1 else comment_end + 2
             continue
         if source[i] in {"'", '"'}:
-            literal, consumed = _read_metal_string_for_project(source, i)
+            literal, consumed = read_metal_string(source, i)
             tokens.append(literal)
             i += consumed
             continue
@@ -16731,234 +16749,6 @@ def _metal_concrete_function_definition_fingerprints(
             digest.update(part)
         fingerprints.add((function.name, digest.hexdigest()))
     return fingerprints
-
-
-def _metal_at_line_start(source: str, position: int) -> bool:
-    line_start = source.rfind("\n", 0, position) + 1
-    return not source[line_start:position].strip()
-
-
-def _metal_statement_start(source: str, start: int, end: int) -> int:
-    """Return where the statement in ``source[start:end]`` begins.
-
-    A statement span runs from the previous ``;``, so it can begin with the
-    trailing comment of the line before (``int n = 8; // size``).  Comments are
-    not part of the statement ([lex.comment]), so skip them and whitespace, and
-    so is a preserved directive line such as ``#pragma clang loop``, which ends
-    without a semicolon.
-    """
-    position = start
-    while position < end:
-        if source[position].isspace():
-            position += 1
-        elif source[position] == "#" and _metal_at_line_start(source, position):
-            line_end = source.find("\n", position, end)
-            position = end if line_end == -1 else line_end + 1
-        elif source.startswith("//", position):
-            line_end = source.find("\n", position, end)
-            position = end if line_end == -1 else line_end + 1
-        elif source.startswith("/*", position):
-            comment_end = source.find("*/", position + 2, end)
-            position = end if comment_end == -1 else comment_end + 2
-        else:
-            return position
-    return start
-
-
-def _metal_statement_spans(source: str, start: int, end: int) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    statement_start = start
-    paren_depth = bracket_depth = angle_depth = brace_depth = 0
-    i = start
-    while i < end:
-        i = next_statement_scan_stop(source, i, end)
-        if i >= end:
-            break
-        if source[i] in "\"'":
-            _literal, consumed = _read_metal_string_for_project(source, i)
-            i += consumed
-            continue
-        if source.startswith("//", i):
-            line_end = source.find("\n", i)
-            if line_end == -1:
-                break
-            i = line_end + 1
-            continue
-        if source.startswith("/*", i):
-            comment_end = source.find("*/", i + 2)
-            if comment_end == -1:
-                break
-            i = comment_end + 2
-            continue
-        ch = source[i]
-        if (
-            ch == ";"
-            and paren_depth == 0
-            and bracket_depth == 0
-            and angle_depth == 0
-            and brace_depth == 0
-        ):
-            spans.append(
-                (_metal_statement_start(source, statement_start, i + 1), i + 1)
-            )
-            statement_start = i + 1
-        elif ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "<":
-            angle_depth += 1
-        elif ch == ">":
-            angle_depth = max(0, angle_depth - 1)
-        elif ch == "{":
-            brace_depth += 1
-        elif ch == "}":
-            brace_depth = max(0, brace_depth - 1)
-        i += 1
-    return spans
-
-
-def _metal_scoped_statement_spans(
-    preprocessor: Any,
-    source: str,
-    start: int,
-    end: int,
-    position: int,
-    lexical_scopes: Sequence[tuple[int, int]] | None = None,
-    scans: dict[tuple[int, int], list[tuple[int, int]]] | None = None,
-) -> list[tuple[int, int]]:
-    """The statements of ``source[start:end]`` that end by ``position`` in a scope open at ``position``.
-
-    The scan runs left to right and its state at a character depends only on the characters before it, so the
-    statements a scan up to ``position`` finds are those of the whole range that end by ``position``. ``scans``
-    keeps each range's whole scan, so that the calls for several positions in one function scan it once.
-    """
-    if lexical_scopes is None:
-        lexical_scopes = preprocessor._find_lexical_brace_scopes(source)
-    if scans is None:
-        spans = _metal_scoped_statement_scan(source, start, min(end, position))
-    else:
-        whole = scans.get((start, end))
-        if whole is None:
-            whole = scans[(start, end)] = _metal_scoped_statement_scan(
-                source, start, end
-            )
-        spans = [span for span in whole if span[1] <= position]
-    active_scopes = {
-        scope for scope in lexical_scopes if scope[0] <= position < scope[1]
-    }
-    return [
-        span
-        for span in spans
-        if preprocessor._innermost_lexical_scope(
-            lexical_scopes,
-            span[0],
-            len(source),
-        )
-        in active_scopes
-    ]
-
-
-def _metal_scoped_statement_scan(
-    source: str, start: int, stop: int
-) -> list[tuple[int, int]]:
-    """The statement spans of ``source[start:stop]``; a block statement starts a new statement scan boundary."""
-    spans: list[tuple[int, int]] = []
-    statement_start = start
-    paren_depth = bracket_depth = 0
-    statement_scope_stack: list[bool] = []
-    i = start
-    while i < stop:
-        i = next_statement_scan_stop(source, i, stop)
-        if i >= stop:
-            break
-        if source[i] in "\"'":
-            _literal, consumed = _read_metal_string_for_project(source, i)
-            i += consumed
-            continue
-        if source.startswith("//", i):
-            line_end = source.find("\n", i)
-            if line_end == -1:
-                break
-            i = line_end + 1
-            continue
-        if source.startswith("/*", i):
-            comment_end = source.find("*/", i + 2)
-            if comment_end == -1:
-                break
-            i = comment_end + 2
-            continue
-        ch = source[i]
-        if ch == ";" and paren_depth == bracket_depth == 0:
-            spans.append(
-                (_metal_statement_start(source, statement_start, i + 1), i + 1)
-            )
-            statement_start = i + 1
-        elif ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "{" and paren_depth == bracket_depth == 0:
-            # A comment before a nested block is not a statement prefix, and
-            # neither is a preserved directive line that precedes it.
-            prefix = strip_comments_outside_strings(
-                source[_metal_statement_start(source, statement_start, i) : i],
-                _read_metal_string_for_project,
-            ).strip()
-            # Direct-list initializers share brace syntax with statement blocks.
-            # Only statement blocks reset the declaration scan boundary.
-            opens_statement_scope = (
-                not prefix
-                or re.match(
-                    r"^(?:(?:_Pragma\s*\(\s*\"(?:\\.|[^\"\\])*\"\s*\)|"
-                    r"\[\[[^\]]*\]\])\s*)*"
-                    r"(?:if|else|for|while|switch|case|default|do|try|catch|"
-                    r"struct|class|union|enum)\b",
-                    prefix,
-                )
-                is not None
-                or (
-                    re.search(
-                        r"(?:^|[=,(])\s*\[[^\]\n]*\]"
-                        r"(?:\s*\([^{};]*\))?"
-                        r"(?:\s*(?:mutable|constexpr|consteval|noexcept))*\s*$",
-                        prefix,
-                    )
-                    is not None
-                )
-            )
-            statement_scope_stack.append(opens_statement_scope)
-            if opens_statement_scope:
-                statement_start = i + 1
-        elif ch == "}" and paren_depth == bracket_depth == 0:
-            closes_statement_scope = (
-                statement_scope_stack.pop() if statement_scope_stack else True
-            )
-            if closes_statement_scope:
-                statement_start = i + 1
-        i += 1
-    return spans
-
-
-def _read_metal_string_for_project(source: str, start: int) -> tuple[str, int]:
-    quote = source[start]
-    i = start + 1
-    while i < len(source):
-        if source[i] == "\\":
-            i += 2
-            continue
-        if source[i] == quote:
-            return source[start : i + 1], i + 1 - start
-        i += 1
-    return source[start:], len(source) - start
 
 
 def _metal_split_assignment(statement: str) -> tuple[str, str | None]:
@@ -17697,7 +17487,7 @@ def _metal_function_type_environment(
     work_budget: _MetalTemplateMaterializationWorkBudget | None = None,
     include_struct_members: bool = False,
     position: int | None = None,
-) -> dict[str, str]:
+) -> MetalTypeEnvironment:
     return_type_key = tuple(
         sorted((str(name), str(value)) for name, value in return_types.items())
     )
@@ -17711,7 +17501,7 @@ def _metal_function_type_environment(
     if cache is not None:
         cached_environment = cache.environments.get(cache_key)
         if cached_environment is not None:
-            return dict(cached_environment)
+            return cached_environment.copy()
     if work_budget is not None:
         work_budget.consume(
             1,
@@ -17719,7 +17509,6 @@ def _metal_function_type_environment(
             length=max(int(function.span[1]) - int(function.span[0]), 0),
             context=f"function '{function.name}'",
         )
-    environment: dict[str, str] = {}
     method_body_start = int(function.body_span[0])
     struct_field_environments = (
         _metal_struct_field_type_environments(
@@ -17739,6 +17528,11 @@ def _metal_function_type_environment(
             for _span, struct_name, field_types in struct_field_environments
         }
     )
+    if cache is None:
+        source_types = MetalSourceTypes(source, struct_fields_by_name)
+    else:
+        source_types = cache.source_types_of(source, struct_fields_by_name)
+    environment = MetalTypeEnvironment(source_types=source_types)
     if include_struct_members:
         for struct_span, _struct_name, field_types in struct_field_environments:
             if struct_span[0] <= method_body_start < struct_span[1]:
@@ -17772,30 +17566,21 @@ def _metal_function_type_environment(
     body_start, body_end = function.body_span
     if position is not None and cache is not None and cache.lexical_scopes is None:
         cache.lexical_scopes = preprocessor._find_lexical_brace_scopes(source)
-    statement_spans = (
-        _metal_statement_spans(source, body_start, body_end)
-        if position is None
-        else _metal_scoped_statement_spans(
+    scans = cache.statement_scans_of(source) if cache is not None else None
+    if position is None:
+        spans = declaration_scan(source, body_start, body_end, scans).outer
+    else:
+        spans = scoped_statement_spans(
             preprocessor,
             source,
             body_start,
             body_end,
             position,
-            (
-                cache.lexical_scopes
-                if cache is not None and cache.lexical_scopes is not None
-                else None
-            ),
-            cache.statement_scans_of(source) if cache is not None else None,
+            cache.lexical_scopes if cache is not None else None,
+            scans,
         )
-    )
-    for start, end in statement_spans:
+    for start, end in spans:
         statement = source[start:end]
-        constant = _metal_local_constant_declaration(statement, constants)
-        if constant is not None:
-            name, value = constant
-            constants[name] = value
-            continue
         alias = _metal_local_using_alias(
             preprocessor,
             statement,
@@ -17809,33 +17594,38 @@ def _metal_function_type_environment(
             name, type_text = alias
             aliases[name] = type_text
             continue
-        declaration = _metal_local_variable_declaration(
-            preprocessor,
-            statement,
-            environment,
-            return_types,
-        )
-        if declaration is not None:
-            name, type_text = declaration
-            resolved_type = _metal_resolve_type_identifiers(
+        for declarator in declarator_statements(statement):
+            constant = _metal_local_constant_declaration(declarator, constants)
+            if constant is not None:
+                name, value = constant
+                constants[name] = value
+            declaration = _metal_local_variable_declaration(
                 preprocessor,
-                type_text,
-                aliases=aliases,
-                constants=constants,
-                cache=cache,
-                work_budget=work_budget,
-                offset=start,
-                length=max(end - start, 0),
-            )
-            environment[name] = resolved_type
-            _metal_add_struct_member_types(
+                declarator,
                 environment,
-                name,
-                resolved_type,
-                struct_fields_by_name,
+                return_types,
             )
+            if declaration is not None:
+                name, type_text = declaration
+                resolved_type = _metal_resolve_type_identifiers(
+                    preprocessor,
+                    type_text,
+                    aliases=aliases,
+                    constants=constants,
+                    cache=cache,
+                    work_budget=work_budget,
+                    offset=start,
+                    length=max(end - start, 0),
+                )
+                environment[name] = resolved_type
+                _metal_add_struct_member_types(
+                    environment,
+                    name,
+                    resolved_type,
+                    struct_fields_by_name,
+                )
     if cache is not None:
-        cache.environments[cache_key] = dict(environment)
+        cache.environments[cache_key] = environment.copy()
     return environment
 
 
@@ -17845,12 +17635,12 @@ def _metal_call_type_environment(
     function: Any,
     position: int,
     return_types: Mapping[str, str],
-    base_environment: Mapping[str, str],
+    base_environment: MetalTypeEnvironment,
     *,
     cache: _MetalMaterializationTypeEnvironmentCache,
     work_budget: _MetalTemplateMaterializationWorkBudget | None,
     include_struct_members: bool,
-) -> dict[str, str]:
+) -> MetalTypeEnvironment:
     if cache.lexical_scopes is None:
         cache.lexical_scopes = preprocessor._find_lexical_brace_scopes(source)
     function_scope = preprocessor._innermost_lexical_scope(
@@ -17863,8 +17653,10 @@ def _metal_call_type_environment(
         position,
         len(source),
     )
-    if call_scope[0] <= function_scope[0]:
-        return dict(base_environment)
+    if call_scope[0] <= function_scope[0] and not declaration_scan(
+        source, *function.body_span, cache.statement_scans_of(source)
+    ).clauses_at(position):
+        return base_environment.copy()
     return _metal_function_type_environment(
         preprocessor,
         source,
@@ -17979,110 +17771,6 @@ def _metal_add_struct_member_types(
         environment[f"{variable_name}{access_operator}{field_name}"] = field_type
 
 
-def _metal_strip_outer_parentheses(expression: str) -> str:
-    text = expression.strip()
-    while text.startswith("(") and text.endswith(")"):
-        depth = 0
-        matched_outer = False
-        for index, ch in enumerate(text):
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    matched_outer = index == len(text) - 1
-                    break
-        if not matched_outer:
-            break
-        text = text[1:-1].strip()
-    return text
-
-
-def _metal_vector_member_type(type_text: str, member: str) -> str | None:
-    vector_match = re.fullmatch(
-        r"(?P<scalar>bool|char|uchar|short|ushort|int|uint|long|ulong|half|"
-        r"float|double|bfloat16_t)(?P<width>[2-4])",
-        _strip_metal_type_qualifiers(type_text),
-    )
-    if vector_match is None or not member:
-        return None
-
-    width = int(vector_match.group("width"))
-    component_sets = ("xyzw", "rgba")
-    component_set = next(
-        (
-            components
-            for components in component_sets
-            if all(ch in components for ch in member)
-        ),
-        None,
-    )
-    if component_set is None or any(component_set.index(ch) >= width for ch in member):
-        return None
-
-    scalar = vector_match.group("scalar")
-    return scalar if len(member) == 1 else f"{scalar}{len(member)}"
-
-
-def _metal_literal_type(expression: str) -> str | None:
-    text = expression.strip()
-    if re.fullmatch(r"(?:true|false)", text):
-        return "bool"
-    if re.fullmatch(r"0[xX][0-9A-Fa-f]+[uU]?", text):
-        return "uint" if text[-1:].lower() == "u" else "int"
-    if re.fullmatch(r"\d+[uU]", text):
-        return "uint"
-    if re.fullmatch(r"\d+[lL]?[uU]?[lL]?", text):
-        return "int"
-    if re.fullmatch(
-        r"(?:\d+\.\d*|\.\d+|\d+[eE][+-]?\d+|\d+\.\d*[eE][+-]?\d+)[fF]?",
-        text,
-    ):
-        return "float"
-    if re.fullmatch(
-        r"(?:\d+\.\d*|\.\d+|\d+[eE][+-]?\d+|\d+\.\d*[eE][+-]?\d+)[hH]",
-        text,
-    ):
-        return "half"
-    return None
-
-
-def _metal_expression_callee(
-    preprocessor: Any, expression: str
-) -> tuple[str, str, int] | None:
-    text = expression.strip()
-    match = re.match(r"[A-Za-z_][A-Za-z0-9_:]*", text)
-    if match is None:
-        return None
-    callee = match.group(0)
-    end = match.end()
-    rendered = callee
-    while end < len(text) and text[end].isspace():
-        end += 1
-    if end < len(text) and text[end] == "<":
-        angle_end = preprocessor._find_matching_angle(text, end)
-        if angle_end is None:
-            return None
-        rendered = text[: angle_end + 1].strip()
-        end = angle_end + 1
-        while end < len(text) and text[end].isspace():
-            end += 1
-    if end >= len(text) or text[end] != "(":
-        return None
-    return callee.split("::")[-1], rendered, end
-
-
-def _metal_looks_like_type_name(type_name: str) -> bool:
-    base = type_name.split("<", 1)[0].split("::")[-1].strip()
-    return (
-        base in METAL_TEMPLATE_SCALAR_TYPES
-        or re.fullmatch(r"(?:u?int|float|half|bool)(?:[234](?:x[234])?)?", base)
-        is not None
-        or base.endswith("_t")
-        or (base[:1].isupper() and not base.isupper())
-    )
-
-
 def _metal_expression_type(
     preprocessor: Any,
     expression: str,
@@ -18095,246 +17783,12 @@ def _metal_expression_type(
     environment; it is not a type, so it never types an expression (it would
     otherwise become a template argument such as ``min<uint, auto>``).
     """
-    inferred = _metal_expression_type_or_placeholder(
+    inferred = metal_expression_type(
         preprocessor, expression, type_environment, return_types
     )
     if inferred is None or is_auto_placeholder(inferred) or "decltype" in inferred:
         return None
     return inferred
-
-
-def _metal_expression_type_or_placeholder(
-    preprocessor: Any,
-    expression: str,
-    type_environment: Mapping[str, str],
-    return_types: Mapping[str, str],
-) -> str | None:
-    text = _metal_strip_outer_parentheses(expression).rstrip(";").strip()
-    if not text:
-        return None
-
-    literal_type = _metal_literal_type(text)
-    if literal_type is not None:
-        return literal_type
-
-    # `reinterpret_cast<device T*>(p)` and `(device T*)p` have the target
-    # pointer type, so an `auto` local initialized from one deduces like an
-    # explicitly typed pointer ([dcl.type.auto.deduct]).
-    pointer_conversion = pointer_conversion_type(preprocessor, text)
-    if pointer_conversion is not None:
-        return _normalize_metal_type_text(pointer_conversion)
-
-    static_cast = re.match(r"(?:static_cast|as_type)\s*<(?P<type>[^>]+)>\s*\(", text)
-    if static_cast is not None:
-        return _normalize_metal_type_text(static_cast.group("type"))
-
-    c_style_cast = re.match(r"\(\s*(?P<type>[A-Za-z_][A-Za-z0-9_:<>]*)\s*\)", text)
-    if c_style_cast is not None and _metal_looks_like_type_name(
-        c_style_cast.group("type")
-    ):
-        return _normalize_metal_type_text(c_style_cast.group("type"))
-
-    if text.startswith("*"):
-        operand = text[1:].strip()
-        if not operand:
-            return None
-        pointer_type = _metal_expression_type(
-            preprocessor,
-            operand,
-            type_environment,
-            return_types,
-        )
-        if pointer_type is None:
-            return None
-        # Require one explicitly address-spaced pointer.  Unqualified and
-        # multi-level pointer spellings remain unresolved rather than guessing
-        # which Metal storage domain the dereference names.
-        return preprocessor._pointer_pointee_value_type(pointer_type)
-
-    member_match = re.fullmatch(
-        r"(?P<object>[A-Za-z_][A-Za-z0-9_]*)\s*"
-        r"(?P<access>\.|->)\s*"
-        r"(?P<member>[A-Za-z_][A-Za-z0-9_]*)",
-        text,
-    )
-    if member_match is not None:
-        member_key = (
-            f"{member_match.group('object')}{member_match.group('access')}"
-            f"{member_match.group('member')}"
-        )
-        member_type = type_environment.get(member_key)
-        if member_type:
-            return member_type
-        object_type = type_environment.get(member_match.group("object"))
-        if object_type:
-            vector_member_type = _metal_vector_member_type(
-                object_type,
-                member_match.group("member"),
-            )
-            if vector_member_type:
-                return vector_member_type
-
-    index_start = text.find("[")
-    if index_start > 0:
-        cursor = index_start
-        index_count = 0
-        while cursor < len(text):
-            while cursor < len(text) and text[cursor].isspace():
-                cursor += 1
-            if cursor >= len(text) or text[cursor] != "[":
-                break
-            close = preprocessor._find_matching_delimiter(text, cursor, "[", "]")
-            if close is None or not text[cursor + 1 : close].strip():
-                break
-            index_count += 1
-            cursor = close + 1
-        if index_count and not text[cursor:].strip():
-            indexed_type = _metal_expression_type(
-                preprocessor,
-                text[:index_start],
-                type_environment,
-                return_types,
-            )
-            for _ in range(index_count):
-                if not indexed_type:
-                    return None
-                element_type = preprocessor._subscript_declared_element_type(
-                    indexed_type
-                )
-                if element_type is None:
-                    element_type = _metal_pointer_pointee_type(indexed_type)
-                if element_type is None:
-                    vector_type = _metal_template_vector_type(indexed_type)
-                    element_type = vector_type[0] if vector_type is not None else None
-                if element_type is None:
-                    return None
-                indexed_type = element_type
-            return indexed_type
-
-    # `x++`, `x--`, `++x` and `--x` have the type of `x` ([expr.post.incr],
-    # [expr.pre.incr]).
-    update_match = re.fullmatch(
-        r"(?:\+\+|--)\s*(?P<prefix>[A-Za-z_][A-Za-z0-9_]*)"
-        r"|(?P<postfix>[A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)",
-        text,
-    )
-    if update_match is not None:
-        return type_environment.get(
-            update_match.group("prefix") or update_match.group("postfix")
-        )
-    # `p + n` and `p - n` keep a pointer's type. Any other `a + b` is arithmetic
-    # and is typed by the operator rule below (`uint + long` is `long`).
-    pointer_match = re.match(r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*[+\-]", text)
-    if pointer_match is not None and "*" in type_environment.get(
-        pointer_match.group("name"), ""
-    ):
-        return type_environment[pointer_match.group("name")]
-
-    address_match = re.match(r"&\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b", text)
-    if address_match is not None:
-        base_type = type_environment.get(address_match.group("name"))
-        if base_type:
-            return f"{base_type}*"
-
-    def infer_operand(operand: str) -> str | None:
-        return _metal_expression_type(
-            preprocessor, operand, type_environment, return_types
-        )
-
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text):
-        declared = type_environment.get(text)
-        if declared is not None:
-            return declared
-        return operand_expression_type(preprocessor, text, infer_operand)
-
-    brace_start = text.find("{")
-    if brace_start > 0:
-        brace_end = preprocessor._find_matching_delimiter(text, brace_start, "{", "}")
-        rendered_type = text[:brace_start].strip()
-        type_match = re.match(r"[A-Za-z_][A-Za-z0-9_:]*", rendered_type)
-        type_end = type_match.end() if type_match is not None else 0
-        if type_end < len(rendered_type) and rendered_type[type_end] == "<":
-            angle_end = preprocessor._find_matching_angle(rendered_type, type_end)
-            type_end = angle_end + 1 if angle_end is not None else type_end
-        if (
-            brace_end == len(text) - 1
-            and not text[brace_start + 1 : brace_end].strip()
-            and type_end == len(rendered_type)
-        ):
-            return _normalize_metal_type_text(rendered_type)
-
-    callee = _metal_expression_callee(preprocessor, text)
-    if callee is not None:
-        callee_name, rendered_callee, _paren_start = callee
-        return_type = return_types.get(callee_name)
-        if return_type:
-            return return_type
-        if _metal_looks_like_type_name(rendered_callee):
-            return _normalize_metal_type_text(rendered_callee)
-
-    for operator_text in ("+", "-", "*", "/", "%", "|", "&", "^"):
-        parts = _split_metal_expression_operator(text, operator_text)
-        if len(parts) > 1:
-            inferred = [
-                _metal_expression_type(
-                    preprocessor,
-                    part,
-                    type_environment,
-                    return_types,
-                )
-                for part in parts
-            ]
-            return arithmetic_result_type(preprocessor, inferred, operator_text)
-    return operand_expression_type(preprocessor, text, infer_operand)
-
-
-def _split_metal_expression_operator(expression: str, operator_text: str) -> list[str]:
-    parts: list[str] = []
-    current = []
-    paren_depth = bracket_depth = angle_depth = brace_depth = 0
-    i = 0
-    while i < len(expression):
-        ch = expression[i]
-        if ch in "\"'":
-            literal, consumed = _read_metal_string_for_project(expression, i)
-            current.append(literal)
-            i += consumed
-            continue
-        if ch == "(":
-            paren_depth += 1
-        elif ch == ")":
-            paren_depth = max(0, paren_depth - 1)
-        elif ch == "[":
-            bracket_depth += 1
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-        elif ch == "<":
-            angle_depth += 1
-        elif ch == ">":
-            angle_depth = max(0, angle_depth - 1)
-        elif ch == "{":
-            brace_depth += 1
-        elif ch == "}":
-            brace_depth = max(0, brace_depth - 1)
-        if (
-            expression.startswith(operator_text, i)
-            and paren_depth == 0
-            and bracket_depth == 0
-            and angle_depth == 0
-            and brace_depth == 0
-            and not (
-                operator_text in {"+", "-"} and is_unary_sign_position(expression, i)
-            )
-        ):
-            parts.append("".join(current).strip())
-            current = []
-            i += len(operator_text)
-            continue
-        current.append(ch)
-        i += 1
-    if parts:
-        parts.append("".join(current).strip())
-    return [part for part in parts if part]
 
 
 class _SpanLookup:
@@ -19649,7 +19103,7 @@ def _metal_local_integer_constants_before(
     position: int,
 ) -> dict[str, str]:
     constants: dict[str, str] = {}
-    for start, end in _metal_statement_spans(source, block_start + 1, position):
+    for start, end in statement_spans(source, block_start + 1, position):
         constant = _metal_local_constant_declaration(source[start:end], constants)
         if constant is None:
             continue
@@ -20103,7 +19557,7 @@ def _metal_rewrite_qualified_struct_member_values(
     index = 0
     while index < len(expression):
         if expression[index] in "\"'":
-            _literal, consumed = _read_metal_string_for_project(expression, index)
+            _literal, consumed = read_metal_string(expression, index)
             index += consumed
             continue
         if not (expression[index].isalpha() or expression[index] == "_"):
@@ -20183,7 +19637,7 @@ def _metal_matching_angle_end(expression: str, start: int) -> int | None:
     index = start
     while index < len(expression):
         if expression[index] in "\"'":
-            _literal, consumed = _read_metal_string_for_project(expression, index)
+            _literal, consumed = read_metal_string(expression, index)
             index += consumed
             continue
         if expression[index] == "<":
@@ -22199,7 +21653,7 @@ def _unresolved_metal_standalone_template_type_records(
             return_types,
             cache=type_cache,
         )
-        for start, end in _metal_statement_spans(source, body_start, body_end):
+        for start, end in statement_spans(source, body_start, body_end):
             declaration = _metal_local_variable_declaration(
                 preprocessor,
                 source[start:end],

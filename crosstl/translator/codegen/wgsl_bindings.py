@@ -4,6 +4,7 @@ import re
 
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
+from .entry_resources import resources_meet, resources_of_different_entries
 from .stage_io_semantic_locations import semantic_location as shared_semantic_location
 from .wgsl_entry_resources import (
     METAL_BINDING_CLASSES,
@@ -200,7 +201,6 @@ class WGSLBindingMixin:
         self._allocated_bindings_by_group = {}
         self._reserved_sampler_bindings = {}
         self._explicit_binding_owners = {}
-        self._explicit_binding_register_classes = {}
         self._hlsl_register_binding_allocations = {}
         self._hlsl_register_source_owners = {}
         self.reserve_explicit_resource_bindings(
@@ -241,6 +241,18 @@ class WGSLBindingMixin:
             return None
         return str(group), binding
 
+    def binding_owners_met(self, owners, node):
+        """The resources of ``owners`` that a pipeline may bind together with ``node``."""
+        return [owner for owner in owners if resources_meet(owner, node)]
+
+    def refuse_binding_collision(self, node, owner, group, binding):
+        raise WGSLRefusal(
+            "WGSL target resource binding collision: "
+            f"{self.resource_binding_diagnostic_name(node)} and "
+            f"{self.resource_binding_diagnostic_name(owner)} both declare "
+            f"@group({group}) @binding({binding})"
+        )
+
     def reserve_explicit_binding_for_node(self, node):
         group, binding, register_class = self.explicit_binding_info(node)
         try:
@@ -248,54 +260,37 @@ class WGSLBindingMixin:
         except (TypeError, ValueError):
             return None
         group = str(group)
+        bindings = self._explicit_binding_owners.setdefault(group, {})
+        target_binding = numeric_binding
         if register_class is not None:
             source_key = (group, register_class, numeric_binding)
-            owner = self._hlsl_register_source_owners.get(source_key)
-            if owner is not None:
-                raise WGSLRefusal(
-                    "WGSL target resource binding collision: "
-                    f"{self.resource_binding_diagnostic_name(node)} and "
-                    f"{self.resource_binding_diagnostic_name(owner)} both declare "
-                    f"@group({group}) @binding({numeric_binding})"
-                )
-            self._hlsl_register_source_owners[source_key] = node
-            owner = self._explicit_binding_owners.setdefault(group, {}).get(
-                numeric_binding
-            )
-            if owner is None:
-                target_binding = numeric_binding
-            else:
-                owner_class = self._explicit_binding_register_classes.get(
-                    (group, numeric_binding)
-                )
-                if owner_class is None:
-                    raise WGSLRefusal(
-                        "WGSL target resource binding collision: "
-                        f"{self.resource_binding_diagnostic_name(node)} and "
-                        f"{self.resource_binding_diagnostic_name(owner)} "
-                        f"both declare @group({group}) @binding({numeric_binding})"
-                    )
-                target_binding = self.next_available_binding(group, numeric_binding + 1)
-            self._hlsl_register_binding_allocations[source_key] = target_binding
-            self._explicit_binding_owners[group][target_binding] = node
-            self._explicit_binding_register_classes[(group, target_binding)] = (
-                register_class
-            )
-            self.reserve_binding(group, target_binding)
-            return group, target_binding
-
-        owner = self._explicit_binding_owners.setdefault(group, {}).get(numeric_binding)
-        if owner is not None:
-            raise WGSLRefusal(
-                "WGSL target resource binding collision: "
-                f"{self.resource_binding_diagnostic_name(node)} and "
-                f"{self.resource_binding_diagnostic_name(owner)} both declare "
-                f"@group({group}) @binding({numeric_binding})"
-            )
-        self._explicit_binding_owners[group][numeric_binding] = node
-        self._explicit_binding_register_classes[(group, numeric_binding)] = None
-        self.reserve_binding(group, numeric_binding)
-        return group, numeric_binding
+            owners = self._hlsl_register_source_owners.setdefault(source_key, [])
+            for owner in self.binding_owners_met(owners, node):
+                # Each MSL function has argument tables of its own, so the second function's resource takes a free
+                # binding, as a resource of another table does.
+                if not (
+                    register_class in METAL_BINDING_CLASSES.values()
+                    and resources_of_different_entries(owner, node)
+                ):
+                    self.refuse_binding_collision(node, owner, group, numeric_binding)
+            owners.append(node)
+            for owner, owner_class in bindings.get(numeric_binding, ()):
+                if owner_class is None and resources_meet(owner, node):
+                    self.refuse_binding_collision(node, owner, group, numeric_binding)
+            while self.binding_owners_met(
+                [owner for owner, _class in bindings.get(target_binding, ())], node
+            ):
+                target_binding += 1
+            self._hlsl_register_binding_allocations[
+                (*source_key, getattr(node, "name", None))
+            ] = target_binding
+        else:
+            for owner, _class in bindings.get(numeric_binding, ()):
+                if resources_meet(owner, node):
+                    self.refuse_binding_collision(node, owner, group, numeric_binding)
+        bindings.setdefault(target_binding, []).append((node, register_class))
+        self.reserve_binding(group, target_binding)
+        return group, target_binding
 
     def reserve_explicit_sampler_for_texture_node(self, node):
         components = self.numeric_binding_components(node)
@@ -360,8 +355,9 @@ class WGSLBindingMixin:
             numeric_binding = int(str(binding), 0)
         except (TypeError, ValueError):
             return group, binding
-        source_key = (str(group), register_class, numeric_binding)
-        target_binding = self._hlsl_register_binding_allocations.get(source_key)
+        target_binding = self._hlsl_register_binding_allocations.get(
+            (str(group), register_class, numeric_binding, getattr(node, "name", None))
+        )
         if target_binding is None:
             return group, binding
         return group, target_binding

@@ -32,6 +32,7 @@ __all__ = [
     "drop_other_entry_arguments",
     "entry_argument_owner",
     "rename_entry_arguments",
+    "rename_module_references",
     "rename_references",
     "separate_entry_argument_names",
 ]
@@ -244,6 +245,11 @@ class _References:
         for parameter in parameters or []:
             scope.pop(getattr(parameter, "name", None), None)
         self.visit(getattr(function, "body", None), scope)
+
+
+def rename_module_references(function, renames):
+    """Spell the module names ``function`` refers to by ``renames``, leaving names its declarations shadow alone."""
+    _References().function(function, dict(renames))
 
 
 def rename_references(function, renames):

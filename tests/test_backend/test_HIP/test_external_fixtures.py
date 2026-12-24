@@ -1341,8 +1341,8 @@ def test_external_rocm_docs_system_scope_atomics_codegen_reparse():
     # A system-scoped atomic is also atomic for the host and peer devices, which a device-scoped CrossGL atomic is
     # not: it keeps its HIP name, which CUDA and HIP output write back and the other generators refuse.
     assert "atomicAdd_system(bins[gl_LocalInvocationID.x], 1u)" in crossgl
-    assert "atomicOr_system(flags, old)" in crossgl
-    assert "atomicCAS_system(flags, 0u, 1u)" in crossgl
+    assert "atomicOr_system(flags[0], old)" in crossgl
+    assert "atomicCAS_system(flags[0], 0u, 1u)" in crossgl
     CrossGLParser(CrossGLLexer(crossgl).tokens).parse()
 
 

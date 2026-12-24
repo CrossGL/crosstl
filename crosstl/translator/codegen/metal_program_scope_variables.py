@@ -15,6 +15,7 @@ from .array_utils import (
 from .image_access_contracts import (
     record_explicit_image_metadata,
 )
+from .metal_narrow_storage_views import native_width_global_type
 
 
 class MetalProgramScopeVariableMixin:
@@ -452,6 +453,10 @@ class MetalProgramScopeVariableMixin:
                 "}\n"
             )
             return
+        native_type = native_width_global_type(
+            self, var_name, vtype, bool(array_suffix) or "[" in mapped_type
+        )
+        mapped_type = native_type or mapped_type
         declaration = format_c_style_array_declaration(mapped_type, var_name)
         if array_suffix:
             declaration = f"{declaration}{array_suffix}"
