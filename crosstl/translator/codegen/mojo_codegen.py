@@ -274,6 +274,7 @@ class MojoCodeGen(
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
+        self.function_written_parameters = {}
         self.function_overload_signatures = {}
         self.function_return_resource_aliases = {}
         self.function_return_resource_static_aliases = {}
@@ -580,6 +581,7 @@ class MojoCodeGen(
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
+        self.function_written_parameters = {}
         self.function_overload_signatures = {}
         self.function_return_resource_aliases = {}
         self.function_return_resource_static_aliases = {}
