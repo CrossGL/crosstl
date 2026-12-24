@@ -164,3 +164,37 @@ def test_views_of_widened_registers_are_refused(body):
     """A narrow value parameter and a narrow vector are 32 bits per component in Metal output."""
     error = _refusal(f"shader main {{ uint16 read(uint8 value) {{ {body} }} }}")
     assert error.reason == "source-storage-widened"
+
+
+def test_a_converted_read_through_a_cast_without_const_reads_a_const_view(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void convert(device const float* y [[buffer(0)]],
+                    device half4x4* out [[buffer(1)]],
+                    uint i [[thread_position_in_grid]]) {
+  out[i] = (half4x4)(*((device float4x4*)(y + 16 * i)));
+}
+"""
+    path = tmp_path / "convert.metal"
+    path.write_text(source)
+
+    output = crosstl.translate(str(path), backend="metal", format_output=False)
+
+    assert "half4x4(*reinterpret_cast<const device float4x4*>(" in output
+
+
+def test_a_write_through_a_cast_without_const_is_refused(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+static void store(device float4x4& value) { value = float4x4(1.0f); }
+kernel void convert(device const float* y [[buffer(0)]]) {
+  store(*((device float4x4*)y));
+}
+"""
+    path = tmp_path / "store.metal"
+    path.write_text(source)
+
+    with pytest.raises(PointerReinterpretationError) as error:
+        crosstl.translate(str(path), backend="metal", format_output=False)
+
+    assert error.value.reason == "const-removal"
