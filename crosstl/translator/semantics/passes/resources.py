@@ -23,6 +23,7 @@ from ..texture_float_operands import convert_texture_operands
 from ..texture_lod_clamp import refuse_texture_lod_clamp
 from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
+from ..webgl_gathers import lower_webgl_gathers
 from ..webgl_sampler_arrays import select_sampler_array_elements
 
 __all__ = ["run"]
@@ -53,4 +54,5 @@ def run(program, report, entry_point=None) -> None:
     if legalize_offset_gathers(program, report.target):
         legalize_texel_offsets(program, report.target)
     legalize_implicit_lod(program, report.target)
+    lower_webgl_gathers(program, report.target)
     select_sampler_array_elements(program, report.target)
