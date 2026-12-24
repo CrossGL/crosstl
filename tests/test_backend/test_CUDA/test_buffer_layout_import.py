@@ -134,8 +134,13 @@ def test_type_aliases_resolve_to_their_types():
         ),
         (
             {"S": [("f32", "a")], "W": [("f32", "x"), ("S", "s")]},
-            {"S": ("__attribute__((packed))",)},
+            {"S": ("__attribute__((aligned(sizeof(float))))",)},
             "layout attribute",
+        ),
+        (
+            {"S": [("f32", "a"), ("f64", "b")], "W": [("f32", "x"), ("S", "s")]},
+            {"S": ("__attribute__((packed))",)},
+            "packing of its structs",
         ),
     ],
 )
@@ -157,6 +162,14 @@ def test_declared_struct_alignment_is_kept_or_refused():
     planner = KernelBufferLayouts({"A": ([("vec4<f32>", "x")], ("__align__(16)",))})
     planner.plan([("buffer", "A")])
     assert planner.layout("A") is None
+
+
+def test_a_packed_struct_is_kept_where_a_layout_has_its_offsets():
+    # Packed, b follows a at byte 4 as in an HLSL structured buffer; unpacked it is 8-byte aligned.
+    members = [("f32", "a"), ("vec2<f32>", "b")]
+    planner = KernelBufferLayouts({"S": (members, ("__attribute__((packed))",))})
+    planner.plan([("buffer", "S")])
+    assert planner.layout("S") == HLSL_STRUCTURED
 
 
 def test_cuda_import_marks_buffers_and_packed_members(tmp_path):
