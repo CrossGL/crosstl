@@ -1268,6 +1268,8 @@ class MetalTextureOperationMixin:
 
     def safe_expression_to_string_with_precedence(self, expr, parent_precedence=0):
         if hasattr(expr, "value"):
+            if isinstance(expr.value, bool):
+                return "true" if expr.value else "false"
             return str(expr.value)
         elif isinstance(expr, FunctionCallNode):
             callee = self.safe_expression_to_string_with_precedence(expr.function)
