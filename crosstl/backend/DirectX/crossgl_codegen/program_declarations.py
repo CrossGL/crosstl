@@ -250,7 +250,8 @@ class ProgramDeclarationMixin:
             return None
         if isinstance(size, str) and getattr(node, "value", None) is None:
             return None
-        hidden = declared_variable_names(self.current_source_function)
+        function = getattr(self, "current_source_function", None)
+        hidden = () if function is None else declared_variable_names(function)
         constants = {
             name: value
             for name, value in {

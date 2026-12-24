@@ -13,6 +13,7 @@ RWStructuredBuffer<float> values : register(u0);
 static int n = 3;
 static const uint COUNT = 3;
 static const int HALF = -7 / 2;
+static const float TABLE[COUNT + 1] = {1, 2, 3, 4};
 enum Mode { Off, On = COUNT + 2, Auto };
 enum class Flags : uint { X = 1, Y = 2, Both = X | Y, Wide = (Both + 1) * Flags::Y };
 int twice(int k) { return k * 2; }
@@ -39,7 +40,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float list[COUNT] = {x, 2, 3};
     float more[COUNT * 2 - 1] = {1, 2, 3, 4, x};
     float few[HALF + 5] = {x, 1};
-    values[id.x] = r + list[1] + more[4] + few[1] + HALF;
+    values[id.x] = r + list[1] + more[4] + few[1] + HALF + TABLE[COUNT];
 }
 """
 
@@ -80,6 +81,7 @@ def test_computed_enumerators_and_array_sizes_are_numbers(tmp_path):
     assert "On = 5," in text
     assert "Both = 3," in text
     assert "Wide = 8," in text
+    assert "TABLE[4] =" in text
     assert "float list[3] =" in text
     assert "float more[5] =" in text
     assert "float few[2] =" in text
