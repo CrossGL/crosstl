@@ -97,6 +97,31 @@ def _top_level_declarators(text: str) -> List[str]:
     return pieces
 
 
+_PLAIN_DECLARATOR = re.compile(r"\s*([A-Za-z_]\w*)\s*(?=[={(]|\Z)")
+
+
+def plain_declarators_after(code: str, start: int) -> List[Tuple[int, str]]:
+    """The ``(offset, name)`` of the later declarators of a declaration whose first name ends at ``start``.
+
+    ``T a = v[i], b = v[j], *p, c[2];`` declares ``b`` with the type of ``a`` ([dcl.decl]/3). A pointer, reference or
+    array declarator changes the type, so it is left out.
+    """
+    semicolon = code.find(";", start)
+    if semicolon < 0 or code.find(",", start, semicolon) < 0:
+        return []
+    end = _statement_end(code, start)
+    if end is None:
+        return []
+    names: List[Tuple[int, str]] = []
+    offset = start
+    for index, piece in enumerate(_top_level_declarators(code[start:end])):
+        match = _PLAIN_DECLARATOR.match(piece) if index else None
+        if match is not None:
+            names.append((offset + match.start(1), match.group(1)))
+        offset += len(piece) + 1
+    return names
+
+
 def declarator_statements(statement: str) -> List[str]:
     """``["T a = x", "T *b"]`` for the declaration ``T a = x, *b;``.
 

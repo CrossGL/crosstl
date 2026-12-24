@@ -1,1 +1,0 @@
-A Metal kernel argument `device float& total [[buffer(0)]]`, a reference to a scalar, vector or matrix, is a storage buffer in WGSL and Slang output. WGSL output declared a stage input without a built-in, which no compiler accepts, and Slang output refused the kernel.

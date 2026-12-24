@@ -31,6 +31,7 @@ from .slang_shader_clocks import generate_slang_shader_clock_call
 from .slang_value_calls import (
     generate_slang_double_word_call,
     generate_slang_sincos_call,
+    slang_array_constructor_type,
     slang_empty_value_constructor,
 )
 from .slang_value_resizes import slang_resize_constructor
@@ -328,4 +329,5 @@ class SlangCallExpressionMixin:
                 zero_value = slang_empty_value_constructor(callee)
                 if zero_value is not None:
                     return zero_value
+            callee = slang_array_constructor_type(callee)
         return f"{callee}({args})"

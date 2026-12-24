@@ -2,7 +2,7 @@
 
 A Metal ``constant T& x [[buffer(n)]]`` kernel argument reached Slang as ``float &x``, which slangc rejects as an entry
 parameter. It is now a ``ConstantBuffer<T>``, which slangc lowers back to Metal's ``constant T* [[buffer(n)]]``
-argument. A ``device T&`` argument is the first element of a structured buffer. Helper functions keep
+argument. A reference in another address space has no such form and refuses the entry point. Helper functions keep
 their reference parameters.
 """
 
@@ -50,7 +50,7 @@ def test_device_references_become_structured_buffers(tmp_path):
     slang = _translate(tmp_path, source)
 
     assert "RWStructuredBuffer<float> offset" in slang
-    assert "out_[index] = offset[0u] + range.start" in slang
+    assert "out_[index] = offset[0] + range.start + index * range.step;" in slang
 
 
 def _metal():
