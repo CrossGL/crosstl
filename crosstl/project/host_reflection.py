@@ -1591,6 +1591,7 @@ def _struct_array_extent(text: str) -> int | None:
     return value
 
 
+MAX_RECORD_FIELDS = 1024
 STRUCT_DATA_MEMBER_RE = re.compile(
     r"\s*([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*(?:\[([^\[\]{};]*)\])?\s*;"
 )
@@ -1633,7 +1634,7 @@ def _scalar_struct_declarations(
     *,
     member_functions: bool = False,
 ) -> dict[str, list[tuple[str, str, int | None]]]:
-    """Structs whose bodies are plain scalar data members.
+    """Structs whose bodies are plain data members, scalar or of a struct declared before them.
 
     With ``member_functions`` (Metal), member function definitions between the
     data members are skipped: they do not change the layout.
@@ -1674,12 +1675,33 @@ def _scalar_struct_declarations(
             continue
         types = {member[0] for member in members}
         names = {member[1] for member in members}
-        if not types <= SCALAR_PHYSICAL_TYPES.keys() | {"bool"}:
+        if not types <= SCALAR_PHYSICAL_TYPES.keys() | {"bool"} | declarations.keys():
             continue
         if len(names) != len(members):
             continue
         declarations[name] = members
     return declarations
+
+
+def _record_field_declarations(
+    members: Sequence[tuple[str, str, int | None]],
+    declarations: Mapping[str, list[tuple[str, str, int | None]]],
+    remaining: list[int] | None = None,
+) -> list[tuple]:
+    """``members`` with the fields of each nested struct spelled out, at most ``MAX_RECORD_FIELDS`` in all."""
+    remaining = [MAX_RECORD_FIELDS] if remaining is None else remaining
+    remaining[0] -= len(members)
+    if remaining[0] < 0:
+        raise ValueError("Storage record has too many nested fields.")
+    fields = []
+    for base, name, extent in members:
+        nested = declarations.get(base)
+        if nested is None:
+            fields.append((base, name, extent))
+        else:
+            nested = _record_field_declarations(nested, declarations, remaining)
+            fields.append((base, name, extent, nested))
+    return fields
 
 
 def _struct_buffer_layout(
@@ -1693,11 +1715,14 @@ def _struct_buffer_layout(
     if members is None:
         return None
     if len({base for base, _, _ in members}) != 1 or any(
-        base == "bool" or extent is not None for base, _, extent in members
+        base == "bool" or base in declarations or extent is not None
+        for base, _, extent in members
     ):
         try:
             layout = storage_record_layout(
-                type_name, members, storage_layout=storage_layout
+                type_name,
+                _record_field_declarations(members, declarations),
+                storage_layout=storage_layout,
             )
         except ValueError:
             return None
