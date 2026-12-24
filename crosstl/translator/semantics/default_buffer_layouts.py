@@ -84,6 +84,9 @@ def _element_type(declaration):
     type_node = getattr(declaration, "var_type", None) or getattr(
         declaration, "param_type", None
     )
+    while isinstance(type_node, A.ArrayType):
+        # Every buffer of an array holds the same elements.
+        type_node = type_node.element_type
     if isinstance(type_node, A.PointerType):
         space = str(getattr(type_node, "address_space", None) or "")
         if "buffer" in _qualifiers(declaration) or space == "device":
