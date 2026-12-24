@@ -4798,11 +4798,11 @@ def test_rust_gpu_mouse_shader_untyped_block_expression_let_codegen():
     """
     result = parse_and_generate(code)
 
-    assert "auto background;" in result
+    assert "vec3 background;" in result
     assert "let v = (frag_coord - vec2(400.0, 300.0));" in result
     assert "background = (color * vignette);" in result
     assert "\n        background;\n" not in result
-    assert "output = background.extend(1.0);" in result
+    assert "output = vec4(background, 1.0);" in result
 
 
 def test_if_expression_result_conversion():
@@ -5561,7 +5561,7 @@ def test_match_and_loop_expression_operand_conversion():
     result = parse_and_generate(code)
 
     assert "lambda({" not in result
-    assert "auto _rust_expr_value_0;" in result
+    assert "bool _rust_expr_value_0;" in result
     assert "if (a) {" in result
     assert "_rust_expr_value_0 = true;" in result
     assert "} else {" in result

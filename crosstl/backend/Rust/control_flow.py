@@ -43,11 +43,18 @@ class RustControlFlowMixin:
             return self.generate_if_let_statement(node, indent, loop_contexts)
 
         indent_str = "    " * indent
-        condition_code, condition = self.generate_try_expression(
-            node.condition,
-            indent,
-            loop_contexts,
-        )
+        if self.expression_contains_inline_result_expression(node.condition):
+            condition_code, condition = self.generate_materialized_expression(
+                node.condition,
+                indent,
+                loop_contexts,
+            )
+        else:
+            condition_code, condition = self.generate_try_expression(
+                node.condition,
+                indent,
+                loop_contexts,
+            )
 
         code = condition_code
         code += f"{indent_str}if ({condition}) {{\n"
@@ -61,6 +68,9 @@ class RustControlFlowMixin:
                 isinstance(node.else_body, list)
                 and len(node.else_body) == 1
                 and isinstance(node.else_body[0], IfNode)
+                and not self.expression_contains_inline_result_expression(
+                    node.else_body[0].condition
+                )
             ):
                 code += " else "
                 code += self.generate_if_statement(
@@ -716,6 +726,23 @@ class RustControlFlowMixin:
                 nested_contexts,
             )
             code += condition_code
+            code += f"{indent_str}    if (!{condition}) {{\n"
+            code += f"{indent_str}        break;\n"
+            code += f"{indent_str}    }}\n"
+            code += self.generate_scoped_function_body(
+                node.body, indent + 1, nested_contexts
+            )
+            code += f"{indent_str}}}\n"
+            return code
+
+        if self.expression_contains_inline_result_expression(node.condition):
+            # A condition that runs statements runs them before every iteration, and before a ``continue``'s next one.
+            condition_code, condition = self.generate_materialized_expression(
+                node.condition,
+                indent + 1,
+                nested_contexts,
+            )
+            code += f"{indent_str}while (true) {{\n{condition_code}"
             code += f"{indent_str}    if (!{condition}) {{\n"
             code += f"{indent_str}        break;\n"
             code += f"{indent_str}    }}\n"
