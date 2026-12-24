@@ -20,7 +20,10 @@ from .slang_cull_distance import (
     slang_cull_distance_argument,
     slang_is_scalar_cull_distance_member,
 )
-from .slang_value_calls import slang_empty_value_constructor
+from .slang_value_calls import (
+    slang_array_constructor_type,
+    slang_empty_value_constructor,
+)
 from .slang_value_resizes import slang_resize_constructor
 
 HIT_TRIANGLE_VERTEX_POSITIONS = "gl_HitTriangleVertexPositionsEXT"
@@ -157,7 +160,7 @@ class SlangExpressionNodeMixin:
             if zero_value is not None:
                 return zero_value
         args = ", ".join(self.generate_expression(arg) for arg in node.arguments)
-        return f"{callee}({args})"
+        return f"{slang_array_constructor_type(callee)}({args})"
 
     def generate_slang_unary_expression(
         self,
