@@ -69,15 +69,19 @@ class CallExpressionMixin:
             )
             if byte_address_access is not None:
                 return byte_address_access
+            four_offsets = {
+                **dict.fromkeys(self.texture_gather_component_map, 6),
+                **dict.fromkeys(self.texture_gather_compare_component_map, 7),
+            }.get(method_member)
             if (
-                method_member == "GatherCmpRed"
-                and len(rendered_args) in {7, 8}
+                four_offsets is not None
+                and len(rendered_args) in {four_offsets, four_offsets + 1}
                 and resource_base in {"Texture2D", "Texture2DArray"}
             ):
-                call = self.texture_gather_compare_red_offsets_expression(
-                    obj, rendered_args[:7]
+                call = self.texture_gather_offsets_expression(
+                    obj, method_member, rendered_args, resource_type
                 )
-                if len(rendered_args) == 8:
+                if len(rendered_args) > four_offsets:
                     self.resource_method_diagnostic(
                         method_member, {"dropped_parameters": ["status output"]}
                     )
