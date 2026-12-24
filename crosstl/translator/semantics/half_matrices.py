@@ -41,7 +41,7 @@ HALF = HubType("f", 16)
 MATRIX_MARK = "cgl_half_matrix"
 _SHAPED = re.compile(r"f16mat([234])(?:x([234]))?")
 _GENERIC = re.compile(r"mat([234])x([234])<(?:f16|half|float16|float16_t)>")
-_FLOAT_MATRIX = re.compile(r"d?mat[234](?:x[234])?")
+_FLOAT_MATRIX = re.compile(r"(d?)mat([234])(?:x([234]))?")
 _HALF_ELEMENTS = frozenset({"half", "float16", "float16_t", "f16"})
 _FLOAT_ELEMENTS = {
     "float": "float",
@@ -165,9 +165,26 @@ class MatrixRules:
     def float_matrix_kind(self, expr):
         """``(name, shape)`` of a ``float`` or ``double`` matrix from a variable, memory or a function, or ``None``."""
         if isinstance(expr, A.FunctionCallNode):
-            callee = self.functions.get(call_name(expr)) or ()
+            name = call_name(expr) or ""
+            callee = self.functions.get(name) or ()
+            constructed = _FLOAT_MATRIX.fullmatch(name)
+            if constructed and not callee:
+                columns, rows = constructed.group(2), constructed.group(3)
+                element = "double" if constructed.group(1) else "float"
+                return element, (int(columns), int(rows or columns))
             return float_matrix(callee[0].return_type) if len(callee) == 1 else None
+        if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-", "*"):
+            return self._float_matrix_result(expr)
         return float_matrix(self.scope.node_type(expr))
+
+    def _float_matrix_result(self, expr):
+        """The type of a sum or product with a ``float`` or ``double`` matrix operand, or ``None``."""
+        kinds = [self.kind(side) for side in (expr.left, expr.right)]
+        names = {kind.name for kind in kinds if kind is not None and kind.columns}
+        if None in kinds or len(names) != 1 or "half" in names:
+            return None
+        shape = result_shape(expr.op, *(_shape(kind) for kind in kinds))
+        return (names.pop(), shape) if isinstance(shape, tuple) else None
 
     def rewrite_matrix_binary(self, node, left, right):
         """``left`` and ``right`` are the operand kinds of ``node``, one of them a half matrix."""
