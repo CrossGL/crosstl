@@ -17,6 +17,7 @@ from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics import portable_math as P
 from tests.conformance import portable_math_eval as E
+from tests.test_translator.test_memory_views import _results
 
 PROBE = """shader Probe {
     compute {
@@ -37,20 +38,20 @@ PROBE = """shader Probe {
 """
 
 ALL_CALLS = """
-            outp[i] = sinpi(x) + cospi(x) + fdim(x, y) + nextafter(x, y) + copysign(x, y);
-            vec3 c = sinpi(a) + cospi(a) + fdim(a, b) + nextafter(a, b) + copysign(a, b);
+            outp[i] = sinpi(x) + cospi(x) + tanpi(x) + fdim(x, y) + nextafter(x, y) + copysign(x, y);
+            vec3 c = sinpi(a) + cospi(a) + tanpi(a) + fdim(a, b) + nextafter(a, b) + copysign(a, b);
             ivec3 e = ilogb(a);
             iout[i] = ilogb(x) + e.y;
             outp[i + 1u] = c.z;
 """
 
 LOWERING_TARGETS = {
-    "opengl": {"sinpi", "cospi", "fdim", "nextafter", "ilogb"},
-    "directx": {"sinpi", "cospi", "fdim", "nextafter", "ilogb"},
+    "opengl": {"sinpi", "cospi", "tanpi", "fdim", "nextafter", "ilogb"},
+    "directx": {"sinpi", "cospi", "tanpi", "fdim", "nextafter", "ilogb"},
     "vulkan": set(P.FUNCTIONS),
     "wgsl": set(P.FUNCTIONS),
-    "rust": {"sinpi", "cospi", "fdim", "nextafter", "ilogb"},
-    "mojo": {"sinpi", "cospi", "fdim", "ilogb"},
+    "rust": {"sinpi", "cospi", "tanpi", "fdim", "nextafter", "ilogb"},
+    "mojo": {"sinpi", "cospi", "tanpi", "fdim", "ilogb"},
 }
 
 
@@ -72,7 +73,7 @@ def test_targets_without_the_functions_call_helpers(tmp_path, backend):
     assert f"{P.PREFIX}ilogb_v3" in code
 
 
-def test_slang_lowers_ilogb_and_refuses_its_differently_defined_pi_functions(tmp_path):
+def test_slang_lowers_the_functions_it_defines_differently(tmp_path):
     body = """
             outp[i] = fdim(x, y) + nextafter(x, y) + copysign(x, y);
             vec3 c = fdim(a, b) + nextafter(a, b) + copysign(a, b);
@@ -83,11 +84,20 @@ def test_slang_lowers_ilogb_and_refuses_its_differently_defined_pi_functions(tmp
     code = _translate(tmp_path, body, "slang")
     for name in P.FUNCTIONS:
         assert (P.PREFIX + name in code) == (name == "ilogb"), name
-    # Slang computes its own sinpi and cospi as sin(pi * x) and cos(pi * x) outside Metal, so CrossGL's exact
-    # functions keep their refusal rather than a helper or the native call.
-    for name in ("sinpi", "cospi"):
-        with pytest.raises(Exception, match="exact at integers and half-integers"):
-            _translate(tmp_path, f"outp[i] = {name}(x);", "slang")
+    # Slang computes its own sinpi and cospi as sin(pi * x) and cos(pi * x) outside Metal. CrossGL's get
+    # the exact functions, and a program read from Slang keeps Slang's.
+    for name in ("sinpi", "cospi", "tanpi"):
+        code = _translate(tmp_path, f"outp[i] = {name}(x);", "slang")
+        assert f"outp[i] = {P.PREFIX}{name}(x);" in code
+    path = tmp_path / "probe.slang"
+    path.write_text("""RWStructuredBuffer<float> o;
+[shader("compute")] [numthreads(1, 1, 1)] void main() { o[0] = sinpi(o[0]) + cospi(o[1]); }
+""")
+    code = crosstl.translate(str(path), backend="slang")
+    assert (
+        "sin(3.14159274 * o[0]) + cos(3.14159274 * o[1])" in code
+        and P.PREFIX not in code
+    )
 
 
 def test_metal_keeps_the_calls(tmp_path):
@@ -105,11 +115,12 @@ def test_metal_keeps_the_calls(tmp_path):
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_cuda_and_hip_keep_their_library_calls(tmp_path, backend):
     code = _translate(tmp_path, ALL_CALLS, backend)
+    assert f"{P.PREFIX}tanpi(" in code
     for name in ("fdim", "nextafter", "ilogb", "copysign"):
         # The generator writes a vector call per component with the library's scalar function; no lift is added.
         assert P.native_lift_name(name, ("f", 32), 3) not in code, name
         assert f"cgl_float3_{name}(" in code, name
-    assert f"{P.PREFIX}fdim(" not in code and f"{P.PREFIX}sinpi" not in code
+    assert f"{P.PREFIX}fdim(" not in code
 
 
 def test_glsl_helpers_compile(tmp_path):
@@ -248,6 +259,30 @@ def test_pi_helpers_are_within_one_ulp_and_exact_at_special_values():
         error, pattern, exact = E.pi_check(name, bits)
         assert exact, name
         assert error < 1.0, (name, error, hex(pattern))
+
+
+def test_tanpi_has_signed_zeros_and_infinities_and_the_quotient_elsewhere(tmp_path):
+    x = [0.0, -0.0, 1.0, -1.0, 2.0, 0.5, -0.5, 1.5, 0.25, 8388608.0]
+    x = np.array(x + np.linspace(-3.31, 3.32, 118).tolist(), np.float32)
+    source = f"""shader Tangents {{
+    compute {{
+        layout(local_size_x = 1) in;
+        buffer float* x;
+        void main() {{ for (int i = 0; i < {len(x)}; i++) {{ x[i] = tanpi(x[i]); }} }}
+    }}
+}}
+"""
+    ((*words,),) = _results(
+        tmp_path, "vulkan", source, ".cgl", [x.view(np.uint32).tolist()]
+    )
+    result = np.array(words, np.uint32).view(np.float32)
+    inf = float("inf")
+    assert result[:8].tolist() == [0, 0, 0, 0, 0, inf, -inf, -inf]
+    assert result[9] == 0
+    assert np.signbit(result[:5]).tolist() == [False, True, True, False, False]
+    x, result = np.append(x[10:], x[8]), np.append(result[10:], result[8])
+    reference = E.pi_reference(x, True) / E.pi_reference(x, False)
+    assert np.max(E.ulp_error(result, reference)) < 4.0
 
 
 def test_pi_helpers_at_integers_and_half_integers():

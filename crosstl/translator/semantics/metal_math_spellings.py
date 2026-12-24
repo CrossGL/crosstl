@@ -10,12 +10,13 @@ SPIR-V generator refused them. :func:`lower_metal_math_spellings` handles them f
   bounds ``pow`` by ``exp2(y * log2(x))``), within MSL's fast-math bound for ``exp10``. CUDA and HIP keep ``exp10``:
   both math libraries declare ``exp10`` for ``double`` and ``exp10f`` for ``float`` (2 ulp in CUDA), closer than the
   rewrite for large operands.
-* ``sinpi``, ``cospi``, ``tanpi``, ``asinpi``, ``acospi``, ``atanpi`` and ``atan2pi`` are exact at integers and
+* ``sinpi``, ``cospi`` and ``tanpi`` reach this pass only where :mod:`.portable_math` does not lower them. They,
+  ``asinpi``, ``acospi``, ``atanpi`` and ``atan2pi`` are exact at integers and
   half-integers in MSL (``sinpi(1.0)`` is ``0``), which ``sin(x * pi)`` is not. They are refused with
   :class:`MetalMathFunctionUnsupportedError` until an exact range reduction lowers them. CUDA and HIP keep ``sinpi``
   and ``cospi``: both math libraries declare ``sinpi``/``cospi`` for ``double`` and ``sinpif``/``cospif`` for
   ``float``, exact at integers and half-integers, and their generators pick the spelling for the operand's precision
-  and apply it per component to vectors. Neither declares the other five, so those stay refused there too.
+  and apply it per component to vectors. Neither declares the inverse functions, so those stay refused there too.
 
 OpenCL C keeps every call: it declares ``powr``, ``exp10`` and the seven ``pi`` functions with MSL's meaning
 (OpenCL C 3.0 section 6.15.2), so its generator spells them itself.

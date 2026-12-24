@@ -106,8 +106,8 @@ def test_a_user_function_named_powr_is_kept(tmp_path):
     assert "pow(" not in code
 
 
-# sinpi and cospi lower to exact CrossGL helpers (crosstl/translator/semantics/portable_math.py).
-@pytest.mark.parametrize("function", ["tanpi", "asinpi", "atanpi"])
+# sinpi, cospi and tanpi lower to exact CrossGL helpers (crosstl/translator/semantics/portable_math.py).
+@pytest.mark.parametrize("function", ["asinpi", "atanpi"])
 @pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
 def test_pi_functions_are_refused_until_they_reduce_exactly(
     tmp_path, function, backend
@@ -163,7 +163,7 @@ def test_cuda_and_hip_keep_sinpi_and_cospi(
         assert helper in code
 
 
-@pytest.mark.parametrize("function", ["tanpi", "asinpi", "acospi", "atanpi"])
+@pytest.mark.parametrize("function", ["asinpi", "acospi", "atanpi"])
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_cuda_and_hip_still_refuse_the_pi_functions_they_lack(
     tmp_path, function, backend
