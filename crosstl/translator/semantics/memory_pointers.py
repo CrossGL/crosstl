@@ -977,6 +977,16 @@ def _index_buffer_calls(node, name):
         set_child(node, field, key, element)
 
 
+def _index_pointer_parameters(program):
+    """Write ``buffer_load(p, i)`` and ``buffer_store(p, i, v)`` of a pointer parameter ``p`` as subscripts."""
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        for parameter in function.parameters or []:
+            if isinstance(parameter.param_type, A.PointerType):
+                _index_buffer_calls(function.body, parameter.name)
+
+
 def _point_moved_buffers(program):
     """Give every buffer parameter that an entry point moves a pointer local, which is moved instead."""
     for function in program_function_nodes(program):
@@ -1075,6 +1085,7 @@ def _lowered(work, target, source):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``."""
     separate_pointer_names(work)
     _point_references(work)
+    _index_pointer_parameters(work)
     _point_moved_buffers(work)
     pass_buffers = target in _PASSES_BUFFERS
     viewed, words = set(), set()

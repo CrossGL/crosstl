@@ -141,16 +141,7 @@ def mark_matrix(node, shape):
 def column_of(base, scope):
     """The half column type of ``base[i]`` when ``base`` is a half matrix (carried or declared), or ``None``."""
     shape = base.annotations.get(MATRIX_MARK) if isinstance(base, A.ASTNode) else None
-    if shape is None and isinstance(
-        base,
-        (
-            A.IdentifierNode,
-            A.ArrayAccessNode,
-            A.MemberAccessNode,
-            A.PointerAccessNode,
-            A.UnaryOpNode,
-        ),
-    ):
+    if shape is None:
         shape = matrix_shape(scope.node_type(base))
     return HALF.with_lanes(shape[1]) if shape is not None else None
 
@@ -189,9 +180,8 @@ class MatrixRules:
             return carried
         if isinstance(expr, A.FunctionCallNode):
             callee = self.functions.get(call_name(expr))
-            if callee and len(callee) == 1:
-                return matrix_shape(callee[0].return_type)
-            return None
+            if callee:
+                return matrix_shape(callee[0].return_type) if len(callee) == 1 else None
         return matrix_shape(self.scope.node_type(expr))
 
     def float_matrix_kind(self, expr):
