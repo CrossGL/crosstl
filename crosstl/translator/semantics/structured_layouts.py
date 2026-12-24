@@ -45,8 +45,8 @@ out as 12 tightly packed bytes): ``buffer_append(b, v)`` appends ``__cgl_pack_hl
 An array of buffers (``RWStructuredBuffer<T> b[N]``) becomes an array of word buffers; an access ``b[k][i]`` reads
 the words of ``b[k]``, and a helper function takes ``k`` before the first word.
 
-The element type may be built from 32-bit ``float``, ``int`` and ``uint`` scalars, vectors, structs and arrays of
-those. Any other element type the target lays out differently (matrices, MSL's one-byte booleans, 16- or 64-bit
+The element type may be built from 32-bit ``float``, ``int`` and ``uint`` scalars, vectors, matrices, structs and
+arrays of those. Any other element type the target lays out differently (MSL's one-byte booleans, 16- or 64-bit
 values), and any access the rewrite cannot carry (the buffer passed to a function, a compound assignment whose index
 has effects, a ``min``/``max`` atomic on an ``int``, a float atomic), raises
 :class:`StructuredLayoutUnsupportedError` instead of reading the wrong bytes. Padding words of an MSL layout are
@@ -1467,7 +1467,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if not shape.lowerable:
         raise StructuredLayoutUnsupportedError(
             f"{context}: its element type is laid out differently by {_RULE_NAMES[source]} and "
-            f"{_RULE_NAMES[target_rules]}, and holds a matrix, boolean, 16-bit or 64-bit value that cannot be "
+            f"{_RULE_NAMES[target_rules]}, and holds a boolean, 16-bit or 64-bit value that cannot be "
             "split into 32-bit words",
             target=target,
         )
