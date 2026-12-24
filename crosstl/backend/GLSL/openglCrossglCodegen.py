@@ -2645,11 +2645,11 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         elif isinstance(node, IfNode):
             return self.generate_if(node)
         elif isinstance(node, ForNode):
-            return self.generate_for(node)
+            return node.loop_attribute + self.generate_for(node)
         elif isinstance(node, WhileNode):
-            return self.generate_while(node)
+            return node.loop_attribute + self.generate_while(node)
         elif isinstance(node, DoWhileNode):
-            return self.generate_do_while(node)
+            return node.loop_attribute + self.generate_do_while(node)
         elif isinstance(node, ReturnNode):
             return self.generate_return(node) + ";"
         elif isinstance(node, VariableNode):
