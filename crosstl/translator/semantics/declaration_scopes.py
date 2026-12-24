@@ -17,7 +17,12 @@ from __future__ import annotations
 from .. import ast as A
 from .hub_types import iter_functions
 
-__all__ = ["CXX_SCOPED_TARGETS", "ScopedRenamer", "separate_initializer_scopes"]
+__all__ = [
+    "CXX_SCOPED_TARGETS",
+    "ScopedRenamer",
+    "separate_initializer_scopes",
+    "separate_pointer_names",
+]
 
 CXX_SCOPED_TARGETS = frozenset(
     {
@@ -214,3 +219,49 @@ def separate_initializer_scopes(program, source, target) -> int:
     for statements in bodies:
         renamer.statements(statements, {})
     return renamer.count
+
+
+def _repeats(names, declared):
+    """A predicate for declarations of ``names`` other than the first one of each."""
+    declared = set(declared)
+
+    def is_repeated(node):
+        first = node.name not in declared
+        declared.add(node.name)
+        return node.name in names and not first
+
+    return is_repeated
+
+
+def separate_pointer_names(program) -> None:
+    """Give the locals of a function that share a name with one of its pointers names of their own.
+
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each.
+    """
+    taken = None
+    for function in iter_functions(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        parameters = [p.name for p in function.parameters or []]
+        kinds = {}
+        for name, pointer in [
+            *((p.name, _is_pointer(p.param_type)) for p in function.parameters or []),
+            *(
+                (node.name, _is_pointer(node.var_type))
+                for node in function.body.walk()
+                if isinstance(node, A.VariableNode)
+            ),
+        ]:
+            kinds.setdefault(name, []).append(pointer)
+        names = {name for name, found in kinds.items() if len(found) > 1 and any(found)}
+        if names:
+            if taken is None:
+                taken = _names(program) | _declared(program)
+            renamer = ScopedRenamer(taken, _repeats(names, parameters))
+            renamer.statements(function.body.statements or [], {})
+
+
+def _is_pointer(node):
+    if isinstance(node, A.ReferenceType):
+        node = node.referenced_type
+    return isinstance(node, A.PointerType)

@@ -113,9 +113,6 @@ class OpenGLMeshLayoutMixin:
     def generate_cbuffers(self, ast, target_stage=None):
         code = ""
         cbuffers = self.glsl_cbuffer_nodes(ast, target_stage)
-        for cbuffer in cbuffers:
-            for member in getattr(cbuffer, "members", []) or []:
-                self.union_storage.validate_buffer(self.member_type_name(member))
         duplicate_names = collect_duplicate_cbuffer_names(cbuffers)
         if duplicate_names:
             names = ", ".join(sorted(duplicate_names))
