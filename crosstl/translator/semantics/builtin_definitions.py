@@ -16,7 +16,7 @@ and adds the helper to the program once, ahead of the program's functions.
   ``frexp``, ``ldexp``, ``mix`` with a ``bool`` selector, and MSL's and HLSL's ``rcp``, ``mad``, ``sincos``,
   ``fmin``, ``fmax`` and ``rint``. ``fmin`` and ``fmax`` return the other operand where one is NaN. ``ldexp`` scales
   in steps that do not round before the last one.
-- Vector relations: ``lessThan`` to ``notEqual``, ``any``, ``all`` and ``not``.
+- Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
 
 Most helpers compute one component and a second helper applies them to each component of a vector. A scalar operand
@@ -85,7 +85,7 @@ MISSING = {
     "opengl": _names("sincos"),
     "metal": _names("rcp mad"),
     "mojo": _names(
-        f"sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} any all not "
+        f"sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
         "sincos smoothstep.v mix.b"
     ),
 }
@@ -477,16 +477,6 @@ def _component_definitions(name, value):
     return lift, definitions
 
 
-def _reduction(name, value):
-    """``any`` and ``all`` of a ``bool`` vector."""
-    helper = f"{PREFIX}{name}_v{value.lanes}"
-    operator = " || " if name == "any" else " && "
-    lanes = operator.join(f"x.{lane}" for lane in _LANES[: value.lanes])
-    return helper, {
-        helper: f"bool {helper}({_spelling(value)} x) {{\n    return {lanes};\n}}"
-    }
-
-
 def _geometric(name, value):
     """``distance`` and ``faceforward``, which take whole vectors."""
     helper = f"{PREFIX}{name}_{value.kind}{value.bits}_v{value.lanes}"
@@ -570,9 +560,6 @@ class _Calls(ScopedWalker):
             return
         if name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
-        elif name in ("any", "all"):
-            if len(types) == 1 and types[0].kind == "b" and types[0].lanes > 1:
-                self._write(node, _reduction(name, types[0]), arguments, BOOL)
         elif name in ("distance", "faceforward"):
             self._write_geometric(node, name, arguments, types)
         elif name == "outerProduct":

@@ -83,8 +83,10 @@ def test_the_other_targets_get_no_definition(tmp_path, target):
 def test_mojo_defines_vector_relations(tmp_path):
     body = "if (any(lessThan(a, b)) && !all(equal(a, b))) { f[2] = mix(a, b, not(greaterThan(a, b))); }"
     generated = translate(tmp_path, program(body), "mojo")
-    for name in ("any_v4", "all_v4", "lessThan_f32_v4", "not_b1_v4", "mix_b_f32_v4"):
+    for name in ("lessThan_f32_v4", "equal_f32_v4", "not_b1_v4", "mix_b_f32_v4"):
         assert f"{PREFIX}{name}(" in generated
+    # Mojo reduces a mask itself.
+    assert ").reduce_or()" in generated and ").reduce_and()" in generated
 
 
 def test_a_local_without_a_type_has_the_type_of_its_value(tmp_path):

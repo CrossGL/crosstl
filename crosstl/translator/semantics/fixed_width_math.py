@@ -323,6 +323,7 @@ class _Calls(ScopedWalker):
     def __init__(self, program, target, user_names):
         super().__init__(program)
         self.user_names = user_names
+        self.target = target
         self.is_wide = target in _WIDE_PRODUCT_TARGETS
         self.definitions = {}
 
@@ -354,6 +355,13 @@ class _Calls(ScopedWalker):
             or value.bits not in (8, 16, 32, 64)
             or value.lanes not in (1, 2, 3, 4)
         ):
+            return
+        if (
+            name == "mulhi"
+            and self.target == "mojo"
+            and (value.bits == 32 or (value.bits == 64 and value.lanes == 1))
+        ):
+            # Mojo's own product, which its generator writes.
             return
         if name in _PRODUCTS:
             if value.bits == 32:
