@@ -23,9 +23,8 @@ unsized, and :mod:`.unsized_arrays` refuses it as before.
 
 :func:`refuse_per_vertex_inputs` refuses ``pervertex`` fragment inputs for targets whose emitters do not lower them:
 GLSL and SPIR-V carry them (``pervertexEXT``, ``PerVertexKHR``), but the other emitters dropped the qualifier and
-declared one interpolated input per element, a different value from the one the source reads. HLSL can express them
-with ``nointerpolation`` inputs read through ``GetAttributeAtVertex`` (shader model 6.1); that lowering is not
-implemented yet.
+declared one interpolated input per element, a different value from the one the source reads. For HLSL,
+:mod:`.per_vertex_inputs` lowers them first.
 """
 
 from __future__ import annotations
@@ -36,7 +35,9 @@ from .hub_types import iter_functions, iter_structs
 from .storage_blocks import _walk
 
 __all__ = [
+    "PER_VERTEX_QUALIFIERS",
     "PerVertexInputUnsupportedError",
+    "declaration_names",
     "refuse_per_vertex_inputs",
     "size_stage_io_arrays",
 ]
@@ -49,7 +50,7 @@ _PRIMITIVE_VERTICES = {
     "triangles_adjacency": 6,
 }
 _DISTANCE_ARRAYS = frozenset({"gl_ClipDistance", "gl_CullDistance"})
-_PER_VERTEX = frozenset({"pervertex", "pervertexext", "pervertexnv"})
+PER_VERTEX_QUALIFIERS = frozenset({"pervertex", "pervertexext", "pervertexnv"})
 _PER_PRIMITIVE = frozenset({"perprimitive", "perprimitiveext", "perprimitivenv"})
 _PIPELINE_SIZED = object()
 
@@ -75,7 +76,7 @@ class PerVertexInputUnsupportedError(TranslationDiagnostic):
         )
 
 
-def _names(node):
+def declaration_names(node):
     """Lower-case qualifier and attribute names of a declaration."""
     names = {str(q).lower() for q in getattr(node, "qualifiers", None) or []}
     names.update(
@@ -195,8 +196,8 @@ class _Sizer:
             declaration_type(variable)
         ):
             return
-        names = _names(variable)
-        if names & _PER_VERTEX:
+        names = declaration_names(variable)
+        if names & PER_VERTEX_QUALIFIERS:
             _set_size(variable, 3)
             return
         direction = "in" if "in" in names else "out" if "out" in names else None
@@ -222,7 +223,10 @@ class _Sizer:
             if isinstance(member, A.StructMemberNode)
         ]
         for member in members:
-            if _unsized(member.member_type) and _names(member) & _PER_VERTEX:
+            if (
+                _unsized(member.member_type)
+                and declaration_names(member) & PER_VERTEX_QUALIFIERS
+            ):
                 _set_size(member, 3)
         declarations = [
             member
@@ -310,8 +314,10 @@ def refuse_per_vertex_inputs(program, target) -> None:
     stages = getattr(program, "stages", None) or {}
     for stage in stages.values() if isinstance(stages, dict) else stages:
         declarations += list(getattr(stage, "local_variables", None) or [])
+    for function in iter_functions(program):
+        declarations += list(getattr(function, "parameters", None) or [])
     for declaration in declarations:
-        if _names(declaration) & _PER_VERTEX:
+        if declaration_names(declaration) & PER_VERTEX_QUALIFIERS:
             raise PerVertexInputUnsupportedError(
                 target,
                 getattr(declaration, "name", "?"),

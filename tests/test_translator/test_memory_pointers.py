@@ -218,7 +218,7 @@ def test_other_pointers_are_still_refused(tmp_path, body, names):
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         buffer float* a;
         buffer float* b;
-        float* pick(float* p) {{ return p; }}
+        float* pick(float* p) {{ if (p[0] > 1.0) {{ return p; }} return p + 1; }}
         void main() {{ {body} }}
     }}
 }}

@@ -73,6 +73,7 @@ from .memory_places import (
     pointer_array,
     storage_buffer,
 )
+from .memory_pointer_arrays import index_pointer_arrays
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_view_constants import constant_words
 from .memory_view_unions import drop_unused_unions
@@ -87,9 +88,14 @@ from .memory_views import (
     word_kind,
 )
 from .rewrite import child_slots, get_child, is_pure, set_child
-from .structured_layouts import _substitute
+from .structured_layouts import _substitute, declared_layout
 
-__all__ = ["TARGETS", "lower_memory_pointers"]
+__all__ = [
+    "TARGETS",
+    "has_struct_pointers",
+    "index_struct_pointers",
+    "lower_memory_pointers",
+]
 
 TARGETS = frozenset({"rust", "slang", "wgsl"})
 _PASSES_BUFFERS = frozenset({"slang"})
@@ -1526,16 +1532,18 @@ class _Attempts:
         return passed
 
 
-def lowered_program(work, target, source, blocks=frozenset()):
+def lowered_program(work, target, source, blocks=frozenset(), keeps_views=False):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``.
 
-    The constant blocks that hold the variables ``blocks`` are declared as words.
+    The constant blocks that hold the variables ``blocks`` are declared as words. With ``keeps_views`` a program whose
+    reinterpreted pointers the generator can write itself is left to it.
     """
     drop_constant_branches(work)
     separate_pointer_names(work)
     _point_references(work)
     _open_unions(work)
     _point_moved_buffers(work)
+    index_pointer_arrays(work)
     attempts = _Attempts(work, target, source, blocks)
     while True:
         lowering = attempts.lowering()
@@ -1543,7 +1551,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
             try:
                 lowering.build()
                 _write(lowering)
-                if target in _GLSL_TARGETS and not lowering.beyond_words:
+                if keeps_views and not lowering.beyond_words:
                     return None
                 _declare_words(lowering)
                 drop_unused_unions(work)
@@ -1556,6 +1564,41 @@ def lowered_program(work, target, source, blocks=frozenset()):
                 return None
         except (_Unlowerable, _PointerFormError, _ViewError):
             return None
+
+
+def has_struct_pointers(program, placed=True) -> bool:
+    """Whether a function of ``program`` has a pointer to a structure as a parameter or a local.
+
+    Without ``placed``, a parameter whose ``@buffer_layout`` names the layout of its elements does not count: such a
+    buffer is passed as words already.
+    """
+    structs = {struct.name for struct in iter_structs(program)}
+    for function in program_function_nodes(program):
+        pointees = [
+            pointee_type(parameter, "param_type")
+            for parameter in function.parameters or []
+            if placed or declared_layout(parameter) is None
+        ]
+        if isinstance(getattr(function, "body", None), A.BlockNode):
+            pointees += [
+                pointee_type(node, "var_type")
+                for node in function_body_nodes(function)
+                if isinstance(node, A.VariableNode)
+            ]
+        if any(getattr(pointee, "name", None) in structs for pointee in pointees):
+            return True
+    return False
+
+
+def index_struct_pointers(program, target, source="") -> bool:
+    """Write the pointers of ``program`` as indices for a target that keeps the others; whether it was possible."""
+    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
+        return False
+    lowered = lowered_program(copy.deepcopy(program), target, source)
+    if lowered is None:
+        return False
+    vars(program).update(vars(lowered))
+    return True
 
 
 def lower_memory_pointers(program, target, source="") -> None:
@@ -1580,7 +1623,10 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
     ):
         return
-    lowered = lowered_program(copy.deepcopy(program), target, source)
+    keeps_views = target in _GLSL_TARGETS
+    lowered = lowered_program(
+        copy.deepcopy(program), target, source, keeps_views=keeps_views
+    )
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif target in _VIEWS_ONLY - _GLSL_TARGETS:

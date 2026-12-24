@@ -984,11 +984,10 @@ class HalfLegalizer(MatrixRules):
                 return column
             base = self.half_lvalue(expr.array_expr)
             return base.scalar if base is not None and base.lanes > 1 else None
-        if isinstance(expr, (A.IdentifierNode, A.MemberAccessNode)):
+        if isinstance(
+            expr, (A.IdentifierNode, A.MemberAccessNode, A.PointerAccessNode)
+        ) or (isinstance(expr, A.UnaryOpNode) and expr.op == "*"):
             return self.type_of(self.scope.node_type(expr))
-        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
-            pointer = self.scope.node_type(expr.operand)
-            return self.type_of(getattr(pointer, "pointee_type", None))
         return None
 
     def half_value(self, expr):
