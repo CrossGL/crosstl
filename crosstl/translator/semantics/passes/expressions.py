@@ -39,6 +39,7 @@ from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
+from ..weak_compare_exchange import lower_weak_compare_exchange
 
 __all__ = ["run"]
 
@@ -82,4 +83,5 @@ def run(program, report, entry_point=None) -> None:
     strip_non_uniform_qualifiers(program, report.target)
     lower_float_bit_atomics(program, report.target)
     canonicalize_atomic_calls(program, report.target)
+    lower_weak_compare_exchange(program, report.target)
     hlsl_out_argument_atomics(program, report.target)
