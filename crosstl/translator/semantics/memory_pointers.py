@@ -40,9 +40,10 @@ from ..codegen.generic_pointer_spaces import function_body_nodes, program_functi
 from ..codegen.hlsl_entry_arguments import ENTRY_ARGUMENT_ANNOTATION
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
+from ..codegen.union_layout import union_size
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .declaration_scopes import separate_pointer_names
-from .hub_types import call_name
+from .hub_types import call_name, iter_structs, type_from_node
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -1042,6 +1043,61 @@ def _point_references(program):
                 node.initial_value = A.UnaryOpNode("&", node.initial_value)
 
 
+def _opened_unions(program):
+    """``[(function, variable, union)]`` of the local unions with members the generators have no storage for.
+
+    Each is used only through its members, so the variable can be the words the members share.
+    """
+    unions = {
+        struct.name: struct
+        for struct in iter_structs(program)
+        if isinstance(struct, A.StructNode)
+        and union_size(struct)
+        and not all(_is_word_value(m.member_type) for m in struct.members)
+    }
+    if not unions:
+        return []
+    found = []
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        nodes = list(function_body_nodes(function))
+        used = {
+            id(node.object_expr)
+            for node in nodes
+            if isinstance(node, A.MemberAccessNode)
+        }
+        whole = {
+            node.name
+            for node in nodes
+            if isinstance(node, A.IdentifierNode) and id(node) not in used
+        }
+        found += [
+            (function, node, unions[node.var_type.name])
+            for node in nodes
+            if isinstance(node, A.VariableNode)
+            and getattr(node.var_type, "name", None) in unions
+            and node.initial_value is None
+            and node.name not in whole
+        ]
+    return found
+
+
+def _is_word_value(value_type):
+    scalar = type_from_node(value_type)
+    return scalar is not None and scalar.bits == 32
+
+
+def _open_unions(program):
+    """Declare the local unions of :func:`_opened_unions` as words that views of the unions read and write."""
+    for function, variable, union in _opened_unions(program):
+        count = A.LiteralNode(-(-union_size(union) // 4), A.PrimitiveType("int"))
+        pointer = A.PointerType(variable.var_type, address_space="thread")
+        variable.var_type = variable.vtype = A.ArrayType(A.PrimitiveType("uint"), count)
+        view = A.PointerReinterpretNode(A.IdentifierNode(variable.name), pointer)
+        _substitute(function.body, {variable.name: A.UnaryOpNode("*", view)})
+
+
 def _declare_words(lowering):
     """Declare the memories whose elements the views read as words as ``uint``, and add the functions they call."""
     program = lowering.program
@@ -1185,6 +1241,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
     """
     separate_pointer_names(work)
     _point_references(work)
+    _open_unions(work)
     _point_moved_buffers(work)
     pass_buffers = target in _PASSES_BUFFERS
     several = {}
@@ -1237,6 +1294,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         or any(_moved_buffers(program, f) for f in program_function_nodes(program))
         or any(_reads_a_sum(node) for node in program.walk())
         or any(pointer_array(node) for node in program.walk())
+        or _opened_unions(program)
         or (
             not views_only
             and _mentions_pointers(program, target not in _PASSES_BUFFERS)

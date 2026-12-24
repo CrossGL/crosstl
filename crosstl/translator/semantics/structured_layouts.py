@@ -173,7 +173,7 @@ class _Shape:
     name: str = ""
     members: tuple = ()  # (member name, shape, word offset)
     element: _Shape | None = None
-    count: int = 0
+    count: int = 0  # For a union, its bytes where they are not whole words.
     # An ``opaque`` value has no word lowering: (kind, bits, rows, columns), columns 0 for a scalar or vector.
     opaque: tuple = ()
     source: str = "hlsl"
@@ -284,10 +284,10 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
     if shape.form == "union":
         # HLSL, GLSL and SPIR-V output stores a union as a vector of its words, whose size is its alignment in the
         # source; a C++ target keeps the union.
-        size = 4 * shape.lanes
+        size = shape.count or 4 * shape.lanes
         if rules in ("hlsl", "std430") and size == shape.alignment <= 16:
             return _vector_layout(4, shape.lanes, rules)
-        leaves = tuple((offset, 4) for offset in range(0, size, 4))
+        leaves = tuple((offset, min(4, size - offset)) for offset in range(0, size, 4))
         return size, shape.alignment, leaves
     if shape.form in ("scalar", "vector"):
         scalar = 1 if rules in ("cuda", "mojo") and shape.kind == "b" else 4

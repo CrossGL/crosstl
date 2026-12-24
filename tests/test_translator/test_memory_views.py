@@ -275,8 +275,8 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
     [
         # Atomics on one of two buffers.
         "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
-        # Parts of the words of a local array.
-        "uint local[4]; uint16_t* p = (uint16_t*)local; p[1] = uint16_t(3); outp[0] = local[0];",
+        # A 64-bit integer in a local array.
+        "uint local[4]; uint64_t* p = (uint64_t*)local; outp[0] = uint(p[1]);",
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):
@@ -540,3 +540,33 @@ def test_parts_of_local_words(tmp_path, target):
     buffers = [[0x40FF2001, 0x06050403, 3], [0] * 4]
     _src, out = _results(tmp_path, target, LOCAL_PARTS, ".metal", buffers)
     assert out == [1 + 0x40, 4 + 6, 0x2001, 0x40FF]
+
+
+LOCAL_UNIONS = """#include <metal_stdlib>
+using namespace metal;
+typedef union { half f16; ushort u16; } Scale;
+typedef union { float f; struct { ushort lo; ushort hi; } p; uchar b[4]; half2 h; } Bits;
+kernel void k(device const uint* src [[buffer(0)]], device float* out [[buffer(1)]]) {
+    Scale scale;
+    scale.u16 = ushort(src[0]);
+    out[0] = scale.f16;
+    Bits bits;
+    bits.f = as_type<float>(src[1]);
+    bits.p.hi = 0x4000;
+    bits.b[src[2]] = 7;
+    out[1] = bits.p.lo;
+    out[2] = bits.f;
+    bits.h = half2(-1.5h, scale.f16);
+    bits.h.y += 1.0h;
+    out[3] = bits.h.x + bits.h.y;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_local_unions_of_small_types_are_words(tmp_path, target):
+    buffers = [[0x3400, 0x12345678, 1], [0] * 4]
+    _src, out = _results(tmp_path, target, LOCAL_UNIONS, ".metal", buffers)
+    values = struct.unpack("<4f", struct.pack("<4I", *out))
+    expected = struct.unpack("<f", struct.pack("<I", 0x40000778))[0]
+    assert values == (0.25, 0x0778, expected, -0.25)
