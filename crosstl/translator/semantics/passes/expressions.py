@@ -17,6 +17,7 @@ from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
+from ..runtime_global_initializers import lower_runtime_global_initializers
 from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
 from ..subpass_inputs import lower_subpass_inputs
@@ -33,6 +34,7 @@ def run(program, report, entry_point=None) -> None:
     zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
+    lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
     lower_metal_math_spellings(program, report.target)
