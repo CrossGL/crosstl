@@ -14052,11 +14052,8 @@ def test_malformed_sampled_texture_ops_emit_slang_diagnostics():
         "Slang sampled texture: texelFetch requires a non-shadow texel-fetchable sampled texture resource"
         in refused.reasons
     )
-    assert "float4 fetchShadow = float4(0.0);" in generated_code
-    assert (
-        "Slang sampled texture: texelFetch requires a non-shadow texel-fetchable sampled texture resource"
-        in refused.reasons
-    )
+    # A fetch from a depth texture is a load of one channel, not a malformed operation.
+    assert "float4 fetchShadow = float4(shadowMap.Load(" in generated_code
     assert "float4 fetchCube = float4(0.0);" in generated_code
     assert (
         "Slang sampled texture: texelFetch requires a non-shadow texel-fetchable sampled texture resource"
@@ -14082,7 +14079,7 @@ def test_malformed_sampled_texture_ops_emit_slang_diagnostics():
         "Slang sampled texture: texelFetch fetch index argument must be scalar int or uint, got bool"
         in refused.reasons
     )
-    assert sum(site.startswith("Slang sampled texture") for site in refused.sites) == 33
+    assert sum(site.startswith("Slang sampled texture") for site in refused.sites) == 32
     assert "texture(" not in generated_code
     assert "textureLod(" not in generated_code
     assert "textureGrad(" not in generated_code
