@@ -103,10 +103,11 @@ class _ScalarStores(ScopedWalker):
         value = self.scope.infer(node.arguments[2])
         if texel is None or value is None:
             return
+        if value.scalar == texel.scalar:
+            # The generators repeat a scalar of the image's own type, where the format has more than one channel.
+            return
         if value.lanes == 1:
             node.arguments[2] = self._repeated(node.arguments[2], texel)
-        elif value.scalar == texel.scalar:
-            return
         elif value.lanes == texel.lanes and value.kind in "iub" and value.bits <= 32:
             _scalar, vector = _CONSTRUCTORS[texel.kind, texel.bits]
             node.arguments[2] = call(f"{vector}{texel.lanes}", [node.arguments[2]])

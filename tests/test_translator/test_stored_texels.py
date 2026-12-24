@@ -32,7 +32,7 @@ EXPECTED = {
     "metal": ["colours.write(float4(1.0), ", "float4(id.xyzx)", "int4(int(id.y))"],
     "wgsl": ["vec4<f32>(1.0)", "vec4<f32>(f32(id.x))", "vec4<i32>(i32(id.y))"],
     "directx": ["colours[id.xy] = float4(1.0, 1.0, 1.0, 1.0);"],
-    "rust": ["Vec4::new(0.5, 0.5, 0.5, 0.5)"],
+    "rust": ["Vec4::splat(0.5)"],
     "vulkan": [],
     "slang": [],
 }
