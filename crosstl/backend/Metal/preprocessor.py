@@ -398,12 +398,6 @@ class MetalPreprocessor(
         for name in sorted(CLANG_FEATURE_TEST_MACROS - set(HAS_INCLUDE_MACROS)):
             self.macros.setdefault(name, Macro(name=name, replacement="0"))
 
-    def name_function_specializations(self, code: str) -> str:
-        """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
-        code = spell_specialization_arguments(self, code)
-        record_namespaced_specializations(self, code)
-        return code
-
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
         code = self._canonicalize_metal_library_matrix_typedefs(code)
