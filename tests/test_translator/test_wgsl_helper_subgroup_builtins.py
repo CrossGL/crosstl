@@ -106,3 +106,53 @@ def test_helper_reads_the_workgroup_size_from_the_entry_point(tmp_path):
     assert "builtin_value(cgl_WorkGroupSize)" in code
     assert not re.search(r"\bgl_\w+", code)
     _validate(code)
+
+
+WAVES = """shader HelperWaves {
+    bool first() { return WaveIsFirstLane(); }
+    uint lanes() { return WaveGetLaneIndex() + WaveGetLaneCount(); }
+    float quad(float x, int lane) { return QuadReadLaneAt(x, lane) + QuadReadLaneAt(x, 1); }
+    compute {
+        layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+        buffer float* outp;
+        void main() {
+            uint i = gl_GlobalInvocationID.x;
+            outp[i] = quad(outp[i], 2) + float(lanes()) + (first() ? 1.0 : 0.0);
+        }
+    }
+}
+"""
+
+
+def test_a_helper_reads_the_lane_through_wave_operations(tmp_path):
+    code = _translate(tmp_path, WAVES)
+    lane = r"cgl_SubgroupInvocationID\w*"
+    assert re.search(rf"subgroupBroadcastFirst\({lane}\) == {lane}", code), code
+    assert re.search(rf"return \(?{lane} \+ cgl_SubgroupSize\w*\)?;", code), code
+    shuffle = (
+        rf"subgroupShuffle\(x, \(\({lane} & 4294967292u\) \| \(u32\(lane\) & 3u\)\)\)"
+    )
+    assert re.search(shuffle, code), code
+    assert "quadBroadcast(x, 1u)" in code
+    _validate(code)
+
+
+CUDA = """__device__ unsigned int flat() {
+    return threadIdx.x + blockDim.x * threadIdx.y;
+}
+extern "C" __global__ void probe(unsigned int* outp) { outp[blockIdx.x] = flat(); }
+"""
+
+
+def test_a_cuda_helper_reads_the_block_size(tmp_path):
+    """A kernel is a function-form entry: its size parameter became an argument without a built-in."""
+    path = tmp_path / "kernel.cu"
+    path.write_text(CUDA)
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    entry = re.search(r"fn compute_main\((.*)\) \{", code)
+    assert entry is not None, code
+    assert all(
+        "@builtin(" in parameter for parameter in entry.group(1).split(", ")
+    ), code
+    size = r"vec3<u32>\(crossgl_workgroup_size_x, crossgl_workgroup_size_y, crossgl_workgroup_size_z\)"
+    assert re.search(size, code), code

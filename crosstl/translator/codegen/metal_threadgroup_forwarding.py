@@ -15,7 +15,8 @@ threadgroup, so the source semantics are kept exactly.
 
 A variable that cannot be forwarded this way (a helper declares a parameter or local of the same name, an array
 dimension is unknown, or a stage outside compute, object and mesh reaches it) keeps the existing behaviour: a
-program-scope variable stays refused, and a stage-block variable is refused here.
+program-scope variable stays refused, and a stage-block variable is refused here. A program-scope variable that no
+function names is left out of the output.
 """
 
 from __future__ import annotations
@@ -154,7 +155,13 @@ def _forward_program_scope_storage(
             continue
         direct_users = _direct_helper_users(codegen, helpers, name)
         if not direct_users:
-            # Only entries use it: the entry-local lowering already covers it.
+            # Only entries use it: the entry-local lowering already covers it. Storage that no function names has no
+            # reader or writer, so it is left out.
+            if entries and not any(
+                codegen.node_uses_identifier(getattr(func, "body", []), name)
+                for _stage_name, func, _stage_locals in entries
+            ):
+                lowered_ids.add(id(node))
             continue
         reaching = _reaching_helpers(direct_users, helper_calls)
         declaration = threadgroup_reference_parameter(codegen, node, name)

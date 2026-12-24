@@ -60,6 +60,36 @@ GLSL frontend reads under its ``#version 3x0 es`` line, and writes it back as
 GLSL ES. The WebGL row measures GLSL ES 3.00
 output for WebGL 2.
 
+8- and 16-bit Values in Storage Buffers
+---------------------------------------
+
+OpenGL has no 8- or 16-bit storage, so each ``uchar``, ``short`` or ``half`` of a
+storage buffer takes 32 bits in GLSL output. A struct's later members move with it:
+``struct { uchar a; uchar b; ushort c; uint d; }`` is 8 bytes in Metal, CUDA,
+OpenCL C and HLSL and 16 bytes in the output. A project's runtime manifest reports
+the output's layout, and the host has to fill the buffer by it.
+
+``narrow_buffer_layout="source"`` keeps the source's bytes instead, so the host can
+bind the buffer it already has:
+
+.. code-block:: python
+
+    crosstl.translate("blend.metal", backend="opengl", narrow_buffer_layout="source")
+
+The command line takes ``--narrow-buffer-layout source``, and a project sets the
+option for its OpenGL artifacts:
+
+.. code-block:: toml
+
+    [project.source_options.metal.target_options.opengl]
+    narrow_buffer_layout = "source"
+
+Such a buffer is declared as ``uint`` words. A read extracts the value's bits, and a
+write to part of a word uses ``atomicAnd`` and ``atomicOr``, so invocations can write
+neighbouring bytes. The bound range has to be a whole number of words. Accesses that
+words cannot express, such as an atomic on a 16-bit member or a ``half`` matrix,
+are refused. Constant buffers are not affected.
+
 Half-Precision Values
 ---------------------
 
