@@ -12,6 +12,7 @@ from typing import (
 
 from ..deduction_arguments import deduction_argument_type
 from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
+from ..library_alias_templates import without_library_template_qualifier
 from ..overload_deduction import deduction_pattern_mismatch
 from ..scalar_type_identity import canonical_scalar_type_spelling
 from ..static_member_constants import fold_argument_static_members
@@ -971,9 +972,13 @@ class MetalTemporaryFunctorMixin:
         # rather than reparsing a synthesized header — a synthesized
         # `operator()` header would confuse the first-paren parameter finder.
         parameters = [
-            parameter
+            without_library_template_qualifier(parameter)
             for parameter in self._split_top_level_commas(method.parameters)
             if parameter.strip()
+        ]
+        concrete_argument_types = [
+            None if concrete is None else without_library_template_qualifier(concrete)
+            for concrete in concrete_argument_types
         ]
         if len(concrete_argument_types) > len(parameters):
             return None

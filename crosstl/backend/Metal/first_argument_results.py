@@ -14,13 +14,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-__all__ = ["returns_first_argument_type"]
+__all__ = ["declared_return_type", "returns_first_argument_type"]
 
 _ENABLER = re.compile(r"(?:typename\s+)?(?:(?:::\s*)?metal\s*::\s*)?enable_if_t\s*<")
 _SPECIFIERS = re.compile(r"\b(?:constexpr|inline|static|METAL_FUNC)\b|\[\[[^\]]*\]\]")
 
 
-def _return_type(preprocessor: Any, template: Any) -> str | None:
+def declared_return_type(preprocessor: Any, template: Any) -> str | None:
+    """The return type ``template`` spells, without its specifiers and with a return-type enabler removed."""
     header = template.source[
         : preprocessor._find_next_top_level_char(template.source, 0, "{")
     ]
@@ -43,7 +44,7 @@ def _return_type(preprocessor: Any, template: Any) -> str | None:
 
 def returns_first_argument_type(preprocessor: Any, template: Any) -> bool:
     """Whether ``template`` is ``T name(T first, ...)`` for a type parameter ``T`` of its own."""
-    result = _return_type(preprocessor, template)
+    result = declared_return_type(preprocessor, template)
     if (
         result not in template.template_parameters
         or result in template.variadic_template_parameters

@@ -1240,7 +1240,10 @@ class MetalFunctionDefinitionMixin:
         return canonical
 
     def _unique_struct_specialization_identifier(
-        self, struct_name: str, key: Tuple[str, Tuple[str, ...]]
+        self,
+        struct_name: str,
+        key: Tuple[str, Tuple[str, ...]],
+        named_arguments: Optional[List[str]] = None,
     ) -> str:
         """Name ``key``'s concrete struct without taking another key's name.
 
@@ -1248,7 +1251,9 @@ class MetalFunctionDefinitionMixin:
         as ``!flag`` and ``flag`` give the same text. A later key takes the
         first numbered suffix that no other specialization owns.
         """
-        preferred = self._template_specialization_identifier(struct_name, list(key[1]))
+        preferred = self._template_specialization_identifier(
+            struct_name, list(key[1]) or named_arguments or []
+        )
         owner = (key[0], tuple(key[1]))
         candidate, suffix = preferred, 2
         while self._materialized_struct_specializations.get(candidate, owner) != owner:

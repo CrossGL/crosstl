@@ -12,7 +12,10 @@ parameter at the same position, as in ``template <typename T> T load(device cons
 void* p)``, a call that spells that argument, ``load<float>(p)``, has it as its
 type ([temp.arg.explicit]).
 
-Names are refused, and the call stays untyped, when any declaration has a
+A name with one declaration, a template, has the return type its call deduces
+(deduced_call_results.py).
+
+Other names are refused, and the call stays untyped, when any declaration has a
 otherwise dependent, deduced (``auto``/``decltype``), reference, pointer or ``void`` return
 type; when two declarations disagree; when a declaration the definition scan does
 not account for exists (a prototype or an explicit instantiation); and when the
@@ -36,11 +39,13 @@ from .alias_template_types import (
     find_alias_templates,
     fold_expression_decltypes,
 )
+from .deduced_call_results import deduced_call_result, returns_dependent_value
 from .first_argument_results import returns_first_argument_type
 from .library_call_result_types import (
     LIBRARY_SAME_TYPE_FUNCTIONS,
     library_call_result_type,
 )
+from .struct_member_types import StructMemberTypes
 
 __all__ = [
     "CallResultScope",
@@ -114,6 +119,10 @@ class CallResultTypes:
     result_parameters: Mapping[str, int] = field(default_factory=dict)
     # Names whose every declaration returns the type of its first argument (first_argument_results.py).
     first_argument_names: frozenset[str] = frozenset()
+    # The only declaration of a name, a template whose result its call deduces (deduced_call_results.py).
+    sole_templates: Mapping[str, object] = field(default_factory=dict)
+    # Writes the source's alias templates in a type as the types they name.
+    expand_aliases: Callable[[str], str] = str
 
 
 EMPTY_CALL_RESULT_TYPES = CallResultTypes(types={}, namespaces=frozenset())
@@ -198,8 +207,20 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
     # An int is the position of the template parameter the declaration returns.
     declared: dict[str, list[str | int | None]] = {}
     first_argument_results: dict[str, bool] = {}
+    dependent_templates: dict[str, object] = {}
     template_bodies: list[tuple[int, int]] = []
-    alias_templates = None
+
+    @functools.lru_cache(maxsize=None)
+    def expand_aliases(text: str) -> str:
+        return expand_alias_template_types(
+            preprocessor, text, alias_templates(), member_types=member_types
+        )
+
+    @functools.lru_cache(maxsize=None)
+    def alias_templates():
+        return find_alias_templates(preprocessor, code)
+
+    member_types = StructMemberTypes(preprocessor, code)
     for template in templates:
         template_bodies.append((template.body_start, template.span[1]))
         if preprocessor._containing_span(template.span[0], aggregate_spans):
@@ -212,6 +233,8 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         )
         if template_result is None:
             template_result = _returned_template_parameter(preprocessor, template)
+            if returns_dependent_value(preprocessor, template):
+                dependent_templates[template.name] = template
         declared.setdefault(template.name, []).append(template_result)
         first_argument_results[template.name] = first_argument_results.get(
             template.name, True
@@ -224,11 +247,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         )
         if return_type is None and "<" in header:
             # A materialized instantiation can name its type through an alias template (alias_template_types.py).
-            if alias_templates is None:
-                alias_templates = find_alias_templates(preprocessor, code)
-            expanded = expand_alias_template_types(
-                preprocessor, header, alias_templates
-            )
+            expanded = expand_aliases(header)
             if expanded != header:
                 return_type = _declared_return_type(
                     preprocessor, definition.name, expanded + "{}", ()
@@ -250,7 +269,12 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
     first_argument_names = {
         name for name, holds in first_argument_results.items() if holds
     }
-    if not names and not library_names and not first_argument_names:
+    sole_templates = {
+        name: template
+        for name, template in dependent_templates.items()
+        if len(declared[name]) == 1 and not _is_library_name(name)
+    }
+    if not (names or library_names or first_argument_names or sole_templates):
         return CallResultTypes(types={}, namespaces=_namespace_names(namespace_spans))
 
     # Every declaration of a name, prototypes included, must be one counted
@@ -266,7 +290,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         )
     ]
     references = preprocessor._find_static_constexpr_calls(
-        code, set(names) | library_names | first_argument_names
+        code, set(names) | library_names | first_argument_names | set(sole_templates)
     )
     declarations = preprocessor._find_free_function_overload_declarations(
         code,
@@ -301,6 +325,12 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
             for name in first_argument_names
             if len(declarations.get(name, [])) == len(declared[name])
         ),
+        sole_templates={
+            name: template
+            for name, template in sole_templates.items()
+            if len(declarations.get(name, [])) == 1
+        },
+        expand_aliases=expand_aliases,
     )
 
 
@@ -449,12 +479,31 @@ def infer_call_result_type(
         return None
     call_result_types = scope.types(preprocessor)
     return_type = call_result_types.types.get(name)
-    if return_type is None and name in call_result_types.result_parameters:
+    if (
+        return_type is None
+        and name in call_result_types.result_parameters
+        and (infer_operand is None or name not in call_result_types.sole_templates)
+    ):
         return_type = _spelled_result_argument(
             preprocessor,
             expr,
             call_result_types.result_parameters[name],
             structs_by_name,
+        )
+        if return_type is None:
+            return None
+    if (
+        return_type is None
+        and infer_operand is not None
+        and name in call_result_types.sole_templates
+    ):
+        return_type = deduced_call_result(
+            preprocessor,
+            call_result_types.sole_templates[name],
+            expr,
+            structs_by_name,
+            infer_operand,
+            call_result_types.expand_aliases,
         )
         if return_type is None:
             return None
