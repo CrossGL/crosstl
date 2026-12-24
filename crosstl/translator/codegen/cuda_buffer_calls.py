@@ -8,6 +8,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
+from .cuda_volatile_atomics import nonvolatile_atomic_pointer
 
 
 class CudaBufferCallMixin:
@@ -455,6 +456,12 @@ class CudaBufferCallMixin:
             target_pointer = target_code
         else:
             target_pointer = f"&{target_code}"
+        target_pointer = nonvolatile_atomic_pointer(
+            self,
+            target_expr,
+            target_pointer,
+            self.convert_crossgl_type_to_cuda(self.type_name_string(atomic_type)),
+        )
         target_pointer = self.cuda_atomic_target_pointer(
             target_pointer, atomic_type, scalar_kind
         )
