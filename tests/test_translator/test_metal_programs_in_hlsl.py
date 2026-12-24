@@ -59,11 +59,18 @@ fragment float4 lit(constant Light* lights [[buffer(0)]], constant Kept& kept [[
     return lights[0].color * kept.tint;
 }
 """
+SAMPLER_LIMITS = """
+fragment float4 lit(texture2d<float> image [[texture(0)]], float4 at [[position]]) {
+    constexpr sampler smallest(filter::linear, mip_filter::linear, lod_clamp(0.0f, MAXFLOAT));
+    return image.sample(smallest, at.xy);
+}
+"""
 SOURCES = {
     "half_texels": (HALF_TEXELS, "cs_6_2", "CSMain", "comp"),
     "array_size": (ARRAY_SIZE, "cs_6_2", "CSMain", "comp"),
     "squared": (SQUARED, "cs_6_2", "CSMain", "comp"),
     "template_arguments": (TEMPLATE_ARGUMENTS, "ps_6_2", "PSMain", "frag"),
+    "sampler_limits": (SAMPLER_LIMITS, "ps_6_2", "PSMain", "frag"),
     "unused": (UNUSED, "ps_6_2", "PSMain", "frag"),
 }
 
@@ -160,6 +167,12 @@ def test_an_operand_with_a_side_effect_is_not_repeated(tmp_path):
     )
     with pytest.raises(Exception, match="length_squared"):
         translate(tmp_path, source, "directx")
+
+
+def test_a_sampler_takes_the_largest_float_by_name(tmp_path):
+    hlsl = translate(tmp_path, SAMPLER_LIMITS, "directx")
+
+    assert '"lod_clamp":[0.0,3.4028234663852886e+38]' in hlsl
 
 
 @pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan", "wgsl"])

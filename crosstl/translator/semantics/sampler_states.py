@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..float_limit_constants import float_limit_constant
 from .storage_blocks import _walk
 
 ADDRESS_MODES = frozenset(
@@ -153,6 +154,10 @@ def _identifier(node):
 
 
 def _number(node, argument):
+    limit = float_limit_constant(_identifier(node))
+    if limit is not None and limit.is_finite:
+        # ``lod_clamp(0.0, FLT_MAX)``: the predefined name of the largest value (MSL specification, section 6.5).
+        return limit.value
     value = getattr(node, "value", None) if isinstance(node, A.LiteralNode) else None
     if isinstance(value, bool) or value is None:
         raise SamplerStateArgumentError(argument, "takes numeric literal operands")
