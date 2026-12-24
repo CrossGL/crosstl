@@ -14,7 +14,6 @@ import pytest
 import crosstl
 from crosstl.translator import ast as A
 from crosstl.translator import parse
-from crosstl.translator.codegen.GLSL_codegen import OpenGLStructConstructionError
 from crosstl.translator.semantics.hub_types import call_name
 from crosstl.translator.semantics.struct_scalar_splats import (
     expand_struct_scalar_splats,
@@ -287,26 +286,18 @@ def test_flattened_output_declaration_and_assignment_store_each_member(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "body, reason",
+    "body",
     [
-        (
-            "VSOutput o = VSOutput(vec4(p, 1.0), p.xy);"
-            " o = VSOutput(vec4(o.UV, 0.0, 1.0), o.Pos.xy); return o;",
-            "flattened-stage-output-self-reference",
-        ),
-        (
-            "VSOutput o = make(p); return o;",
-            "flattened-stage-output-value",
-        ),
+        "VSOutput o = VSOutput(vec4(p, 1.0), p.xy); o = VSOutput(vec4(o.UV, 0.0, 1.0), o.Pos.xy); return o;",
+        "VSOutput o = make(p); return o;",
     ],
 )
-def test_flattened_output_values_that_cannot_be_split_are_refused(
-    tmp_path, body, reason
-):
+def test_output_values_that_cannot_be_split_are_kept_in_a_variable(tmp_path, body):
     source = _stage_output_cgl(body).replace(
         "    vertex {",
         "    VSOutput make(vec3 q) { return VSOutput(vec4(q, 1.0), q.xy); }\n    vertex {",
     )
-    with pytest.raises(OpenGLStructConstructionError) as refused:
-        _cgl_to_glsl(tmp_path, source)
-    assert refused.value.reason == reason
+    code = _cgl_to_glsl(tmp_path, source)
+    assert "VSOutput o = " in _main_body(code)
+    assert re.search(r"gl_Position = \w+\.Pos;", _main_body(code))
+    _validate_glsl(code, "vert")
