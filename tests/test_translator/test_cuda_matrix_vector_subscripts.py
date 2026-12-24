@@ -322,3 +322,12 @@ def test_buffer_pointers_name_the_generated_element_types(tmp_path, backend):
         assert declaration in code
     assert "(mats[0][3].z + float(dmats[0][1].w))" in code
     _target_compile(tmp_path, code, backend)
+
+
+def test_hip_defines_the_half_vector_a_type_name_maps_to():
+    """The generated structure ``cgl_half2`` is declared wherever the output names it, not only after an operation."""
+    from crosstl.translator.codegen.hip_codegen import HipCodeGen
+
+    codegen = HipCodeGen()
+    assert codegen.map_type("f16vec2") == "cgl_half2"
+    assert "cgl_half2_type" in codegen.helper_functions
