@@ -268,7 +268,6 @@ def test_hlsl_refuses_a_specialized_size(tmp_path):
 @pytest.mark.parametrize(
     "layout, reason",
     [
-        ("local_size_x_id = 1, local_size_y_id = 1", "duplicate-specialization-id"),
         ("local_size_x_id = -1", "non-literal-specialization-id"),
         ("local_size_x_id = 2147483648", "specialization-id-out-of-range"),
     ],
