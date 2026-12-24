@@ -274,3 +274,11 @@ def test_a_wgsl_loop_condition_with_the_call_is_refused(tmp_path):
 
     with pytest.raises(WgslImportError, match="workgroupUniformLoad is not supported"):
         crosstl.translate(str(path), backend="metal", source_backend="wgsl")
+
+
+def test_wgsl_refuses_the_call_on_other_memory(tmp_path):
+    source = _program("values[lane] = workgroupUniformLoad(values[0]);")
+    source = source.replace("buffer float* outp;", "RWStructuredBuffer<float> values;")
+
+    with pytest.raises(WorkgroupUniformLoadError, match="not a shared variable"):
+        _translate(tmp_path, source, "wgsl")
