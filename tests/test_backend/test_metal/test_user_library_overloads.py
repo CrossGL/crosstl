@@ -94,3 +94,52 @@ kernel void k(device float* o [[buffer(0)]]) { o[0] = lib::larger(half(o[1]), ha
     source_max = re.search(r"float (\w+)\([^()]*\) \{\s*return a - b;", output).group(1)
     assert f"return {source_max}(" in output
     assert called(output, "o[1]") == "max" != source_max
+
+
+def test_a_qualified_name_is_looked_up_from_the_enclosing_namespaces(tmp_path):
+    output = translate(
+        tmp_path,
+        """
+namespace lib {
+namespace detail {
+inline float scale(float a) { return a * 2.0f; }
+inline float scale(float2 a) { return a.x * 3.0f; }
+}
+inline float both(float a) { return detail::scale(a) + detail::scale(float2(a)); }
+}
+inline float scale(float a) { return a * 5.0f; }
+kernel void k(device float* o [[buffer(0)]]) { o[0] = lib::both(o[1]) + scale(o[2]); }
+""",
+        "metal",
+    )
+    names = {
+        factor: (
+            re.search(
+                rf"float (\w+)\([^()]*\) \{{\s*return [\w.]+ \* {factor}", output
+            ).group(1)
+        )
+        for factor in "235"
+    }
+    assert len(set(names.values())) == 3
+    assert f"return {names['2']}(a) + {names['3']}(float2(a))" in output
+    assert f" + {names['5']}(o[2])" in output
+
+
+def test_a_constant_of_the_file_sizes_a_threadgroup_array(tmp_path):
+    # `D` is spelled like a template parameter left without an argument.
+    source = """
+constant uint D = 16;
+template <typename T>
+inline T inner(device const T* a, threadgroup T rows[D][D], uint2 t) { rows[t.y][t.x] = a[t.x]; return rows[0][t.x]; }
+template <typename T>
+kernel void k(device const T* a [[buffer(0)]], device T* o [[buffer(1)]], uint2 t [[thread_position_in_threadgroup]]) {
+  threadgroup T rows[D][D];
+  o[t.x] = inner(a, rows, t);
+}
+template [[host_name("a")]] kernel void k<float>(device const float* a [[buffer(0)]], device float* o [[buffer(1)]],
+                                                 uint2 t [[thread_position_in_threadgroup]]);
+"""
+    for backend in ("directx", "opengl"):
+        output = translate(tmp_path, source, backend)
+        assert re.search(r"groupshared float|shared float", output)
+        assert "inner_float" in output

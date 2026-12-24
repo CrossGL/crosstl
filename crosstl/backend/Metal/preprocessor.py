@@ -435,13 +435,18 @@ class MetalPreprocessor(
         code = normalize_typedef_declarators(code)
         return distinct_struct_homonyms(code)
 
+    def name_function_specializations(self, code: str) -> str:
+        """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
+        code = spell_specialization_arguments(self, code)
+        record_namespaced_specializations(self, code)
+        return code
+
     def lower_template_spellings(self, code: str) -> str:
         """Name the functions, arguments, packs and library aliases of an expanded unit's templates before any is instantiated."""
         code = expand_function_names(self, code)
         code = function_references_as_pointers(self, code)
         code = replace_reference_locals(self, code)
-        code = spell_specialization_arguments(self, code)
-        record_namespaced_specializations(self, code)
+        code = self.name_function_specializations(code)
         code, self._expanded_pack_names = expand_parameter_packs(self, code)
         # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
         code = expand_library_alias_templates(self, code)
