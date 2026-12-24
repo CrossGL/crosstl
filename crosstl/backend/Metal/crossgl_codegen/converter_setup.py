@@ -12,6 +12,7 @@ from ..MetalParser import (
 from ..preprocessor import (
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
 )
+from .member_function_owners import MemberFunctionOwners
 
 
 class MetalConverterSetupMixin:
@@ -307,6 +308,7 @@ class MetalConverterSetupMixin:
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
         self.nested_struct_types_by_owner = {}
+        self.member_function_owners = MemberFunctionOwners(self)
         self.struct_static_constants = {}
         self.struct_static_constant_members = {}
         self.struct_static_constant_owner_candidates = {}

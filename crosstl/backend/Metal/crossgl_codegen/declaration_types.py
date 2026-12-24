@@ -1,6 +1,7 @@
 """Auto type inference and array, vector, matrix and texture type parts."""
 
 import re
+from functools import lru_cache
 
 from ..dependent_builtins import (
     dependent_subscript_selection,
@@ -19,6 +20,17 @@ from .support import (
     MetalIndexedComponentTypeResolutionError,
     MetalWideVectorLoweringError,
 )
+
+
+@lru_cache(maxsize=65536)
+def _unqualified_value_type(type_text):
+    """``type_text`` without a leading ``metal::`` and without the pointer and reference declarators at its end."""
+    base = type_text.strip()
+    if base.startswith("metal::"):
+        base = base.split("metal::", 1)[1]
+    while base.endswith("*") or base.endswith("&"):
+        base = base[:-1].strip()
+    return base
 
 
 class MetalDeclarationTypeMixin:
@@ -386,12 +398,7 @@ class MetalDeclarationTypeMixin:
     def normalized_metal_type(self, metal_type):
         if not metal_type:
             return ""
-        base = str(metal_type).strip()
-        if base.startswith("metal::"):
-            base = base.split("metal::", 1)[1]
-        while base.endswith("*") or base.endswith("&"):
-            base = base[:-1].strip()
-        return base
+        return _unqualified_value_type(str(metal_type))
 
     def access_qualified_texture_parts(self, metal_type):
         metal_type = self.resolve_type_alias(metal_type)

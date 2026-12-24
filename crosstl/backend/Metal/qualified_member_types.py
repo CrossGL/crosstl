@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
+from .qualified_alias_rules import QualifiedAliasRules
+
 _QUALIFIED_NAME_RE = re.compile(
     r"(?<![A-Za-z0-9_:])(?:typename\s+)?(?:::)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)+"
     r"(?![\w:<(])"
@@ -56,6 +58,7 @@ def resolve_qualified_struct_member_types(
     if not any(struct.type_aliases for struct in structs):
         return code
     ignored = preprocessor._find_comment_and_literal_spans(code)
+    rules = QualifiedAliasRules(preprocessor, structs)
     replacements: list[tuple[int, int, str]] = []
     for function in preprocessor._find_non_template_function_definitions(
         code, list(excluded_spans)
@@ -97,7 +100,7 @@ def resolve_qualified_struct_member_types(
                 qualified, type_aliases, match.start()
             )
             resolved = preprocessor._canonicalize_qualified_struct_type_aliases(
-                resolved, list(structs)
+                resolved, structs, rules
             )
             resolved = preprocessor._normalize_template_argument_text(resolved)
             if resolved in struct_names and resolved != qualified:
