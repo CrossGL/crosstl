@@ -87,8 +87,8 @@ from .local_aggregate_carriers import (
     dependent_vector_template_names,
     local_aggregate_template_names,
 )
-from .lowered_static_calls import name_lowered_static_calls
 from .local_lambdas import lift_local_lambdas
+from .lowered_static_calls import name_lowered_static_calls
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
