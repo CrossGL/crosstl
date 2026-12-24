@@ -8,6 +8,7 @@ from .. import ast as A
 from ..renames import renamed
 from .hub_types import call_name, is_pure_callee
 from .memory_places import (
+    NULL,
     Buffer,
     Choice,
     Element,
@@ -251,7 +252,7 @@ class ViewWriter:
     def points_somewhere(self, place):
         """Whether the pointer ``place`` is not null."""
         if None not in place.members:
-            return A.LiteralNode(True, A.PrimitiveType("bool"))
+            return A.LiteralNode(place.space != NULL, A.PrimitiveType("bool"))
         return A.BinaryOpNode(self._which(place), "!=", _int(0))
 
     def load(self, place):

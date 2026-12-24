@@ -43,11 +43,13 @@ from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..codegen.union_layout import union_size
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
+from .constant_branches import drop_constant_branches
 from .declaration_scopes import separate_pointer_names
 from .hub_types import call_name, iter_structs, type_from_node
 from .memory_places import (
     INDEX,
     MEMBER,
+    NULL,
     SWIZZLE,
     VIEW,
     Buffer,
@@ -66,6 +68,7 @@ from .memory_places import (
     is_zero_literal,
     literal_int,
     memory_parameter_kind,
+    null_place,
     pointee_type,
     pointer_array,
     storage_buffer,
@@ -89,7 +92,6 @@ from .structured_layouts import _substitute
 __all__ = ["TARGETS", "lower_memory_pointers"]
 
 TARGETS = frozenset({"rust", "slang", "wgsl"})
-# Slang passes structured buffers to functions, so a helper takes the buffer itself.
 _PASSES_BUFFERS = frozenset({"slang"})
 # WGSL declares a pointer that is only dereferenced as ``let p = &place;``.
 _NATIVE_POINTERS = frozenset({"wgsl"})
@@ -144,7 +146,7 @@ class Binding(NamedTuple):
 
     ``global`` memory is named by the helper, which takes the indices of the path ``shape`` from ``root``. ``inout``
     is one local object, ``array`` a local array and an index into it, ``buffer`` a storage buffer and an index, and
-    ``view`` a whole storage buffer.
+    ``view`` a whole storage buffer. ``null`` passes nothing.
     ``shared`` is a pointer into a local variable that another pointer argument points into too: the parameter
     ``root`` holds the variable, and each of them passes its indices.
     """
@@ -311,7 +313,7 @@ class PointerLowering:
         self._settle_locals(instance)
         for name in info.stepped:
             place = instance.places.get(name)
-            if place is not None:
+            if place is not None and place.space != NULL:
                 if not place.path or place.path[-1][0] != INDEX:
                     raise _Unlowerable(name)
                 self.moved.add(place.path[-1][1][0][1])
@@ -325,6 +327,8 @@ class PointerLowering:
             return Place(name, "local", (), value_type, True)
         if binding.kind == "view":
             return Place(name, "entry", (), value_type)
+        if binding.kind == NULL:
+            return null_place(value_type)
         if binding.kind in ("global", "shared"):
             space = "global" if binding.kind == "global" else "local"
             if binding.kind == "shared":
@@ -365,6 +369,8 @@ class PointerLowering:
                     self._define(instance, name, place)
                     places[id(value)] = place
                     changed = True
+            if not changed:
+                changed = self._settle_null(instance, definitions)
         for name, values in definitions.items():
             for value in values:
                 if id(value) not in places:
@@ -380,6 +386,26 @@ class PointerLowering:
                 ):
                     raise _Unlowerable(name)
                 instance.dropped.add(name)
+
+    def _settle_null(self, instance, definitions):
+        """Point a pointer that is only given null pointers nowhere; whether there was one."""
+        for name, values in definitions.items():
+            if name not in instance.places and all(
+                self._given_null(instance, value) for value in values
+            ):
+                instance.places[name] = null_place(instance.info.pointers[name])
+                return True
+        return False
+
+    def _given_null(self, instance, value):
+        """Whether ``value``, which gives a pointer its memory, is always null."""
+        if is_null_pointer(value):
+            return True
+        try:
+            place = self.pointer(instance, value)
+        except _Unsettled:
+            return False
+        return place is not None and place.space == NULL
 
     def _define(self, instance, name, place):
         if place is None or not self.types.same(
@@ -405,9 +431,11 @@ class PointerLowering:
     def defined(self, instance, name, value):
         """The place the value ``value`` of the pointer variable ``name`` points at."""
         known = instance.places.get(name)
-        if is_null_pointer(value):
+        if self._given_null(instance, value):
             if known is None:
                 raise _Unsettled(name)
+            if known.space == NULL:
+                return known
             if None not in known.members:
                 self._point_at_several(instance, name, [*_members(known), None])
             return self._null(known)
@@ -546,6 +574,8 @@ class PointerLowering:
     def _argument_place(self, instance, kind, argument):
         try:
             if kind == "pointer":
+                if is_null_pointer(argument):
+                    return null_place(None)
                 return self.pointer(instance, argument)
             place = self.place(instance, argument)
             if kind == "unsized" and not self.types.is_array(
@@ -562,6 +592,10 @@ class PointerLowering:
             if kind in ("pointer", "handle"):
                 raise _Unlowerable(name)
             return None
+        if place.space == NULL:
+            if kind != "pointer":
+                raise _Unlowerable(name)
+            return Binding(NULL), callee.pointers[name], place
         if kind == "pointer" and not self.types.same(place.type, callee.pointers[name]):
             raise _Unlowerable(name)
         if place.viewed and place.space != "local":
@@ -634,6 +668,11 @@ class PointerLowering:
         def constant(size):
             if isinstance(size, A.BinaryOpNode):
                 return constant(size.left) and constant(size.right)
+            if isinstance(size, A.TernaryOpNode):
+                return all(
+                    constant(part)
+                    for part in (size.condition, size.true_expr, size.false_expr)
+                )
             if isinstance(size, A.IdentifierNode):
                 return size.name in names
             return literal_int(size) is not None
@@ -797,6 +836,8 @@ class PointerLowering:
         pointee = getattr(node.target_type, "pointee_type", None)
         if place is None or pointee is None:
             return None
+        if place.space == NULL:
+            return null_place(pointee)
         if place.type is not None and self.types.same(place.type, pointee):
             return place
         if self.target not in _VIEW_TARGETS or place.space not in (
@@ -913,7 +954,12 @@ class PointerLowering:
         sides = [
             None if is_null_pointer(e) else self.pointer(instance, e) for e in values
         ]
-        null = [is_null_pointer(e) for e in values]
+        null = [
+            is_null_pointer(e) or (side is not None and side.space == NULL)
+            for e, side in zip(values, sides)
+        ]
+        if all(null):
+            return next((side for side in sides if side is not None), None)
         if any(null) and any(sides) and self.target in _VIEW_TARGETS:
             index = null.index(False)
             given = self._one_of(
@@ -941,6 +987,30 @@ class PointerLowering:
 def _members(place):
     """The names of the memories ``place`` may be in, ``None`` for the null pointer."""
     return place.members or (place.root,)
+
+
+def _may_be_null(node):
+    """Whether ``node`` is a null pointer or a conditional that picks one."""
+    if isinstance(node, A.TernaryOpNode):
+        return _may_be_null(node.true_expr) or _may_be_null(node.false_expr)
+    return is_null_pointer(node)
+
+
+def _passes_null_pointers(program):
+    """Whether a call of a program's function gives a null pointer to one of its pointers."""
+    pointers = {}  # Function name -> the positions of its pointer parameters.
+    for function in program_function_nodes(program):
+        pointers.setdefault(function.name, set()).update(
+            index
+            for index, parameter in enumerate(function.parameters or [])
+            if isinstance(parameter.param_type, A.PointerType)
+        )
+    return any(
+        index in pointers.get(call_name(node), ()) and _may_be_null(argument)
+        for node in program.walk()
+        if isinstance(node, A.FunctionCallNode)
+        for index, argument in enumerate(node.arguments or [])
+    )
 
 
 def _reads_a_sum(node):
@@ -1461,6 +1531,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
 
     The constant blocks that hold the variables ``blocks`` are declared as words.
     """
+    drop_constant_branches(work)
     separate_pointer_names(work)
     _point_references(work)
     _open_unions(work)
@@ -1499,6 +1570,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         any(_is_view(node) for node in program.walk())
         or any(_moved_buffers(program, f) for f in program_function_nodes(program))
         or any(_reads_a_sum(node) for node in program.walk())
+        or _passes_null_pointers(program)
         or any(pointer_array(node) for node in program.walk())
         or _opened_unions(program)
         or (views_only and _indexes_one_object(program))

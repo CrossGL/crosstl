@@ -11,6 +11,7 @@ from .hub_types import INT32, call_name, type_from_node
 from .memory_places import (
     INDEX,
     MEMBER,
+    NULL,
     Choice,
     Element,
     Scaled,
@@ -21,6 +22,7 @@ from .memory_places import (
     literal_int,
 )
 from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
+from .memory_views import spelling
 from .rewrite import SKIPPED_FIELDS, is_pure
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
@@ -123,7 +125,7 @@ class InstanceWriter(ViewWriter):
             buffer = A.NamedType(value_type.spelling, [value_type.element])
             layout = list(value_type.layout)
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
-        elif binding.kind != "global" and binding.root in ("", name):
+        elif binding.kind not in ("global", NULL) and binding.root in ("", name):
             declared.append(A.ParameterNode(name, value_type, qualifiers=["inout"]))
         for terms in self.instance.places[name].indices:
             slot = terms[0][1]
@@ -374,6 +376,8 @@ class InstanceWriter(ViewWriter):
             return self._element_assignments(node)
         name = node.target.name
         place = self.instance.places[name]
+        if place.space == NULL and is_pure(node.value):
+            return []
         if node.operator in ("+=", "-="):
             index = A.IdentifierNode(self.slot_names[place.indices[-1][0][1]])
             step = self.integer((("+", node.value),))
@@ -440,7 +444,27 @@ class InstanceWriter(ViewWriter):
         accessed = self.lowering.place(self.instance, node)
         if accessed is None:
             raise _PointerFormError("an index into a pointer to one value")
+        if accessed.space == NULL:
+            return self._null_value(node, accessed)
         return self.memory(accessed)
+
+    def _null_value(self, node, place):
+        """What reading ``node`` through a null pointer gives: C defines no value, so zero does as well as any."""
+        part, parent = node, self.info.parents.get(id(node))
+        while isinstance(
+            parent, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode)
+        ):
+            part, parent = parent, self.info.parents.get(id(parent))
+        written = isinstance(parent, A.AssignmentNode) and parent.target is part
+        if (
+            written
+            or isinstance(parent, A.UnaryOpNode)
+            and parent.operator in ("&", "++", "--")
+            or type_from_node(place.type) is None
+        ):
+            raise _PointerFormError("a null pointer that is used for more than reading")
+        shape = self.lowering.views.shape(place.type)
+        return _call(spelling(shape), A.LiteralNode(0, _int_type()))
 
     def _check_offset(self, terms):
         """Raise for an offset into a buffer that is no integer, or a constant that points before its start."""

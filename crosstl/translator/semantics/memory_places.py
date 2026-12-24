@@ -44,6 +44,7 @@ __all__ = [
 ]
 
 INDEX, MEMBER, SWIZZLE, VIEW = "[", ".", "~", "@"
+NULL = "null"  # The space of a pointer that is always null.
 _WORKGROUP = frozenset({"workgroup", "threadgroup", "shared", "groupshared"})
 _REFERENCE_SPACES = frozenset({"device", "threadgroup", "constant"})
 _INCREMENTS = frozenset({"++", "--"})
@@ -143,7 +144,8 @@ class Place:
     pointer variable or a lowered parameter led there.
 
     A pointer that may point into several memories has the names of them as ``members`` (``None`` stands for a null
-    pointer), ``root`` names them together, and ``which`` is the index that tells the memory, 0 for none.
+    pointer), ``root`` names them together, and ``which`` is the index that tells the memory, 0 for none. The space
+    ``null`` is what a pointer that is always null points at.
     """
 
     root: str
@@ -178,6 +180,8 @@ class Place:
 
     def advanced(self, terms):
         """This place moved by ``terms`` elements, or ``None`` where no array holds the neighbours."""
+        if self.space == NULL:
+            return self
         if self.path and self.path[-1][0] == INDEX:
             moved = (INDEX, (*self.path[-1][1], *terms))
             return replace(self, path=(*self.path[:-1], moved))
@@ -189,6 +193,11 @@ class Place:
             other.space,
             other.shape,
         )
+
+
+def null_place(pointee):
+    """What a pointer to ``pointee`` that is always null points at."""
+    return Place("", NULL, (), pointee, True)
 
 
 def is_null_pointer(node):
