@@ -219,6 +219,9 @@ class FunctionStatementMixin:
                     semantic=getattr(member, "semantic", None),
                 )
                 flattened.array_sizes = list(getattr(member, "array_sizes", []) or [])
+                flattened.interface_location = self.overlapping_semantic_location(
+                    member
+                )
                 member_aliases[(param_name, member.name)] = alias_name
                 flattened_params.append(flattened)
 

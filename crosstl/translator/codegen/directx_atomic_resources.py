@@ -1177,6 +1177,10 @@ class DirectXAtomicResourceMixin:
                     )
                     if location_semantic is not None:
                         return location_semantic
+                    location = self.hlsl_location_attribute_index(attr)
+                    if location is not None:
+                        # A structure that no entry point takes or returns.
+                        return f"TEXCOORD{location}"
                 return self.semantic_attribute_name(attr)
         return None
 
