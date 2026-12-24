@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from ..semantics.device_addresses import DEVICE_CALL, DeviceAddressError
 
-__all__ = ["slang_device_memory_call"]
+__all__ = ["slang_device_memory_call", "slang_device_memory_type"]
 
 _ATOMIC_METHODS = {
     "atomicAdd": "add",
@@ -20,6 +20,12 @@ _ATOMIC_METHODS = {
     "atomicExchange": "exchange",
     "atomicCompSwap": "compareExchange",
 }
+
+
+def slang_device_memory_type(name):
+    """The type a read of device memory gives, or ``None`` for another function."""
+    match = DEVICE_CALL.fullmatch(str(name or ""))
+    return None if match is None or match["verb"] == "store" else match["type"]
 
 
 def slang_device_memory_call(codegen, name, arguments):

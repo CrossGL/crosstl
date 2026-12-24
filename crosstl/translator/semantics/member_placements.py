@@ -70,6 +70,7 @@ from ..codegen.hlsl_buffer_layout import (
 )
 from ..codegen.push_constant_blocks import is_push_constant
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .buffer_references import is_buffer_reference
 from .constant_buffer_layouts import TARGET_LAYOUTS
 from .constant_buffers import constant_buffer_element
 from .hub_types import iter_functions, iter_structs
@@ -114,8 +115,12 @@ class ConstantBufferArrayLayoutError(TranslationDiagnostic):
 class _Structs:
     def __init__(self, program):
         self.structs = {}
+        self.references = set()  # a member of these types holds an address
         for struct in iter_structs(program):
             name = getattr(struct, "name", None)
+            if is_buffer_reference(struct):
+                self.references.add(name)
+                continue
             if isinstance(name, str) and not getattr(struct, "is_cbuffer", False):
                 self.structs.setdefault(name, struct)
 
@@ -124,7 +129,11 @@ class _Structs:
         return [
             (
                 member.name,
-                member.member_type,
+                (
+                    A.PrimitiveType("uint64_t")
+                    if _struct_name(member.member_type) in self.references
+                    else member.member_type
+                ),
                 member_is_row_major(member),
                 member_explicit_offset(member) if placed else None,
                 member_explicit_alignment(member) if placed is True else None,

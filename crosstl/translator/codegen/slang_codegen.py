@@ -121,6 +121,7 @@ from .slang_declaration_modifiers import (
     slang_member_modifier_prefix,
 )
 from .slang_declarations import SlangDeclarationsMixin
+from .slang_device_memory import slang_device_memory_type
 from .slang_entry_bindings import SlangEntryBindings
 from .slang_expression_nodes import (
     HIT_TRIANGLE_VERTEX_POSITIONS,
@@ -1568,6 +1569,9 @@ class SlangCodeGen(
             numeric_result_type = numeric_trait_method_result_type(self, expr)
             if numeric_result_type is not None:
                 return numeric_result_type
+            device_type = slang_device_memory_type(func_name)
+            if device_type is not None:
+                return device_type
             raw_args = getattr(expr, "arguments", getattr(expr, "args", [])) or []
             specialized_func_name = generic_function_call_name(
                 self,

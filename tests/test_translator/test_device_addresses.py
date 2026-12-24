@@ -84,17 +84,40 @@ def _runtime():
     return None
 
 
-def _module(tmp_path, source, target):
-    """The SPIR-V of ``source``: through ``target``, or from glslang for ``"reference"``."""
-    path, binary = tmp_path / f"{target}.comp", tmp_path / f"{target}.spv"
+def _assembly(tmp_path, source, extension):
+    """The SPIR-V assembly glslang or slangc writes for a GLSL (``comp``) or Slang (``slang``) program."""
+    path, binary = tmp_path / f"source.{extension}", tmp_path / "source.spv"
+    path.write_text(source)
+    command = {
+        "comp": ["glslangValidator", "--target-env", "vulkan1.2"],
+        "slang": ["slangc", "-target", "spirv"],
+        "hlsl": ["dxc", "-spirv", "-T", "cs_6_6", "-fspv-target-env=vulkan1.2"],
+    }[extension]
+    subprocess.run(
+        [*command, str(path), "-Fo" if extension == "hlsl" else "-o", str(binary)],
+        check=True,
+        capture_output=True,
+    )
+    return subprocess.run(
+        ["spirv-dis", str(binary)], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _module(tmp_path, source, target, extension):
+    """The SPIR-V of ``source``: through ``target``, or from its own compiler for ``"reference"``."""
+    path, binary = tmp_path / f"{target}.{extension}", tmp_path / f"{target}.spv"
     path.write_text(source)
     if target == "reference":
-        command = ["glslangValidator", "--target-env", "vulkan1.2", str(path)]
-        subprocess.run([*command, "-o", str(binary)], check=True, capture_output=True)
-        return binary, "main"
-    code = crosstl.translate(str(path), backend=target, format_output=False)
-    assembly = code if target == "vulkan" else execution.as_spirv(target, code)
-    assert assembly, code
+        assembly = source
+        if extension != "spvasm":
+            assembly = _assembly(tmp_path, source, extension)
+    else:
+        assembly = crosstl.translate(str(path), backend=target, format_output=False)
+        if target == "opengl":
+            assembly = _assembly(tmp_path, assembly, "comp")
+        elif target == "slang":
+            assembly = execution.as_spirv(target, assembly)
+        assert assembly
     text = tmp_path / f"{target}.spvasm"
     text.write_text(assembly)
     subprocess.run(["spirv-as", str(text), "-o", str(binary)], check=True)
@@ -102,9 +125,9 @@ def _module(tmp_path, source, target):
     return binary, entry.group(1)
 
 
-def _run(tmp_path, env, source, target):
+def _run(tmp_path, env, source, target, extension="comp"):
     """The words of the three buffers after one invocation."""
-    binary, entry = _module(tmp_path, source, target)
+    binary, entry = _module(tmp_path, source, target, extension)
     floats = [float(value) for value in range(1, 13)]
     memory = struct.pack("<2f2I", 1.5, 2.5, 0, 0)
     for base in (0.0, 100.0):
@@ -152,6 +175,80 @@ def test_the_translation_reads_and_writes_what_glsl_does(tmp_path, name, target)
     source = f"{HEADER}void main() {{ {BODIES[name]} }}\n"
     expected = _run(tmp_path, env, source, "reference")
     assert _run(tmp_path, env, source, target) == expected
+    assert any(expected[2])
+
+
+SLANG_POINTERS = """
+struct Item { float3 p; uint k; float2x3 m; };
+struct Node { float2 v; Node* next; Item items[2]; float rows[6]; uint count; int least; };
+struct Addresses { Node* node; float* packed; uint* words; };
+[[vk::binding(0)]] StructuredBuffer<Addresses> addresses;
+[[vk::binding(3)]] RWStructuredBuffer<float> o;
+float sum(float* values, int count) {
+    float total = 0;
+    for (int i = 0; i < count; i++) total += values[i] * (i + 1);
+    return total;
+}
+[shader("compute")] [numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    Addresses at = addresses[0];
+    Node* node = at.node;
+    Item item = node.items[1];
+    item.k += 2;
+    node.items[0] = item;
+    float* place = &node.rows[id.x + 3];
+    *place = 9.0;
+    o[0] = sum(at.packed + 2, 4) + item.p.z;
+    o[1] = sum(place - 1, 3);
+    node.next = node;
+    node.next.v.y += 4.0;
+    InterlockedAdd(at.words[id.x + 5], 6u);
+    o[2] = node.next == node ? 1.0 : 2.0;
+    uint* word = o[0] > 3.0 ? at.words + 1 : &at.words[2];
+    *word = node.count;
+    node.next = nullptr;
+}
+"""
+HLSL_ADDRESSES = """
+struct Item { float3 p; uint k; float4x4 m; };
+[[vk::binding(0)]] StructuredBuffer<uint64_t> at;
+[[vk::binding(3)]] RWStructuredBuffer<float> o;
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    Item item = vk::RawBufferLoad<Item>(at[0] + 16, 4);
+    o[0] = mul(item.m, float4(item.p, 1.0)).y;
+    o[1] = vk::RawBufferLoad<float4>(at[1] + 16 * id.x + 4).w;
+    vk::RawBufferStore<uint64_t>(at[2] + 8, at[0] == at[1] ? 1 : 0x300000002);
+}
+"""
+
+
+def _need(*tools):
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        pytest.skip(f"not installed: {', '.join(missing)}")
+    env = _runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    return env
+
+
+@pytest.mark.parametrize("target", ["vulkan", "slang", "opengl"])
+@pytest.mark.parametrize("name", [*BODIES, "pointers", "raw"])
+def test_spirv_device_pointers_reach_the_same_memory(tmp_path, name, target):
+    tools = {"spirv-as", "spirv-dis", "glslangValidator"}
+    source, extension = {
+        "pointers": (SLANG_POINTERS, "slang"),
+        "raw": (HLSL_ADDRESSES, "hlsl"),
+    }.get(name) or (f"{HEADER}void main() {{ {BODIES[name]} }}\n", "comp")
+    if "slang" in (target, extension):
+        tools.add("slangc")
+    if extension == "hlsl":
+        tools.add("dxc")
+    env = _need(*sorted(tools))
+    assembly = _assembly(tmp_path, source, extension)
+    expected = _run(tmp_path, env, assembly, "reference", "spvasm")
+    assert _run(tmp_path, env, assembly, target, "spvasm") == expected
     assert any(expected[2])
 
 

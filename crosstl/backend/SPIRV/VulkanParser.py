@@ -16,6 +16,7 @@ from .block_arrays import SpirvBlockArrayUnsupportedError  # noqa: F401
 from .block_arrays import block_array_element  # noqa: F401
 from .block_layout_import import spirv_block_layout  # noqa: F401
 from .buffer_memory_qualifiers import storage_block_memory_qualifiers  # noqa: F401
+from .device_pointer_import import import_device_pointers, name_device_references
 from .function_structure import SpirvFunctionStructure
 from .image_formats import crossgl_image_format  # noqa: F401
 from .import_exact_lookups import builtin_variable_name  # noqa: F401
@@ -993,6 +994,9 @@ class VulkanParser(
 
     def parse_spirv_assembly_module(self, code):
         instructions = self.parse_spirv_assembly_instructions(code)
+        instructions, self.spirv_device_alignments = import_device_pointers(
+            instructions
+        )
         names = {}
         decorations = {}
         member_decorations = {}
@@ -1051,7 +1055,11 @@ class VulkanParser(
         self.spirv_geometry_module = any(
             entry_point["execution_model"] == "Geometry" for entry_point in entry_points
         )
-        self.spirv_register_struct_type_names(types, names, member_names)
+        self.spirv_register_struct_type_names(
+            types, names, member_names, member_decorations
+        )
+        name_device_references(types, constants, constant_types)
+        self.spirv_module_decorations = decorations
         self.spirv_name_struct_constants(constants, types)
         self.spirv_assign_flattened_resource_block_member_aliases(
             variables,

@@ -97,7 +97,10 @@ class DeviceAddressError(TranslationDiagnostic):
 
 @dataclass(frozen=True)
 class _Layout:
-    """How a value lies in memory: ``value`` (a scalar or vector), ``matrix``, ``array`` or ``struct``."""
+    """How a value lies in memory: ``value`` (a scalar or vector), ``matrix``, ``array``, ``struct`` or ``column``.
+
+    A ``column`` is one column of a matrix stored by rows: its lanes lie ``stride`` bytes apart.
+    """
 
     form: str
     size: int
@@ -428,7 +431,10 @@ class _Lowering(ScopedWalker):
         lanes = [_LANES.get(letter, 4) for letter in str(name)]
         if place.lanes is not None:
             lanes = [place.lanes[lane] for lane in lanes]
-        elif place.layout.form != "value" or max(lanes) >= place.layout.lanes:
+        elif (
+            place.layout.form not in ("value", "column")
+            or max(lanes) >= place.layout.lanes
+        ):
             self.refuse(
                 f"the member {name!r} of a value behind a buffer reference", node
             )
@@ -441,16 +447,33 @@ class _Lowering(ScopedWalker):
 
     def element(self, place, index, node):
         layout = place.layout
-        if layout.element is None or layout.row_major or place.lanes is not None:
+        if layout.element is None or place.lanes is not None:
             self.refuse("an element of this value behind a buffer reference", node)
+        stride, column = layout.stride, None
+        if layout.row_major:
+            # A row is stored whole, so the lanes of a column lie a row apart.
+            scalar = layout.element.element
+            text = f"{_VECTORS[scalar.kind, scalar.bits][1]}{layout.lanes}"
+            column = _Layout(
+                "column",
+                0,
+                scalar.alignment,
+                text,
+                scalar.kind,
+                layout.lanes,
+                scalar.bits,
+                scalar,
+                stride,
+            )
+            stride = scalar.size
         if isinstance(index, A.LiteralNode) and str(index.value).isdigit():
-            place.offset += int(index.value) * layout.stride
+            place.offset += int(index.value) * stride
         else:
             place.address = self.step(
-                place.address, self.value(index), layout.stride, self.scope.infer(index)
+                place.address, self.value(index), stride, self.scope.infer(index)
             )
-            place.alignment = math.gcd(place.alignment, layout.stride)
-        place.layout = layout.element
+            place.alignment = math.gcd(place.alignment, stride)
+        place.layout = column or layout.element
         return place
 
     # Reads and writes -------------------------------------------------------------------------------------
@@ -461,7 +484,8 @@ class _Lowering(ScopedWalker):
             attribute.name in ("coherent", "volatile")
             for attribute in place.block.attributes
         )
-        alignment = math.gcd(place.alignment, place.offset)
+        # An access is aligned to its largest scalar at least (VUID-StandaloneSpirv-PhysicalStorageBuffer64-06314).
+        alignment = max(math.gcd(place.alignment, place.offset), layout.bits // 8)
         arguments = [
             place.expression(),
             A.LiteralNode(alignment, A.PrimitiveType("uint")),
@@ -513,6 +537,8 @@ class _Lowering(ScopedWalker):
         name = f"{_HELPER}{verb}_{place.block.name}_{layout.text}{suffix}_{alignment}"
         if layout.row_major:
             name += "_rows"
+        elif layout.form == "column":
+            name += f"_every_{layout.stride}"
         if name in self.helpers:
             return name
         self.helpers[name] = (
@@ -561,6 +587,9 @@ class _Lowering(ScopedWalker):
         if lanes is not None:
             for index, lane in enumerate(lanes):
                 part(layout.element, lane * layout.stride, indexed(value, index))
+        elif layout.form == "column":
+            for lane in range(layout.lanes):
+                part(layout.element, lane * layout.stride, indexed(value, lane))
         elif layout.form == "struct":
             for name, member, offset in layout.members:
                 part(member, offset, A.MemberAccessNode(clone(value), name))
@@ -652,7 +681,7 @@ class _Lowering(ScopedWalker):
             if operand is not None and operand.lanes == 2:
                 return call(self.word_helper("from"), node.arguments)
             return node.arguments[0] if referred else _address(node.arguments[0])
-        if referred and name == "uvec2":
+        if referred and name in ("uvec2", "uint2"):
             return call(self.word_helper("to"), node.arguments)
         return node
 

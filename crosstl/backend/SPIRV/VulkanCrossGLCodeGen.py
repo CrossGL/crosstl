@@ -1521,7 +1521,9 @@ class VulkanToCrossGLConverter:
     def generate_struct(self, node):
         self.reserve_global_declaration_name(node.name)
         code = self.spirv_builtin_interface_struct_attribute_prefix(node)
-        code += f"    struct {node.name} {{\n"
+        attributes = self.declaration_qualifier_attribute_suffix(node).strip()
+        attributes = f"{attributes} " if attributes else ""
+        code += f"    {attributes}struct {node.name} {{\n"
         for member in node.members:
             if isinstance(member, VariableNode):
                 attributes = self.declaration_qualifier_attribute_suffix(member)

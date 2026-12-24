@@ -34,7 +34,7 @@ def chain_base_pointee(base_operand, types, variables_by_id, expression_type_ids
         else (expression_type_ids or {}).get(base_operand)
     )
     pointer_type = types.get(pointer_type_id, {})
-    if pointer_type.get("kind") != "pointer":
+    if pointer_type.get("kind") not in {"pointer", "device_reference"}:
         return None
     return pointer_type.get("type_id")
 
