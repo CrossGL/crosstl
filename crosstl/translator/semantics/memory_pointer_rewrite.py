@@ -7,7 +7,8 @@ from dataclasses import replace
 
 from .. import ast as A
 from .hub_types import INT32, call_name, type_from_node
-from .memory_places import INDEX, MEMBER, Choice, Slot, Step
+from .memory_places import INDEX, MEMBER, Choice, Scaled, Slot, Step
+from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
 from .rewrite import SKIPPED_FIELDS
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
@@ -15,10 +16,6 @@ __all__ = ["InstanceWriter", "_PointerFormError"]
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
 # Built-in functions whose pointer arguments C kernels pass on, and CrossGL writes as the variables they change.
 _WRITING_BUILTINS = frozenset({"modf", "frexp", "sincos", "fract", "remquo"})
-
-
-class _PointerFormError(Exception):
-    """A use of a pointer that has no form as memory and indices."""
 
 
 def _int_type():
@@ -29,11 +26,12 @@ def _call(name, argument):
     return A.FunctionCallNode(A.IdentifierNode(name), [argument])
 
 
-class InstanceWriter:
+class InstanceWriter(ViewWriter):
     """Writes one function instance; ``names`` are the names the program uses."""
 
     def __init__(self, lowering, instance, names):
         self.lowering, self.instance, self.info = lowering, instance, instance.info
+        self.names = names
         self.slot_names, self.renames = {}, {}
         used = {*names, *self.info.declared}
         used.update(
@@ -64,9 +62,8 @@ class InstanceWriter:
             if self.lowering.is_zero(slot):
                 continue
             if slot is not slots[-1]:
-                self.slot_names[slot] = self._unique(
-                    f"{name}_index{slot.position}", used
-                )
+                part = "byte" if place.viewed else f"index{slot.position}"
+                self.slot_names[slot] = self._unique(f"{name}_{part}", used)
             elif keeps_name or name in roots or name not in self.info.pointers:
                 self.slot_names[slot] = self._unique(f"{name}_offset", used)
             else:
@@ -77,9 +74,14 @@ class InstanceWriter:
     def function(self):
         """The instance's function; the original one when nothing in it changes."""
         info, instance = self.info, self.instance
-        if not (instance.places or instance.calls or instance.dropped or self.renames):
-            if instance.name == info.function.name:
-                return info.function
+        changes = instance.places or instance.calls or instance.dropped or self.renames
+        changes = changes or any(
+            isinstance(node, A.UnaryOpNode) and node.operator == "*"
+            for node in info.nodes
+        )
+        changes = changes or self.lowering.viewed or info.reinterprets
+        if not changes and instance.name == info.function.name:
+            return info.function
         written = copy.copy(info.function)
         written.annotations = dict(info.function.annotations or {})
         written.name = instance.name
@@ -128,7 +130,7 @@ class InstanceWriter:
             elif kind == MEMBER:
                 expression = A.MemberAccessNode(expression, value)
             else:
-                expression = A.SwizzleNode(expression, value)
+                expression = A.MemberAccessNode(expression, value)
         return expression
 
     def _subscript(self, terms):
@@ -162,6 +164,11 @@ class InstanceWriter:
         if isinstance(term, Step):
             index = A.IdentifierNode(self.slot_names[term.slot])
             return A.UnaryOpNode(term.node.operator, index, term.node.is_postfix)
+        if isinstance(term, Scaled):
+            value, factor = self.integer(term.terms), A.LiteralNode(
+                term.factor, _int_type()
+            )
+            return value if term.factor == 1 else A.BinaryOpNode(value, "*", factor)
         if isinstance(term, Choice):
             sides = [self.integer(side) for side in (term.when_true, term.when_false)]
             return A.TernaryOpNode(self.node(term.condition), *sides)
@@ -182,6 +189,9 @@ class InstanceWriter:
 
     def node(self, node):
         """``node`` with its pointers written as indices, as a new node."""
+        viewed = self.viewed_place(node)
+        if viewed is not None:
+            return self.load(viewed)
         writer = getattr(self, f"_write_{type(node).__name__}", None)
         written = writer(node) if writer is not None else None
         return self._copied(node) if written is None else written
@@ -238,6 +248,15 @@ class InstanceWriter:
         """The statements that define a pointer's indices in place of ``node``, or ``None`` for another node."""
         if isinstance(node, A.VariableNode) and node.name in self.info.pointers:
             return self._declarations(node)
+        stored = self.stored(node)
+        if stored is not None:
+            return stored
+        if isinstance(node, A.ForNode) and isinstance(node.init, A.ASTNode):
+            declared = self._statements(node.init)
+            if declared is not None and len(declared) > 1:
+                loop = copy.copy(node)
+                loop.init = None
+                return [A.BlockNode([*declared, self.node(loop)])]
         assignment = node
         if isinstance(node, A.ExpressionStatementNode):
             assignment = node.expression
@@ -283,7 +302,7 @@ class InstanceWriter:
         for ((_, slot),), terms in zip(place.indices, value.indices):
             if slot not in self.slot_names or terms == (("+", slot),):
                 continue
-            if changed & {term for _, term in terms if isinstance(term, Slot)}:
+            if changed & slots_in(terms):
                 raise _PointerFormError(name)
             changed.add(slot)
             index = A.IdentifierNode(self.slot_names[slot])
@@ -309,9 +328,37 @@ class InstanceWriter:
 
     def _accessed(self, node, pointer):
         place = self.lowering.pointer(self.instance, pointer)
-        if place is None or not place.derived:
+        # ``*buffer`` and ``*(buffer + n)`` need an index even where the buffer keeps its own name.
+        indexed = isinstance(node, A.ArrayAccessNode) and isinstance(
+            pointer, A.IdentifierNode
+        )
+        if place is None or (indexed and not place.derived):
             return None
+        if not place.derived:
+            self._check_offset(place.indices[-1])
+            unary = isinstance(node, A.UnaryOpNode)
+            if (unary, place.space, self.lowering.target) == (True, "global", "wgsl"):
+                return None  # The generator writes these as elements itself.
         return self.memory(self.lowering.place(self.instance, node))
+
+    def _check_offset(self, terms):
+        """Raise for an offset into a buffer that is no integer, or a constant that points before its start."""
+        total = 0
+        for sign, term in terms:
+            negated = isinstance(term, A.UnaryOpNode) and term.operator == "-"
+            value = getattr(term.operand if negated else term, "value", None)
+            place = isinstance(term, A.ASTNode) and self.lowering.place(
+                self.instance, term
+            )
+            held = place and type_from_node(place.type)
+            if isinstance(value, float) or (held and held.kind not in "iu"):
+                raise _PointerFormError("an offset that is no integer")
+            if total is not None and isinstance(value, int):
+                total += value if (sign == "+") != negated else -value
+            else:
+                total = None
+        if total is not None and total < 0:
+            raise _PointerFormError("an offset before the buffer")
 
     def _write_ArrayAccessNode(self, node):
         return self._accessed(node, node.array_expr)
@@ -337,6 +384,8 @@ class InstanceWriter:
         ]
         if None in sides or not any(side.derived for side in sides):
             return None
+        if sides[0].viewed and sides[0].same_memory(sides[1]):
+            return self.compared(node.operator, *sides)
         if not sides[0].same_memory(sides[1]) or len(sides[0].indices) != 1:
             raise _PointerFormError("a comparison of pointers into two memories")
         left, right = (self.integer(side.indices[0]) for side in sides)
@@ -344,8 +393,9 @@ class InstanceWriter:
 
     def _write_FunctionCallNode(self, node):
         target = self.instance.calls.get(id(node))
+        self.check_arguments(node)
         if target is None:
-            return self._builtin_call(node)
+            return self.length(node) or self.atomic(node) or self._builtin_call(node)
         callee, places = target
         arguments = []
         for index, argument in enumerate(node.arguments):
@@ -381,6 +431,8 @@ class InstanceWriter:
         if not (name.lower().startswith("atomic") or name in _WRITING_BUILTINS):
             return None
         places = [self.lowering.pointer(self.instance, a) for a in node.arguments]
+        if any(place is not None and place.viewed for place in places):
+            raise _PointerFormError(name)
         written = copy.copy(node)
         written.annotations = dict(node.annotations or {})
         written.arguments = written.args = [

@@ -1,0 +1,2 @@
+Metal output keeps a pointer cast to a structure, a union or a matrix, as in `(device const Block*)(bytes + offset)`, when it can compute the structure's layout. It used to refuse the program, which stopped most of ggml's Metal kernels (#5474).
+A `uchar`, `char`, `ushort` or `short` array or scalar whose address a cast or a pointer uses keeps that type. Metal output declared it as `uint` or `int`, so reads through the pointer gave wrong values.
