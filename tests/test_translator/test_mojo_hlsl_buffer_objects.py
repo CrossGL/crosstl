@@ -266,3 +266,36 @@ shader main {
 """)
     with pytest.raises(MojoRefusal, match="queries the size of this"):
         crosstl.translate(str(path), backend="mojo", format_output=False)
+
+
+METAL_VECTOR3_BUFFERS = """
+#include <metal_stdlib>
+using namespace metal;
+struct Body { float3 position; float mass; int id; };
+kernel void run(device float3* forces [[buffer(0)]], device Body* bodies [[buffer(1)]],
+                device packed_float3* packed [[buffer(2)]], uint3 id [[thread_position_in_grid]]) {
+    forces[id.x] = bodies[id.x].position * bodies[id.x].mass;
+}
+"""
+
+
+def test_metal_buffers_of_three_component_vectors_keep_their_layout(tmp_path):
+    # MSL places float3 elements 16 bytes apart and Body.mass at byte 16, where Mojo's SIMD[float32, 4] members put them.
+    path = tmp_path / "kernel.metal"
+    path.write_text(
+        METAL_VECTOR3_BUFFERS.replace(
+            "device packed_float3* packed [[buffer(2)]], ", ""
+        )
+    )
+    code = crosstl.translate(str(path), backend="mojo", format_output=False)
+    assert (
+        "def run(forces: UnsafePointer[SIMD[DType.float32, 4], MutAnyOrigin], "
+        "bodies: UnsafePointer[Body, MutAnyOrigin]) -> None:"
+    ) in code
+
+
+def test_metal_buffers_of_packed_vectors_are_refused(tmp_path):
+    path = tmp_path / "kernel.metal"
+    path.write_text(METAL_VECTOR3_BUFFERS)
+    with pytest.raises(MojoRefusal, match="packed"):
+        crosstl.translate(str(path), backend="mojo", format_output=False)

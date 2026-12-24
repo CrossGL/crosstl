@@ -724,7 +724,15 @@ Without either, the Metal host chooses the size at dispatch time, so the
 generated kernel leaves it to the target's host: HLSL reads the
 ``CROSSGL_WORKGROUP_SIZE_{X,Y,Z}`` macros the host defines when it compiles the
 shader, GLSL reads specialization ids or the same macros, and SPIR-V reads three
-specialization constants. The parameter then observes the size the host sets,
+specialization constants. rust-gpu takes the size as literals, so in Rust output
+the kernel is a macro that the crate sizes with a ``crossgl_workgroup_size!``
+macro of its own, defined above the generated code::
+
+    macro_rules! crossgl_workgroup_size {
+        ($entry:ident) => { $entry!(8, 8, 1); };
+    }
+
+The parameter then observes the size the host sets,
 as it does on Metal, and the artifact records no ``execution`` size. An HLSL
 file or SPIR-V module that holds several such kernels needs no shared size
 either, because each pipeline the host builds from it sets its own kernel's

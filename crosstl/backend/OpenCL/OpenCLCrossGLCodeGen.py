@@ -51,6 +51,7 @@ from .vector_components import (  # noqa: F401 - re-exported diagnostic
     OpenCLVectorComponentMixin,
     OpenCLVectorComponentUnsupportedError,
 )
+from .vector_memory import OpenCLVectorMemoryMixin
 from .work_items import format_work_item_query
 
 _DYNAMIC_LOCAL_MEMORY_FALLBACK_SIZE = 1024
@@ -198,6 +199,7 @@ class OpenCLToCrossGLConverter(
     OpenCLPointerResultMixin,
     OpenCLLibraryHelperMixin,
     OpenCLCompareExchangeMixin,
+    OpenCLVectorMemoryMixin,
     HipToCrossGLConverter,
 ):
     """Serialize OpenCL backend AST nodes into CrossGL source."""
@@ -481,6 +483,7 @@ class OpenCLToCrossGLConverter(
         self.opencl_sampler_states = {}
         self.reset_opencl_pointer_results()
         self.reset_opencl_compare_exchanges()
+        self.reset_opencl_vector_memory()
         text = super().generate(ast_node)
         helpers = self.opencl_pointer_result_helper_text()
         if helpers:
@@ -1144,6 +1147,10 @@ class OpenCLToCrossGLConverter(
             library_call = format_opencl_library_call(self, func_name, raw_args)
             if library_call is not None:
                 return library_call
+            vector_load = self.format_opencl_vector_load(func_name, raw_args)
+            if vector_load is not None:
+                return vector_load
+            self.refuse_opencl_vector_store_value(func_name)
             helper_call = self.format_opencl_helper_call(func_name, raw_args)
             if helper_call is not None:
                 return helper_call
@@ -1601,6 +1608,8 @@ class OpenCLToCrossGLConverter(
 
     def expression_declared_type(self, expression):
         declared = super().expression_declared_type(expression)
+        if declared is None and isinstance(expression, FunctionCallNode):
+            return self.opencl_vector_load_type(expression)
         if declared is not None or not isinstance(expression, BinaryOpNode):
             return declared
         if expression.op not in {"+", "-", "*", "/", "%"}:
@@ -1635,6 +1644,8 @@ class OpenCLToCrossGLConverter(
             # A printf statement discards the result CrossGL's printf does not have.
             self.opencl_printf_statements.add(id(stmt))
         if self.emit_opencl_compare_exchanges(stmt):
+            return
+        if self.emit_opencl_vector_store(stmt):
             return
         if self.is_opencl_prefetch_call(stmt):
             for arg in stmt.args:

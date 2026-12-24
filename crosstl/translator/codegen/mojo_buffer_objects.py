@@ -104,6 +104,8 @@ _NO_COUNTERS = "structured-buffer counters are not available in Mojo, whose kern
 _NO_BYTE_ADDRESS_ATOMICS = "byte-address atomics are not lowered for Mojo"
 # @buffer_layout values and the rule names of structured_layouts.
 _LAYOUT_RULES = {"hlsl_structured": "hlsl", "std430": "std430", "metal": "metal"}
+# The layout of a buffer without the attribute (docs/source/adr/0005-default-buffer-layout.md).
+_DEFAULT_LAYOUT = "std430"
 # Mojo's natural layout of scalars, SIMD vectors, structures and arrays is the MSL rule set of structured_layouts.
 _MOJO_LAYOUT_RULES = "metal"
 _SKIPPED_ATTRIBUTES = frozenset({"parent", "annotations", "source_location"})
@@ -170,7 +172,12 @@ def _declared_layout(node):
 
 
 def _element_type_node(node):
-    type_node = getattr(node, "var_type", None) or getattr(node, "vtype", None)
+    """The element type of the structured buffer a variable or a parameter declares."""
+    type_node = (
+        getattr(node, "var_type", None)
+        or getattr(node, "param_type", None)
+        or getattr(node, "vtype", None)
+    )
     if isinstance(type_node, NamedType) and len(type_node.generic_args) == 1:
         return type_node.generic_args[0]
     return None
@@ -236,16 +243,14 @@ class MojoBufferObjectMixin:
 
     def check_mojo_buffer_element_layout(self, node, buffer_type, element_type):
         """Refuse a buffer whose declared element layout Mojo's natural layout does not reproduce."""
-        layout = _declared_layout(node)
-        if layout is None:
-            return
+        layout = _declared_layout(node) or _DEFAULT_LAYOUT
         name = getattr(node, "name", None)
         rules = _LAYOUT_RULES.get(layout)
         if rules is None:
             raise MojoRefusal(
                 f"Mojo kernel argument {name}: buffer layout {layout} of {buffer_type} has no Mojo counterpart"
             )
-        if self.mojo_buffer_element_has_unmodelled_layout(element_type):
+        if self.mojo_buffer_element_has_unmodelled_layout(element_type, rules):
             raise MojoRefusal(
                 f"Mojo kernel argument {name}: the {layout} layout of a {buffer_type} element holding a matrix "
                 f"or a packed vector ({element_type}) is not Mojo's"
@@ -271,14 +276,17 @@ class MojoBufferObjectMixin:
                 "vector takes 16 bytes and a vector is aligned to its size)"
             )
 
-    def mojo_buffer_element_has_unmodelled_layout(self, type_name, seen=None):
-        """Whether ``type_name`` holds a matrix or an MSL packed vector."""
+    def mojo_buffer_element_has_unmodelled_layout(self, type_name, rules, seen=None):
+        """Whether ``type_name`` holds an MSL packed vector or a matrix that ``rules`` do not store by column.
+
+        std430 and MSL store a matrix as an array of its columns, as the matrix structures of the Mojo output do.
+        """
         type_name = self.type_name(type_name)
         if type_name in MOJO_MATRIX_TYPES:
-            return True
+            return rules == "hlsl"
         if self.is_array_type_name(type_name):
             return self.mojo_buffer_element_has_unmodelled_layout(
-                self.parse_array_type_name(type_name)[0], seen
+                self.parse_array_type_name(type_name)[0], rules, seen
             )
         struct_name, fields = self.struct_type_name_and_fields(type_name)
         if struct_name is None:
@@ -294,7 +302,7 @@ class MojoBufferObjectMixin:
         ):
             return True
         return any(
-            self.mojo_buffer_element_has_unmodelled_layout(field_type, seen)
+            self.mojo_buffer_element_has_unmodelled_layout(field_type, rules, seen)
             for field_type in fields.values()
         )
 
@@ -562,10 +570,10 @@ class MojoBufferObjectMixin:
         return f"({generated}).cast[DType.uint32]()"
 
     def generate_mojo_buffer_object_dimensions(self, name, buffer_type, args):
-        if len(args) != 2:
+        if len(args) > 2:
             raise MojoRefusal(
-                f"Unsupported buffer_dimensions of {buffer_type} {name} for Mojo codegen; expected one count "
-                f"output, got {len(args) - 1}"
+                f"Unsupported buffer_dimensions of {buffer_type} {name} for Mojo codegen; expected at most one "
+                f"count output, got {len(args) - 1}"
             )
         length = self.mojo_buffer_length_argument(name)
         if length is None:
@@ -573,6 +581,8 @@ class MojoBufferObjectMixin:
                 f"Unsupported buffer_dimensions of {buffer_type} {name} for Mojo codegen; the buffer has no "
                 "size argument"
             )
+        if len(args) == 1:
+            return length
         target = args[1]
         target_type = self.type_name(self.expression_result_type(target))
         if target_type is None or not self.is_scalar_integer_type(target_type):

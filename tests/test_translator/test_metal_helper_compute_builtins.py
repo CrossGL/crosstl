@@ -251,9 +251,12 @@ def test_cooperative_block_size_in_a_device_function(tmp_path):
     assert result == expected
 
 
-@pytest.mark.parametrize("target", ["slang", "wgsl", "rust"])
+@pytest.mark.parametrize("target", ["slang", "rust"])
 def test_other_targets_keep_their_own_handling(target):
-    """Leave the workgroup-size reads to these targets' generators."""
+    """Leave the workgroup-size reads to these targets' generators.
+
+    WGSL's case is in ``test_wgsl_helper_subgroup_builtins.py``.
+    """
     program = Parser(Lexer(WORKGROUP_SIZE).get_tokens()).parse()
     pass_builtin_inputs(program, target)
     helper = next(f for f in program.functions if f.name == "flat_id")

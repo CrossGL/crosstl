@@ -3,6 +3,7 @@
 from ..ast import LiteralNode, UnaryOpNode
 from ..float_limit_constants import float_limit_constant
 from ..refusals import MojoRefusal
+from .mojo_builtin_reads import refuse_mojo_unmapped_builtin
 from .mojo_integer_promotion import (
     C_PROMOTING_BINARY_OPERATORS,
     promoted_operand,
@@ -32,6 +33,7 @@ class MojoExpressionNodeMixin:
         mapped_reference = self.map_enum_variant_reference(expr, target_type)
         if mapped_reference != expr:
             return mapped_reference
+        refuse_mojo_unmapped_builtin(expr, self.variable_types)
         return self.mojo_identifier(expr)
 
     def generate_mojo_variable_expression(
@@ -51,6 +53,7 @@ class MojoExpressionNodeMixin:
             builtin = self.mojo_builtin_placeholder_expression(expr.name)
             if builtin is not None:
                 return builtin
+            refuse_mojo_unmapped_builtin(expr.name, self.variable_types)
             return self.mojo_identifier(expr.name)
         elif hasattr(expr, "name"):
             if expr.name in self.expression_identifier_replacements:
@@ -64,6 +67,7 @@ class MojoExpressionNodeMixin:
             builtin = self.mojo_builtin_placeholder_expression(expr.name)
             if builtin is not None:
                 return builtin
+            refuse_mojo_unmapped_builtin(expr.name, self.variable_types)
             return self.mojo_identifier(expr.name)
         else:
             return str(expr)
@@ -214,4 +218,5 @@ class MojoExpressionNodeMixin:
         mapped_reference = self.map_enum_variant_reference(name, target_type)
         if mapped_reference != name:
             return mapped_reference
+        refuse_mojo_unmapped_builtin(name, self.variable_types)
         return self.mojo_identifier(name)

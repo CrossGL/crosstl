@@ -243,11 +243,18 @@ def test_slang_reads_a_fixed_workgroup_size_through_its_intrinsic(tmp_path):
     assert "uint3(WorkgroupSize())" in code and "gl_WorkGroupSize" not in code
 
 
-def test_slang_refuses_the_workgroup_size_in_a_helper(tmp_path):
-    with pytest.raises(Exception, match="gl_WorkGroupSize: lowered to WorkgroupSize"):
-        _translate(
-            tmp_path, _source("local_size_x = 64", template=HELPER_READ), "slang"
-        )
+def test_slang_reads_the_workgroup_size_in_a_helper(tmp_path):
+    code = _translate(
+        tmp_path, _source("local_size_x = 64", template=HELPER_READ), "slang"
+    )
+    helper = code[: code.index("[numthreads(64, 1, 1)]")]
+    assert "uint3(WorkgroupSize())" in helper and "gl_WorkGroupSize" not in code
+    slangc = _slangc()
+    if slangc:
+        shader = tmp_path / "out.slang"
+        shader.write_text(code)
+        output = str(tmp_path / "out.spv")
+        _run([slangc, str(shader), "-target", "spirv", "-entry", "main", "-o", output])
 
 
 def test_hlsl_refuses_a_specialized_size(tmp_path):
