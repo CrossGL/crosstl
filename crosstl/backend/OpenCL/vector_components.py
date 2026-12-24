@@ -52,7 +52,6 @@ _CROSSGL_ARRAY_VECTOR = re.compile(r"array<(?P<scalar>\w+),\s*(?P<lanes>8|16)>")
 _CROSSGL_SCALARS = frozenset(
     {"bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f16", "f32", "f64"}
 )
-_VLOAD = re.compile(r"vload(?:a_)?(?:_half)?(?P<lanes>2|3|4|8|16)")
 # OpenCL C built-ins whose result is the scalar type of their (vector) argument.
 _SCALAR_RESULT_FUNCTIONS = frozenset(
     {"dot", "length", "distance", "fast_length", "fast_distance", "any", "all"}
@@ -270,17 +269,6 @@ class OpenCLVectorComponentMixin:
             return self.convert_hip_type_to_crossgl(
                 conversion.group("type") + (conversion.group("lanes") or "")
             )
-        vload = _VLOAD.fullmatch(name)
-        if vload is not None and len(args) == 2:
-            pointee = self.opencl_pointee_type(args[1])
-            scalar = self.opencl_crossgl_scalar(
-                self.convert_hip_type_to_crossgl(self.strip_type_qualifiers(pointee))
-                if pointee
-                else None
-            )
-            if name.startswith(("vload_half", "vloada_half")):
-                scalar = "f32"
-            return self.opencl_vector_type_of(scalar, int(vload.group("lanes")))
         declared = self.expression_declared_type(call)
         if declared:
             return self.convert_hip_type_to_crossgl(
