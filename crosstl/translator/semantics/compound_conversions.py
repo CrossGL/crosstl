@@ -109,6 +109,8 @@ class _CompoundConversions(ScopedWalker):
             node.operator in _OPERATORS or node.operator in _BIT_OPERATORS
         ):
             self.assignment(node)
+        elif isinstance(node, A.ExpressionStatementNode):
+            self.step(node)
         elif self.before and isinstance(getattr(node, "statements", None), list):
             statements = []
             for statement in node.statements:
@@ -117,6 +119,24 @@ class _CompoundConversions(ScopedWalker):
                     statements += self.before.pop(id(held), (None, None, []))[2]
                 statements.append(statement)
             node.statements[:] = statements
+
+    def step(self, statement):
+        """Write the statement ``x[j++]++`` on a narrow integer as ``x[j++] += 1``, whose index can be moved."""
+        node = statement.expression
+        if not isinstance(node, A.UnaryOpNode) or node.operator not in ("++", "--"):
+            return
+        stored = self.scope.infer(node.operand)
+        if stored is None or is_pure(node.operand, self.pure):
+            return
+        if self.is_rewritten(node.operand, stored):
+            one = A.LiteralNode(1, A.PrimitiveType("int"))
+            statement.expression = A.AssignmentNode(
+                node.operand,
+                one,
+                f"{node.operator[0]}=",
+                source_location=getattr(node, "source_location", None),
+            )
+            self.assignment(statement.expression)
 
     def assignment(self, node):
         stored, value = self.scope.infer(node.target), self.scope.infer(node.value)
