@@ -245,6 +245,11 @@ class ViewWords:
     def alignment(self, shape):
         return _layout(shape, self.rules)[1]
 
+    def is_narrow(self, value_type):
+        """Whether ``value_type`` is an 8- or 16-bit scalar or a vector of them."""
+        shape = self.shape(value_type)
+        return lanes_of(shape) is not None and _scalar_of(shape)[1] in (8, 16)
+
     def reads_words(self, element, pointee):
         """Whether GLSL output writes the view of ``element``s as ``pointee`` itself.
 
@@ -440,7 +445,7 @@ class ViewWords:
     def functions(self):
         """The parsed helper functions, each with the root it reads."""
         return [
-            (self.owners.get(key[0], key[0]), _parse_helpers([text])[0])
+            (self.owners.get(key[0]) or key[0], _parse_helpers([text])[0])
             for key, (_name, text) in self.helpers.items()
         ]
 

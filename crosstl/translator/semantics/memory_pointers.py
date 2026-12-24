@@ -755,6 +755,8 @@ class PointerLowering:
         element = self.elements.get(self._memory_key(instance, place))
         if place.space == "global" and place.root in self.tables:
             self.beyond_words = True
+        if place.space == "local" and self.views.is_narrow(pointee):
+            self.beyond_words = True
         if element is not None and (
             # GLSL output takes a pointer that names no address space as one to private memory.
             not getattr(node.target_type, "address_space", None)
