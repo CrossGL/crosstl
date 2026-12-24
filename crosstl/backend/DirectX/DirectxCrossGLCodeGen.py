@@ -19,6 +19,7 @@ from ..common_ast import (
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
 from .converted_out_arguments import HLSLConvertedOutArgumentMixin
+from .aggregate_cast_import import HLSLAggregateCastMixin
 from .crossgl_codegen.call_expressions import CallExpressionMixin
 from .crossgl_codegen.control_flow import ControlFlowMixin
 from .crossgl_codegen.function_statements import FunctionStatementMixin
@@ -118,6 +119,7 @@ class HLSLToCrossGLConverter(
     HLSLIntrinsicArgumentMixin,
     HLSLThinMatrixMixin,
     HLSLConvertedOutArgumentMixin,
+    HLSLAggregateCastMixin,
     ImportRefusalMixin,
     HLSLPreciseArithmeticMixin,
     HLSLUnormStoreRoundingMixin,
@@ -1106,6 +1108,9 @@ class HLSLToCrossGLConverter(
                 return self.matrix_conversion_expression(
                     matrix_shape, expr.expression, is_main
                 )
+            aggregate = self.aggregate_cast_expression(expr, is_main)
+            if aggregate is not None:
+                return aggregate
             if (
                 expr.expression == 0
                 and not isinstance(expr.expression, bool)

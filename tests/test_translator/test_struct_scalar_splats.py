@@ -243,7 +243,7 @@ def test_non_zero_cast_sets_every_hlsl_member(tmp_path):
 
     assert "output.Pos = float4(1, 1, 1, 1);" in hlsl
     assert "output.Normal = float3(1, 1, 1);" in hlsl
-    assert "output.Id = int(1);" in hlsl
+    assert "output.Id = 1;" in hlsl
     _validate_hlsl(tmp_path, hlsl, "vs_6_0", "VSMain")
 
 
