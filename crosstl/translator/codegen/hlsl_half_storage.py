@@ -14,7 +14,6 @@ from ..ast import (
     VariableNode,
 )
 from ..resource_storage import BINARY16_STORAGE, resource_storage_header
-from ..semantics.hub_types import is_pure_callee
 from .union_layout import UnionLayoutCollector
 
 
@@ -392,20 +391,9 @@ class HLSLHalfStorage:
         return store if statement_context else self.convert(logical, f"({store})")
 
     def has_side_effects(self, expression):
-        g = self.generator
-        for node in g.walk_ast(expression):
-            if isinstance(node, AssignmentNode) or (
-                isinstance(node, UnaryOpNode) and node.op in {"++", "--"}
-            ):
-                return True
-            if isinstance(node, FunctionCallNode):
-                name = g.expression_name(node.function)
-                if (
-                    name == "buffer_load" or is_pure_callee(str(name))
-                ) and not g.hlsl_function_name_is_shadowed(name):
-                    continue
-                return True
-        return False
+        return self.generator.hlsl_expression_has_observable_side_effects(
+            expression, allow_numeric_constructors=True, allow_buffer_loads=True
+        )
 
     def register_resource(self, name, logical_resource, *, array=False):
         g = self.generator
