@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from tests.test_translator.test_cuda_hip_matrix_helpers import run_on_host
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
 
@@ -153,11 +154,24 @@ def test_matrix_buffers_keep_the_hlsl_bytes(tmp_path, target, compiler):
     assert result == pytest.approx(wanted_plain)
 
 
-@pytest.mark.parametrize("target", ["cuda", "hip", "mojo"])
-def test_other_targets_store_words(tmp_path, target):
-    code = translate(tmp_path, target)
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_cuda_and_hip_buffers_keep_the_hlsl_bytes(tmp_path, target):
+    items = [float(value) for value in range(2 * WORDS)]
+    plain = [value * 0.5 for value in range(18)]
+    result = run_on_host(
+        tmp_path,
+        translate(tmp_path, target),
+        {"items": items, "outp": [0.0] * 2 * WORDS, "plain": plain},
+    )
+    wanted_outp, wanted_plain = expected(items, plain)
+    assert result["outp"] == pytest.approx(wanted_outp, rel=1e-6, abs=1e-3)
+    assert result["plain"] == pytest.approx(wanted_plain)
+
+
+def test_mojo_stores_words(tmp_path):
+    code = translate(tmp_path, "mojo")
     # Element 1 of outp starts at word 47 and m._m00 is its word 20.
     assert "47" in code and "20" in code
-    if validators.available(target):
-        verdict = validators.validate(target, code, "compute")
+    if validators.available("mojo"):
+        verdict = validators.validate("mojo", code, "compute")
         assert verdict.accepted, verdict.log
