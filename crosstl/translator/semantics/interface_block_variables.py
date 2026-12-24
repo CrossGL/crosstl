@@ -30,7 +30,6 @@ __all__ = ["split_interface_blocks"]
 _BLOCK = "glsl_interface_block"
 _INSTANCE = "glsl_interface_instance"
 _ARRAY = "glsl_interface_array"
-_DIRECTIONS = {"in": "in", "out": "out", "input": "in", "output": "out"}
 
 
 def _attributes(node, name):
@@ -60,8 +59,7 @@ def _variable_type(struct, member):
 def _variables(struct, name_of):
     """``{member name: variable}`` for the members of the block ``struct``."""
     qualifiers = [
-        _DIRECTIONS.get(name.lower(), name.lower())
-        for name in map(attribute_text, _arguments(struct, _BLOCK))
+        attribute_text(argument).lower() for argument in _arguments(struct, _BLOCK)
     ]
     location = explicit_location(struct)
     variables = {}
