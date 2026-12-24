@@ -262,6 +262,17 @@ class ProgramDeclarationMixin:
         value = self.evaluate_integer_constant_node(size, constants)
         return value if value is not None and value > 0 else None
 
+    def collect_named_constants(self, ast):
+        """Record the program's specialization constants and the values of its enumerators."""
+        self.specialization_constant_names = {
+            node.name
+            for node in getattr(ast, "global_variables", []) or []
+            if has_vk_constant_id(node)
+        }
+        self.enumerator_values = self.collect_enumerator_values(
+            ast, self.integer_constant_values
+        )
+
     def collect_enumerator_values(self, ast, constants):
         """The value of each enumerator by its qualified name ``E::A``, where the importer can work it out."""
         values = {}

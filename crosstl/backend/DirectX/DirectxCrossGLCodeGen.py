@@ -75,7 +75,6 @@ from .texel_buffers import HLSLTexelBufferMixin
 from .trigonometric_reduction import HLSLTrigonometricReductionMixin
 from .unorm_store_rounding import HLSLUnormStoreRoundingMixin
 from .value_shapes import HLSLValueShapeMixin
-from .vk_constant_ids import has_vk_constant_id
 from .work_graph_import import NODE_STAGE, crossgl_work_graph_record_attribute
 
 # Namespaced HLSL types that CrossGL keeps under the same scoped spelling.
@@ -790,14 +789,7 @@ class HLSLToCrossGLConverter(
         self.current_variable_types = {}
         self.current_resource_array_dims = {}
         self.integer_constant_values = self.collect_integer_constant_values(ast)
-        self.specialization_constant_names = {
-            node.name
-            for node in getattr(ast, "global_variables", []) or []
-            if has_vk_constant_id(node)
-        }
-        self.enumerator_values = self.collect_enumerator_values(
-            ast, self.integer_constant_values
-        )
+        self.collect_named_constants(ast)
         self.revolution_reduction_types = set()
         self.warp_trigonometric_uses = set()
         self.reset_precise_arithmetic()
