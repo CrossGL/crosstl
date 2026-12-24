@@ -11,7 +11,6 @@ from ..semantics.enum_values import (
     enum_values,
 )
 from ..semantics.rewrite import pure_user_function_names
-from .array_utils import collect_literal_int_constants
 from .ast_walk import walk_ast_values
 from .enum_utils import (
     collect_enum_type_names,
@@ -42,6 +41,7 @@ from .wgsl_helper_stages import helper_stage_names
 from .wgsl_matrix_inverse import (
     wgsl_matrix_inverse_helpers,
 )
+from .wgsl_matrix_operators import wgsl_matrix_operator_helpers
 from .wgsl_matrix_resize import (
     wgsl_matrix_resize_helpers,
 )
@@ -90,6 +90,7 @@ class WGSLProgramSectionMixin:
         self._parameter_plan_stack = []
         self._value_type_scopes = []
         self._local_mutability_scopes = []
+        self._local_constant_scopes = []
         self._resource_alias_scopes = []
         self._function_return_types = {}
         self._function_return_types_by_signature = {}
@@ -107,6 +108,8 @@ class WGSLProgramSectionMixin:
         self._generic_struct_definitions = {}
         self._generic_struct_specializations = {}
         self._generic_struct_specialized_names = {}
+        self._program_generic_parameter_names = set()
+        self._requested_generic_structs = []
         self._cbuffer_member_types = {}
         self._struct_resource_paths = {}
         self._glsl_buffer_block_struct_names = set()
@@ -125,6 +128,7 @@ class WGSLProgramSectionMixin:
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -142,7 +146,6 @@ class WGSLProgramSectionMixin:
         self._separate_texture_names = set()
         self._omitted_companion_samplers = set()
         self._explicit_binding_owners = {}
-        self._explicit_binding_register_classes = {}
         self._hlsl_register_binding_allocations = {}
         self._hlsl_register_source_owners = {}
         self._stage_output_lowerings = {}
@@ -176,7 +179,7 @@ class WGSLProgramSectionMixin:
         self._enum_type_names = collect_enum_type_names(enums)
         self._enum_variant_constants = collect_enum_variant_constants(enums)
         constants, _ = split_global_specialization_constants(ast)
-        self._constant_values = collect_literal_int_constants(constants)
+        self._constant_values = self.constant_literal_values(constants)
         self._stage_output_lowerings = self.stage_output_lowerings(
             ast, target_stage, structs
         )
@@ -493,6 +496,10 @@ class WGSLProgramSectionMixin:
                 helper_section_index + (1 if helper_functions else 0),
                 "\n\n".join(specialized_functions),
             )
+        if self._requested_generic_structs:
+            emitted_sections.insert(
+                helper_section_index, "\n\n".join(self._requested_generic_structs)
+            )
         if stage_functions:
             emitted_sections.append("\n\n".join(stage_functions))
 
@@ -507,6 +514,9 @@ class WGSLProgramSectionMixin:
         matrix_inverse_helpers = wgsl_matrix_inverse_helpers(self)
         if matrix_inverse_helpers:
             emitted_sections.append(matrix_inverse_helpers)
+        matrix_operator_helpers = wgsl_matrix_operator_helpers(self)
+        if matrix_operator_helpers:
+            emitted_sections.append(matrix_operator_helpers)
         matrix_resize_helpers = wgsl_matrix_resize_helpers(self)
         if matrix_resize_helpers:
             emitted_sections.append(matrix_resize_helpers)

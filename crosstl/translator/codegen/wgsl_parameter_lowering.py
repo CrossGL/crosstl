@@ -36,6 +36,7 @@ from ..ast import (
     AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
     ParameterNode,
     PointerType,
@@ -75,6 +76,48 @@ def lvalue_root(expr):
             expr = expr.vector_expr
         else:
             return None
+
+
+def disjoint_lvalues(first, second):
+    """Whether two l-values of one variable designate parts of it that never overlap."""
+    return any(
+        _separate_steps(*steps)
+        for steps in zip(_access_path(first), _access_path(second))
+    )
+
+
+def _access_path(expr):
+    """The members and indices from the variable of the l-value ``expr`` to the part it designates."""
+    path = []
+    while not isinstance(expr, IdentifierNode):
+        if isinstance(expr, MemberAccessNode):
+            path.append(("member", expr.member))
+            expr = expr.object_expr
+        elif isinstance(expr, SwizzleNode):
+            path.append(("member", expr.components))
+            expr = expr.vector_expr
+        else:
+            index = expr.index_expr
+            literal = isinstance(index, LiteralNode) and isinstance(index.value, int)
+            path.append(("index", index.value if literal else None))
+            expr = expr.array_expr
+    return path[::-1]
+
+
+def _separate_steps(first, second):
+    (kind, mine), (other_kind, theirs) = first, second
+    if kind != other_kind or None in (mine, theirs):
+        return False
+    if kind == "index":
+        return mine != theirs
+    for letters in ("xyzw", "rgba", "stpq"):
+        if not set(mine) - set(letters) and not set(theirs) - set(letters):
+            return not set(mine) & set(theirs)
+    return mine != theirs and not (_is_swizzle(mine) and _is_swizzle(theirs))
+
+
+def _is_swizzle(name):
+    return any(not set(name) - set(letters) for letters in ("xyzw", "rgba", "stpq"))
 
 
 def _walk(node):
@@ -134,6 +177,12 @@ class WGSLParameterLoweringMixin:
             "references": references,
             "copies": copies,
             "parameter_names": {parameter.name for parameter in parameters},
+            # An entry point's buffers are module-scope variables, so their elements are l-values.
+            "memory": {
+                parameter.name
+                for parameter in parameters
+                if entry_point and not self.is_plain_value_parameter(parameter)
+            },
         }
 
     def validate_reference_parameter(
@@ -349,7 +398,7 @@ class WGSLParameterLoweringMixin:
         return "an expression"
 
     def validate_reference_argument_aliasing(self, function, arguments):
-        """Reject two by-reference arguments rooted at one variable (WGSL 11.4)."""
+        """Reject two by-reference arguments that may designate overlapping memory (WGSL 11.4)."""
         seen = {}
         callee = getattr(function, "name", "") or "<anonymous>"
         for parameter, argument in zip(
@@ -360,10 +409,12 @@ class WGSLParameterLoweringMixin:
             root = lvalue_root(argument)
             if root is None:
                 continue
-            if root.name in seen:
+            for name, earlier in seen.get(root.name, ()):
+                if disjoint_lvalues(earlier, argument):
+                    continue
                 raise WGSLRefusal(
                     f"WGSL target cannot pass '{root.name}' to both "
-                    f"{seen[root.name]} and {parameter.name} of {callee}: "
+                    f"{name} and {parameter.name} of {callee}: "
                     "WGSL forbids aliased pointer arguments (WGSL 11.4)"
                 )
-            seen[root.name] = parameter.name
+            seen.setdefault(root.name, []).append((parameter.name, argument))

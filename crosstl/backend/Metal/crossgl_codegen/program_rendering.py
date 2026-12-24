@@ -23,10 +23,12 @@ from ..MetalParser import (
     VariableNode,
 )
 from ..portable_builtins import generate_portable_builtin_support_code
+from ..struct_packing import lower_struct_packing
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
 from ..unused_generic_definitions import (
+    STAGE_QUALIFIERS,
     raise_referenced_deferred_definitions,
     render_generic_definition,
 )
@@ -170,6 +172,10 @@ class MetalProgramRenderingMixin:
         self.metal_program_has_fragment_entry = any(
             getattr(function, "qualifier", None) == "fragment" for function in functions
         )
+        self.metal_program_has_entry_point = any(
+            getattr(function, "qualifier", None) in STAGE_QUALIFIERS
+            for function in functions
+        )
         return typedefs, functions
 
     def render_program_header(
@@ -230,6 +236,7 @@ class MetalProgramRenderingMixin:
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
         }
+        lower_struct_packing(self, ast, structs)
         self.anonymous_member_paths = {
             name: paths
             for name, struct_node in self.struct_declarations.items()
@@ -696,5 +703,7 @@ class MetalProgramRenderingMixin:
             1,
         )
         code = self.propagate_cooperative_matrix_fragment_type_contracts(code)
-        raise_referenced_deferred_definitions(self, code)
+        raise_referenced_deferred_definitions(
+            self, code, self.metal_program_has_entry_point
+        )
         return code

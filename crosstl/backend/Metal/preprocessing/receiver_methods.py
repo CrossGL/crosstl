@@ -12,6 +12,7 @@ from typing import (
     Tuple,
 )
 
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_TYPES
 from ..overload_ranking import shared_template_parameter_positions
 from ..reference_binding import argument_binds_parameter
 from .member_typedef_receivers import member_typedef_target, names_library_template
@@ -172,6 +173,8 @@ class MetalReceiverMethodMixin:
         if receiver_declaration is None:
             return False
         alias = (receiver_declaration.declared_type or "").strip()
+        if alias.removeprefix("metal::") in METAL_RUNTIME_TYPES:
+            return True
         if IDENTIFIER_RE.fullmatch(alias) is None:
             return False
         escaped = re.escape(alias)
@@ -412,9 +415,10 @@ class MetalReceiverMethodMixin:
                 or declared_type
                 for declared_type in declared_types
             ]
-        buffer_view = self._flatten_types_at(buffer_element_types, arg_open)
-        local_view = self._flatten_types_at(local_variable_types, arg_open)
-        struct_field_types = self._struct_field_types_at(
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
+        struct_field_types = self._lazy_struct_field_types_at(
             variable_types,
             structs_by_name,
             arg_open,

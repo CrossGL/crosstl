@@ -5,9 +5,11 @@ import re
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
+    BinaryOpNode,
     IdentifierNode,
     MemberAccessNode,
     NamedType,
+    UnaryOpNode,
     VectorType,
 )
 from ..refusals import WGSLRefusal
@@ -81,6 +83,26 @@ class WGSLValueTypeMixin:
         self._struct_member_identifier_names = {}
         for struct in structs:
             self.register_struct_member_identifier_metadata(struct)
+
+    def constant_literal_values(self, constants):
+        values = {}
+        for constant in constants:
+            name = getattr(constant, "name", "")
+            expression = getattr(constant, "value", None)
+            value = getattr(expression, "value", None)
+            if not name:
+                continue
+            if isinstance(expression, (BinaryOpNode, UnaryOpNode, IdentifierNode)):
+                value = (
+                    self.resolve_integer_expression(expression, values)
+                    if self.scalar_type_name(constant.const_type) in {"i32", "u32"}
+                    else None
+                )
+            try:
+                values[name] = int(value)
+            except (TypeError, ValueError):
+                continue
+        return values
 
     def collect_cbuffer_member_identifier_metadata(self, cbuffers):
         for cbuffer in cbuffers:

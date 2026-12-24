@@ -7,10 +7,10 @@ constructor is written in place rather than hoisted into a declaration.
 
 The element type and count are always spelled out. An inferred ``array(a, b, c)`` would take its element type from
 the arguments, so ``uint[2](1, 2)`` would become an ``array<i32, 2>``. An unsized constructor, ``float[](...)``,
-has as many elements as arguments (GLSL 4.60 section 4.1.9). A sized constructor whose size is an integer literal or
-a named constant may give fewer arguments than that size: the elements it leaves out are the zero value ``T()``
-(WGSL, "Zero Value Expressions"), as GLSL output writes them and as a short declared initializer is filled. One with
-more arguments than its size and an empty one are refused with :class:`WGSLAggregateInitializerError`.
+has as many elements as arguments (GLSL 4.60 section 4.1.9). A sized constructor whose size is an integer literal
+may give fewer arguments than that size: the elements it leaves out are the zero value ``T()`` (WGSL, "Zero Value
+Expressions"), as GLSL output writes them and as a short declared initializer is filled. One with more arguments than
+its size and an empty one are refused with :class:`WGSLAggregateInitializerError`.
 
 A constructor of an array of arrays, ``float[2][3](float[3](...), float[3](...))``, takes one argument per element of
 its first dimension, each an array of the remaining dimensions (GLSL 4.60 section 4.1.9, "Arrays"), so it is written
@@ -172,24 +172,28 @@ def wgsl_array_constructor(codegen, node):
             f"WGSL target does not support the empty array constructor {function_name}"
         )
     element = codegen.type_name_string(element_type)
+    padding = 0
+    expected = (
+        int(size)
+        if size.isdigit()
+        else codegen.resolve_integer_expression(IdentifierNode(size))
+    )
     if not size:
-        expected = len(arguments)
-    elif size.isdigit():
-        expected = int(size)
+        size = str(len(arguments))
+    elif expected is not None:
+        if len(arguments) > expected:
+            array_type = f"array<{element}, {expected}>"
+            raise _aggregate_error(
+                f"WGSL array constructor {function_name} for '{array_type}' "
+                f"expects at most {expected} elements, got {len(arguments)}",
+                expected_type=array_type,
+                element_count=len(arguments),
+                expected_element_count=expected,
+            )
+        padding = expected - len(arguments)
+        size = str(expected) if size.isdigit() else codegen.identifier_name(size)
     else:
-        # ``None`` for a size without a known value, such as a specialization constant; it is not counted.
-        expected = codegen.resolve_integer_expression(IdentifierNode(size))
-    if expected is not None and len(arguments) > expected:
-        array_type = f"array<{element}, {expected}>"
-        raise _aggregate_error(
-            f"WGSL array constructor {function_name} for '{array_type}' "
-            f"expects at most {expected} elements, got {len(arguments)}",
-            expected_type=array_type,
-            element_count=len(arguments),
-            expected_element_count=expected,
-        )
-    padding = 0 if expected is None else expected - len(arguments)
-    size = codegen.identifier_name(size) if size and not size.isdigit() else expected
+        size = codegen.identifier_name(size)
     values = [
         wgsl_array_element(codegen, argument, element_type) for argument in arguments
     ]

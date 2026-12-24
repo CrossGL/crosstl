@@ -12,6 +12,7 @@ from ..ast import (
 )
 from ..refusals import RustRefusal
 from .assignment_values import is_reevaluable_place
+from .rust_narrow_integers import promoted_operand_type
 
 
 class RustOperatorMixin:
@@ -36,6 +37,11 @@ class RustOperatorMixin:
             right = self.generate_condition_expression(right_expr)
             return f"({left} {mapped_op} {right})"
 
+        if mapped_op in {"<<", ">>"}:
+            return self.generate_shift_expression(
+                left_expr, right_expr, left_type, mapped_op
+            )
+
         vector_comparison = self.generate_vector_comparison_expression(
             left_expr, right_expr, left_type, right_type, mapped_op
         )
@@ -53,6 +59,12 @@ class RustOperatorMixin:
         )
         if matrix_multiply is not None:
             return matrix_multiply
+
+        componentwise_matrix = self.generate_componentwise_matrix_expression(
+            left_expr, right_expr, left_type, right_type, mapped_op
+        )
+        if componentwise_matrix is not None:
+            return componentwise_matrix
 
         matrix_vector_plan = self.binary_matrix_vector_plan(
             left_type, right_type, mapped_op, target_type
@@ -115,6 +127,20 @@ class RustOperatorMixin:
             )
 
         return f"({left} {mapped_op} {right})"
+
+    def generate_shift_expression(self, left_expr, right_expr, left_type, operator):
+        """``left`` shifted by ``right``, in the type of ``left``.
+
+        The count does not convert the value (GLSL 4.60 section 5.9, C11 6.5.7): ``int >> uint`` keeps the sign.
+        Rust and glam take a count of any integer type.
+        """
+        left = self.generate_expression(left_expr)
+        scalar = self.normalize_scalar_type(left_type)
+        if scalar is not None:
+            left = self.normalize_binary_scalar_operand(
+                left_expr, left, left_type, promoted_operand_type(scalar, operator)
+            )
+        return f"({left} {operator} {self.generate_expression(right_expr)})"
 
     def generate_scalar_mul_add_call(self, func_name, args):
         if func_name != "fma" or len(args or []) != 3:
@@ -852,6 +878,12 @@ class RustOperatorMixin:
         )
         if vector_compound_assignment is not None:
             return vector_compound_assignment
+
+        matrix_compound_assignment = self.generate_matrix_compound_assignment(
+            target_expr, value_expr, op
+        )
+        if matrix_compound_assignment is not None:
+            return matrix_compound_assignment
 
         if hasattr(node, "target") and hasattr(node, "value"):
             # New AST structure

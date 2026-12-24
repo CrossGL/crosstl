@@ -54,6 +54,7 @@ from .rust_gpu_layouts import (
     storage_buffer_rule,
 )
 from .rust_gpu_storage import PADDED_ELEMENTS
+from .rust_gpu_workgroup_size import workgroup_size_infos
 from .rust_resource_bindings import (
     PROMOTABLE_RESOURCE_KINDS,
     resource_parameters,
@@ -237,7 +238,10 @@ class RustProgramAnalysisMixin:
             if not self.can_promote_rust_entry_resource(node, type_name):
                 continue
             resources[name] = {"node": node, "type_name": type_name}
-        for name, info in builtin_input_infos(ast).items():
+        for name, info in {
+            **builtin_input_infos(ast),
+            **workgroup_size_infos(ast),
+        }.items():
             if name not in declared:
                 resources[name] = info
         for name, info in sorted(self.rust_stage_values.items()):
@@ -369,7 +373,7 @@ class RustProgramAnalysisMixin:
 
         visit(ast)
         params_by_function, self.rust_resource_capture_params = resource_parameters(
-            entry_functions, helpers, resources
+            entry_functions, helpers, resources, self.rust_entry_resources
         )
         return params_by_function
 
@@ -389,7 +393,7 @@ class RustProgramAnalysisMixin:
         ):
             return False
         if not self.is_promoted_rust_entry_resource(node) and (
-            node.name in self.rust_referenced_names
+            node.name in self.rust_free_names
         ):
             self.refuse_lowering(
                 f"resource: '{node.name}' is referenced where no rust-gpu entry-point parameter reaches"

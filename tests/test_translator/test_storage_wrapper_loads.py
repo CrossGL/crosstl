@@ -156,9 +156,10 @@ def test_storage_wrapper_value_loads_execute(tmp_path, scalar, dtype, mask, muta
     )
 
 
-@pytest.mark.parametrize("target", ("metal", "opengl", "directx"))
-@pytest.mark.parametrize("members", ("uchar a; uchar b;", "ushort a;", "uchar a[2];"))
-def test_unproven_wrapper_layouts_remain_diagnostics(tmp_path, target, members):
+_RECORD_LOAD_MEMBERS = ("uchar a; uchar b;", "ushort a;", "uchar a[2];")
+
+
+def _record_load_source(tmp_path, members):
     path = tmp_path / "source.metal"
     path.write_text(f"""#include <metal_stdlib>
 using namespace metal;
@@ -170,8 +171,27 @@ kernel void load_values(const device uchar* values [[buffer(0)]],
     results[i] = i;
 }}
 """)
+    return str(path)
+
+
+@pytest.mark.parametrize("target", ("opengl", "directx"))
+@pytest.mark.parametrize("members", _RECORD_LOAD_MEMBERS)
+def test_unproven_wrapper_layouts_remain_diagnostics(tmp_path, target, members):
+    path = _record_load_source(tmp_path, members)
+    if target == "opengl" and "[" not in members:
+        # The bytes of the record are read from the words of the buffer.
+        glsl = translate(path, backend=target, format_output=False)
+        assert "uint values[];" in glsl and "cgl_load_Wrapper_values(" in glsl
+        return
     with pytest.raises(PointerReinterpretationError):
-        translate(str(path), backend=target, format_output=False)
+        translate(path, backend=target, format_output=False)
+
+
+@pytest.mark.parametrize("members", _RECORD_LOAD_MEMBERS)
+def test_metal_keeps_record_loads_of_byte_storage(tmp_path, members):
+    path = _record_load_source(tmp_path, members)
+    metal = translate(path, backend="metal", format_output=False)
+    assert "reinterpret_cast<const device Wrapper*>(values)" in metal
 
 
 def byte_word_source(scalar):

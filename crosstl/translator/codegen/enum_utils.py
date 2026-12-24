@@ -163,6 +163,21 @@ def collect_generic_enum_specializations(nodes, definitions, type_name_string):
     )
 
 
+def add_specialized_function_enums(generator, functions):
+    """Add the generic enum instances that only the specialized ``functions`` name, such as a returned
+    ``Result<T, int>`` that is ``Result<float, int>`` in ``wrap<float>``, to the ones ``generator`` declares.
+    """
+    specializations = collect_generic_enum_specializations(
+        functions, generator.generic_enum_struct_definitions, generator.type_name_string
+    )
+    for type_text, specialization in specializations.items():
+        generator.generic_enum_specializations.setdefault(type_text, specialization)
+        generator.enum_struct_type_names.add(specialization["struct_name"])
+    generator.struct_member_types.update(
+        collect_generic_enum_specialization_member_types(generator, specializations)
+    )
+
+
 def collect_generic_parameter_names(value):
     names = {"Self"}
     visited = set()

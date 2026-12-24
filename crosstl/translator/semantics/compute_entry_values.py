@@ -3,16 +3,16 @@
 A CUDA, HIP or OpenCL kernel, and a CrossGL ``@ compute fn`` entry written in their style, takes plain values
 (``i32 n``) beside its buffers, and its host sets them for each dispatch. Compute entry points of the graphics
 targets have no such parameters: an HLSL or Slang entry parameter needs a system-value semantic, an MSL kernel
-parameter needs a ``[[buffer]]`` attribute, and a SPIR-V ``GLCompute`` entry has no user-defined inputs. The
-generators used to emit the parameter anyway, which the target compilers reject, or for SPIR-V an ``Input``
-variable the host cannot set.
+parameter needs a ``[[buffer]]`` attribute, and a SPIR-V ``GLCompute`` entry, which rust-gpu compiles a Rust entry
+to, has no user-defined inputs. The generators used to emit the parameter anyway, which the target compilers reject,
+or for SPIR-V an ``Input`` variable the host cannot set.
 
 For those targets this pass moves an entry's plain-value parameters, in order, into one constant block named
 ``<entry>_Args``, bound at the first binding its group leaves free. That is the block the OpenCL bridge lowering
 already gives CUDA and OpenCL kernels on these targets, so a host binds the same block whichever way the kernel
-arrived. A parameter the body writes becomes a local copy of the block member, since the block is read-only. A
-parameter whose name a global declaration already uses is refused with :class:`ComputeEntryValueNameError`,
-because the block member would collide with it.
+arrived. A parameter the body writes becomes a local copy of the block member, since the block is read-only. The
+members of a block are global names, so a parameter whose name a global declaration or an earlier entry's block
+already uses becomes the member ``<entry>_<name>``.
 
 Buffers, textures, samplers, workgroup variables, built-ins and parameters with attributes are left in place;
 the generators already bind them.
@@ -21,7 +21,11 @@ the generators already bind them.
 from __future__ import annotations
 
 from .. import ast as A
-from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    entry_argument_owner,
+    rename_references,
+)
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .half import _is_half_matrix
 from .hub_types import type_from_name
@@ -29,7 +33,6 @@ from .opaque_structs import _is_opaque
 from .rewrite import child_slots, get_child, set_child
 
 __all__ = [
-    "ComputeEntryValueNameError",
     "TARGETS",
     "lower_compute_entry_values",
 ]
@@ -47,16 +50,13 @@ TARGETS = frozenset(
         "spirv",
         "slang",
         "wgsl",
+        "rust",
     }
 )
 
+# Targets that number the resources of each entry on their own, so that only an entry's own bindings are taken.
+_NUMBERED_PER_ENTRY = frozenset({"rust", "slang", "wgsl"})
 _WRITING_UNARY_OPERATORS = frozenset({"++", "--", "&"})
-
-
-class ComputeEntryValueNameError(TranslationDiagnostic):
-    """A plain-value entry parameter shares its name with a global declaration its constant block would hide."""
-
-    code = CODE_PREFIX + "compute-entry-value-name"
 
 
 def _is_compute_entry(function) -> bool:
@@ -146,11 +146,16 @@ def _binding_of(node) -> tuple[int, int | None]:
     return group, binding
 
 
-def _taken_bindings(program) -> set:
+def _taken_bindings(program, functions) -> set:
+    """The bindings of the module's declarations and of the parameters of ``functions``."""
     taken = set()
-    declarations = list(getattr(program, "global_variables", None) or [])
-    declarations += list(getattr(program, "cbuffers", None) or [])
-    for function in getattr(program, "functions", None) or []:
+    declarations = [
+        declaration
+        for declarations in (program.global_variables, program.cbuffers)
+        for declaration in declarations or []
+        if entry_argument_owner(declaration) is None
+    ]
+    for function in functions:
         declarations += list(getattr(function, "parameters", None) or [])
     for declaration in declarations:
         group, binding = _binding_of(declaration)
@@ -253,20 +258,21 @@ def _int_attribute(name, value):
     return A.AttributeNode(name, [A.LiteralNode(value, A.PrimitiveType("int"))])
 
 
-def _lower_entry(program, function, values, taken, global_names, target) -> None:
-    clashes = sorted(p.name for p in values if p.name in global_names)
+def _lower_entry(program, function, values, taken, global_names) -> None:
+    used = global_names | _declared_names(function)
+    clashes = {}
+    for parameter in values:
+        if parameter.name in global_names:
+            fresh = _unique(f"{function.name}_{parameter.name}", used)
+            clashes[parameter.name] = fresh
+            parameter.name = fresh
     if clashes:
-        raise ComputeEntryValueNameError(
-            f"compute entry {function.name} passes {', '.join(clashes)} by value, but a global declaration "
-            "has the same name; its constant block member would collide with it",
-            target=target,
-        )
+        rename_references(function, clashes)
     group = _entry_group(function)
     binding = 0
     while (group, binding) in taken:
         binding += 1
     taken.add((group, binding))
-    used = global_names | _declared_names(function)
     attributes = [_int_attribute("binding", binding)]
     if group:
         attributes.insert(0, _int_attribute("group", group))
@@ -276,6 +282,7 @@ def _lower_entry(program, function, values, taken, global_names, target) -> None
         attributes=attributes,
     )
     block.is_cbuffer = True
+    block.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
     program.cbuffers.append(block)
     global_names.update({block.name, *(p.name for p in values)})
 
@@ -318,7 +325,9 @@ def lower_compute_entry_values(program, target) -> None:
             entries.append((function, values))
     if not entries:
         return
-    taken = _taken_bindings(program)
+    taken = _taken_bindings(program, getattr(program, "functions", None) or [])
     global_names = _global_names(program)
     for function, values in entries:
-        _lower_entry(program, function, values, taken, global_names, target)
+        if target in _NUMBERED_PER_ENTRY:
+            taken = _taken_bindings(program, [function])
+        _lower_entry(program, function, values, taken, global_names)

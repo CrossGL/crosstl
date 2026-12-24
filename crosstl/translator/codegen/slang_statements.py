@@ -20,6 +20,7 @@ from ..ast import (
     WhileNode,
 )
 from .for_initializers import join_for_initializer
+from .hlsl_matrix_column_writes import slang_column_increment
 from .matrix_compound_assignment import matrix_product_assignment
 from .slang_buffer_out_arguments import slang_buffer_out_argument_statement
 from .slang_workgroup_locals import slang_workgroup_local_prefix
@@ -162,6 +163,9 @@ class SlangStatementsMixin:
         elif isinstance(node, ExpressionStatementNode):
             if isinstance(node.expression, AssignmentNode):
                 return self.generate_assignment_statement(node.expression)
+            column_increment = slang_column_increment(self, node.expression)
+            if column_increment is not None:
+                return self.generate_assignment_statement(column_increment)
             tail_return = self.generate_tail_expression_statement(node)
             if tail_return is not None:
                 return tail_return
@@ -428,13 +432,16 @@ class SlangStatementsMixin:
 
     def generate_expression_with_expected(self, expr, expected_type):
         previous_expected_type = self.current_expression_expected_type
+        previous_value_node = self.slang_expected_value_node
         self.current_expression_expected_type = self.type_name_string(expected_type)
+        self.slang_expected_value_node = expr
         try:
             return self.slang_promoted_store(
                 expr, self.generate_expression(expr), expected_type
             )
         finally:
             self.current_expression_expected_type = previous_expected_type
+            self.slang_expected_value_node = previous_value_node
 
     def generate_expression_without_expected(self, expr):
         previous_expected_type = self.current_expression_expected_type

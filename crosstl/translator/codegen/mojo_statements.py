@@ -46,6 +46,9 @@ class MojoStatementMixin:
         swizzle_assignment = self.generate_swizzle_assignment_statement(node, indent)
         if swizzle_assignment is not None:
             return swizzle_assignment
+        matrix_assignment = self.generate_matrix_compound_assignment(node, indent)
+        if matrix_assignment is not None:
+            return matrix_assignment
 
         indent_str = "    " * indent
         self.validate_resource_write_access(node.left, "assignment")
@@ -467,7 +470,7 @@ class MojoStatementMixin:
         operand = getattr(node, "operand", "")
         self.validate_resource_write_access(operand, "increment/decrement")
         target = self.generate_expression(operand)
-        return f"{indent_str}{target} {self.increment_assignment_operator(node)} 1\n"
+        return f"{indent_str}{self.increment_assignment(node, target)}\n"
 
     def generate_increment_expression(self, expr):
         if not self.expression_prelude_stack:
@@ -479,7 +482,7 @@ class MojoStatementMixin:
         operand = getattr(expr, "operand", "")
         self.validate_resource_write_access(operand, "increment/decrement")
         target = self.generate_expression(operand)
-        assignment_op = self.increment_assignment_operator(expr)
+        increment = self.increment_assignment(expr, target)
         context = self.expression_prelude_stack[-1]
         indent_str = "    " * context["indent"]
         temp_name = self.next_increment_expression_temp_name()
@@ -490,10 +493,10 @@ class MojoStatementMixin:
                 f"{indent_str}var {temp_name}: {self.map_type(target_type)} = "
                 f"{target}\n"
             )
-            context["lines"].append(f"{indent_str}{target} {assignment_op} 1\n")
+            context["lines"].append(f"{indent_str}{increment}\n")
             return temp_name
 
-        context["lines"].append(f"{indent_str}{target} {assignment_op} 1\n")
+        context["lines"].append(f"{indent_str}{increment}\n")
         context["lines"].append(
             f"{indent_str}var {temp_name}: {self.map_type(target_type)} = {target}\n"
         )

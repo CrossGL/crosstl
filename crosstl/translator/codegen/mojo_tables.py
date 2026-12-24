@@ -668,6 +668,12 @@ MOJO_SCALAR_ATOMIC_TYPES = {
     "ushort",
     "long",
     "ulong",
+    "i16",
+    "u16",
+    "i32",
+    "u32",
+    "i64",
+    "u64",
 }
 MOJO_TYPED_BUFFER_RESOURCE_TYPES = {
     "Buffer",
@@ -1049,6 +1055,9 @@ MOJO_BUILTIN_PLACEHOLDERS = {
     "SV_IsFrontFace": ("front_facing", "bool"),
     "gl_FragCoord": ("position", "vec4"),
     "gl_PointCoord": ("point_coord", "vec2"),
+    # GL_NV_shader_sm_builtins: the index of the streaming multiprocessor the invocation runs on, which max.gpu's
+    # sm_id() reads (%smid).
+    "gl_SMIDNV": ("streaming_multiprocessor_id", "uint"),
 }
 MOJO_GPU_BUILTIN_ALIASES = {
     "gl_GlobalInvocationID": ("global_idx_uint", "uvec3"),

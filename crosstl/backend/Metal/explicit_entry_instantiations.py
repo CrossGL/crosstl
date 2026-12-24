@@ -1,9 +1,9 @@
 """Explicit instantiations of entry-point templates that reach the parser unmaterialized.
 
 ``template [[host_name("k")]] [[kernel]] decltype(f<float>) f<float>;`` asks for a concrete kernel. The preprocessor
-replaces each such declaration with the materialized kernel, but it leaves the source unchanged when the source asks
-for more instantiations than ``max_template_specializations`` allows. The parser then skipped every declaration, and
-the translation had no entry point at all.
+replaces each such declaration with the materialized kernel, however many the source has. A declaration that still
+reaches the parser, because the source was not preprocessed or the preprocessor did not recognize it, names a kernel
+that the translation would otherwise drop without a word.
 
 The parser records each explicit instantiation of an entry point it skips (:func:`instantiated_entry_name`). Once the
 unit is parsed, :func:`refuse_unmaterialized_entry_instantiations` refuses the unit when one of them names a function
@@ -63,7 +63,7 @@ def instantiated_entry_name(tokens, start):
     return name, spelled[:200]
 
 
-def refuse_unmaterialized_entry_instantiations(instantiations, functions, limit):
+def refuse_unmaterialized_entry_instantiations(instantiations, functions):
     """Raise when a recorded instantiation names a function of ``functions`` that is still a template."""
     templates = {
         getattr(function, "name", None)
@@ -74,13 +74,11 @@ def refuse_unmaterialized_entry_instantiations(instantiations, functions, limit)
     for name, spelled in instantiations:
         if name not in templates:
             continue
-        suggested_action = "raise max_template_specializations for this source or translate it as a project"
+        suggested_action = "preprocess the source before parsing it, or define the kernel without a template"
         raise MetalTemplateSpecializationError(
             "Metal explicit entry-point instantiation was not materialized: "
-            f"'template {spelled}'. The source declares more explicit instantiations than the "
-            f"specialization limit {limit} allows, and an unmaterialized kernel would be dropped. "
+            f"'template {spelled}'. The kernel would be dropped from the translation. "
             f"Suggested action: {suggested_action}.",
-            limit=limit,
             requested_signature=spelled,
             suggested_action=suggested_action,
         )

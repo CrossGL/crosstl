@@ -47,7 +47,7 @@ class MojoTargetShapeMixin:
             func_name, []
         ):
             if extra_name in self.variable_types:
-                generated_args.append(extra_name)
+                generated_args.append(self.mojo_identifier(extra_name))
         return ", ".join(generated_args)
 
     def validate_expression_target_shape(self, expr, target_type, context):

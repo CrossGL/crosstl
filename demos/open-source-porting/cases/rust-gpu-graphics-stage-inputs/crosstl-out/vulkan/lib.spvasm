@@ -10,7 +10,7 @@ OpEntryPoint Vertex %30 "main_vs" %32 %34
 OpExecutionMode %14 OriginUpperLeft
 OpName %11 "color"
 OpName %17 "CrossGL_fragment_output_output"
-OpName %23 "color"
+OpName %19 "color"
 OpName %32 "gl_Position"
 OpName %34 "CrossGL_vertex_input_pos"
 OpName %37 "pos"
@@ -27,10 +27,10 @@ OpDecorate %34 Location 0
 %9 = OpTypeFunction %7 %7
 %13 = OpTypeFunction %2
 %16 = OpTypePointer Output %8
-%18 = OpConstant %5 1.0
-%19 = OpConstant %5 0.5
-%20 = OpConstant %5 0.25
-%22 = OpTypePointer Function %7
+%18 = OpTypePointer Function %7
+%20 = OpConstant %5 1.0
+%21 = OpConstant %5 0.5
+%22 = OpConstant %5 0.25
 %33 = OpTypePointer Input %6
 %36 = OpTypePointer Function %6
 %39 = OpConstant %5 0.0
@@ -44,15 +44,15 @@ OpReturnValue %11
 OpFunctionEnd
 %14 = OpFunction %2 None %13
 %15 = OpLabel
-%23 = OpVariable %22 Function
-%21 = OpCompositeConstruct %7 %18 %19 %20
-OpStore %23 %21
-%24 = OpLoad %7 %23
+%19 = OpVariable %18 Function
+%23 = OpCompositeConstruct %7 %20 %21 %22
+OpStore %19 %23
+%24 = OpLoad %7 %19
 %25 = OpFunctionCall %7 %10 %24
 %26 = OpCompositeExtract %5 %25 0
 %27 = OpCompositeExtract %5 %25 1
 %28 = OpCompositeExtract %5 %25 2
-%29 = OpCompositeConstruct %8 %26 %27 %28 %18
+%29 = OpCompositeConstruct %8 %26 %27 %28 %20
 OpStore %17 %29
 OpReturn
 OpFunctionEnd
@@ -68,7 +68,7 @@ OpStore %37 %35
 %43 = OpCompositeExtract %5 %42 0
 %44 = OpCompositeExtract %5 %42 1
 %45 = OpCompositeExtract %5 %42 2
-%46 = OpCompositeConstruct %8 %43 %44 %45 %18
+%46 = OpCompositeConstruct %8 %43 %44 %45 %20
 OpStore %32 %46
 OpReturn
 OpFunctionEnd

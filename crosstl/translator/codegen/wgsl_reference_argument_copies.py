@@ -130,7 +130,7 @@ class WGSLReferenceArgumentCopiesMixin:
             return True
         plan = self.current_parameter_plan()
         if plan is not None and self.is_current_parameter_name(root.name):
-            return root.name in plan["copies"]
+            return root.name in plan["copies"] or root.name in plan["memory"]
         return True
 
     def contains_copied_reference_call(self, expr):
