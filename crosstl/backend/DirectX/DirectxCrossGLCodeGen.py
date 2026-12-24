@@ -699,6 +699,13 @@ class HLSLToCrossGLConverter(
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
 
+    def generate_store_helpers(self):
+        """The functions that write matrix rows and byte-address structures."""
+        return (
+            self.generate_matrix_row_setters()
+            + self.generate_byte_address_struct_helpers()
+        )
+
     def render_program(self, ast):
         self.resolve_names(ast)
         structs = [
@@ -984,8 +991,7 @@ class HLSLToCrossGLConverter(
                 code += self.generate_function(func)
 
         code += self.generate_integer_compound_helpers()
-        code += self.generate_matrix_row_setters()
-        code += self.generate_byte_address_struct_helpers()
+        code += self.generate_store_helpers()
         code += self.generate_converted_out_helpers()
         reduction_helpers = (
             self.generate_trigonometric_helpers()
