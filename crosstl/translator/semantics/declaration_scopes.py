@@ -21,7 +21,6 @@ __all__ = [
     "CXX_SCOPED_TARGETS",
     "FreshNames",
     "ScopedRenamer",
-    "read_names",
     "separate_initializer_scopes",
     "separate_pointer_names",
 ]
@@ -63,7 +62,7 @@ def _children(node):
         yield value
 
 
-def read_names(node):
+def _names(node):
     """Identifier names read under ``node``."""
     found = set()
     stack = [node]
@@ -80,7 +79,7 @@ def read_names(node):
     return found
 
 
-def declared_names(program):
+def _declared(program):
     """The names of the variables and parameters declared under ``program``."""
     names = set()
     stack = [program]
@@ -102,7 +101,7 @@ def declared_names(program):
 def _hazard(node) -> bool:
     """Whether ``node`` declares a local whose initializer reads the name it declares."""
     value = node.initial_value
-    return value is not None and node.name in read_names(value)
+    return value is not None and node.name in _names(value)
 
 
 def _has_hazard(roots) -> bool:
@@ -221,7 +220,7 @@ class FreshNames:
     """Names that no declaration or read of ``program`` uses."""
 
     def __init__(self, program):
-        self.taken = read_names(program) | declared_names(program)
+        self.taken = _names(program) | _declared(program)
 
     def fresh(self, stem):
         name, index = stem, 1
@@ -253,7 +252,7 @@ def separate_initializer_scopes(program, source, target) -> int:
             bodies.append(body)
     if not _has_hazard(bodies):
         return 0
-    renamer = ScopedRenamer(read_names(program) | declared_names(program), _hazard)
+    renamer = ScopedRenamer(_names(program) | _declared(program), _hazard)
     for statements in bodies:
         renamer.statements(statements, {})
     return renamer.count
@@ -294,7 +293,7 @@ def separate_pointer_names(program) -> None:
         names = {name for name, found in kinds.items() if len(found) > 1 and any(found)}
         if names:
             if taken is None:
-                taken = read_names(program) | declared_names(program)
+                taken = _names(program) | _declared(program)
             renamer = ScopedRenamer(taken, _repeats(names, parameters))
             renamer.statements(function.body.statements or [], {})
 

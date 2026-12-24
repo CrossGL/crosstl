@@ -27,7 +27,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import FreshNames, read_names
+from .declaration_scopes import FreshNames, _names
 from .hub_types import arithmetic_result, iter_functions
 from .lane_reads import type_spelling
 from .rewrite import (
@@ -506,7 +506,7 @@ class _Matches(ScopedWalker):
             tests.append(guard.expression)
         if bindings:
             for index, (name, value) in enumerate(bindings):
-                if name in read_names(value):
+                if name in _names(value):
                     # In C, ``int n = n;`` reads the variable it declares.
                     self.names.hide(body, name)
                     fresh = self.names.fresh(name)
@@ -534,7 +534,7 @@ class _Matches(ScopedWalker):
             if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
                 return True
             if isinstance(node, A.FunctionCallNode) and any(
-                read_names(argument) & bound for argument in node.arguments or []
+                _names(argument) & bound for argument in node.arguments or []
             ):
                 if not is_pure(node, self.pure):
                     return True
