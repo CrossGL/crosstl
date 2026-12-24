@@ -54,14 +54,28 @@ def test_only_opengl_keeps_the_counters(tmp_path, target):
     assert ("atomic_uint third" in code) == (target in {"opengl", "cgl"})
 
 
-def test_a_counter_passed_to_a_function_is_refused(tmp_path):
-    path = tmp_path / "shader.comp"
-    path.write_text("""#version 460
+COUNTER_ARGUMENTS = """#version 460
 layout(local_size_x = 1) in;
 layout(std430, binding = 1) buffer Words { uint outp[]; };
 layout(binding = 0) uniform atomic_uint c;
+layout(binding = 0, offset = 8) uniform atomic_uint d[2];
+%s
 uint next(atomic_uint counter) { return atomicCounterIncrement(counter); }
-void main() { outp[0] = next(c); }
-""")
-    with pytest.raises(TranslationDiagnostic):
+void main() { uint k = outp[0]; outp[0] = next(c); outp[1] = next(d[k]); outp[2] = next(d[0]);%s }
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
+def test_functions_take_counters_of_one_binding_point(tmp_path, target):
+    buffers = [[5, 0, 7, 9], [1, 0, 0]]
+    source = COUNTER_ARGUMENTS % ("", "")
+    zero, outp = _results(tmp_path, target, source, ".comp", buffers)
+    assert (outp, zero) == ([5, 9, 7], [6, 0, 8, 10])
+
+
+def test_a_counter_argument_of_several_buffers_is_refused(tmp_path):
+    path = tmp_path / "shader.comp"
+    other = "layout(binding = 2) uniform atomic_uint e;"
+    path.write_text(COUNTER_ARGUMENTS % (other, " outp[3] = next(e);"))
+    with pytest.raises(TranslationDiagnostic, match="several atomic counter buffers"):
         crosstl.translate(str(path), backend="metal")
