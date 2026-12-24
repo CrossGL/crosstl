@@ -24,7 +24,7 @@ A storage image's format becomes part of its CrossGL type here (``image2D<rgba32
 helpers that receive the image. spirv-std's ``read`` and ``write`` take the format's component count, so a load from a
 one-, two- or three-component format is widened to the four components CrossGL's ``imageLoad`` returns (the missing
 components are 0 and alpha is 1, as GLSL 4.60 section 8.12 defines) and a store writes the leading components.
-An image without a format, as Metal and OpenCL C declare them, becomes ``Image!(2D, type=f32, sampled=false)`` with
+An image without a format, as HLSL, Metal and OpenCL C declare them, becomes ``Image!(2D, type=f32, sampled=false)`` with
 four components. Reading and writing it needs the ``StorageImageReadWithoutFormat`` and
 ``StorageImageWriteWithoutFormat`` capabilities, as it does in the SPIR-V output.
 
@@ -242,6 +242,10 @@ def formatless_image_type(type_name):
     return name.split("<", 1)[0] if shape is not None and shape.format else None
 
 
+# The format the HLSL and Slang importers spell for a typed UAV, whose declaration has none.
+_NO_FORMAT = "unknown"
+
+
 def _format_scalar(format_name):
     if format_name.endswith("ui"):
         return "u32"
@@ -271,10 +275,11 @@ def image_shape(type_name) -> ImageShape | None:
     if dim == "buffer" and (match["ms"] or match["arrayed"] or match["shadow"]):
         return None
     scalar = _SCALARS[match["sign"]]
-    if match["format"]:
-        if match["format"] not in _STORAGE_FORMATS:
+    format_name = match["format"] if match["format"] != _NO_FORMAT else None
+    if format_name:
+        if format_name not in _STORAGE_FORMATS:
             return None
-        if _format_scalar(match["format"]) != scalar:
+        if _format_scalar(format_name) != scalar:
             return None
     return ImageShape(
         dim,
@@ -283,7 +288,7 @@ def image_shape(type_name) -> ImageShape | None:
         multisampled=bool(match["ms"]),
         depth=bool(match["shadow"]),
         sampled=sampled,
-        format=match["format"],
+        format=format_name,
     )
 
 
@@ -598,7 +603,8 @@ def _storage_format(type_node):
     if not _STORAGE_IMAGE_TYPE.match(str(_type_base_name(type_node) or "")):
         return None
     arguments = getattr(_element_type(type_node), "generic_args", None) or []
-    return str(getattr(arguments[0], "name", arguments[0])) if arguments else ""
+    spelled = str(getattr(arguments[0], "name", arguments[0])) if arguments else ""
+    return "" if spelled == _NO_FORMAT else spelled
 
 
 def _with_format(type_node, format_name):
@@ -977,10 +983,20 @@ def _widened_read(read, shape):
     return f"{{ let __t: {value_type} = {read}; {vector}4::new({', '.join(lanes)}) }}"
 
 
-def _narrowed_texel(value, shape):
+_SCALAR_TYPES = frozenset({"float", "int", "uint", "f32", "i32", "u32"})
+
+
+def _narrowed_texel(generator, argument, value, shape):
+    """The components of ``value`` that ``shape`` stores, or ``None`` when it has fewer: a CUDA or HIP surface write
+    passes no more than the surface element has."""
     count = shape.components
-    if count == 4:
+    type_name = generator.expression_result_type(argument)
+    vector = generator.vector_type_info(type_name)
+    lanes = vector["size"] if vector else 1 if type_name in _SCALAR_TYPES else 4
+    if lanes == count:
         return value
+    if lanes < count:
+        return None
     return f"({value}).x" if count == 1 else f"({value}).{_LANES[:count]}()"
 
 
@@ -1031,7 +1047,7 @@ def _image_only_call(generator, name, arguments):
         if shape.multisampled and shape.sampled == (name == "textureSamples"):
             call = f"({image}.query_samples() as i32)"
     elif name in {"imageLoad", "imageStore"}:
-        call = _storage_call(generator, name, image, shape, generated)
+        call = _storage_call(generator, name, image, shape, rest, generated)
     elif name == "subpassLoad" and shape.dim == "subpass" and not rest:
         if not shape.multisampled:
             call = f"{image}.read_subpass(IVec2::ZERO)"
@@ -1044,14 +1060,15 @@ def _image_only_call(generator, name, arguments):
     return call
 
 
-def _storage_call(generator, name, image, shape, generated):
+def _storage_call(generator, name, image, shape, arguments, generated):
     if shape.sampled or shape.multisampled or shape.dim == "subpass":
         return None
     if name == "imageLoad" and len(generated) == 1:
         return _widened_read(f"{image}.read({generated[0]})", shape)
     if name == "imageStore" and len(generated) == 2:
-        texel = _narrowed_texel(generated[1], shape)
-        return f"unsafe {{ {image}.write({generated[0]}, {texel}) }}"
+        texel = _narrowed_texel(generator, arguments[1], generated[1], shape)
+        if texel is not None:
+            return f"unsafe {{ {image}.write({generated[0]}, {texel}) }}"
     return None
 
 

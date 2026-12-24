@@ -80,6 +80,55 @@ extern "C" __global__ void probe(float* outp, cudaTextureObject_t tex, cudaSurfa
     assert len(set(slots.values())) == len(slots) == 5
 
 
+def test_arrays_of_textures_and_images_are_bound(tmp_path):
+    code = _rust(
+        tmp_path,
+        "shader.metal",
+        METAL + """
+kernel void probe(array<texture2d<float>, 4> tex [[texture(0)]],
+                  array<texture2d<float, access::write>, 2> img [[texture(4)]],
+                  sampler s [[sampler(0)]], device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    o[i] = tex[2].sample(s, float2(0.5), level(0.0)).x;
+    img[1].write(float4(1.0), uint2(i, 0));
+}
+""",
+    )
+    assert "tex: &[Image!(2D, type=f32, sampled); 4]" in code
+    assert "img: &[Image!(2D, type=f32, sampled=false); 2]" in code
+    assert _bindings(code, "probe") == {"o": 0, "tex": 1, "img": 4, "s": 2}
+
+
+def test_a_surface_of_one_component_reads_and_writes_scalars(tmp_path):
+    code = _rust(
+        tmp_path,
+        "probe.cu",
+        """
+extern "C" __global__ void probe(float* outp, cudaSurfaceObject_t img) {
+    int i = threadIdx.x;
+    outp[i] = surf2Dread<float>(img, i * 4, 0);
+    surf2Dwrite(outp[i] * 2.0f, img, i * 4, 1);
+}
+""",
+    )
+    assert "img: &Image!(2D, format=r32f, sampled=false)" in code
+    assert "img.write(IVec2::new(i, 1), (outp[i as usize] * 2.0))" in code
+
+
+def test_typed_uavs_of_hlsl_have_no_format(tmp_path):
+    code = _rust(
+        tmp_path,
+        "shader.hlsl",
+        """
+RWTexture2D<float4> img : register(u0);
+RWTexture3D<uint> counts : register(u1);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) { img[id.xy] = img[id.xy] * 2.0; counts[id] = counts[id] + 1u; }
+""",
+    )
+    assert "img: &Image!(2D, type=f32, sampled=false)" in code
+    assert "counts: &Image!(3D, type=u32, sampled=false)" in code
+
+
 def test_metal_vertex_and_fragment_functions_share_one_set_of_slots(tmp_path):
     code = _rust(
         tmp_path,

@@ -136,13 +136,19 @@ def _hoisted_declaration(parameter):
         return _uniform_declaration(
             parameter.name, parameter_type.referenced_type, attributes
         )
-    if _is_opaque(parameter_type):
+    if _is_opaque(_element(parameter_type)):
         node = VariableNode(parameter.name, parameter_type)
         node.vtype = parameter_type
         node.qualifiers = list(getattr(parameter, "qualifiers", None) or [])
         node.attributes = attributes
         return node
     return None
+
+
+def _element(type_node):
+    while isinstance(type_node, ArrayType):
+        type_node = type_node.element_type
+    return type_node
 
 
 def _is_constant_reference(parameter) -> bool:
