@@ -503,17 +503,30 @@ def converted(shape_kind, kind, value):
     return call(_KIND_NAMES[shape_kind], [value])
 
 
+def _word_count(count, stride):
+    """The words that ``count`` elements of ``stride`` bytes take."""
+
+    def number(value):
+        return A.LiteralNode(value, A.PrimitiveType("int"))
+
+    known = literal_int(count)
+    if known is not None:
+        return number(-(-known * stride // 4))
+    if (
+        isinstance(count, A.BinaryOpNode)
+        and count.operator == "/"
+        and literal_int(count.right) == stride
+    ):
+        return A.BinaryOpNode(count.left, "/", number(4))
+    size = A.BinaryOpNode(count, "*", number(stride))
+    return A.BinaryOpNode(A.BinaryOpNode(size, "+", number(3)), "/", number(4))
+
+
 def declare_words(declaration, stride):
     """Declare the buffer or array ``declaration`` as ``uint`` words; ``stride`` is its element's bytes."""
     declared, uint = declaration.var_type, A.PrimitiveType("uint")
     if isinstance(declared, A.ArrayType):
-        count = literal_int(declared.size)
-        if count is None:
-            raise _ViewError(declaration.name)
-        words = -(-count * stride // 4)
-        declaration.var_type = A.ArrayType(
-            uint, A.LiteralNode(words, A.PrimitiveType("int"))
-        )
+        declaration.var_type = A.ArrayType(uint, _word_count(declared.size, stride))
     elif isinstance(declared, A.PointerType):
         declaration.var_type = copy.copy(declared)
         declaration.var_type.pointee_type = uint

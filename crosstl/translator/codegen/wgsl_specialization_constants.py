@@ -42,7 +42,7 @@ __all__ = ["WGSLSpecializationPlan", "plan_wgsl_specialization_constants"]
 _TARGET = "WGSL"
 _MAX_WGSL_ID = 65535
 _OVERRIDE_TYPES = frozenset({"bool", "i32", "u32", "f32", "f16"})
-_WORKGROUP_QUALIFIERS = frozenset({"workgroup", "shared"})
+_WORKGROUP_QUALIFIERS = frozenset({"workgroup", "shared", "groupshared", "threadgroup"})
 
 
 class WGSLSpecializationPlan:
