@@ -1,9 +1,10 @@
-"""Module-scope variables whose initializer runs, for WGSL and SPIR-V.
+"""Module-scope variables whose initializer runs, for WGSL, SPIR-V and GLSL.
 
 CrossGL, GLSL, HLSL and Slang let a private module-scope variable start from any expression, such as
 ``float scale = base * 3.0;`` for another variable ``base``, or ``float seed = start();``. WGSL takes only a
 const-expression or override-expression there (WGSL section 7.3, "var Declarations"), and a SPIR-V ``OpVariable``
-initializer is a constant instruction or a module-scope variable (SPIR-V section 3.3.8).
+initializer is a constant instruction or a module-scope variable (SPIR-V section 3.3.8). GLSL takes any expression,
+but this generator declares the blocks and functions such an initializer names after the variable.
 
 :func:`lower_runtime_global_initializers` turns such an initializer into an assignment at the start of each entry
 point that uses the variable, in declaration order, which is when the source evaluates it. A constant initializer
@@ -31,6 +32,7 @@ __all__ = ["lower_runtime_global_initializers"]
 
 _WGSL = frozenset({"wgsl", "webgpu"})
 _SPIRV = frozenset({"vulkan", "spirv", "spv"})
+_GLSL = frozenset({"opengl", "glsl", "webgl", "gles", "essl"})
 
 
 def _runs(value, names, functions, constants, target):
@@ -47,10 +49,23 @@ def _runs(value, names, functions, constants, target):
     return False
 
 
+def _constant_block_names(program):
+    """The names of ``program``'s constant buffers and their members, which hold a value only while a shader runs."""
+    blocks = list(getattr(program, "cbuffers", None) or [])
+    for stage in _stages(program):
+        blocks.extend(getattr(stage, "local_cbuffers", None) or [])
+    return {
+        name
+        for block in blocks
+        for node in (block, *(getattr(block, "members", None) or []))
+        if (name := getattr(node, "name", None))
+    }
+
+
 def lower_runtime_global_initializers(program, target) -> int:
     """Assign the run-time initializers of ``program``'s module variables in its entry points; returns how many."""
     target = str(target or "").lower()
-    if target not in _WGSL | _SPIRV or not isinstance(program, A.ShaderNode):
+    if target not in _WGSL | _SPIRV | _GLSL or not isinstance(program, A.ShaderNode):
         return 0
     constants = _constant_names(program)
     module_variables = list(getattr(program, "global_variables", None) or [])
@@ -65,7 +80,8 @@ def lower_runtime_global_initializers(program, target) -> int:
         for v in module_variables
         if not {str(q).lower() for q in getattr(v, "qualifiers", None) or []}
         & {"const", "constexpr", "constant"}
-    } - constants
+    } | _constant_block_names(program)
+    names -= constants
     functions = [f for f in iter_functions(program) if isinstance(f, A.FunctionNode)]
     function_names = {function.name for function in functions}
     moved = [
