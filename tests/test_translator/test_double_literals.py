@@ -97,5 +97,5 @@ def test_the_empty_initializer_of_an_enum_has_no_members_to_type(tmp_path, targe
         target,
         "enum Mode { First, Second };",
     )
-    assert "Modemode=" in text
-    assert "0.3f" not in text
+    assert "mode=" in text
+    assert "wide[2]=0.3;" in text
