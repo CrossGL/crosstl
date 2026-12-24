@@ -1,0 +1,1 @@
+A constant table that a pointer of another element type reads, such as `(constant uchar*)grid` with `constant ulong grid[256]`, keeps its values in Slang, SPIR-V and WGSL output. The table is declared as words, but its values were written unchanged, so elements that are not 4 bytes wide read wrong bytes.
