@@ -33,7 +33,9 @@ from .slang_image_format_inference import slang_inferred_image_format
 from .slang_labeled_jumps import lower_labeled_jumps
 from .slang_loose_uniforms import gather_loose_uniforms
 from .slang_matrix_import import SlangMatrixImportMixin
+from .slang_member_types import lift_member_types
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
+from .slang_number_methods import convert_number_methods
 from .slang_object_import import import_objects
 from .slang_object_nodes import ObjectProblem
 from .slang_parameter_bindings import (
@@ -44,6 +46,7 @@ from .slang_rasterizer_ordered_import import (
     import_rasterizer_ordered_views,
     is_rasterizer_ordered_declaration,
 )
+from .slang_resource_structures import split_resource_structures
 from .slang_select_import import (
     converted_select_arms,
     renamed_user_select,
@@ -812,8 +815,11 @@ class SlangToCrossGLConverter(
 
     def generate(self, ast):
         resolve_target_switches(ast, self.target)
-        gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
         try:
+            lift_member_types(ast)
+            convert_number_methods(ast)
+            split_resource_structures(ast)
+            gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
             import_objects(ast)
         except ObjectProblem as problem:
             raise SlangImportRefused([f"{problem} has no CrossGL form"]) from problem

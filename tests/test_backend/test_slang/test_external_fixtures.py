@@ -1974,9 +1974,10 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "struct rootAttribute {",
-            "ParameterBlock<S0> g;",
+            "StructuredBuffer<uint> g_b0 @vk_binding(0, 1);",
+            "StructuredBuffer<uint> g_s1_c0 @vk_binding(0, 2);",
             "RWStructuredBuffer<uint> buffer_;",
-            "buffer_[0] = g.b0[0] - g.b1[0] + g.s1.c0[0] - g.s1.c1[0] + g.s2.c0[0];",
+            "buffer_[0] = g_b0[0] - g_b1[0] + g_s1_c0[0] - g_s1_c1[0] + g_s2_c0[0];",
         ],
         "not_contains": ["[root]", "__AttributeUsage"],
     },

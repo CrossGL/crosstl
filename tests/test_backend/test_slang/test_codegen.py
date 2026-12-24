@@ -761,11 +761,9 @@ def test_reserved_crossgl_names_are_sanitized_from_reflection_api_sample():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "sampler sampler_;" in generated_code
+    assert "sampler material_sampler @vk_binding(1, 0);" in generated_code
     assert "RasterVertex vertex_ @ R" in generated_code
-    assert (
-        "texture(material.albedoMap, material.sampler_, vertex_.uv)" in generated_code
-    )
+    assert "texture(material_albedoMap, material_sampler, vertex_.uv)" in generated_code
     assert " material.sampler," not in generated_code
     assert " vertex.uv" not in generated_code
     cgl_translator.parse(generated_code)
@@ -799,15 +797,17 @@ def test_reserved_function_name_and_register_space_from_parameter_block_sample()
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "ParameterBlock<A> a @set(2) @binding(0);" in generated_code
+    assert "ConstantBuffer<A> a @vk_binding(0, 2);" in generated_code
+    assert "texture2D a_at1 @vk_binding(1, 2);" in generated_code
+    assert "sampler a_as @vk_binding(2, 2);" in generated_code
     assert "@register(space2)" not in generated_code
     assert "vec4 use_(vec4 val)" in generated_code
     assert "vec4 use_(texture2D t, sampler s)" in generated_code
-    assert "return use_(a.au) + use_(a.at1, a.as_);" in generated_code
+    assert "return use_(a.au) + use_(a_at1, a_as);" in generated_code
     cgl_translator.parse(generated_code)
 
 
-def test_entry_point_parameter_block_parameter_unwraps_to_struct_codegen():
+def test_entry_point_parameter_block_becomes_module_parameters_codegen():
     # Source: shader-slang/slang tests/bindings/entrypoint-parameter-block.slang
     # at 564ac9f050d6569efd773e2f74e7d067a4e54baa.
     code = """
@@ -825,9 +825,10 @@ def test_entry_point_parameter_block_parameter_unwraps_to_struct_codegen():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "vec4 main(vec2 uv, Params params)" in generated_code
+    assert "vec4 main(vec2 uv)" in generated_code
+    assert "sampler2D params_tex @vk_binding(0, 0);" in generated_code
     assert "ParameterBlock<Params> params" not in generated_code
-    assert "return texture(params.tex, uv);" in generated_code
+    assert "return texture(params_tex, uv);" in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -1981,8 +1982,8 @@ def test_attributed_subscript_set_accessor_from_upstream_bug_sample_codegen():
 
     generated_code = generate_code(ast)
 
-    assert "void set_at2(int x, int y, int newValue)" in generated_code
-    assert "test.set_at2(0, 0, 1);" in generated_code
+    assert "void test_set_at2(int x, int y, int newValue)" in generated_code
+    assert "test_set_at2(0, 0, 1);" in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -4485,7 +4486,7 @@ def test_generic_struct_member_and_uniform_parameter_codegen_from_official_sampl
         "layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;"
         in generated_code
     )
-    assert "StructuredBuffer<float4> lookupTable;" in generated_code
+    assert "StructuredBuffer<float4> options_lookupTable;" in generated_code
     assert "uvec3 threadID @ gl_GlobalInvocationID" in generated_code
     assert "texture2D inputImage" in generated_code
     assert "image2D outputImage" in generated_code

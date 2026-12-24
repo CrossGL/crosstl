@@ -1,0 +1,1 @@
+Slang input reads `ParameterBlock<S>` and other structures that hold textures, samplers and buffers next to numbers. Each resource is declared by itself, with the descriptor set and binding slangc gives it, and functions and methods that take the structure get a copy per block. They were refused, or written as a structure no target accepts.

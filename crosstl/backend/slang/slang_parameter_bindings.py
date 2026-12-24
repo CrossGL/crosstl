@@ -20,7 +20,12 @@ import re
 
 from .SlangAst import AssignmentNode, StructNode, VariableNode
 
-__all__ = ["VULKAN_SLOT_ATTRIBUTE", "bind_parameters_in_order"]
+__all__ = [
+    "VULKAN_SLOT_ATTRIBUTE",
+    "bind_parameters_in_order",
+    "holds_binding",
+    "resource_slots",
+]
 
 # The attribute CrossGL keeps for a slot that holds in Vulkan alone, as the HLSL importer writes ``[[vk::binding]]``.
 VULKAN_SLOT_ATTRIBUTE = "vk_binding"
@@ -91,6 +96,25 @@ def _is_constant_block(declaration):
     ).startswith("ConstantBuffer<")
 
 
+def resource_slots(kind) -> int:
+    """How many bindings a resource of the type ``kind`` takes; 0 for a type that is no resource."""
+    name = str(kind).split("<", 1)[0].split("[", 1)[0].strip()
+    if not _RESOURCE.fullmatch(name):
+        return 0
+    return 2 if name in _COUNTED_BUFFERS else 1
+
+
+def holds_binding(declaration) -> bool:
+    """Whether a module variable is a parameter the host supplies, rather than storage of the shader."""
+    if isinstance(declaration, AssignmentNode):
+        declaration = declaration.left
+    qualifiers = {
+        str(item).strip().lower()
+        for item in getattr(declaration, "qualifiers", None) or []
+    }
+    return not qualifiers & _UNBOUND_QUALIFIERS
+
+
 def _slots(declaration):
     """How many bindings ``declaration`` takes, or ``None`` when its order alone does not settle them."""
     if isinstance(declaration, AssignmentNode):
@@ -107,6 +131,9 @@ def _slots(declaration):
     for attribute in getattr(declaration, "attributes", None) or []:
         name = str(attribute.get("name", "")).lower()
         if name == "vk::push_constant":
+            return 0
+        if name == VULKAN_SLOT_ATTRIBUTE:
+            # A part of a parameter block, which has a descriptor set of its own.
             return 0
         if name in _BINDING_ATTRIBUTES:
             return None
