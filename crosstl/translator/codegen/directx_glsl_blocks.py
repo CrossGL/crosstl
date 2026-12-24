@@ -41,6 +41,8 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_is_typed_access,
     hlsl_byteaddress_typed_load,
     hlsl_byteaddress_typed_store,
+    hlsl_byteaddress_wide_column,
+    is_stored_value_path,
 )
 from .hlsl_image_formats import (
     declared_texel_type,
@@ -621,9 +623,17 @@ class DirectXGlslBlockMixin:
     def hlsl_byteaddress_load(self, buffer_name, offset, access):
         if access.get("matrix_columns"):
             columns = []
+            wide_column = hlsl_byteaddress_wide_column(access)
             for _, column_offset in matrix_column_offsets(
                 offset, access["matrix_columns"], access["column_stride"]
             ):
+                if wide_column is not None:
+                    columns.append(
+                        hlsl_byteaddress_typed_load(
+                            self, buffer_name, column_offset, wide_column
+                        )
+                    )
+                    continue
                 load = (
                     f"{buffer_name}."
                     f"{self.hlsl_byteaddress_load_method(access['matrix_rows'])}"
@@ -693,9 +703,13 @@ class DirectXGlslBlockMixin:
         return f"({expression})"
 
     def hlsl_byteaddress_matrix_store(self, buffer_name, offset, value, access):
-        value_expr = self.hlsl_indexable_expression(value)
-        store_method = self.hlsl_byteaddress_store_method(access["matrix_rows"])
         lines = []
+        value_expr = str(value)
+        if not is_stored_value_path(value):
+            value_expr = self.next_hlsl_temp_variable("matrix_store")
+            lines.append(f"{access['hlsl_type']} {value_expr} = {value}")
+        store_method = self.hlsl_byteaddress_store_method(access["matrix_rows"])
+        wide_column = hlsl_byteaddress_wide_column(access)
         for column, column_offset in matrix_column_offsets(
             offset, access["matrix_columns"], access["column_stride"]
         ):
@@ -703,9 +717,16 @@ class DirectXGlslBlockMixin:
             swizzle = "".join(
                 f"_m{row}{column}" for row in range(access["matrix_rows"])
             )
+            column_value = f"{value_expr}.{swizzle}"
+            if wide_column is not None:
+                lines.append(
+                    hlsl_byteaddress_typed_store(
+                        self, buffer_name, column_offset, column_value, wide_column
+                    )
+                )
+                continue
             lines.append(
-                f"{buffer_name}.{store_method}"
-                f"({column_offset}, asuint({value_expr}.{swizzle}))"
+                f"{buffer_name}.{store_method}({column_offset}, asuint({column_value}))"
             )
         return "\n".join(lines)
 
