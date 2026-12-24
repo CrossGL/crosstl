@@ -23,6 +23,7 @@ from ..conditional_types import (
     select_conditional_type,
     select_nested_conditional_types,
 )
+from ..constructor_bodies import constructor_body_start
 from ..integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
@@ -931,6 +932,9 @@ class MetalLocalDeclarationMixin:
                 if method_body_start is not None and (
                     semicolon is None or method_body_start < semicolon
                 ):
+                    method_body_start = constructor_body_start(
+                        self, body, angle_end + 1, method_body_start
+                    )
                     method_body_end = self._find_matching_brace(body, method_body_start)
                     if method_body_end is not None:
                         member_function_body_spans.append(
@@ -1008,6 +1012,7 @@ class MetalLocalDeclarationMixin:
                 track_angles=False,
             )
             if brace is not None and (semicolon is None or brace < semicolon):
+                brace = constructor_body_start(self, body, i, brace)
                 method = self._parse_struct_method(struct_name, body, i, brace)
                 brace_end = self._find_matching_brace(body, brace)
                 if brace_end is None:

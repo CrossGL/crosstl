@@ -15,6 +15,7 @@ from ..array_element_receivers import (
     array_extents_at,
     array_subscript_element_type,
 )
+from ..atomic_handle_parameters import is_library_atomic_type
 from ..auto_placeholders import deduced_auto_type
 from ..text_scanners import declares_function, find_named_type_declarations
 from .lazy_type_views import LazyTypeView
@@ -1200,6 +1201,7 @@ class MetalDeclaredTypeMixin:
             if (
                 not self._is_metal_scalar_or_vector_type(normalized)
                 and normalized not in recognized_aggregates
+                and not is_library_atomic_type(normalized)
             ):
                 continue
             pointer_type = None

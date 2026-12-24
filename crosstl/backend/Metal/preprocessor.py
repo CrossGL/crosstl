@@ -16,6 +16,7 @@ from .alias_template_types import (
     fold_expression_decltypes,
 )
 from .array_element_receivers import array_element_receiver_end, array_rank_at
+from .atomic_handle_parameters import atomic_handle_template_names
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
@@ -555,6 +556,7 @@ class MetalPreprocessor(
         # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
         # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
         # or a struct template with member functions at their own arguments (method_struct_carriers.py).
+        # So are templates that deduce the pointer of an atomic operation (atomic_handle_parameters.py).
         # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
         # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
         dependent_results = (
@@ -562,6 +564,7 @@ class MetalPreprocessor(
             | dependent_static_member_template_names(self, code, templates)
             | specialized_member_type_template_names(self, code, templates)
             | method_struct_template_names(self, code, templates)
+            | atomic_handle_template_names(self, code, templates)
             | (
                 struct_instance_parameter_template_names(self, code, templates)
                 if simd_group_overloads
