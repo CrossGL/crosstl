@@ -58,6 +58,7 @@ from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
+from .parenthesized_receivers import unwrap_parenthesized_receivers
 from .pending_receiver_structs import (
     deferred_receiver_structs,
     final_member_lowering,
@@ -138,8 +139,10 @@ from .preprocessing.temporary_functors import MetalTemporaryFunctorMixin
 from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
 from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
+from .raytracing_library import lower_raytracing_library
 from .reference_binding import member_call_result
 from .return_type_enablers import fold_concrete_enablers
+from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
     only_simd_group_overloads,
@@ -153,6 +156,7 @@ from .static_member_constants import (
 )
 from .struct_homonyms import distinct_struct_homonyms
 from .struct_instance_parameters import struct_instance_parameter_template_names
+from .struct_packing import mark_pragma_packed_structs
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
@@ -363,6 +367,15 @@ class MetalPreprocessor(
         for name in sorted(CLANG_FEATURE_TEST_MACROS - set(HAS_INCLUDE_MACROS)):
             self.macros.setdefault(name, Macro(name=name, replacement="0"))
 
+    def lower_library_spellings(self, code: str) -> str:
+        """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = self._canonicalize_metal_library_matrix_typedefs(code)
+        code = expand_simd_type_aliases(self, code)
+        code = lower_raytracing_library(code)
+        code = mark_pragma_packed_structs(self, code)
+        code = normalize_typedef_declarators(code)
+        return distinct_struct_homonyms(code)
+
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._source_analysis_cache.clear()
         self._local_data_member_memo.clear()
@@ -394,9 +407,7 @@ class MetalPreprocessor(
         self._static_constexpr_helper_resolution_stack = []
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
-        processed = self._canonicalize_metal_library_matrix_typedefs(processed)
-        processed = normalize_typedef_declarators(processed)
-        processed = distinct_struct_homonyms(processed)
+        processed = self.lower_library_spellings(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -438,6 +449,7 @@ class MetalPreprocessor(
         # function templates; equivalent parenthesized arguments share the
         # original concrete specialization through normalized keys.  A layer
         # struct that still declares members is lowered by a retry.
+        processed = unwrap_parenthesized_receivers(processed)
         processed = lower_members_with_late_specializations(
             self,
             processed,
@@ -2830,7 +2842,7 @@ class MetalPreprocessor(
                 (
                     name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is None and not binding.type_alias
+                    if binding.unresolved
                 ),
             )
             if unresolved_local_constants:
@@ -3130,7 +3142,7 @@ class MetalPreprocessor(
                 (
                     name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is None and not binding.type_alias
+                    if binding.unresolved
                 ),
             )
             if unresolved_local_constants:

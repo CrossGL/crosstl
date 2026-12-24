@@ -7,9 +7,19 @@ from dataclasses import replace
 
 from .. import ast as A
 from .hub_types import INT32, call_name, type_from_node
-from .memory_places import INDEX, MEMBER, Choice, Scaled, Slot, Step
+from .memory_places import (
+    INDEX,
+    MEMBER,
+    Choice,
+    Element,
+    Scaled,
+    Slot,
+    Step,
+    array_elements,
+    literal_int,
+)
 from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
-from .rewrite import SKIPPED_FIELDS
+from .rewrite import SKIPPED_FIELDS, is_pure
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
 
@@ -161,6 +171,9 @@ class InstanceWriter(ViewWriter):
     def _term(self, term):
         if isinstance(term, Slot):
             return A.IdentifierNode(self.slot_names[term])
+        if isinstance(term, Element):
+            index = A.IdentifierNode(self.slot_names[term.slot])
+            return A.ArrayAccessNode(index, self.node(term.index))
         if isinstance(term, Step):
             index = A.IdentifierNode(self.slot_names[term.slot])
             return A.UnaryOpNode(term.node.operator, index, term.node.is_postfix)
@@ -260,10 +273,15 @@ class InstanceWriter(ViewWriter):
         assignment = node
         if isinstance(node, A.ExpressionStatementNode):
             assignment = node.expression
+        if not isinstance(assignment, A.AssignmentNode):
+            return None
+        target = assignment.target
+        if isinstance(target, A.ArrayAccessNode):
+            target = target.array_expr
+            if getattr(target, "name", None) not in self.info.arrays:
+                return None
         if not (
-            isinstance(assignment, A.AssignmentNode)
-            and isinstance(assignment.target, A.IdentifierNode)
-            and assignment.target.name in self.info.pointers
+            isinstance(target, A.IdentifierNode) and target.name in self.info.pointers
         ):
             return None
         written = self._assignments(assignment)
@@ -275,6 +293,8 @@ class InstanceWriter(ViewWriter):
         if node.name in self.instance.dropped:
             return []
         place = self.instance.places[node.name]
+        if node.name in self.info.arrays:
+            return self._declared_array(node, place)
         values = [None] * len(place.indices)
         if node.initial_value is not None:
             values = self.lowering.pointer(self.instance, node.initial_value).indices
@@ -288,7 +308,45 @@ class InstanceWriter(ViewWriter):
             if slot in self.slot_names
         ]
 
+    def _declared_array(self, node, place):
+        """An array of ``int`` for each index of the array of pointers that ``node`` declares."""
+        size = self.info.arrays[node.name].size
+        elements = array_elements(node.initial_value)
+        if node.initial_value is not None and len(elements) != literal_int(size):
+            raise _PointerFormError(node.name)
+        given = [self.lowering.pointer(self.instance, e).indices for e in elements]
+        declared = []
+        for position, ((_, slot),) in enumerate(place.indices):
+            if slot not in self.slot_names:
+                continue
+            indices = [self.integer(terms[position]) for terms in given]
+            declared.append(
+                A.VariableNode(
+                    self.slot_names[slot],
+                    A.ArrayType(_int_type(), size),
+                    A.ArrayLiteralNode(indices) if indices else None,
+                )
+            )
+        return declared
+
+    def _element_assignments(self, node):
+        """The assignments that point the element ``node.target`` of an array of pointers elsewhere."""
+        target = self.lowering.pointer(self.instance, node.target)
+        if node.operator != "=" or not is_pure(node.target.index_expr):
+            raise _PointerFormError(node.target.array_expr.name)
+        value = self.lowering.pointer(self.instance, node.value)
+        written = [
+            A.AssignmentNode(self._term(element), self.integer(terms))
+            for ((_, element),), terms in zip(target.indices, value.indices)
+            if element.slot in self.slot_names
+        ]
+        if len(written) > 1 and any(slots_in(terms) for terms in value.indices):
+            raise _PointerFormError(node.target.array_expr.name)
+        return written
+
     def _assignments(self, node):
+        if isinstance(node.target, A.ArrayAccessNode):
+            return self._element_assignments(node)
         name = node.target.name
         place = self.instance.places[name]
         if node.operator in ("+=", "-="):

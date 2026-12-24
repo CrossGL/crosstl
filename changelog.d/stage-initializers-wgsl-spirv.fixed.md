@@ -1,0 +1,1 @@
+In WGSL and SPIR-V output, a stage variable or constant whose initializer reads another variable, a built-in input or a function's result is now set at the start of the entry point, instead of being written as a module-scope initializer that Naga and `spirv-val` reject.

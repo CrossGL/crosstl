@@ -220,6 +220,23 @@ class WGSLCallLoweringMixin:
             )
         return f"{helper_name}({arg_expr})"
 
+    def half_round_trip(self, argument, packing):
+        """The conversion of ``argument``, a call of ``packing``, back to ``f32``, or ``None`` for another argument.
+
+        A round trip through binary16 is WGSL's quantizeToF16 built-in, which naga lowers to OpQuantizeToF16.
+        unpack2x16float(pack2x16float(v)) means the same, but on lavapipe the SPIR-V naga writes for that pair returned
+        v unrounded.
+        """
+        if not (
+            isinstance(argument, FunctionCallNode)
+            and self.expression_name(argument.function) == packing
+            and not self.is_user_function_name(packing)
+            and len(argument.arguments) == 1
+        ):
+            return None
+        value, _width = self.half_conversion_float_operand(argument.arguments[0])
+        return f"quantizeToF16({value})"
+
     def generate_f16tof32_call(self, node):
         """HLSL ``f16tof32`` as WGSL ``unpack2x16float``."""
         if len(node.arguments) != 1:
@@ -228,20 +245,9 @@ class WGSLCallLoweringMixin:
                 f"got {len(node.arguments)}"
             )
         argument = node.arguments[0]
-        if (
-            isinstance(argument, FunctionCallNode)
-            and self.expression_name(argument.function) == "f32tof16"
-            and not self.is_user_function_name("f32tof16")
-            and len(argument.arguments) == 1
-        ):
-            # A round trip through binary16 is WGSL's quantizeToF16 built-in, which naga lowers to OpQuantizeToF16.
-            # unpack2x16float(pack2x16float(v)) means the same, but on lavapipe the SPIR-V naga writes for that pair
-            # returned v unrounded.
-            inner_expr, _width = self.half_conversion_float_operand(
-                argument.arguments[0]
-            )
-            return f"quantizeToF16({inner_expr})"
-
+        rounded = self.half_round_trip(argument, "f32tof16")
+        if rounded is not None:
+            return rounded
         arg_type = self.expression_type(argument)
         vector = self.vector_shape(arg_type)
         if vector is None:

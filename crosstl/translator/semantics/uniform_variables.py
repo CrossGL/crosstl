@@ -21,6 +21,12 @@ that does must bind a constant buffer instead. The generators had dropped the in
 reflected default of a ``$Globals`` member, which no runtime applies, and MSL declared a buffer argument the host
 had to fill.
 
+The same variable without the address space, ``uniform T x @set(g) @binding(b);``, is what the WGSL and SPIR-V importers
+write. HLSL output lost its binding the same way and packed a structure by HLSL's rules, so for the HLSL targets it
+becomes such a block too. Its layout is std140 unless it carries another, as in GLSL output. GLSL output declares a
+structure as a block itself, but a default-block ``uniform vec4 x`` has no binding (GLSL 4.60 section 4.4.6), so the
+other types become such a block for the GLSL targets.
+
 CUDA and HIP declare the variable natively, as ``__constant__`` memory, and CrossGL and WGSL output keep it as
 written.
 """
@@ -30,9 +36,13 @@ from __future__ import annotations
 from .. import ast as A
 from .compute_entry_values import _global_names, _unique
 from .storage_blocks import _literal_int
+from .structured_layouts import HLSL_TARGETS
+from .written_globals import is_plain_value
 
 __all__ = ["KEEPING_TARGETS", "lower_uniform_variables"]
 
+# WebGL has no ``binding`` qualifier, so its output keeps the plain uniform the host sets by name.
+_GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl"})
 KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "wgsl"})
 
 
@@ -52,6 +62,25 @@ def _is_uniform_variable(node) -> bool:
     return qualifiers == ["uniform"]
 
 
+def _is_bound_uniform(node, structs) -> bool:
+    """Whether ``node`` is ``uniform T x`` with a binding, for a ``T`` of numbers."""
+    return (
+        isinstance(node, A.VariableNode)
+        and [str(q).lower() for q in getattr(node, "qualifiers", None) or []]
+        == ["uniform"]
+        and getattr(node, "initial_value", None) is None
+        and "binding" in _attribute_names(node)
+        and is_plain_value(node.var_type, structs)
+    )
+
+
+def _attribute_names(node):
+    return {
+        str(getattr(attribute, "name", "")).lower()
+        for attribute in getattr(node, "attributes", None) or []
+    }
+
+
 def _literal_counts(type_node):
     """``array<T, N>`` keeps its count as written; a block member's count is an expression."""
     while isinstance(type_node, A.ArrayType):
@@ -68,10 +97,16 @@ def lower_uniform_variables(program, target) -> None:
     """Declare ``program``'s module-scope ``var<uniform>`` variables as constant blocks for ``target``."""
     if str(target or "") in KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return
+    structs = {struct.name: struct for struct in program.structs or []}
+    in_glsl = str(target).lower() in _GLSL_TARGETS
+    bound = in_glsl or str(target).lower() in HLSL_TARGETS
     variables = [
         v
         for v in getattr(program, "global_variables", None) or []
         if _is_uniform_variable(v)
+        or bound
+        and _is_bound_uniform(v, structs)
+        and not (in_glsl and getattr(v.var_type, "name", None) in structs)
     ]
     if not variables:
         return
@@ -90,10 +125,17 @@ def lower_uniform_variables(program, target) -> None:
             constant.source_location = getattr(variable, "source_location", None)
             program.constants.append(constant)
             continue
+        attributes = list(variable.attributes or [])
+        if not getattr(variable, "is_var_address_space", False) and (
+            "buffer_layout" not in _attribute_names(variable)
+        ):
+            attributes.append(
+                A.AttributeNode("buffer_layout", [A.IdentifierNode("std140")])
+            )
         block = A.StructNode(
             _unique(f"{variable.name}_block", used),
             [A.StructMemberNode(variable.name, variable.var_type)],
-            attributes=list(variable.attributes or []),
+            attributes=attributes,
         )
         block.is_cbuffer = True
         block.annotations.update(variable.annotations)

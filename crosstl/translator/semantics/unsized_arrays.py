@@ -52,6 +52,7 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .buffer_references import is_buffer_reference
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .rewrite import call, clone
 from .stage_io_arrays import size_stage_io_arrays
@@ -631,7 +632,8 @@ class _Legalizer:
                         "is not the last member of its struct",
                         member,
                     )
-                unsized_last[struct.name] = member
+                if not is_buffer_reference(struct):
+                    unsized_last[struct.name] = member
         if unsized_last:
             for name, (node, use) in self.non_storage_uses(set(unsized_last)).items():
                 member = unsized_last[name]

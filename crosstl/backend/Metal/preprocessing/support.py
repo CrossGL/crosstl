@@ -104,8 +104,12 @@ METAL_RECEIVER_DECLARATION_RE = re.compile(
 # Struct-method lowering leaves calls on receivers declared with them alone.
 METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATES = frozenset(
     {
+        # An inline ray query (raytracing_library.py).
+        "RayQuery",
         # <metal_array>: size(), empty(), front(), back() (array_members.py).
         "array",
+        # The memory of a tile (imageblocks.py).
+        "imageblock",
         # A mesh function's output object (mesh_import.py), a post-tessellation function's control points
         # (post_tessellation_import.py) and a sparse texture read's result (sparse_color.py).
         "mesh",
@@ -514,6 +518,13 @@ class _MetalIntegralConstantBinding:
     # ``using``/``typedef`` names a type: it shadows outer constants but is no
     # unresolved value.
     type_alias: bool = False
+    # A function's own name, a complete template argument that needs no value.
+    function: bool = False
+
+    @property
+    def unresolved(self) -> bool:
+        """Whether the name is a value that isn't known."""
+        return self.value is None and not self.type_alias and not self.function
 
 
 @dataclass(frozen=True)

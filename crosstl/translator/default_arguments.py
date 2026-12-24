@@ -14,6 +14,9 @@ def lower_default_arguments(ast):
 
     functions_by_name = {}
     for function in _iter_functions(ast):
+        if getattr(function, "template_parameters", None):
+            # A default may name a template parameter that only the call binds; the importer adds overloads instead.
+            continue
         functions_by_name.setdefault(function.name, []).append(function)
 
     for node in _walk_ast(ast):

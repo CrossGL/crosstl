@@ -27,6 +27,7 @@ from .metal_call_result_types import MetalCallResultTypeMixin
 from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
 )
+from .metal_imageblocks import metal_imageblock_method_result_type
 
 
 class MetalResultTypeMixin(MetalCallResultTypeMixin):
@@ -245,6 +246,9 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
         if ray_query_operation is not None:
             return self.metal_ray_query_method_return_type(ray_query_operation)
         func_expr = getattr(expr, "function", None) or getattr(expr, "name", None)
+        imageblock_type = metal_imageblock_method_result_type(self, func_expr)
+        if imageblock_type is not None:
+            return imageblock_type
         func_name = getattr(func_expr, "name", func_expr)
         args = getattr(expr, "arguments", getattr(expr, "args", []))
         handled = self.metal_math_call_result_type(expr, args, func_name)

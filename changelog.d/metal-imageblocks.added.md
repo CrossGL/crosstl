@@ -1,0 +1,1 @@
+Metal tile functions that read and write an imageblock, fragment functions with `[[imageblock_data]]` inputs and outputs, pixel data types such as `rgba8unorm<half4>` on structure members and `[[raster_order_group(n)]]` on colour inputs translate to CrossGL and back to Metal. Other targets refuse them with a typed diagnostic.

@@ -14,8 +14,9 @@ conditional into an ``if``/``else`` that evaluates the chosen branch only::
     return c ? bump() : 7;       if (c) { return bump(); } else { return 7; }
     c ? bump() : reset();        if (c) { bump(); } else { reset(); }
 
-A conditional in a branch is lowered again as that branch's statement. Anywhere else, such as ``1 + (c ? bump() :
-0)``, :meth:`~WGSLConditionalEffectsMixin.require_unconditional_branches` refuses the conditional with
+A conditional in a branch is lowered again as that branch's statement. Inside a larger expression, such as ``1 + (c ?
+bump() : 0)``, ``wgsl_conditional_temporaries`` moves it to a temporary. Where no statement can hold it, such as a
+module-scope initializer, :meth:`~WGSLConditionalEffectsMixin.require_unconditional_branches` refuses it with
 ``ValueError`` rather than evaluating both branches.
 
 A call has a side effect when it is a built-in that writes memory, synchronizes, emits or discards (atomics, stores,
@@ -123,7 +124,7 @@ def _root_name(target):
     return target.name if isinstance(target, IdentifierNode) else None
 
 
-def _parameter_writes_caller(parameter):
+def parameter_writes_caller(parameter):
     qualifiers = {str(q).lower() for q in getattr(parameter, "qualifiers", []) or []}
     return bool(qualifiers & _WRITE_QUALIFIERS)
 
@@ -153,7 +154,7 @@ class WGSLConditionalEffectsMixin:
 
     def _function_body_has_side_effect(self, function, visiting):
         parameters = list(getattr(function, "parameters", None) or [])
-        if any(_parameter_writes_caller(parameter) for parameter in parameters):
+        if any(parameter_writes_caller(parameter) for parameter in parameters):
             return True
         module_names = set(getattr(self, "_module_identifier_names", None) or {})
         locals_ = {getattr(parameter, "name", None) for parameter in parameters}

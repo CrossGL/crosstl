@@ -243,9 +243,16 @@ def test_glsl_reorder_thread_reaches_hlsl_as_maybe_reorder_thread(tmp_path):
     assert "reorderThreadEXT" not in hlsl
 
 
-@pytest.mark.parametrize("backend", ["vulkan", "metal"])
+@pytest.mark.parametrize("backend", ["wgsl", "metal"])
 def test_glsl_reorder_thread_stays_refused_where_no_generator_lowers_it(
     tmp_path, backend
 ):
     with pytest.raises(ShaderExecutionReorderingUnsupportedError):
         _translate(tmp_path, GLSL_RAYGEN, ".rgen", backend=backend)
+
+
+def test_glsl_reorder_thread_reaches_spirv_and_slang(tmp_path):
+    spirv = _translate(tmp_path, GLSL_RAYGEN, ".rgen", backend="vulkan")
+    assert "OpReorderThreadWithHintEXT" in spirv
+    slang = _translate(tmp_path, GLSL_RAYGEN, ".rgen", backend="slang")
+    assert "ReorderThread(hint, 2u);" in slang

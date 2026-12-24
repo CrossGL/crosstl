@@ -80,12 +80,21 @@ class ComputeInputParameterError(TranslationDiagnostic):
     code = CODE_PREFIX + "compute-input-parameter-unsupported"
 
 
-def _shape(type_node):
-    """``(is signed, component count)`` of a 32-bit integer scalar or vector, or ``None`` for any other type."""
+def _shape(type_node, bits=32):
+    """``(is signed, component count)`` of an integer scalar or vector of ``bits``, or ``None`` for others."""
     value_type = type_from_node(type_node)
-    if value_type is None or value_type.kind not in "iu" or value_type.bits != 32:
+    if value_type is None or value_type.kind not in "iu" or value_type.bits != bits:
         return None
     return value_type.kind == "i", value_type.lanes
+
+
+def _narrow_shape(type_node):
+    """``(bits, is signed, component count)`` of an 8- or 16-bit integer (``ushort3``), or ``None``."""
+    for bits in (8, 16):
+        shape = _shape(type_node, bits)
+        if shape is not None:
+            return (bits, *shape)
+    return None
 
 
 def _has_own_type(builtin, declared):
@@ -110,6 +119,8 @@ def _places_value(target, builtin, declared):
         return False
     shape = _shape(declared)
     signed = shape is not None and shape[0]
+    if target == "slang" and _narrow_shape(declared) is not None:
+        return False
     if target in _NARROWED_INPUTS:
         return _has_own_type(builtin, declared) or (
             builtin in _NARROWED_INPUTS[target] and not signed
@@ -119,7 +130,8 @@ def _places_value(target, builtin, declared):
 
 def _value(builtin, declared):
     """The expression that reads ``builtin`` as ``declared``, or ``None`` when no conversion is defined."""
-    shape = _shape(declared)
+    narrow = _narrow_shape(declared)
+    shape = narrow[1:] if narrow else _shape(declared)
     own_signed, own_count = _shape(_type_node(_INPUTS[builtin]))
     if shape is None or shape[1] > own_count:
         return None
@@ -127,7 +139,13 @@ def _value(builtin, declared):
     value = A.IdentifierNode(builtin)
     if count < own_count:
         value = A.MemberAccessNode(value, _COMPONENTS[:count])
-    if signed != own_signed:
+    if narrow:
+        prefix = "i" if signed else "u"
+        name = f"{prefix}{narrow[0]}vec{count}"
+        if count == 1:
+            name = f"{'' if signed else 'u'}int{narrow[0]}"
+        value = A.FunctionCallNode(A.IdentifierNode(name), [value])
+    elif signed != own_signed:
         constructor = "int" if count == 1 else f"ivec{count}"
         value = A.FunctionCallNode(A.IdentifierNode(constructor), [value])
     return value
