@@ -22543,7 +22543,7 @@ def _project_template_materialization_for_artifact(
     # "missing template arguments".
     preprocessed = preprocessor._materialize_project_template_instantiations(
         preprocessed,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
         host_names={entry_point} if entry_point is not None else None,
     )
 
