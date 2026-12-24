@@ -6677,7 +6677,7 @@ def test_metal_program_scope_value_globals_use_constant_address_space_and_initia
     assert "constant int counters[2] = {};" in generated_code
 
 
-def test_metal_program_scope_value_global_stores_are_refused():
+def test_metal_program_scope_value_global_that_an_entry_writes_is_its_local():
     shader = """
     shader MetalProgramScopeGlobalStore {
         float initializedScale = 2.0;
@@ -6691,12 +6691,12 @@ def test_metal_program_scope_value_global_stores_are_refused():
     }
     """
 
-    refusal = refused_metal(generate_code, parse_code(tokenize_code(shader)))
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
 
-    assert (
-        "program-scope global store: global 'initializedScale' is emitted "
-        "in the constant address space" in refusal
-    )
+    entry = generated_code[generated_code.index("kernel void") :]
+    assert "float initializedScale = 2.0;" in entry
+    assert "initializedScale = 3.0;" in entry
+    assert "constant float initializedScale" not in generated_code
 
 
 def test_metal_fixed_width_nested_array_aliases_map_to_valid_metal_types():

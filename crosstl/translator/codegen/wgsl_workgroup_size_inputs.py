@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..semantics.hub_types import type_from_node
+from .stage_utils import function_stage_name
 
 __all__ = ["lower_workgroup_size_inputs"]
 
@@ -25,6 +26,16 @@ _COMPONENTS = "xyz"
 def _stages(program):
     stages = getattr(program, "stages", None) or {}
     return list(stages.values()) if hasattr(stages, "values") else list(stages)
+
+
+def _entries(program):
+    """The entry points of ``program``: those of its stage blocks and its function-form ones (``@compute fn``)."""
+    entries = [getattr(stage, "entry_point", None) for stage in _stages(program)]
+    return entries + [
+        function
+        for function in getattr(program, "functions", None) or []
+        if function_stage_name(function) == "compute"
+    ]
 
 
 def _receives_workgroup_size(parameter) -> bool:
@@ -46,8 +57,7 @@ def lower_workgroup_size_inputs(program) -> int:
     if program is None:
         return 0
     count = 0
-    for stage in _stages(program):
-        entry = getattr(stage, "entry_point", None)
+    for entry in _entries(program):
         if not isinstance(entry, A.FunctionNode) or not isinstance(
             entry.body, A.BlockNode
         ):

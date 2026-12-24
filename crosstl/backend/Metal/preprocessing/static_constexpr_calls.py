@@ -12,13 +12,14 @@ from typing import (
     Tuple,
 )
 
+from ..aggregate_layouts import aggregate_body_layout, layout_struct_definitions
 from ..function_specialization import deducible_template_parameters
+from ..identifier_scan import named_identifiers
 from ..type_layout import (
     metal_type_layout,
     metal_type_size,
 )
 from .support import (
-    _CONSTEXPR_CALL_SCAN_STOPS,
     IDENTIFIER_RE,
     _MetalConstexprCall,
     _MetalConstexprFunction,
@@ -27,6 +28,12 @@ from .support import (
     _MetalTemplateStruct,
     _MetalTypeAliasBinding,
 )
+
+_SPACES_RE = re.compile(r"\s*")
+
+
+def _skip_spaces(text: str, position: int) -> int:
+    return _SPACES_RE.match(text, position).end()
 
 
 class MetalStaticConstexprCallMixin:
@@ -226,60 +233,27 @@ class MetalStaticConstexprCallMixin:
         self,
         expression: str,
         function_names: Set[str],
+        start: int = 0,
     ) -> List[_MetalConstexprCall]:
+        """The calls of ``function_names`` from ``start`` on, which is not inside a literal, a comment or a call."""
         calls: List[_MetalConstexprCall] = []
-        if not any(name in expression for name in function_names):
-            return calls
-        search = _CONSTEXPR_CALL_SCAN_STOPS.search
-        i = 0
-        while True:
-            # Jump to the next character the scan acts on: a quote, a slash
-            # that may open a comment, or a possible identifier start.
-            stop = search(expression, i)
-            if stop is None:
-                break
-            i = stop.start()
-            character = expression[i]
-            if character in "\"'":
-                _literal, consumed = self._read_string(expression, i)
-                i += consumed
+        resume = 0
+        for match in named_identifiers(expression, function_names, start):
+            name_start, name_end = match.span()
+            if name_start < resume:
+                # An argument of the call before.
                 continue
-            if character == "/":
-                if expression.startswith("//", i):
-                    end = expression.find("\n", i)
-                    i = len(expression) if end == -1 else end + 1
-                elif expression.startswith("/*", i):
-                    end = expression.find("*/", i + 2)
-                    i = len(expression) if end == -1 else end + 2
-                else:
-                    i += 1
-                continue
-            if not (character.isalpha() or character == "_"):
-                i += 1
-                continue
-
-            name, consumed = self._read_identifier(expression, i)
-            if name not in function_names:
-                i += consumed
-                continue
-            name_end = i + consumed
-            cursor = name_end
-            while cursor < len(expression) and expression[cursor].isspace():
-                cursor += 1
+            cursor = _skip_spaces(expression, name_end)
             template_arguments: Optional[List[str]] = None
-            if cursor < len(expression) and expression[cursor] == "<":
+            if expression.startswith("<", cursor):
                 angle_end = self._find_matching_angle(expression, cursor)
                 if angle_end is None:
-                    i += consumed
                     continue
                 template_arguments = self._split_top_level_commas(
                     expression[cursor + 1 : angle_end]
                 )
-                cursor = angle_end + 1
-                while cursor < len(expression) and expression[cursor].isspace():
-                    cursor += 1
-            if cursor >= len(expression) or expression[cursor] != "(":
-                i += consumed
+                cursor = _skip_spaces(expression, angle_end + 1)
+            if not expression.startswith("(", cursor):
                 continue
             arguments_end = self._find_matching_delimiter(
                 expression,
@@ -288,7 +262,6 @@ class MetalStaticConstexprCallMixin:
                 ")",
             )
             if arguments_end is None:
-                i += consumed
                 continue
             argument_text = expression[cursor + 1 : arguments_end]
             arguments = (
@@ -296,7 +269,7 @@ class MetalStaticConstexprCallMixin:
                 if argument_text.strip()
                 else []
             )
-            call_start = self._scoped_identifier_start(expression, i)
+            call_start = self._scoped_identifier_start(expression, name_start)
             qualified_name = re.sub(
                 r"\s*::\s*",
                 "::",
@@ -304,7 +277,7 @@ class MetalStaticConstexprCallMixin:
             )
             calls.append(
                 _MetalConstexprCall(
-                    name=name,
+                    name=match.group(),
                     qualified_name=qualified_name,
                     template_arguments=template_arguments,
                     arguments=arguments,
@@ -312,7 +285,7 @@ class MetalStaticConstexprCallMixin:
                     argument_open=cursor,
                 )
             )
-            i = arguments_end + 1
+            resume = arguments_end + 1
         return calls
 
     def _evaluate_static_constexpr_call(
@@ -1054,7 +1027,7 @@ class MetalStaticConstexprCallMixin:
         if len(candidates) != 1:
             return None
         struct = candidates[0]
-        if not struct.layout_supported or struct.base_clause:
+        if struct.base_clause or not (struct.layout_supported or struct.layout_text):
             return None
 
         aggregate_name = struct.qualified_name or struct.name
@@ -1062,6 +1035,21 @@ class MetalStaticConstexprCallMixin:
         if aggregate_name in active:
             return None
         active.add(aggregate_name)
+        if struct.layout_text:
+            return aggregate_body_layout(
+                self,
+                struct.aggregate_kind,
+                struct.layout_text,
+                lambda member_type: self._concrete_aggregate_type_layout(
+                    member_type,
+                    structs,
+                    type_aliases,
+                    struct.span[0],
+                    active,
+                    template_structs=template_structs,
+                    explicit_template_specializations=explicit_template_specializations,
+                ),
+            )
 
         name_counts: Dict[str, int] = {}
         for definition in structs:
@@ -1175,7 +1163,7 @@ class MetalStaticConstexprCallMixin:
         if context is None:
             template_spans = self._find_template_declaration_spans(source)
             context = (
-                self._find_concrete_struct_definitions(source),
+                layout_struct_definitions(self, source),
                 self._collect_local_type_alias_bindings(
                     source,
                     [(0, len(source))],
