@@ -1,0 +1,1 @@
+Runtime packages now describe storage buffers whose records contain other records, or fixed-size arrays of them, for Metal, DirectX and OpenGL: `pack_storage_records` packs them from nested mappings, and dispatch checks payloads against the complete layout.
