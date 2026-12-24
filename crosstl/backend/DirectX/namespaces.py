@@ -73,6 +73,8 @@ _SKIPPED_FIELDS = frozenset(
     }
 )
 # Fields that hold a type spelling.
+# ``Limits<Real>::largest`` in an expression.
+_TEMPLATE_ID = re.compile(r"\s*[A-Za-z_][\w:\s]*<.*>")
 TYPE_FIELDS = frozenset(
     {"vtype", "return_type", "target_type", "alias_type", "type_name", "vector_type"}
 )
@@ -317,7 +319,7 @@ class _Namespaces:
             return
         if isinstance(value, VariableNode):
             value.vtype = self.resolve_text(value.vtype, context, _names(scopes))
-            self._resolve_fields(value, context, scopes, skip={"vtype"})
+            self.resolve_fields(value, context, scopes, skip={"vtype"})
             if isinstance(value.name, str) and scopes:
                 scopes[-1].add(value.name)
                 if value.name in self.local_renames:
@@ -328,7 +330,7 @@ class _Namespaces:
             scopes.append(set())
             for part in _listed(value.init):
                 self.resolve(part, context, scopes)
-            self._resolve_fields(value, context, scopes, skip={"init"})
+            self.resolve_fields(value, context, scopes, skip={"init"})
             scopes.pop()
             return
         if isinstance(value, FunctionCallNode) and isinstance(value.name, str):
@@ -342,11 +344,13 @@ class _Namespaces:
         if isinstance(value, MemberAccessNode) and isinstance(value.object, str):
             value.object = self.resolve_text(value.object, context, _names(scopes))
         if hasattr(value, "__dict__") and not isinstance(value, type):
-            self._resolve_fields(value, context, scopes)
+            self.resolve_fields(value, context, scopes)
 
-    def _resolve_fields(self, node, context, scopes, skip=frozenset()):
+    def resolve_fields(self, node, context, scopes, skip=frozenset()):
         for field, item in list(vars(node).items()):
             if field in _SKIPPED_FIELDS or field in skip:
+                continue
+            if field == "template_parameters":
                 continue
             if (
                 isinstance(node, (MemberAccessNode, MethodCallNode))
@@ -355,7 +359,11 @@ class _Namespaces:
                 if isinstance(item, str):
                     continue
             if isinstance(item, str):
-                if field in TYPE_FIELDS or _QUALIFIED_NAME.fullmatch(item.strip()):
+                if (
+                    field in TYPE_FIELDS
+                    or _QUALIFIED_NAME.fullmatch(item.strip())
+                    or _TEMPLATE_ID.match(item)
+                ):
                     setattr(
                         node, field, self.resolve_text(item, context, _names(scopes))
                     )
@@ -541,9 +549,22 @@ def resolve_namespaces(ast, refuse):
             for item in members + methods
             if isinstance(getattr(item, "name", None), str)
         }
+        for field in (
+            "base_classes",
+            "specialization_arguments",
+            "partial_specialization_arguments",
+        ):
+            named = getattr(struct, field, None)
+            if isinstance(named, list):
+                named[:] = [resolver.resolve_text(n, context, set()) for n in named]
+        for alias, target in (getattr(struct, "type_aliases", None) or {}).items():
+            struct.type_aliases[alias] = resolver.resolve_text(target, context, set())
         for member in members + methods:
             if isinstance(member, VariableNode):
                 member.vtype = resolver.resolve_text(member.vtype, context, set())
+                resolver.resolve_fields(
+                    member, context, [set(class_scope)], skip={"vtype"}
+                )
             elif isinstance(member, FunctionNode):
                 member.hlsl_namespace = context
                 resolver.resolve_function(member, class_scope)

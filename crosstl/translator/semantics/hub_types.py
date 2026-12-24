@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
+from .builtin_results import builtin_result, matrix_vector_product
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -88,7 +89,7 @@ _SCALARS = {
     "uint64": HubType("u", 64),
     "uint64_t": HubType("u", 64),
 }
-_GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+_GLSL_VECTOR = re.compile(r"([biud]?vec|[iu](?:8|16|64)vec|f16vec)([234])")
 # Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
 # ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
 # columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
@@ -100,6 +101,10 @@ _GLSL_VECTOR_KIND = {
     "vec": FLOAT32,
     "bvec": BOOL,
     "dvec": HubType("f", 64),
+    "i8vec": HubType("i", 8),
+    "u8vec": HubType("u", 8),
+    "i16vec": HubType("i", 16),
+    "u16vec": HubType("u", 16),
     "i64vec": HubType("i", 64),
     "u64vec": HubType("u", 64),
     "f16vec": HubType("f", 16),
@@ -144,6 +149,8 @@ _BUILTIN_VARIABLES = {
     "gl_RayTmaxEXT": FLOAT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
+# The boolean calls whose result has the lanes of their operands.
+_OPERAND_LANE_CALLS = frozenset({"isnan", "isinf", "isfinite", "and", "or"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
 _SAME_AS_ARGUMENTS = frozenset(
     {
@@ -471,6 +478,29 @@ class TypeScope:
             return self.infer(expr.target)
         return None
 
+    def infer_certain(self, expr) -> HubType | None:
+        """:meth:`infer`, or ``None`` where it takes the lanes of a boolean result from an operand it cannot type."""
+        value = self.infer(expr)
+        if value is None or value.kind != "b" or self._lanes_are_known(expr):
+            return value
+        return None
+
+    def _lanes_are_known(self, expr) -> bool:
+        if isinstance(expr, A.BinaryOpNode):
+            operands = [expr.left, expr.right]
+        elif isinstance(expr, A.UnaryOpNode):
+            operands = [expr.operand]
+        elif isinstance(expr, A.TernaryOpNode):
+            operands = [expr.true_expr, expr.false_expr]
+        elif isinstance(expr, A.FunctionCallNode):
+            name = call_name(expr)
+            if name in self.functions or name not in _OPERAND_LANE_CALLS:
+                return True
+            operands = expr.arguments or []
+        else:
+            return True
+        return all(self.infer_certain(operand) is not None for operand in operands)
+
     def _infer_selection(self, condition, first, second):
         """The values' common type; a vector condition selects by component and repeats scalar values."""
         value, mask = _common_type(self.infer(first), self.infer(second)), None
@@ -498,6 +528,8 @@ class TypeScope:
             return promoted
         if op in ("&", "|", "^"):
             return _common_type(left, right)
+        if op == "*" and (left is None) != (right is None):
+            return matrix_vector_product(self, expr.left, expr.right)
         if op in ("+", "-", "*", "/", "%"):
             return arithmetic_result(left, right)
         return None
@@ -593,7 +625,7 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in self.functions:
             return type_from_node(self.functions[name])
-        return None
+        return builtin_result(name, self, arguments)
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.

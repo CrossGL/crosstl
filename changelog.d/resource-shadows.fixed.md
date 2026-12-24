@@ -1,0 +1,1 @@
+A local variable or parameter may have the name of a global texture, sampler, image or buffer. GLSL and Metal output refused such a program, and SPIR-V and Slang output read the wrong one after the block that hid it.

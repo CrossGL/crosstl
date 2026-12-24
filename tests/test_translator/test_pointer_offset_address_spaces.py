@@ -63,11 +63,6 @@ CASES = {
 }
 FOREIGN_DIAGNOSTICS = {
     (
-        "arrow-offset",
-        "directx",
-    ): "project.translate.directx-private-pointer-unsupported",
-    ("arrow-offset", "opengl"): "project.translate.opengl-private-pointer-unsupported",
-    (
         "conditional-pointer",
         "directx",
     ): "project.translate.directx-resource-pointer-parameter-unsupported",
