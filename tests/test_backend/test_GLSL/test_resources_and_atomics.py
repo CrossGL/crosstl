@@ -13,7 +13,6 @@ from crosstl.translator.codegen.directx_codegen import (
     HLSLCodeGen,
 )
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
-from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
 from crosstl.translator.codegen.metal_codegen import MetalCodeGen
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
@@ -4020,12 +4019,14 @@ def test_codegen_mixed_ssbo_unsupported_resource_indices_are_typed_diagnostics()
     ):
         MetalCodeGen().generate(parse_crossgl(crossgl))
     # samplers[readULayer(resourceBlock)] need not be the element paired with textures[resourceBlock.uLayer], and
-    # OpenGL binds one sampler state to each texture unit.
-    with pytest.raises(
-        OpenGLLoweringRefused,
-        match=r"texture 'textures' is sampled through a sampler selected at run time",
-    ):
-        GLSLCodeGen().generate(parse_crossgl(crossgl))
+    # OpenGL binds one sampler state to each texture unit: that read takes an array of units for each sampler.
+    glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
+    assert "layout(binding = 4) uniform sampler2D textures_samplers[4][4];" in glsl
+    assert (
+        "texture(textures_samplers[readULayer(resourceBlock)][resourceBlock.uLayer], uv)"
+        in glsl
+    )
+    assert "vec4 sampledDirect = texture(textures[resourceBlock.layer], uv);" in glsl
 
     paired = crossgl.replace(
         "samplers[readULayer(resourceBlock)]", "samplers[resourceBlock.uLayer]"
