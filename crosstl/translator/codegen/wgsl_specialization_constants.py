@@ -100,9 +100,9 @@ def _workgroup_array_types(ast) -> list[ArrayType]:
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
         }
-        var_type = getattr(node, "var_type", None)
-        if qualifiers & _WORKGROUP_QUALIFIERS and isinstance(var_type, ArrayType):
-            arrays.append(var_type)
+        if qualifiers & _WORKGROUP_QUALIFIERS:
+            types = (getattr(node, field, None) for field in ("var_type", "vtype"))
+            arrays.extend(t for t in types if isinstance(t, ArrayType))
     return arrays
 
 
