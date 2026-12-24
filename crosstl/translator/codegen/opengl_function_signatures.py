@@ -32,6 +32,26 @@ from .opengl_values import (
 )
 from .stage_utils import function_stage_name
 
+# Why a 64-bit subscript has no proof that it converts unchanged. A subscript that is out of range in every
+# execution stays an error.
+_SATURATED_INDEX_REASONS = frozenset(
+    {
+        "index-range-unproven",
+        "index-range-may-be-negative",
+        "index-range-out-of-bounds",
+        "index-range-out-of-target-range",
+    }
+)
+
+
+def saturated_index(rendered):
+    """A 64-bit subscript as the ``uint`` GLSL takes.
+
+    Buffers and arrays hold fewer than 2^32 elements, so the index of one converts unchanged. Any other index, a
+    negative one included, becomes 2^32 - 1 instead of the low half of its bits, which could name an element.
+    """
+    return f"uint(min(uint64_t({rendered}), 0xFFFFFFFFul))"
+
 
 class OpenGLFunctionSignatureMixin:
     """Function signature members of ``GLSLCodeGen``."""
@@ -429,7 +449,11 @@ class OpenGLFunctionSignatureMixin:
         return f"int({rendered})"
 
     def glsl_index_expression(self, index_expr, indexed_expr=None, **options):
-        """Render a subscript index, scoping assertions to the indexed storage."""
+        """Render a subscript index, scoping assertions to the indexed storage.
+
+        A subscript of an advanced pointer is added to the pointer's ``int`` offset. GLSL's integers wrap, so the sum
+        is right modulo 2^32 whatever its parts are, and that is exact for every element the source may access.
+        """
         previous = getattr(self, "current_glsl_indexed_storage", None)
         if isinstance(indexed_expr, IdentifierNode):
             storage = indexed_expr.name
@@ -490,7 +514,7 @@ class OpenGLFunctionSignatureMixin:
         )
         if source_range is None:
             source_range = self.glsl_index_value_range(index_expr)
-        base_range = None
+        base_range = binding = None
         if indexed_expr is not None and not isinstance(indexed_expr, str):
             binding = self.glsl_storage_pointer_binding(
                 indexed_expr, self.glsl_storage_pointer_aliases()
@@ -547,6 +571,8 @@ class OpenGLFunctionSignatureMixin:
                     asserted = asserted_rebased_subscript()
                     if asserted is not None:
                         return asserted
+                    if self.index_ranges == "assumed":
+                        return f"int({rendered})"
                     self.glsl_index_type_error(
                         index_expr,
                         indexed_expr,
@@ -598,6 +624,19 @@ class OpenGLFunctionSignatureMixin:
                 asserted = asserted_rebased_subscript()
                 if asserted is not None:
                     return asserted
+                if self.index_ranges == "assumed":
+                    return f"int({rendered})"
+            elif (
+                self.index_ranges == "assumed"
+                and source_bits == 64
+                and decision.reason in _SATURATED_INDEX_REASONS
+            ):
+                # A signed index is added to the offset of an advanced pointer.
+                return (
+                    saturated_index(rendered)
+                    if target_signed is None
+                    else f"int({rendered})"
+                )
             self.glsl_index_type_error(
                 index_expr,
                 indexed_expr,
