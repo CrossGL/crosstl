@@ -728,6 +728,7 @@ class OpenGLTableMixin:
         "interpolateAtSample": 2,
         "interpolateAtOffset": 2,
     }
+    glsl_derivative_group_stages = frozenset()
     GLSL_DERIVATIVE_FUNCTIONS = {
         "dFdx": 1,
         "dFdy": 1,
