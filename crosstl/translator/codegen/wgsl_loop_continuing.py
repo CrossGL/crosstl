@@ -12,6 +12,8 @@ i++, n--)``, ``for (k = 0, m = 3; ...)``, ``for (...; ...; data[i++] = v)`` and 
   "continuing Statement"). The loop starts with ``if (!(c)) { break; }`` for the condition.
   A ``continue`` in the body jumps to the ``continuing`` block, as it jumps to the update in C, GLSL, HLSL
   and MSL.
+- An update that assigns a matrix or array member that a stage structure holds as several fields is moved to the
+  ``continuing`` block too.
 - ``do body while (c);`` becomes ``loop { body continuing { break if !(c); } }`` (WGSL "break if
   Statement"). ``continue`` again reaches the test, and side effects of ``c`` run in the ``continuing``
   block before it.
@@ -23,6 +25,7 @@ which WGSL forbids when a ``continue`` can skip it.
 from __future__ import annotations
 
 from ..ast import (
+    AssignmentNode,
     BlockNode,
     CommaExpressionNode,
     ExpressionStatementNode,
@@ -30,6 +33,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .wgsl_stage_member_writes import writes_stage_member_element
 from .wgsl_swizzle_assignments import assigns_several_components
 from .wgsl_value_side_effects import statement_operand_side_effects
 
@@ -97,9 +101,20 @@ class WGSLLoopContinuingMixin:
         """True when a for-loop update is several items, or one item that takes several statements."""
         items = for_header_items(update)
         return len(items) > 1 or any(
-            statement_operand_side_effects(item) or assigns_several_components(item)
+            statement_operand_side_effects(item)
+            or assigns_several_components(item)
+            or self.assigns_split_stage_member(item)
             for item in items
         )
+
+    def assigns_split_stage_member(self, item):
+        """Whether ``item`` assigns a matrix or array member that a stage structure holds as several fields."""
+        inner = getattr(item, "expression", item)
+        if not isinstance(inner, AssignmentNode):
+            return False
+        return self.stage_interface_matrix_access(
+            inner.target
+        ) is not None or writes_stage_member_element(self, inner.target)
 
     def lower_for_to_continuing_loop(self, stmt):
         """``for (init; c; u1, u2) body`` as ``{ init; loop { if (!(c)) { break; } body continuing { u1; u2; } } }``."""

@@ -3,12 +3,15 @@
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
+    BinaryOpNode,
     IdentifierNode,
     LiteralNode,
     MatrixType,
     MemberAccessNode,
+    UnaryOpNode,
 )
 from ..refusals import WGSLRefusal
+from .integer_folding import folded_integer
 from .wgsl_specialization_constants import plan_wgsl_specialization_constants
 
 
@@ -204,6 +207,17 @@ class WGSLResourceArrayMixin:
             return self.stage_interface_array_access_field(access, index)
 
         index_expr = self.generate_expression(expr.index_expr)
+        self.require_repeatable_matrix_operands(
+            "a read of a split stage-interface array", (access["object_expr"],)
+        )
+        if not self.is_repeatable_matrix_operand(expr.index_expr):
+            # The selects below repeat the index, so one with side effects indexes the array value instead.
+            element = self.type_name_string(access["element_type"])
+            fields = ", ".join(
+                self.stage_interface_array_access_field(access, field_index)
+                for field_index in range(access["size"])
+            )
+            return f"array<{element}, {access['size']}>({fields})[{index_expr}]"
         result = self.stage_interface_array_access_field(access, 0)
         for field_index in range(1, access["size"]):
             field = self.stage_interface_array_access_field(access, field_index)
@@ -277,12 +291,19 @@ class WGSLResourceArrayMixin:
             except ValueError:
                 return constant_values.get(expr)
         if isinstance(expr, LiteralNode):
+            if isinstance(expr.value, float):
+                return None
             try:
                 return int(expr.value)
             except (TypeError, ValueError):
                 return None
         if isinstance(expr, IdentifierNode):
-            return constant_values.get(expr.name)
+            return self.named_integer_value(expr.name, constant_values)
+        if isinstance(expr, (BinaryOpNode, UnaryOpNode)):
+            return folded_integer(
+                expr,
+                lambda part: self.resolve_integer_expression(part, constant_values),
+            )
         return None
 
     def binding_group_for_resource_array(self, node):

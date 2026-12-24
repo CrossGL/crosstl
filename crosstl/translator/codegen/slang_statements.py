@@ -239,8 +239,10 @@ class SlangStatementsMixin:
         mapped_type = self.map_resource_type_with_format(var_type, node)
         declaration = self.format_declaration(var_type, node.name, node)
         prefix = (
+            "static const "
+            if node.name in self.slang_array_size_locals
             # A function-scope groupshared variable is static (slang_workgroup_locals.py).
-            slang_workgroup_local_prefix(self, node, initial_value)
+            else slang_workgroup_local_prefix(self, node, initial_value)
             + self.slang_declaration_qualifier_prefix(node)
             + self.slang_resource_memory_qualifier_prefix(mapped_type, node)
         )

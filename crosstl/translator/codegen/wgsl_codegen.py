@@ -910,6 +910,7 @@ class WGSLCodeGen(
         self._parameter_plan_stack = []
         self._value_type_scopes = []
         self._local_mutability_scopes = []
+        self._local_constant_scopes = []
         self._resource_alias_scopes = []
         self._module_identifier_names = {}
         self._function_identifier_names = {}
@@ -1213,7 +1214,14 @@ class WGSLCodeGen(
         # A brace list takes the declared type, as in a local declaration: a
         # short array list is zero-filled and a structure's, vector's or
         # matrix's list becomes its constructor.
-        if isinstance(value, ArrayLiteralNode):
+        # A constant of another scalar type, as in ``const uint B = A;``, is converted.
+        source, target = (
+            self.scalar_type_name(self.expression_type(value)),
+            self.scalar_type_name(target_type),
+        )
+        if isinstance(value, ArrayLiteralNode) or (
+            None not in (source, target) and source != target
+        ):
             return self.generate_expression_for_target(value, target_type)
         return self.generate_expression(value)
 
@@ -1312,19 +1320,38 @@ class WGSLCodeGen(
                 element_count=len(expr.elements),
                 expected_element_count=declared_size,
             )
-        size = self.literal_integer_value(target_type.size)
-        if size is None and not expr.elements and declared_size is not None:
+        if (
+            not expr.elements
+            and declared_size is not None
+            and self.literal_integer_value(target_type.size) is None
+        ):
             # ``T a[COUNT] = {}`` is the zero value; WGSL cannot infer an empty ``array()``.
             return f"{self.type_name_string(target_type)}()"
-        if size is None or not 0 <= len(expr.elements) < size:
-            return None
+        size = len(expr.elements) if target_type.size is None else declared_size
         element_type = target_type.element_type
+        if size is None or (
+            len(expr.elements) == size
+            and not self.array_elements_need_type(expr.elements, element_type)
+        ):
+            return None
         element = self.type_name_string(element_type)
         values = [
             wgsl_array_element(self, value, element_type) for value in expr.elements
         ]
         values += [f"{element}()"] * (size - len(values))
         return f"array<{element}, {size}>({', '.join(values)})"
+
+    def array_elements_need_type(self, elements, element_type):
+        """Whether ``array(...)`` would infer another element type than ``element_type`` for ``elements``."""
+        if isinstance(element_type, ArrayType):
+            return any(isinstance(element, ArrayLiteralNode) for element in elements)
+        scalar = self.scalar_type_name(element_type)
+        # An ``i32`` literal has no suffix, so it takes the element type by itself.
+        return scalar is not None and any(
+            self.scalar_type_name(self.expression_type(element))
+            not in {None, scalar, "i32" if isinstance(element, LiteralNode) else None}
+            for element in elements
+        )
 
     def generate_expression(self, expr):
         if expr is None:

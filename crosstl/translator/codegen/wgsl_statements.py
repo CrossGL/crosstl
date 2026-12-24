@@ -94,6 +94,9 @@ class WGSLStatementMixin:
                 initializer = " = " + self.generate_expression_for_target(
                     stmt.initial_value, var_type
                 )
+            constant = self.local_integer_constant(stmt, var_type)
+            if constant is not None:
+                mutable_keyword = "const"
             self.refuse_atomic_local(stmt)
             variable_name = self.declare_local_identifier(stmt.name)
             line = (
@@ -102,6 +105,8 @@ class WGSLStatementMixin:
             )
             self.register_local_identifier(stmt.name)
             self.register_local_mutability(stmt.name, mutable_keyword == "var")
+            if constant is not None:
+                self.register_local_constant(stmt.name, constant)
             self.register_value_type(stmt.name, var_type)
             self.register_resource_aliases(
                 stmt.name, var_type, initializer=stmt.initial_value
