@@ -27,7 +27,17 @@ from multiprocessing import get_context
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from threading import Lock
 from types import SimpleNamespace
-from typing import Any, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from crosstl._crosstl import translate
 from crosstl.backend.Metal.alias_template_types import fold_expression_decltypes
@@ -118,6 +128,7 @@ from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
 )
+from crosstl.project.metal_declared_type_names import DeclaredTypeNames
 from crosstl.project.metal_source_scans import (
     next_identifier_scan_stop,
     next_statement_scan_stop,
@@ -21796,6 +21807,7 @@ def _unresolved_metal_template_placeholders_in_type(
     concrete_type_names: set[str] | None = None,
     template_type_names: set[str] | None = None,
     materialized_specializations: Mapping[str, Sequence[Any]] | None = None,
+    is_declared_type: Callable[[str], bool] = lambda _name: False,
 ) -> list[str]:
     normalized = _strip_metal_type_qualifiers(type_text)
     if "." in normalized or "->" in normalized:
@@ -21812,6 +21824,7 @@ def _unresolved_metal_template_placeholders_in_type(
         return (
             identifier not in declared_names
             and _metal_looks_like_template_placeholder_identifier(identifier)
+            and not is_declared_type(identifier)
         )
 
     def embedded_parts(token: str, depth: int = 0) -> list[str]:
@@ -21831,7 +21844,8 @@ def _unresolved_metal_template_placeholders_in_type(
         return parts
 
     missing: list[str] = []
-    for token in re.findall(identifier_pattern, normalized):
+    for match in re.finditer(identifier_pattern, normalized):
+        token = match.group()
         if token in concrete_names:
             embedded_missing = [
                 part
@@ -21843,8 +21857,11 @@ def _unresolved_metal_template_placeholders_in_type(
                     missing.append(part)
             if not embedded_missing:
                 continue
+        # A template parameter is never written with a scope, as in ``Mesh::V3``.
+        qualified = normalized[: match.start()].rstrip().endswith("::")
         if (
-            token in template_parameter_names or looks_like_placeholder(token)
+            token in template_parameter_names
+            or (not qualified and looks_like_placeholder(token))
         ) and token not in missing:
             missing.append(token)
     return missing
@@ -21930,6 +21947,9 @@ def _metal_prune_unused_placeholder_concrete_structs(
         if not embedded_placeholders:
             continue
         span_start, span_end = int(struct.span[0]), int(struct.span[1])
+        if source[span_end - 1] != ";":
+            # The definition also declares a name: ``typedef struct _Ray {...} Ray;``.
+            continue
         outside_definition = (
             source[:span_start]
             + (" " * max(span_end - span_start, 0))
@@ -22065,6 +22085,9 @@ def _unresolved_metal_standalone_template_type_records(
         declaration.name: declaration for declaration in template_type_declarations
     }
     concrete_type_names = _metal_concrete_type_names(preprocessor, source)
+    declared_type_names = DeclaredTypeNames(
+        preprocessor, source, _masked_metal_non_code_text(source), template_spans
+    )
     return_types = {
         str(function.name): return_type
         for function in functions
@@ -22085,6 +22108,7 @@ def _unresolved_metal_standalone_template_type_records(
             concrete_type_names,
             declared_template_type_names,
             getattr(preprocessor, "_materialized_struct_specializations", None),
+            lambda name: declared_type_names.declares(name, offset),
         )
         if not missing:
             return
