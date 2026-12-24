@@ -3044,7 +3044,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         text = str(value)
         double_float_match = DOUBLE_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if double_float_match:
-            return double_float_match.group("body")
+            return f"double({double_float_match.group('body')})"
         half_float_match = HALF_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if half_float_match:
             # A float16_t literal keeps its type: `h * 0.5hf` is binary16 arithmetic, `h * 0.5` binary32.
