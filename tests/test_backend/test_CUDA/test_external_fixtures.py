@@ -279,14 +279,12 @@ shader MatrixConstructorComputeShader {
 
 
 def assert_cuda_fixture_reverse_codegen_prunes_generated_matrix_helpers(source):
-    return assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(
-        crossgl_to_cuda(source)
-    )
+    cuda_code = crossgl_to_cuda(source)
+    assert "struct float2x2" in cuda_code
+    return assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(cuda_code)
 
 
 def assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(cuda_code):
-    assert "struct float2x2" in cuda_code
-
     crossgl = cuda_to_crossgl(cuda_code)
 
     assert "struct float2x2" not in crossgl
@@ -313,6 +311,8 @@ def test_compiler_manual_sampler_fixture_refuses_cuda_depth_compare_and_prunes_h
     ).parse()
     cuda_code, refusal = cuda_partial_output(CudaCodeGen().generate, program)
     assert "CUDA shadow resource call: textureCompare on sampler2DShadow" in refusal
+    # The program has no matrices, so the output defines none.
+    assert "struct float2x2" not in cuda_code
 
     crossgl = assert_cuda_reverse_codegen_prunes_generated_matrix_helpers(cuda_code)
 

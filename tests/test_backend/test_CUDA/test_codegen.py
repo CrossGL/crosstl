@@ -6,7 +6,6 @@ from crosstl.backend.CUDA.CudaLexer import CudaLexer
 from crosstl.backend.CUDA.CudaParser import CudaParser
 from crosstl.backend.CUDA.local_memory_spaces import crossgl_zero_value
 from crosstl.backend.import_refusals import CudaImportRefused
-from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
 from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
@@ -10094,25 +10093,17 @@ class TestCudaCodeGen:
         source_path = tmp_path / "kernel.cu"
         source_path.write_text(code)
 
-        # rust-gpu has no binding for the plain-value parameter yet, so it is refused by name.
-        with pytest.raises(
-            RustLoweringRefused,
-            match="compute entry parameter 'value' is not a compute built-in input",
-        ):
-            translate(str(source_path), backend="rust", format_output=False)
-
-        source_path.write_text(
-            code.replace(", float value)", ")").replace("= value;", "= 1.0f;")
-        )
         result = translate(str(source_path), backend="rust", format_output=False)
 
-        # The pointer parameters are rust-gpu storage-buffer slices of the compute entry point.
+        # The pointer parameters are rust-gpu storage-buffer slices of the compute entry point, and the plain value
+        # is a member of the constant block after them.
         assert (
-            "pub fn kernel(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] data: &mut [f32], "
+            "pub fn kernel(#[spirv(uniform, descriptor_set = 0, binding = 2)] kernel_args: &kernel_Args, "
+            "#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] data: &mut [f32], "
             "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &[i32])"
             in result
         )
-        assert "data[indices[0] as usize] = 1.0;" in result
+        assert "data[indices[0] as usize] = kernel_args.value;" in result
 
     def test_cuda_load_cache_intrinsics_from_programming_guide_pointer_address_conversion(
         self,
