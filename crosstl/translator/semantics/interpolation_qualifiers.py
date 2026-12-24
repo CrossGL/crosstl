@@ -20,7 +20,8 @@ _CANONICAL = {
     "flat": ("flat",),
     "nointerpolation": ("flat",),
     "smooth": ("smooth",),
-    "linear": ("smooth",),
+    # The default, which no language needs spelled out.
+    "linear": (),
     "noperspective": ("noperspective",),
     "centroid": ("centroid",),
     "sample": ("sample",),
@@ -39,25 +40,24 @@ def _canonical(name):
 def _canonicalize(declaration):
     attributes = list(getattr(declaration, "attributes", None) or [])
     qualifiers = list(getattr(declaration, "qualifiers", None) or [])
-    names = [name for name in qualifiers if _canonical(name)]
+    names = [name for name in qualifiers if _canonical(name) is not None]
     names += [
         attribute.name
         for attribute in attributes
-        if _canonical(attribute.name) and not attribute.arguments
+        if _canonical(attribute.name) is not None and not attribute.arguments
     ]
     if not names:
         return
     written = dict.fromkeys(part for name in names for part in _canonical(name))
-    if "noperspective" in written:
-        # ``linear noperspective`` is one mode in HLSL.
-        written.pop("smooth", None)
     declaration.attributes = [
         attribute
         for attribute in attributes
-        if not _canonical(attribute.name) or attribute.arguments
+        if _canonical(attribute.name) is None or attribute.arguments
     ] + [A.AttributeNode(name) for name in written]
     if qualifiers:
-        declaration.qualifiers = [name for name in qualifiers if not _canonical(name)]
+        declaration.qualifiers = [
+            name for name in qualifiers if _canonical(name) is None
+        ]
 
 
 def canonicalize_interpolation_qualifiers(program, target) -> None:
