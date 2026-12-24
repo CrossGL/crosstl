@@ -311,9 +311,7 @@ class OpenGLWorkgroupPointerMixin:
                 reason="backing-unresolved",
                 source_location=getattr(node, "source_location", None),
             )
-        if binding.get("array_size") is None and not binding.get(
-            "host_sized_extent"
-        ):
+        if binding.get("array_size") is None and not binding.get("host_sized_extent"):
             raise OpenGLWorkgroupPointerError(
                 "OpenGL cannot lower workgroup pointer alias "
                 f"'{node.name}' because the backing array extent is unresolved",
@@ -1057,9 +1055,7 @@ class OpenGLWorkgroupPointerMixin:
                 # stages keep the structured refusal in ``generate_function``.
                 continue
             func_name = getattr(func, "name", None) or "shader"
-            parameters = (
-                getattr(func, "parameters", getattr(func, "params", [])) or []
-            )
+            parameters = getattr(func, "parameters", getattr(func, "params", [])) or []
             for parameter in parameters:
                 element_type = self.glsl_workgroup_pointer_element_type(parameter)
                 if element_type is None:
@@ -1072,15 +1068,13 @@ class OpenGLWorkgroupPointerMixin:
                 )
                 used_names.add(alias)
                 self.glsl_module_used_identifier_names.add(alias)
-                macro_base = re.sub(
-                    r"[^A-Za-z0-9]+", "_", f"{func_name}_{name}"
-                ).strip("_")
+                macro_base = re.sub(r"[^A-Za-z0-9]+", "_", f"{func_name}_{name}").strip(
+                    "_"
+                )
                 macro = f"CROSSGL_THREADGROUP_{macro_base.upper()}_EXTENT"
                 suffix = 2
                 while macro in used_macros:
-                    macro = (
-                        f"CROSSGL_THREADGROUP_{macro_base.upper()}_EXTENT_{suffix}"
-                    )
+                    macro = f"CROSSGL_THREADGROUP_{macro_base.upper()}_EXTENT_{suffix}"
                     suffix += 1
                 used_macros.add(macro)
                 pointee_type = self.glsl_workgroup_pointer_pointee_type(parameter)
@@ -1096,9 +1090,7 @@ class OpenGLWorkgroupPointerMixin:
                     "source_element_type": self.type_name_string(pointee_type),
                     "entry_owner": f"{func_name}:{alias}",
                     "backing_declaration": name,
-                    "backing_location": getattr(
-                        parameter, "source_location", None
-                    ),
+                    "backing_location": getattr(parameter, "source_location", None),
                 }
                 self.global_variable_types[alias] = f"{element_type}[{macro}]"
                 declarations.append((parameter, alias, macro, binding))

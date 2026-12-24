@@ -824,11 +824,9 @@ class OpenGLFunctionIntervalMixin:
         visible_aliases.update(
             {
                 name: dict(binding)
-                for name, binding in (
-                    self.stage_entry_workgroup_pointer_bindings.get(
-                        id(function), {}
-                    ).items()
-                )
+                for name, binding in self.stage_entry_workgroup_pointer_bindings.get(
+                    id(function), {}
+                ).items()
             }
         )
         return visible_aliases
