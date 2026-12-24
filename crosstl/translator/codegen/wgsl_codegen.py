@@ -1385,7 +1385,7 @@ class WGSLCodeGen(
             mapped_builtin = self.BUILTIN_IDENTIFIER_ALIASES.get(expr.name)
             if mapped_builtin:
                 # An entry point takes a built-in once, so a read by name is a read of the parameter it declares.
-                value = self._entry_builtin_names.get(mapped_builtin, mapped_builtin)
+                value = self._entry_builtin_names.get(mapped_builtin) or mapped_builtin
                 if expr.name in self.SIGNED_BUILTIN_IDENTIFIERS:
                     return f"i32({value})"
                 return value
