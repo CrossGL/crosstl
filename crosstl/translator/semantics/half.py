@@ -380,21 +380,6 @@ class _HalfScope(TypeScope):
         return super().infer(expr)
 
 
-class _HalfScope(TypeScope):
-    """A type scope that reads the binary16 type the pass carries on the expressions it has rewritten.
-
-    The rewritten operations are calls of helpers the program does not declare yet, so an enclosing expression
-    (``cgl_half_round(a + b) * f``, ``max(cgl_half_div(a, b), x)``) would otherwise have an unknown type.
-    """
-
-    def infer(self, expr) -> HubType | None:
-        if isinstance(expr, A.ASTNode):
-            carried = expr.annotations.get("cgl_half")
-            if carried is not None:
-                return carried
-        return super().infer(expr)
-
-
 # The pass -------------------------------------------------------------------------------------------------------
 class HalfLegalizer(MatrixRules):
     def __init__(self, program, source, target):
