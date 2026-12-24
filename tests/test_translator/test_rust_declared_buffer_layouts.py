@@ -127,6 +127,20 @@ def test_hlsl_layout_rust_cannot_bind_is_read_as_words(
     _accept(code)
 
 
+def test_array_whose_second_element_crosses_16_bytes_is_read_as_words(tmp_path):
+    """``v`` is at 4 bytes in the first element and at 28, across a 16-byte boundary, in the second."""
+    inner = "struct E { float a; float2 v; float b; float2 w; };\n"
+    source = inner + HLSL.format(
+        members="E e[{count}];", read="items[id.x].e[0].v.y", element="T"
+    )
+    pair = _rust(tmp_path, "pair.hlsl", source.replace("{count}", "2"))
+    assert "items: &[u32]" in pair
+    _accept(pair)
+    single = _rust(tmp_path, "single.hlsl", source.replace("{count}", "1"))
+    assert "items: &[T]" in single
+    _accept(single)
+
+
 def test_every_value_of_a_word_buffer_keeps_its_offset(tmp_path):
     source = """
 struct P { float a; int3 b; float3 c[2]; };
