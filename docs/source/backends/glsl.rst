@@ -181,7 +181,8 @@ source overflow checks. Wide pointer rebases require both the converted delta an
 the complete offset at each indexed use to fit the signed target offset domain.
 A 64-bit subscript of a buffer or array that has no proof is saturated:
 ``uint(min(uint64_t(i), 0xFFFFFFFFul))`` keeps the index of every element and
-sends any other index past the end. Pointer rebases need the proof.
+sends any other index past the end. The offset of an advanced pointer is an
+``int`` that wraps at 32 bits, which also reaches every element.
 Without a checked proof, an explicit project index-range assertion can supply
 either range, but only through the complete pointer expression: ``P + D`` (or
 the delta ``D``) for an update ``P += D`` with a proved base, and ``P + I`` for a

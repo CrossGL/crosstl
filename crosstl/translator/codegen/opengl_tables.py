@@ -47,9 +47,10 @@ class OpenGLTableMixin:
     GLSL_BOOLEAN_ORDERED_INTRINSIC_ERROR = OpenGLBooleanOrderedIntrinsicError
     GLSL_STRUCT_CONSTRUCTION_ERROR = OpenGLStructConstructionError
     GLSL_INDEX_RANGE_ERROR = OpenGLIndexTypeError
-    # Whether a 64-bit subscript without a proved range is saturated to 32 bits. Without it such a subscript raises
-    # GLSL_INDEX_RANGE_ERROR, as every one does in a target that has no 64-bit integers.
-    SATURATES_WIDE_INDEXES = True
+    # Whether a 64-bit subscript or pointer offset without a proved range is written in 32 bits, which is exact for
+    # every element. Without it such an index raises GLSL_INDEX_RANGE_ERROR, as every one does in a target that has no
+    # 64-bit integers.
+    ACCEPTS_UNPROVED_INDEXES = True
     GLSL_PRECISE_QUALIFIER_ERROR = OpenGLPreciseQualifierError
     GLSL_PRECISE_QUALIFIER_REMEDY = "select GLSL ES 3.20 or desktop GLSL 4.00"
     GLSL_INDEX_TARGET_PROFILE = OPENGL_INDEX_PROFILE

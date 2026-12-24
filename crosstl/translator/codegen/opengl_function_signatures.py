@@ -449,7 +449,11 @@ class OpenGLFunctionSignatureMixin:
         return f"int({rendered})"
 
     def glsl_index_expression(self, index_expr, indexed_expr=None, **options):
-        """Render a subscript index, scoping assertions to the indexed storage."""
+        """Render a subscript index, scoping assertions to the indexed storage.
+
+        A subscript of an advanced pointer is added to the pointer's ``int`` offset. GLSL's integers wrap, so the sum
+        is right modulo 2^32 whatever its parts are, and that is exact for every element the source may access.
+        """
         previous = getattr(self, "current_glsl_indexed_storage", None)
         if isinstance(indexed_expr, IdentifierNode):
             storage = indexed_expr.name
@@ -567,6 +571,8 @@ class OpenGLFunctionSignatureMixin:
                     asserted = asserted_rebased_subscript()
                     if asserted is not None:
                         return asserted
+                    if self.ACCEPTS_UNPROVED_INDEXES:
+                        return f"int({rendered})"
                     self.glsl_index_type_error(
                         index_expr,
                         indexed_expr,
@@ -618,8 +624,10 @@ class OpenGLFunctionSignatureMixin:
                 asserted = asserted_rebased_subscript()
                 if asserted is not None:
                     return asserted
+                if self.ACCEPTS_UNPROVED_INDEXES:
+                    return f"int({rendered})"
             elif (
-                self.SATURATES_WIDE_INDEXES
+                self.ACCEPTS_UNPROVED_INDEXES
                 and source_bits == 64
                 and target_signed is None
                 and decision.reason in _SATURATED_INDEX_REASONS

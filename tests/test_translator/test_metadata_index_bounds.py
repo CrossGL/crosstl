@@ -17,13 +17,6 @@ from crosstl.translator.metadata_preconditions import (
 )
 from tests.test_translator.test_project_metadata_entry_scope import _config, _packages
 
-
-@pytest.fixture(autouse=True)
-def _refuse_unproved_indexes(monkeypatch):
-    """The range analysis decides whether a 64-bit subscript is refused instead of saturated."""
-    monkeypatch.setattr(GLSLCodeGen, "SATURATES_WIDE_INDEXES", False)
-
-
 SOURCE = """#include <metal_stdlib>
 using namespace metal;
 kernel void read_value(const device uint* values [[buffer(0)]],

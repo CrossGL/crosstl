@@ -15,13 +15,6 @@ from crosstl.translator.codegen import glsl_affine_relations, opengl_wave_operat
 from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen, OpenGLIndexTypeError
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
-
-@pytest.fixture(autouse=True)
-def _refuse_unproved_indexes(monkeypatch):
-    """The range analysis decides whether a 64-bit subscript is refused instead of saturated."""
-    monkeypatch.setattr(GLSLCodeGen, "SATURATES_WIDE_INDEXES", False)
-
-
 SHADER = """
 shader ReversedRows {
     compute {

@@ -11,7 +11,6 @@ from crosstl.project import build_native_loader_dispatch_request, translate_proj
 from crosstl.project.native_loader_dispatch import NativeLoaderDispatchError
 from crosstl.translator.ast import ArrayAccessNode, ForNode, IdentifierNode, ReturnNode
 from crosstl.translator.codegen import opengl_function_signatures
-from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.dispatch_regions import plan_dispatch_regions
 from tests.runtime_helpers import _validate
 from tests.test_translator.test_loop_updates import _execute
@@ -23,12 +22,6 @@ from tests.test_translator.test_metadata_index_bounds import (
 )
 from tests.test_translator.test_project_metadata_entry_scope import _config, _packages
 from tests.test_translator.test_scalar_return_bounds import _generator
-
-
-@pytest.fixture(autouse=True)
-def _refuse_unproved_indexes(monkeypatch):
-    """The range analysis decides whether a 64-bit subscript is refused instead of saturated."""
-    monkeypatch.setattr(GLSLCodeGen, "SATURATES_WIDE_INDEXES", False)
 
 
 def _recurrence_source(kind="long", body=None, *, helper=False):

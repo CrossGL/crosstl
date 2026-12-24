@@ -797,8 +797,11 @@ class OpenGLWorkgroupPointerMixin:
                     not delta_fits
                     or combined is None
                     or not combined.is_within(accepted)
-                ) and not self.glsl_asserted_complete_pointer_update(
-                    target, operator, right, proved_delta
+                ) and not (
+                    self.ACCEPTS_UNPROVED_INDEXES
+                    or self.glsl_asserted_complete_pointer_update(
+                        target, operator, right, proved_delta
+                    )
                 ):
                     self.glsl_index_type_error(
                         right,

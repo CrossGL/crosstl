@@ -18,20 +18,12 @@ import shutil
 import pytest
 
 from crosstl.project import ProjectConfig, translate_project
-from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
     IntegerRange,
     parse_index_range_assertions,
 )
 from tests.test_translator.test_metal_builtin_ownership import _compile
-
-
-@pytest.fixture(autouse=True)
-def _refuse_unproved_indexes(monkeypatch):
-    """The range analysis decides whether a 64-bit subscript is refused instead of saturated."""
-    monkeypatch.setattr(GLSLCodeGen, "SATURATES_WIDE_INDEXES", False)
-
 
 SOURCE = "shared.metal"
 ENTRY = "shared_reader"

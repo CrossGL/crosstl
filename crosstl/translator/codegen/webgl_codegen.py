@@ -112,7 +112,7 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     GLSL_BOOLEAN_ORDERED_INTRINSIC_ERROR = WebGLBooleanOrderedIntrinsicError
     GLSL_STRUCT_CONSTRUCTION_ERROR = WebGLStructConstructionError
     GLSL_INDEX_RANGE_ERROR = WebGLIndexTypeError
-    SATURATES_WIDE_INDEXES = False
+    ACCEPTS_UNPROVED_INDEXES = False
     GLSL_PRECISE_QUALIFIER_ERROR = WebGLPreciseQualifierError
     GLSL_PRECISE_QUALIFIER_REMEDY = (
         "WebGL 2 shaders are GLSL ES 3.00, so translate the shader for a "
