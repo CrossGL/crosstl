@@ -166,16 +166,16 @@ def _vulkan_runtime():
 
 
 def _run(tmp_path, env, assembly, buffers):
-    """The bytes of ``buffers`` after one invocation of the compute ``assembly``."""
+    """The bytes of ``buffers`` after one invocation of the last entry point of the compute ``assembly``."""
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
     source.write_text(assembly)
     subprocess.run(["spirv-as", str(source), "-o", str(binary)], check=True)
     files = [tmp_path / f"buffer{index}.bin" for index in range(len(buffers))]
     for path, data in zip(files, buffers):
         path.write_bytes(data)
-    found = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
-    assert found, assembly
-    entry = found.group(1)
+    entries = re.findall(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
+    assert entries, assembly
+    entry = entries[-1]
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],
@@ -728,6 +728,30 @@ kernel void viewed(device const uint* words [[buffer(0)]], device float* out [[b
   out[i] = float(bytes[lane].z) + float(second((device const ushort*)words));
 }
 """
+
+
+TWO_CHOOSERS = """#include <metal_stdlib>
+using namespace metal;
+kernel void first(device const uint* a [[buffer(0)]], device const uint* b [[buffer(1)]],
+                  device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  device const uchar* p = i % 2 ? (device const uchar*)a : (device const uchar*)b;
+  out[i] = ((device const float*)p)[i];
+}
+kernel void second(device const uint* b [[buffer(0)]], device const uint* a [[buffer(1)]],
+                   device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  device const uchar* p = (device const uchar*)b;
+  if (i % 2) { p = (device const uchar*)a; }
+  out[0] = ((device const float*)p)[i];
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
+def test_the_pointers_of_two_kernels_point_into_their_own_buffers(tmp_path, target):
+    """``second`` binds its buffers the other way round, and once read those of ``first``."""
+    buffers = [[1, 0], [2, 0], [0, 0]]
+    out = _results(tmp_path, target, TWO_CHOOSERS, ".metal", buffers)[2]
+    assert out == [1, 0]
 
 
 @pytest.mark.parametrize("target", LANGUAGES)

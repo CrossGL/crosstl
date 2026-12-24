@@ -470,7 +470,7 @@ class ViewWriter:
         else:
             loaded = self._loaded(source, start, self._kind(source))
         if place.members:
-            self._refuse_read_only(place)
+            self.refuse_read_only(place)
             store = self._choosing_helper("store", place, piece)
             written = [call(store, [self._which(place), self._address(to), loaded])]
         else:
@@ -486,9 +486,12 @@ class ViewWriter:
         )
         return A.BlockNode(steps)
 
-    def _refuse_read_only(self, place):
-        for name in place.members:
+    def refuse_read_only(self, place):
+        """Raise where ``place`` may be in a buffer that shaders only read."""
+        for name in place.members or (place.root,):
             memory = self.lowering.globals.get(name)
+            if place.space == "entry":
+                memory = self.info.storage.get(name, (None, None))[1]
             if isinstance(memory, Buffer) and not memory.spelling.startswith("RW"):
                 raise _PointerFormError(name)
 
@@ -497,7 +500,7 @@ class ViewWriter:
         leaf = self._leaf(place)
         if leaf.swizzle or operator and not is_pure(target):
             raise _PointerFormError(place.root)
-        self._refuse_read_only(place)
+        self.refuse_read_only(place)
         if operator:
             value = A.BinaryOpNode(self.load(place), operator, value)
         if leaf.shape.form not in ("struct", "array", "matrix"):

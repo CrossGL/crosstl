@@ -479,22 +479,31 @@ class InstanceWriter(ViewWriter):
             raise _PointerFormError("an index into a pointer to one value")
         if accessed.space == NULL:
             return self._null_value(node, accessed)
+        # The WGSL generator refuses a write to a read-only buffer itself, and names the buffer.
+        if self.lowering.target != "wgsl" and self._changes(node):
+            self.refuse_read_only(accessed)
         return self.memory(accessed)
 
-    def _null_value(self, node, place):
-        """What reading ``node`` through a null pointer gives: C defines no value, so zero does as well as any."""
+    def _changes(self, node):
+        """Whether the expression ``node``, or a part of it, is assigned to, incremented or decremented."""
         part, parent = node, self.info.parents.get(id(node))
         while isinstance(
             parent, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode)
-        ):
+        ) and not (isinstance(parent, A.ArrayAccessNode) and parent.index_expr is part):
             part, parent = parent, self.info.parents.get(id(parent))
-        written = isinstance(parent, A.AssignmentNode) and parent.target is part
-        if (
-            written
-            or isinstance(parent, A.UnaryOpNode)
-            and parent.operator in ("&", "++", "--")
-            or type_from_node(place.type) is None
+        if isinstance(parent, A.AssignmentNode):
+            return parent.target is part
+        return isinstance(parent, A.UnaryOpNode) and parent.operator in ("++", "--")
+
+    def _null_value(self, node, place):
+        """What reading ``node`` through a null pointer gives: C defines no value, so zero does as well as any."""
+        parent = self.info.parents.get(id(node))
+        while isinstance(
+            parent, (A.MemberAccessNode, A.SwizzleNode, A.ArrayAccessNode)
         ):
+            parent = self.info.parents.get(id(parent))
+        addressed = isinstance(parent, A.UnaryOpNode) and parent.operator == "&"
+        if addressed or self._changes(node) or type_from_node(place.type) is None:
             raise _PointerFormError("a null pointer that is used for more than reading")
         shape = self.lowering.views.shape(place.type)
         return _call(spelling(shape), A.LiteralNode(0, _int_type()))

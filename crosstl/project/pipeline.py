@@ -28191,8 +28191,17 @@ def _generate_project_target_or_view_words(
 
     A program whose reinterpreted pointers the generator refuses is imported again with those pointers as words
     (:mod:`crosstl.translator.semantics.word_view_fallback`) and gets the workgroup and subgroup sizes that the
-    project set on the first one.
+    project set on the first one. A project with metadata preconditions keeps the refusal: the generator proves from
+    them that each pointer stays in its buffer, and the second form has no such proof.
     """
+
+    def generate(program):
+        return _generate_project_target_from_crossgl_ast(
+            ast=program, target=target, **options
+        )
+
+    if options.get("metadata_preconditions"):
+        return generate(ast)
 
     def import_word_views():
         program = import_ast(word_views=True)
@@ -28216,13 +28225,7 @@ def _generate_project_target_or_view_words(
             )
         return program
 
-    return generate_or_view_words(
-        ast,
-        lambda program: _generate_project_target_from_crossgl_ast(
-            ast=program, target=target, **options
-        ),
-        import_word_views,
-    )
+    return generate_or_view_words(ast, generate, import_word_views)
 
 
 def _entry_immutable_storage(function, contracts, ast, entry_point):

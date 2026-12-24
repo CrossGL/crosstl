@@ -435,10 +435,15 @@ class PointerLowering:
                 if name in instance.info.references:
                     raise _Unlowerable(name)
                 raise _NeedsLocal(instance.info.function, name)
-            self._point_at_several(instance, name, [*_members(known), *_members(place)])
+            self._point_at_several(instance, name, known, place)
 
-    def _point_at_several(self, instance, name, members):
-        """Start over with the pointer ``name`` pointing into any of ``members``."""
+    def _point_at_several(self, instance, name, *places):
+        """Start over with the pointer ``name`` pointing into any memory of ``places``, where ``None`` is no memory."""
+        for place in places:
+            if place is not None and place.space == "entry":
+                # Its name changes where another entry point has a resource of that name.
+                raise _NeedsGlobal(instance.info, place.root)
+        members = [m for p in places for m in (_members(p) if p else (None,))]
         key = (id(instance.info.function), name)
         known = self.several.get(key, ())
         if self.target not in _VIEW_TARGETS or set(members) <= set(known):
@@ -454,7 +459,7 @@ class PointerLowering:
             if known.space == NULL:
                 return known
             if None not in known.members:
-                self._point_at_several(instance, name, [*_members(known), None])
+                self._point_at_several(instance, name, known, None)
             return self._null(known)
         place = self.pointer(instance, value)
         info = instance.info
@@ -1180,19 +1185,39 @@ def _by_reference(program):
     return found
 
 
+def _given_members(lowering):
+    """The ids of the parameters to which every call passes a member of a structure."""
+    given = {}
+    for info in lowering.functions:
+        for call in info.nodes:
+            if isinstance(call, A.FunctionCallNode):
+                for callee in lowering.by_name.get(call_name(call), []):
+                    for parameter, argument in zip(callee.parameters, call.arguments):
+                        given.setdefault(id(parameter), []).append(argument)
+    return {
+        parameter
+        for parameter, arguments in given.items()
+        if all(isinstance(argument, A.MemberAccessNode) for argument in arguments)
+    }
+
+
 def _lost_reference(program, target):
     """A pointer parameter whose changes the generator of ``target`` doesn't bring to its caller's pointer, or ``None``.
 
     The HLSL and GLSL generators pass the index of a pointer into a buffer as an ``inout`` parameter, but no other
     pointer, and an ``inout`` parameter is a copy, which another one of the same pointer doesn't see. They also take
     an index of another buffer for one of the same buffer. SPIR-V output has no form for a changed pointer into other
-    memory than a buffer.
+    memory than a buffer. A member of a structure of pointers is not such a pointer: HLSL and GLSL output rewrites the
+    functions that take one (:mod:`..codegen.resource_aggregates`).
     """
     if not _by_reference(program):
         return None
     lowering = PointerLowering(program, target, False)
+    members = _given_members(lowering) if target in _ON_REQUEST else ()
     for info in lowering.functions:
         for parameter in info.parameters:
+            if id(parameter) in members:
+                continue
             if parameter.name in info.references and (
                 parameter.name in info.definitions
                 if target in _ON_REQUEST
@@ -1207,7 +1232,10 @@ def _lost_reference(program, target):
             for callee in lowering.by_name.get(call_name(call), []):
                 given = {}
                 for parameter, argument in zip(callee.parameters, call.arguments):
-                    if parameter.name in callee.references:
+                    if (
+                        parameter.name in callee.references
+                        and id(parameter) not in members
+                    ):
                         variable = getattr(argument, "name", id(argument))
                         given.setdefault(variable, []).append(parameter)
                 for shared in given.values():
