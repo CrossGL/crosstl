@@ -1,0 +1,1 @@
+HLSL and Slang output now translates GLSL geometry and tessellation shaders that group their inputs and outputs in interface blocks, that hide one with a parameter or local of the same name, or that use them in overloaded functions. All three were refused or written as invalid code.
