@@ -80,7 +80,7 @@ def test_float_atomics_of_storage_blocks(tmp_path, target, call):
     source = FLOATS.replace("CALL", call)
     code = translate(tmp_path, source, target, "comp", "compute")
     if target == "opengl":
-        assert "{ uint a_2[]; };" in code
+        assert "{ uint values[]; };" in code
         # A block without a float atomic keeps its declaration.
         assert "float b[];" in code
         assert ("atomicExchange" if "Exchange" in call else "atomicCompSwap") in code
