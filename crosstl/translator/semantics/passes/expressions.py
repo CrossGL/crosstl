@@ -8,7 +8,7 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..declaration_scopes import separate_initializer_scopes
-from ..device_references import lower_device_struct_references
+from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
 from ..glsl_implicit_conversions import write_glsl_conversions
@@ -42,7 +42,7 @@ def run(program, report, entry_point=None) -> None:
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
     split_union_word_views(program, report.target)
-    lower_device_struct_references(program, report.target)
+    lower_device_references(program, report.target)
     place_threadgroup_memory(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
