@@ -725,11 +725,21 @@ class MetalStructMethodMixin:
             reached.add(id(candidate))
             if candidate is function:
                 return True
-            for node in self.iter_runtime_ast_nodes(candidate):
-                name = getattr(node, "name", None)
-                if isinstance(name, str):
-                    pending.extend(self.user_function_overloads_by_name.get(name, ()))
+            for name in self.runtime_names_in(candidate):
+                pending.extend(self.user_function_overloads_by_name.get(name, ()))
         return False
+
+    def runtime_names_in(self, function):
+        """The names in ``function``, computed once: every method call on a computed object asks for them."""
+        remembered = self.runtime_names_by_function.get(id(function))
+        if remembered is None or remembered[0] is not function:
+            names = {
+                name
+                for node in self.iter_runtime_ast_nodes(function)
+                if isinstance(name := getattr(node, "name", None), str)
+            }
+            remembered = self.runtime_names_by_function[id(function)] = function, names
+        return remembered[1]
 
     def generate_value_receiver_method_call(self, expression, is_main=False):
         """Render a struct method called on a computed object, as in ``make(x).weight()``.
