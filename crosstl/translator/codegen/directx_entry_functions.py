@@ -6,12 +6,28 @@ from ..ast import (
     ArrayAccessNode,
     AttributeNode,
     BinaryOpNode,
+    BlockNode,
+    CaseNode,
     ConstructorNode,
+    ConstructorPatternNode,
+    DoWhileNode,
+    ForInNode,
+    ForNode,
     FunctionCallNode,
     IdentifierNode,
+    IdentifierPatternNode,
+    IfNode,
+    LambdaNode,
+    LoopNode,
+    MatchArmNode,
+    MatchNode,
+    PatternNode,
+    StructPatternNode,
+    SwitchNode,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
+    WhileNode,
 )
 from .array_utils import (
     format_c_style_array_declaration,
@@ -1260,7 +1276,19 @@ class DirectXEntryFunctionMixin:
             )
         return required_parameters
 
-    def used_hlsl_compute_builtin_names(self, body):
+    def hlsl_compute_bound_names(self, func):
+        bound_names = set(self.global_variable_types)
+        for parameter in getattr(func, "parameters", getattr(func, "params", [])):
+            name = getattr(parameter, "name", None)
+            if not name:
+                continue
+            semantic = self.semantic_from_node(parameter)
+            if semantic in self.HLSL_GLSL_COMPUTE_BUILTIN_SEMANTICS:
+                continue
+            bound_names.add(name)
+        return bound_names
+
+    def used_hlsl_compute_builtin_names(self, body, bound_names):
         builtin_names = {
             "gl_GlobalInvocationID",
             "gl_LocalInvocationID",
@@ -1273,17 +1301,137 @@ class DirectXEntryFunctionMixin:
             *self.HLSL_WAVE_BUILTIN_INTRINSICS,
         }
         used_names = set()
-        for node in self.walk_ast(body):
-            if not (hasattr(node, "__class__") and "Identifier" in str(node.__class__)):
-                continue
-            name = getattr(node, "name", "")
-            base_name = name.split(".", 1)[0]
-            if base_name in builtin_names:
-                used_names.add(base_name)
+
+        def pattern_bound_names(pattern):
+            names = set()
+            stack = [pattern]
+            while stack:
+                item = stack.pop()
+                if isinstance(item, IdentifierPatternNode):
+                    if isinstance(item.name, str) and item.name:
+                        names.add(item.name)
+                elif isinstance(item, ConstructorPatternNode):
+                    stack.extend(item.arguments or ())
+                elif isinstance(item, StructPatternNode):
+                    stack.extend((item.field_patterns or {}).values())
+            return names
+
+        def visit(node, scope):
+            if node is None or isinstance(node, (str, int, float, bool)):
+                return
+            if isinstance(node, (list, tuple)):
+                for item in node:
+                    visit(item, scope)
+                return
+            if isinstance(node, dict):
+                for item in node.values():
+                    visit(item, scope)
+                return
+            if isinstance(node, BlockNode):
+                visit(node.statements, set(scope))
+                return
+            if isinstance(node, VariableNode):
+                # ArrayNode subclasses VariableNode; evaluate initializer before binding.
+                visit(getattr(node, "initial_value", None), scope)
+                if isinstance(node.name, str) and node.name:
+                    scope.add(node.name)
+                return
+            if isinstance(node, ForNode):
+                loop_scope = set(scope)
+                visit(node.init, loop_scope)
+                visit(node.condition, loop_scope)
+                visit(node.update, loop_scope)
+                visit(node.body, set(loop_scope))
+                return
+            if isinstance(node, ForInNode):
+                visit(node.iterable, scope)
+                loop_scope = set(scope)
+                if isinstance(node.pattern, str) and node.pattern:
+                    loop_scope.add(node.pattern)
+                visit(node.body, loop_scope)
+                return
+            if isinstance(node, IfNode):
+                visit(
+                    getattr(node, "condition", getattr(node, "if_condition", None)),
+                    scope,
+                )
+                visit(
+                    getattr(node, "then_branch", getattr(node, "if_body", None)),
+                    set(scope),
+                )
+                for else_if_condition, else_if_body in zip(
+                    getattr(node, "else_if_conditions", []) or [],
+                    getattr(node, "else_if_bodies", []) or [],
+                ):
+                    visit(else_if_condition, scope)
+                    visit(else_if_body, set(scope))
+                visit(
+                    getattr(node, "else_branch", getattr(node, "else_body", None)),
+                    set(scope),
+                )
+                return
+            if isinstance(node, WhileNode):
+                visit(node.condition, scope)
+                visit(node.body, set(scope))
+                return
+            if isinstance(node, DoWhileNode):
+                visit(node.body, set(scope))
+                visit(node.condition, scope)
+                return
+            if isinstance(node, LoopNode):
+                visit(node.body, set(scope))
+                return
+            if isinstance(node, SwitchNode):
+                visit(node.expression, scope)
+                for case in node.cases or ():
+                    visit(case, set(scope))
+                visit(node.default_case, set(scope))
+                return
+            if isinstance(node, CaseNode):
+                visit(node.value, scope)
+                visit(node.statements, set(scope))
+                return
+            if isinstance(node, MatchNode):
+                visit(node.expression, scope)
+                for arm in node.arms or ():
+                    visit(arm, set(scope))
+                return
+            if isinstance(node, MatchArmNode):
+                arm_scope = set(scope)
+                arm_scope.update(pattern_bound_names(node.pattern))
+                visit(node.guard, arm_scope)
+                visit(node.body, arm_scope)
+                return
+            if isinstance(node, LambdaNode):
+                lambda_scope = set(scope)
+                for param in node.parameters or ():
+                    visit(getattr(param, "default_value", None), scope)
+                    param_name = getattr(param, "name", None)
+                    if isinstance(param_name, str) and param_name:
+                        lambda_scope.add(param_name)
+                visit(node.body, lambda_scope)
+                return
+            if isinstance(node, PatternNode):
+                return
+            if isinstance(node, IdentifierNode):
+                name = node.name
+                if isinstance(name, str):
+                    base_name = name.split(".", 1)[0]
+                    if base_name in builtin_names and base_name not in scope:
+                        used_names.add(base_name)
+                return
+            if hasattr(node, "__dict__"):
+                for value in vars(node).values():
+                    visit(value, scope)
+
+        visit(body, set(bound_names))
         return used_names
 
     def required_hlsl_compute_builtin_parameters(self, func, execution_config=None):
-        used_names = self.used_hlsl_compute_builtin_names(getattr(func, "body", []))
+        used_names = self.used_hlsl_compute_builtin_names(
+            getattr(func, "body", []),
+            self.hlsl_compute_bound_names(func),
+        )
         subgroup_invocation_expression = self.HLSL_WAVE_BUILTIN_INTRINSICS[
             "gl_SubgroupInvocationID"
         ]

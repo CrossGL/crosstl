@@ -591,6 +591,9 @@ class DirectXStatementMixin:
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
+        previous_hlsl_implicit_builtin_aliases = set(
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_resource_pointer_aliases = dict(
             self.current_hlsl_resource_pointer_aliases
         )
@@ -675,6 +678,9 @@ class DirectXStatementMixin:
         finally:
             self.local_variable_types = previous_local_variable_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_hlsl_resource_pointer_aliases = (
                 previous_resource_pointer_aliases
             )
@@ -699,6 +705,9 @@ class DirectXStatementMixin:
     def generate_scoped_statement_body(self, body, indent):
         previous_local_variable_types = dict(self.local_variable_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
+        previous_hlsl_implicit_builtin_aliases = set(
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_resource_pointer_aliases = dict(
             self.current_hlsl_resource_pointer_aliases
         )
@@ -720,6 +729,9 @@ class DirectXStatementMixin:
         finally:
             self.local_variable_types = previous_local_variable_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_hlsl_resource_pointer_aliases = (
                 previous_resource_pointer_aliases
             )
@@ -747,6 +759,9 @@ class DirectXStatementMixin:
         previous_local_variable_types = dict(self.local_variable_types)
         previous_local_variable_source_types = dict(self.local_variable_source_types)
         previous_identifier_aliases = dict(self.current_identifier_aliases)
+        previous_hlsl_implicit_builtin_aliases = set(
+            self.current_hlsl_implicit_builtin_aliases
+        )
         previous_resource_pointer_aliases = dict(
             self.current_hlsl_resource_pointer_aliases
         )
@@ -767,7 +782,21 @@ class DirectXStatementMixin:
         try:
             if getattr(node, "binding_type", None) is not None:
                 return generate_typed_array_for_in(self, node, indent, target="directx")
-            pattern_name = self.hlsl_declaration_identifier_name(pattern)
+            shadows_implicit_builtin = (
+                pattern in self.current_hlsl_implicit_builtin_aliases
+            )
+            outer_implicit_alias = None
+            new_local_alias = None
+            if shadows_implicit_builtin:
+                outer_implicit_alias = self.current_identifier_aliases.pop(
+                    pattern, None
+                )
+                pattern_name = self.hlsl_declaration_identifier_name(pattern)
+                new_local_alias = self.current_identifier_aliases.pop(pattern, None)
+                if outer_implicit_alias is not None:
+                    self.current_identifier_aliases[pattern] = outer_implicit_alias
+            else:
+                pattern_name = self.hlsl_declaration_identifier_name(pattern)
             self.current_unsupported_glsl_buffer_block_local_variables.discard(pattern)
 
             if isinstance(iterable_node, RangeNode):
@@ -776,6 +805,12 @@ class DirectXStatementMixin:
                 start = self.generate_expression(iterable_node.start)
                 end = self.generate_expression(iterable_node.end)
                 comparator = "<=" if iterable_node.inclusive else "<"
+                if shadows_implicit_builtin:
+                    self.current_hlsl_implicit_builtin_aliases.discard(pattern)
+                    if new_local_alias is not None:
+                        self.current_identifier_aliases[pattern] = new_local_alias
+                    else:
+                        self.current_identifier_aliases.pop(pattern, None)
                 code = (
                     f"{indent_str}for (int {pattern_name} = {start}; "
                     f"{pattern_name} {comparator} {end}; ++{pattern_name}) {{\n"
@@ -795,6 +830,12 @@ class DirectXStatementMixin:
                 self.local_variable_types[pattern] = "int"
                 self.local_variable_source_types[pattern] = "int"
                 iterable = self.generate_expression(iterable_node)
+                if shadows_implicit_builtin:
+                    self.current_hlsl_implicit_builtin_aliases.discard(pattern)
+                    if new_local_alias is not None:
+                        self.current_identifier_aliases[pattern] = new_local_alias
+                    else:
+                        self.current_identifier_aliases.pop(pattern, None)
                 code = (
                     f"{indent_str}for (int {pattern_name} = 0; "
                     f"{pattern_name} < {iterable}; ++{pattern_name}) {{\n"
@@ -846,6 +887,12 @@ class DirectXStatementMixin:
             iterable = self.generate_expression_with_expected(
                 iterable_node, iterable_type
             )
+            if shadows_implicit_builtin:
+                self.current_hlsl_implicit_builtin_aliases.discard(pattern)
+                if new_local_alias is not None:
+                    self.current_identifier_aliases[pattern] = new_local_alias
+                else:
+                    self.current_identifier_aliases.pop(pattern, None)
             container_declaration = format_c_style_array_declaration(
                 mapped_iterable_type, container_name
             )
@@ -878,6 +925,9 @@ class DirectXStatementMixin:
             self.local_variable_types = previous_local_variable_types
             self.local_variable_source_types = previous_local_variable_source_types
             self.current_identifier_aliases = previous_identifier_aliases
+            self.current_hlsl_implicit_builtin_aliases = (
+                previous_hlsl_implicit_builtin_aliases
+            )
             self.current_hlsl_resource_pointer_aliases = (
                 previous_resource_pointer_aliases
             )
@@ -1232,27 +1282,46 @@ class DirectXStatementMixin:
         return self.generate_expression(init).strip().rstrip(";")
 
     def generate_for_variable_initializer(self, node, include_type=True):
-        source_vtype = self.hlsl_source_variable_declared_type(node)
-        vtype = self.local_variable_declared_type(node)
-        self.local_variable_types[node.name] = self.type_name_string(vtype)
-        self.local_variable_source_types[node.name] = self.type_name_string(
-            source_vtype
+        shadows_implicit_builtin = (
+            node.name in self.current_hlsl_implicit_builtin_aliases
         )
-        name = self.hlsl_declaration_identifier_name(node.name)
-        mapped_type = self.map_type(vtype)
-        declaration = format_c_style_array_declaration(mapped_type, name)
-        if include_type:
-            declaration = f"{self.local_variable_qualifier(node)}{declaration}"
-        else:
-            prefix = f"{mapped_type} "
-            if declaration.startswith(prefix):
-                declaration = declaration[len(prefix) :]
+        outer_implicit_alias = None
+        new_local_alias = None
+        if shadows_implicit_builtin:
+            outer_implicit_alias = self.current_identifier_aliases.pop(node.name, None)
+        try:
+            source_vtype = self.hlsl_source_variable_declared_type(node)
+            vtype = self.local_variable_declared_type(node)
+            self.local_variable_types[node.name] = self.type_name_string(vtype)
+            self.local_variable_source_types[node.name] = self.type_name_string(
+                source_vtype
+            )
+            name = self.hlsl_declaration_identifier_name(node.name)
+            if shadows_implicit_builtin:
+                new_local_alias = self.current_identifier_aliases.pop(node.name, None)
+                if outer_implicit_alias is not None:
+                    self.current_identifier_aliases[node.name] = outer_implicit_alias
+            mapped_type = self.map_type(vtype)
+            declaration = format_c_style_array_declaration(mapped_type, name)
+            if include_type:
+                declaration = f"{self.local_variable_qualifier(node)}{declaration}"
+            else:
+                prefix = f"{mapped_type} "
+                if declaration.startswith(prefix):
+                    declaration = declaration[len(prefix) :]
 
-        initial_value = getattr(node, "initial_value", None)
-        if initial_value is not None:
-            value = self.generate_expression_with_expected(initial_value, vtype)
-            declaration = f"{declaration} = {value}"
-        return declaration
+            initial_value = getattr(node, "initial_value", None)
+            if initial_value is not None:
+                value = self.generate_expression_with_expected(initial_value, vtype)
+                declaration = f"{declaration} = {value}"
+            return declaration
+        finally:
+            if shadows_implicit_builtin:
+                self.current_hlsl_implicit_builtin_aliases.discard(node.name)
+                if new_local_alias is not None:
+                    self.current_identifier_aliases[node.name] = new_local_alias
+                else:
+                    self.current_identifier_aliases.pop(node.name, None)
 
     def is_hlsl_builtin_option_none_expression(self, expr):
         if not getattr(self, "hlsl_builtin_option_available", False):
