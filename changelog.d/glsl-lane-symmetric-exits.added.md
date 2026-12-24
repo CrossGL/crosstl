@@ -1,0 +1,1 @@
+GLSL output with `software_subgroup_width` now accepts loops and helpers that leave on a subgroup reduction every invocation agrees on, such as MLX's tile schedule. It used to refuse them as divergent control flow, although the DirectX output already accepted them.
