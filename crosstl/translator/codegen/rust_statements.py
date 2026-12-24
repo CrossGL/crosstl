@@ -36,6 +36,37 @@ from .rust_gpu_builtins import BARRIERS
 from .rust_gpu_ray_queries import rust_gpu_ray_query_declaration
 from .rust_gpu_subgroups import generate_rust_gpu_wave_op, rust_gpu_wave_result_type
 
+# The attributes a block can be reached through from an expression.
+_BLOCK_PATHS = (
+    "expression",
+    "value",
+    "initial_value",
+    "target",
+    "left",
+    "right",
+    "condition",
+    "then_branch",
+    "else_branch",
+    "body",
+    "guard",
+    "operand",
+    "object_expr",
+    "object",
+    "array_expr",
+    "array",
+    "index_expr",
+    "index",
+    "function",
+    "arguments",
+    "args",
+    "named_arguments",
+    "elements",
+    "true_expr",
+    "false_expr",
+    "arms",
+    "statements",
+)
+
 
 class RustStatementMixin:
     """Statement members of ``RustCodeGen``."""
@@ -423,50 +454,26 @@ class RustStatementMixin:
         return "\n".join(lines)
 
     def expression_contains_block_node(self, node):
-        if node is None:
-            return False
-        if isinstance(node, BlockNode):
-            return True
-        if isinstance(node, (list, tuple)):
-            return any(self.expression_contains_block_node(item) for item in node)
-        if isinstance(node, dict):
-            return any(
-                self.expression_contains_block_node(item) for item in node.values()
-            )
-
-        child_attrs = (
-            "expression",
-            "value",
-            "initial_value",
-            "target",
-            "left",
-            "right",
-            "condition",
-            "then_branch",
-            "else_branch",
-            "body",
-            "guard",
-            "operand",
-            "object_expr",
-            "object",
-            "array_expr",
-            "array",
-            "index_expr",
-            "index",
-            "function",
-            "arguments",
-            "args",
-            "named_arguments",
-            "elements",
-            "true_expr",
-            "false_expr",
-            "arms",
-            "statements",
-        )
-        return any(
-            self.expression_contains_block_node(getattr(node, attr, None))
-            for attr in child_attrs
-        )
+        # Several attributes name one child (``args`` and ``arguments``), so a nested expression has many paths to a
+        # node; each node is looked at once.
+        visited = set()
+        stack = [node]
+        while stack:
+            value = stack.pop()
+            if value is None or isinstance(value, (str, int, float)):
+                continue
+            if isinstance(value, BlockNode):
+                return True
+            if id(value) in visited:
+                continue
+            visited.add(id(value))
+            if isinstance(value, (list, tuple)):
+                stack.extend(value)
+            elif isinstance(value, dict):
+                stack.extend(value.values())
+            else:
+                stack.extend(getattr(value, name, None) for name in _BLOCK_PATHS)
+        return False
 
     def generate_block_expression(
         self,
