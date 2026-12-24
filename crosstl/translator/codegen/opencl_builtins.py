@@ -49,7 +49,7 @@ _FLOAT_UNARY = {
     name: name
     for name in (
         "sin cos tan asin acos sinh cosh tanh asinh acosh atanh exp exp2 log log2 sqrt floor ceil trunc round "
-        "radians degrees normalize exp10 log10 cbrt expm1 log1p erf erfc lgamma tgamma sinpi cospi tanpi rint"
+        "radians degrees normalize exp10 log10 cbrt expm1 log1p erf erfc lgamma tgamma sinpi cospi tanpi asinpi acospi atanpi rint"
     ).split()
 }
 _FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rint"})
@@ -57,6 +57,7 @@ _FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rin
 _FLOAT_NARY = {
     "pow": ("pow", 2),
     "atan2": ("atan2", 2),
+    "atan2pi": ("atan2pi", 2),
     "fmod": ("fmod", 2),
     "mix": ("mix", 3),
     "lerp": ("mix", 3),

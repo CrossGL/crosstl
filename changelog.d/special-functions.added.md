@@ -1,0 +1,1 @@
+`cbrt`, `expm1`, `log1p`, `erf`, `erfc`, `lgamma`, `tgamma`, `hypot`, `remainder`, `tanpi`, `asinpi`, `acospi`, `atanpi` and `atan2pi` translate to every target. Where a language has no such function, the output defines it in single precision within the error OpenCL C allows; `remainder` is exact.
