@@ -516,7 +516,7 @@ def test_texture_probes_read_each_shape_of_texture_per_language():
         ("metal", "texture-1d", "tex.sample(smp, fin[i]).x"),
         ("metal", "texture-2d-array", "texture2d_array<float> tex [[texture(0)]]"),
         ("metal", "texel-buffer", "texture_buffer<float> tex [[texture(0)]]"),
-        ("wgsl", "texture-1d", "textureLoad(tex, i32(fin[i]), 0)"),
+        ("wgsl", "texture-1d", "textureSampleLevel(tex, smp, fin[i], 0.0)"),
         ("wgsl", "texture-cube-array", "var tex: texture_cube_array<f32>;"),
         (
             "cuda",

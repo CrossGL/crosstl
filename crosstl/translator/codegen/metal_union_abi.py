@@ -28,7 +28,7 @@ import re
 
 from ..ast import ArrayType, StructNode
 
-__all__ = ["NATIVE_UNION_ABIS", "verify_foreign_union_layout"]
+__all__ = ["NATIVE_UNION_ABIS", "metal_struct_layout", "verify_foreign_union_layout"]
 
 # The ABIs whose recorded layout is Metal's own: the Metal importer's.
 NATIVE_UNION_ABIS = frozenset({"metal", "msl"})
@@ -54,13 +54,15 @@ def _member_type_text(codegen, member):
     return getattr(member, "vtype", None)
 
 
-def _text_layout(codegen, type_text, resolving):
-    """``(size, alignment)`` in Metal of the CrossGL type spelled ``type_text``, or ``None``."""
+def _text_layout(codegen, type_text, member, resolving):
+    """``(size, alignment)`` in Metal of ``member``, whose CrossGL type is spelled ``type_text``, or ``None``."""
     from ...backend.Metal.type_layout import metal_type_layout
 
     if not type_text or "*" in str(type_text) or "&" in str(type_text):
         return None
-    mapped = str(codegen.map_type(str(type_text))).strip()
+    # The spelling the member is declared with: narrow integers keep their width and ``@packed`` vectors their form.
+    mapped = codegen.metal_struct_storage_type(str(type_text))
+    mapped = str(codegen.metal_packed_storage_type(member, mapped)).strip()
     layout = metal_type_layout(mapped)
     if layout is not None:
         return layout
@@ -73,7 +75,7 @@ def _text_layout(codegen, type_text, resolving):
     struct = codegen.structs_by_name.get(base)
     if not isinstance(struct, StructNode) or base in resolving:
         return None
-    layout = _struct_layout(codegen, struct, resolving | {base})
+    layout = metal_struct_layout(codegen, struct, resolving | {base})
     if layout is None:
         return None
     size, alignment = layout
@@ -88,17 +90,27 @@ def _member_layout(codegen, member, resolving):
     type_node = getattr(member, "member_type", None)
     if isinstance(type_node, ArrayType) and type_node.size is None:
         return None
-    return _text_layout(codegen, _member_type_text(codegen, member), resolving)
+    return _text_layout(codegen, _member_type_text(codegen, member), member, resolving)
 
 
-def _struct_layout(codegen, struct, resolving):
-    """The Metal layout of a nested structure: a plain one by C++ rules, a union contract by its members."""
+def metal_struct_layout(codegen, struct, resolving=frozenset()):
+    """``(size, alignment)`` in Metal of a structure: a plain one by C++ rules, a union contract by its members.
+
+    ``None`` when a member's layout is not known (a pointer, a resource) or the declaration that Metal output writes
+    is not the plain one.
+    """
     names = _attribute_names(codegen, struct)
     is_union = "union_layout" in names
-    if names - {"union_layout"}:
-        # An explicit alignment, a packed or HLSL buffer layout: the emitted structure is not the plain one.
+    if names - {"union_layout", "alignas"}:
+        # A packed or HLSL buffer layout: the emitted structure is not the plain one.
         return None
-    offset, alignment = 0, 1
+    name = getattr(struct, "name", None)
+    if name in codegen.metal_hlsl_struct_plans or (
+        # A stage interface widens narrow integer members, unless the structure has an explicit alignment.
+        "alignas" not in names and name in codegen.metal_stage_io_struct_names
+    ):
+        return None
+    offset, alignment = 0, codegen.metal_struct_alignment(struct) or 1
     for member in getattr(struct, "members", None) or ():
         if "static" in _attribute_names(codegen, member):
             continue
