@@ -55,7 +55,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Tuple
 
-__all__ = ["precise_call_template_names", "prune_unreferenced_constrained_templates"]
+__all__ = ["per_type_template_names", "prune_unreferenced_constrained_templates"]
 
 Span = Tuple[int, int]
 
@@ -127,7 +127,7 @@ def _names_through_a_parameter(
     alternatives = "|".join(re.escape(name) for name in parameters)
     after = "[(,);]" if constants else r"\("
     call = re.compile(
-        rf"(?<![\w$:.])(?:{alternatives})(?:\s*<[^;{{}}()]*>)?"
+        rf"(?<![\w$:.])(?<!\btypename )(?:{alternatives})(?:\s*<[^;{{}}()]*>)?"
         rf"(?:\s*::\s*(?:template\s+)?[A-Za-z_]\w*(?:\s*<[^;{{}}()]*>)?)+\s*{after}"
     )
     return call.search(masked, body_start, template.span[1]) is not None
@@ -145,17 +145,18 @@ def _calls_a_precise_function(masked: str, template: Any) -> bool:
     )
 
 
-def precise_call_template_names(
+def per_type_template_names(
     preprocessor: Any, code: str, templates: Iterable[Any]
 ) -> set[str]:
-    """Names of the templates that call a ``precise`` function, which only an instantiation can express."""
-    if "precise" not in code:
-        return set()
+    """Names of the templates that call a ``precise`` function or name a member of a parameter (``Pad::apply(x)``).
+
+    Only an instantiation can express either."""
     masked = preprocessor._mask_comments_and_literals(code)
     return {
         template.name
         for template in templates
         if _calls_a_precise_function(masked, template)
+        or _names_through_a_parameter(masked, template)
     }
 
 

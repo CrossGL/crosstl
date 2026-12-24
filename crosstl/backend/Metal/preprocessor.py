@@ -206,7 +206,7 @@ from .template_constants import unresolved_constant_references
 from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
-    precise_call_template_names,
+    per_type_template_names,
     prune_unreferenced_constrained_templates,
 )
 from .unused_specialization_members import prune_unreferenced_specialization_members
@@ -693,7 +693,7 @@ class MetalPreprocessor(
             | atomic_handle_template_names(self, code, templates)
             | local_aggregate_template_names(self, code, templates)
             | dependent_vector_template_names(self, code, templates)
-            | precise_call_template_names(self, code, templates)
+            | per_type_template_names(self, code, templates)
             # A pack takes whatever a call passes, also the pointers no generic function carries.
             | self._expanded_pack_names.intersection(
                 template.name for template in templates
@@ -843,10 +843,10 @@ class MetalPreprocessor(
             if owner_key is None:
                 deferred_call_ids.add(id(call))
             else:
+                # The next round finds the call in the instantiated body.
+                unreachable_caller_scope(self).defer(call.span[0])
                 deferred_carrier_calls.append(
-                    _DeferredConstrainedCall(
-                        call.name, call.qualified_name, lookup_position
-                    )
+                    _DeferredConstrainedCall.of(call, lookup_position)
                 )
 
         carrier_spans = {template.span for template in carriers}
@@ -927,7 +927,7 @@ class MetalPreprocessor(
                 self, call, (buffer_view, local_view, field_types), context
             )
             undeduced_positions = undeduced_argument_positions(
-                self, potential_candidates, call.arguments
+                self, potential_candidates, call
             )
             if any(
                 argument_type is None and position not in undeduced_positions
@@ -955,9 +955,7 @@ class MetalPreprocessor(
                     # A later pass binds the call in the instantiated carrier,
                     # which keeps the templates lookup from its body can see.
                     deferred_carrier_calls.append(
-                        _DeferredConstrainedCall(
-                            call.name, call.qualified_name, lookup_position
-                        )
+                        _DeferredConstrainedCall.of(call, lookup_position)
                     )
                     continue
                 if owner_key is None and unreachable_caller_scope(self).defer(
@@ -989,6 +987,7 @@ class MetalPreprocessor(
                     namespace_visibility=namespace_visibility,
                 )
                 if associated_namespaces is None and call.name in carrier_names:
+                    keep_carrier(call, owner_key, lookup_position)
                     continue
                 if associated_namespaces is None:
                     self._raise_constrained_free_function_error(

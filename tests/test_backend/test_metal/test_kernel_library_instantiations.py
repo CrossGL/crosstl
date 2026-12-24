@@ -529,3 +529,59 @@ kernel void k(device float2* a [[buffer(0)]], uint i [[thread_position_in_grid]]
     )
     pair = "vec2" if backend == "opengl" else "float2"
     assert re.search(rf"return {pair}\(+a \* cos\(b\)", output)
+
+
+@pytest.mark.parametrize("backend", ["metal", "directx", "opengl"])
+def test_a_policy_type_reaches_a_nested_helper(tmp_path, backend):
+    output = translate(
+        tmp_path,
+        """
+struct Zeros { static float apply(float c, int) { return c; } };
+struct Border { static float apply(float c, int s) { return clamp(c, 0.0f, float(s - 1)); } };
+template <typename Pad> static int2 pad2(float x, float y, int2 size) {
+  return { static_cast<int>(Pad::apply(x, size.x)), static_cast<int>(Pad::apply(y, size.y)) };
+}
+template <typename Pad, typename T> static int cell(T x, int2 size) { int2 p = pad2<Pad>(x, 2.0, size); return p.x + p.y; }
+kernel void k(device float* a [[buffer(0)]], constant int& mode [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+  if (mode == 1) a[i] = cell<Zeros>(a[i], int2(4, 4)); else a[i] = cell<Border>(a[i], int2(4, 4));
+}
+""",
+        backend,
+    )
+    assert "pad2_Zeros" in output and "pad2_Border" in output
+    assert "Pad::" not in output
+
+
+@pytest.mark.parametrize("backend", ["metal", "directx"])
+def test_a_helper_deduces_past_arguments_of_types_the_call_spells(tmp_path, backend):
+    output = translate(
+        tmp_path,
+        """
+template <typename T> struct Cell {};
+template <> struct Cell<int> {
+  using type = atomic<int>;
+  static void add(device type* data, long at, int v) { atomic_fetch_add_explicit(data + at, v, memory_order_relaxed); }
+};
+template <typename T> using cell_t = typename Cell<T>::type;
+struct Zeros { static float apply(float c, int) { return c; } };
+template <typename T, typename I>
+static void safe_add(device cell_t<T>* data, int2 at, vec<I, 2> stride, T delta) {
+  if (at.x >= 0) Cell<T>::add(data, at.x * stride.x + at.y * stride.y, delta);
+}
+template <typename Pad, typename T, typename I>
+static void add_at(device cell_t<T>* data, device const T* more, float x, vec<I, 2> stride, T delta) {
+  int2 at = { static_cast<int>(Pad::apply(x, 4)), 0 };
+  safe_add<T>(data, at, stride, delta + more[0]);
+}
+template <typename Pad, typename T, typename I>
+kernel void k(device cell_t<T>* a [[buffer(0)]], device T* b [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+  auto row = b + i * 2;
+  vec<I, 2> stride = { 1, 2 };
+  for (int j = 0; j < 2; ++j, row += 1) { add_at<Pad, T>(a, row, 1.0 + j, stride, b[i]); }
+}
+template [[host_name("h")]] kernel void k<Zeros, int, int>(
+  device cell_t<int>* a [[buffer(0)]], device int* b [[buffer(1)]], uint i [[thread_position_in_grid]]);
+""",
+        backend,
+    )
+    assert "add_at_Zeros_int_int" in output and "safe_add_int_int" in output

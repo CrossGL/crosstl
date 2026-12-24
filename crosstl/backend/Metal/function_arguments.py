@@ -47,15 +47,18 @@ def names_function_argument(code: str, start: int, end: int) -> bool:
 
 
 def undeduced_argument_positions(
-    preprocessor: Any, templates: list[Any], arguments: list[str]
+    preprocessor: Any, templates: list[Any], call: Any
 ) -> set[int]:
-    """The ``arguments`` that need no type to select one of ``templates`` and deduce its template arguments.
+    """The arguments of ``call`` that need no type to select one of ``templates`` and deduce its template arguments.
 
     These are functions, for a parameter that is a function pointer in every template that can take the arguments, and
     ``{x, y}``, which deduces nothing ([temp.deduct.call]/1), when only one template can take them. Such a template needs
-    no type either for a parameter whose own type names none of the template's parameters.
+    no type either for a parameter whose own type names none of the template's parameters, or only the first ones, whose
+    template arguments the call spells: ``get<Zeros, float>(data, x)`` for ``device const T* data``.
     """
 
+    arguments = call.arguments
+    written = len(call.template_arguments or ())
     argument_count = len(arguments)
     accepting = 0
 
@@ -72,7 +75,8 @@ def undeduced_argument_positions(
         if len(parameters) < argument_count:
             continue
         accepting += 1
-        dependent = set(template.template_parameters)
+        spelled = 0 if template.variadic_template_parameters else written
+        dependent = set(template.template_parameters[spelled:])
         concrete = {
             index
             for index, parameter in enumerate(parameters)
