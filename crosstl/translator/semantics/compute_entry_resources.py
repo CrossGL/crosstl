@@ -32,7 +32,10 @@ from .uniform_variables import lower_uniform_variables
 
 __all__ = ["ComputeEntryResourceError", "TARGETS", "hoist_compute_entry_resources"]
 
-TARGETS = frozenset({"slang", "wgsl"})
+TARGETS = frozenset({"slang", "wgsl", "rust"})
+# Targets that bind an entry's storage buffers themselves, and only miss its textures, images and samplers, which a
+# CUDA or HIP kernel takes as handles without a binding.
+_OPAQUE_ONLY = frozenset({"rust"})
 
 
 class ComputeEntryResourceError(TranslationDiagnostic):
@@ -51,6 +54,8 @@ def _global_type(function, parameter, target):
     """The module-global type of a bound entry parameter, or ``None`` when the parameter is not a resource."""
     qualifiers = _qualifiers(parameter)
     parameter_type = getattr(parameter, "param_type", None)
+    if target in _OPAQUE_ONLY:
+        return parameter_type if _is_opaque(parameter_type) else None
     if "storage" in qualifiers:
         if (
             not isinstance(parameter_type, A.ArrayType)
