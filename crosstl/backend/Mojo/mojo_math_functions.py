@@ -32,14 +32,24 @@ _TWICE = (
 )
 
 
+def _corrected_lanes(text, divisor, scalar, width):
+    """1 in each lane whose remainder is not zero and has the sign the divisor has not, else 0."""
+    kind = vector_type(scalar, width)
+    return f"{kind}(lessThan((({text} % {divisor}) * sign({divisor})), {kind}(0)))"
+
+
 def floor_quotient(text, divisor, scalar, width):
-    """``text // divisor`` of two scalars or vectors, or ``None`` when CrossGL has no single expression for it."""
+    """``text // divisor`` of two scalars or vectors."""
     if scalar in UNSIGNED_SCALARS:
         return f"({text} / {divisor})"
     if scalar in FLOAT_SCALARS:
         return f"floor({text} / {divisor})"
     if width != 1:
-        return None
+        return (
+            f"(({text} / {divisor}) - {_corrected_lanes(text, divisor, scalar, width)})"
+        )
+    if divisor.isdigit():
+        return f"(({text} / {divisor}) - ((({text} % {divisor}) < 0) ? 1 : 0))"
     return (
         f"(({text} / {divisor}) - (((({text} % {divisor}) != 0) && "
         f"(({text} < 0) != ({divisor} < 0))) ? 1 : 0))"
@@ -47,15 +57,18 @@ def floor_quotient(text, divisor, scalar, width):
 
 
 def floor_remainder(text, divisor, scalar, width):
-    """``text % divisor``, whose sign is the divisor's, or ``None`` when CrossGL has no single expression for it."""
+    """``text % divisor``, whose sign is the divisor's."""
     if scalar in UNSIGNED_SCALARS:
         return f"({text} % {divisor})"
     if scalar in FLOAT_SCALARS:
         # Mojo corrects the exact remainder of the truncated quotient, as this does.
         return f"({text} - ({divisor} * floor({text} / {divisor})))"
     if width != 1:
-        return None
+        corrected = _corrected_lanes(text, divisor, scalar, width)
+        return f"(({text} % {divisor}) + ({divisor} * {corrected}))"
     remainder = f"({text} % {divisor})"
+    if divisor.isdigit():
+        return f"({remainder} + (({remainder} < 0) ? {divisor} : 0))"
     return (
         f"({remainder} + ((({remainder} != 0) && "
         f"(({text} < 0) != ({divisor} < 0))) ? {divisor} : 0))"

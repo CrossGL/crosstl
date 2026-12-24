@@ -82,9 +82,12 @@ def test_bit_and_math_functions(tmp_path, source, crossgl):
 
 
 def test_signed_floor_division_corrects_the_truncated_quotient(tmp_path):
-    imported = _import(tmp_path, "outp[i] = divmod(a, 3)[0] + divmod(a, 3)[1]")
-    assert "((a / 3) - ((((a % 3) != 0) && ((a < 0) != (3 < 0))) ? 1 : 0))" in imported
-    assert "((a % 3) + ((((a % 3) != 0) && ((a < 0) != (3 < 0))) ? 3 : 0))" in imported
+    imported = _import(
+        tmp_path, "outp[i] = divmod(a, 3)[0] + divmod(a, 3)[1] + divmod(3, a)[0]"
+    )
+    assert "((3 / a) - ((((3 % a) != 0) && ((3 < 0) != (a < 0))) ? 1 : 0))" in imported
+    assert "((a / 3) - (((a % 3) < 0) ? 1 : 0))" in imported
+    assert "((a % 3) + (((a % 3) < 0) ? 3 : 0))" in imported
 
 
 @pytest.mark.parametrize(
