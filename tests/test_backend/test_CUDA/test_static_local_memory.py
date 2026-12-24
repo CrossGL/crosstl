@@ -1,4 +1,4 @@
-"""``static`` and ``extern`` device variables declared inside CUDA and HIP functions."""
+"""``static`` device variables declared inside CUDA and HIP functions."""
 
 import pytest
 
@@ -28,16 +28,6 @@ extern "C" __global__ void first(float* out) {
 extern "C" __global__ void second(const float* in, float* out) {
     unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
     out[i] = in[i];
-}
-"""
-
-EXTERNAL_TABLE = """
-__constant__ float table[4];
-extern "C" __global__ void first(float* out) {
-    extern __constant__ float table[4];
-    extern __device__ float gain;
-    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
-    out[i] = table[i % 4] * gain;
 }
 """
 
@@ -108,13 +98,6 @@ def test_the_constant_compiles_as_cuda_and_hip(translate, target):
     code = translate(CONSTANT_TABLE, target)
     assert "__constant__" not in code
     compiles(target, code)
-
-
-def test_an_extern_declaration_names_the_variable_of_the_program(translate):
-    code = translate(EXTERNAL_TABLE)
-    assert code.count("var<uniform> table: array<f32, 4>;") == 1
-    assert code.count("var<storage, read_write> gain: f32;") == 1
-    assert code.index("gain: f32;") < code.index("fn first(")
 
 
 @pytest.mark.parametrize(

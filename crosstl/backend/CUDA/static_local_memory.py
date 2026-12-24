@@ -1,14 +1,10 @@
-"""``static __device__`` and ``extern`` device variables declared inside CUDA and HIP functions.
+"""``static __device__`` variables declared inside CUDA and HIP functions.
 
 A variable that a function declares ``static`` in a device memory space is one object for the whole program (CUDA C++
-Programming Guide, "Static Variables inside Function"; C++17 [basic.stc.static]), and a block-scope ``extern``
-declaration names a variable of the program ([basic.link]). CrossGL declares both outside functions, so
-:func:`hoist_static_locals` rewrites them before the program is written:
-
-- ``static __device__ int hits;`` becomes the program's ``__device__`` variable ``hits``, or ``f_hits`` when the
-  program already has that name, and imports as every namespace-scope ``__device__`` variable does. It starts at zero.
-- ``extern __constant__ float scale;`` disappears when the program declares ``scale``, and becomes that declaration
-  when another file does.
+Programming Guide, "Static Variables inside Function"; C++17 [basic.stc.static]). CrossGL declares such a variable
+outside functions, so :func:`hoist_static_locals` rewrites ``static __device__ int hits;`` before the program is
+written: it becomes the program's ``__device__`` variable ``hits``, or ``f_hits`` when the program already has that
+name, and imports as every namespace-scope ``__device__`` variable does. It starts at zero.
 
 A ``static __constant__`` local cannot be written by device code or named by the host, so the importers keep it in the
 function as a constant.
@@ -29,7 +25,7 @@ _OTHER_TEXT = frozenset(
 
 
 def hoist_static_locals(program, functions, variables, add, refuse) -> None:
-    """Give the static and ``extern`` device variables of ``functions`` their storage.
+    """Give the static device variables of ``functions`` their storage.
 
     ``variables`` are the namespace-scope variables of ``program``. ``add(variable, function)`` declares
     another one that ``function`` uses, and ``refuse`` reports a declaration that cannot be moved.
@@ -47,7 +43,6 @@ def hoist_static_locals(program, functions, variables, add, refuse) -> None:
     }
     for function, moved in moves:
         for owner, node in moved:
-            qualifiers = set(node.qualifiers or [])
             if _declarations_of(function, node.name) != 1:
                 refuse(
                     f"'{node.name}' is declared more than once in the function '{function.name}', once with static "
@@ -61,12 +56,6 @@ def hoist_static_locals(program, functions, variables, add, refuse) -> None:
                 )
                 continue
             del owner[_index(owner, node)]
-            if "extern" in qualifiers:
-                if node.name not in declared:
-                    node.qualifiers = [q for q in node.qualifiers if q != "extern"]
-                    add(node, function)
-                    declared.add(node.name)
-                continue
             name = node.name
             if id(node) in clashes:
                 name = f"{function.name}_{node.name}"
@@ -106,9 +95,7 @@ def _moved_declarations(function):
             qualifiers = set(getattr(node, "qualifiers", None) or [])
             if not qualifiers & set(STATIC_STORAGE_MEMORY_SPACES):
                 continue
-            if "extern" in qualifiers or (
-                "static" in qualifiers and "__constant__" not in qualifiers
-            ):
+            if "static" in qualifiers and "__constant__" not in qualifiers:
                 yield owner, node
 
 
