@@ -64,7 +64,13 @@ from .. import ast as A
 from ..codegen.buffer_member_layout import member_is_packed, member_is_row_major
 from ..codegen.union_layout import union_alignment, union_size, union_storage_field
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import call_name, iter_functions, iter_structs, type_from_node
+from .hub_types import (
+    buffer_value_type,
+    call_name,
+    iter_functions,
+    iter_structs,
+    type_from_node,
+)
 from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .stored_value_types import declared_types, stored_value_types, word_value
@@ -320,7 +326,8 @@ def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
             rules = "hlsl"  # glam aligns its integer vectors to their component.
         return _vector_layout(scalar, shape.lanes, rules, shape.packed)
     if shape.form == "opaque":
-        return _opaque_layout(shape.opaque, rules)
+        packed = shape.packed and rules == "metal"
+        return _opaque_layout(shape.opaque, "hlsl" if packed else rules)
     if shape.form == "matrix":
         return _opaque_layout(("f", 32, shape.lanes, shape.count), rules)
     if shape.form == "array":
@@ -469,7 +476,7 @@ class _Shapes:
 
     def value(self, type_node):
         """The shape of a scalar or vector type, or ``None`` for another type."""
-        value = type_from_node(type_node)
+        value = buffer_value_type(type_node)
         if value is None:
             return None
         if (
@@ -653,10 +660,10 @@ def layouts_agree(program, type_node, source, rules, context, cache=None) -> boo
 
 def _packed_shape(shape, context):
     """``shape`` stored as MSL packed vectors: a vector, or an array of vectors, of a ``@ packed`` member."""
-    if shape.form == "vector":
-        return replace(shape, packed=True)
-    if shape.form == "array" and shape.element.form == "vector":
-        return replace(shape, element=replace(shape.element, packed=True))
+    vector = shape.element if shape.form == "array" else shape
+    if vector.form == "vector" or vector.opaque[2:] in ((2, 0), (3, 0), (4, 0)):
+        packed = replace(vector, packed=True)
+        return replace(shape, element=packed) if vector is not shape else packed
     raise StructuredLayoutUnsupportedError(
         f"{context}: only vectors and arrays of vectors have a packed form"
     )
@@ -672,11 +679,11 @@ def _matrix_spelling(name):
         bits = {"f": 32, "h": 16, "d": 64}[text[0]]
         # HLSL matrices are column_major by default in buffers: rows x columns spelled, stored by column.
         return int(match.group(2)), int(match.group(1)), bits
-    match = re.fullmatch(r"(d?)mat([234])(?:x([234]))?", text)
+    match = re.fullmatch(r"(d|f16)?mat([234])(?:x([234]))?", text)
     if match:
         columns = int(match.group(2))
         rows = int(match.group(3) or match.group(2))
-        return columns, rows, 64 if match.group(1) else 32
+        return columns, rows, {"d": 64, "f16": 16}.get(match.group(1), 32)
     return None
 
 

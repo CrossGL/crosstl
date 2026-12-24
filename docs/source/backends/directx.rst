@@ -127,6 +127,24 @@ generated Metal, with midpoint neighbors, both signs and boundary values, plus
 conversion sites and side-effect counts. Compiler checks alone do not establish
 numerical correctness.
 
+8-bit Values in Storage Buffers
+-------------------------------
+
+HLSL has 16-bit types and no 8-bit one, so by default each ``uchar`` of a structured
+buffer takes 32 bits, and a ``bool`` beside 16-bit members is refused. With
+``narrow_buffer_layout="source"`` a buffer that holds 8-bit numbers, or one-byte flags
+beside narrow numbers, becomes a buffer of ``uint`` words that is read and written at
+the source's byte offsets:
+
+.. code-block:: python
+
+    crosstl.translate("blend.metal", backend="directx", narrow_buffer_layout="source")
+
+A write to part of a word uses ``InterlockedAnd`` and ``InterlockedOr``, so invocations
+can write neighbouring bytes. A buffer whose narrow values all have 16 bits keeps its
+``float16_t``, ``int16_t`` and ``uint16_t`` members. The command line and project
+options are those of :doc:`glsl`.
+
 Writable Byte Arguments
 -----------------------
 
@@ -212,9 +230,10 @@ Execution-only ``subgroupExecutionBarrier()`` calls use
 subgroup contract. The convergence proof includes barrier-only entries and
 transitive helpers, even when no reduction or shuffle is present. Unproven
 partial-workgroup branches, early exits, loops and recursive calls are rejected.
-Native-wave lowering does not currently provide this execution barrier and
-reports ``execution-barrier-contract-unproven`` instead of emitting an unresolved
-call. Declared source functions with the same name retain their own semantics.
+Native-wave lowering writes the barriers as memory fences without a wait,
+``GroupMemoryBarrier()`` for ``subgroupExecutionBarrier()`` and
+``AllMemoryBarrier()`` for ``subgroupBarrier()``: Direct3D executes the lanes of a
+wave simultaneously and needs no explicit barrier for it. Declared source functions with the same name retain their own semantics.
 Local variables and functions named after the emitted HLSL intrinsic are renamed;
 a colliding global declaration produces ``target-intrinsic-shadowed``.
 

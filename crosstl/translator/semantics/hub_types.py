@@ -18,6 +18,7 @@ from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
+from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -258,6 +259,9 @@ def type_from_name(name) -> HubType | None:
     return None
 
 
+_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
     if node is None or isinstance(node, HubType):
@@ -277,6 +281,14 @@ def type_from_node(node) -> HubType | None:
     if isinstance(node, A.ReferenceType):
         return type_from_node(node.referenced_type)
     return None
+
+
+def buffer_value_type(node) -> HubType | None:
+    """:func:`type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
+    match = _NARROW_VECTOR.fullmatch(str(getattr(node, "name", "") or ""))
+    if match is None or getattr(node, "generic_args", None):
+        return type_from_node(node)
+    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
 
 
 def element_type_node(node):
@@ -432,11 +444,14 @@ class TypeScope:
         return None
 
     def _object_type(self, access):
-        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer."""
+        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer,
+        and ``T`` for a member of a ``ConstantBuffer<T>``."""
         if isinstance(access, A.PointerAccessNode):
             return element_type_node(self.node_type(access.pointer_expr))
         declared = self.node_type(access.object_expr)
-        return element_type_node(declared) if _is_pointer(declared) else declared
+        if _is_pointer(declared):
+            return element_type_node(declared)
+        return constant_buffer_element(declared) or declared
 
     def infer(self, expr) -> HubType | None:
         """The value type of an expression, or ``None`` when it cannot be inferred."""
