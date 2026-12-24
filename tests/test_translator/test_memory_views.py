@@ -18,6 +18,7 @@ import crosstl
 from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.directx_values import (
     DirectXPrivatePointerParameterError,
+    DirectXResourcePointerArrayError,
 )
 from crosstl.translator.codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
@@ -583,6 +584,8 @@ kernel void run(device const uchar* raw [[buffer(0)]], device Pair* pairs [[buff
     )
     assert struct.unpack("<3f", out) == (2.5, 6.0, 504.0)
     assert struct.unpack("<BxHBxH", pairs) == (9, 2, 3, 500)
+
+
 POINTER_ARRAYS = """#include <metal_stdlib>
 using namespace metal;
 kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(1)]],
@@ -617,6 +620,7 @@ def test_arrays_of_pointers_into_two_buffers_are_refused(tmp_path, target):
     refusals = (
         PointerReinterpretationError,
         SpirvLoweringRefused,
+        DirectXResourcePointerArrayError,
         OpenGLStoragePointerError,
     )
     with pytest.raises(refusals):

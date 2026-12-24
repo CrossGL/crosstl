@@ -18,6 +18,7 @@ import re
 from ..codegen.directx_values import (
     DirectXContextualConversionError,
     DirectXPrivatePointerParameterError,
+    DirectXResourcePointerArrayError,
     DirectXResourcePointerParameterError,
     DirectXWorkgroupPointerError,
 )
@@ -38,6 +39,7 @@ _POINTER_REFUSALS = (
     PointerReinterpretationError,
     DirectXContextualConversionError,
     DirectXPrivatePointerParameterError,
+    DirectXResourcePointerArrayError,
     DirectXResourcePointerParameterError,
     DirectXWorkgroupPointerError,
     OpenGLPrivatePointerParameterError,
