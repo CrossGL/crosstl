@@ -217,6 +217,10 @@ from crosstl.translator.semantics.declared_identifiers import (
     generate_refusing_undeclared_identifiers,
     recorded_undeclared_identifier,
 )
+from crosstl.translator.semantics.narrow_storage import (
+    check_narrow_buffer_layout,
+    request_narrow_buffer_layout,
+)
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
     SourceSpec,
@@ -1660,6 +1664,7 @@ DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION = (
 )
 DIRECTX_WIDEN_NATIVE_FLOAT16_SOURCE_OPTION = "widen_native_float16"
 DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION = "groupshared_bool_storage"
+NARROW_BUFFER_LAYOUT_SOURCE_OPTION = "narrow_buffer_layout"
 METAL_PRESERVE_POINTER_POINTEE_CONST_SOURCE_OPTION = "preserve_pointer_pointee_const"
 METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION = "keep_target_constant_layouts"
 METAL_RESOLVE_STANDARD_REMOVE_CV_ALIASES_SOURCE_OPTION = (
@@ -1948,6 +1953,7 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "binary32DivisionProfile",
         "binary16RemainderProfile",
         "binary16WideningProfile",
+        "narrowBufferLayout",
         "binary32ComparisonProfile",
         "binary32RemainderProfile",
         "binary32AdditiveProfile",
@@ -6248,6 +6254,7 @@ FRONTEND_EXCLUDED_SOURCE_OPTIONS = frozenset(
         PRIVATE_POINTER_OUT_OF_BOUNDS_READ_SOURCE_OPTION,
         DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION,
         DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION,
+        NARROW_BUFFER_LAYOUT_SOURCE_OPTION,
         METAL_TEMPLATE_SPECIALIZATION_LIMIT_SOURCE_OPTION,
         METAL_TEMPLATE_MATERIALIZATION_WORK_LIMIT_SOURCE_OPTION,
     }
@@ -27747,6 +27754,7 @@ def _crossgl_ast_for_project_target(
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
+    narrow_buffer_layout: str = "widened",
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -27799,6 +27807,7 @@ def _crossgl_ast_for_project_target(
         intermediate.encode("utf-8")
     ).hexdigest()
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
+    request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -28307,6 +28316,14 @@ def _project_directx_widen_native_float16(
     if not isinstance(enabled, bool):
         raise TypeError("widen_native_float16 must be a boolean")
     return enabled
+
+
+def _project_narrow_buffer_layout(
+    target: str, source_options: Mapping[str, Any]
+) -> str:
+    layout = source_options.get(NARROW_BUFFER_LAYOUT_SOURCE_OPTION, "widened")
+    check_narrow_buffer_layout(layout, target)
+    return layout
 
 
 def _project_directx_groupshared_bool_storage(
@@ -29925,6 +29942,13 @@ def _translate_project_impl(
                             source_options,
                         )
                     )
+                    narrow_buffer_layout = _project_narrow_buffer_layout(
+                        target, source_options
+                    )
+                    if narrow_buffer_layout != "widened":
+                        artifact["provenance"][
+                            "narrowBufferLayout"
+                        ] = narrow_buffer_layout
                     directx_groupshared_bool_storage = (
                         _project_directx_groupshared_bool_storage(
                             target,
@@ -30181,6 +30205,8 @@ def _translate_project_impl(
                         "include_paths": translation_include_paths,
                         "defines": translation_defines,
                     }
+                    if narrow_buffer_layout != "widened":
+                        translate_kwargs["narrow_buffer_layout"] = narrow_buffer_layout
                     if selected_entry_point is not None:
                         translate_kwargs["entry_point"] = selected_entry_point
                     if translation_source_options:
@@ -30254,6 +30280,7 @@ def _translate_project_impl(
                             ),
                             frozen_constants=specialization_constants,
                             entry_point=selected_entry_point,
+                            narrow_buffer_layout=narrow_buffer_layout,
                         )
                         workgroup_execution = _project_workgroup_execution_metadata(
                             ast=crossgl_ast,
@@ -30592,6 +30619,7 @@ def _translate_project_impl(
                             ),
                             frozen_constants=specialization_constants,
                             entry_point=selected_entry_point,
+                            narrow_buffer_layout=narrow_buffer_layout,
                         )
                         if dispatch_region is not None:
                             _validate_project_dispatch_region_execution(
@@ -48381,6 +48409,11 @@ def _provenance_contract_reasons(
         if provenance.get("binary16WideningProfile") != expected_widening_profile:
             reasons.append(
                 f"{prefix}.binary16WideningProfile must match the resolved project source options"
+            )
+        layout = options.get(NARROW_BUFFER_LAYOUT_SOURCE_OPTION, "widened")
+        if provenance.get("narrowBufferLayout", "widened") != layout:
+            reasons.append(
+                f"{prefix}.narrowBufferLayout must match the resolved project source options"
             )
         expected_remainder_profile = (
             options.get("binary32_remainder_profile")

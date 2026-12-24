@@ -174,6 +174,7 @@ from .metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from .module_stage_outputs import adopt_module_stage_outputs
 from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
 from .narrow_arithmetic import wrap_narrow_arithmetic
+from .narrow_storage import legalize_narrow_storage
 from .non_uniform_indices import strip_non_uniform_qualifiers
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError, refuse_unplaced_packed_members
@@ -476,6 +477,14 @@ def _settle_storage_blocks(program, report):
     declare_blocks_as_buffers(program, report.target)
 
 
+def _lay_out_buffers(program, source, target):
+    """Storage buffers as words where ``target`` would lay their elements out differently, and their strides."""
+    legalize_narrow_storage(program, source, target)
+    mark_default_buffer_layouts(program, target)
+    legalize_structured_layouts(program, target)
+    materialize_buffer_strides(program, target)
+
+
 def _settle_bindings(program, target):
     """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
     fold_binding_constants(program, target)
@@ -554,7 +563,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), std430
     blocks into structured buffers for Rust and Mojo (:mod:`.block_buffers`), and ``buffer T name[]`` declarations
     into structured buffers or buffer blocks, any other unsized array of values being refused with
-    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
+    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Where the source's layout was
+    requested, buffers with 8- or 16-bit values become buffers of words (:mod:`.narrow_storage`). Buffers with a declared
     layout the target lays out differently become buffers of words (:mod:`.structured_layouts`), a
     ``buffer_dimensions`` stride output the target cannot query becomes the element stride as a constant
     (:mod:`.buffer_strides`), ``ConstantBuffer<T>`` declarations with a layout the target's constant buffers do not
@@ -730,9 +740,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     declare_interface_block_instances(program, report.target)
     _settle_storage_blocks(program, report)
     legalize_unsized_arrays(program, report.target)
-    mark_default_buffer_layouts(program, report.target)
-    legalize_structured_layouts(program, report.target)
-    materialize_buffer_strides(program, report.target)
+    _lay_out_buffers(program, report.source, report.target)
     refuse_unplaced_member_offsets(program, report.target)
     mark_push_constant_layouts(program, report.target)
     hoist_constant_buffer_layouts(program, report.target)
