@@ -6136,7 +6136,8 @@ class HLSLCodeGen(
                 expr.object
             ) or self.unsupported_glsl_buffer_block_expression_type(expr.object)
             element_type = self.hlsl_typed_buffer_element_type(
-                object_type, {"StructuredBuffer", "RWStructuredBuffer"}
+                object_type,
+                {"StructuredBuffer", "RWStructuredBuffer", "ConstantBuffer"},
             )
             if element_type is not None:
                 object_type = element_type
