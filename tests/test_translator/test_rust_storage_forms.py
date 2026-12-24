@@ -96,3 +96,15 @@ def test_rust_output_compiles(tmp_path, source):
         pytest.skip("no Rust compiler for the generated program")
     verdict = validators.validate("rust", _translate(tmp_path, source), "compute")
     assert verdict.accepted, verdict.log
+
+
+def test_a_runtime_array_behind_unused_members_is_the_buffer(tmp_path):
+    source = """#version 450
+layout(std430, binding = 0) buffer In { uint n; float v[]; } i;
+layout(std430, binding = 1) buffer Out { float o[]; };
+void main() { o[0] = i.v[2]; }
+"""
+    path = tmp_path / "tail.comp"
+    path.write_text(source, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    assert "= i_v[(2 + 1) as usize];" in code
