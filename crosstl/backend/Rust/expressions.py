@@ -330,6 +330,9 @@ class RustExpressionMixin:
             vector_constant = self.format_vector_associated_constant(value)
             if vector_constant is not None:
                 return vector_constant
+            glam_constant = self.format_glam_library_constant(value)
+            if glam_constant is not None:
+                return glam_constant
             return self.resolve_name_alias(value)
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
@@ -417,6 +420,9 @@ class RustExpressionMixin:
         elif isinstance(expr, AwaitNode):
             return self.generate_expression(expr.expression)
         elif isinstance(expr, ArrayAccessNode):
+            element = self.format_glam_array_element(expr)
+            if element is not None:
+                return element
             array = self.generate_expression(expr.array)
             index = self.generate_expression(expr.index)
             return f"{array}[{index}]"
