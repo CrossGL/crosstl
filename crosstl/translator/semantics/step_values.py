@@ -37,6 +37,7 @@ STEP_HELPER_TARGETS = {
     ),
     "cuda": "C++ reference parameters (T&), which alias the argument",
     "hip": "C++ reference parameters (T&), which alias the argument",
+    "opencl": "pointer parameters (T*), which point to the argument",
 }
 _STEP_NAMES = {
     ("__cgl_wrap_add", True): "postinc",

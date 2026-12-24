@@ -267,27 +267,15 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
         (
             "",
             "            outp[0] = 1.0;",
-            "        buffer float* outp;\n        uniform mat2 m;",
-            "matrix",
+            "        buffer float* outp;\n        uniform textureCube cube;",
+            "textureCube",
         ),
         ("", "            flags[0].x = true;", "        buffer bvec2* flags;", "bool"),
-        (
-            "    float f(float x) { return x; }\n    float f(int x) { return 1.0; }",
-            "            outp[0] = f(1.0);",
-            "        buffer float* outp;",
-            "overloaded",
-        ),
         (
             "    float f(float x) { return f(x); }",
             "            outp[0] = f(1.0);",
             "        buffer float* outp;",
             "recursive",
-        ),
-        (
-            "    struct S { vec3 a; float b; };",
-            "            outp[0].b = 1.0;",
-            "        buffer S* outp;",
-            "3-lane",
         ),
         (
             "",

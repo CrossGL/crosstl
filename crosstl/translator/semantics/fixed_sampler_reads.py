@@ -6,6 +6,7 @@ them, and the hosts of Direct3D, Vulkan and OpenGL bind an equal sampler (:mod:`
 
 * pixel (unnormalized) coordinates, which no Direct3D or OpenGL sampler has and Vulkan allows only for some reads;
 * integer textures on Direct3D, which HLSL's ``Sample`` functions do not take;
+* states OpenCL C's one filter and one addressing mode do not hold, on OpenCL C;
 * every fixed state on the other targets, whose shaders declare no sampler state.
 
 There, a read of mipmap level 0 becomes the texel fetches the sampler makes, by the formulas of the OpenCL C
@@ -78,6 +79,23 @@ _AXES = {
 
 def _axis_function(address):
     return address if address in ("repeat", "mirrored_repeat") else "clamp"
+
+
+def _opencl_declares(state):
+    """Whether a program-scope ``sampler_t`` holds ``state`` (OpenCL C 3.0 section 6.15.15.1).
+
+    It has one filter and one addressing mode for all axes, repeats normalized coordinates only, and has a transparent
+    border.
+    """
+    addresses = {state.s_address, state.t_address, state.r_address}
+    return (
+        state.min_filter == state.mag_filter
+        and len(addresses) == 1
+        and not (state.coord == "pixel" and addresses & {"repeat", "mirrored_repeat"})
+        and not (
+            "clamp_to_border" in addresses and state.border_color != "transparent_black"
+        )
+    )
 
 
 class _Shape:
@@ -175,6 +193,8 @@ class _Reads(ScopedWalker):
         if self.target == "metal":
             # Metal samples pixel coordinates on 1D and 2D textures only.
             return pixel and shape.lanes > 2 - (shape.rank == 1 and shape.array)
+        if self.target == "opencl":
+            return not _opencl_declares(state)
         if self.target in BINDING_TARGETS:
             return pixel or (shape.kind != "" and self.target in _DIRECT3D)
         return True

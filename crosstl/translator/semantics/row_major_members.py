@@ -57,6 +57,7 @@ TARGETS = frozenset(
         "wgsl",
         "cuda",
         "hip",
+        "opencl",
         "rust",
         "mojo",
     }

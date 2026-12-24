@@ -64,7 +64,7 @@ SAMPLER_STATE_ENUMERATIONS = {
 # Arguments written as calls: ``max_anisotropy(n)`` and ``lod_clamp(min, max)``.
 SAMPLER_STATE_CALL_ARGUMENTS = {"max_anisotropy": 1, "lod_clamp": 2}
 # Targets that declare fixed sampler state in source, or keep CrossGL itself.
-_CARRYING_TARGETS = frozenset({"metal", "cgl", "crossgl"})
+_CARRYING_TARGETS = frozenset({"metal", "opencl", "cgl", "crossgl"})
 _TARGET_REASONS = {
     "opengl": (
         "GLSL has no shader-declared sampler state: filtering, addressing, LOD clamp and comparison are "
@@ -222,7 +222,7 @@ def decode_sampler_state(call) -> SamplerState:
     return SamplerState(**fields)
 
 
-def _is_fixed_sampler_declaration(node) -> bool:
+def is_fixed_sampler_declaration(node) -> bool:
     """A ``const sampler`` without an initializer: the default fixed state, not a bound resource."""
     if (
         not isinstance(node, A.VariableNode)
@@ -244,7 +244,7 @@ def legalize_sampler_states(program, target) -> int:
         if is_sampler_constructor(node):
             decode_sampler_state(node)
             name = "sampler(...)"
-        elif _is_fixed_sampler_declaration(node):
+        elif is_fixed_sampler_declaration(node):
             name = f"'{node.name}'"
         else:
             continue
