@@ -93,6 +93,8 @@ CROSSGL_SCALARS = {
     "f64": "double",
     "int64": "long",
     "uint64": "ulong",
+    "int64_t": "long",
+    "uint64_t": "ulong",
     "i64": "long",
     "u64": "ulong",
 }

@@ -1,10 +1,12 @@
 // vkrun: execute one SPIR-V compute entry point on the first Vulkan device the loader exposes.
 //
-// usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform>:<file>[:<bytes>] ...
+// usage: vkrun <module.spv> <entry> <gx> <gy> <gz> [<set>.]<binding>:<in|out|inout|uniform|addresses>:<file>[:<bytes>] ...
 //              [push:<file>] [res:<manifest>]
 //   A buffer lives in descriptor set 0 unless its binding names another set. `in`/`out`/`inout` buffers are
 //   storage buffers: for `in`/`inout` the file is uploaded, for `out`/`inout` the buffer is written back to the
 //   same path (an `out` buffer needs :<bytes>). A `uniform` buffer is a uniform buffer uploaded from the file.
+//   An `addresses` buffer is a storage buffer that holds the 64-bit device address of every buffer, in the order of
+//   the arguments; its file is not read.
 //   `push:<file>` pushes the file's first bytes, up to maxPushConstantsSize, as compute push constants at offset 0.
 //   `res:<manifest>` binds images, samplers and texel buffers, one per manifest line:
 //     <set> <binding> <VkDescriptorType> <count> <VkFormat> <VkImageType> <VkImageViewType> <width> <height>
@@ -35,7 +37,7 @@
 typedef struct {
   uint32_t set, binding;
   int mode;  // 1 = in, 2 = out, 3 = inout
-  int uniform;
+  int uniform, addresses;
   char path[1024];
   VkDeviceSize size;
   VkBuffer buf;
@@ -244,7 +246,7 @@ int main(int argc, char **argv) {
   Buf *bufs = calloc((size_t)(argc - 6), sizeof(Buf));
   const char *push_path = NULL;
   Res *res = NULL;
-  int nr = 0;
+  int nr = 0, use_addresses = 0;
   for (int a = 6; a < argc; a++) {
     if (!strncmp(argv[a], "res:", 4)) {
       if (res) {
@@ -274,7 +276,9 @@ int main(int argc, char **argv) {
     buf->set = dot ? (uint32_t)atoi(b) : 0;
     buf->binding = (uint32_t)atoi(dot ? dot + 1 : b);
     buf->uniform = !strcmp(m, "uniform");
-    buf->mode = !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
+    buf->addresses = !strcmp(m, "addresses");
+    use_addresses |= buf->addresses;
+    buf->mode = buf->addresses ? 0 : !strcmp(m, "in") || buf->uniform ? 1 : !strcmp(m, "out") ? 2 : 3;
     strncpy(buf->path, p, sizeof buf->path - 1);
     buf->size = s ? (VkDeviceSize)atoll(s) : 0;
   }
@@ -339,6 +343,10 @@ int main(int argc, char **argv) {
   if (props.apiVersion >= VK_API_VERSION_1_1) vkGetPhysicalDeviceFeatures2(pd, &features);
   features.features.robustBufferAccess = VK_FALSE;
   f13.robustImageAccess = VK_FALSE;
+  if (use_addresses && !f12.bufferDeviceAddress) {
+    printf("error the device has no buffer device addresses\n");
+    return 2;
+  }
   VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
   dci.pNext = props.apiVersion >= VK_API_VERSION_1_1 ? &features : NULL;
   dci.queueCreateInfoCount = 1;
@@ -437,6 +445,7 @@ int main(int argc, char **argv) {
       }
       if (!bufs[i].size) bufs[i].size = n;
     }
+    if (bufs[i].addresses) bufs[i].size = 8 * (VkDeviceSize)nb;
     if (!bufs[i].size) {
       printf("error buffer %u.%u has no size\n", bufs[i].set, bufs[i].binding);
       return 1;
@@ -444,10 +453,13 @@ int main(int argc, char **argv) {
     VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, bufs[i].size,
                               bufs[i].uniform ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                               VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+    if (use_addresses) bci.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     CHECK(vkCreateBuffer(dev, &bci, NULL, &bufs[i].buf));
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(dev, bufs[i].buf, &mr);
-    VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size,
+    VkMemoryAllocateFlagsInfo flags = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, NULL,
+                                       VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
+    VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, use_addresses ? &flags : NULL, mr.size,
                                 find_mem(pd, mr.memoryTypeBits,
                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
     CHECK(vkAllocateMemory(dev, &mai, NULL, &bufs[i].mem));
@@ -458,6 +470,16 @@ int main(int argc, char **argv) {
     if (data) memcpy(mapped, data, n < bufs[i].size ? n : (size_t)bufs[i].size);
     vkUnmapMemory(dev, bufs[i].mem);
     free(data);
+  }
+  for (int i = 0; i < nb; i++) {
+    if (!bufs[i].addresses) continue;
+    uint64_t *mapped;
+    CHECK(vkMapMemory(dev, bufs[i].mem, 0, bufs[i].size, 0, (void **)&mapped));
+    for (int j = 0; j < nb; j++) {
+      VkBufferDeviceAddressInfo info = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, NULL, bufs[j].buf};
+      mapped[j] = vkGetBufferDeviceAddress(dev, &info);
+    }
+    vkUnmapMemory(dev, bufs[i].mem);
   }
 
   VkSampler sampler = VK_NULL_HANDLE;

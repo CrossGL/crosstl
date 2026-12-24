@@ -35,6 +35,7 @@ from .spirv_compute_derivative_groups import (
 )
 from .spirv_conservative_depth import depth_layout_execution_modes
 from .spirv_dead_types import drop_unused_runtime_array_structs
+from .spirv_device_memory import physical_memory_model
 from .spirv_entry_interfaces import complete_entry_point_interfaces
 from .spirv_entry_resources import scope_spirv_entry_resources
 from .spirv_entry_workgroup_sizes import emit_entry_local_size_id
@@ -234,9 +235,10 @@ class SpirvModuleAssemblyMixin:
                 imports.append(line)
             elif line.startswith("OpMemoryModel "):
                 if "VulkanMemoryModel" in self.required_capabilities:
-                    memory_model.append("OpMemoryModel Logical VulkanKHR")
-                else:
-                    memory_model.append(line)
+                    line = "OpMemoryModel Logical VulkanKHR"
+                memory_model.append(
+                    physical_memory_model(line, self.required_capabilities)
+                )
             elif line.startswith("OpEntryPoint "):
                 entry_points.append(line)
             elif line.startswith("OpExecutionMode"):

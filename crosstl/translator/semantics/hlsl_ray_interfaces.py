@@ -29,9 +29,8 @@ CrossGL carries ray tracing stages in two spellings, the one each importer reads
   differ (``gl_PrimitiveID`` is an ``int``, ``PrimitiveIndex()`` a ``uint``); ray flag and hit kind constants become
   the DXR names of the same values.
 
-What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: the object/world
-transform matrices (their orientation in HLSL is not settled yet), ``gl_CullMaskEXT`` and
-``gl_HitTriangleVertexPositionsEXT`` (no DXR equivalent before shader model 6.9), a payload location no variable
+What has no DXR form, or no lowering yet, is refused with :class:`RayInterfaceUnsupportedError`: ``gl_CullMaskEXT``
+and ``gl_HitTriangleVertexPositionsEXT`` (no DXR equivalent before shader model 6.9), a payload location no variable
 declares, ``IgnoreHit``/``AcceptHitAndEndSearch`` outside the entry point of a stage with an ``inout`` parameter,
 and module-scope interface variables shared by several ray stages of one program.
 """
@@ -109,12 +108,13 @@ _BUILTINS = {
     "gl_InstanceID": ("InstanceIndex", "int"),
     "gl_InstanceCustomIndexEXT": ("InstanceID", "int"),
     "gl_GeometryIndexEXT": ("GeometryIndex", "int"),
+    # CrossGL's mat4x3 is HLSL's 3x4 matrix, so GLSL's 3x4 forms, the transposes, are DXR's 4x3 ones.
+    "gl_ObjectToWorldEXT": ("ObjectToWorld3x4", None),
+    "gl_WorldToObjectEXT": ("WorldToObject3x4", None),
+    "gl_ObjectToWorld3x4EXT": ("ObjectToWorld4x3", None),
+    "gl_WorldToObject3x4EXT": ("WorldToObject4x3", None),
 }
 _UNSUPPORTED_BUILTINS = {
-    "gl_ObjectToWorldEXT": "the object-to-world matrix",
-    "gl_WorldToObjectEXT": "the world-to-object matrix",
-    "gl_ObjectToWorld3x4EXT": "the object-to-world matrix",
-    "gl_WorldToObject3x4EXT": "the world-to-object matrix",
     "gl_CullMaskEXT": "the cull mask",
     "gl_HitTriangleVertexPositionsEXT": "the hit triangle's vertex positions",
 }
