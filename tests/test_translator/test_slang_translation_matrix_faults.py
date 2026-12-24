@@ -263,7 +263,7 @@ CUDA_DOUBLE = """extern "C" __global__ void probe(double* fin, double* outp) {{
 """
 
 
-@pytest.mark.parametrize("call", ["acos(fin[i])", "pow(fin[i], fin[i + 1])"])
+@pytest.mark.parametrize("call", ["cbrt(fin[i])", "log10(fin[i])"])
 def test_binary64_math_that_slangc_writes_as_glsl_std_450_is_refused(tmp_path, call):
     name = call.split("(", 1)[0]
     message = refusal(tmp_path, CUDA_DOUBLE.format(call=call), ".cu")
