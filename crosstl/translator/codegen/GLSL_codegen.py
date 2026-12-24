@@ -117,7 +117,7 @@ from .generic_struct_utils import (
 )
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
-from .glsl_compute_derivative_groups import compute_derivative_group_layout
+from .glsl_compute_derivative_groups import compute_derivative_group_layouts
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
 from .glsl_exact_lookups import glsl_call_names_resolving_to
@@ -139,6 +139,7 @@ from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
+from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
@@ -1566,6 +1567,9 @@ class GLSLCodeGen(
         entry_seeds = self.glsl_software_subgroup_uniform_seed_names(
             ast, entry_function, target_stage
         )
+        self.glsl_software_subgroup_lane_facts = lane_symmetry_facts(
+            self, ast, entry_function, functions_by_id, edges, entry_seeds
+        )
         self.glsl_software_subgroup_immutable_uniform_names = (
             self.glsl_software_subgroup_immutable_entry_names(
                 entry_function, entry_seeds
@@ -1584,7 +1588,7 @@ class GLSLCodeGen(
         )
         uniform_entry_call_ids = self.glsl_software_subgroup_uniform_top_level_call_ids(
             getattr(entry_function, "body", None)
-        )
+        ) | set(self.glsl_software_subgroup_lane_facts.calls)
         entry_id = id(entry_function)
 
         for call, error in unresolved_edges.get(entry_id, ()):
@@ -1778,6 +1782,7 @@ class GLSLCodeGen(
         self.glsl_software_subgroup_modular_stride_loops = set()
         self.glsl_software_subgroup_call_mutations = {}
         self.glsl_software_subgroup_uniform_call_ids = set()
+        self.glsl_software_subgroup_lane_facts = LaneSymmetryFacts()
         self.glsl_software_subgroup_uniform_returns = UniformReturnAnalysis({}, set())
         self.glsl_software_subgroup_resource_names = set()
         self.glsl_software_subgroup_function_uniform_seeds = {}
@@ -2052,7 +2057,8 @@ class GLSLCodeGen(
                 )
 
     def glsl_software_subgroup_exit_uniform_expression(self, node, names, components):
-        if isinstance(node, LiteralNode):
+        proven = self.glsl_software_subgroup_lane_facts.expressions
+        if isinstance(node, LiteralNode) or id(node) in proven:
             return True
         if isinstance(node, IdentifierNode):
             return node.name in names
@@ -2306,6 +2312,7 @@ class GLSLCodeGen(
                         }
 
         visit(function.body, facts["uniform_names"], facts["uniform_components"])
+        self.glsl_software_subgroup_lane_facts.add_arguments(self, function, arguments)
         return arguments
 
     def validate_glsl_software_subgroup_exits(
@@ -2391,6 +2398,7 @@ class GLSLCodeGen(
             has_exit = any(
                 isinstance(node, (ReturnNode, BreakNode, ContinueNode))
                 and id(node) not in dead_ids
+                and id(node) not in self.glsl_software_subgroup_lane_facts.exits
                 for node in self.glsl_software_subgroup_reachable_nodes(statement)
             )
             fixed = guards.get(id(statement)) if isinstance(statement, IfNode) else None
@@ -2722,7 +2730,8 @@ class GLSLCodeGen(
             getattr(node, "body", None), control_names
         ):
             if isinstance(child, (BreakNode, ContinueNode, ReturnNode)):
-                return False
+                if id(child) not in self.glsl_software_subgroup_lane_facts.exits:
+                    return False
             if isinstance(child, VariableNode):
                 if child.name in visible:
                     return False
@@ -4298,6 +4307,7 @@ class GLSLCodeGen(
         finally:
             self.enforce_concrete_glsl_types = previous_enforce_concrete_glsl_types
         code += self.glsl_vulkan_resources.sampler_declarations(self)
+        code += compute_derivative_group_layouts(self, ast)
         generated_helper_insertion_index = len(code)
         functions = getattr(ast, "functions", [])
         helper_stage_macros = glsl_helper_stage_macros(self, ast)
@@ -8789,9 +8799,6 @@ class GLSLCodeGen(
         is_native_stage_entry = (entry_name or "main") == "main"
         if shader_type in {"compute", "mesh", "task"} and is_native_stage_entry:
             code += self.generate_compute_layout(execution_config)
-            code += compute_derivative_group_layout(
-                self, shader_type, stage_layout_qualifiers, execution_config
-            )
 
         if shader_type in stage_entry_types:
             code += f"void {entry_name or 'main'}() {{\n"
