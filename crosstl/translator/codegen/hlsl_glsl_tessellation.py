@@ -76,6 +76,7 @@ from ..semantics.stage_varyings import (
 )
 from ..semantics.stage_varyings import stage_name as _stage_name
 from ..semantics.stage_varyings import stages as _stages
+from .hlsl_glsl_invocation_ids import invocation_id_copies, is_invocation_id
 
 __all__ = ["HlslTessellationStageError", "raise_glsl_tessellation_stages"]
 
@@ -1187,6 +1188,7 @@ class _HullRaising(_Raising):
 
     def rewrite_body(self, helper, replacements):
         body, names = helper.body, self.names
+        self.own_indices = invocation_id_copies(body, self.functions)
         # Per-vertex outputs first: their index names gl_InvocationID before that is replaced.
         for parent, field, key, node in list(slots(body)):
             if get_child(parent, field, key) is not node:
@@ -1246,9 +1248,7 @@ class _HullRaising(_Raising):
 
     def own_element(self, access):
         index = access.index_expr
-        if not (
-            isinstance(index, A.IdentifierNode) and index.name == "gl_InvocationID"
-        ):
+        if not is_invocation_id(index, self.own_indices):
             name = access.array_expr.name
             self.refuse(
                 f"the control stage uses an element of '{name}' other than its own, {name}[gl_InvocationID]: "
