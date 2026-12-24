@@ -25,6 +25,7 @@ from copy import deepcopy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .builtin_type_names import vector_type_name
 
 __all__ = ["TypeAliasUnsupportedError", "resolve_type_aliases", "type_constructor_name"]
 
@@ -69,6 +70,10 @@ _VECTOR_PREFIX = {"float": "", "int": "i", "uint": "u", "bool": "b", "double": "
 _MATRIX_PREFIX = {"float": "", "double": "d"}
 # A vector constructor's callee with its element type, ``vec2<real>``.
 _VECTOR_CALLEE = re.compile(r"^((?:vec|ivec|uvec|bvec|dvec)[234])<\s*(\w+)\s*>$")
+# A vector type and a plain name among a call's type arguments, as the parser spells them. A name after a dot is a
+# member, not a type.
+_VECTOR_ELEMENT = re.compile(r"\bvec([234])<\s*(\w+)\s*>")
+_TYPE_ARGUMENT_NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
 _ELEMENT_SCALARS = frozenset(
     {
         "float",
@@ -266,6 +271,8 @@ class _Resolver:
         elements = {**self.kept_aliases, **env}
         if elements:
             self.vector_element(node, elements)
+            if isinstance(node, A.FunctionCallNode):
+                self.type_arguments(node, elements)
         if env:
             self.rename_strings(node, env)
             if isinstance(node, A.FunctionCallNode):
@@ -302,10 +309,40 @@ class _Resolver:
         ):
             match = _VECTOR_CALLEE.match(str(node.function.name))
             if match and match.group(2) in aliases:
-                scalar = self.element_scalar(match.group(2), aliases)
-                spelled = f"{match.group(1)}<{scalar}>"
+                spelled = self.vector_spelling(
+                    match.group(1)[-1], match.group(2), aliases
+                )
                 node.function.name = spelled
                 node.function.identifier = spelled
+
+    def type_arguments(self, call, aliases):
+        """Write the types that aliases name among a call's type arguments, ``pick<real>(x)``, kept in the callee's name."""
+        function = call.function
+        name = _callee_name(call)
+        if not isinstance(function, A.IdentifierNode) or not name.endswith(">"):
+            return
+        base, separator, arguments = name.partition("<")
+        if not separator or _VECTOR_CALLEE.match(name):
+            return
+        arguments = _VECTOR_ELEMENT.sub(
+            lambda match: self.vector_spelling(*match.groups(), aliases), arguments
+        )
+        arguments = _TYPE_ARGUMENT_NAME.sub(
+            lambda match: self.argument_spelling(match.group(), aliases), arguments
+        )
+        function.name = function.identifier = f"{base}<{arguments}"
+
+    def vector_spelling(self, lanes, element, aliases):
+        if element not in aliases:
+            return f"vec{lanes}<{element}>"
+        scalar = _PARSED_ELEMENT_NAMES[self.element_scalar(element, aliases)]
+        return vector_type_name(scalar, lanes)
+
+    @staticmethod
+    def argument_spelling(name, aliases):
+        if name not in aliases:
+            return name
+        return type_constructor_name(aliases[name]) or name
 
     def element_scalar(self, name, aliases):
         scalar = _scalar_name(aliases[name])
