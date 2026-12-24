@@ -7,9 +7,8 @@ keeps ``local_size_{x,y,z}_id`` in the stage's execution metadata next to ``loca
 
 SPIR-V builds the ``WorkgroupSize`` built-in from those specialization constants, which overrides the ``LocalSize``
 execution mode (SPIR-V 1.6 section 3.21, BuiltIn WorkgroupSize). GLSL writes the layout back behind the SPIR-V guard,
-and a driver that compiles the source keeps the defaults, as for ``layout(constant_id)``. HLSL for Direct3D fixes
-``numthreads`` with literals and has no specialization constants, so it refuses a specialized size through
-:func:`require_fixed_workgroup_size`.
+and a driver that compiles the source keeps the defaults, as for ``layout(constant_id)``. HLSL names the constant
+that it declares for the id in ``numthreads`` (:mod:`.hlsl_specialized_workgroup_size`).
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ __all__ = [
     "SPECIALIZED_WORKGROUP_SIZE_KEYS",
     "SpecializedWorkgroupSizeError",
     "has_specialized_workgroup_size",
+    "WorkgroupSizeConstantName",
     "require_fixed_workgroup_size",
     "workgroup_size_specialization_ids",
 ]
@@ -34,6 +34,10 @@ SPECIALIZED_WORKGROUP_SIZE_KEYS = (
 # SpecId is a 32-bit literal, but GLSL writes the id as a signed int literal, so ids up to 2^31 - 1 are portable.
 _MAX_SPECIALIZATION_ID = 2**31 - 1
 _INTEGER = re.compile(r"[+]?[0-9]+")
+
+
+class WorkgroupSizeConstantName(str):
+    """A workgroup dimension that is the name of a constant which the output declares."""
 
 
 class SpecializedWorkgroupSizeError(ValueError):

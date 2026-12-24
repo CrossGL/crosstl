@@ -83,7 +83,6 @@ from .hlsl_push_constants import (
 )
 from .hlsl_refusals import DirectXBufferLayoutError
 from .host_workgroup_size_ids import is_host_sized_workgroup
-from .specialized_workgroup_size import require_fixed_workgroup_size
 from .stage_utils import (
     collect_stage_local_cbuffers,
     collect_stage_local_structs,
@@ -1202,11 +1201,6 @@ class DirectXCompileTimeGlobalMixin:
         return None
 
     def generate_compute_numthreads(self, execution_config=None):
-        require_fixed_workgroup_size(
-            execution_config,
-            "HLSL",
-            "Direct3D has no specialization constants, and numthreads takes literals",
-        )
         if is_host_sized_workgroup(execution_config):
             return hlsl_host_numthreads()
         x, y, z = self.validate_hlsl_compute_workgroup_size(

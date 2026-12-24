@@ -1374,6 +1374,15 @@ def _reflect_hlsl_source(
         for match in HLSL_CONSTANT_RE.finditer(source)
         if not any(start <= match.start() < end for start, end in specialization_spans)
     ]
+    # A thread-group dimension can name a constant, as one that a specialization constant sets does.
+    values = {constant["name"]: constant["value"] for constant in constants}
+    for entry in entry_points:
+        operands = entry["executionConfig"].get("numthreads")
+        if operands:
+            entry["executionConfig"]["numthreads"] = [
+                values.get(operand, operand) if isinstance(operand, str) else operand
+                for operand in operands
+            ]
     return _finalize_reflection(
         parser="directx-reflection",
         artifact_format=artifact_format,
