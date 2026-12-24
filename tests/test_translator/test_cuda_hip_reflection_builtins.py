@@ -232,16 +232,17 @@ def test_half2_operands_get_helpers(tmp_path, backend):
     if backend == "hip":
         reflect = reflect.replace("__floats2half2_rn", "cgl_make_half2")
         reflect = re.sub(r"(?<![_\w])half2 ", "cgl_half2 ", reflect)
+        reflect = reflect.replace("cgl_half2_reflect", "cgl_cgl_half2_reflect")
     assert reflect in code
     for signature in (
-        f"__device__ inline {half2} cgl_half2_refract({half2} i, {half2} n, float eta)",
-        f"__device__ inline {half2} cgl_half2_faceforward({half2} n, {half2} i, {half2} nref)",
+        f"__device__ inline {half2} cgl_{half2}_refract({half2} i, {half2} n, float eta)",
+        f"__device__ inline {half2} cgl_{half2}_faceforward({half2} n, {half2} i, {half2} nref)",
     ):
         assert signature in code
     for statement in (
-        f"{half2} r = cgl_half2_reflect(a, b);",
-        f"{half2} t = cgl_half2_refract(a, b, 0.5f);",
-        f"{half2} g = cgl_half2_faceforward(a, b, a);",
+        f"{half2} r = cgl_{half2}_reflect(a, b);",
+        f"{half2} t = cgl_{half2}_refract(a, b, 0.5f);",
+        f"{half2} g = cgl_{half2}_faceforward(a, b, a);",
     ):
         assert statement in lines
 
