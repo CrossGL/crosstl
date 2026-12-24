@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..buffer_references import legalize_buffer_references
 from ..builtin_names import resolve_builtin_names
 from ..builtin_stage_functions import refuse_misplaced_builtin_functions
 from ..builtin_stage_identifiers import refuse_misplaced_builtin_identifiers
@@ -19,6 +20,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    legalize_buffer_references(program, report.target)
     resolve_builtin_names(program, report.target)
     refuse_misplaced_builtins(program, report.target)
     refuse_misplaced_builtin_identifiers(program, report.target)

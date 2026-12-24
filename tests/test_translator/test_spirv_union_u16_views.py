@@ -19,6 +19,8 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.spirv_union_storage import UnionLayoutError
+from tests.test_translator.test_memory_views import _run, _vulkan_runtime
+from tools.coverage import execution
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_UNION_U16_EXECUTION"
 TARGETS = ("vulkan", "wgsl", "slang")
@@ -269,10 +271,6 @@ REFUSALS = {
     "interpreted-assignment-value-unsupported": crossgl(
         "uint16 r = (b.halves[1].y = uint16(3)); outp[idx + 1u] = uint(r);"
     ),
-    "interpreted-subcomponent-write-unsupported": crossgl(
-        "b.halves[1].xy = u16vec2(1, 2);"
-    ),
-    "interpreted-update-unsupported": crossgl("b.halves[1].x++;"),
     "whole-array-view-unsupported": crossgl(
         "u16vec2 copy[2] = b.halves; outp[idx + 1u] = uint(copy[0].x);"
     ),
@@ -296,11 +294,39 @@ def test_u16_views_without_an_exact_lowering_are_refused(backend, reason, tmp_pa
     )
 
 
-def test_a_compound_lane_write_is_refused(tmp_path):
-    # The read-modify-write of one lane would need the lane's old value; narrow legalization leaves it compound.
-    with pytest.raises(UnionLayoutError) as caught:
-        translate(tmp_path, crossgl("b.halves[1].x += uint16(1);"), "vulkan", ".cgl")
-    assert caught.value.reason == "lane-write-unsupported"
+UPDATES = [
+    ("b.halves[1].xy = u16vec2(1, 2);", 0x00020001, TARGETS),
+    ("b.words.y = 0xFFFFFFFFu; b.halves[1].x++;", 0xFFFF0000, ("vulkan", "wgsl")),
+    (
+        "b.words.y = 0xFFFFFFFFu; b.halves[1].x += uint16(3); b.halves[1][idx + 1u] *= uint16(5);",
+        0xFFFB0002,
+        ("vulkan", "wgsl"),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "backend, body, expected",
+    [(target, body, value) for body, value, targets in UPDATES for target in targets],
+)
+def test_updates_of_a_lane_wrap_and_keep_the_other_lane(
+    backend, body, expected, tmp_path
+):
+    runtime = _vulkan_runtime()
+    if runtime is None:
+        pytest.skip("requires a Vulkan driver")
+    code = translate(tmp_path, crossgl(body), backend, ".cgl")
+    module = code if backend == "vulkan" else execution.as_spirv(backend, code)
+    if module is None:
+        pytest.skip(f"requires a {backend} compiler")
+    (output,) = _run(tmp_path, runtime, module, [bytes(4)])
+    assert struct.unpack("<I", output) == (expected,)
+
+
+@pytest.mark.parametrize("update", ["b.halves[1].x++;", "b.halves[1].x += uint16(1);"])
+def test_slang_refuses_updates_of_a_lane(update, tmp_path):
+    with pytest.raises(UnionLayoutError):
+        translate(tmp_path, crossgl(update), "slang", ".cgl")
 
 
 def test_a_u16vec4_view_stays_refused(tmp_path):

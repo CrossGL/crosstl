@@ -88,7 +88,9 @@ _SCALARS = {
     "uint64": HubType("u", 64),
     "uint64_t": HubType("u", 64),
 }
-_GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+_GLSL_VECTOR = re.compile(
+    r"(ivec|uvec|vec|bvec|dvec|i8vec|u8vec|i16vec|u16vec|i64vec|u64vec|f16vec)([234])"
+)
 # Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
 # ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
 # columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
@@ -100,6 +102,10 @@ _GLSL_VECTOR_KIND = {
     "vec": FLOAT32,
     "bvec": BOOL,
     "dvec": HubType("f", 64),
+    "i8vec": HubType("i", 8),
+    "u8vec": HubType("u", 8),
+    "i16vec": HubType("i", 16),
+    "u16vec": HubType("u", 16),
     "i64vec": HubType("i", 64),
     "u64vec": HubType("u", 64),
     "f16vec": HubType("f", 16),
@@ -628,8 +634,14 @@ def call_name(expr) -> str:
 
 
 def promote(value: HubType) -> HubType:
-    """Integer promotion: booleans and integers narrower than 32 bits compute as ``int``."""
-    if value.kind == "b" or (value.kind in ("i", "u") and value.bits < 32):
+    """Integer promotion: booleans and integers narrower than 32 bits compute as ``int``.
+
+    A vector of narrow integers keeps its width in every source language (MSL 2.2.3, OpenCL C 6.3, the explicit
+    arithmetic types of GLSL and HLSL).
+    """
+    if value.kind == "b" or (
+        value.kind in ("i", "u") and value.bits < 32 and value.lanes == 1
+    ):
         return INT32.with_lanes(value.lanes)
     return value
 
@@ -644,7 +656,7 @@ def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | 
             left.bits if left.kind == "f" else 0, right.bits if right.kind == "f" else 0
         )
         return HubType("f", bits, lanes)
-    left, right = promote(left), promote(right)
+    left, right = promote(left.with_lanes(lanes)), promote(right.with_lanes(lanes))
     if left.kind == right.kind:
         return HubType(left.kind, max(left.bits, right.bits), lanes)
     unsigned, signed = (left, right) if left.kind == "u" else (right, left)

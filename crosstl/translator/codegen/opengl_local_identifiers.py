@@ -1187,6 +1187,8 @@ class OpenGLLocalIdentifierMixin:
         if not name:
             return name
         name = str(name)
+        if name in self.GLSL_BUILTIN_INTERFACE_BLOCK_INSTANCES:
+            return name
         emitted_name = self.glsl_module_identifier_names.get(name)
         if emitted_name is not None:
             return emitted_name
