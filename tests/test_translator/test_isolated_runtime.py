@@ -62,7 +62,8 @@ class _Runtime:
         if action[1] == "opens":
             return (value for value in ())
         if action[1] == "starts":
-            child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=-1)
+            wait = [sys.executable, "-c", "import time; time.sleep(60)"]
+            child = subprocess.Popen(wait)
             print(child.pid, flush=True)
             time.sleep(60)
         raise ZeroDivisionError("driver bug")
