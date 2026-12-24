@@ -10,6 +10,7 @@ from ..generic_call_return_types import (
     expression_call_return_type,
     same_arity_overloads,
 )
+from ..imageblocks import imageblock_call_metal_type
 from ..matrix_arithmetic import (
     NOT_MATRIX,
     matrix_arithmetic_shape,
@@ -1050,6 +1051,9 @@ class MetalExpressionTypeMixin:
         if isinstance(expr, TextureSampleNode):
             return self.metal_texture_method_result_type(expr.texture, "sample")
         if isinstance(expr, MethodCallNode):
+            imageblock_type = imageblock_call_metal_type(self, expr)
+            if imageblock_type is not None:
+                return imageblock_type
             return self.metal_texture_method_result_type(expr.object, expr.method)
         if isinstance(expr, FunctionCallNode):
             if str(expr.name) == "sizeof" and len(expr.args) == 1:

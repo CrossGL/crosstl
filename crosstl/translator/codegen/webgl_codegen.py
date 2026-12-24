@@ -29,7 +29,7 @@ from .glsl_target_builtins import (
     WEBGL_UNAVAILABLE_FUNCTION_PATTERNS,
 )
 from .glsl_unused_resources import without_unused_resources
-from .index_range_contracts import WEBGL_INDEX_PROFILE
+from .index_range_contracts import WEBGL_INDEX_PROFILE, check_index_ranges
 from .sampler_pairs import combined_texture_type
 from .stage_refusals import StageUnsupportedError
 from .stage_utils import (
@@ -212,6 +212,10 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         "dmat4x3",
         "dmat4x4",
     }
+
+    def set_index_ranges(self, policy):
+        """WebGL 2 has no 64-bit integers to compute an index in, so each one needs a proved range."""
+        check_index_ranges(policy)
 
     def default_glsl_version_line(self, ast, target_stage=None):
         return "#version 300 es"

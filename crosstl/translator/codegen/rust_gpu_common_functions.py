@@ -13,6 +13,7 @@ Each lowering computes what GLSL 4.60 section 8.3 ("Common Functions") or the HL
 - a scalar operand of ``min``, ``max`` and ``clamp`` beside a vector is splatted, as GLSL's ``genType, float``
   overloads define, and ``mix`` with a scalar or ``bool`` weight follows GLSL (``select`` picks ``y`` where the weight
   is true);
+- ``bitCount`` and ``bitfieldReverse`` are core's ``count_ones`` and ``reverse_bits``;
 - the bit reinterpretations ``floatBitsToInt``/``floatBitsToUint``/``intBitsToFloat``/``uintBitsToFloat`` and HLSL's
   ``asint``/``asuint``/``asfloat`` are ``to_bits`` and ``from_bits`` per component, which rust-gpu writes as
   ``OpBitcast``.
@@ -64,6 +65,8 @@ COMMON_FUNCTION_NAMES = frozenset(
         "asint",
         "asuint",
         "asfloat",
+        "bitCount",
+        "bitfieldReverse",
     }
 )
 _LITERAL_ARITHMETIC = re.compile(r"[-+*/%() \d.eE]+")
@@ -159,7 +162,21 @@ def _boolean_mix(shapes, values):
     return f"{_glam(x_shape[0], x_shape[1])}::select({a}, {y}, {x})"
 
 
+def _bit_function(name, value, scalar, size):
+    """``bitCount``, an ``i32`` per component, and ``bitfieldReverse``, which rust-gpu has as core's methods."""
+    method, result = (
+        ("count_ones", "i32") if name == "bitCount" else ("reverse_bits", scalar)
+    )
+    cast = " as i32" if name == "bitCount" else ""
+    if not size:
+        return f"({scalar}::{method}({value}){cast})"
+    lanes = ", ".join(f"{scalar}::{method}(__v.{lane}){cast}" for lane in _LANES[:size])
+    return f"{{ let __v = {value}; {_glam(result, size)}::new({lanes}) }}"
+
+
 def _integer_call(name, shapes, values, scalar, size):
+    if name in {"bitCount", "bitfieldReverse"} and len(values) == 1:
+        return _bit_function(name, values[0], scalar, size)
     if name == "sign" and len(values) == 1 and scalar == "i32":
         return f"({values[0]}).signum()"
     if name == "mad" and len(values) == 3:

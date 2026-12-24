@@ -8,7 +8,7 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..comma_statements import split_comma_statements
-from ..declaration_scopes import separate_initializer_scopes
+from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
@@ -59,7 +59,7 @@ def run(program, report, entry_point=None) -> None:
     lower_device_references(program, report.target)
     place_threadgroup_memory(program, report.target)
     split_comma_statements(program, report.target)
-    separate_initializer_scopes(program, report.source, report.target)
+    separate_local_names(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)
