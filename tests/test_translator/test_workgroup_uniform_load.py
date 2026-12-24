@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.backend.WGSL.WgslCrossGLCodeGen import WgslImportError
 from crosstl.translator.semantics.builtin_function_names import BUILTIN_FUNCTION_NAMES
 from crosstl.translator.semantics.workgroup_uniform_load import (
     FUNCTION,
@@ -257,3 +258,19 @@ def test_the_helper_prefix_is_reserved(tmp_path):
 
     with pytest.raises(WorkgroupUniformLoadError, match="reserved"):
         _translate(tmp_path, source, "opengl")
+
+
+def test_a_wgsl_loop_condition_with_the_call_is_refused(tmp_path):
+    # The barriers would have to run before every test of the condition, and no statement can hold them there.
+    path = tmp_path / "shader.wgsl"
+    path.write_text(
+        "var<workgroup> count: u32;\n"
+        "@group(0) @binding(0) var<storage, read_write> outp: array<u32>;\n"
+        "@compute @workgroup_size(4)\n"
+        "fn main(@builtin(local_invocation_index) lane: u32) {\n"
+        "  for (var k = 0u; k < workgroupUniformLoad(&count); k++) { outp[lane] = k; }\n"
+        "}\n"
+    )
+
+    with pytest.raises(WgslImportError, match="workgroupUniformLoad is not supported"):
+        crosstl.translate(str(path), backend="metal", source_backend="wgsl")
