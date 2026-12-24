@@ -17,6 +17,7 @@ from ..integral_constant_locals import (
     is_folded_integral_constant_operator,
 )
 from ..static_assertion_sources import concrete_static_assertion_conditions
+from ..text_scanners import next_template_head
 from ..value_traits import (
     complete_template_arguments,
     enable_if_parts,
@@ -550,10 +551,9 @@ class MetalStaticAggregateMixin:
         )
         cursor = 0
         while True:
-            match = _TEMPLATE_HEAD_RE.search(code, cursor)
-            if match is None:
+            template_start = next_template_head(code, cursor)
+            if template_start is None:
                 break
-            template_start = match.start()
             cursor = template_start + len("template")
             if self._containing_span(template_start, ignored) is not None:
                 continue

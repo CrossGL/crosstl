@@ -16,6 +16,7 @@ from typing import (
 from ..namespaced_specializations import specialization_namespaces
 from ..return_type_enablers import return_type_enabler_condition
 from ..struct_head_specifiers import skip_struct_head_specifiers
+from ..text_scanners import next_template_head
 from .support import (
     IDENTIFIER_RE,
     MLX_HOST_NAME_DECL_RE,
@@ -24,9 +25,6 @@ from .support import (
     _MetalTemplateStruct,
     _MLXKernelInstantiation,
 )
-
-_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
-
 
 _TEMPLATE_STRUCT_KEY_RE = re.compile(
     r"\s*(?:\[\[[^\]]*\]\]\s*)*(?:struct|class|union)\b\s*"
@@ -229,10 +227,9 @@ class MetalTemplateInstantiationMixin:
         )
         pos = 0
         while True:
-            match = _TEMPLATE_HEAD_RE.search(code, pos)
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
@@ -329,11 +326,10 @@ class MetalTemplateInstantiationMixin:
         template_type_traits = self._find_template_type_traits(code, namespace_spans)
         pos = 0
         while True:
-            match = _TEMPLATE_HEAD_RE.search(code, pos)
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = match.start()
-            angle_start = match.end() - 1
+            angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
                 pos = start + len("template")

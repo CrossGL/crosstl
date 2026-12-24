@@ -7,6 +7,7 @@ from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBU
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
 from ..switch_scope_declarations import share_switch_declarations
 from .alignment_specifiers import MetalAlignmentSpecifiers
+from .array_pointers import lower_array_pointers
 from .buffer_layout_import import MetalBufferLayoutImport
 from .builtin_operator_operands import operands_have_no_class_type
 from .color_attachments import (
@@ -488,7 +489,8 @@ class MetalToCrossGLConverter(
         Raises :class:`MetalImportRefused` listing every Metal construct CrossGL cannot represent faithfully, and
         :class:`.external_functions.MetalExternalFunctionError` for a call to a function the unit only declares, and
         :class:`.namespace_scope_variables.MetalNamespaceLookupError` for an unqualified use of a variable name that
-        several namespaces declare and lookup cannot bind to one of them.
+        several namespaces declare and lookup cannot bind to one of them, and
+        :class:`.array_pointers.MetalArrayPointerError` for a use of a pointer to an array CrossGL has no form for.
         """
         resolve_namespace_scope_variables(ast)
         bind_function_arguments(ast)
@@ -496,6 +498,7 @@ class MetalToCrossGLConverter(
         share_switch_declarations(ast)
         declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
+        lower_array_pointers(ast)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
         return self.refusals.run(self.render_program, ast)

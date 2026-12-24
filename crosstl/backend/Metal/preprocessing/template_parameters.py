@@ -13,7 +13,7 @@ from typing import (
 from ..source_analysis_cache import memoized
 from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
-from ..text_scanners import strip_comments_outside_strings
+from ..text_scanners import next_template_head, strip_comments_outside_strings
 from .support import (
     IDENTIFIER_RE,
     METAL_NAMESPACE_DELIMITER_RE,
@@ -21,8 +21,6 @@ from .support import (
     _MetalTemplateFunction,
     _TemplateParameter,
 )
-
-_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
 
 
 class MetalTemplateParameterMixin:
@@ -54,10 +52,9 @@ class MetalTemplateParameterMixin:
             return False
         position = 0
         while True:
-            match = _TEMPLATE_HEAD_RE.search(code, position)
-            if match is None:
+            start = next_template_head(code, position)
+            if start is None:
                 break
-            start = match.start()
             position = start + len("template")
             if self._containing_span(start, ignored_spans) is not None:
                 continue
@@ -1276,10 +1273,9 @@ class MetalTemplateParameterMixin:
         traits: Dict[str, Dict[str, object]] = {}
         pos = 0
         while True:
-            match = _TEMPLATE_HEAD_RE.search(code, pos)
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
