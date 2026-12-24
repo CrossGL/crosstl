@@ -29,6 +29,10 @@ The backend focuses on Rust syntax that is useful for shader-like programs:
   struct initialization expressions
 * vector and matrix helper types such as ``Vec2``, ``Vec3``, ``Vec4``, ``Mat3``,
   and ``Mat4``
+* glam's quaternions, as ``vec4``, and its vector, matrix and quaternion
+  functions. Those CrossGL has no expression for become CrossGL functions named
+  ``glam_…``. Functions that return a tuple or an ``Option``, and affine
+  transforms, are refused
 * shader attributes that identify vertex, fragment, and compute entry points
 * fixed and dynamic array declarators mapped between CrossGL and Rust syntax
 * storage buffers whose element rust-gpu places as the buffer declares it: by
