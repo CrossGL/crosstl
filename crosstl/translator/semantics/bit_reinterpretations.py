@@ -402,7 +402,10 @@ class _Reinterpretations(ScopedWalker):
         if name not in self.names or len(node.arguments or []) != 1:
             return
         operand = self.scope.infer(node.arguments[0])
-        name = _ALIASES.get(name, _LONG_BITS.get(name, name))
+        if name in _ALIASES:
+            name = _ALIASES[name]
+        elif name in _LONG_BITS:
+            name = _LONG_BITS[name]
         if operand is None and name not in _GENERIC and name not in _LANEWISE:
             # The function takes one type, so the call says what the operand is.
             operand = _FUNCTIONS[name][0]
