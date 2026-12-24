@@ -108,7 +108,7 @@ def resource_parameters(entries, helpers, resources, owners):
         direct.setdefault(name, set()).update(
             resource
             for resource in set(resources) & used
-            if resource not in owners.pipelines
+            if resource not in owners.parameters
         )
         calls.setdefault(name, set()).update(_called_names(helper, helper_names))
     reach = {name: set(names) for name, names in direct.items()}

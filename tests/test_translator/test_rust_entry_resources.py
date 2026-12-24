@@ -237,3 +237,40 @@ StructuredBuffer<float> shared @binding(0);
     )
     assert _bindings(code, "k1") == {"shared": 0, "a": 1, "t": 2}
     assert _bindings(code, "k2") == {"shared": 0, "b": 1, "k2_t": 2}
+
+
+HELPER_KERNELS = [
+    (
+        "helper.cl",
+        """
+float scaled(uint j, __global const int* src) { return (float)src[j] * 0.25f; }
+__kernel void k1(__global const int* src, __global float* o) { o[0] = scaled(0, src); }
+__kernel void k2(__global float* o, __global const int* src) { o[0] = scaled(0, src); }
+""",
+    ),
+    (
+        "helper.cu",
+        """
+__device__ float scaled(int j, const int* src) { return (float)src[j] * 0.25f; }
+extern "C" __global__ void k1(const int* src, float* o) { o[0] = scaled(0, src); }
+extern "C" __global__ void k2(float* o, const int* src) { o[0] = scaled(0, src); }
+""",
+    ),
+    (
+        "helper.metal",
+        METAL + """
+float scaled(uint j, const device int* src) { return float(src[j]) * 0.25; }
+kernel void k1(const device int* src [[buffer(0)]], device float* o [[buffer(1)]]) { o[0] = scaled(0, src); }
+kernel void k2(device float* o [[buffer(0)]], const device int* src [[buffer(1)]]) { o[0] = scaled(0, src); }
+""",
+    ),
+]
+
+
+@pytest.mark.parametrize("name, source", HELPER_KERNELS, ids=lambda value: value[:12])
+def test_a_helper_reads_the_buffer_of_the_kernel_that_calls_it(tmp_path, name, source):
+    code = _rust(tmp_path, name, source)
+    for entry, slot in (("k1", 0), ("k2", 1)):
+        body = code[code.index(f"pub fn {entry}(") :]
+        argument = re.search(r"= scaled\w*\(0(?: as u32)?, &?(\w+)\)", body)[1]
+        assert _bindings(code, entry)[argument] == slot

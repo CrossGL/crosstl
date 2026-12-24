@@ -46,6 +46,8 @@ class RustEntryResources:
         self.entry_pipelines = {}
         self.entries = []
         self.used = None
+        # The names of parameters, which a helper cannot mean: the same name there is its own.
+        self.parameters = set()
 
     # -- names ----------------------------------------------------------------------------------------------
 
@@ -93,10 +95,13 @@ class RustEntryResources:
         """Let ``spelled`` name the resource ``name``."""
         if name in self.pipelines:
             self.pipelines[spelled] = self.pipelines[name]
+        if name in self.parameters:
+            self.parameters.add(spelled)
 
     def add(self, entry, pipeline, node) -> None:
         """Record that entry point ``entry`` of ``pipeline`` binds ``node``."""
         self.pipelines.setdefault(node.name, set()).add(pipeline)
+        self.parameters.add(node.name)
         if not self.entries or self.entries[-1][0] is not entry:
             self.entries.append((entry, []))
         self.entries[-1][1].append(node)

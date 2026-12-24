@@ -43,6 +43,7 @@ from .colour_attachment_inputs import refuse_colour_attachment_inputs
 from .compute_entry_resources import (
     ComputeEntryResourceError,
     hoist_compute_entry_resources,
+    separate_compute_entry_resources,
 )
 from .compute_entry_values import lower_compute_entry_values
 from .compute_input_parameters import (
@@ -461,6 +462,7 @@ def _place_compute_memory(program, target):
     """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
     lower_compute_entry_values(program, target)
     hoist_compute_entry_resources(program, target)
+    separate_compute_entry_resources(program, target)
     lower_memory_pointers(program, target)
 
 
