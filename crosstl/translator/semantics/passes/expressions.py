@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
+from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
@@ -51,6 +52,7 @@ def run(program, report, entry_point=None) -> None:
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
+    lower_bfloat16_values(program, report.target)
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)

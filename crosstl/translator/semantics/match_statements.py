@@ -27,6 +27,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .bfloat16_values import BFLOAT16_WORD_TARGETS, mentions_bfloat16
 from .declared_types import _nodes
 from .hub_types import (
     HubType,
@@ -123,6 +124,9 @@ def bind_type(parameter, argument, names, found):
             arguments, getattr(argument, "generic_args", None) or []
         ):
             bind_type(inner, given, names, found)
+    elif isinstance(argument, A.ArrayType) and (name == "ptr" and len(arguments) == 1):
+        # An array or a buffer passed to a pointer parameter decays to a pointer to its first element.
+        bind_type(arguments[0], argument.element_type, names, found)
     elif type(parameter) is type(argument):
         for field in ("element_type", "pointee_type"):
             bind_type(
@@ -1025,8 +1029,18 @@ def lower_match_statements(program, target) -> None:
             getattr(item, "generic_params", None) for item in iter_functions(program)
         )
     )
-    generic = generic or (
-        target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target)
+    # Words of bfloat16 values take no type argument: ``x * y`` of a ``T`` would multiply integers.
+    words = (
+        target in BFLOAT16_WORD_TARGETS
+        and any(
+            getattr(item, "generic_params", None) for item in iter_functions(program)
+        )
+        and mentions_bfloat16(program)
+    )
+    generic = (
+        generic
+        or words
+        or (target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target))
     )
     if not enums and not generic and target in NATIVE_MATCHES:
         return
@@ -1038,7 +1052,7 @@ def lower_match_statements(program, target) -> None:
     ):
         return
     lowering = Lowering
-    if target not in GENERIC_TARGETS:
+    if words or target not in GENERIC_TARGETS:
         from .concrete_generics import ConcreteLowering as lowering
     lowering(program, target, declared, enums, plain).run_program()
     program.constants = [

@@ -1,0 +1,1 @@
+bfloat16 values translate to CUDA, HIP, OpenCL C, Rust, Mojo, WGSL and Slang, which have no such type every compiler of theirs takes. The output keeps each value in 16 bits, computes in 32-bit floats and rounds every result once.

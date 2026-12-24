@@ -425,10 +425,16 @@ class HipTypeConversionMixin:
             "half": "f16",
             "__half": "f16",
             "__half2": "vec2<f16>",
+            "__hip_bfloat16": "bfloat16",
+            "hip_bfloat16": "bfloat16",
+            "__hip_bfloat162": "vec2<bfloat16>",
+            "hip_bfloat162": "vec2<bfloat16>",
             "float": "f32",
             "double": "f64",
             "size_t": "u64",
             "ptrdiff_t": "i64",
+            "intptr_t": "i64",
+            "uintptr_t": "u64",
             # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
             "clock_t": "i64",
             # Vector functions

@@ -3625,7 +3625,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert (
-            "// Kernel launch: scale<float><<<vec3<u32>(1, 1, 1), "
+            "// Kernel launch: scale_float<<<vec3<u32>(1, 1, 1), "
             "vec3<u32>(32, 1, 1)>>>()" in result
         )
         assert "// Arguments: data, 2.0f" in result
@@ -4112,7 +4112,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert (
-            "// Kernel launch: scale<float><<<vec3<u32>(1, 1, 1), "
+            "// Kernel launch: scale_float<<<vec3<u32>(1, 1, 1), "
             "vec3<u32>(32, 1, 1), 0, 0>>>()" in result
         )
         assert "// Arguments: data, 2.0f" in result

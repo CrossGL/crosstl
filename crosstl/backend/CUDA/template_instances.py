@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Four kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Five kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -8,7 +8,8 @@ of template have no such form, and a program that used one was refused:
   pass on, and in explicit instantiations, ``template __global__ void scale<float>(float*);`` ([temp.explicit]);
 * a template with explicit specializations, ``template <> constexpr uint32_t limit<uint32_t>()`` ([temp.expl.spec]);
 * a template that takes a function, ``template <int N, load_t load>``, or a value parameter with a default;
-* a template that calls one of those with its own parameters.
+* a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
+  which :mod:`.minifloats` rewrites by its uses.
 
 :func:`instantiate_templates` instantiates these as C++ does ([temp.inst]): from every function that is not a
 template it follows the calls and launches, binds the parameters from the explicit arguments, the types of the
@@ -28,14 +29,18 @@ from ..common_ast import (
     CastNode,
     FunctionCallNode,
     FunctionNode,
+    MemberAccessNode,
+    StructNode,
+    TernaryOpNode,
     TypeAliasNode,
     UnaryOpNode,
 )
 from .array_extents import _UNSIGNED_WORDS, IntegerConstants, fold_integer_constant
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
+from .minifloats import MINIFLOAT
 
-__all__ = ["explicit_instantiation_name", "instantiate_templates"]
+__all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
 _PROGRAM_LISTS = ("functions", "kernels", "statements")
 _TEMPLATED = re.compile(r"\s*(?P<base>[A-Za-z_]\w*)\s*<(?P<arguments>.*)>\s*", re.S)
@@ -82,6 +87,9 @@ _CANONICAL = {
     "unsigned long long": "uint64_t",
     "size_t": "uint64_t",
 }
+_TYPE_NAMES = frozenset(
+    {*_CANONICAL, *_CANONICAL.values(), "float", "double", "half", "__half", "bool"}
+)
 # Text that names no template parameter: members and the parts of a built-in variable.
 _FIXED_FIELDS = frozenset({"member", "component", "builtin_name", "op", "operator"})
 _MAX_INSTANCES = 512
@@ -146,6 +154,7 @@ def _is_kernel(function):
 class _Instances:
     def __init__(self, program):
         self.program = program
+        self.types = TypeReader(program)
         self.lists = [
             value
             for value in (getattr(program, name, None) for name in _PROGRAM_LISTS)
@@ -219,7 +228,7 @@ class _Instances:
         return needed
 
     def run(self):
-        if not self.needed:
+        if not self.templates:
             return 0
         self.taken = set(source_identifier_names(self.program))
         for name in self.requested:
@@ -235,10 +244,17 @@ class _Instances:
             items[:] = [
                 kept
                 for item in items
-                for kept in self.instances.get(id(item), [item])
+                for kept in self.kept(item)
                 if not self.is_explicit_instantiation(kept)
             ]
         return len(self.made)
+
+    def kept(self, item):
+        """What takes the place of ``item``: its instances, after itself when it stays a template of CrossGL's own."""
+        made = self.instances.get(id(item))
+        if made is None:
+            return [item]
+        return made if _base(str(item.name)) in self.needed else [item, *made]
 
     def is_explicit_instantiation(self, item):
         return (
@@ -252,13 +268,23 @@ class _Instances:
         """Name the instance in each call and launch of ``function`` that takes one."""
         for node in _walk(function.body):
             name = _callee(node)
-            if name is None or _base(name) not in self.needed:
+            base = None if name is None else _base(name)
+            if base not in self.templates:
                 continue
             match = _TEMPLATED.fullmatch(name)
             given = self.explicit(match) if match else []
-            made = self.instance(_base(name), given, node.args or [], function)
+            arguments = node.args or []
+            if base not in self.needed and not self.takes_minifloat(
+                [*given, *(self.types.type_of(item, function) for item in arguments)]
+            ):
+                continue
+            made = self.instance(base, given, arguments, function)
             if made is not None:
                 setattr(node, "kernel_name" if _is_launch(node) else "name", made)
+
+    @staticmethod
+    def takes_minifloat(types):
+        return any(MINIFLOAT.search(str(item)) for item in types)
 
     def explicit(self, match):
         return [text.strip() for text in _split_top_level(match["arguments"])]
@@ -318,7 +344,8 @@ class _Instances:
                 break
             text = self.aliases[text]
         text = " ".join(text.split())
-        return _CANONICAL.get(text, text)
+        canonical = _CANONICAL.get(text)
+        return text if canonical is None else canonical
 
     def bind(self, template, given, arguments, caller):
         """The text of each argument of ``template``, or ``None`` when one is not known."""
@@ -367,11 +394,26 @@ class _Instances:
         names = [word for word in words if word not in ("*", "&", "&&")]
         if len(names) != 1:
             return None, None
-        given = _type_words(self.type_of(argument, caller) or "")
+        given = _type_words(self.types.type_of(argument, caller) or "")
         if given.count("*") < levels:
             return None, None
         given = [word for word in given if word not in ("&", "&&")]
         return names[0], " ".join(given[: len(given) - levels]) or None
+
+
+class TypeReader:
+    """The source types of expressions, as the parser kept them in declarations."""
+
+    def __init__(self, program):
+        self.functions, self.members = {}, {}
+        for name in (*_PROGRAM_LISTS, "structs"):
+            for item in getattr(program, name, None) or []:
+                if isinstance(item, FunctionNode):
+                    self.functions.setdefault(str(item.name), []).append(item)
+                elif isinstance(item, StructNode):
+                    self.members[str(item.name)] = dict(
+                        map(_parameter, getattr(item, "members", None) or [])
+                    )
 
     def type_of(self, node, caller):
         """The type of the operand ``node`` in ``caller``, or ``None``."""
@@ -389,6 +431,13 @@ class _Instances:
             return str(node.target_type)
         if isinstance(node, ArrayAccessNode):
             return _pointee(self.type_of(node.array, caller))
+        if isinstance(node, MemberAccessNode):
+            owner = _type_words(self.type_of(node.object, caller) or "")
+            return self.members.get(owner[0] if owner else "", {}).get(str(node.member))
+        if isinstance(node, TernaryOpNode):
+            return self.type_of(node.true_expr, caller)
+        if isinstance(node, FunctionCallNode):
+            return self.result_type(node, caller)
         if isinstance(node, UnaryOpNode):
             inner = self.type_of(node.operand, caller)
             if node.op == "*":
@@ -421,6 +470,29 @@ class _Instances:
             return None
         vtype = found.pop().strip()
         return None if "auto" in vtype.split() else vtype
+
+    def result_type(self, node, caller):
+        """The type of a call of a function of the program, or of a conversion such as ``float(x)``."""
+        name = str(node.name)
+        if name in _TYPE_NAMES or MINIFLOAT.fullmatch(name):
+            return name
+        functions = [
+            item
+            for item in self.functions.get(name, ())
+            if len(item.params or []) == len(node.args or [])
+        ]
+        results = {str(item.return_type) for item in functions}
+        if len(results) > 1:
+            given = [self.type_of(item, caller) for item in node.args]
+            results = {
+                str(item.return_type)
+                for item in functions
+                if all(
+                    _type_words(_parameter(parameter)[1]) == _type_words(text)
+                    for parameter, text in zip(item.params, given)
+                )
+            }
+        return results.pop() if len(results) == 1 else None
 
 
 def _type_words(text):

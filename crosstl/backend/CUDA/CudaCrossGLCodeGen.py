@@ -53,6 +53,7 @@ from .function_templates import (
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
+from .minifloats import lower_minifloats
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
 from .static_local_memory import hoist_static_locals
@@ -64,12 +65,12 @@ from .surface_formats import (
     is_address_of,
     surface_value_type,
 )
+from .template_instances import TypeReader, instantiate_templates
 from .texture_elements import (
     TEXTURE_SAMPLE_COORDINATES as CUDA_TEXTURE_SAMPLE_COORDINATES,
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
 from .union_layout_import import UnionLayoutContracts
-from .template_instances import instantiate_templates
 from .unreferenced_functions import drop_unreferenced_functions
 
 # Warp intrinsics CrossGL keeps as CUDA calls; __syncwarp is a statement (visit_SyncNode).
@@ -316,11 +317,20 @@ class CudaToCrossGLConverter(
         """Render ``ast_node`` as CrossGL, or raise :class:`CudaImportRefused` listing every construct it cannot carry."""
         return self.refusals.run(self.render_program, ast_node)
 
+    @staticmethod
+    def parsed_functions(source):
+        """The functions of a CUDA or HIP source text."""
+        from .CudaLexer import CudaLexer
+        from .CudaParser import CudaParser
+
+        return CudaParser(CudaLexer(source).tokenize()).parse().functions
+
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
         instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
+        lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
         self.host_functions = host_functions(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals(
@@ -1481,10 +1491,14 @@ class CudaToCrossGLConverter(
             "__half2": "vec2<f16>",
             "__nv_bfloat16": "bfloat16",
             "__nv_bfloat162": "vec2<bfloat16>",
+            "nv_bfloat16": "bfloat16",
+            "nv_bfloat162": "vec2<bfloat16>",
             "float": "f32",
             "double": "f64",
             "size_t": "u64",
             "ptrdiff_t": "i64",
+            "intptr_t": "i64",
+            "uintptr_t": "u64",
             # clock_t is long on the LP64 hosts CUDA and ROCm compile device code for (C11 7.27.1).
             "clock_t": "i64",
             **self.VECTOR1_TYPE_MAPPING,

@@ -8,7 +8,7 @@ from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half2_math import generate_half_math_call
 from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
-from .cuda_pointer_operands import cuda_pointer_operand_call
+from .cuda_pointer_operands import cuda_pointer_operand_call, pointer_address
 from .cuda_refusals import CudaLoweringRefused
 from .cuda_subgroup_barriers import subgroup_barrier_call
 from .cuda_tables import (
@@ -96,6 +96,9 @@ class CudaFunctionCallMixin:
 
         is_user_function = self.is_user_defined_function(func_name)
         if not is_user_function:
+            address = pointer_address(self, func_name, raw_args, args)
+            if address is not None:
+                return address
             scalar_alias_constructor = self.cuda_scalar_alias_constructor_expression(
                 func_name, args
             )

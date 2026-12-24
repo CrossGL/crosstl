@@ -1802,7 +1802,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "// Kernel launch: scale<float><<<1, 32>>>()" in result
+        assert "// Kernel launch: scale_float<<<1, 32>>>()" in result
         assert "// Arguments: data, 2.0f" in result
 
     def test_computed_kernel_launch_config_conversion(self):

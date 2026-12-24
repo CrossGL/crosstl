@@ -9,7 +9,7 @@ with that name, so :func:`inline_reference_call` replaces the call statement by 
     uint32_t tmp = row[i]; row[i] = row[j]; row[j] = tmp;
 
 The body keeps its meaning only when the argument names one object throughout: its indices are the caller's own
-variables, which no reference argument of the call is. Other arguments become variables of their declared type, and
+variables, which no reference argument of the call is, and it is not itself named by a reference. Other arguments become variables of their declared type, and
 the callee's variables get names the caller does not use. A type parameter is the element type of the argument that
 deduces it. A callee that returns a value, returns early, declares other storage or has overloads stays a call.
 """
@@ -83,7 +83,7 @@ def _inlined_body(function, call, callee, references, local):
         body.pop()
     arguments = list(call.args or [])
     parameters = [_name_and_type(item) for item in callee.params or []]
-    _check_places(arguments, references, local)
+    _check_places(function, arguments, references, local)
     types = _type_arguments(function, callee, call, parameters, arguments)
     taken = set(source_identifier_names(function)) | set(source_identifier_names(body))
     names, declared = {}, []
@@ -118,9 +118,15 @@ def _inlined_body(function, call, callee, references, local):
     return statements
 
 
-def _check_places(arguments, references, local):
+def _check_places(function, arguments, references, local):
     """Refuse a reference argument whose object the callee's own writes could change."""
     roots = {_root(arguments[index]) for index in references}
+    if any(
+        item.name in roots and "&" in str(item.vtype)
+        for item in _nodes(function.body)
+        if hasattr(item, "vtype") and hasattr(item, "name")
+    ):
+        raise _Unsuitable
     for index in references:
         node = arguments[index]
         while not isinstance(node, str):

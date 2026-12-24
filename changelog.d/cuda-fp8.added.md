@@ -1,0 +1,1 @@
+CUDA and HIP programs that use the 8-bit floating-point types `__nv_fp8_e4m3` and `__nv_fp8_e5m2` translate to every target. The values become bytes, and conversions round and saturate as the vendor headers do.

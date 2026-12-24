@@ -12,7 +12,7 @@ from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half2_math import generate_half_math_call
 from .cuda_metal_builtins import generate_metal_builtin_call
-from .cuda_pointer_operands import hip_pointer_operand_call
+from .cuda_pointer_operands import hip_pointer_operand_call, pointer_address
 from .cuda_subgroup_barriers import subgroup_barrier_call
 from .cuda_type_reinterpretation import (
     as_type_result_type,
@@ -115,6 +115,9 @@ class HipFunctionCallMixin:
 
         is_user_function = self.is_user_defined_function(func_name)
         if not is_user_function:
+            address = pointer_address(self, func_name, raw_args, args)
+            if address is not None:
+                return address
             scalar_alias_constructor = self.hip_scalar_alias_constructor_expression(
                 func_name, args
             )
