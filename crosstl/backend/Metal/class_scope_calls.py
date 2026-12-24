@@ -17,6 +17,7 @@ a call there can use: the data members, the parameters and the locals of the con
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 from .preprocessing.lazy_type_views import LazyTypeView
@@ -29,6 +30,10 @@ __all__ = [
     "with_class_scope_spans",
 ]
 
+_STATIC_CONSTANT_RE = re.compile(
+    r"\bstatic\b(?=[^;(){}=]*\bconstexpr\b)[^;(){}=]*=[^;]*;"
+)
+
 
 def _constructor(preprocessor, code: str, struct, span) -> _MetalFunctionDefinition:
     start, end = span
@@ -38,6 +43,15 @@ def _constructor(preprocessor, code: str, struct, span) -> _MetalFunctionDefinit
     while body < end and code[body] not in ":{":
         body += 1
     return _MetalFunctionDefinition(struct.name, (start, end), (body + 1, end), False)
+
+
+def _static_constants(code: str, start: int, end: int, members) -> list:
+    """The spans of the ``static constexpr`` data members outside ``members``."""
+    return [
+        match.span()
+        for match in _STATIC_CONSTANT_RE.finditer(code, start, end)
+        if not any(first <= match.start() < last for first, last in members)
+    ]
 
 
 def class_scope_definitions(preprocessor, code: str) -> list[_MetalFunctionDefinition]:
@@ -59,6 +73,8 @@ def class_scope_definitions(preprocessor, code: str) -> list[_MetalFunctionDefin
                 definitions.append(
                     _constructor(preprocessor, code, struct, constructor.span)
                 )
+        # The passes that compute constants read the template-ids in static constants themselves.
+        members += _static_constants(code, start, end, members)
         for member_start, member_end in [*sorted(members), (end, end)]:
             if "(" in code[start:member_start]:
                 span = (start, member_start)
