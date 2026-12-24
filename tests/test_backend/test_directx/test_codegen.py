@@ -2489,7 +2489,7 @@ def test_codegen_dependent_scoped_template_call_from_dxc_udt_validation():
     output = generate_crossgl(hlsl)
 
     assert "Animal_LegType getLegs(Animal A)" in output
-    assert "return A.Legs + Leg<typename Animal::LegType>::zero();" in output
+    assert "return A.Legs + Leg<Animal::LegType>::zero();" in output
 
 
 def test_codegen_hitobject_array_byval_parameter_modifier_macro_from_dxc():
@@ -7813,7 +7813,7 @@ def test_codegen_elaborated_template_struct_variable_from_dxc_reparse():
     parse_crossgl(output)
 
 
-def test_codegen_dependent_typename_scoped_template_traits_are_refused():
+def test_codegen_dependent_typename_scoped_template_traits_are_evaluated():
     # Source: microsoft/DirectXShaderCompiler@8ed708842c1ccb24bd914eff03125c837a01be71
     # tools/clang/test/SemaHLSL/template-implicit-this-sfinae.hlsl
     code = textwrap.dedent("""
@@ -7850,13 +7850,12 @@ def test_codegen_dependent_typename_scoped_template_traits_are_refused():
         }
     """).strip()
 
-    # ``enable_if`` and ``is_arithmetic`` are type traits computed through partial and explicit specializations,
-    # which CrossGL cannot express; the importer used to emit ``Wrapper wf;`` with an undeclared ``T`` member.
-    with pytest.raises(
-        DirectXImportRefused,
-        match=r"HLSL struct 'hlsl::enable_if' is a partial specialization",
-    ):
-        generate_crossgl(code)
+    # ``enable_if`` and ``is_arithmetic`` are type traits computed through partial and explicit specializations, so
+    # the member function template returns ``float``.
+    output = generate_crossgl(code)
+
+    assert "float Wrapper_float_Get_float(in Wrapper_float __this)" in output
+    assert "float f = Wrapper_float_Get_float(wf);" in output
 
 
 def test_codegen_upstream_declarations_defaults_and_for_update_sequences():

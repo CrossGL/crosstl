@@ -11,6 +11,7 @@ from ..feedback_textures import refuse_feedback_textures
 from ..fixed_samplers import bind_fixed_samplers
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
+from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
@@ -30,6 +31,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     bind_fixed_samplers(program, report.target)
+    refuse_imageblocks(program, report.target, entry_point)
     refuse_colour_attachment_inputs(program, report.target)
     legalize_sampler_states(program, report.target)
     refuse_shader_record_buffers(program, report.target)

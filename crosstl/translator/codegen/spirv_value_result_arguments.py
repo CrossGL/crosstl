@@ -54,10 +54,22 @@ def value_result_qualifier(gen, param) -> str | None:
 
 
 def prepare_value_result_binding(
-    gen, param, param_name: str, pointer_arg, source_value_type, param_value_type
+    gen,
+    param,
+    param_name: str,
+    pointer_arg,
+    source_value_type,
+    param_value_type,
+    qualifier: str | None = None,
 ) -> dict | None:
-    """A copy-in/copy-out binding of ``param`` to ``pointer_arg``, or None to keep the caller's pointer."""
-    qualifier = value_result_qualifier(gen, param)
+    """A copy-in/copy-out binding of ``param`` to ``pointer_arg``, or None to keep the caller's pointer.
+
+    ``qualifier`` overrides the value-result qualifier of ``param``: pass ``"inout"`` for a pointer parameter
+    lowered to ``inout`` (see ``spirv_local_scalar_pointers``), whose declared qualifiers carry an address
+    space instead of ``inout``.
+    """
+    if qualifier is None:
+        qualifier = value_result_qualifier(gen, param)
     if qualifier is None:
         return None
     temporary_type = param_value_type or source_value_type

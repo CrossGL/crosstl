@@ -645,6 +645,7 @@ def test_project_package_exposes_public_api_surface():
         "REFLECTION_UNSUPPORTED_FORMAT",
         "ReflectionDiagnostic",
         "DirectXComputeRuntime",
+        "IsolatedComputeRuntime",
         "DirectXRuntimeParityAdapter",
         "MetalComputeRuntime",
         "MetalRuntimeParityAdapter",
@@ -1469,9 +1470,7 @@ def test_project_config_rejects_invalid_entry_point_lists(
         "wgsl",
     ),
 )
-def test_translate_project_reports_entry_selection_for_unsupported_target(
-    tmp_path, target
-):
+def test_translate_project_selects_an_entry_for_every_target(tmp_path, target):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "multi.cgl").write_text(
@@ -1489,15 +1488,13 @@ def test_translate_project_reports_entry_selection_for_unsupported_target(
     payload = translate_project(config, format_output=False).to_json()
     artifact = payload["artifacts"][0]
 
-    assert artifact["status"] == "failed"
+    assert artifact["status"] == "translated", payload["diagnostics"]
     assert artifact["path"].startswith(f"out/{target}/multi/second")
-    assert artifact["entryPoint"] == {"source": "second", "target": "second"}
-    diagnostic = next(
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.entry-point-target-unsupported"
-    )
-    assert diagnostic["missingCapabilities"] == ["artifact.entry-point-selection"]
+    entry = artifact["entryPoint"]
+    assert entry["source"] == "second"
+    code = (repo / artifact["path"]).read_text(encoding="utf-8")
+    assert re.search(rf"\b{entry['target']}\(", code)
+    assert "unrelated_helper" not in code
 
 
 def test_validate_project_report_requires_configured_entry_point_metadata(tmp_path):
@@ -11371,6 +11368,7 @@ def test_translate_project_filters_invalid_include_dirs_before_frontend(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, defines
         captured_include_paths.append(list(include_paths or ()))
@@ -11945,6 +11943,7 @@ def test_translate_project_expands_named_variants_with_merged_defines(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths
         text = json.dumps({"defines": dict(defines or {})}, sort_keys=True)
@@ -12255,6 +12254,7 @@ def test_translate_project_limits_named_variants_to_selected(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths
         text = json.dumps({"defines": dict(defines or {})}, sort_keys=True)
@@ -12391,6 +12391,7 @@ def test_translate_project_sanitizes_variant_output_segments(tmp_path, monkeypat
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths
         text = json.dumps({"defines": dict(defines or {})}, sort_keys=True)
@@ -20895,6 +20896,7 @@ def test_translate_project_records_artifact_matrix_metadata(tmp_path, monkeypatc
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del format_output, source_backend, include_paths
         text = json.dumps(
@@ -22746,6 +22748,7 @@ def test_translate_project_records_bridge_artifact_provenance_rollups(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths, defines
         Path(save_shader).write_text("// translated\n", encoding="utf-8")
@@ -22806,6 +22809,7 @@ def test_inspect_project_report_groups_direct_and_bridged_artifact_provenance(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths, defines
         Path(save_shader).write_text("// translated\n", encoding="utf-8")
@@ -24906,6 +24910,7 @@ def test_translate_project_opengl_smoke_uses_source_stage_metadata(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del backend, format_output, include_paths, defines
         assert Path(file_path).name == "grid.frag"
@@ -59687,7 +59692,7 @@ def test_metal_project_materialization_selects_deduced_explicit_specialization(
     )
 
 
-def test_metal_namespaced_explicit_specialization_call_fails_closed(
+def test_metal_namespaced_explicit_specialization_call_runs_the_specialization(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -59736,32 +59741,11 @@ def test_metal_namespaced_explicit_specialization_call_fails_closed(
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    artifact = payload["artifacts"][0]
-    assert artifact["status"] == "failed"
-    assert not (repo / artifact["path"]).exists()
-    unsupported = artifact["templateMaterialization"]["unsupported"]
-    assert len(unsupported) == 1
-    assert unsupported[0]["name"] == "choose"
-    assert unsupported[0]["missingParameters"] == []
-    assert unsupported[0]["reason"] == "unmaterialized-template-function-call"
-    assert unsupported[0]["requiredSignature"] == "choices::choose<uint>"
-
-    diagnostics = [
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"]
-        == "project.translate.template-materialization-unsupported"
-    ]
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic["missingCapabilities"] == ["template.specialization"]
-    assert (
-        diagnostic["details"]["sourceDeclarations"][0]["reason"]
-        == "unmaterialized-template-function-call"
-    )
-    assert "unmaterialized reachable template function call" in diagnostic["message"]
+    assert payload["summary"]["translatedCount"] == 1
+    assert payload["summary"]["failedCount"] == 0
+    output = (repo / payload["artifacts"][0]["path"]).read_text(encoding="utf-8")
+    assert "return value + 99u;" in output
+    assert "value + uint(1)" not in output
 
 
 def test_post_materialization_template_function_call_scan_ignores_object_members(

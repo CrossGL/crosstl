@@ -198,7 +198,9 @@ EXTERNAL_FIXTURES = [
                 struct ray shadowRay;
                 shadowRay.origin = ray.origin;
                 unsigned int keyframe0Index = min((unsigned int)1.0, 2u);
-                return query.get_committed_intersection();
+                IntersectionResult result;
+                result.distance = query.get_committed_distance();
+                return result;
             }
 
             [[intersection(triangle, triangle_data, curve_data, instancing)]]
@@ -353,7 +355,7 @@ EXTERNAL_FIXTURES = [
         ),
         "roundtrip": True,
         "contains": [
-            "f16vec4[kNumLayers] colors @raster_order_group(0);",
+            "f16vec4[kNumLayers] colors @raster_order_group(0) @pixel_format(rgba8unorm);",
             "f16vec4 layerColor = fragmentValues.colors[0];",
         ],
         "not_contains": ["rgba8unorm<half4>"],

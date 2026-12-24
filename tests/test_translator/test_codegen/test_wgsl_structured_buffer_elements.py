@@ -146,7 +146,8 @@ def test_narrow_buffer_elements_are_32_bit_words(tmp_path):
     assert "uint8" not in code and "int16" not in code, code
     body = _body(code)
     assert "var v: i32 = (i32(p[id]) & 255);" in body, body
-    assert "p[id] = u32((v + 1));" in body, body
+    # The stored word holds the wrapped element.
+    assert "p[id] = u32((i32((v + 1)) & 255));" in body, body
 
 
 def test_metal_narrow_device_pointers_are_32_bit_words(tmp_path):
@@ -162,8 +163,8 @@ def test_narrow_loads_select_their_explicit_specializations(tmp_path):
 
     body = _body(code)
     # The words are deduced as their CrossGL element types, never as u32.
-    assert "p[id] = u32(bump_u8(i32(p[id])));" in body, body
-    assert "s[id] = u32(bump_u16(i32(s[id])));" in body, body
+    assert "p[id] = u32((i32(bump_u8(i32(p[id]))) & 255));" in body, body
+    assert "s[id] = u32((i32(bump_u16(i32(s[id]))) & 65535));" in body, body
     assert "q[id] = bump_u32(q[id]);" in body, body
     assert set(re.findall(r"\bbump\w*", code)) == {
         "bump_u8",

@@ -5,7 +5,8 @@ The generator writes the GLSL that desktop output writes, with the language rule
 - no implicit conversions (ESSL 3.20 section 4.1.10): float built-ins called with integer arguments convert them
   (:mod:`.glsl_es_expression_forms`), and subgroup operands, buffer lengths and bit counts that meet a ``uint``
   are converted (:mod:`.glsl_subgroup_operands`);
-- every image names its format (ESSL 3.20 section 4.4.7);
+- every image names its format (ESSL 3.20 section 4.4.7): one the source leaves to the bound view takes 32-bit
+  channels;
 - the vertex, fragment, compute (3.10), geometry and tessellation (3.20) stages exist; ray tracing, mesh and task
   stages are refused (see ``UNSUPPORTED_STAGE_NAMES``).
 
@@ -14,23 +15,35 @@ The ``#version`` line starts at ``#version 300 es`` and rises per construct (:mo
 
 import re
 
+from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
 from .glsl_refusals import OpenGLLoweringRefused
 from .glsl_target_builtins import ES_STENCIL_EXPORT, OPENGL_UNAVAILABLE_BUILTINS
 from .glsl_unused_resources import without_unused_resources
-from .hlsl_image_formats import texel_attribute
+from .hlsl_image_formats import CROSSGL_TEXEL_TYPES, texel_attribute
 from .image_access_contracts import is_glsl_storage_image_type
 from .sampler_pairs import combined_texture_type
 from .stage_refusals import StageUnsupportedError
 from .stage_utils import normalize_stage_name, requested_stage_name
+from .wgsl_storage_texel_formats import image_component_kind
 
 __all__ = ["GLSLESCodeGen"]
 
-# Texture and image types of desktop GLSL that ESSL 3.20 section 4.1.7 lacks.
+# The format qualifiers of ESSL 3.20 section 4.4.7.
+_IMAGE_FORMATS = frozenset(
+    {
+        *("rgba32f", "rgba16f", "r32f", "rgba8", "rgba8_snorm"),
+        *("rgba32i", "rgba16i", "rgba8i", "r32i"),
+        *("rgba32ui", "rgba16ui", "rgba8ui", "r32ui"),
+    }
+)
+
+# Texture and image types of desktop GLSL that ESSL 3.20 section 4.1.7 lacks, without the one-dimensional ones, which
+# :func:`widen_one_dimensional_textures` has replaced.
 _MISSING_RESOURCE_TYPE = re.compile(
-    r"[iu]?(?:sampler|image)(?:1D|1DArray|2DRect)(?:Shadow)?|[iu]?image2DMS(?:Array)?"
+    r"[iu]?(?:sampler|image)2DRect(?:Shadow)?|[iu]?image2DMS(?:Array)?"
 )
 
 
@@ -69,6 +82,7 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     def generate_program(self, ast, target_stage=None):
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_glsl_es_stages(ast, target_stage)
+        widen_one_dimensional_textures(ast)
         ast = without_unused_resources(ast, self.lacks_glsl_es_type)
         return super().generate_program(ast, target_stage=target_stage)
 
@@ -120,6 +134,40 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             qualifier[len("const ") :] if qualifier.startswith("const ") else qualifier
         )
 
+    def glsl_es_full_width_image_format(self, vtype, node):
+        """The 32-bit format of an image whose source leaves the format to the bound view, as WGSL output takes it.
+
+        A 32-bit channel holds every value of a narrower one. ESSL 3.20 has no two-channel format, so two
+        components take the four-channel one. ``None`` for a normalized texel, whose channel width is unknown.
+        """
+        kind, components = image_component_kind(vtype.lower()), 4
+        texel = texel_attribute(node)
+        if texel is not None:
+            arguments = [
+                str(self.attribute_value_to_string(argument)).strip()
+                for argument in getattr(texel, "arguments", None) or []
+            ]
+            shape = (
+                CROSSGL_TEXEL_TYPES.get(arguments[0]) if len(arguments) == 1 else None
+            )
+            if shape is None or shape[0] != kind:
+                return None
+            components = shape[1]
+        suffix = {"float": "f", "int": "i", "uint": "ui"}[kind]
+        return f"{'r' if components == 1 else 'rgba'}32{suffix}"
+
+    def glsl_unknown_image_format_qualifier(self, vtype, node):
+        image_format = super().glsl_unknown_image_format_qualifier(vtype, node)
+        if image_format is None:
+            image_format = self.glsl_es_full_width_image_format(vtype, node)
+        if image_format is not None:
+            # The declaration names its format, so a load needs no GL_EXT_shader_image_load_formatted.
+            self.glsl_formatted_image_load_names.discard(self.resource_node_name(node))
+            self.glsl_formatted_image_load_names.discard(
+                self.glsl_global_identifier_name(getattr(node, "name", None) or "")
+            )
+        return image_format
+
     def image_format_qualifier(self, vtype, node=None):
         image_format = super().image_format_qualifier(vtype, node)
         if image_format is None and is_glsl_storage_image_type(vtype):
@@ -127,5 +175,10 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
                 f"image '{self.resource_node_name(node, '<unnamed>')}'",
                 "GLSL ES declares every image with its format (ESSL 3.20 section 4.4.7), and the source leaves "
                 "the format to the bound image",
+            )
+        if image_format is not None and image_format not in _IMAGE_FORMATS:
+            raise _refusal(
+                f"image '{self.resource_node_name(node, '<unnamed>')}'",
+                f"GLSL ES has no image format {image_format} (ESSL 3.20 section 4.4.7)",
             )
         return image_format

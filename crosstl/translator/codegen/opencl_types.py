@@ -4,8 +4,10 @@ A CrossGL value type is a :class:`~..semantics.hub_types.HubType` (a scalar or v
 floating-point or boolean kind); aggregates are structures, fixed-size arrays and the pointers that buffers, out
 parameters and workgroup arrays become. :class:`CLType` holds either. OpenCL C 3.0 (section 6.3) has every CrossGL
 scalar (``bool``, ``char``/``uchar``, ``short``/``ushort``, ``int``/``uint``, ``long``/``ulong``, ``half``,
-``float``, ``double``) and vectors of 2, 3 and 4 numeric lanes, but no vectors of ``bool`` (a vector comparison
-gives ``-1`` or ``0`` integer lanes, section 6.5.6) and no matrices, so those are refused.
+``float``, ``double``) and vectors of 2, 3 and 4 numeric lanes, but no vectors of ``bool`` and no matrices. A
+``bvec`` is an ``int`` vector whose lanes are ``-1`` for true and ``0`` for false, which is what OpenCL C's own vector
+comparisons give (section 6.5.6) and what ``any``, ``all`` and ``select`` read (section 6.15.6); :func:`lane` and
+``opencl_builtins.convert`` turn its lanes into ``bool`` values and back. A matrix is refused.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ __all__ = [
     "value",
     "scalar_name",
     "spell",
+    "lane",
     "declaration",
     "convert_type",
     "literal_int",
@@ -128,18 +131,19 @@ def spell(t: CLType) -> str:
     if t.kind == "struct":
         return t.name
     if t.kind == "value":
-        name = scalar_name(t)
         if t.value.lanes == 1:
-            return name
-        if t.value.kind == "b":
-            refuse(
-                f"type: bvec{t.value.lanes}: OpenCL C has no vectors of bool (a vector comparison gives integer "
-                "lanes, OpenCL C 3.0 section 6.5.6)"
-            )
-        return f"{name}{t.value.lanes}"
+            return scalar_name(t)
+        return f"{'int' if t.is_bool else scalar_name(t)}{t.value.lanes}"
     if t.kind == "pointer":
         return _pointer_prefix(t) + "*"
     refuse("type: an array type has no OpenCL C spelling outside a declaration")
+
+
+def lane(text: str, component: str, t: CLType):
+    """The text and type of one lane of the vector ``text``; ``component`` is ``x`` or ``s0``."""
+    if t.is_bool:
+        return f"({text}.{component} != 0)", BOOL
+    return f"{text}.{component}", t.scalar()
 
 
 def _pointer_prefix(t: CLType) -> str:

@@ -1176,7 +1176,7 @@ class MetalTextureOperationMixin:
 
     def convert_type_node_to_string(self, type_node) -> str:
         """Convert new AST TypeNode to string representation."""
-        if isinstance(type_node, FunctionCallNode):
+        if isinstance(type_node, (BinaryOpNode, FunctionCallNode)):
             return self.safe_expression_to_string(type_node)
         if isinstance(type_node, IdentifierNode):
             return type_node.name
