@@ -67,6 +67,8 @@ def _translate(tmp_path, backend):
                 "u.m.c2[1]",
                 "o.r[1].m.c1[0]",
                 "plain.c1[2]",
+                "b1[1].m.c0[2]",
+                "b1[0].m.c2[1] = 7.0",
                 "transpose(plain) * ",
             ],
         ),
