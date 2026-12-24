@@ -16,9 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.glsl_float_atomic_storage import (
-    OpenGLFloatAtomicStorageError,
-)
 from crosstl.translator.diagnostics import TranslationDiagnostic
 
 GLSLANG = shutil.which("glslangValidator")
@@ -120,9 +117,17 @@ def test_targets_without_float_compare_exchange_refuse_it(tmp_path, backend):
         _translate(tmp_path, COMPARE_EXCHANGE, backend)
 
 
-def test_a_group_shared_destination_is_refused(tmp_path):
-    with pytest.raises(OpenGLFloatAtomicStorageError):
-        _translate(tmp_path, GROUP_SHARED, "opengl")
+def test_a_group_shared_destination_is_stored_as_words(tmp_path):
+    glsl = _translate(tmp_path, GROUP_SHARED, "opengl")
+    flat = _collapsed(glsl)
+    assert "shared uint shared_value;" in flat
+    assert "shared_value = floatBitsToUint(1.0);" in flat
+    assert re.search(
+        r"uint \w+ = atomicCompSwap\(shared_value, floatBitsToUint\(\w+\), floatBitsToUint\(\w+\)\); "
+        r"return uintBitsToFloat\(\w+\);",
+        flat,
+    )
+    _glslang(tmp_path, glsl)
 
 
 def test_hlsl_output_keeps_the_bitwise_call(tmp_path):
