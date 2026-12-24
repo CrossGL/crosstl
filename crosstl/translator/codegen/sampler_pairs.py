@@ -17,14 +17,16 @@ texture types (``texture2D``) become the combined type of their pair, because Op
 
 The pairs reach a texture through helper functions as well: a texture parameter takes the pair its body (and its
 callees) sample it with, and each call site passes the uniform of that pair. A parameter that the body samples
-through more than one sampler state would need a specialized copy of the function per pair, and is refused.
+through more than one sampler state becomes one parameter per pair, and a module texture that a helper samples through
+its own sampler parameter becomes a parameter too when the callers pass different samplers.
 
 A texture sampled through an element of a sampler array chosen at run time (``texture(t, s[i], P)``, as HLSL
 ``t.Sample(s[i], uv)``) takes an array of combined uniforms, ``t_s[N]``, whose element ``k`` the host binds to the
 texture with sampler ``k``; the read becomes ``texture(t_s[i], P)``. The index stays dynamically uniform, as HLSL and
 Vulkan require of a sampler index without ``NonUniformResourceIndex``, which OpenGL 4.0 and later accept for sampler
-arrays; the GLSL ES emitter selects the element with constant indices. A selection that reaches the texture through a
-helper's sampler parameter, or a texture array read with an unrelated sampler index, has no such form and is refused.
+arrays; the GLSL ES emitter selects the element with constant indices. The copy of a texture
+array has an array per sampler, ``t_s[N][M]``. A helper that selects the sampler of its texture parameter from a module
+array has no such form and is refused.
 Sources indexed through ``nonuniformEXT`` keep their separate Vulkan GLSL form, which the emitter preserves for
 descriptor indexing.
 
@@ -44,11 +46,14 @@ from ..artifact_contracts import (
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
+    AssignmentNode,
     ASTNode,
     FunctionCallNode,
     IdentifierNode,
     LiteralNode,
     NamedType,
+    ParameterNode,
+    UnaryOpNode,
 )
 from .image_access_contracts import (
     TEXTURE_COMPARE_INTRINSIC_NAMES,
@@ -237,6 +242,24 @@ def _signature(value):
     )
 
 
+def _repeatable(expression):
+    """Whether an operand can be evaluated twice: it calls nothing and writes nothing."""
+    return not any(
+        isinstance(node, (FunctionCallNode, AssignmentNode))
+        or isinstance(node, UnaryOpNode)
+        and str(node.operator) not in {"+", "-", "!", "~"}
+        for node in _walk(expression)
+    )
+
+
+def _is_unsized(type_node):
+    while isinstance(type_node, ArrayType):
+        if type_node.size is None:
+            return True
+        type_node = type_node.element_type
+    return False
+
+
 def _literal_index(expression):
     if isinstance(expression, LiteralNode) and isinstance(expression.value, int):
         return expression.value
@@ -265,11 +288,21 @@ class _Resource:
         self.arguments = []  # texture parameters: the resources callers pass
         self.selected_indices = (
             {}
-        )  # id(operands) -> sampler index of a direct run-time selection
+        )  # (id(operands), slot) -> sampler index of a run-time selection
 
     @property
     def is_shadow_type(self):
         return self.base_type in _PLAIN_OF
+
+    @property
+    def image_type(self):
+        """The combined, non-shadow type of the texture's image."""
+        combined = self.base_type
+        if combined in _SEPARATE_TO_COMBINED:
+            combined = _SEPARATE_TO_COMBINED[combined]
+        if combined in _PLAIN_OF:
+            combined = _PLAIN_OF[combined]
+        return combined
 
     @property
     def is_multisample_type(self):
@@ -407,7 +440,6 @@ class _Lowering:
             selectable
             and resource.is_root
             and _sampler_array_size(resource) is not None
-            and not isinstance(texture_operand, ArrayAccessNode)
         ):
             # ``texture(t, s[i], P)``: one combined uniform per element of ``s``, indexed by ``i``.
             return (resource, _SELECTED)
@@ -424,9 +456,32 @@ class _Lowering:
                 if name in _FILTERED_OPS or name in _FETCH_OPS:
                     self.scan_texture_operation(function, call, name, args)
                 elif name in self.by_name:
-                    for callee in self.by_name[name]:
-                        if len(callee.parameters) == len(args):
-                            self.calls.append((function, call, callee))
+                    callees = [
+                        callee
+                        for callee in self.by_name[name]
+                        if len(callee.parameters) == len(args)
+                    ]
+                    accepting = [
+                        callee
+                        for callee in callees
+                        if all(
+                            self.accepts(callee, parameter, function, argument)
+                            for parameter, argument in zip(callee.parameters, args)
+                        )
+                    ]
+                    self.calls += [
+                        (function, call, callee) for callee in accepting or callees
+                    ]
+
+    def accepts(self, callee, parameter, caller, argument):
+        """Whether an overload's parameter can take the texture or sampler that a call passes."""
+        declared = self.scopes[id(callee)].get(parameter.name)
+        passed, _index = self.resolve(caller, argument)
+        if declared is None or passed is None:
+            return True
+        return declared.kind == passed.kind and (
+            declared.kind == "sampler" or declared.image_type == passed.image_type
+        )
 
     def scan_texture_operation(self, function, call, name, args):
         if not args:
@@ -459,7 +514,7 @@ class _Lowering:
         else:
             key = (sampler, name in _COMPARE_OPS)
         if _is_selected(key):
-            texture.selected_indices[id(call.args)] = args[1].index_expr
+            texture.selected_indices[id(call.args), 0] = args[1].index_expr
         texture.add_site(key, call.args, 0)
 
     def propagate(self):
@@ -489,7 +544,12 @@ class _Lowering:
             texture.preserved = True
             changed = True
         for key in parameter.keys:
-            mapped = self.map_key(caller, call, callee, key)
+            mapped = self.map_key(caller, call, callee, key, argument)
+            if _is_selected(mapped) and mapped != key:
+                position = self.sampler_position(callee, key[0][0])
+                texture.selected_indices[id(call.args), index] = call.args[
+                    position
+                ].index_expr
             changed |= texture.add_site(mapped, call.args, index)
         return changed
 
@@ -534,7 +594,15 @@ class _Lowering:
             bound = (bound[0], source[1]) if len(bound) == 1 else _DYNAMIC
         return (bound, shadow)
 
-    def map_key(self, caller, call, callee, key):
+    @staticmethod
+    def sampler_position(callee, sampler):
+        return next(
+            index
+            for index, parameter in enumerate(callee.parameters)
+            if parameter.name == sampler.name
+        )
+
+    def map_key(self, caller, call, callee, key, texture_operand):
         source, shadow = key
         if len(source) == 2 and isinstance(source[0], _Resource):
             resource, literal = source
@@ -546,10 +614,12 @@ class _Lowering:
             return key
         if resource.function is not callee:
             return (_DYNAMIC, shadow)
-        position = next(
-            i for i, p in enumerate(callee.parameters) if p.name == resource.name
+        mapped = self.sampler_source(
+            caller,
+            call.args[self.sampler_position(callee, resource)],
+            texture_operand,
+            selectable=literal is None,
         )
-        mapped = self.sampler_source(caller, call.args[position])
         if mapped in (None, "preserved"):
             return (_DYNAMIC, shadow)
         if literal is not None:
@@ -559,6 +629,116 @@ class _Lowering:
         return (mapped, shadow)
 
     # Native texture types ---------------------------------------------------------------------------------------
+
+    # Parameters per pair ----------------------------------------------------------------------------------------
+
+    def split_parameters(self):
+        """Give helpers one texture parameter per pair where they need several; whether anything changed.
+
+        A module texture that a helper samples through its own sampler parameter becomes a parameter as well, when the
+        callers pass different samplers. Callers are analyzed again afterwards, as their operands now have more pairs.
+        """
+        changed = False
+        for texture in self.texture_resources():
+            if texture.preserved:
+                continue
+            changed |= (
+                self.pass_module_texture(texture)
+                if texture.is_root
+                else self.split_texture_parameter(texture)
+            )
+        return changed
+
+    def pass_module_texture(self, texture):
+        if _is_unsized(_type_of(texture.node)):
+            return False
+        sites = {}
+        for key, operands, slot in texture.sites:
+            source = key[0]
+            if source in (_OWN, _FETCH, _DYNAMIC) or source[0].is_root:
+                continue
+            bound = self.root_sampler_key(key)
+            if bound is None or (bound[0] != _DYNAMIC and bound[0][0] != "several"):
+                continue
+            sites.setdefault(id(source[0]), (source[0], []))[1].append((operands, slot))
+        changed = False
+        for sampler, operands in sites.values():
+            calls = self.calls_to(sampler.function)
+            if calls is None or any(
+                self.scopes[id(caller)].get(texture.name) is not texture
+                for caller, _call in calls
+            ):
+                continue
+            name = self.variant_name(texture, ((sampler,), False))
+            self.add_parameter(
+                sampler.function, texture, name, calls, IdentifierNode(texture.name)
+            )
+            for arguments, slot in operands:
+                self.rename_operand(arguments, slot, name)
+            changed = True
+        return changed
+
+    def split_texture_parameter(self, texture):
+        self.normalize_keys(texture)
+        filtered = [key for key in texture.keys if key[0] != _FETCH]
+        if any(key[0] == _DYNAMIC or _is_selected(key) for key in filtered):
+            return False
+        plain = [key for key in filtered if not key[1]]
+        groups = [[key] for key in filtered]
+        if (_FETCH, False) in texture.keys:
+            # A texel fetch reads any non-shadow uniform of the texture.
+            home = groups[filtered.index(plain[0])] if plain else []
+            home.append((_FETCH, False))
+            if not plain:
+                groups.append(home)
+        calls = self.calls_to(texture.function)
+        if len(groups) < 2 or calls is None:
+            return False
+        slots = [(id(operands), slot) for _key, operands, slot in texture.sites]
+        if len(set(slots)) != len(slots):
+            # A callee still needs several pairs of the operand: it is split first.
+            return False
+        position = self.sampler_position(texture.function, texture)
+        if not all(_repeatable(call.args[position]) for _caller, call in calls):
+            return False
+        for group in groups[1:]:
+            name = self.variant_name(texture, group[0])
+            self.add_parameter(texture.function, texture, name, calls, position)
+            for key, operands, slot in texture.sites:
+                if key in group:
+                    self.rename_operand(operands, slot, name)
+        return True
+
+    def calls_to(self, function):
+        """Every ``(caller, call)`` of ``function``, or ``None`` where another overload could be meant."""
+        calls = [
+            (caller, call) for caller, call, callee in self.calls if callee is function
+        ]
+        ids = {id(call) for _caller, call in calls}
+        if any(
+            id(call) in ids and callee is not function
+            for _caller, call, callee in self.calls
+        ):
+            return None
+        return calls
+
+    def add_parameter(self, function, texture, name, calls, argument):
+        """Append a parameter like ``texture``; calls pass ``argument``, a node or the position of one to repeat."""
+        function.parameters.append(
+            ParameterNode(name=name, param_type=deepcopy(_type_of(texture.node)))
+        )
+        for _caller, call in calls:
+            value = call.args[argument] if isinstance(argument, int) else argument
+            arguments = getattr(call, "arguments", None)
+            call.args.append(deepcopy(value))
+            if isinstance(arguments, list) and arguments is not call.args:
+                arguments.append(call.args[-1])
+
+    def rename_operand(self, operands, slot, name):
+        self.rename_site(operands, slot, name)
+        arguments = getattr(self.site_calls.get(id(operands)), "arguments", None)
+        if isinstance(arguments, list) and arguments is not operands:
+            arguments[slot] = operands[slot]
 
     def texture_resources(self):
         resources, seen = [], set()
@@ -705,8 +885,8 @@ class _Lowering:
             and not (
                 resource.is_root
                 and all(
-                    id(operands) in resource.selected_indices
-                    for site_key, operands, _slot in resource.sites
+                    (id(operands), slot) in resource.selected_indices
+                    for site_key, operands, slot in resource.sites
                     if site_key == key
                 )
             )
@@ -809,9 +989,16 @@ class _Lowering:
         for key, operands, slot in resource.sites:
             name = names.get(key, names[primary_key])
             if _is_selected(key):
-                operands[slot] = ArrayAccessNode(
+                element = ArrayAccessNode(
                     IdentifierNode(name),
-                    deepcopy(resource.selected_indices[id(operands)]),
+                    deepcopy(resource.selected_indices[id(operands), slot]),
+                )
+                operand = operands[slot]
+                # The copy of a texture array holds one array per sampler.
+                operands[slot] = (
+                    ArrayAccessNode(element, operand.index_expr)
+                    if isinstance(operand, ArrayAccessNode)
+                    else element
                 )
             else:
                 self.rename_site(operands, slot, name)
@@ -891,11 +1078,15 @@ def lower_combined_sampler_pairs(ast, target):
         ast = deepcopy(ast)
         _combine_remaining_separate_types(ast, _MEMBER_TYPE)
         return ast, []
-    lowering = _Lowering(deepcopy(ast), target)
-    lowering.collect()
-    lowering.scan()
-    lowering.propagate()
-    lowering.bind_sampler_parameters()
+    ast = deepcopy(ast)
+    while True:
+        lowering = _Lowering(ast, target)
+        lowering.collect()
+        lowering.scan()
+        lowering.propagate()
+        lowering.bind_sampler_parameters()
+        if not lowering.split_parameters():
+            break
     lowered = lowering.lower()
     # Struct members are not resources the pairing tracks: a member texture is declared combined, and its
     # explicit samplers are dropped at the use sites as for any combined texture.

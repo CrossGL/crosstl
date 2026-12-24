@@ -36732,12 +36732,13 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         "layout(binding = 5) uniform usamplerCubeArray unsignedCubeArray;"
         in generated_code
     )
+    # textureProjLod(cube, ...) names no sampler, so it reads the cube's own state and the others read linearSampler.
     assert (
-        "ivec4 signedProjected(isampler2D map, isamplerCube cube, isamplerCubeArray cubeArray, vec3 uvq, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset)"
+        "ivec4 signedProjected(isampler2D map, isamplerCube cube, isamplerCubeArray cubeArray, vec3 uvq, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset, isamplerCube cube_own)"
         in generated_code
     )
     assert (
-        "uvec4 unsignedProjected(usampler2DArray mapArray, usamplerCube cube, usamplerCubeArray cubeArray, vec4 uvLayerQ, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset)"
+        "uvec4 unsignedProjected(usampler2DArray mapArray, usamplerCube cube, usamplerCubeArray cubeArray, vec4 uvLayerQ, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset, usamplerCube cube_own_2)"
         in generated_code
     )
     assert "ivec4 planar = textureProj(map, uvq);" in generated_code
@@ -36751,11 +36752,11 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         in generated_code
     )
     assert (
-        "ivec4 cubeLod = textureLod(cube, cubeProj.xyz / cubeProj.w, lod);"
+        "ivec4 cubeLod = textureLod(cube_own, cubeProj.xyz / cubeProj.w, lod);"
         in generated_code
     )
     assert (
-        "uvec4 cubeLod = textureLod(cube, cubeProj.xyz / cubeProj.w, lod);"
+        "uvec4 cubeLod = textureLod(cube_own_2, cubeProj.xyz / cubeProj.w, lod);"
         in generated_code
     )
     assert (
@@ -36783,12 +36784,12 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         in generated_code_refusal
     )
     assert (
-        "unsignedProjected(unsignedLayerMap, unsignedCube, unsignedCubeArray, uvLayerQ, cubeProj, lod, ddx, ddy, offset)"
-        in generated_code
+        "unsignedProjected(unsignedLayerMap, unsignedCube_linearSampler, unsignedCubeArray, uvLayerQ, cubeProj, lod, "
+        "ddx, ddy, offset, unsignedCube)" in generated_code
     )
     assert (
-        "signedProjected(signedMap, signedCube, signedCubeArray, uvq, cubeProj, lod, ddx, ddy, offset)"
-        in generated_code
+        "signedProjected(signedMap, signedCube_linearSampler, signedCubeArray, uvq, cubeProj, lod, ddx, ddy, offset, "
+        "signedCube)" in generated_code
     )
     assert "linearSampler" not in glsl_body_identifiers(generated_code)
     assert "textureProj(cube" not in generated_code
