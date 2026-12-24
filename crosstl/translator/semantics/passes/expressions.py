@@ -19,6 +19,7 @@ from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
+from ..scalar_vector_stores import repeat_scalar_stores
 from ..subpass_inputs import lower_subpass_inputs
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
@@ -45,6 +46,7 @@ def run(program, report, entry_point=None) -> None:
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
+    repeat_scalar_stores(program, report.target)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
     lower_boolean_reductions(program, report.target)

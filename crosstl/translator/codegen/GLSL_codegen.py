@@ -10519,6 +10519,8 @@ class GLSLCodeGen(
                 and args
             ):
                 return self.texture_sampling_result_type(args[0], func_name)
+            if func_name.startswith("textureCompare"):
+                return "float"
             if (
                 func_name in glsl_call_names_resolving_to(
                     self,
