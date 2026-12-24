@@ -107,6 +107,11 @@ class WGSLStageInterfaceMixin:
                 for parameter in getattr(entry_point, "parameters", [])
                 if self.is_stage_resource_parameter(parameter)
             }
+            self._entry_resource_names = {
+                parameter.name
+                for parameter in getattr(entry_point, "parameters", [])
+                if id(parameter) in stage_resource_parameter_ids
+            }
             self.push_identifier_scope(
                 getattr(param, "name", "")
                 for param in getattr(entry_point, "parameters", [])
@@ -155,6 +160,7 @@ class WGSLStageInterfaceMixin:
             )
             return "\n".join(overrides + attributes + [f"{signature} {body}"])
         finally:
+            self._entry_resource_names = set()
             self._current_stage_name = previous_stage
             self._current_workgroup_size = previous_workgroup_size
             self._current_function_return_type = previous_function_return_type

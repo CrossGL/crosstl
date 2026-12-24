@@ -906,6 +906,7 @@ class WGSLCodeGen(
         self._current_expression_expected_type = None
         self._current_function_return_type = None
         self._identifier_scopes = []
+        self._entry_resource_names = set()
         self._identifier_alias_scopes = []
         self._pointer_identifier_scopes = []
         self._parameter_plan_stack = []

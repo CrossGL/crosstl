@@ -53,6 +53,16 @@ class WGSLProgramCollectionMixin:
     def is_local_identifier(self, name):
         return any(name in scope for scope in reversed(self._identifier_scopes))
 
+    def hides_module_resource(self, name):
+        """Whether a local or a parameter hides the module resource ``name``, as another entry's buffer has it.
+
+        The buffer parameters of the current entry point are module resources themselves.
+        """
+        parameters, *blocks = self._identifier_scopes or [()]
+        return any(name in scope for scope in blocks) or (
+            name in parameters and name not in self._entry_resource_names
+        )
+
     def push_pointer_identifier_scope(self, names=()):
         self._pointer_identifier_scopes.append({name for name in names if name})
 

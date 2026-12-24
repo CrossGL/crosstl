@@ -425,8 +425,7 @@ class WGSLValueTypeMixin:
         if access_path is None:
             return
         root_name, _path = access_path
-        if self.is_local_identifier(root_name):
-            # A local variable hides the resource another entry point has under its name.
+        if self.hides_module_resource(root_name):
             return
         if self.storage_access_mode(root_name) == "read":
             raise WGSLRefusal(
