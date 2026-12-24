@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from ..binding_constants import fold_binding_constants
+from ..builtin_definitions import define_builtin_functions
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..device_private_globals import lower_device_private_globals
+from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
+from ..host_constants import lower_host_constants
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
+from ..predefined_constants import lower_predefined_constants
 from ..stage_constants import (
     hoist_stage_specialization_constants,
     rename_shared_stage_names,
@@ -27,17 +31,21 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_predefined_constants(program, report.target)
     hoist_stage_specialization_constants(program, report.target)
     rename_shared_stage_names(program, report.target)
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
     bind_vulkan_slots(program, report.target)
+    lower_host_constants(program, report.target)
     fold_constant_extents(program, report.target)
     fold_local_extents(program, report.target)
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
+    define_builtin_functions(program, report.target)
     lower_integer_math(program, report.target)
+    lower_fixed_width_math(program, report.target)
     hoist_stage_private_variables(program, report.target)
     assign_stage_values_in_entry_points(program, report.target)
     assign_global_values_in_entry_points(program, report.target)

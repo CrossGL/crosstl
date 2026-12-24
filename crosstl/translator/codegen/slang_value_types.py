@@ -11,15 +11,11 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.hub_types import arithmetic_result
+from ..semantics.hub_types import type_from_name as hub_type_from_name
 from .image_access_contracts import numeric_expression_component_count
 from .operator_spellings import c_family_operator_spelling
 
-# Scalar and vector constructors whose call has the type of its name.
-VALUE_CONSTRUCTORS = frozenset("""
-    float double half float16 float16_t int uint bool vec2 vec3 vec4 ivec2 ivec3 ivec4 uvec2 uvec3 uvec4 bvec2
-    bvec3 bvec4 f16vec2 f16vec3 f16vec4 float2 float3 float4 half2 half3 half4 int2 int3 int4 uint2 uint3 uint4
-    bool2 bool3 bool4
-    """.split())
 _SCALAR_TYPES = frozenset(
     {"float", "double", "half", "float16_t", "int", "uint", "bool"}
 )
@@ -458,6 +454,9 @@ class SlangValueTypesMixin:
         )
         if matrix_type is not None:
             return matrix_type
+        wide_type = self.wide_integer_result_type(expr.op, left_type, right_type)
+        if wide_type is not None:
+            return wide_type
         if self.is_vector_value_type(left_type):
             return left_type
         if self.is_vector_value_type(right_type):
@@ -465,6 +464,21 @@ class SlangValueTypesMixin:
         if left_type == "float" or right_type == "float":
             return "float"
         return left_type or right_type
+
+    def wide_integer_result_type(self, operator, left_type, right_type):
+        """The type of an operation on integers of which one has 64 bits, or ``None`` for other operands."""
+        left, right = (
+            hub_type_from_name(self.type_name_string(name) or "")
+            for name in (left_type, right_type)
+        )
+        if operator in {"<<", ">>"}:
+            result = left
+        else:
+            result = arithmetic_result(left, right)
+        if result is None or result.kind == "f" or result.bits != 64:
+            return None
+        lanes = "" if result.lanes == 1 else result.lanes
+        return f"{'int64_t' if result.kind == 'i' else 'uint64_t'}{lanes}"
 
     def comparison_expression_result_type(self, left_type, right_type):
         left_info = self.vector_value_info(left_type)

@@ -185,7 +185,7 @@ class ValueTypeMixin:
         ):
             # ConstantBuffer<T> and TextureBuffer<T> name T's members directly.
             object_base = element[:-1].strip()
-        return object_base
+        return self.unaliased_struct_type(object_base)
 
     def member_access_raw_type(self, object_type, member):
         if not object_type:
@@ -233,7 +233,7 @@ class ValueTypeMixin:
         while isinstance(expr, ArrayAccessNode):
             expr = expr.array
         if not isinstance(expr, MemberAccessNode):
-            return None
+            return self.struct_method_context_array_dims(expr)
         owner_base = self.raw_type_base(
             self.member_owner_type(self.expression_raw_type(expr.object))
         )
@@ -531,6 +531,12 @@ class ValueTypeMixin:
         source_family = self.numeric_type_family(
             self.expression_value_raw_type(original_args[0])
         )
+        if (
+            source_family is None
+            and self.hlsl_scalar_family(original_args[0]) == "float"
+            and self.matrix_expression_shape(original_args[0]) is None
+        ):
+            source_family = "float"
         if func_name == "asfloat":
             if source_family == "uint":
                 return f"uintBitsToFloat({rendered_args[0]})"
@@ -542,4 +548,16 @@ class ValueTypeMixin:
             return f"floatBitsToInt({rendered_args[0]})"
         elif func_name == "asuint" and source_family == "float":
             return f"floatBitsToUint({rendered_args[0]})"
+        elif (
+            source_family in {"int", "uint"}
+            and self.hlsl_scalar_family(original_args[0]) != "literal"
+        ):
+            # The bits of an integer stay; only its type changes.
+            target = func_name.removeprefix("as")
+            if source_family == target:
+                return rendered_args[0]
+            width = self.hlsl_component_width(original_args[0])
+            if width is not None:
+                target = target if width == 1 else f"{target}{width}"
+                return f"{self.map_type(target)}({rendered_args[0]})"
         return None

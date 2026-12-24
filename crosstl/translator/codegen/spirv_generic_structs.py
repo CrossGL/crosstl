@@ -16,8 +16,10 @@ from __future__ import annotations
 from copy import deepcopy
 
 from ..ast import ArrayNode, StructNode
+from .array_utils import split_array_type_suffix
 from .enum_utils import generic_type_parts, substitute_generic_value_names
 from .generic_struct_utils import (
+    concrete_vector_member_type,
     generic_struct_specialization_name,
     substitute_generic_type_name_with_arrays,
 )
@@ -53,6 +55,18 @@ def _is_concrete(argument, open_parameters):
 
 
 def _substitute_member(generator, member, substitutions):
+    vector = concrete_vector_member_type(
+        member, generator.convert_type_node_to_string, substitutions
+    )
+    if vector is not None:
+        # ``vecN<T>``, or an array of it, whose spelling no longer names ``T``.
+        if isinstance(member, ArrayNode):
+            member.element_type = split_array_type_suffix(vector)[0]
+        else:
+            for field in _TYPE_FIELDS:
+                if getattr(member, field, None) is not None:
+                    setattr(member, field, vector)
+        return
     if isinstance(member, ArrayNode):
         element = member.element_type
         if not isinstance(element, str):

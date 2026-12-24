@@ -52,10 +52,18 @@ def _run(command, cwd):
 
 def test_hlsl_binds_structure_references_as_structured_buffers(tmp_path):
     hlsl = translate(tmp_path, GRAPHICS, "directx")
-    # The buffers are words, because Metal puts `index` after 16 bytes of `color` and HLSL after 12.
-    assert "StructuredBuffer<uint> params : register(t1);" in hlsl
-    assert "RWStructuredBuffer<uint> state : register(u1);" in hlsl
-    assert "state[((uint(0) * 24u) + 20u)] = uint(3u);" in hlsl
+    # Metal puts `index` after 16 bytes of `color` and HLSL after 12, so the buffers' element declares the padding.
+    layout = re.search(r"struct Params_layout \{(.*?)\};", hlsl, re.S).group(1)
+    assert [member.strip() for member in layout.split(";")[:-1]] == [
+        "float4x4 transform",
+        "float3 color",
+        "uint padding0",
+        "uint index",
+        "uint padding1[3]",
+    ]
+    assert "\nStructuredBuffer<Params_layout> params : register(t1);" in hlsl
+    assert "RWStructuredBuffer<Params_layout> state : register(u1);" in hlsl
+    assert "state[0].index = 3u;" in hlsl
     # The references used to be stage inputs: `const Params params` and `inout Params state`.
     assert "const Params params" not in hlsl and "inout Params" not in hlsl
     if shutil.which("dxc"):
@@ -166,3 +174,40 @@ def test_argument_buffers_are_left_to_the_generators():
     args, nested = stage.entry_point.parameters
     assert isinstance(args.param_type, A.ReferenceType)
     assert nested.param_type.name == "RWStructuredBuffer"
+
+
+VALUES = """#include <metal_stdlib>
+using namespace metal;
+void raise(device float& target, float value) { target += value; }
+kernel void k(device float& total [[buffer(0)]], const device int& count [[buffer(1)]],
+              device float4& color [[buffer(2)]], device float2x2& turn [[buffer(3)]],
+              device float* out [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    total += float(count);
+    color.y = turn[1].x;
+    turn = turn * 2.0;
+    raise(total, 1.0);
+    out[i] = total;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("target", "tool", "count"),
+    (
+        ("wgsl", ["naga"], "var<storage, read> count: array<i32>;"),
+        (
+            "slang",
+            ["slangc", "-target", "spirv", "-o", "out.spv"],
+            "StructuredBuffer<int> count",
+        ),
+    ),
+)
+def test_references_to_values_are_buffers(tmp_path, target, tool, count):
+    """WGSL declared them as stage inputs without a built-in, and Slang refused them."""
+    code = translate(tmp_path, VALUES, target)
+    assert count in code
+    assert re.search(r"total\[0u?\] \+= ", code) or "total[0u] = " in code
+    if shutil.which(tool[0]) is None:
+        pytest.skip(f"{tool[0]} is not installed")
+    (tmp_path / f"out.{target}").write_text(code, encoding="utf-8")
+    _run([tool[0], f"out.{target}", *tool[1:]], tmp_path)

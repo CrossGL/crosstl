@@ -1,0 +1,142 @@
+"""Built-in functions a target lacks are defined as CrossGL helper functions.
+
+``tests/conformance/cases/builtin_definitions`` executes the definitions; these tests pin the rewriting.
+"""
+
+import re
+
+import pytest
+
+import crosstl
+from crosstl.translator.semantics import builtin_definitions
+from crosstl.translator.semantics.builtin_definitions import (
+    MISSING,
+    PREFIX,
+    BuiltinDefinitionError,
+)
+from crosstl.translator.semantics.hub_types import is_pure_callee
+
+BITS = """
+uint r; uint s; int g; int h;
+u[2] = bitfieldExtract(p, 3, 9) + bitfieldInsert(p, q, i, 4) + uaddCarry(p, q, r) + r + usubBorrow(p, q, r) + r;
+umulExtended(p, q, r, s);
+imulExtended(i, i, g, h);
+u[3] = r + s + uint(g + h);
+"""
+PACKS = """
+u[2] = packHalf2x16(a.xy) + packSnorm2x16(a.xy) + packUnorm2x16(a.xy) + packSnorm4x8(a) + packUnorm4x8(a);
+f[2] = vec4(unpackHalf2x16(p) + unpackSnorm2x16(p) + unpackUnorm2x16(p), 0.0, 1.0) + unpackSnorm4x8(p)
+    + unpackUnorm4x8(p);
+"""
+COMMON = """
+f[2] = degrees(a) + radians(b) + rcp(a) + smoothstep(0.0, 1.0, b) + sign(a) + mad(a, b, a) + faceforward(a, b, a);
+vec4 w; f[3] = modf(a, w) + w;
+f[4] = vec4(distance(a, b));
+"""
+
+
+def program(body, resources=""):
+    return f"""
+shader Definitions {{
+    compute {{
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        RWStructuredBuffer<vec4> f @binding(0);
+        RWStructuredBuffer<uint> u @binding(1);
+        {resources}
+        void main() {{
+            vec4 a = f[0];
+            vec4 b = f[1];
+            uint p = u[0];
+            uint q = u[1];
+            int i = int(p);
+            {body}
+        }}
+    }}
+}}
+"""
+
+
+def translate(tmp_path, source, backend):
+    path = tmp_path / "definitions.cgl"
+    path.write_text(source, encoding="utf-8")
+    return crosstl.translate(str(path), backend=backend, format_output=False)
+
+
+@pytest.mark.parametrize(
+    "target", ["cuda", "hip", "mojo", "opencl", "rust", "slang", "wgsl"]
+)
+@pytest.mark.parametrize("body", [BITS, PACKS, COMMON], ids=["bits", "packs", "common"])
+def test_calls_translate(tmp_path, target, body):
+    generated = translate(tmp_path, program(body), target)
+    called = set(re.findall(r"\b([a-z]\w+)\s*\(", body))
+    lacking = {name for name in MISSING[target] if "." not in name}
+    for name in called & lacking:
+        assert not re.search(rf"(?<!\w){name}\s*\(", generated), name
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "metal", "vulkan", "wgsl"])
+def test_the_other_targets_get_no_definition(tmp_path, target):
+    generated = translate(tmp_path, program("u[2] = bitfieldExtract(p, 3, 9);"), target)
+    assert PREFIX not in generated
+
+
+def test_mojo_defines_vector_relations(tmp_path):
+    body = "if (any(lessThan(a, b)) && !all(equal(a, b))) { f[2] = mix(a, b, not(greaterThan(a, b))); }"
+    generated = translate(tmp_path, program(body), "mojo")
+    for name in ("lessThan_f32_v4", "equal_f32_v4", "not_b1_v4", "mix_b_f32_v4"):
+        assert f"{PREFIX}{name}(" in generated
+    # Mojo reduces a mask itself.
+    assert ").reduce_or()" in generated and ").reduce_and()" in generated
+
+
+def test_a_local_without_a_type_has_the_type_of_its_value(tmp_path):
+    body = "let x = bitfieldExtract(p, 3, 9); u[2] = bitfieldInsert(p, x, 4, 4);"
+    generated = translate(tmp_path, program(body), "cuda")
+    assert f"{PREFIX}bitfieldInsert_u32(" in generated
+
+
+@pytest.mark.parametrize("target", ["rust", "opencl", "cuda"])
+@pytest.mark.parametrize("use", ["", "bits[0] = p; x[0] = bits[1];"])
+def test_a_resource_may_have_the_name_of_a_helper_variable(tmp_path, target, use):
+    resources = """
+        RWStructuredBuffer<uint> bits @binding(2);
+        RWStructuredBuffer<uint> x @binding(3);
+    """
+    source = program(f"u[2] = uint(findMSB(p)); {use}", resources)
+    assert f"{PREFIX}findMSB_u32" in translate(tmp_path, source, target) or (
+        target == "cuda"
+    )
+
+
+def test_a_program_function_of_the_same_name_is_called(tmp_path):
+    source = program("f[2] = degrees(a);").replace(
+        "compute {",
+        "vec4 degrees(vec4 x) { return x * 2.0; }\n    compute {",
+        1,
+    )
+    assert PREFIX not in translate(tmp_path, source, "cuda")
+
+
+def test_a_reserved_name_is_refused(tmp_path):
+    helper = f"{PREFIX}degrees_f32"
+    source = program(f"f[2] = degrees(a) * {helper}(1.0);").replace(
+        "compute {", f"float {helper}(float x) {{ return x; }}\n    compute {{", 1
+    )
+    with pytest.raises(BuiltinDefinitionError, match="reserved"):
+        translate(tmp_path, source, "cuda")
+
+
+def test_helpers_that_write_a_parameter_are_not_pure():
+    for name, (
+        _kinds,
+        _result,
+        parameters,
+        _body,
+    ) in builtin_definitions._COMPONENTS.items():
+        helper, _ = builtin_definitions._component_definitions(
+            name,
+            builtin_definitions.HubType(
+                *{"f": ("f", 32), "b": ("b", 1)}.get(_kinds[0], (_kinds[0], 32))
+            ),
+        )
+        assert is_pure_callee(helper) == ("out " not in parameters), name

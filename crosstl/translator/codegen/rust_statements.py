@@ -207,6 +207,8 @@ class RustStatementMixin:
                     return f"{indent_str}return {return_expr};\n"
             else:
                 # Void return
+                if self.current_rust_stage_outputs:
+                    return self.generate_rust_stage_output_return(indent_str, None)
                 if self.current_rust_output_parameters:
                     return self.generate_rust_output_return(indent_str, None)
                 return f"{indent_str}return;\n"

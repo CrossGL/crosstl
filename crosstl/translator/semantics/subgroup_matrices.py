@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from .. import ast as A
 from ..codegen.ast_walk import walk_ast_values
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import ScopedRenamer, _declared, _names, _repeats
+from .declaration_scopes import ScopedRenamer, _repeats, declared_names, read_names
 from .hub_types import call_name
 from .memory_places import literal_int
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
@@ -215,7 +215,9 @@ class _Matrices:
         return name
 
     def run(self):
-        renamer = ScopedRenamer(_names(self.program) | _declared(self.program), None)
+        renamer = ScopedRenamer(
+            read_names(self.program) | declared_names(self.program), None
+        )
         for function in _functions(self.program):
             if _operations_in(function.body):
                 self.separate(function, renamer)

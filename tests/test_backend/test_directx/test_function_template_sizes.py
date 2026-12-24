@@ -93,7 +93,7 @@ def test_an_omitted_template_argument_calls_an_overload(tmp_path):
     assert "limit(x)" in text
 
 
-def test_a_vector_size_that_a_template_binds_is_refused(tmp_path):
+def test_a_template_binds_a_vector_size(tmp_path):
     path = tmp_path / "shader.hlsl"
     path.write_text("""
         RWStructuredBuffer<float> values : register(u0);
@@ -101,5 +101,5 @@ def test_a_vector_size_that_a_template_binds_is_refused(tmp_path):
         [numthreads(1, 1, 1)]
         void main() { values[0] = first<float, 2>(float2(1, 2)); }
         """)
-    with pytest.raises(Exception, match="size that depends on a template parameter"):
-        crosstl.translate(str(path), backend="directx", format_output=False)
+    output = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "float first_float_2(float2 v)" in output

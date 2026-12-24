@@ -128,6 +128,33 @@ _FLOAT_TYPES = frozenset(
 _FAMILY_RANK = {"bool": 0, "int": 1, "float": 2}
 # Keep the shape of the operand, only changing the element type.
 _REINTERPRET_INTRINSICS = frozenset({"asfloat", "asint", "asuint"})
+# Return floats for every operand type.
+_FLOAT_RESULT_INTRINSICS = frozenset(
+    {
+        "asfloat",
+        "cross",
+        "determinant",
+        "distance",
+        "f16tof32",
+        "faceforward",
+        "length",
+        "normalize",
+        "rcp",
+        "reflect",
+        "refract",
+    }
+)
+_INTEGER_RESULT_INTRINSICS = frozenset(
+    {
+        "asint",
+        "asuint",
+        "countbits",
+        "f32tof16",
+        "firstbithigh",
+        "firstbitlow",
+        "reversebits",
+    }
+)
 _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%"})
 # Componentwise on integer matrices, keeping the shape.
 _BITWISE_OPERATORS = frozenset({"<<", ">>", "&", "|", "^"})
@@ -243,7 +270,7 @@ class HLSLMatrixImportMixin:
         """HLSL type of ``m[i]`` for a matrix ``m``: a vector with one component per column."""
         shape = self.hlsl_matrix_shape(raw_type)
         if shape is None:
-            return None
+            return self.thin_matrix_row_raw_type(raw_type)
         return f"{shape[0]}{shape[2]}"
 
     def matrix_expression_shape(self, expr):
@@ -305,7 +332,7 @@ class HLSLMatrixImportMixin:
             right = self.matrix_expression_shape(args[1])
             if left is not None and right is not None:
                 return left[0], left[1], right[2]
-            return None
+            return self.thin_matrix_product_shape(args)
         if name == "transpose" and len(args) == 1:
             shape = self.matrix_expression_shape(args[0])
             return None if shape is None else (shape[0], shape[2], shape[1])
@@ -388,9 +415,7 @@ class HLSLMatrixImportMixin:
             dims = self.expression_struct_member_array_dims(base) or 0
         elif isinstance(base, (str, VariableNode)):
             name = base if isinstance(base, str) else base.name
-            dims = self.current_resource_array_dims.get(
-                name, self.global_resource_array_dims.get(name, 0)
-            )
+            dims = self.expression_resource_array_dims(name)
         else:
             return False
         return depth < (dims or 0)
@@ -436,6 +461,9 @@ class HLSLMatrixImportMixin:
 
     def matrix_index_expression(self, expr, is_main):
         """Render ``m[i]`` (an HLSL row) or ``m[i][j]`` (element (i, j)) with CrossGL's column-first indexing."""
+        thin = self.thin_matrix_index_expression(expr, is_main)
+        if thin is not None:
+            return thin
         if self.hlsl_matrix_rows_are_columns():
             return None
         inner = self.matrix_row_access(getattr(expr, "array", None))
@@ -472,6 +500,9 @@ class HLSLMatrixImportMixin:
 
     def matrix_member_expression(self, expr, is_main):
         """Render ``m._mRC...`` element swizzles and single-component swizzles of an HLSL row."""
+        thin = self.thin_matrix_member_expression(expr, is_main)
+        if thin is not None:
+            return thin
         member = getattr(expr, "member", None)
         shape = self.matrix_expression_shape(expr.object)
         elements = self.matrix_element_members(member) if shape else None
@@ -708,9 +739,9 @@ class HLSLMatrixImportMixin:
             if name not in self.source_function_names:
                 if name in _SCALAR_TYPES:
                     return self._type_family(name)
-                if name in {"length", "distance", "determinant", "asfloat"}:
+                if name in _FLOAT_RESULT_INTRINSICS:
                     return "float"
-                if name in {"asint", "asuint"}:
+                if name in _INTEGER_RESULT_INTRINSICS:
                     return "int"
                 if name in {"and", "or"}:
                     return "bool"
@@ -742,6 +773,10 @@ class HLSLMatrixImportMixin:
         if not typed:
             return "literal"
         return max(typed, key=_FAMILY_RANK.__getitem__)
+
+    def hlsl_type_is_scalar(self, type_name):
+        """Whether ``type_name`` is a scalar type once aliases are resolved."""
+        return self.resolve_integer_alias(type_name) in _SCALAR_TYPES
 
     def splat_scalar_text(self, shape, value, rendered):
         """``rendered`` converted to the matrix's element type when ``value`` is a scalar of another one.
@@ -896,6 +931,10 @@ class HLSLMatrixImportMixin:
         left_shape = self.matrix_expression_shape(args[0])
         right_shape = self.matrix_expression_shape(args[1])
         left, right = rendered
+        if self.thin_matrix_product_shape(args) is not None:
+            if self.hlsl_matrix_rows_are_columns():
+                left, right = right, left
+            return f"outerProduct({left}, {right})"
         if left_shape is not None and right_shape is None:
             right = self._truncated_mul_vector(args[1], right, left_shape[2])
         elif right_shape is not None and left_shape is None:

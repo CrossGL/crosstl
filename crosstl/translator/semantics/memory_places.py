@@ -9,6 +9,7 @@ that only ever points into one root along one path shape is the integers in the 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import NamedTuple
 
 from .. import ast as A
@@ -23,6 +24,7 @@ __all__ = [
     "VIEW",
     "Buffer",
     "Choice",
+    "Element",
     "FunctionMemory",
     "_NeedsGlobal",
     "Place",
@@ -31,10 +33,12 @@ __all__ = [
     "Step",
     "TypeTable",
     "View",
+    "array_elements",
     "is_zero_literal",
     "literal_int",
     "memory_parameter_kind",
     "pointee_type",
+    "pointer_array",
     "root_name",
     "storage_buffer",
     "writes_to",
@@ -52,6 +56,13 @@ class Slot(NamedTuple):
     owner: int
     variable: str
     position: int
+
+
+class Element(NamedTuple):
+    """The bracket ``slot`` of the element ``index`` of an array of pointers."""
+
+    slot: Slot
+    index: A.ASTNode
 
 
 class Step(NamedTuple):
@@ -120,7 +131,7 @@ class Place:
     variable of an entry point, ``constant`` for the object of a ``constant T&`` parameter, and ``local`` for a
     function's own storage. ``path`` holds ``(INDEX, terms)``,
     ``(MEMBER, name)`` and ``(SWIZZLE, components)`` steps; ``terms`` are ``(sign, term)`` pairs whose sum is the
-    index, each term an expression, a :class:`Slot`, a :class:`Step`, a :class:`Choice` or a :class:`Scaled` sum.
+    index, each term an expression, a :class:`Slot`, an :class:`Element`, a :class:`Step`, a :class:`Choice` or a :class:`Scaled` sum.
     Memory that a pointer to another type reaches (:mod:`.memory_views`) has the path ``(VIEW, view)``, the index of
     the byte the view starts at, the index of its element, and the path inside the element. ``derived`` says that a
     pointer variable or a lowered parameter led there.
@@ -201,6 +212,19 @@ def pointee_type(declaration, type_field):
         if len(arguments) == 1 and isinstance(arguments[0], A.TypeNode):
             return arguments[0]
     return None
+
+
+def pointer_array(declaration):
+    """The type the elements of a local array of pointers (``T* p[8]``) point at, or ``None``."""
+    declared = getattr(declaration, "var_type", None)
+    if not isinstance(declared, A.ArrayType):
+        return None
+    return pointee_type(SimpleNamespace(element=declared.element_type), "element")
+
+
+def array_elements(node):
+    """The expressions that the initializer ``node`` of a pointer array gives its elements."""
+    return list(node.elements) if isinstance(node, A.ArrayLiteralNode) else []
 
 
 def storage_buffer(declaration, type_field, entry_parameter=False):
@@ -372,6 +396,7 @@ class FunctionMemory:
             {}
         )  # Other variable -> (space, type); a type of None is not known.
         self.workgroup_locals = {}
+        self.arrays = {}  # The pointer variables that are arrays -> the array types.
         self.definitions = {}  # Pointer variable -> the expressions assigned to it.
         self.stepped = set()
         self._mixed = set()
@@ -458,11 +483,18 @@ class FunctionMemory:
         qualifiers = _names(node.qualifiers) | _names(
             getattr(node, "address_space_qualifiers", None)
         )
+        if pointee is None and pointer_array(node) is not None:
+            pointee = pointer_array(node)
+            self.arrays[name] = node.var_type
         if pointee is not None:
             known = self.pointers.setdefault(name, pointee)
             if name in self.storage or repr(known) != repr(pointee):
                 self._mixed.add(name)
-            if node.initial_value is not None:
+            if name in self.arrays:
+                self.definitions.setdefault(name, []).extend(
+                    array_elements(node.initial_value)
+                )
+            elif node.initial_value is not None:
                 self.definitions.setdefault(name, []).append(node.initial_value)
             return
         workgroup = bool(qualifiers & _WORKGROUP)
@@ -477,8 +509,13 @@ class FunctionMemory:
 
     def _note_writes(self, node):
         if isinstance(node, A.AssignmentNode):
-            name = getattr(node.target, "name", None)
-            if isinstance(node.target, A.IdentifierNode) and name in self.pointers:
+            target = node.target
+            if isinstance(target, A.ArrayAccessNode):
+                element = target.array_expr
+                if getattr(element, "name", None) in self.arrays:
+                    target = element
+            name = getattr(target, "name", None)
+            if isinstance(target, A.IdentifierNode) and name in self.pointers:
                 if node.operator == "=":
                     self.definitions.setdefault(name, []).append(node.value)
                 else:

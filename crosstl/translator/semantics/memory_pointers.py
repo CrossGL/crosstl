@@ -51,6 +51,7 @@ from .memory_places import (
     VIEW,
     Buffer,
     Choice,
+    Element,
     FunctionMemory,
     Place,
     Scaled,
@@ -63,6 +64,7 @@ from .memory_places import (
     literal_int,
     memory_parameter_kind,
     pointee_type,
+    pointer_array,
     storage_buffer,
     writes_to,
 )
@@ -350,6 +352,8 @@ class PointerLowering:
                     changed = True
 
     def is_zero(self, term):
+        if isinstance(term, Element):
+            term = term.slot
         if isinstance(term, Slot):
             return term not in self.nonzero
         if isinstance(term, Scaled):
@@ -510,11 +514,16 @@ class PointerLowering:
 
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
-        size = value_type.size
-        return literal_int(size) is not None or (
-            isinstance(size, A.IdentifierNode)
-            and size.name in _global_names(self.program)
-        )
+        names = _global_names(self.program)
+
+        def constant(size):
+            if isinstance(size, A.BinaryOpNode):
+                return constant(size.left) and constant(size.right)
+            if isinstance(size, A.IdentifierNode):
+                return size.name in names
+            return literal_int(size) is not None
+
+        return constant(value_type.size)
 
     def _typed(self, instance, root, path):
         binding = instance.bindings.get(root)
@@ -575,6 +584,8 @@ class PointerLowering:
         if isinstance(node, A.IdentifierNode):
             return self._variable(instance, node.name)
         if isinstance(node, A.ArrayAccessNode):
+            if self._array_element(instance, node):
+                return None
             pointer = self.pointer(instance, node.array_expr)
             if pointer is not None:
                 return pointer.advanced((("+", node.index_expr),))
@@ -675,6 +686,19 @@ class PointerLowering:
 
     def pointer(self, instance, node):
         """The memory the pointer expression ``node`` points at, or ``None`` when it is no pointer."""
+        if self._array_element(instance, node):
+            name = node.array_expr.name
+            if name not in instance.places:
+                raise _Unsettled(name)
+            place = instance.places[name]
+            return place.with_indices(
+                [
+                    (("+", Element(terms[0][1], node.index_expr)),)
+                    for terms in place.indices
+                ]
+            )
+        if getattr(node, "name", None) in instance.info.arrays:
+            raise _Unlowerable(node.name)
         if isinstance(node, A.IdentifierNode) and node.name in instance.info.pointers:
             if node.name not in instance.places:
                 raise _Unsettled(node.name)
@@ -694,6 +718,15 @@ class PointerLowering:
         if place is None or not self.types.is_array(place.type):
             return None
         return place.extended(INDEX, _ZERO, self.types.element(place.type))
+
+    @staticmethod
+    def _array_element(instance, node):
+        """Whether ``node`` is an element of an array of pointers."""
+        return (
+            isinstance(node, A.ArrayAccessNode)
+            and isinstance(node.array_expr, A.IdentifierNode)
+            and node.array_expr.name in instance.info.arrays
+        )
 
     def _stepped(self, instance, node):
         operand = node.operand
@@ -752,7 +785,10 @@ def _mentions_pointers(program, structured_parameters):
         ):
             return True
         if any(
-            (isinstance(node, A.VariableNode) and pointee_type(node, "var_type"))
+            (
+                isinstance(node, A.VariableNode)
+                and (pointee_type(node, "var_type") or pointer_array(node))
+            )
             or (isinstance(node, A.UnaryOpNode) and node.operator == "*")
             for node in function_body_nodes(function)
         ):
@@ -1150,6 +1186,21 @@ def _space(pointer):
     return str(getattr(pointer, "address_space", None) or "").lower()
 
 
+def _refuse_pointer_arrays(program, target):
+    """Refuse a local array of pointers, which Slang output would declare as one of ``T*``."""
+    for node in program.walk():
+        pointee = pointer_array(node)
+        if pointee is not None:
+            raise PointerReinterpretationError(
+                f"Slang output cannot write the array of pointers '{node.name}' as indices: its elements point into "
+                "more than one memory, or one is moved or passed on",
+                target_type=getattr(pointee, "name", str(pointee)),
+                target_backend=target,
+                reason="untraced-pointer-array",
+                source_location=getattr(node, "source_location", None),
+            )
+
+
 def _lowered(work, target, source):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``."""
     separate_pointer_names(work)
@@ -1243,6 +1294,7 @@ def lower_memory_pointers(program, target, source="") -> None:
             needed = (
                 any(_moved_buffers(program, f) for f in program_function_nodes(program))
                 or any(_reads_a_sum(node) for node in program.walk())
+                or any(pointer_array(node) for node in program.walk())
                 or (pointers and not views_only)
             )
         if not needed:
@@ -1266,3 +1318,5 @@ def lower_memory_pointers(program, target, source="") -> None:
         _refuse_view(misread, "GLSL" if target in _GLSL_TARGETS else "HLSL", target)
     elif views_only:
         _refuse_views(program, target)
+    elif target == "slang":
+        _refuse_pointer_arrays(program, target)

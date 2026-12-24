@@ -259,6 +259,13 @@ def test_lane_writes_replace_one_lane_of_the_word(backend, tmp_path):
     BINARIES[backend](tmp_path, code)
 
 
+@pytest.mark.parametrize("backend", TARGETS)
+def test_a_swizzle_of_both_lanes_writes_the_word(backend, tmp_path):
+    source = crossgl("b.halves[1].xy = u16vec2(1, 2);")
+    code = translate(tmp_path, source, backend, suffix=".cgl")
+    BINARIES[backend](tmp_path, code)
+
+
 REFUSALS = {
     "lane-view-write-unsupported": crossgl(
         "b.halves[0] = next_halves(idx);",

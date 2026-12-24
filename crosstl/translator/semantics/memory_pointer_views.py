@@ -7,7 +7,15 @@ import copy
 from .. import ast as A
 from ..renames import renamed
 from .hub_types import call_name
-from .memory_places import Buffer, Choice, Scaled, Slot, _NeedsGlobal, literal_int
+from .memory_places import (
+    Buffer,
+    Choice,
+    Element,
+    Scaled,
+    Slot,
+    _NeedsGlobal,
+    literal_int,
+)
 from .memory_views import (
     ViewWords,
     _ViewError,
@@ -54,6 +62,8 @@ def slots_in(terms):
     for _, term in terms:
         if isinstance(term, Slot):
             found.add(term)
+        elif isinstance(term, Element):
+            found.add(term.slot)
         elif isinstance(term, Scaled):
             found |= slots_in(term.terms)
         elif isinstance(term, Choice):
