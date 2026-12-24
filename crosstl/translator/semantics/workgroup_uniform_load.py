@@ -133,12 +133,15 @@ class _Calls(ScopedWalker):
         return None
 
     def _is_resource(self, name):
-        """Whether ``name`` names a module variable that is not workgroup memory."""
+        """Whether ``name`` names a program- or stage-scope variable that is not workgroup memory."""
         return any(
-            declaration.name == name
+            getattr(declaration, "name", None) == name
             and not _shared(declaration)
             and self.scope.lookup(name) is declaration.var_type
-            for declaration in getattr(self.program, "global_variables", None) or []
+            for declaration in [
+                *(getattr(self.program, "global_variables", None) or []),
+                *(getattr(self.stage, "local_variables", None) or []),
+            ]
         )
 
     def _index_type(self, index):

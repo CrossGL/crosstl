@@ -99,6 +99,8 @@ MISSING = {
 for _target in MISSING:
     if _target != "metal":
         MISSING[_target] |= _names(_METAL)
+# The WGSL generator writes these itself, the sign bit as a test of one bit.
+MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
 # The definitions of one component: (the kinds of ``T``, the result type, the parameters, the body). ``T`` is the
 # type of the operands, ``I`` and ``U`` are the 32-bit integers and ``B`` is ``bool``. A parameter of a lower-case
