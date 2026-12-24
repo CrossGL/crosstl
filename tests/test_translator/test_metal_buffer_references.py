@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -467,7 +468,7 @@ def test_writable_entry_reference_single_file_retains_resources(
     )
     assert "value_offset" not in generated
     if target == "directx":
-        assert "value += " in generated
+        assert re.search(r"void increment\(\) \{\s*value\[0\] \+= int", generated)
 
 
 @pytest.mark.parametrize("target,width", REFERENCE_TARGETS)
@@ -551,8 +552,9 @@ kernel void references({qualifiers} {vector}& samples [[buffer(0)]],
     assert f"RWStructuredBuffer<{vector}> value : register(u2);" in generated
     assert f"{vector} references_bias;" in generated
     assert "void CSMain()" in generated
-    assert f"void adjust(inout {vector} value)" in generated
-    assert "adjust(value[0]);" in generated
+    # The helper writes the element of the buffer, not a copy of it.
+    assert re.search(r"void adjust\(\) \{\s*value\[0\]\.x \+= ", generated)
+    assert "adjust();" in generated
     ir_vector = {"int": "ivec", "uint": "uvec", "float": "vec"}[base_type]
     helper = f"CrossGLMetalVectorIndex_{ir_vector}{width}"
     assert (
