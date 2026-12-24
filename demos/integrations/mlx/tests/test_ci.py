@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from demos.integrations.mlx import ci_native
 from demos.integrations.mlx.ci_conditions import job_condition
 from demos.integrations.mlx.ci_leg_guard import (
     LEG_SELECTED,
@@ -469,7 +470,8 @@ def test_host_pipeline_uses_explicit_prerequisites_without_waiving_other_failure
     prepare = steps["Checkout and prepare pinned upstream MLX"]
     assert prepare["id"] == "pinned-upstream"
     assert " ".join(prepare["if"].split()) == (
-        "${{ !cancelled() && (steps.portable-host-contracts.outcome == 'success' || "
+        f"${{{{ !cancelled() && {ci_native.FULL_TIER} && "
+        "(steps.portable-host-contracts.outcome == 'success' || "
         "(runner.os == 'macOS' && steps.platform-host-abi.outcome == 'success') || "
         "steps.host-warp-identity.outcome == 'success') }}"
     )
@@ -541,7 +543,10 @@ def test_independent_native_batches_require_setup_not_other_numerical_results():
                 "steps.host-warp-identity.outcome == 'success' }}"
             )
         else:
-            assert " ".join(step["if"].split()) == " ".join(prepare["if"].split())
+            # Only the step that prepares the MLX sources needs the full tier.
+            assert " ".join(step["if"].split()) == " ".join(
+                prepare["if"].replace(f"{ci_native.FULL_TIER} &&", "").split()
+            )
     pinned = steps[
         steps.index(prepare) + 1 : steps.index(by_name["Build adapted upstream MLX"])
     ]
@@ -1050,7 +1055,7 @@ def test_project_demo_has_no_parent_cancellation_or_serialization():
 def test_project_demo_queues_each_job_and_matrix_leg_independently():
     workflow = _workflow_texts()["demo-project-testing.yml"]
     jobs = workflow_text.workflow_job_names(workflow)
-    assert len(jobs) == 48
+    assert len(jobs) == 49
     groups = set()
     for name in jobs:
         job = _workflow_job_section(workflow, name)
@@ -4103,9 +4108,8 @@ def test_mlx_project_porting_workflow_runs_current_gemv_runtime_proofs():
     )
 
     software_step_name = "Validate Direct3D software subgroup shuffle execution"
-    software_step = workflow_text.workflow_step_section(
-        mlx_porting,
-        software_step_name,
+    software_step = workflow_text.workflow_job_step_section(
+        mlx_porting, "translator-native", software_step_name
     )
     assert "if: runner.os == 'Windows'" in software_step
     assert 'CROSTL_RUN_DIRECTX_SOFTWARE_SUBGROUP_DEVICE_TEST: "1"' in software_step
@@ -4116,16 +4120,6 @@ def test_mlx_project_porting_workflow_runs_current_gemv_runtime_proofs():
         in software_step
     )
     assert "-k" not in software_step
-    assert workflow_text.workflow_step_after(
-        mlx_porting,
-        software_step_name,
-        "Checkout current MLX runtime proof corpus",
-    )
-    assert workflow_text.workflow_step_after(
-        mlx_porting,
-        directx_step_name,
-        software_step_name,
-    )
 
     opengl_step_name = "Prove current MLX GEMV OpenGL native-loader execution"
     opengl_step = workflow_text.workflow_step_section(

@@ -2098,8 +2098,10 @@ jobs:
               2>&1 | tee .mlx-portable-host/fused-math.log
       - name: Checkout and prepare pinned upstream MLX
         id: pinned-upstream
+        # A group that changes only the translator runs its native checks above and
+        # skips this step and the ones that need it (ci_native.py).
         if: >-
-          ${{ !cancelled() &&
+          ${{ !cancelled() && needs.ci-plan.outputs.heavy == 'true' &&
               (steps.portable-host-contracts.outcome == 'success' ||
                (runner.os == 'macOS' && steps.platform-host-abi.outcome == 'success') ||
                steps.host-warp-identity.outcome == 'success') }}
@@ -4372,21 +4374,20 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  mlx-metal-porting:
+  # Native checks of the translator that need no MLX sources. The merge queue
+  # runs them for translator changes too (demos/integrations/mlx/ci_native.py).
+  translator-native:
     needs: ci-plan
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-mlx-metal-porting-${{ strategy.job-index }}
+      group: ${{ github.workflow }}-${{ github.ref }}-translator-native-${{ strategy.job-index }}
       cancel-in-progress: false
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-      MLX_COMMIT: "4367c73b60541ddd5a266ce4644fd93d20223b6e"
-      MLX_CORPUS_COMMIT: "846d176227a0ac13d2667e58d2bb68b322109ab0"
-      MLX_CURRENT_TREE_COMMIT: "9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8"
 
-    name: MLX Metal project porting (${{ matrix.os }})
-    if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'mlx-metal-porting')
+    name: Translator native checks (${{ matrix.os }})
+    if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'translator-native')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 360
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -4401,7 +4402,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install CrossTL
+      - &step-install-crosstl-for-native-checks
+        name: Install CrossTL
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e . pytest-xdist "PyYAML>=6,<7" numpy==2.2.6
@@ -4421,13 +4423,15 @@ jobs:
       - name: Validate native dispatch limits
         run: python -m pytest -q -n auto tests/test_translator/test_native_dispatch_limits.py
 
-      - name: Install Linux SPIR-V tools
+      - &step-install-linux-spir-v-tools
+        name: Install Linux SPIR-V tools
         if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
           packages: glslang-tools libegl1 libgl1 libgl1-mesa-dri libglx-mesa0 libopengl0 mesa-vulkan-drivers spirv-tools vulkan-tools
 
-      - name: Install Linux DXC
+      - &step-install-linux-dxc
+        name: Install Linux DXC
         if: runner.os == 'Linux'
         uses: ./.github/actions/install-linux-dxc
 
@@ -4491,7 +4495,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Install Windows Direct3D runtime dependencies
+      - &step-install-windows-direct3d-runtime-dependencies
+        name: Install Windows Direct3D runtime dependencies
         if: runner.os == 'Windows'
         run: python -m pip install -e ".[directx-runtime]" pytest-xdist
 
@@ -4624,7 +4629,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Install Linux runtime dependencies
+      - &step-install-linux-runtime-dependencies
+        name: Install Linux runtime dependencies
         if: runner.os == 'Linux'
         run: |
           python -m pip install moderngl==5.12.0 PyOpenGL==3.1.10 pytest-xdist vulkan==1.3.275.1
@@ -4807,12 +4813,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Checkout pinned MLX
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m demos.integrations.mlx.fetch_upstream mlx-upstream "$MLX_COMMIT" --sparse mlx/backend/metal/kernels
-
       - name: Validate binary32 arithmetic
         shell: bash
         env:
@@ -4852,6 +4852,256 @@ jobs:
           path: fused-math-results
           if-no-files-found: error
           retention-days: 14
+
+      - name: Validate Direct3D software subgroup shuffle execution
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_DIRECTX_SOFTWARE_SUBGROUP_DEVICE_TEST: "1"
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_native_runtime_drivers.py::test_directx_compute_runtime_executes_software_subgroup_shuffle_on_device
+
+      - name: Prove Direct3D immutable lookup numerical execution
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_DIRECTX_LOOKUP_DEVICE_TEST: "1"
+        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_mlx_file_scope_lookup_on_device"
+
+      - name: Validate Direct3D wave shuffle runtime contract
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_DIRECTX_BOUNDED_WAVE_SHUFFLE_DEVICE_TEST: "1"
+        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_bounded_wave_shuffle_and_fill_up_on_device"
+
+      - name: Validate Direct3D copysign runtime contract
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_DIRECTX_COPYSIGN_DEVICE_TEST: "1"
+        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_copysign_bit_patterns_on_device"
+
+      - name: Validate Direct3D inverse-hyperbolic runtime contract
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_DIRECTX_INVERSE_HYPERBOLIC_DEVICE_TEST: "1"
+        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_inverse_hyperbolic_numerics_on_device"
+
+      - name: Prove native loader Direct3D dispatch bridge
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_NATIVE_LOADER_DIRECTX_DEVICE_TEST: "1"
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_loader_descriptor_executes_directx_on_device
+          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_directx_workgroup_limits
+
+      - name: Prove initialized read-write Direct3D native execution
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_INITIALIZED_READ_WRITE_DIRECTX_DEVICE_TEST: "1"
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_initialized_read_write_runtime.py::test_directx_initialized_read_write_resource_executes_on_device
+
+      - name: Prove shared allocation Direct3D native execution
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_RUN_SHARED_NATIVE_ALLOCATION_DIRECTX_DEVICE_TEST: "1"
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_shared_native_allocations_runtime.py::test_directx_shared_native_allocation_executes_on_device
+
+      - name: Prove Direct3D local-struct byte-view native readback
+        if: runner.os == 'Windows'
+        env:
+          CROSTL_REQUIRE_PRIVATE_POINTER_RUNTIME: directx
+        run: >-
+          python -m pytest -q -n auto
+          "tests/test_translator/test_private_pointer_partition_runtime.py::test_private_pointer_native_readback[local-struct-byte-view-directx]"
+
+      - name: Prove OpenGL SPIR-V specialization runtime
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_OPENGL_SPIRV_DEVICE_TEST: "1"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: |
+          python -m pytest -q -n auto \
+            tests/test_translator/test_native_runtime_drivers.py \
+            -k "opengl_compute_runtime_specializes_generated_spirv_on_device"
+
+      - name: Validate OpenGL copysign runtime contract
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_OPENGL_COPYSIGN_DEVICE_TEST: "1"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: |
+          python -m pytest -q -n auto \
+            tests/test_translator/test_native_runtime_drivers.py \
+            -k "opengl_compute_runtime_executes_copysign_bit_patterns_on_device"
+
+      - name: Prove OpenGL local-struct byte-view native readback
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_REQUIRE_PRIVATE_POINTER_RUNTIME: opengl
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: |
+          python -m pytest -q -n auto \
+            "tests/test_translator/test_private_pointer_partition_runtime.py::test_private_pointer_native_readback[local-struct-byte-view-opengl]"
+
+      - name: Prove native loader OpenGL dispatch bridge
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_NATIVE_LOADER_OPENGL_DEVICE_TEST: "1"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_loader_descriptor_executes_opengl_on_device
+          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_opengl_workgroup_limits
+          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_opengl_submission_error_is_not_success
+
+      - name: Prove initialized read-write OpenGL native execution
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_INITIALIZED_READ_WRITE_OPENGL_DEVICE_TEST: "1"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_initialized_read_write_runtime.py::test_opengl_initialized_read_write_resource_executes_on_device
+
+      - name: Prove shared allocation OpenGL native execution
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_SHARED_NATIVE_ALLOCATION_OPENGL_DEVICE_TEST: "1"
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          PYOPENGL_PLATFORM: egl
+        run: >-
+          python -m pytest -q -n auto
+          tests/test_translator/test_shared_native_allocations_runtime.py::test_opengl_shared_native_allocation_executes_on_device
+
+      - name: Prove exact OpenGL subgroup-width execution
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_OPENGL_EXACT_SUBGROUP_DEVICE_TEST: "1"
+          EGL_PLATFORM: surfaceless
+          GALLIUM_DRIVER: zink
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          LIBGL_KOPPER_DRI2: "true"
+          MESA_LOADER_DRIVER_OVERRIDE: zink
+          PYOPENGL_PLATFORM: egl
+        run: |
+          set -euo pipefail
+
+          lavapipe_icd=""
+          for icd_dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do
+            if [ ! -d "$icd_dir" ]; then
+              continue
+            fi
+            lavapipe_icd="$(
+              find "$icd_dir" \
+                -maxdepth 1 \
+                -type f \
+                -name 'lvp_icd*.json' \
+                -print \
+                -quit
+            )"
+            if [ -n "$lavapipe_icd" ]; then
+              break
+            fi
+          done
+          if [ -z "$lavapipe_icd" ]; then
+            echo "::error::Lavapipe Vulkan ICD manifest was not found." >&2
+            exit 1
+          fi
+          export VK_DRIVER_FILES="$lavapipe_icd"
+          export VK_ICD_FILENAMES="$lavapipe_icd"
+
+          python -m pytest -q -n auto \
+            tests/test_translator/test_native_runtime_drivers.py::test_opengl_compute_runtime_executes_exact_subgroup_width_on_device
+
+      - name: Validate generated OpenGL subgroup contract through Vulkan
+        if: runner.os == 'Linux'
+        env:
+          CROSTL_RUN_OPENGL_GLSL_VULKAN_DEVICE_TEST: "1"
+        run: |
+          set -euo pipefail
+
+          lavapipe_icd=""
+          for icd_dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do
+            if [ ! -d "$icd_dir" ]; then
+              continue
+            fi
+            lavapipe_icd="$(
+              find "$icd_dir" \
+                -maxdepth 1 \
+                -type f \
+                -name 'lvp_icd*.json' \
+                -print \
+                -quit
+            )"
+            if [ -n "$lavapipe_icd" ]; then
+              break
+            fi
+          done
+          if [ -z "$lavapipe_icd" ]; then
+            echo "::error::Lavapipe Vulkan ICD manifest was not found." >&2
+            exit 1
+          fi
+          export VK_DRIVER_FILES="$lavapipe_icd"
+          export VK_ICD_FILENAMES="$lavapipe_icd"
+          echo "Lavapipe Vulkan ICD: $lavapipe_icd"
+          vulkaninfo --summary
+
+          python -m pytest -q -n auto \
+            tests/test_translator/test_native_runtime_drivers.py \
+            -k "opengl_glsl_wave_shuffle_executes_via_vulkan_on_device"
+
+  mlx-metal-porting:
+    needs: ci-plan
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-mlx-metal-porting-${{ strategy.job-index }}
+      cancel-in-progress: false
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+      MLX_COMMIT: "4367c73b60541ddd5a266ce4644fd93d20223b6e"
+      MLX_CORPUS_COMMIT: "846d176227a0ac13d2667e58d2bb68b322109ab0"
+      MLX_CURRENT_TREE_COMMIT: "9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8"
+
+    name: MLX Metal project porting (${{ matrix.os }})
+    if: contains(fromJSON(needs.ci-plan.outputs.jobs), 'mlx-metal-porting')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macOS-latest]
+
+    steps:
+      - *step-checkout-crosstl
+      - *step-setup-python
+      - *step-install-crosstl-for-native-checks
+      - *step-install-macos-metal-toolchain
+      - *step-install-linux-spir-v-tools
+      - *step-install-linux-dxc
+      - *step-install-windows-directx-shader-compiler
+      - *step-install-windows-direct3d-runtime-dependencies
+      - *step-install-pinned-windows-warp-runtime
+      - *step-install-linux-runtime-dependencies
+
+      - name: Checkout pinned MLX
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m demos.integrations.mlx.fetch_upstream mlx-upstream "$MLX_COMMIT" --sparse mlx/backend/metal/kernels
 
       - name: Checkout current MLX runtime proof corpus
         shell: bash
@@ -5693,14 +5943,6 @@ jobs:
           --junitxml=demo-results/attention/directx.xml
           demos/integrations/mlx/tests/kernels/test_scaled_dot_product_attention_native_loader.py::test_pinned_mlx_attention_executes_through_directx_native_loader
 
-      - name: Validate Direct3D software subgroup shuffle execution
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_DIRECTX_SOFTWARE_SUBGROUP_DEVICE_TEST: "1"
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_native_runtime_drivers.py::test_directx_compute_runtime_executes_software_subgroup_shuffle_on_device
-
       - name: Prove current MLX GEMV Direct3D native-loader execution
         if: runner.os == 'Windows'
         env:
@@ -6018,61 +6260,12 @@ jobs:
             --entry-point affine_gather_qmv_fast_float_gs_32_b_2 \
             --require-opengl-toolchain
 
-      - name: Prove Direct3D immutable lookup numerical execution
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_DIRECTX_LOOKUP_DEVICE_TEST: "1"
-        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_mlx_file_scope_lookup_on_device"
-
-      - name: Validate Direct3D wave shuffle runtime contract
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_DIRECTX_BOUNDED_WAVE_SHUFFLE_DEVICE_TEST: "1"
-        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_bounded_wave_shuffle_and_fill_up_on_device"
-
-      - name: Validate Direct3D copysign runtime contract
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_DIRECTX_COPYSIGN_DEVICE_TEST: "1"
-        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_copysign_bit_patterns_on_device"
-
-      - name: Validate Direct3D inverse-hyperbolic runtime contract
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_DIRECTX_INVERSE_HYPERBOLIC_DEVICE_TEST: "1"
-        run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_inverse_hyperbolic_numerics_on_device"
-
       - name: Prove translated MLX arange Direct3D numerical execution
         if: runner.os == 'Windows'
         env:
           CROSTL_MLX_ROOT: ${{ github.workspace }}/mlx-upstream
           CROSTL_RUN_DIRECTX_MLX_ARANGE_DEVICE_TEST: "1"
         run: python -m pytest -q -n auto tests/test_translator/test_native_runtime_drivers.py -k "directx_compute_runtime_executes_translated_pinned_mlx_arange_on_device"
-
-      - name: Prove native loader Direct3D dispatch bridge
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_NATIVE_LOADER_DIRECTX_DEVICE_TEST: "1"
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_loader_descriptor_executes_directx_on_device
-          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_directx_workgroup_limits
-
-      - name: Prove initialized read-write Direct3D native execution
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_INITIALIZED_READ_WRITE_DIRECTX_DEVICE_TEST: "1"
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_initialized_read_write_runtime.py::test_directx_initialized_read_write_resource_executes_on_device
-
-      - name: Prove shared allocation Direct3D native execution
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_RUN_SHARED_NATIVE_ALLOCATION_DIRECTX_DEVICE_TEST: "1"
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_shared_native_allocations_runtime.py::test_directx_shared_native_allocation_executes_on_device
 
       - name: Prove pinned MLX arange Direct3D native-loader execution
         if: runner.os == 'Windows'
@@ -6100,84 +6293,6 @@ jobs:
         run: >-
           python -m pytest -q -n auto
           demos/integrations/mlx/tests/kernels/test_copy_native_loader.py::test_pinned_mlx_copy_executes_through_directx_native_loader
-
-      - name: Prove Direct3D local-struct byte-view native readback
-        if: runner.os == 'Windows'
-        env:
-          CROSTL_REQUIRE_PRIVATE_POINTER_RUNTIME: directx
-        run: >-
-          python -m pytest -q -n auto
-          "tests/test_translator/test_private_pointer_partition_runtime.py::test_private_pointer_native_readback[local-struct-byte-view-directx]"
-
-      - name: Prove OpenGL SPIR-V specialization runtime
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_OPENGL_SPIRV_DEVICE_TEST: "1"
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          PYOPENGL_PLATFORM: egl
-        run: |
-          python -m pytest -q -n auto \
-            tests/test_translator/test_native_runtime_drivers.py \
-            -k "opengl_compute_runtime_specializes_generated_spirv_on_device"
-
-      - name: Validate OpenGL copysign runtime contract
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_OPENGL_COPYSIGN_DEVICE_TEST: "1"
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          PYOPENGL_PLATFORM: egl
-        run: |
-          python -m pytest -q -n auto \
-            tests/test_translator/test_native_runtime_drivers.py \
-            -k "opengl_compute_runtime_executes_copysign_bit_patterns_on_device"
-
-      - name: Prove OpenGL local-struct byte-view native readback
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_REQUIRE_PRIVATE_POINTER_RUNTIME: opengl
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          PYOPENGL_PLATFORM: egl
-        run: |
-          python -m pytest -q -n auto \
-            "tests/test_translator/test_private_pointer_partition_runtime.py::test_private_pointer_native_readback[local-struct-byte-view-opengl]"
-
-      - name: Prove native loader OpenGL dispatch bridge
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_NATIVE_LOADER_OPENGL_DEVICE_TEST: "1"
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          PYOPENGL_PLATFORM: egl
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_loader_descriptor_executes_opengl_on_device
-          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_opengl_workgroup_limits
-          tests/test_translator/test_native_loader_dispatch_integration.py::test_native_opengl_submission_error_is_not_success
-
-      - name: Prove initialized read-write OpenGL native execution
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_INITIALIZED_READ_WRITE_OPENGL_DEVICE_TEST: "1"
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          PYOPENGL_PLATFORM: egl
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_initialized_read_write_runtime.py::test_opengl_initialized_read_write_resource_executes_on_device
-
-      - name: Prove shared allocation OpenGL native execution
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_SHARED_NATIVE_ALLOCATION_OPENGL_DEVICE_TEST: "1"
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          PYOPENGL_PLATFORM: egl
-        run: >-
-          python -m pytest -q -n auto
-          tests/test_translator/test_shared_native_allocations_runtime.py::test_opengl_shared_native_allocation_executes_on_device
 
       - name: Prove pinned MLX arange OpenGL native-loader execution
         if: runner.os == 'Linux'
@@ -6458,83 +6573,6 @@ jobs:
           python -m pytest -q -n auto
           --junitxml=demo-results/dot/opengl.xml
           demos/integrations/mlx/tests/kernels/test_dot_native_loader.py::test_pinned_mlx_dot_executes_with_opengl_software_subgroups
-
-      - name: Prove exact OpenGL subgroup-width execution
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_OPENGL_EXACT_SUBGROUP_DEVICE_TEST: "1"
-          EGL_PLATFORM: surfaceless
-          GALLIUM_DRIVER: zink
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          LIBGL_KOPPER_DRI2: "true"
-          MESA_LOADER_DRIVER_OVERRIDE: zink
-          PYOPENGL_PLATFORM: egl
-        run: |
-          set -euo pipefail
-
-          lavapipe_icd=""
-          for icd_dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do
-            if [ ! -d "$icd_dir" ]; then
-              continue
-            fi
-            lavapipe_icd="$(
-              find "$icd_dir" \
-                -maxdepth 1 \
-                -type f \
-                -name 'lvp_icd*.json' \
-                -print \
-                -quit
-            )"
-            if [ -n "$lavapipe_icd" ]; then
-              break
-            fi
-          done
-          if [ -z "$lavapipe_icd" ]; then
-            echo "::error::Lavapipe Vulkan ICD manifest was not found." >&2
-            exit 1
-          fi
-          export VK_DRIVER_FILES="$lavapipe_icd"
-          export VK_ICD_FILENAMES="$lavapipe_icd"
-
-          python -m pytest -q -n auto \
-            tests/test_translator/test_native_runtime_drivers.py::test_opengl_compute_runtime_executes_exact_subgroup_width_on_device
-
-      - name: Validate generated OpenGL subgroup contract through Vulkan
-        if: runner.os == 'Linux'
-        env:
-          CROSTL_RUN_OPENGL_GLSL_VULKAN_DEVICE_TEST: "1"
-        run: |
-          set -euo pipefail
-
-          lavapipe_icd=""
-          for icd_dir in /usr/share/vulkan/icd.d /etc/vulkan/icd.d; do
-            if [ ! -d "$icd_dir" ]; then
-              continue
-            fi
-            lavapipe_icd="$(
-              find "$icd_dir" \
-                -maxdepth 1 \
-                -type f \
-                -name 'lvp_icd*.json' \
-                -print \
-                -quit
-            )"
-            if [ -n "$lavapipe_icd" ]; then
-              break
-            fi
-          done
-          if [ -z "$lavapipe_icd" ]; then
-            echo "::error::Lavapipe Vulkan ICD manifest was not found." >&2
-            exit 1
-          fi
-          export VK_DRIVER_FILES="$lavapipe_icd"
-          export VK_ICD_FILENAMES="$lavapipe_icd"
-          echo "Lavapipe Vulkan ICD: $lavapipe_icd"
-          vulkaninfo --summary
-
-          python -m pytest -q -n auto \
-            tests/test_translator/test_native_runtime_drivers.py \
-            -k "opengl_glsl_wave_shuffle_executes_via_vulkan_on_device"
 
       - name: Verify MLX frontier accounting
         shell: bash
@@ -9051,6 +9089,7 @@ jobs:
       - conv-host
       - row-packages
       - reductions
+      - translator-native
       - mlx-metal-porting
       - mlx-current-native-parity
       - mlx-current-quantized-parity

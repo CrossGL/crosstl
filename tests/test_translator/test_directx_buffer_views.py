@@ -1611,7 +1611,7 @@ def test_required_native_view_gate_keeps_existing_windows_runner():
     workflow = yaml.safe_load(
         (root / ".github/workflows/demo-project-testing.yml").read_text()
     )
-    steps = workflow["jobs"]["mlx-metal-porting"]["steps"]
+    steps = workflow["jobs"]["translator-native"]["steps"]
     step = next(
         item for item in steps if item["name"] == "Validate DirectX allocation views"
     )

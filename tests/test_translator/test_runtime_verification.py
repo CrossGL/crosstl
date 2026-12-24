@@ -2707,6 +2707,7 @@ def test_mlx_file_scope_immutable_lookup_fixture_is_value_sensitive():
 
 
 def test_mlx_workflow_requires_directx_lookup_numerical_execution():
+    from tests import workflow_text
     from tests.ci_helpers import assert_workflow_triggers
 
     workflow = (ROOT / ".github" / "workflows" / "demo-project-testing.yml").read_text(
@@ -2719,15 +2720,14 @@ def test_mlx_workflow_requires_directx_lookup_numerical_execution():
     ):
         assert_workflow_triggers(workflow, watched_path)
 
-    compile_start = workflow.index("- name: Run MLX project-porting checks")
-    runtime_start = workflow.index(
-        "- name: Prove Direct3D immutable lookup numerical execution"
+    compile_step = workflow_text.workflow_job_step_section(
+        workflow, "mlx-metal-porting", "Run MLX project-porting checks"
     )
-    runtime_end = workflow.index("- name: Verify MLX frontier accounting")
-    assert compile_start < runtime_start < runtime_end
-
-    compile_step = workflow[compile_start:runtime_start]
-    runtime_step = workflow[runtime_start:runtime_end]
+    runtime_step = workflow_text.workflow_job_step_section(
+        workflow,
+        "translator-native",
+        "Prove Direct3D immutable lookup numerical execution",
+    )
     assert "--require-directx-toolchain" in compile_step
     assert "CROSTL_RUN_DIRECTX_LOOKUP_DEVICE_TEST" not in compile_step
     assert "if: runner.os == 'Windows'" in runtime_step

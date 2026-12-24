@@ -133,7 +133,9 @@ def test_native_step_prerequisite_assertions_reject_weakened_conditions(
             assert_native_step_prerequisites(text, job=job, pinned=pinned)
 
 
-@pytest.mark.parametrize("job", ["metal-host", "mlx-metal-porting"])
+@pytest.mark.parametrize(
+    "job", ["metal-host", "mlx-metal-porting", "translator-native"]
+)
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_native_step_prerequisite_assertions_preserve_unconditional_jobs(job, wrapped):
     definition = {"name": "Required native check", "run": "pytest"}

@@ -360,7 +360,7 @@ def test_portable_host_subgroup_products_budget_covers_llvmpipe_runs():
 def test_project_arithmetic_selection_retains_every_device_test():
     workflow = (WORKFLOW_DIR / "demo-project-testing.yml").read_text()
     step = workflow_text.workflow_job_step_section(
-        workflow, "mlx-metal-porting", "Validate binary32 arithmetic"
+        workflow, "translator-native", "Validate binary32 arithmetic"
     )
     expression = "execute or original_metal or modules_link_together"
     assert f'-k "{expression}"' in step
