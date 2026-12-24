@@ -43,8 +43,9 @@ from .colour_attachment_inputs import refuse_colour_attachment_inputs
 from .compute_entry_resources import (
     ComputeEntryResourceError,
     hoist_compute_entry_resources,
+    separate_compute_entry_resources,
 )
-from .compute_entry_values import ComputeEntryValueNameError, lower_compute_entry_values
+from .compute_entry_values import lower_compute_entry_values
 from .compute_input_parameters import (
     ComputeInputParameterError,
     lower_compute_input_parameters,
@@ -269,6 +270,7 @@ from .texture_operands import (
 )
 from .texture_residency import declare_hlsl_residency_status, refuse_texture_residency
 from .texture_swizzles import canonicalize_texture_swizzles
+from .threadgroup_memory import place_threadgroup_memory
 from .tuple_fields import TupleFieldUnsupportedError, refuse_tuple_fields
 from .type_aliases import TypeAliasUnsupportedError, resolve_type_aliases
 from .uniform_variables import lower_uniform_variables
@@ -316,7 +318,6 @@ __all__ = [
     "BlockMatrixOrderError",
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
-    "ComputeEntryValueNameError",
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
@@ -462,6 +463,7 @@ def _place_compute_memory(program, target):
     """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
     lower_compute_entry_values(program, target)
     hoist_compute_entry_resources(program, target)
+    separate_compute_entry_resources(program, target)
     lower_memory_pointers(program, target)
 
 
@@ -565,45 +567,41 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     array then becomes its element count for targets without that method (:mod:`.array_length`). Fixed sampler state
     (``sampler(...)`` constructors) becomes a bound sampler with a host record for Direct3D, Vulkan and OpenGL
     (:mod:`.fixed_samplers`), and is validated and refused for targets that cannot declare it (:mod:`.sampler_states`).
-    Shader Model 6.9 hit objects (``dx::HitObject``) are refused for every target but Direct3D (:mod:`.hit_objects`).
-    Shader record buffers are refused for targets without a shader binding table (:mod:`.shader_records`), debug
-    prints for targets that cannot print from a shader and debug prints whose value is read for targets whose print
-    has no such value (:mod:`.debug_printf`), and
-    minimum-LOD clamped samples for targets that cannot attach the clamp to a sample (:mod:`.texture_lod_clamp`),
-    and texture residency queries for targets that do not lower them (:mod:`.texture_residency`).
-    Sampler feedback textures are refused for every target but Direct3D (:mod:`.feedback_textures`).
-    GLSL-style mesh and ray stage interfaces are rewritten or refused for HLSL (:mod:`.hlsl_stage_interfaces`), and
-    the structures used as ray payloads are declared with payload access qualifiers (:mod:`.hlsl_ray_payloads`).
-    Shader Model 6.9 shader execution reordering (``dx::MaybeReorderThread``) is refused for every target but
-    Direct3D, which writes the call back unchanged (:mod:`.shader_execution_reordering`).
-    Slot attributes that name an integer constant or enumerator are folded to it (:mod:`.binding_constants`).
-    User functions that share a name with a module-scope value are renamed (:mod:`.function_name_collisions`).
-    A block-level ``row_major`` on a constant buffer or block instance is placed on its matrix members
-    (:mod:`.block_matrix_orders`).
-    Row-major struct members are stored as their column-major transpose, with every use rewritten, for targets
-    whose structs cannot carry a matrix layout (:mod:`.row_major_members`), and so are the row-major members of
-    Metal's unmarked constant blocks (:mod:`.row_major_constant_members`).
-    Mutable stage-scope values become module-scope ``static`` variables for the targets that declare per-invocation
-    storage at module scope (:mod:`.stage_private_variables`).
-    For targets whose texel offsets are constant expressions, constant locals are forwarded into the offsets of
-    texel lookups and constant-trip ``for`` loops computing them are unrolled (:mod:`.texel_offsets`).
-    Vulkan subpass inputs become texel fetches at the fragment's pixel for targets without input attachments
-    (:mod:`.subpass_inputs`).
-    Fragment built-in inputs read by name are passed to the HLSL and MSL entry point and its helpers
-    (:mod:`.builtin_input_reads`). For them, the built-in outputs a vertex or fragment stage writes by name and its
-    ``in``/``out`` variables become stage-level interface variables, and ``int`` ones carrying a ``uint`` system value
-    are retyped with conversions at each use (:mod:`.builtin_output_writes`). The GLSL shading-rate flag constants
-    become their values for every target but GLSL, and a Metal fragment stage reading barycentrics with and without
-    perspective is refused (:mod:`.fragment_rate_barycentrics`).
-    Non-uniform resource index qualifiers are dropped for targets that have none (:mod:`.non_uniform_indices`).
-    GLSL sampling functions on shadow samplers become CrossGL's explicit compare forms; for GLSL targets only the
-    gathers and explicit-level samples do (:mod:`.shadow_samples`).
-    Implicit-LOD samples reached from vertex, geometry, tessellation and ray stages take an explicit base level for
-    targets that sample implicitly only in fragment shaders, and bias, derivative and LOD-query operations there are
-    refused (:mod:`.implicit_lod`).
-    Structs holding samplers, textures or images are flattened into separate resources for SPIR-V, or refused with
-    :class:`OpaqueStructUnsupportedError` (:mod:`.opaque_structs`), and arrays of arrays of resources become
-    one-dimensional descriptor arrays (:mod:`.descriptor_arrays`).
+    Metal's threadgroup arguments and variables take the form each target gives workgroup memory
+    (:mod:`.threadgroup_memory`). Shader Model 6.9 hit objects (``dx::HitObject``) are refused for every target but
+    Direct3D (:mod:`.hit_objects`). Shader record buffers are refused for targets without a shader binding table
+    (:mod:`.shader_records`), debug prints for targets that cannot print from a shader and debug prints whose value is
+    read for targets whose print has no such value (:mod:`.debug_printf`), and minimum-LOD clamped samples for targets
+    that cannot attach the clamp to a sample (:mod:`.texture_lod_clamp`), and texture residency queries for targets
+    that do not lower them (:mod:`.texture_residency`). Sampler feedback textures are refused for every target but
+    Direct3D (:mod:`.feedback_textures`). GLSL-style mesh and ray stage interfaces are rewritten or refused for HLSL
+    (:mod:`.hlsl_stage_interfaces`), and the structures used as ray payloads are declared with payload access
+    qualifiers (:mod:`.hlsl_ray_payloads`). Shader Model 6.9 shader execution reordering (``dx::MaybeReorderThread``)
+    is refused for every target but Direct3D, which writes the call back unchanged
+    (:mod:`.shader_execution_reordering`). Slot attributes that name an integer constant or enumerator are folded to it
+    (:mod:`.binding_constants`). User functions that share a name with a module-scope value are renamed
+    (:mod:`.function_name_collisions`). A block-level ``row_major`` on a constant buffer or block instance is placed on
+    its matrix members (:mod:`.block_matrix_orders`). Row-major struct members are stored as their column-major
+    transpose, with every use rewritten, for targets whose structs cannot carry a matrix layout
+    (:mod:`.row_major_members`), and so are the row-major members of Metal's unmarked constant blocks
+    (:mod:`.row_major_constant_members`). Mutable stage-scope values become module-scope ``static`` variables for the
+    targets that declare per-invocation storage at module scope (:mod:`.stage_private_variables`). For targets whose
+    texel offsets are constant expressions, constant locals are forwarded into the offsets of texel lookups and
+    constant-trip ``for`` loops computing them are unrolled (:mod:`.texel_offsets`). Vulkan subpass inputs become texel
+    fetches at the fragment's pixel for targets without input attachments (:mod:`.subpass_inputs`). Fragment built-in
+    inputs read by name are passed to the HLSL and MSL entry point and its helpers (:mod:`.builtin_input_reads`). For
+    them, the built-in outputs a vertex or fragment stage writes by name and its ``in``/``out`` variables become
+    stage-level interface variables, and ``int`` ones carrying a ``uint`` system value are retyped with conversions at
+    each use (:mod:`.builtin_output_writes`). The GLSL shading-rate flag constants become their values for every target
+    but GLSL, and a Metal fragment stage reading barycentrics with and without perspective is refused
+    (:mod:`.fragment_rate_barycentrics`). Non-uniform resource index qualifiers are dropped for targets that have none
+    (:mod:`.non_uniform_indices`). GLSL sampling functions on shadow samplers become CrossGL's explicit compare forms;
+    for GLSL targets only the gathers and explicit-level samples do (:mod:`.shadow_samples`). Implicit-LOD samples
+    reached from vertex, geometry, tessellation and ray stages take an explicit base level for targets that sample
+    implicitly only in fragment shaders, and bias, derivative and LOD-query operations there are refused
+    (:mod:`.implicit_lod`). Structs holding samplers, textures or images are flattened into separate resources for
+    SPIR-V, or refused with :class:`OpaqueStructUnsupportedError` (:mod:`.opaque_structs`), and arrays of arrays of
+    resources become one-dimensional descriptor arrays (:mod:`.descriptor_arrays`).
     CUDA warp shuffles are then emulated or refused for targets without CUDA warps (:mod:`.warp`), and partitioned
     wave reductions and scans become loops over the subgroup's lanes, or are refused with
     :class:`PartitionedWaveUnsupportedError` (:mod:`.partitioned_waves`), and subgroup rotations become
@@ -692,6 +690,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_enum_values(program, report.target)
     split_union_word_views(program, report.target)
     lower_device_struct_references(program, report.target)
+    place_threadgroup_memory(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)

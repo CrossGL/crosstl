@@ -44,7 +44,7 @@ def test_every_language_gets_a_page_and_the_index_links_each_one():
     index = files["index.md"]
     assert index.startswith(docs.HEADER)
     assert "| [GLSL](glsl.md) | 75.0 % | 100.0 % |" in index
-    assert "| [WGSL](wgsl.md) | 100.0 % | not offered |" in index
+    assert "| [WGSL](wgsl.md) | 100.0 % | not measured |" in index
     # The CrossGL IR row has no direction of its own; its score is its expressiveness.
     assert "| [CrossGL IR](crossgl.md) | 100.0 % |  |" in index
     toctree = index.split("```{toctree}", 1)[1]
@@ -85,8 +85,8 @@ def test_a_language_page_has_its_rows_tools_feature_lists_categories_and_gaps():
 
 def test_a_direction_crosstl_does_not_offer_is_listed_with_its_reason():
     text = docs.pages(_data(), {})["wgsl.md"]
-    assert "| input | not offered | | | | | | |" in text
-    assert "WGSL input is not offered: CrossTL has no WGSL source frontend." in text
+    assert "| input | not measured | | | | | | |" in text
+    assert "WGSL input is not measured: CrossTL has no WGSL source frontend." in text
     assert "| output | 100.0 % | 1 | 0 | 0 | 0 | not run | naga 30.0.1 |" in text
     assert "## Gaps" not in text
     assert "backend guide" not in text
