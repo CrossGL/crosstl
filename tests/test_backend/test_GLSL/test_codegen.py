@@ -2666,9 +2666,7 @@ def test_codegen_uniform_blocks_keep_their_names_from_glslang():
 
 
 def test_codegen_image_rect_format_metadata_reparse_from_glslang():
-    # Reduced from KhronosGroup/glslang Test/spv.atomicFloat.comp. CrossGL
-    # preserves the rectangle image resource but cannot validate format
-    # attributes on image2DRect resource types yet.
+    # Reduced from KhronosGroup/glslang Test/spv.atomicFloat.comp.
     code = textwrap.dedent("""
         #version 450 core
         #extension GL_EXT_shader_atomic_float : enable
@@ -2686,7 +2684,7 @@ def test_codegen_image_rect_format_metadata_reparse_from_glslang():
 
     assert "image2DRect fimage2DRect" in crossgl
     assert "@binding(4)" in crossgl
-    assert "@r32f" not in crossgl
+    assert "@r32f" in crossgl
     parse_crossgl(crossgl)
 
 

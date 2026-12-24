@@ -27,8 +27,12 @@ class RustEnumMixin:
 
     def generate_unit_enums(self, ast):
         code = ""
+        self.unit_enums = set()
         for enum in getattr(ast, "enums", None) or []:
-            code += self.generate_unit_enum(enum) or ""
+            text = self.generate_unit_enum(enum)
+            if text:
+                self.unit_enums.add(enum.name)
+                code += text
         return code
 
     def generate_unit_enum(self, enum):

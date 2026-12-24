@@ -74,6 +74,19 @@ from .storage_image_texels import (
 class OpenGLImageOperationMixin:
     """Image operation members of ``GLSLCodeGen``."""
 
+    def rectangle_fetch_expression(self, func_name, args, texture_type):
+        """A fetch from a rectangle texture, which has one level and takes none; ``None`` for any other call."""
+        counts = {"texelFetch": 2, "texelFetchOffset": 3}
+        if counts.get(func_name) != len(args) or not self.resource_base_type(
+            texture_type
+        ).endswith("2DRect"):
+            return None
+        operands = [self.glsl_signed_coordinate_expression(args[1])]
+        operands += [self.generate_expression(argument) for argument in args[2:]]
+        return (
+            f"{func_name}({', '.join([self.generate_expression(args[0]), *operands])})"
+        )
+
     def generate_texture_gather_call(self, func_name, args):
         parts = self.texture_call_parts(args)
         if parts is None:
@@ -271,7 +284,7 @@ class OpenGLImageOperationMixin:
         texture_type = self.resource_base_type(texture_type)
         coord_type = self.resource_base_type(self.expression_result_type(coord_arg))
 
-        if texture_type == "sampler2DShadow":
+        if texture_type in {"sampler2DShadow", "sampler2DRectShadow"}:
             if coord_type in {"vec3", "float3"}:
                 divisor = self.vector_component(coord, "z")
             elif coord_type in {"vec4", "float4"}:
