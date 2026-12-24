@@ -2745,6 +2745,16 @@ side-effect-free updates may be omitted only when their result is discarded.
 Unknown rebasing, escaping pointer values, and unsupported aliasing remain
 translation errors.
 
+Metal's ``simdgroup_matrix`` needs no option. For a target without such a type,
+each lane of the subgroup gets a structure with all elements of the matrix, and
+loads, stores, products and elementwise operations become loops over them. The
+lanes share the work: of a matrix that is only stored, a lane computes one
+element of every ``lanes``. Sums of products are computed in ``float`` and
+rounded once to the element type of the result. A transposed load or store at a
+matrix origin other than zero is refused. ``thread_elements()`` reads the
+elements that one lane holds, so it depends on the lane mapping, and those
+programs use the policies below.
+
 Two optional target policies are available through project source options:
 
 .. code-block:: toml
@@ -3702,8 +3712,8 @@ factory returning an object with ``run(request)`` or the parity-adapter methods
 ``prepare_buffers(state)``, ``dispatch(state, buffers)``, and
 ``collect_outputs(state, result)``.
 
-For the built-in DirectX, OpenGL, and Vulkan native parity adapters, callers can
-also pass ``--native-runtime-adapter TARGET`` or
+For the built-in DirectX, OpenGL, Vulkan, Metal, and WebGPU native parity adapters,
+callers can also pass ``--native-runtime-adapter TARGET`` or
 ``--native-runtime-adapter TARGET=MODULE:OBJECT``. The optional object is the
 backend runtime driver consumed by the native adapter after artifact validation.
 Use ``--no-native-runtime-validation`` only when the caller has already handled
@@ -4377,6 +4387,25 @@ treated as generated host code. The manifest carries package inspection
 diagnostics and runtime-reference review actions forward, and it remains a
 metadata contract only: it does not rewrite host application code, execute
 device code, generate runtime framework code, or install target SDKs.
+
+Native WebGPU Execution
+-----------------------
+
+``WebGPURuntimeParityAdapter`` and ``WebGPUComputeRuntime`` execute WGSL compute
+artifacts on the default WebGPU adapter of the machine, through Vulkan, Metal or
+Direct3D 12. They need the ``wgpu`` Python package, which
+``pip install "crosstl[webgpu-runtime]"`` adds; without it, or without a device,
+the adapter reports itself unavailable. The device validates the shader, the
+bindings and the dispatch as a browser does, so no other tool is required.
+
+A request binds storage and uniform buffers by resource set (``@group``) and
+binding. Outputs need a ``read_write`` storage buffer. Values are 32-bit or
+64-bit integers and 32-bit floats: WGSL output holds a narrower element in a
+32-bit word, and uploads must use that layout. Specialization constants set the
+``override`` with their numeric ID, or their name if they have none. Several
+bindings may view one allocation at offsets that are multiples of the device's
+binding alignment, which is 256 bytes or less. A shader that needs 16-bit floats
+or subgroups runs only on a device with those features.
 
 Native Metal Package Execution
 ------------------------------

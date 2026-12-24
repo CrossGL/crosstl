@@ -148,6 +148,16 @@ class MetalStructuredBufferMixin:
             return None
         return self.resolve_type_alias(element_type)
 
+    @staticmethod
+    def const_qualifies_only_the_pointer(var):
+        """Whether ``var`` is a const pointer to writable storage, ``device T* const p``."""
+        pointee_qualifiers = getattr(var, "pointee_qualifiers", None)
+        return bool(
+            "const" in (getattr(var, "indirection_qualifiers", None) or ())
+            and pointee_qualifiers is not None
+            and not {"const", "constant"} & set(pointee_qualifiers)
+        )
+
     def structured_buffer_pointer_type(self, var):
         element_type = self.structured_buffer_element_source_type(var)
         if not element_type:
@@ -155,8 +165,10 @@ class MetalStructuredBufferMixin:
         qualifiers = set(self.effective_declaration_qualifiers(var))
         # A ``device const`` buffer that the function stores through after a
         # const cast is still bound writable: keep the store.
-        read_only = qualifiers.intersection({"constant", "const"}) and not getattr(
-            var, "metal_storage_written", False
+        read_only = (
+            qualifiers.intersection({"constant", "const"})
+            and not self.const_qualifies_only_the_pointer(var)
+            and not getattr(var, "metal_storage_written", False)
         )
         buffer_type = "StructuredBuffer" if read_only else "RWStructuredBuffer"
         mapped_element_type = self.map_resource_pointer_element_type(var, element_type)

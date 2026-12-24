@@ -590,6 +590,9 @@ class MetalExpressionMixin:
                 return gather_compare_call
         if descriptor:
             return f"{descriptor['function']}({obj}, {args})"
+        struct_method_call = self.generate_value_receiver_method_call(expr, is_main)
+        if struct_method_call is not None:
+            return struct_method_call
         return f"{obj}.{method}({args})"
 
     def generate_member_access_expression(self, expr, is_main=False):

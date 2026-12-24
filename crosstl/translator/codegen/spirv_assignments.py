@@ -21,6 +21,7 @@ from ..ast import (
     VariableNode,
 )
 from .pointer_reinterpret import PointerReinterpretationError
+from .spirv_bfloat16_constants import bfloat16_constant_bits
 from .spirv_constant_folding import spirv_folded_constant
 from .spirv_constant_matrices import constant_matrix_constructor
 from .spirv_pointer_rebinding import rebind_storage_pointer_alias
@@ -263,6 +264,9 @@ class SpirvAssignmentMixin:
         converted_literal = self.constant_literal_for_type(expr, target_type)
         if converted_literal is not None:
             return converted_literal
+        bfloat16_bits = bfloat16_constant_bits(self, expr, target_type)
+        if bfloat16_bits is not None:
+            return self.register_constant(bfloat16_bits, target_type)
 
         if isinstance(expr, LiteralNode):
             return self.process_expression(expr)

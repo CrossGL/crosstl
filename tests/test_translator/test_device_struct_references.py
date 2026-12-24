@@ -165,3 +165,40 @@ def test_argument_buffers_are_left_to_the_generators():
     args, nested = stage.entry_point.parameters
     assert isinstance(args.param_type, A.ReferenceType)
     assert nested.param_type.name == "RWStructuredBuffer"
+
+
+VALUES = """#include <metal_stdlib>
+using namespace metal;
+void raise(device float& target, float value) { target += value; }
+kernel void k(device float& total [[buffer(0)]], const device int& count [[buffer(1)]],
+              device float4& color [[buffer(2)]], device float2x2& turn [[buffer(3)]],
+              device float* out [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    total += float(count);
+    color.y = turn[1].x;
+    turn = turn * 2.0;
+    raise(total, 1.0);
+    out[i] = total;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("target", "tool", "count"),
+    (
+        ("wgsl", ["naga"], "var<storage, read> count: array<i32>;"),
+        (
+            "slang",
+            ["slangc", "-target", "spirv", "-o", "out.spv"],
+            "StructuredBuffer<int> count",
+        ),
+    ),
+)
+def test_references_to_values_are_buffers(tmp_path, target, tool, count):
+    """WGSL declared them as stage inputs without a built-in, and Slang refused them."""
+    code = translate(tmp_path, VALUES, target)
+    assert count in code
+    assert re.search(r"total\[0u?\] \+= ", code) or "total[0u] = " in code
+    if shutil.which(tool[0]) is None:
+        pytest.skip(f"{tool[0]} is not installed")
+    (tmp_path / f"out.{target}").write_text(code, encoding="utf-8")
+    _run([tool[0], f"out.{target}", *tool[1:]], tmp_path)
