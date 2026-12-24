@@ -11,6 +11,7 @@ from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -18,6 +19,7 @@ from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
+from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
 from ..void_values import refuse_void_values
 from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
@@ -39,11 +41,13 @@ def run(program, report, entry_point=None) -> None:
     resolve_template_assertions(program, report.target)
     refuse_work_graph_nodes(program, report.target)
     check_work_graph_nodes(program, report.target)
+    name_leading_type_arguments(program)
     # These three passes only read the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         refuse_undeclared_types(program, report.target, entry_point)
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
+    type_untyped_declarations(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)
