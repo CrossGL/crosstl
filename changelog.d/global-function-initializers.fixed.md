@@ -1,0 +1,1 @@
+A module-scope variable whose initial value calls a function (`static float g = init(1);`) now compiles in HLSL, GLSL, WGSL and SPIR-V output, which wrote the call before the function or refused it. Each entry point sets such variables first; WGSL and SPIR-V output does the same for an initial value that reads another variable.
