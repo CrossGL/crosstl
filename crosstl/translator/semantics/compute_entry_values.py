@@ -55,7 +55,7 @@ TARGETS = frozenset(
 )
 
 # Targets that number the resources of each entry on their own, so that only an entry's own bindings are taken.
-_NUMBERED_PER_ENTRY = frozenset({"rust"})
+_NUMBERED_PER_ENTRY = frozenset({"rust", "slang", "wgsl"})
 _WRITING_UNARY_OPERATORS = frozenset({"++", "--", "&"})
 
 

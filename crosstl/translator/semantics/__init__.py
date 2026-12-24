@@ -462,12 +462,12 @@ def _lower_math_calls(program, target):
     lower_metal_math_spellings(program, target)
 
 
-def _place_compute_memory(program, target):
+def _place_compute_memory(program, source, target):
     """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
     lower_compute_entry_values(program, target)
     hoist_compute_entry_resources(program, target)
     separate_compute_entry_resources(program, target)
-    lower_memory_pointers(program, target)
+    lower_memory_pointers(program, target, source)
 
 
 def _settle_storage_blocks(program, report):
@@ -712,7 +712,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     deliver_unsigned_system_values(program, report.target)
-    _place_compute_memory(program, report.target)
+    _place_compute_memory(program, report.source, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)

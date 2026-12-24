@@ -36,12 +36,12 @@ def _translate(tmp_path, body, backend):
         (
             "uint slot = atomic_fetch_add_explicit(&(indirect[0].instanceCount), 1,"
             " memory_order_relaxed); result[i] = slot;",
-            "uint slot = uint(atomicAdd(buffer_load(indirect, 0).instanceCount, 1));",
+            "uint slot = uint(atomicAdd(indirect[0].instanceCount, 1));",
         ),
         (
             "uint slot; slot = atomic_fetch_sub_explicit(&(indirect[0].instanceCount),"
             " 1, memory_order_relaxed); result[i] = slot;",
-            "slot = uint(atomicAdd(buffer_load(indirect, 0).instanceCount, -(1)));",
+            "slot = uint(atomicAdd(indirect[0].instanceCount, -(1)));",
         ),
         (
             "int seen = atomic_fetch_max_explicit(&counters[1], 3u,"
@@ -51,8 +51,7 @@ def _translate(tmp_path, body, backend):
         (
             "result[i] = atomic_fetch_or_explicit(&(indirect[0].instanceCount), 2,"
             " memory_order_relaxed);",
-            "buffer_store(result, i, uint(atomicOr(buffer_load(indirect, 0)"
-            ".instanceCount, 2)));",
+            "buffer_store(result, i, uint(atomicOr(indirect[0].instanceCount, 2)));",
         ),
     ],
 )
