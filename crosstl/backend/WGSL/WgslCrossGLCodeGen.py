@@ -32,6 +32,7 @@ from . import WgslAst as A
 from .wgsl_builtin_calls import zero_value
 from .wgsl_expressions import ExpressionMixin, Symbol
 from .wgsl_module_context import ModuleContext, names_in
+from .wgsl_struct_layout import uniform_layout
 from .wgsl_types import (
     BOOL,
     I32,
@@ -180,6 +181,7 @@ class WgslToCrossGLConverter(ExpressionMixin):
             if name in _CROSSGL_RESERVED or name.startswith("gl_") or name == "main":
                 self.renames[name] = self.fresh(f"{name}_")
         self.struct_names = self.renames
+        self.ctx.keep_member_layouts(self.fresh)
         self.storage_members = self._name_storage_members()
         self.bound_runtime_structs = {}
         self.module_types = {}
@@ -388,7 +390,14 @@ class WgslToCrossGLConverter(ExpressionMixin):
             return f"{kind}<{element}> {self.name(node.name)}{self._binding(node)};"
         name = self.name(node.name)
         if space == "uniform":
-            return f"uniform {self.declarator(type_, name, line)}{self._binding(node)};"
+            declarator, binding = self.declarator(type_, name, line), self._binding(
+                node
+            )
+            layout = uniform_layout(type_, self.ctx.struct_types)
+            if layout == "std140":
+                return f"uniform {declarator}{binding};"
+            block = self.fresh(f"{node.name}_block")
+            return f"cbuffer {block}{binding} @buffer_layout({layout}) {{ {declarator}; }};"
         if space == "workgroup":
             return f"shared {self.declarator(type_, name, line)};"
         if space == "private":
@@ -643,7 +652,7 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 parts.append("@ invariant")
             elif name in ("align", "size") and member:
                 raise WgslImportError(
-                    f"structure member attribute @{name} is not supported", line
+                    f"@{name} on an entry point input or output is not supported", line
                 )
             elif name == "blend_src":
                 raise WgslImportError(

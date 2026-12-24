@@ -414,7 +414,7 @@ def test_names_crossgl_reserves_are_renamed(tmp_path):
     ("helpers", "body", "message"),
     [
         (
-            "struct S { @align(16) a: f32, }\n",
+            "struct S { @location(0) @align(16) a: f32, }\n",
             "    var s: S;\n    outp[i] = s.a;",
             "@align",
         ),

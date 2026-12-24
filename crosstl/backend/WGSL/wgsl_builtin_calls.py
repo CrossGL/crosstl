@@ -364,9 +364,18 @@ def _emit_constructor(converter, node, type_):
         args = ", ".join(converter.emit_value(arg, type_.elem) for arg in node.args)
         return f"{converter.type_expression(type_, line)}({args})"
     if isinstance(type_, StructType):
+        padding = converter.ctx.padding.get(type_.name, ())
         fields = converter.ctx.struct_fields(type_.name)
+        if len(node.args) != len(fields) - len(padding):
+            raise WgslImportError(f"{type_} needs a value for every member", line)
+        given = iter(node.args)
         args = ", ".join(
-            converter.emit_value(arg, field[1]) for arg, field in zip(node.args, fields)
+            (
+                zero_value(converter, field_type, line)
+                if name in padding
+                else converter.emit_value(next(given), field_type)
+            )
+            for name, field_type, _attributes, _line in fields
         )
         return f"{converter.type_text(type_, line)}({args})"
     args = []
