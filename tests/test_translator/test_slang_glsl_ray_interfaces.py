@@ -203,9 +203,7 @@ def test_a_construct_without_a_dxr_form_is_refused_for_slang(tmp_path):
     with pytest.raises(SlangRefusal) as raised:
         _translate(tmp_path, source, "rchit")
     message = str(raised.value)
-    assert message.startswith(
-        "Slang ray_closest_hit stage: gl_CullMaskEXT"
-    ), message
+    assert message.startswith("Slang ray_closest_hit stage: gl_CullMaskEXT"), message
     assert "DirectX" not in message, message
     assert raised.value.target == "slang"
 
