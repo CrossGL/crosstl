@@ -48,8 +48,16 @@ class MetalStatementMixin:
         self.current_variable_type_qualifiers = dict(previous_variable_type_qualifiers)
         self.template_binding_shadow_scopes.append(set())
         try:
-            for declaration in self.for_initializer_declarations(node.init):
-                self.current_variable_types[declaration.name] = declaration.vtype
+            for declaration, initializer in self.for_initializer_declarations(
+                node.init
+            ):
+                declared_type = declaration.vtype
+                if self.is_plain_metal_auto_type(declared_type):
+                    # `for (auto i = first; ...)`: the body reads `i` with its deduced type.
+                    declared_type = self.inferred_metal_declaration_type(
+                        declaration, initializer
+                    )
+                self.current_variable_types[declaration.name] = declared_type
                 self.current_variable_type_qualifiers[declaration.name] = (
                     self.metal_declaration_type_qualifiers(declaration)
                 )
@@ -68,17 +76,20 @@ class MetalStatementMixin:
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers
 
     def for_initializer_declarations(self, initializer):
+        """The variables a ``for`` statement declares, each with its initializer or None."""
         if isinstance(initializer, (list, tuple)):
             return [
                 declaration
                 for item in initializer
                 for declaration in self.for_initializer_declarations(item)
             ]
-        declaration = (
-            initializer.left if isinstance(initializer, AssignmentNode) else initializer
+        declaration, value = (
+            (initializer.left, initializer.right)
+            if isinstance(initializer, AssignmentNode)
+            else (initializer, None)
         )
         if isinstance(declaration, VariableNode) and declaration.vtype:
-            return [declaration]
+            return [(declaration, value)]
         return []
 
     def generate_for_clause(self, expr, is_main):
@@ -959,13 +970,16 @@ class MetalStatementMixin:
     def normalize_literal_string(self, value):
         if "'" in value and re.match(r"^(?:0[xX][0-9a-fA-F]|0[bB][01]|\d|\.\d)", value):
             value = value.replace("'", "")
-        if re.fullmatch(
-            r"(?:(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?"
-            r"|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+)[hH]",
+        narrow = re.fullmatch(
+            r"((?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?"
+            r"|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+)([hH]|[bB][fF])",
             value,
-        ):
-            # A half literal keeps its type: `h * 0.5h` is half arithmetic, `h * 0.5` float (MSL section 2.1).
-            return f"float16({value[:-1]})"
+        )
+        if narrow:
+            # A half or bfloat literal keeps its type: `h * 0.5h` is half arithmetic, `h * 0.5` float (MSL section
+            # 2.1).
+            digits, suffix = narrow.groups()
+            return f"{'float16' if suffix in 'hH' else 'bfloat16'}({digits})"
         if re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*", value):
             digits, type_name = integer_literal_parts(value, legacy_octal=True)
             suffix = {"int": "", "uint": "u", "int64_t": "l", "uint64_t": "ul"}[

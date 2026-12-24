@@ -10,6 +10,9 @@ dropping it would change what the stage does.
 
 from __future__ import annotations
 
+from .import_tables import RUST_SPIRV_STAGES
+from .primitive_stages import PRIMITIVE_STAGES
+
 # The modes that promise how the written depth relates to the fragment's, which CrossGL writes on the depth output.
 _DEPTH_MODES = ("depth_greater", "depth_less", "depth_unchanged")
 # CrossGL stage-scope layout lines of each execution mode, per stage.
@@ -23,13 +26,13 @@ _STAGE_MODES = {
 }
 
 
-def _stage_mode_names(tokens):
-    """The bare names before the ``)`` that closes the stage's parentheses, skipping ``key = value`` options.
+def _stage_modes(tokens):
+    """``(name, value)`` of each entry before the ``)`` that closes the stage's parentheses; a bare mode has no value.
 
     The attribute parser keeps no commas, so ``entry_point_name = "fs", origin_upper_left`` arrives as
     ``entry_point_name``, ``=``, ``"fs"``, ``origin_upper_left``.
     """
-    names, depth, index = [], 0, 0
+    modes, depth, index = [], 0, 0
     while index < len(tokens):
         token = tokens[index]
         if token == ")" and depth == 0:
@@ -38,13 +41,14 @@ def _stage_mode_names(tokens):
             depth += 1
         elif token == ")":
             depth -= 1
-        elif depth == 0 and index + 1 < len(tokens) and tokens[index + 1] == "=":
+        elif depth == 0 and index + 2 < len(tokens) and tokens[index + 1] == "=":
+            modes.append((token, tokens[index + 2]))
             index += 3
             continue
         elif depth == 0 and token not in {",", "="}:
-            names.append(token)
+            modes.append((token, None))
         index += 1
-    return names
+    return modes
 
 
 class RustExecutionModeMixin:
@@ -54,19 +58,31 @@ class RustExecutionModeMixin:
     current_stage_modes: tuple | list = ()
 
     def stage_execution_modes(self, attributes, shader_type):
-        """The execution-mode names inside ``#[spirv(<shader_type>(...))]``, in source order.
+        """The bare execution-mode names inside ``#[spirv(<shader_type>(...))]``, in source order."""
+        return [
+            name
+            for name, value in self.stage_execution_mode_values(attributes, shader_type)
+            if value is None
+        ]
 
-        ``key = value`` entries (``entry_point_name = "..."``) are options of the entry, not modes.
-        """
+    def stage_execution_mode_values(self, attributes, shader_type):
+        """``(name, value)`` of the execution modes, without the entry's name (``entry_point_name = "..."``)."""
         modes = []
         for attr in self.effective_attributes(attributes or []):
             if getattr(attr, "name", None) != "spirv":
                 continue
             args = [str(token) for token in attr.args or []]
             for index, token in enumerate(args[:-1]):
-                if token != shader_type or args[index + 1] != "(":
+                if (
+                    RUST_SPIRV_STAGES.get(token) != shader_type
+                    or args[index + 1] != "("
+                ):
                     continue
-                modes.extend(_stage_mode_names(args[index + 2 :]))
+                modes.extend(
+                    mode
+                    for mode in _stage_modes(args[index + 2 :])
+                    if mode[0] != "entry_point_name"
+                )
         return modes
 
     def stage_parameter_semantic(self, semantic, qualifier):
@@ -84,6 +100,8 @@ class RustExecutionModeMixin:
         if shader_type == "compute":
             # ``compute(threads(...))`` is the workgroup size, written as ``@numthreads``.
             return []
+        if shader_type in PRIMITIVE_STAGES:
+            return self.primitive_stage_layouts(func, shader_type)
         known = _STAGE_MODES.get(shader_type, {})
         lines = []
         for mode in self.stage_execution_modes(func.attributes, shader_type):

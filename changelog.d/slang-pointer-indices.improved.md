@@ -1,1 +1,0 @@
-GLSL, HLSL and Metal output write Slang pointers into buffers, workgroup memory and local variables as indices, also when a helper function takes them. GLSL refused them, and all three refused the helper functions.

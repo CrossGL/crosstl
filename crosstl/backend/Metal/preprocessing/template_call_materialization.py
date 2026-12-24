@@ -10,6 +10,7 @@ from typing import (
     Tuple,
 )
 
+from ..atomic_handle_parameters import is_library_atomic_type
 from ..class_argument_precedence import class_identity_template_outranks
 from ..class_scope_calls import with_class_scope_spans
 from ..function_specialization import (
@@ -448,6 +449,9 @@ class MetalTemplateCallMaterializationMixin:
             if len(visited) > 256:
                 return None
             if type_name in self._METAL_SCALAR_VECTOR_TYPES or type_name == "void":
+                continue
+            if is_library_atomic_type(type_name):
+                namespaces.add("metal")
                 continue
             specialization = self._materialized_struct_specializations.get(type_name)
             primary = None

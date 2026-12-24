@@ -385,7 +385,9 @@ class SlangStructuredBuffersMixin:
 
         buffer = self.generate_expression(args[0])
         index = self.generate_expression(args[1])
-        return f"{buffer}.Load({index})"
+        return self.slang_storage_array_elements.element(
+            f"{buffer}.Load({index})", buffer_type
+        )
 
     def buffer_store_expression(self, args, statement_context=False):
         if len(args) < 3:
@@ -428,7 +430,10 @@ class SlangStructuredBuffersMixin:
         buffer = self.generate_expression(args[0])
         index = self.generate_expression(args[1])
         value = self.generate_expression(args[2])
-        store = f"{buffer}[{index}] = {value}"
+        element = self.slang_storage_array_elements.element(
+            f"{buffer}[{index}]", buffer_type
+        )
+        store = f"{element} = {value}"
         return store if statement_context else f"({store})"
 
     def buffer_append_expression(self, args):
@@ -622,6 +627,14 @@ class SlangStructuredBuffersMixin:
         receiver_type = self.structured_buffer_resource_type(receiver)
 
         member = str(getattr(func_expr, "member", ""))
+        if (
+            member == "Load"
+            and self.slang_storage_array_elements.is_wrapped_buffer_type(
+                self.type_name_string(receiver_type)
+            )
+        ):
+            rendered = ", ".join(self.generate_expression(arg) for arg in args)
+            return f"{self.generate_expression(receiver)}.Load({rendered}).v"
         if self.is_byte_address_buffer_resource_type(receiver_type) and member in {
             "Load",
             "Load2",

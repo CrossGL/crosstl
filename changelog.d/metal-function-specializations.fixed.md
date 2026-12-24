@@ -1,1 +1,0 @@
-Fixed wrong results from Metal input: a call of a function template in a namespace now runs the explicit specialization for its arguments (`template <> float2 conj(float2 a)`) instead of the general version. Specializations also find their primary template when it is overloaded, when their template arguments are omitted, and when only their result types differ.

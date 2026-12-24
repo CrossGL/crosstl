@@ -21434,6 +21434,11 @@ def _unresolved_metal_template_placeholders_in_type(
         # such as ``__Add<uint>`` would otherwise leave a bare ``Add`` fragment.
         specialization = registry.get(token)
         if specialization is None or len(specialization) < 2 or depth > 8:
+            if not any(
+                token.startswith(f"{name}_") for name in template_type_names or ()
+            ):
+                # The program's own name, as ``block_q5_K`` or ``pair_K_a``.
+                return []
             return token.split("_")[1:]
         parts: list[str] = []
         for argument in specialization[1]:

@@ -315,10 +315,9 @@ def test_separate_sampler_hlsl_validates(tmp_path):
     _validate_hlsl(tmp_path, hlsl, "vs_6_0", "VSMain")
 
 
-@pytest.mark.parametrize("target", ["vulkan", "wgsl"])
-def test_compute_stages_are_left_to_the_emitters(target):
+def test_compute_stages_are_left_to_the_vulkan_emitter():
     program = _parse(COMPUTE_SAMPLING)
-    legalize_implicit_lod(program, target)
+    legalize_implicit_lod(program, "vulkan")
 
     names = [
         node.function.name
@@ -328,7 +327,7 @@ def test_compute_stages_are_left_to_the_emitters(target):
     assert "texture" in names and "textureLod" not in names
 
 
-@pytest.mark.parametrize("target", ["directx", "slang"])
+@pytest.mark.parametrize("target", ["directx", "slang", "wgsl"])
 def test_directx_compute_samples_take_level_zero(target):
     # DXC accepts an implicit-LOD Sample in a compute shader only under Shader
     # Model 6.6 with a quad-shaped thread group, and then takes quad derivatives;

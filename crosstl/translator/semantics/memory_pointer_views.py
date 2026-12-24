@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
+
 from .. import ast as A
 from ..renames import renamed
-from .hub_types import call_name
+from .hub_types import call_name, is_pure_callee
 from .memory_places import (
+    NULL,
     Buffer,
     Choice,
     Element,
@@ -15,9 +18,12 @@ from .memory_places import (
     literal_int,
 )
 from .memory_views import (
+    ViewLeaf,
     ViewWords,
     _ViewError,
     converted,
+    holds_union,
+    lanes_of,
     spelling,
     vector_spelling,
     word_kind,
@@ -68,6 +74,10 @@ def slots_in(terms):
     return found
 
 
+# The unsigned integer of each size in bytes.
+_PIECES = {1: "uint8", 2: "uint16", 4: "uint"}
+
+
 def _int(value):
     return A.LiteralNode(value, A.PrimitiveType("int"))
 
@@ -85,6 +95,18 @@ def _element(node, name, count):
     ):
         return A.ArrayAccessNode(*node.arguments[:2])
     return None
+
+
+def _repeatable(term):
+    """Whether evaluating the index ``term`` twice does what evaluating it once does."""
+    if not isinstance(term, A.ASTNode):
+        return True
+    return is_pure(term) or all(
+        call_name(node) == "buffer_load" or is_pure_callee(call_name(node))
+        for node in (term, *term.walk())
+        if isinstance(node, (A.FunctionCallNode, A.AssignmentNode, A.UnaryOpNode))
+        and getattr(node, "operator", "") not in ("-", "+", "~", "!")
+    )
 
 
 def _statement(node):
@@ -148,13 +170,23 @@ class ViewWriter:
         terms = tuple((f, t) for f, t in leaf.terms if not self.lowering.is_zero(t))
         leaf = leaf._replace(terms=terms)
         aligned = ViewWords.word(leaf)
-        whole = not isinstance(self._memory(place), (Buffer, A.ArrayType))
+        block = place.space == "global" and place.root in self.lowering.views.blocks
+        whole = not block and not isinstance(self._memory(place), (Buffer, A.ArrayType))
         if aligned is None:
             if whole:
                 raise _PointerFormError(name)
             index = A.BinaryOpNode(self._address(leaf), ">>", _uint(2))
             return A.ArrayAccessNode(memory, index)
         terms, offset = aligned
+        if block:
+            word = leaf._replace(terms=terms, offset=offset)
+            if not terms:
+                register = A.ArrayAccessNode(memory, _int(offset // 4))
+                return A.MemberAccessNode(register, "xyzw"[offset % 4])
+            index = self._address(word)
+            register = A.BinaryOpNode(index, ">>", _uint(2))
+            lane = A.BinaryOpNode(copy.deepcopy(index), "&", _uint(3))
+            return A.ArrayAccessNode(A.ArrayAccessNode(memory, register), lane)
         if whole:
             if terms or offset:
                 raise _PointerFormError(name)
@@ -192,16 +224,100 @@ class ViewWriter:
         except _ViewError as error:
             raise _PointerFormError(str(error)) from error
 
+    def _which(self, place):
+        """The number of the memory that ``place`` is in."""
+        return self.integer(place.which)
+
+    def _kinds(self, place):
+        """``[(memory, number, word kind)]`` of the memories ``place`` may be in, for a helper to choose from."""
+        lowering = self.lowering
+        return [
+            (
+                name,
+                lowering.number(name).value,
+                lowering.word_kind(name, lowering.globals[name]),
+            )
+            for name in place.members
+            if name is not None
+        ]
+
+    def _choosing_helper(self, action, place, shape):
+        try:
+            return self.lowering.views.choosing_helper(
+                action, place.root, self._kinds(place), shape
+            )
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+
+    def points_somewhere(self, place):
+        """Whether the pointer ``place`` is not null."""
+        if None not in place.members:
+            return A.LiteralNode(place.space != NULL, A.PrimitiveType("bool"))
+        return A.BinaryOpNode(self._which(place), "!=", _int(0))
+
     def load(self, place):
         """The value at ``place``."""
+        if place.members:
+            leaf = self._leaf(place)
+            name = self._choosing_helper("load", place, leaf.shape)
+            value = call(name, [self._which(place), self._address(leaf)])
+            return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
         return self._loaded(place, self._leaf(place), self._kind(place))
 
     def _loaded(self, place, leaf, kind):
         if ViewWords.is_word(leaf):
             return converted(leaf.shape.kind, kind, self._word(place, leaf))
+        if place.space == "local" and not leaf.swizzle:
+            return self._part(place, leaf, kind)
         name = self._helper("load", place, kind, leaf.shape)
         value = call(name, [self._address(leaf)])
         return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
+
+    def _lane_names(self, leaf):
+        """The components of the vector ``leaf`` at a constant address, or ``""``."""
+        if leaf.shape.form not in ("vector", "opaque") or leaf.terms:
+            return ""
+        return "xyzw"[: lanes_of(leaf.shape) or 0]
+
+    def _part(self, place, leaf, kind):
+        """The scalar ``leaf``, smaller than a word, of a local variable, or the vector of scalars at its place."""
+        lanes = self._lane_names(leaf)
+        if len(lanes) > 1:
+            views = self.lowering.views
+            parts = [self._loaded(place, views.component(leaf, c), kind) for c in lanes]
+            return call(spelling(leaf.shape), parts)
+        name, word, address = self._part_access("load", place, leaf)
+        return call(name, [converted("u", kind, word), address])
+
+    def _part_access(self, action, place, leaf):
+        """The function for the part ``leaf`` of a local word, the word, and the part's address."""
+        try:
+            name = self.lowering.views.part_helper(action, leaf.shape)
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+        word = A.IdentifierNode(renamed(self.renames, place.root))
+        address = self._address(leaf)
+        if isinstance(self._memory(place), A.ArrayType):
+            if not all(_repeatable(term) for _factor, term in leaf.terms):
+                raise _PointerFormError("an index with side effects")
+            index = A.BinaryOpNode(copy.deepcopy(address), ">>", _uint(2))
+            word = A.ArrayAccessNode(word, index)
+        return name, word, address
+
+    def _store_part(self, place, leaf, kind, value):
+        """The statements that write ``value`` to the part ``leaf`` of a local variable."""
+        lanes = self._lane_names(leaf)
+        if len(lanes) > 1:
+            whole = leaf._replace(swizzle=lanes)
+            return [self._store_components(place, whole, kind, value)]
+        if not all(_repeatable(term) for _factor, term in leaf.terms):
+            before, leaf = self._pinned(leaf)
+            written = self._store_part(place, leaf, kind, value)
+            return [A.BlockNode([*before, *map(_statement, written)])]
+        name, word, address = self._part_access("store", place, leaf)
+        value = call(spelling(leaf.shape), [value])
+        stored = call(name, [converted("u", kind, word), address, value])
+        return [A.AssignmentNode(copy.deepcopy(word), converted(kind, "u", stored))]
 
     # Stores -------------------------------------------------------------------------------------------------------
 
@@ -221,8 +337,14 @@ class ViewWriter:
         place = self.viewed_place(target)
         if place is None:
             return None
-        leaf, kind = self._leaf(place), self._kind(place)
+        copied = value is not None and not operator and self._copied_union(place, value)
+        if copied:
+            return [_statement(copied)] if statement else [copied]
         value = _int(1) if value is None else self.node(value)
+        if place.members:
+            written = self._stored_in_one(place, target, operator, value)
+            return [_statement(w) for w in written] if statement else written
+        leaf, kind = self._leaf(place), self._kind(place)
         if ViewWords.is_word(leaf) and leaf.shape.kind == kind:
             word = self._word(place, leaf)
             written = [A.AssignmentNode(word, value, f"{operator}=")]
@@ -239,6 +361,101 @@ class ViewWriter:
         if not statement:
             return written
         return [_statement(w) for w in written]
+
+    def stored_value(self, node):
+        """The write of a view whose value ``node`` is used, or ``None`` for another node.
+
+        Only the write of a whole word keeps its value: a part is written as the word that holds it.
+        """
+        if isinstance(node, A.AssignmentNode):
+            target = node.target
+        elif isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS:
+            target = node.operand
+        else:
+            return None
+        place = self.viewed_place(target)
+        if place is None:
+            return None
+        leaf = None if place.members else self._leaf(place)
+        if leaf is None or not (
+            ViewWords.is_word(leaf) and leaf.shape.kind == self._kind(place)
+        ):
+            raise _PointerFormError(f"the value of a write of {place.root}")
+        word = self._word(place, leaf)
+        if isinstance(node, A.UnaryOpNode):
+            return A.UnaryOpNode(node.operator, word, node.is_postfix)
+        return A.AssignmentNode(word, self.node(node.value), node.operator)
+
+    def _copied_union(self, place, value):
+        """The block that writes the structure ``value`` of a view to ``place``, or ``None`` if a value can hold it.
+
+        A target may have no declaration for a union, so a structure with one is copied piece by piece, where a piece
+        is as large as the structure's alignment.
+        """
+        source = self.viewed_place(value)
+        if source is None or not holds_union(self._leaf(place).shape):
+            return None
+        views, shape = self.lowering.views, self._leaf(source).shape
+        if shape != self._leaf(place).shape:
+            return None
+        alignment = min(views.alignment(shape), 4)
+        piece = views.shape(A.PrimitiveType(_PIECES[alignment]))
+        taken = set(self.names) | self.info.declared
+        names = []
+        for base in ("to_byte", "from_byte", "piece"):
+            names.append(self._unique(base, taken))
+            taken.add(names[-1])
+        steps = []
+        for name, end in zip(names, (place, source)):
+            leaf = self._leaf(end)
+            start = self._sum(leaf.terms, leaf.offset)
+            steps.append(A.VariableNode(name, A.PrimitiveType("int"), start))
+        to, start = (
+            ViewLeaf(
+                piece, ((1, A.IdentifierNode(name)), (1, A.IdentifierNode(names[2]))), 0
+            )
+            for name in names[:2]
+        )
+        if source.members:
+            load = self._choosing_helper("load", source, piece)
+            loaded = call(load, [self._which(source), self._address(start)])
+        else:
+            loaded = self._loaded(source, start, self._kind(source))
+        if place.members:
+            self._refuse_read_only(place)
+            store = self._choosing_helper("store", place, piece)
+            written = [call(store, [self._which(place), self._address(to), loaded])]
+        else:
+            written = self._store(place, to, self._kind(place), loaded)
+        index = A.IdentifierNode(names[2])
+        steps.append(
+            A.ForNode(
+                A.VariableNode(names[2], A.PrimitiveType("int"), _int(0)),
+                A.BinaryOpNode(index, "<", _int(views.stride(shape))),
+                A.AssignmentNode(copy.deepcopy(index), _int(alignment), "+="),
+                A.BlockNode([_statement(w) for w in written]),
+            )
+        )
+        return A.BlockNode(steps)
+
+    def _refuse_read_only(self, place):
+        for name in place.members:
+            memory = self.lowering.globals.get(name)
+            if isinstance(memory, Buffer) and not memory.spelling.startswith("RW"):
+                raise _PointerFormError(name)
+
+    def _stored_in_one(self, place, target, operator, value):
+        """The statements that write ``value`` to ``place``, which may be in one of several memories."""
+        leaf = self._leaf(place)
+        if leaf.swizzle or operator and not is_pure(target):
+            raise _PointerFormError(place.root)
+        self._refuse_read_only(place)
+        if operator:
+            value = A.BinaryOpNode(self.load(place), operator, value)
+        if leaf.shape.form not in ("struct", "array", "matrix"):
+            value = call(spelling(leaf.shape), [value])
+        name = self._choosing_helper("store", place, leaf.shape)
+        return [call(name, [self._which(place), self._address(leaf), value])]
 
     def _pinned(self, leaf):
         """``leaf`` at an address a new local holds, and the statement that declares it."""
@@ -257,6 +474,8 @@ class ViewWriter:
             return [A.AssignmentNode(self._word(place, leaf), value)]
         if leaf.swizzle:
             return [self._store_components(place, leaf, kind, value)]
+        if place.space == "local":
+            return self._store_part(place, leaf, kind, value)
         if shape.form not in ("struct", "array", "matrix"):
             value = call(spelling(shape), [value])
         name = self._helper("store", place, kind, shape)
@@ -285,18 +504,21 @@ class ViewWriter:
 
     def compared(self, operator, left, right):
         """The comparison or difference of two pointers into one view."""
-        if len(left.indices) != 2 or len(right.indices) != 2:
+        if len(left.path) != 3 or len(right.path) != 3:
             raise _PointerFormError("a comparison of pointers inside an element")
         stride = self.lowering.views.stride(
             self.lowering.views.shape(left.path[0][1].type)
         )
         sides = [
-            (*place.indices[0], ("+", Scaled(place.indices[1], stride)))
+            (*place.path[1][1], ("+", Scaled(place.path[2][1], stride)))
             for place in (left, right)
         ]
         compared = A.BinaryOpNode(
             *[self.integer(sides[0]), operator, self.integer(sides[1])]
         )
+        if left.members and operator in ("==", "!="):
+            same = A.BinaryOpNode(self._which(left), operator, self._which(right))
+            return A.BinaryOpNode(same, "&&" if operator == "==" else "||", compared)
         if operator != "-":
             return compared
         return A.BinaryOpNode(compared, "/", _int(stride))
@@ -324,6 +546,8 @@ class ViewWriter:
         place = self.lowering.pointer(self.instance, memory)
         if place is None or not place.viewed or not isinstance(place.type, A.TypeNode):
             return None
+        if place.members:
+            raise _PointerFormError("length")
         declared = self._memory(place)
         self._kind(place)
         if not isinstance(declared, Buffer):
@@ -348,6 +572,8 @@ class ViewWriter:
             place = self.lowering.pointer(self.instance, node.arguments[0])
             if place is None or not place.viewed:
                 return None
+        if place.members:
+            raise _PointerFormError(name)
         leaf, kind = self._leaf(place), self._kind(place)
         if not ViewWords.is_word(leaf):
             raise _PointerFormError(name)

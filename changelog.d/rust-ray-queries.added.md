@@ -1,0 +1,1 @@
+Ray queries of `spirv_std::ray_tracing` are read from Rust: the `ray_query!` declaration, `initialize`, `proceed` and every getter, with the intersection kinds and the ray flags' methods. Rust output passes a ray query to a function by reference instead of refusing it.
