@@ -13,9 +13,11 @@ from ..ast import (
     ForNode,
     FunctionCallNode,
     IfNode,
+    LiteralNode,
     LoopNode,
     MatchNode,
     MemberAccessNode,
+    PrimitiveType,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -40,6 +42,10 @@ from .wgsl_must_use import wgsl_call_statement
 from .wgsl_pointer_locals import (
     generate_pointer_local,
     is_pointer_local_declaration,
+)
+from .wgsl_stage_member_writes import (
+    wgsl_stage_member_write,
+    writes_stage_member_element,
 )
 from .wgsl_switch_clauses import (
     is_discard_statement,
@@ -103,6 +109,9 @@ class WGSLStatementMixin:
         if isinstance(stmt, ExpressionStatementNode):
             if isinstance(stmt.expression, AssignmentNode):
                 return self.generate_assignment_statement(stmt.expression, indent)
+            assignment = self.increment_assignment(stmt.expression)
+            if assignment is not None:
+                return self.generate_assignment_statement(assignment, indent)
             if is_discard_statement(stmt):
                 return f"{pad}discard;"
             expression = self.generate_statement_expression(stmt.expression)
@@ -231,11 +240,33 @@ class WGSLStatementMixin:
             return self.generate_statement_expression(init.expression)
         return self.generate_statement_expression(init)
 
+    def increment_assignment(self, expr):
+        """``target += 1`` for a ``target++`` that WGSL output writes as an assignment, else ``None``.
+
+        WGSL adds an abstract 1 to every component of a vector, but it has no matrix plus scalar, does not assign to a
+        swizzle, and an element that a run-time index selects from a split stage member is written through a copy.
+        """
+        if not is_increment(expr):
+            return None
+        target = expr.operand
+        if (
+            self.matrix_shape(self.expression_type(target)) is None
+            and self.swizzle_assignment_target_info(target) is None
+            and not writes_stage_member_element(self, target)
+        ):
+            return None
+        refuse_int_builtin_member_write(self, target)
+        one = LiteralNode(1, PrimitiveType("int"))
+        return AssignmentNode(target, one, "+=" if expr.operator == "++" else "-=")
+
     def generate_statement_expression(self, expr):
         """An expression in statement position, where WGSL allows updates."""
         if isinstance(expr, AssignmentNode):
             return self.generate_assignment(expr)
         if is_increment(expr):
+            assignment = self.increment_assignment(expr)
+            if assignment is not None:
+                return self.generate_assignment(assignment)
             refuse_int_builtin_member_write(self, expr.operand)
             operator = "+=" if expr.operator == "++" else "-="
             return f"{self.generate_expression(expr.operand)} {operator} 1"
@@ -271,6 +302,11 @@ class WGSLStatementMixin:
         matrix_scalar = self.generate_matrix_scalar_compound_assignment(node)
         if matrix_scalar is not None:
             return matrix_scalar
+        if writes_stage_member_element(self, node.target):
+            raise WGSLRefusal(
+                "WGSL target writes an element that a run-time index selects from a split stage-interface member in "
+                "a statement of its own only; move the assignment out of the loop header"
+            )
         target_type = self.expression_type(node.target)
         stage_matrix = self.stage_interface_matrix_access(node.target)
         if stage_matrix is not None:
@@ -308,6 +344,9 @@ class WGSLStatementMixin:
         )
         if stage_matrix_assignment is not None:
             return stage_matrix_assignment
+        stage_member_write = wgsl_stage_member_write(self, node, indent)
+        if stage_member_write is not None:
+            return stage_member_write
         swizzle_assignment = generate_swizzle_assignment_statement(self, node, indent)
         if swizzle_assignment is not None:
             return swizzle_assignment
