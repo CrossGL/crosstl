@@ -29,7 +29,32 @@ def spirv_for(body: str, tmp_path) -> str:
         }}
     }}
     """)
-    return crosstl.translate(str(source), backend="vulkan")
+    return translate_with_named_types(source)
+
+
+def translate_with_named_types(source) -> str:
+    """The SPIR-V of ``source`` with integer types, and constants of them, named as spirv-dis names them."""
+    spv = crosstl.translate(str(source), backend="vulkan", format_output=False)
+    names = {}
+    for result, width, signed in re.findall(
+        r"^(%\d+) = OpTypeInt (\d+) ([01])$", spv, re.M
+    ):
+        names[result] = (
+            f"%{'u' if signed == '0' else ''}{'long' if width == '64' else 'int'}"
+        )
+    for result, element, count in re.findall(
+        r"^(%\d+) = OpTypeVector (%\d+) (\d)$", spv, re.M
+    ):
+        if element in names:
+            names[result] = f"%v{count}{names[element][1:]}"
+    for result in re.findall(r"^(%\d+) = OpTypeBool$", spv, re.M):
+        names[result] = "%bool"
+    for result, scalar, value in re.findall(
+        r"^(%\d+) = OpConstant (%\d+) (\d+)$", spv, re.M
+    ):
+        if scalar in names:
+            names[result] = f"{names[scalar]}_{value}"
+    return re.sub(r"%\d+\b", lambda match: names.get(match[0], match[0]), spv)
 
 
 def validate(spv_code: str, tmp_path) -> None:
@@ -106,6 +131,6 @@ def test_metal_long_min_translates_to_spirv(tmp_path):
         "  o[tid] = min(1L, long(count));\n"
         "}\n"
     )
-    spv = crosstl.translate(str(source), backend="vulkan")
+    spv = translate_with_named_types(source)
     assert re.search(r"= OpExtInst %long %\d+ SMin %long_1 %\d+", spv)
     validate(spv, tmp_path)
