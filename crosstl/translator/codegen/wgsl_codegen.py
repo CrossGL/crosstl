@@ -933,6 +933,7 @@ class WGSLCodeGen(
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
