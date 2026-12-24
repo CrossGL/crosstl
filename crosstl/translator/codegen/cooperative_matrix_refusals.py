@@ -1,10 +1,10 @@
 """Refuse cooperative matrices on targets that have no lowering for them.
 
-A cooperative matrix (``CooperativeMatrix<...>`` and the ``cooperative_matrix_*`` operations) is spread across the
-lanes of a subgroup, and the lane layout belongs to the target's matrix hardware. The CUDA, HIP, Slang, Rust, Mojo
-and WGSL emitters have no lowering for one. They used to write the CrossGL type, or the Python representation of the
-type or of the operation node, into the program and return it. Those emitters now call
-:func:`refuse_cooperative_matrices` before generating, and the program is refused with every construct it uses.
+A program that uses cooperative matrices (``CooperativeMatrix<...>`` and the ``cooperative_matrix_*`` operations) only
+as whole matrices gets ordinary values for them before it reaches an emitter
+(:mod:`crosstl.translator.semantics.subgroup_matrices`). The others ask for the elements that one lane of the subgroup
+holds, and that layout belongs to the target's matrix hardware. The CUDA, HIP, Slang, Rust, Mojo and WGSL emitters call
+:func:`refuse_cooperative_matrices` before generating, and such a program is refused with every construct it uses.
 """
 
 from __future__ import annotations

@@ -20,6 +20,7 @@ from ..shadow_samples import legalize_shadow_samples
 from ..texture_lod_clamp import refuse_texture_lod_clamp
 from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
+from ..webgl_sampler_arrays import select_sampler_array_elements
 
 __all__ = ["run"]
 
@@ -46,3 +47,4 @@ def run(program, report, entry_point=None) -> None:
     flatten_descriptor_arrays(program, report.target)
     legalize_shadow_samples(program, report.target)
     legalize_implicit_lod(program, report.target)
+    select_sampler_array_elements(program, report.target)

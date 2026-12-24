@@ -93,6 +93,10 @@ or repository. Frontends must prove that a source fragment uses this mapping;
 the ``metal_thread_elements`` identity and a 32-by-2 element count alone do not
 select it.
 
+A matrix whose fragment fields are all ``unspecified`` and whose elements are
+only reached through whole-matrix operations needs no mapping. Targets without
+subgroup matrices get it as a structure of its elements.
+
 Declaration nodes
 -----------------
 

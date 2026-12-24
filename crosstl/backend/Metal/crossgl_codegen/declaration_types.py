@@ -93,6 +93,13 @@ class MetalDeclarationTypeMixin:
         )
 
     @staticmethod
+    def is_metal_auto_reference_type(metal_type):
+        return (
+            re.fullmatch(r"auto\s*&(?:\s*&)?", str(metal_type or "").strip())
+            is not None
+        )
+
+    @staticmethod
     def metal_auto_pointer_depth(metal_type):
         text = str(metal_type or "").strip()
         return text.count("*") if re.fullmatch(r"auto(?:\s*\*)+", text) else 0
@@ -250,7 +257,9 @@ class MetalDeclarationTypeMixin:
 
     def inferred_metal_declaration_type(self, declaration, initializer=None):
         declared_type = self.metal_declaration_expression_type(declaration)
-        if not self.is_metal_auto_declaration_type(declared_type):
+        # An expression that names a reference has the type of the object ([expr.type]).
+        reference = self.is_metal_auto_reference_type(declared_type)
+        if not reference and not self.is_metal_auto_declaration_type(declared_type):
             return declared_type
         if initializer is None:
             self.validate_auto_pointer_initializer(declaration, None)

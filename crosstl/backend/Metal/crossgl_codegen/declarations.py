@@ -783,6 +783,9 @@ class MetalDeclarationMixin:
             member, include_semantic=True, semantic_context=semantic_context
         )
         declaration += pixel_format_annotation(self, member)
+        layout = self.metal_pointer_member_layout(member)
+        if layout is not None:
+            declaration = f"@buffer_layout({layout}) {declaration}"
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(member, "qualifiers", []) or []
