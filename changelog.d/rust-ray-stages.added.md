@@ -1,0 +1,1 @@
+Rust ray tracing entry points are read with their payloads, hit attributes, callable data, shader record, `trace_ray` calls and ray flags, so they translate to OpenGL, HLSL, Slang and SPIR-V. Rust output reads `PrimitiveIndex()`, `InstanceIndex()`, `InstanceID()` and `GeometryIndex()` in ray stages, and a single component of a triangle hit's barycentrics.
