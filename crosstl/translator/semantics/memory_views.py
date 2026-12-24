@@ -41,6 +41,7 @@ __all__ = [
     "ViewWords",
     "_WordsNeeded",
     "converted",
+    "declare_block_words",
     "declare_words",
     "layout_rules",
     "packs_vectors",
@@ -167,8 +168,9 @@ class _ViewShapes(_Shapes):
 class ViewWords:
     """The word accesses of one lowered program."""
 
-    def __init__(self, program, rules, packed=False):
+    def __init__(self, program, rules, packed=False, blocks=()):
         self.rules, self.packed = rules, packed
+        self.blocks = blocks  # The constant blocks declared as ``uvec4`` words.
         self.shapes = _ViewShapes(program, "metal" if rules == "cuda" else rules)
         self.helpers = {}  # (root, "load" or "store", type) -> (name, text).
         self.names = set()
@@ -318,6 +320,9 @@ class ViewWords:
 
     def _load_text(self, name, root, kind, shape):
         def word(offset):
+            if root in self.blocks:
+                index = f"({_index_text(offset)})"
+                return f"{root}[{index} >> 2u][{index} & 3u]"
             return _word_text(root, kind, offset)
 
         if _lanes(shape) is not None:
@@ -520,6 +525,15 @@ def _word_count(count, stride):
         return A.BinaryOpNode(count.left, "/", number(4))
     size = A.BinaryOpNode(count, "*", number(stride))
     return A.BinaryOpNode(A.BinaryOpNode(size, "+", number(3)), "/", number(4))
+
+
+def declare_block_words(block, views):
+    """Declare the constant block ``block``, which holds one structure, as the words of the same bytes."""
+    member = block.members[0]
+    size = views.stride(views.shape(member.member_type))
+    count = A.LiteralNode(-(-size // 16), A.PrimitiveType("int"))
+    member.member_type = A.ArrayType(A.NamedType("uvec4"), count)
+    block.attributes = [a for a in block.attributes if a.name != "buffer_layout"]
 
 
 def declare_words(declaration, stride):

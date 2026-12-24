@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from .. import ast as A
 from ..renames import renamed
 from .hub_types import call_name
@@ -148,13 +150,23 @@ class ViewWriter:
         terms = tuple((f, t) for f, t in leaf.terms if not self.lowering.is_zero(t))
         leaf = leaf._replace(terms=terms)
         aligned = ViewWords.word(leaf)
-        whole = not isinstance(self._memory(place), (Buffer, A.ArrayType))
+        block = place.space == "global" and place.root in self.lowering.views.blocks
+        whole = not block and not isinstance(self._memory(place), (Buffer, A.ArrayType))
         if aligned is None:
             if whole:
                 raise _PointerFormError(name)
             index = A.BinaryOpNode(self._address(leaf), ">>", _uint(2))
             return A.ArrayAccessNode(memory, index)
         terms, offset = aligned
+        if block:
+            word = leaf._replace(terms=terms, offset=offset)
+            if not terms:
+                register = A.ArrayAccessNode(memory, _int(offset // 4))
+                return A.MemberAccessNode(register, "xyzw"[offset % 4])
+            index = self._address(word)
+            register = A.BinaryOpNode(index, ">>", _uint(2))
+            lane = A.BinaryOpNode(copy.deepcopy(index), "&", _uint(3))
+            return A.ArrayAccessNode(A.ArrayAccessNode(memory, register), lane)
         if whole:
             if terms or offset:
                 raise _PointerFormError(name)

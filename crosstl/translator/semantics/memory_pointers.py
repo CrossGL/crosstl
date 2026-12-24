@@ -71,6 +71,7 @@ from .memory_views import (
     ViewWords,
     _ViewError,
     _WordsNeeded,
+    declare_block_words,
     declare_words,
     layout_rules,
     packs_vectors,
@@ -159,14 +160,21 @@ class PointerLowering:
     """The function instances of one program, with the memory of every pointer in them."""
 
     def __init__(
-        self, program, target, pass_buffers, viewed=(), words=(), views=("metal", False)
+        self,
+        program,
+        target,
+        pass_buffers,
+        viewed=(),
+        words=(),
+        views=("metal", False),
+        blocks=(),
     ):
         self.program, self.target = program, target
         self.viewed = (
             viewed  # The keys of the memories that views reach, by :meth:`_memory_key`.
         )
         self.as_words = words  # The names of the ones declared as ``uint``.
-        self.views = ViewWords(program, *views)
+        self.views = ViewWords(program, *views, blocks)
         self.pass_buffers = pass_buffers
         self.types = TypeTable(program)
         self.globals = self._module_storage()
@@ -188,7 +196,11 @@ class PointerLowering:
         declarations = list(getattr(self.program, "global_variables", None) or [])
         for stage in _stages(self.program):
             declarations.extend(getattr(stage, "local_variables", None) or [])
-        storage = {}
+        storage = {
+            block.members[0].name: block.members[0].member_type
+            for block in getattr(self.program, "cbuffers", None) or []
+            if block.members and block.members[0].name in self.views.blocks
+        }
         for declaration in declarations:
             buffer = storage_buffer(declaration, "var_type")
             declared = buffer or getattr(declaration, "var_type", None)
@@ -954,6 +966,9 @@ def _declare_words(lowering):
                 raise _ViewError(declaration.name)
             stride = lowering.views.stride(lowering.views.shape(element))
             declare_words(declaration, stride)
+    for block in getattr(program, "cbuffers", None) or []:
+        if block.members and block.members[0].name in lowering.views.blocks:
+            declare_block_words(block, lowering.views)
     for root, function in reversed(lowering.views.functions()):
         owner = holders.get(root, program)
         if owner is program:
@@ -1068,16 +1083,21 @@ def _refuse_pointer_arrays(program, target):
             )
 
 
-def _lowered(work, target, source):
-    """The copy ``work`` of a program with its pointers written as indices, or ``None``."""
+def lowered_program(work, target, source, blocks=frozenset()):
+    """The copy ``work`` of a program with its pointers written as indices, or ``None``.
+
+    The constant blocks that hold the variables ``blocks`` are declared as words.
+    """
     separate_pointer_names(work)
     _point_references(work)
     _point_moved_buffers(work)
     pass_buffers = target in _PASSES_BUFFERS
-    viewed, words = set(), set()
+    viewed, words = {(None, name) for name in blocks}, set(blocks)
     views = layout_rules(source), packs_vectors(source)
     while True:
-        lowering = PointerLowering(work, target, pass_buffers, viewed, words, views)
+        lowering = PointerLowering(
+            work, target, pass_buffers, viewed, words, views, blocks
+        )
         try:
             lowering.build()
             _write(lowering)
@@ -1124,7 +1144,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
     ):
         return
-    lowered = _lowered(copy.deepcopy(program), target, source)
+    lowered = lowered_program(copy.deepcopy(program), target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif views_only:
