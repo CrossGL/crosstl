@@ -11,8 +11,8 @@ built-in fewer components than it has, or signed ones (``int2 id : SV_DispatchTh
 - HLSL and Slang output refused a structure with the dispatch's group count, which has no system value;
 - a built-in inside a nested structure is one HLSL and Slang alone accept, and WGSL and SPIR-V give each built-in
   one type; their output kept both and failed validation;
-- CUDA, HIP, Rust, Mojo and Slang output refused a built-in declared with another type than its own, and GLSL, HLSL
-  and Metal output a signed one;
+- CUDA, HIP, Rust, Mojo and Slang output refused most built-ins declared with another type than their own, and GLSL,
+  HLSL and Metal output signed ones;
 - OpenCL C output refused every built-in parameter, although it reads the built-in variables.
 
 There :func:`lower_compute_input_parameters` replaces the parameter with a local variable of the same name and type at
@@ -55,13 +55,19 @@ _SYSTEM_VALUES = frozenset(
 )
 # Targets that take a structure of built-in inputs, each member of the built-in's own type.
 _FLAT_STRUCT_TARGETS = frozenset({"wgsl", "vulkan", "spirv"})
-# Targets whose generator places a built-in parameter of the built-in's own type only.
-_EXACT_TYPE_TARGETS = frozenset({"cuda", "hip", "rust", "mojo", "slang"})
+# Targets whose generator places a built-in parameter of the built-in's own type, and these ones also with fewer
+# unsigned components.
+_NARROWED_INPUTS = {
+    **dict.fromkeys(
+        ("cuda", "hip", "rust", "mojo"), frozenset({"gl_GlobalInvocationID"})
+    ),
+    "slang": _SYSTEM_VALUES,
+}
 _TARGETS = (
     _GLSL_TARGETS
     | _HLSL_TARGETS
     | _FLAT_STRUCT_TARGETS
-    | _EXACT_TYPE_TARGETS
+    | frozenset(_NARROWED_INPUTS)
     | frozenset({"metal", "opencl"})
 )
 _INPUTS = {**_COMPUTE_INPUTS, **_METAL_COMPUTE_INPUTS}
@@ -102,10 +108,12 @@ def _places_value(target, builtin, declared):
     """Whether ``target``'s generator takes ``builtin`` as a parameter of type ``declared``."""
     if target == "opencl":
         return False
-    if target in _EXACT_TYPE_TARGETS:
-        return _has_own_type(builtin, declared)
     shape = _shape(declared)
     signed = shape is not None and shape[0]
+    if target in _NARROWED_INPUTS:
+        return _has_own_type(builtin, declared) or (
+            builtin in _NARROWED_INPUTS[target] and not signed
+        )
     return target in _FLAT_STRUCT_TARGETS or not signed
 
 
