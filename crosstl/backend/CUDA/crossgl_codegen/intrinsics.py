@@ -9,6 +9,7 @@ from ..directed_rounding import directed_rounding_call, refuse_directed_rounding
 from ..float_classification import format_float_classification_intrinsic
 from ..function_templates import generic_call_name
 from ..half_intrinsics import format_half_intrinsic
+from ..packed_dot_import import format_packed_dot_call
 from ..pointer_math_import import format_pointer_output_call
 from ..sizeof_operands import sizeof_type_operand
 
@@ -101,6 +102,9 @@ class CudaImportIntrinsicMixin:
         half_intrinsic = format_half_intrinsic(self, raw_name, node.args, args, "CUDA")
         if half_intrinsic is not None:
             return half_intrinsic
+        packed_dot = format_packed_dot_call(self, raw_name, node.args, args)
+        if packed_dot is not None:
+            return packed_dot
         if raw_name == "sizeof" and len(args) == 1 and isinstance(node.args[0], str):
             # The type operand of ``sizeof(let)`` names the struct as its declaration does.
             args = [
@@ -523,8 +527,6 @@ class CudaImportIntrinsicMixin:
             return f"({left} * {right})"
         if function_name == "__umul24" and len(args) == 2:
             return f"(({args[0]} & 0x00ffffffu) * ({args[1]} & 0x00ffffffu))"
-        if function_name == "__dp4a" and len(args) == 3:
-            return f"(dot4I8Packed({args[0]}, {args[1]}) + {args[2]})"
         if function_name in {"__ffs", "__ffsll"} and len(args) == 1:
             return f"(findLSB({args[0]}) + 1)"
         if function_name in {"__brev", "__brevll"} and len(args) == 1:
