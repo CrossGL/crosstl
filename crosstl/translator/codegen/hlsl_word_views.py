@@ -118,42 +118,6 @@ def hlsl_word_view_atomic_storage(generator, binding, index, resource_type):
     }
 
 
-def hlsl_word_float_atomic_body(operation, target, names, physical_kind):
-    """Return a float atomic helper body over an integer backing word."""
-
-    zero = "0u" if physical_kind == "uint" else "0"
-    to_bits = "asuint" if physical_kind == "uint" else "asint"
-    bits, expected, desired = names["observed"], names["expected"], names["desired"]
-    value, original = names["value"], names["original"]
-    if operation == "atomicLoad":
-        return (
-            f"    {physical_kind} {bits};\n"
-            f"    InterlockedOr({target}, {zero}, {bits});\n"
-            f"    {original} = asfloat({bits});\n"
-        )
-    if operation in {"atomicExchange", "atomicStore"}:
-        return (
-            f"    {physical_kind} {bits};\n"
-            f"    InterlockedExchange({target}, {to_bits}({value}), {bits});\n"
-            f"    {original} = asfloat({bits});\n"
-        )
-    return (
-        f"    {physical_kind} {bits};\n"
-        f"    InterlockedOr({target}, {zero}, {bits});\n"
-        "    [allow_uav_condition]\n"
-        "    while (true) {\n"
-        f"        {physical_kind} {expected} = {bits};\n"
-        f"        precise float {desired} = asfloat({expected}) + {value};\n"
-        f"        InterlockedCompareExchange({target}, {expected}, "
-        f"{to_bits}({desired}), {bits});\n"
-        f"        if ({bits} == {expected}) {{\n"
-        f"            {original} = asfloat({expected});\n"
-        "            return;\n"
-        "        }\n"
-        "    }\n"
-    )
-
-
 def generate_hlsl_word_view_assignment(generator, node, target, value, op):
     """Store through a same-width word view, or return ``None``.
 
