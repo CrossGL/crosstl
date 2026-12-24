@@ -7,6 +7,7 @@ from ..ast import (
     PointerAccessNode,
     UnaryOpNode,
 )
+from .cuda_hip_pointer_buffers import pointer_buffer_call
 from .cuda_metal_builtins import float_compare_swap, wide_atomic_pointer
 from .cuda_volatile_atomics import nonvolatile_atomic_pointer
 
@@ -45,6 +46,10 @@ class CudaBufferCallMixin:
         )
         if byte_address_call is not None:
             return byte_address_call
+
+        pointer_call = pointer_buffer_call(self, func_name, raw_args)
+        if pointer_call is not None:
+            return pointer_call
 
         member_call = self.structured_buffer_member_call(function_expr)
         if member_call is not None:
