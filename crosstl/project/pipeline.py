@@ -177,7 +177,10 @@ from crosstl.translator.codegen import (
 )
 from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
-from crosstl.translator.codegen.entry_selection import prepare_entry_scoped_target
+from crosstl.translator.codegen.entry_selection import (
+    prepare_entry_scoped_target,
+    wgsl_entry_points,
+)
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
@@ -28680,18 +28683,22 @@ def _finalize_project_generated_artifact(
 
     if source_entry_point is not None:
         reflected = reflect_target_host_interface(output_path, target=target)
-        reflected_entries = reflected.get("entryPoints", [])
-        if len(reflected_entries) != 1:
-            raise ValueError(
-                "Entry-scoped target artifact must expose exactly one reflected "
-                "entry point"
-            )
-        reflected_entry = reflected_entries[0]
-        artifact["entryPoint"] = {
-            "source": source_entry_point,
-            "target": reflected_entry.get("name"),
-            "stage": reflected_entry.get("stage"),
-        }
+        # Without an interface reader the artifact keeps its planned names. WGSL output names an entry itself.
+        if target == "wgsl":
+            reflected = {"entryPoints": wgsl_entry_points(generated_source)}
+        if reflected is not None:
+            reflected_entries = reflected.get("entryPoints", [])
+            if len(reflected_entries) != 1:
+                raise ValueError(
+                    "Entry-scoped target artifact must expose exactly one reflected "
+                    "entry point"
+                )
+            reflected_entry = reflected_entries[0]
+            artifact["entryPoint"] = {
+                "source": source_entry_point,
+                "target": reflected_entry.get("name"),
+                "stage": reflected_entry.get("stage"),
+            }
     if target == "directx":
         uses_native_16bit_storage = hlsl_requires_native_16bit_types(generated_source)
         if "// CrossGL exact bfloat16 lowering:" in generated_source:
