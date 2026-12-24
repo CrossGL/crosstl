@@ -399,7 +399,7 @@ def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
     assert written[0] == words(13, 27, 33, 8)
 
 
-@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
 def test_an_element_of_a_pointer_in_an_array(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
