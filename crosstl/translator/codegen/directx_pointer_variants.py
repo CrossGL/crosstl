@@ -81,7 +81,8 @@ class DirectXPointerVariantMixin:
     def hlsl_compute_target_uses_num_workgroups(self, ast, target_stage, functions):
         def function_uses_num_workgroups(function):
             used_builtins = self.used_hlsl_compute_builtin_names(
-                getattr(function, "body", [])
+                getattr(function, "body", []),
+                self.hlsl_compute_bound_names(function),
             )
             if used_builtins.intersection({"gl_NumWorkGroups", "threads_per_grid"}):
                 return True

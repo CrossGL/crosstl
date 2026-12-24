@@ -967,10 +967,21 @@ class OpenGLMetalBuiltinMixin:
                 source_location=source_location,
             )
 
+        double_type = self.map_type(source_type)
+        if double_type == "double":
+            # The exponent bits of a double are in its second word (GLSL 4.60 section 8.4).
+            value = self.generate_expression(args[0])
+            return f"((unpackDouble2x32({value}).y & 0x7ff00000u) != 0x7ff00000u)"
+        if double_type in {"dvec2", "dvec3", "dvec4"}:
+            # Infinities are above the largest finite value, and a comparison with a NaN is false.
+            value = self.generate_expression(args[0])
+            largest = f"{double_type}(1.7976931348623157e308lf)"
+            return f"lessThanEqual(abs({value}), {largest})"
+
         info = self.glsl_signbit_type_info(source_type)
         if info is None:
             raise self.glsl_isfinite_error(
-                "OpenGL isfinite supports only 32-bit float scalar and vector "
+                "OpenGL isfinite supports only 32- and 64-bit float scalar and vector "
                 f"operands, got {display_type}",
                 operand_type=display_type,
                 reason="unsupported-operand-type",

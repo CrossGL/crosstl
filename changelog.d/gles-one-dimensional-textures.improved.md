@@ -1,0 +1,1 @@
+GLSL ES and WebGL output declares one-dimensional textures and images as two-dimensional ones of height one, which the host binds, and reads their only row. It refused them, since neither language has one-dimensional types.

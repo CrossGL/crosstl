@@ -16,7 +16,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.backend.DirectX.DirectxCrossGLCodeGen import DirectXImportRefused
 
 DECLARATIONS = """Texture2D<float4> obj : register(t0);
 TextureCubeArray<float4> cube : register(t1);
@@ -142,25 +141,23 @@ def test_hlsl_input_reads_sample_positions_of_storage_multisample_textures(tmp_p
     assert "msArray.GetSamplePosition(2)" in hlsl
 
 
-@pytest.mark.parametrize(
-    "call, missing",
-    [
-        (
-            "obj.GatherCmpGreen(cmp, p.xy, 0.5, int2(1, 0), int2(0, 1), int2(1, 1), "
-            "int2(0, 0))",
-            "four-offset overload",
-        ),
-    ],
-)
-def test_hlsl_input_still_refuses_operands_crossgl_lacks(tmp_path, call, missing):
+def test_hlsl_input_gathers_a_compared_component_at_four_offsets(tmp_path):
     body = (
-        "float4 main(float4 p : SV_Position) : SV_Target "
-        f"{{ uint status; return {call}; }}\n"
+        "float4 main(float4 p : SV_Position) : SV_Target { return obj.GatherCmpGreen(cmp, p.xy, 0.5, int2(1, 0), "
+        "int2(0, 1), int2(1, 1), int2(0, 0)); }\n"
     )
     path = _write(tmp_path, DECLARATIONS + body)
 
-    with pytest.raises(DirectXImportRefused, match=missing):
-        crosstl.translate(path, backend="cgl")
+    crossgl = crosstl.translate(path, backend="cgl")
+    assert (
+        "vec4(textureGatherCompareOffset(obj, cmp, p.xy, 0.5, ivec2(1, 0), 1).x, "
+        in crossgl
+    )
+    assert (
+        "textureGatherCompareOffset(obj, cmp, p.xy, 0.5, ivec2(0, 0), 1).w)" in crossgl
+    )
+    hlsl = crosstl.translate(path, backend="directx")
+    assert "obj.GatherCmpGreen(cmp, p.xy, 0.5, int2(1, 1)).z" in hlsl
 
 
 CROSSGL = """shader Operands {

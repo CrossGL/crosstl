@@ -1,0 +1,1 @@
+`x *= 1.5f` and `x /= u` on an `int` compute in the common type of both operands in SPIR-V, WGSL, Slang, Rust and Mojo output, as in Metal, HLSL, CUDA, HIP and OpenCL C. The right operand was converted to `int` first, so -7 stayed -7 instead of becoming -10. Values written to 8-bit integers in buffers, arrays and vector components wrap in HLSL, SPIR-V and WGSL output.
