@@ -1,0 +1,1 @@
+GLSL output translates pointers to another element type into buffers of 8-, 16- and 64-bit elements, vectors and structures, such as `(device float*)(bytes + offset)` over `device char* bytes`. It declares such a buffer as `uint` words, with the bytes where the source has them.

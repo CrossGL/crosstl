@@ -10,6 +10,7 @@ from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..member_placements import refuse_unplaced_member_offsets
+from ..narrow_storage import legalize_narrow_storage
 from ..packed_members import refuse_unplaced_packed_members
 from ..padded_layouts import legalize_buffer_layouts
 from ..push_constant_layouts import mark_push_constant_layouts
@@ -26,6 +27,7 @@ def run(program, report, entry_point=None) -> None:
     normalize_spirv_storage_blocks(program, report.source, report.target)
     declare_blocks_as_buffers(program, report.target)
     legalize_unsized_arrays(program, report.target)
+    legalize_narrow_storage(program, report.source, report.target)
     mark_default_buffer_layouts(program, report.target)
     legalize_buffer_layouts(program, report.target)
     materialize_buffer_strides(program, report.target)

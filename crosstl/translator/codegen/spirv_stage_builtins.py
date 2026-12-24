@@ -870,6 +870,12 @@ class SpirvStageBuiltinMixin:
         ):
             return None
 
+        element_type = self.array_element_type_from_type(
+            self.registered_value_type(array_id)
+        )
+        if element_type is not None:
+            return element_type
+
         array_type = array_id.type.base_type
 
         for (element_type_id, _), arr_type_id in self.array_types.items():
