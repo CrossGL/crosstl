@@ -269,15 +269,12 @@ def crossgl_codegen(source, backend):
 @pytest.mark.parametrize("pattern", sorted(CROSSGL_ALIAS_HELPERS))
 def test_stage_input_index_aliases_have_no_bound(backend, pattern):
     source = crossgl_alias_shader(CROSSGL_ALIAS_HELPERS[pattern], "dynamicLayer")
+    code = crossgl_codegen(source, backend)
     if backend == "opengl":
         # GLSL folds the samplers into the textures, which take every unit of the stage.
-        code = crossgl_codegen(source, backend)
         assert "uniform sampler2D textures[gl_MaxTextureImageUnits];" in code
-        return
-    with pytest.raises(
-        ResourceArrayIndexUnboundedError, match="samplers is indexed in main"
-    ):
-        crossgl_codegen(source, backend)
+    else:
+        assert "const device samplers_slot* samplers" in code
 
 
 @pytest.mark.parametrize(

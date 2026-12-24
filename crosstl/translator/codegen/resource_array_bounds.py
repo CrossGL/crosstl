@@ -84,6 +84,8 @@ class ResourceArrayIndexUnboundedError(TranslationDiagnostic):
     """An unsized resource array indexed with a value whose range gives the array no size."""
 
     code = f"{CODE_PREFIX}resource-array-index-unbounded"
+    # The array whose length is missing.
+    array = None
 
 
 def _call_name(node):
@@ -1025,11 +1027,13 @@ class DynamicIndexSizes:
                 self.unbounded[key[1]] = program.where[key]
                 continue
             if size is None:
-                raise ResourceArrayIndexUnboundedError(
+                error = ResourceArrayIndexUnboundedError(
                     f"the unsized resource array {key[1]} is indexed in {program.where[key]} with a value whose "
                     "range gives the array no size; declare the array with a size",
                     target=self.target,
                 )
+                error.array = key[1]
+                raise error
             self.sizes[key[1]] = size
         return self.sizes
 
