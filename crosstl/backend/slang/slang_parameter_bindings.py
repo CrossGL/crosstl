@@ -48,7 +48,7 @@ def bind_parameters_in_order(ast) -> int:
     """Give the resources of ``ast`` the bindings slangc gives them; returns how many it wrote."""
     blocks = list(getattr(ast, "cbuffers", None) or [])
     variables = list(getattr(ast, "global_vars", None) or [])
-    if not blocks or getattr(ast, "imports", None):
+    if getattr(ast, "imports", None):
         return 0
     slots = []
     for declaration in _in_order(variables, blocks):
@@ -57,7 +57,8 @@ def bind_parameters_in_order(ast) -> int:
             return 0
         if taken:
             slots.append((declaration, taken))
-    if all(isinstance(declaration, StructNode) for declaration, _ in slots):
+    constants = sum(_is_constant_block(declaration) for declaration, _taken in slots)
+    if constants in (0, len(slots)):
         return 0
     binding = 0
     for declaration, taken in slots:
@@ -81,6 +82,13 @@ def _in_order(variables, blocks):
         merged += [*variables[start:end], block]
         start = end
     return merged + variables[start:]
+
+
+def _is_constant_block(declaration):
+    """Whether ``declaration`` is a ``cbuffer`` or a ``ConstantBuffer<T>``."""
+    return isinstance(declaration, StructNode) or str(
+        getattr(declaration, "vtype", "")
+    ).startswith("ConstantBuffer<")
 
 
 def _slots(declaration):

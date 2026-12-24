@@ -223,7 +223,7 @@ def substitute(text: str, values: dict[str, str]) -> str:
     def replaced(match):
         name = match.group(0)
         head, mark, rest = name.partition("::" if "::" in name else ".")
-        return values.get(head, head) + mark + rest
+        return f"{values[head]}{mark}{rest}" if head in values else name
 
     result = _NAME.sub(replaced, str(text))
     base, arguments = split_generic(result)

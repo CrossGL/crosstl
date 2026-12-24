@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from .slang_object_nodes import nodes_below, rename
+from .slang_object_nodes import generic_parameters_of, nodes_below, rename
 from .slang_type_names import split_generic, strip_array, vector_parts
 from .SlangAst import AssignmentNode, StructNode, VariableNode
 
@@ -51,19 +51,39 @@ class _Types:
         if _NUMBER.fullmatch(name) or vector_parts(name) or name in self.enums:
             return True
         base, arguments = split_generic(name)
+        if arguments and base in ("matrix", "Array"):
+            return self.holds_numbers(arguments[0], seen)
+        if arguments and base == "Tuple":
+            return all(self.holds_numbers(item, seen) for item in arguments)
         if arguments:
-            return base in ("matrix", "Array") and self.holds_numbers(
-                arguments[0], seen
-            )
+            return self._instance_holds_numbers(name, base, arguments, seen)
         struct = self.structs.get(name)
-        if (
-            struct is None
-            or name in seen
-            or getattr(struct, "generic_parameters", None)
-        ):
+        if struct is None or getattr(struct, "generic_parameters", None):
             return False
+        return self._members_hold_numbers(struct, name, seen, {})
+
+    def _instance_holds_numbers(self, name, base, arguments, seen):
+        """:meth:`holds_numbers` for a generic structure with its arguments, such as ``Pair<float, 2>``."""
+        struct = self.structs.get(base)
+        names = [item.name for item in generic_parameters_of(struct)] if struct else []
+        if not names or len(names) != len(arguments):
+            return False
+        return self._members_hold_numbers(
+            struct, name, seen, dict(zip(names, arguments))
+        )
+
+    def _members_hold_numbers(self, struct, name, seen, replaced):
+        if name in seen:
+            return False
+
+        def written(vtype):
+            text = str(vtype)
+            for parameter, argument in replaced.items():
+                text = re.sub(rf"\b{re.escape(parameter)}\b", argument, text)
+            return text
+
         return bool(struct.members) and all(
-            self.holds_numbers(member.vtype, (*seen, name))
+            self.holds_numbers(written(member.vtype), (*seen, name))
             for member in struct.members
             if not getattr(member, "is_property", False)
             and "static" not in (member.qualifiers or [])

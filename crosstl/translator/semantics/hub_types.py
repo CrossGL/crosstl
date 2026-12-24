@@ -18,6 +18,7 @@ from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
+from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -344,6 +345,12 @@ _TEXEL_RESOURCE = re.compile(
 _TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
 
 
+def _constant_block_value(declared):
+    """The type of the value a ``ConstantBuffer<T>`` holds; any other type as it is."""
+    held = constant_buffer_element(declared)
+    return declared if held is None else held
+
+
 class TypeScope:
     """Lexical scopes of declared names, plus the program's structures, constants and functions."""
 
@@ -412,10 +419,12 @@ class TypeScope:
     def node_type(self, expr):
         """The ``TypeNode`` of a named, indexed or member expression (aggregates included), or ``None``."""
         if isinstance(expr, A.IdentifierNode):
-            return self.lookup(expr.name)
+            return _constant_block_value(self.lookup(expr.name))
         if isinstance(expr, A.ArrayAccessNode):
             base = self.node_type(expr.array_expr)
-            return element_type_node(base) if base is not None else None
+            if base is None:
+                return None
+            return _constant_block_value(element_type_node(base))
         if isinstance(expr, (A.MemberAccessNode, A.PointerAccessNode)):
             members = self.structs.get(_struct_name(self._object_type(expr)))
             if members is not None:
@@ -450,7 +459,7 @@ class TypeScope:
         if isinstance(expr, A.LiteralNode):
             return _literal_type(expr)
         if isinstance(expr, A.IdentifierNode):
-            declared = self.lookup(expr.name)
+            declared = self.node_type(expr)
             if declared is not None:
                 return type_from_node(declared)
             if not self.is_declared(expr.name):

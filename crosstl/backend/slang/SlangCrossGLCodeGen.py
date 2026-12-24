@@ -62,10 +62,12 @@ from .slang_stage_roles import (
     slang_primitive_stage_attributes,
     slang_ray_parameter_role,
 )
+from .slang_static_locals import is_static_local
 from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
     texel_element_shape,
 )
+from .slang_target_switch import resolve_target_switches
 from .slang_texture_import import (
     clamped_sample_parts,
     crossgl_resident_call,
@@ -802,7 +804,12 @@ class SlangToCrossGLConverter(
             "smooth",
         }
 
+    # The target the program is translated to, which selects the arms of ``__target_switch``.
+    target = None
+    imports_glsl_module = False
+
     def generate(self, ast):
+        resolve_target_switches(ast, self.target)
         gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
         try:
             import_objects(ast)
@@ -914,6 +921,9 @@ class SlangToCrossGLConverter(
         self.sampleable_resource_type_scopes = [resource_types]
         self.storage_image_resource_scopes = [set(storage_image_types)]
         self.storage_image_resource_type_scopes = [storage_image_types]
+        self.imports_glsl_module = any(
+            str(item.module_name) == "glsl" for item in ast.imports or []
+        )
         code = ""
         if ast.imports:
             for imp in ast.imports:
@@ -1723,6 +1733,9 @@ class SlangToCrossGLConverter(
         deferred_scopes = deferred_scopes or []
         deferred_statements = []
         for stmt in body:
+            while isinstance(stmt, CastNode) and str(stmt.target_type) == "void":
+                # ``(void)f();`` evaluates its operand and drops the value.
+                stmt = stmt.expression
             if isinstance(stmt, DeferNode):
                 deferred_statements.append(stmt.body)
                 continue
@@ -1777,6 +1790,9 @@ class SlangToCrossGLConverter(
                 continue
             code += self.generate_statement_label(stmt, indent)
             code += "    " * indent
+            if is_static_local(stmt):
+                # The variable keeps its value from call to call (semantics/static_locals.py).
+                code += "static "
             if isinstance(stmt, VariableNode):
                 self.register_variable_type(stmt)
                 self.register_sampleable_resource(stmt)
@@ -1834,6 +1850,20 @@ class SlangToCrossGLConverter(
             elif isinstance(stmt, BlockNode):
                 code += self.generate_scoped_block(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
+                )
+            elif isinstance(
+                stmt,
+                (
+                    ArrayAccessNode,
+                    MemberAccessNode,
+                    TernaryOpNode,
+                    VectorConstructorNode,
+                ),
+            ):
+                code += f"{self.generate_expression(stmt, is_main)};\n"
+            elif isinstance(stmt, ASTNode):
+                raise SlangImportRefused(
+                    [f"statement {type(stmt).__name__} has no CrossGL equivalent"]
                 )
         code += self.generate_deferred_bodies(deferred_statements, indent, is_main)
         return code
@@ -3392,6 +3422,17 @@ class SlangToCrossGLConverter(
             "uint": "uvec",
             "bool": "bvec",
             "double": "dvec",
+            "int8_t": "i8vec",
+            "uint8_t": "u8vec",
+            "int16_t": "i16vec",
+            "uint16_t": "u16vec",
+            "float16_t": "half",
+            "int64_t": "i64vec",
+            "uint64_t": "u64vec",
+            "float64_t": "dvec",
+            "int32_t": "ivec",
+            "uint32_t": "uvec",
+            "float32_t": "vec",
         }
         prefix = vector_prefixes.get(scalar_type)
         if prefix is None:
