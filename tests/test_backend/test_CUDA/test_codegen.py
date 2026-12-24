@@ -920,7 +920,7 @@ class TestCudaCodeGen:
 
         assert "i32 atomicExch(i32 value)" in result
         assert "var value: i32 = atomicExch(7);" in result
-        assert "atomicCompareExchange(expected, 0, 3);" in result
+        assert "atomicCompareExchange(expected[0], 0, 3);" in result
         assert "atomicExchange(7)" not in result
 
     def test_user_defined_cuda_atomic_name_declared_later_does_not_convert_to_builtin(
@@ -947,7 +947,7 @@ class TestCudaCodeGen:
 
         assert "i32 atomicExch(i32 value)" in result
         assert "var value: i32 = atomicExch(7);" in result
-        assert "atomicCompareExchange(expected, 0, 3);" in result
+        assert "atomicCompareExchange(expected[0], 0, 3);" in result
         assert "atomicExchange(7)" not in result
 
     def test_address_taken_pointer_array_and_shared_atomics_lower_to_lvalues(self):
