@@ -33,11 +33,14 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["PRIMITIVE_STAGES", "RustPrimitiveStageMixin"]
+__all__ = ["PRIMITIVE_STAGES", "TASK_PAYLOAD", "RustPrimitiveStageMixin"]
 
 PRIMITIVE_STAGES = frozenset(
-    {"geometry", "tessellation_control", "tessellation_evaluation"}
+    {"geometry", "tessellation_control", "tessellation_evaluation", "mesh", "task"}
 )
+
+# The storage class of the memory a task shader hands to its mesh shaders.
+TASK_PAYLOAD = "task_payload_workgroup_ext"
 
 # rust-gpu execution mode -> (layout direction, layout entry); ``{}`` takes the mode's value.
 _GEOMETRY_MODES = {
@@ -63,6 +66,13 @@ _EVALUATION_MODES = {
     "vertex_order_ccw": ("in", "ccw"),
     "point_mode": ("in", "point_mode"),
 }
+_MESH_MODES = {
+    "output_points": ("out", "points"),
+    "output_lines_ext": ("out", "lines"),
+    "output_triangles_ext": ("out", "triangles"),
+    "output_vertices": ("out", "max_vertices = {}"),
+    "output_primitives_ext": ("out", "max_primitives = {}"),
+}
 # A control stage's modes as HLSL hull attributes.
 _CONTROL_ATTRIBUTES = {
     "triangles": ("domain", "tri"),
@@ -79,8 +89,10 @@ _MODES = {
     "geometry": _GEOMETRY_MODES,
     "tessellation_control": {"output_vertices": ("out", "vertices = {}")},
     "tessellation_evaluation": _EVALUATION_MODES,
+    "mesh": _MESH_MODES,
+    "task": {},
 }
-# What each stage names once, and a geometry stage always (a tessellation stage may leave it to the other one): (what it is called in the diagnostic, the modes that name it).
+# What each stage names once: (what it is called in the diagnostic, the modes that name it).
 _REQUIRED = {
     "geometry": (
         (
@@ -99,7 +111,19 @@ _REQUIRED = {
     ),
     "tessellation_control": (("output_vertices", ("output_vertices",)),),
     "tessellation_evaluation": (("a domain", ("triangles", "quads", "isolines")),),
+    "mesh": (
+        (
+            "an output primitive",
+            ("output_points", "output_lines_ext", "output_triangles_ext"),
+        ),
+        ("output_vertices", ("output_vertices",)),
+        ("output_primitives_ext", ("output_primitives_ext",)),
+    ),
+    "task": (),
 }
+
+# The stages that name everything themselves; a tessellation stage may leave a mode to the other one.
+_SELF_CONTAINED = frozenset({"geometry", "mesh"})
 
 # rust-gpu built-in, as the importer names it -> (GLSL built-in, its CrossGL type), per direction and stage.
 _COMMON_INPUTS = {"gl_InvocationID": ("gl_InvocationID", "int")}
@@ -111,6 +135,16 @@ _LEVELS = {
     "gl_TessLevelOuter": ("gl_TessLevelOuter", "float[4]"),
     "gl_TessLevelInner": ("gl_TessLevelInner", "float[2]"),
 }
+_WORKGROUP_INPUTS = {
+    name: (name, "uvec3")
+    for name in (
+        "gl_GlobalInvocationID",
+        "gl_LocalInvocationID",
+        "gl_WorkGroupID",
+        "gl_NumWorkGroups",
+    )
+}
+_WORKGROUP_INPUTS["gl_LocalInvocationIndex"] = ("gl_LocalInvocationIndex", "uint")
 _VERTEX_OUTPUTS = {
     "gl_Position": ("gl_Position", "vec4"),
     "gl_PointSize": ("gl_PointSize", "float"),
@@ -134,9 +168,34 @@ _BUILTINS = {
         "gl_TessCoord": ("gl_TessCoord", "vec3"),
     },
     ("tessellation_evaluation", "out"): _VERTEX_OUTPUTS,
+    ("mesh", ""): _WORKGROUP_INPUTS,
+    ("mesh", "out"): {},
+    ("task", ""): _WORKGROUP_INPUTS,
+    ("task", "out"): {},
 }
-# The built-ins GLSL reads from each vertex of ``gl_in``, with the type of one element.
-_PER_VERTEX_INPUTS = {"gl_Position": "vec4", "gl_PointSize": "float"}
+_INDEX_ARRAYS = {
+    "gl_PrimitivePointIndicesEXT": "uint",
+    "gl_PrimitiveLineIndicesEXT": "uvec2",
+    "gl_PrimitiveTriangleIndicesEXT": "uvec3",
+}
+# The built-ins GLSL keeps in an array of blocks, one per vertex or primitive: the block and the type of the member.
+_VERTEX_MEMBERS = {"gl_Position": "vec4", "gl_PointSize": "float"}
+_PRIMITIVE_MEMBERS = {
+    "gl_PrimitiveID": "int",
+    "gl_Layer": "int",
+    "gl_ViewportIndex": "int",
+    "gl_CullPrimitiveEXT": "bool",
+}
+_BLOCKS = {
+    ("geometry", ""): {"gl_in": _VERTEX_MEMBERS},
+    ("tessellation_control", ""): {"gl_in": _VERTEX_MEMBERS},
+    ("tessellation_control", "out"): {"gl_out": _VERTEX_MEMBERS},
+    ("tessellation_evaluation", ""): {"gl_in": _VERTEX_MEMBERS},
+    ("mesh", "out"): {
+        "gl_MeshVerticesEXT": _VERTEX_MEMBERS,
+        "gl_MeshPrimitivesEXT": _PRIMITIVE_MEMBERS,
+    },
+}
 _ARRAY = re.compile(r"(\w+)\[(\d+)\]")
 
 
@@ -149,6 +208,9 @@ class RustPrimitiveStageMixin:
         for mode, value in self.stage_execution_mode_values(
             func.attributes, shader_type
         ):
+            if mode == "threads":
+                # The workgroup size, written as ``@numthreads``.
+                continue
             if mode not in known and not (
                 shader_type == "tessellation_control" and mode in _CONTROL_ATTRIBUTES
             ):
@@ -159,7 +221,7 @@ class RustPrimitiveStageMixin:
             found[mode] = value
         for described, modes in _REQUIRED[shader_type]:
             count = len([mode for mode in modes if mode in found])
-            if count > 1 or (count == 0 and shader_type == "geometry"):
+            if count > 1 or (count == 0 and shader_type in _SELF_CONTAINED):
                 self.refuse_import(
                     f"#[spirv({shader_type}(...))] on '{func.name}' has to name {described} once"
                 )
@@ -205,20 +267,29 @@ class RustPrimitiveStageMixin:
         crossgl_type = str(self.map_type(param_type))
         builtin = re.search(r"\bgl_\w+", semantic or "")
         if builtin is None:
+            if " @ perprimitive" in semantic:
+                semantic = semantic.replace(" @ perprimitive", "")
+                direction = f"perprimitive {direction or 'in'}"
             self.entry_stage_declarations.append(
                 f"{direction or 'in'} {self.format_typed_declarator(param_type, name)}{semantic};"
             )
             return name
         array = _ARRAY.fullmatch(crossgl_type)
-        element = _PER_VERTEX_INPUTS.get(builtin[0])
-        if direction == "" and element and array and array[1] == element:
-            self.entry_prologue.append(
-                f"{self.format_typed_declarator(param_type, name)};"
-            )
-            self.entry_prologue.extend(
-                f"{name}[{index}] = gl_in[{index}].{builtin[0]};"
+        if array and _INDEX_ARRAYS.get(builtin[0]) == array[1] and mutable:
+            return builtin[0]
+        for block, members in _BLOCKS.get((shader_type, direction), {}).items():
+            if not array or members.get(builtin[0]) != array[1]:
+                continue
+            spelling = f"{block}[{{}}].{builtin[0]}"
+            copy = [f"{self.format_typed_declarator(param_type, name)};"] + [
+                f"{name}[{index}] = {spelling.format(index)};"
                 for index in range(int(array[2]))
-            )
+            ]
+            if getattr(param, "is_mutable", False):
+                self.entry_prologue.extend(copy)
+            else:
+                self.entry_element_spellings[name] = spelling
+                self.entry_element_copies[name] = None if mutable else copy
             return name
         target = _BUILTINS[(shader_type, direction)].get(builtin[0])
         if target is None:
@@ -246,3 +317,39 @@ class RustPrimitiveStageMixin:
         )
         self.entry_prologue.append(f"{crossgl_type} {name} = {value};")
         return name
+
+    def declare_task_payload(self, param_type, name, used_names):
+        """Declare a task payload at program scope, where every stage of the program sees it, and return its name.
+
+        A task and a mesh entry point are separate shaders that agree on the payload's type and not on its name, so
+        each has a variable of its own.
+        """
+        declared = getattr(self, "program_task_payloads", None)
+        if declared is None:
+            declared = self.program_task_payloads = set()
+        name = self.crossgl_identifier(name, used_names | declared)
+        declared.add(name)
+        used_names.add(name)
+        self.entry_program_declarations.append(
+            f"{self.format_typed_declarator(param_type, name)} @ taskPayloadSharedEXT;"
+        )
+        return name
+
+    def primitive_stage_prologue(self, body):
+        """The assignments before the entry's ``body``.
+
+        An element of a per-vertex or per-primitive built-in is spelled in place (``gl_in[i].gl_Position``). A use of
+        a whole input array reads a copy of it, and one of a whole output array is refused.
+        """
+        prologue = list(self.entry_prologue)
+        for name, copy in self.entry_element_copies.items():
+            if not re.search(rf"(?<![\w.]){name}\b", body):
+                continue
+            if copy is None:
+                self.refuse_import(
+                    f"stage interface: '{name}' is used as a whole array; CrossGL writes this built-in one element "
+                    "at a time"
+                )
+                continue
+            prologue.extend(copy)
+        return prologue

@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 
 from .import_tables import RUST_INTERPOLATION_SEMANTICS
-from .primitive_stages import PRIMITIVE_STAGES
+from .primitive_stages import PRIMITIVE_STAGES, TASK_PAYLOAD
 
 __all__ = ["RustStageInterfaceMixin"]
 
@@ -45,6 +45,8 @@ class RustStageInterfaceMixin:
         structured = set()
         for param in params:
             attributes = getattr(param, "attributes", [])
+            if TASK_PAYLOAD in self.spirv_attribute_args(param):
+                continue
             if self.get_parameter_qualifier_from_attributes(attributes):
                 continue
             raw_type = str(getattr(param, "vtype", "")).strip()

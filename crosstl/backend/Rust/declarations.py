@@ -213,7 +213,6 @@ class RustDeclarationMixin:
             shader_type=shader_type,
         )
         stage_declarations = list(self.entry_stage_declarations)
-        prologue = list(self.entry_prologue)
         program_declarations = list(self.entry_program_declarations)
         return_type = self.map_function_return_type(func.return_type)
         entry_point_name = self.get_entry_point_name_from_attributes(func.attributes)
@@ -246,6 +245,7 @@ class RustDeclarationMixin:
                 3,
             )
             helper_code = "".join(self.current_closure_helpers)
+            prologue = self.primitive_stage_prologue(body_code)
         finally:
             self.current_function_return_type = previous_return_type
             self.current_closure_helpers = previous_helpers

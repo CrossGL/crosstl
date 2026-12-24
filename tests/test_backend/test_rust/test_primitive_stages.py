@@ -1,4 +1,4 @@
-"""Geometry and tessellation entry points of rust-gpu read as CrossGL, and written for each target."""
+"""Geometry, tessellation, mesh and task entry points of rust-gpu read as CrossGL, and written for each target."""
 
 from __future__ import annotations
 
@@ -70,6 +70,44 @@ pub fn main(
 """
 
 
+MESH = """#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Payload { pub scale: f32, pub count: u32 }
+#[spirv(mesh_ext(threads(8, 2, 1), output_vertices = 6, output_primitives_ext = 2, output_triangles_ext))]
+pub fn mesh_main(
+    #[spirv(local_invocation_index)] index: u32,
+    #[spirv(workgroup_id)] group: UVec3,
+    #[spirv(task_payload_workgroup_ext)] payload: &Payload,
+    #[spirv(position)] positions: &mut [Vec4; 6],
+    color: &mut [Vec3; 6],
+    #[spirv(per_primitive_ext)] tint: &mut [Vec4; 2],
+    #[spirv(primitive_id, per_primitive_ext)] ids: &mut [i32; 2],
+    #[spirv(primitive_triangle_indices_ext)] indices: &mut [UVec3; 2],
+) {
+    unsafe { spirv_std::arch::set_mesh_outputs_ext(6, 2) };
+    for i in 0..6usize {
+        positions[i] = Vec4::splat(payload.scale) * i as f32;
+        positions[i].w = 1.0;
+        color[i] = Vec3::new(group.x as f32, 0.0, 1.0);
+    }
+    if index < 2 {
+        tint[index as usize] = Vec4::ONE;
+        ids[index as usize] = index as i32;
+        indices[index as usize] = UVec3::new(0, 1, 2) + UVec3::splat(index * 3);
+    }
+}
+"""
+
+TASK = """
+#[spirv(task_ext(threads(1)))]
+pub fn task_main(#[spirv(task_payload_workgroup_ext)] payload: &mut Payload) {
+    payload.scale = 0.5;
+    payload.count = 2;
+    unsafe { spirv_std::arch::emit_mesh_tasks_ext_payload(payload.count, 1, 1, payload) };
+}
+"""
+
+
 def _translate(tmp_path, source, target):
     path = tmp_path / "probe.rs"
     path.write_text(PRELUDE + source, encoding="utf-8")
@@ -91,8 +129,7 @@ def test_geometry_interface_is_glsls(tmp_path):
         "out vec4 out_color @ location(1);",
         "void main()",
         "uint id = uint(gl_InvocationID);",
-        "corner[1] = gl_in[1].gl_Position;",
-        "gl_Position = (corner[i] *",
+        "gl_Position = (gl_in[i].gl_Position *",
         "EmitVertex();",
     ):
         assert expected in imported, imported
@@ -101,7 +138,7 @@ def test_geometry_interface_is_glsls(tmp_path):
 @pytest.mark.parametrize(
     ("target", "expected"),
     [
-        ("opengl", "gl_in[0].gl_Position"),
+        ("opengl", "gl_in[i].gl_Position"),
         ("directx", "inout TriangleStream<GeometryOutput>"),
         ("slang", "[instance(2)]"),
         ("vulkan", " InputLines"),
@@ -144,9 +181,18 @@ def test_tessellation_interface_is_glsls(tmp_path):
         (GEOMETRY.replace("spirv(flat)", "spirv(view_index)"), "out_index"),
         (EVALUATION.replace("triangles, ", "triangles, quads, "), "a domain"),
         (
-            CONTROL.replace("    out_value: &", "    #[spirv(position)] out_value: &"),
-            "'out_value' is gl_Position",
+            GEOMETRY.replace(
+                "*out_color = color[i];", "*out_color = helper(out_color);"
+            ).replace(
+                "out_color: &mut Vec4", "#[spirv(point_size)] out_color: &mut Vec4"
+            ),
+            "'out_color' is gl_PointSize",
         ),
+        (
+            MESH.replace("Vec4::ONE;", "helper(positions);"),
+            "'positions' is used as a whole array",
+        ),
+        (MESH.replace("output_primitives_ext = 2, ", ""), "output_primitives_ext"),
     ],
 )
 def test_what_has_no_form_is_refused(tmp_path, source, reason):
@@ -168,6 +214,67 @@ pub fn main(value: [Vec4; 1], #[spirv(position)] out_position: &mut Vec4) {
     imported = _flat(_translate(tmp_path, source, "cgl"))
     assert "EmitVertex(); gl_Position = value[0];" in imported
     assert "* value[0].x" in imported
+
+
+def test_a_whole_input_array_is_copied(tmp_path):
+    source = """
+fn middle(corners: [Vec4; 2]) -> Vec4 {
+    (corners[0] + corners[1]) * 0.5
+}
+
+#[spirv(geometry(input_lines, output_points, output_vertices = 1))]
+pub fn main(#[spirv(position)] corner: [Vec4; 2], #[spirv(position)] out_position: &mut Vec4) {
+    *out_position = middle(corner) + corner[0];
+    unsafe { spirv_std::arch::emit_vertex() };
+}
+"""
+    imported = _flat(_translate(tmp_path, source, "cgl"))
+    assert "corner[1] = gl_in[1].gl_Position;" in imported
+    assert "gl_Position = (middle(corner) + gl_in[0].gl_Position);" in imported
+
+
+def test_a_control_stage_writes_its_vertex_position(tmp_path):
+    source = CONTROL.replace("    out_value: &", "    #[spirv(position)] out_value: &")
+    imported = _flat(_translate(tmp_path, source, "cgl"))
+    assert "gl_out[uint(id)].gl_Position = (value[uint(id)]" in imported
+
+
+def test_mesh_interface_is_glsls(tmp_path):
+    imported = _flat(_translate(tmp_path, MESH, "cgl"))
+    for expected in (
+        "Payload payload_ @ taskPayloadSharedEXT;",
+        "max_vertices = 6",
+        "max_primitives = 2",
+        "triangles",
+        "out vec3 color[6] @ location(0);",
+        "perprimitive out vec4 tint[2] @ location(6);",
+        "void main() @numthreads(8, 2, 1)",
+        "SetMeshOutputCounts(6, 2);",
+        "gl_MeshVerticesEXT[i].gl_Position.w = 1.0;",
+        "gl_MeshPrimitivesEXT[uint(gl_LocalInvocationIndex)].gl_PrimitiveID = int(",
+        "gl_PrimitiveTriangleIndicesEXT[uint(gl_LocalInvocationIndex)] =",
+    ):
+        assert expected in imported, imported
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx", "slang", "vulkan"])
+def test_a_mesh_and_its_task_stage_reach_the_targets(tmp_path, target):
+    translated = _translate(tmp_path, MESH + TASK, target)
+    if target == "directx":
+        assert "[numthreads(8, 2, 1)]" in translated
+        assert "in payload Payload payload_" in translated
+        # Each stage has the payload variable it uses.
+        assert "groupshared Payload payload_1;" in translated
+        assert "DispatchMesh(payload_1.count, 1, 1, payload_1);" in translated
+    if target == "slang":
+        assert translated.count("numthreads(8, 2, 1)") == 1
+
+
+@pytest.mark.parametrize(
+    "source", [MESH, MESH[: MESH.index("#[spirv(mesh_ext")] + TASK]
+)
+def test_mesh_and_task_stages_round_trip(tmp_path, source):
+    assert_generated_rust_smoke_compiles(_translate(tmp_path, source, "rust"), tmp_path)
 
 
 def _rust(source):

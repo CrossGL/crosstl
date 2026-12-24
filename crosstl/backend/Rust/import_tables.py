@@ -249,6 +249,10 @@ RUST_SEMANTICS = {
     # Tessellation shader semantics
     "invocation_id": "gl_InvocationID",
     "patch_vertices": "gl_PatchVerticesIn",
+    "primitive_point_indices_ext": "gl_PrimitivePointIndicesEXT",
+    "primitive_line_indices_ext": "gl_PrimitiveLineIndicesEXT",
+    "primitive_triangle_indices_ext": "gl_PrimitiveTriangleIndicesEXT",
+    "cull_primitive_ext": "gl_CullPrimitiveEXT",
     "tess_coord": "gl_TessCoord",
     "tess_level_outer": "gl_TessLevelOuter",
     "tess_level_inner": "gl_TessLevelInner",
@@ -301,6 +305,7 @@ RUST_INTERPOLATION_SEMANTICS = {
     "centroid": "centroid",
     "sample": "sample",
     "invariant": "invariant",
+    "per_primitive_ext": "perprimitive",
 }
 
 

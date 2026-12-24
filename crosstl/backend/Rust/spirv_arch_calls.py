@@ -139,8 +139,8 @@ RENAMES = {
     "report_intersection": "reportIntersectionEXT",
     "ignore_intersection": "ignoreIntersectionEXT",
     "terminate_ray": "terminateRayEXT",
-    "emit_mesh_tasks_ext": "EmitMeshTasksEXT",
-    "set_mesh_outputs_ext": "SetMeshOutputsEXT",
+    "emit_mesh_tasks_ext": "DispatchMesh",
+    "set_mesh_outputs_ext": "SetMeshOutputCounts",
     # OpEmitMeshTasksEXT with a payload operand is DXR's DispatchMesh, which takes the payload last too.
     "emit_mesh_tasks_ext_payload": "DispatchMesh",
 }

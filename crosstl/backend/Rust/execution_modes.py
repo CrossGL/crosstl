@@ -10,6 +10,7 @@ dropping it would change what the stage does.
 
 from __future__ import annotations
 
+from .import_tables import RUST_SPIRV_STAGES
 from .primitive_stages import PRIMITIVE_STAGES
 
 # The modes that promise how the written depth relates to the fragment's, which CrossGL writes on the depth output.
@@ -72,7 +73,10 @@ class RustExecutionModeMixin:
                 continue
             args = [str(token) for token in attr.args or []]
             for index, token in enumerate(args[:-1]):
-                if token != shader_type or args[index + 1] != "(":
+                if (
+                    RUST_SPIRV_STAGES.get(token) != shader_type
+                    or args[index + 1] != "("
+                ):
                     continue
                 modes.extend(
                     mode

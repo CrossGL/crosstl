@@ -419,6 +419,9 @@ class RustExpressionMixin:
         elif isinstance(expr, ArrayAccessNode):
             array = self.generate_expression(expr.array)
             index = self.generate_expression(expr.index)
+            spelling = self.entry_element_spellings.get(array)
+            if spelling is not None:
+                return spelling.format(index)
             return f"{array}[{index}]"
         elif isinstance(expr, RangeNode):
             start = "" if expr.start is None else self.generate_expression(expr.start)

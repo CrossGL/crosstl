@@ -32,7 +32,7 @@ from .import_tables import (
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
 from .operator_spelling import RustOperatorSpellingMixin
-from .primitive_stages import RustPrimitiveStageMixin
+from .primitive_stages import TASK_PAYLOAD, RustPrimitiveStageMixin
 from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
@@ -692,6 +692,11 @@ class RustToCrossGLConverter(
                 qualifier = "inout"
             if shader_type is not None and semantic:
                 semantic = self.stage_parameter_semantic(semantic, qualifier)
+            if TASK_PAYLOAD in self.spirv_attribute_args(param):
+                name = self.declare_task_payload(param_type, name, used_names)
+                aliases[param.name] = name
+                param_types.append((name, param_type))
+                continue
             if id(param) in interface:
                 bound_name = self.bind_primitive_stage_parameter(
                     param, param_type, name, semantic, shader_type

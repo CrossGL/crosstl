@@ -62,6 +62,8 @@ class RustEntryResourceMixin:
     def reset_entry_resource_declarations(self):
         self.entry_stage_declarations = []
         self.entry_prologue = []
+        self.entry_element_spellings = {}
+        self.entry_element_copies = {}
         self.entry_attributes = ""
         self.entry_program_declarations = []
         self.entry_workgroup_names = set()
