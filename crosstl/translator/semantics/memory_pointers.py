@@ -1260,6 +1260,7 @@ def _opened_unions(program):
         for struct in iter_structs(program)
         if isinstance(struct, A.StructNode)
         and union_size(struct)
+        and all(_fits(m.member_type, union_size(struct)) for m in struct.members)
         and not all(_is_word_value(m.member_type) for m in struct.members)
     }
     if not unions:
@@ -1288,6 +1289,16 @@ def _opened_unions(program):
             and node.name not in whole
         ]
     return found
+
+
+def _fits(value_type, size):
+    """Whether a member of numbers has at most ``size`` bytes. The layout of any other member is its source's."""
+    count = 1
+    while isinstance(value_type, A.ArrayType):
+        count *= literal_int(value_type.size) or 0
+        value_type = value_type.element_type
+    value = type_from_node(value_type)
+    return value is None or 0 < value.bits // 8 * value.lanes * count <= size
 
 
 def _is_word_value(value_type):

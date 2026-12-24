@@ -707,3 +707,18 @@ def test_arrays_of_pointers_into_two_buffers(tmp_path, target):
     assert dst == [15, 13, 11, (7 << 16) + 11, 11 + 15 * 100 + 15]
 
 
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_value_of_a_write_through_a_view(tmp_path, target):
+    body = """
+        float* f = (float*)words;
+        uint* back = (uint*)f;
+        outp[0] = back[0]++;
+        outp[1] = ++back[0];
+        outp[2] = (back[1] = 9u) + 1u;
+        outp[3] = back[0];
+    """
+    buffers = [[5, 6, 0, 0], [0] * 4, [0] * 4]
+    _words, _other, outp = _results(
+        tmp_path, target, CROSSGL.format(body=body), ".cgl", buffers
+    )
+    assert outp == [5, 7, 10, 7]

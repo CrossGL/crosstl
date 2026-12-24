@@ -41,6 +41,15 @@ def _call(name, argument):
     return A.FunctionCallNode(A.IdentifierNode(name), [argument])
 
 
+def _reads_value(node, field):
+    """Whether the child of ``node`` in ``field`` is used for its value, not as a statement of its own."""
+    if isinstance(node, A.CommaExpressionNode):
+        return False
+    return field == "condition" or isinstance(
+        node, (A.ExpressionNode, A.AssignmentNode, A.VariableNode, A.ReturnNode)
+    )
+
+
 class InstanceWriter(ViewWriter):
     """Writes one function instance; ``names`` are the names the program uses."""
 
@@ -230,7 +239,7 @@ class InstanceWriter(ViewWriter):
                 elif isinstance(value, list) and any(
                     isinstance(item, A.ASTNode) for item in value
                 ):
-                    copies[id(value)] = self._children(value)
+                    copies[id(value)] = self._children(value, _reads_value(node, field))
                 else:
                     continue
             setattr(duplicate, field, copies[id(value)])
@@ -240,6 +249,10 @@ class InstanceWriter(ViewWriter):
         return duplicate
 
     def _child(self, node, field, value):
+        if _reads_value(node, field):
+            kept = self.stored_value(value)
+            if kept is not None:
+                return kept
         statements = self._statements(value)
         if statements is None:
             return self.node(value)
@@ -251,11 +264,15 @@ class InstanceWriter(ViewWriter):
             return None
         return A.BlockNode(statements)
 
-    def _children(self, values):
+    def _children(self, values, read=False):
         written = []
         for value in values:
             if not isinstance(value, A.ASTNode):
                 written.append(value)
+                continue
+            kept = self.stored_value(value) if read else None
+            if kept is not None:
+                written.append(kept)
                 continue
             statements = self._statements(value)
             if statements is None:

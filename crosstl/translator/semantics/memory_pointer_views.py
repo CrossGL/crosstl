@@ -362,6 +362,30 @@ class ViewWriter:
             return written
         return [_statement(w) for w in written]
 
+    def stored_value(self, node):
+        """The write of a view whose value ``node`` is used, or ``None`` for another node.
+
+        Only the write of a whole word keeps its value: a part is written as the word that holds it.
+        """
+        if isinstance(node, A.AssignmentNode):
+            target = node.target
+        elif isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS:
+            target = node.operand
+        else:
+            return None
+        place = self.viewed_place(target)
+        if place is None:
+            return None
+        leaf = None if place.members else self._leaf(place)
+        if leaf is None or not (
+            ViewWords.is_word(leaf) and leaf.shape.kind == self._kind(place)
+        ):
+            raise _PointerFormError(f"the value of a write of {place.root}")
+        word = self._word(place, leaf)
+        if isinstance(node, A.UnaryOpNode):
+            return A.UnaryOpNode(node.operator, word, node.is_postfix)
+        return A.AssignmentNode(word, self.node(node.value), node.operator)
+
     def _copied_union(self, place, value):
         """The block that writes the structure ``value`` of a view to ``place``, or ``None`` if a value can hold it.
 
