@@ -52,10 +52,18 @@ def _run(command, cwd):
 
 def test_hlsl_binds_structure_references_as_structured_buffers(tmp_path):
     hlsl = translate(tmp_path, GRAPHICS, "directx")
-    # The buffers are words, because Metal puts `index` after 16 bytes of `color` and HLSL after 12.
-    assert "StructuredBuffer<uint> params : register(t1);" in hlsl
-    assert "RWStructuredBuffer<uint> state : register(u1);" in hlsl
-    assert "state[((uint(0) * 24u) + 20u)] = uint(3u);" in hlsl
+    # Metal puts `index` after 16 bytes of `color` and HLSL after 12, so the buffers' element declares the padding.
+    layout = re.search(r"struct Params_layout \{(.*?)\};", hlsl, re.S).group(1)
+    assert [member.strip() for member in layout.split(";")[:-1]] == [
+        "float4x4 transform",
+        "float3 color",
+        "uint padding0",
+        "uint index",
+        "uint padding1[3]",
+    ]
+    assert "\nStructuredBuffer<Params_layout> params : register(t1);" in hlsl
+    assert "RWStructuredBuffer<Params_layout> state : register(u1);" in hlsl
+    assert "state[0].index = 3u;" in hlsl
     # The references used to be stage inputs: `const Params params` and `inout Params state`.
     assert "const Params params" not in hlsl and "inout Params" not in hlsl
     if shutil.which("dxc"):
