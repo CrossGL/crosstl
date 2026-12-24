@@ -10508,25 +10508,7 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
-            if (
-                func_name in {
-                    "texture",
-                    "textureLod",
-                    "textureGrad",
-                    "textureProj",
-                    "textureProjLod",
-                    "textureProjGrad",
-                    "textureOffset",
-                    "textureLodOffset",
-                    "textureGradOffset",
-                    "texelFetch",
-                    "texelFetchOffset",
-                    "textureGather",
-                    "textureGatherOffset",
-                    "textureGatherOffsets",
-                }
-                and args
-            ):
+            if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
             if str(func_name).startswith("textureCompare"):
                 return "float"
