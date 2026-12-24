@@ -1444,7 +1444,7 @@ class _Attempts:
             return True
         if needed.info.entry:
             _declare_globally(lowering, needed.info, needed.name)
-            self.read.clear()
+            self._forget(needed.info.function)
             return True
         passed, self.pass_buffers = self.pass_buffers, False
         return passed
