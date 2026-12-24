@@ -79,6 +79,7 @@ _SEPARATE_TO_COMBINED = {
     "textureCubeArray": "samplerCubeArray",
     "texture2DMS": "sampler2DMS",
     "texture2DMSArray": "sampler2DMSArray",
+    "textureBuffer": "samplerBuffer",
 }
 _SEPARATE_TO_COMBINED.update(
     {
