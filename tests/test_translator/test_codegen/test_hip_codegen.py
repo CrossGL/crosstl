@@ -4453,7 +4453,7 @@ class TestHipCodeGen:
         assert (
             "unsigned int mixed = min(static_cast<unsigned int>(y), 32u);" in hip_code
         )
-        assert "double wide = fmax(d, 2.0f);" in hip_code
+        assert "double wide = fmax(d, static_cast<double>(2.0f));" in hip_code
         assert "float narrow = fminf(f, 1.0f);" in hip_code
         # int64_t is long on LP64 Linux, so both operands are cast to one type.
         assert (
@@ -13938,9 +13938,9 @@ class TestHipCodeGen:
         assert "// Constant buffer: Params" in hip_code
         assert "__constant__ float4x4 mvp;" in hip_code
         assert "__constant__ float3 cameraPosition;" in hip_code
-        assert "__constant__ float time;" in hip_code
+        assert "__constant__ float global_time;" in hip_code
         assert "__constant__ int frameCount;" in hip_code
-        assert "float t = time;" in hip_code
+        assert "float t = global_time;" in hip_code
         assert "int f = frameCount;" in hip_code
         assert "struct Params" not in hip_code
         assert (
@@ -14013,8 +14013,8 @@ class TestHipCodeGen:
         hip_code = HipCodeGen().generate(ast)
 
         assert "// Constant buffer: Params" in hip_code
-        assert "float time;" in hip_code
-        assert "__constant__ float time;" in hip_code
+        assert "float global_time;" in hip_code
+        assert "__constant__ float global_time;" in hip_code
         assert "struct Params" not in hip_code
         assert (
             "// CrossGL resource metadata: name=Params kind=cbuffer set=0 "

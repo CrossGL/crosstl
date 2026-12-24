@@ -56,6 +56,16 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
     if callee is None or getattr(callee, "generic_params", None):
         return None
     parameters = getattr(callee, "parameters", getattr(callee, "params", [])) or []
+    composed = [
+        (
+            _composed_swizzle(codegen, argument)
+            if is_output_parameter(parameter)
+            else argument
+        )
+        for parameter, argument in zip(parameters, arguments)
+    ] + list(arguments[len(parameters) :])
+    changed = any(new is not old for new, old in zip(composed, arguments))
+    arguments = composed
     positions = _copied_positions(
         codegen, parameters, arguments, parameter_type, argument_type
     )
@@ -63,7 +73,7 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
         isinstance(_declared_type(parameters[position]), ArrayType)
         for position in positions
     ):
-        return None
+        return render(arguments) if changed else None
 
     saved_types = dict(codegen.variable_types)
     first = getattr(codegen, "_output_copy_index", 0)
@@ -90,6 +100,21 @@ def copied_output_call(codegen, name, arguments, render, parameter_type, argumen
     else:
         statements += [f"auto cgl_value = {call}", *write_back, "return cgl_value"]
     return f"[&]() {{ {' '.join(f'{statement};' for statement in statements)} }}()"
+
+
+def _composed_swizzle(codegen, argument):
+    """``v.z`` for the swizzle ``v.zw.x`` of a swizzle, which names the components of ``v`` itself."""
+    while isinstance(argument, MemberAccessNode):
+        _field, inner = _child(argument, "object_expr", "object")
+        outer_lanes = codegen.member_swizzle_components(argument)
+        lanes = codegen.member_swizzle_components(inner)
+        if not outer_lanes or not lanes or len(lanes) < 2:
+            break
+        _field, base = _child(inner, "object_expr", "object")
+        argument = MemberAccessNode(
+            base, "".join(lanes["xyzw".index(lane)] for lane in outer_lanes)
+        )
+    return argument
 
 
 def _declared_type(parameter):
