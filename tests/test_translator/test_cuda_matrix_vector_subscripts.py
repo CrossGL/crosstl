@@ -283,11 +283,11 @@ def test_constant_subscripts_past_the_end_are_refused(
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_matrix_column_out_argument_is_refused(tmp_path, backend):
-    with pytest.raises(
-        LoweringRefused, match="matrix column passed to an out/inout parameter"
-    ):
-        _translate(tmp_path, COLUMN_OUT_ARGUMENT, backend)
+def test_matrix_column_out_argument_is_copied(tmp_path, backend):
+    code = _translate(tmp_path, COLUMN_OUT_ARGUMENT, backend)
+    assert "(cgl_out_0" in code
+    assert re.search(r"\] = (cgl_out_0;|make_float3\(cgl_out_0\.x)", code)
+    _target_compile(tmp_path, code, backend)
 
 
 POINTER_BUFFERS = """

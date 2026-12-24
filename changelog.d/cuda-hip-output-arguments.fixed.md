@@ -1,0 +1,1 @@
+CUDA and HIP output copies `out` and `inout` arguments that a reference cannot bind to, such as matrix columns, swizzles and overlapping variables, into temporaries and back. Functions may return arrays, and `m *= n` and `v *= m` compile.
