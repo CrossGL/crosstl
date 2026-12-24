@@ -32,6 +32,7 @@ from ..host_threadgroup_memory import declare_host_threadgroup_memory
 from ..inout_sample_masks import separate_inout_sample_masks
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
+from ..metal_lane_functions import lower_metal_lane_functions
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
@@ -67,6 +68,7 @@ def run(program, report, entry_point=None) -> None:
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
+    lower_metal_lane_functions(program, report.target)
     lower_missing_wave_operations(program, report.target)
     if report.target == "wgsl":
         # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.

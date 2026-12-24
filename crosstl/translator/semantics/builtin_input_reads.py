@@ -527,6 +527,15 @@ def _passes(target, kind, builtin, helper_reads):
     return True
 
 
+def _declares_lane_input(entry):
+    """Whether a parameter of ``entry`` is the lane number or count, which WGSL allows once and under one name."""
+    return any(
+        attribute.name in {"gl_SubgroupInvocationID", "gl_SubgroupSize"}
+        for parameter in entry.parameters or []
+        for attribute in getattr(parameter, "attributes", None) or []
+    )
+
+
 def pass_builtin_inputs(program, target, entry_point=None) -> int:
     """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed.
 
@@ -549,8 +558,9 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
         if target == "wgsl" and kind in {"compute", "fragment", "pixel"}:
-            for helper in helpers:
-                if name_wave_lane_inputs(helper):
+            named = [entry] if _declares_lane_input(entry) else []
+            for function in [*named, *helpers]:
+                if name_wave_lane_inputs(function):
                     index.clear()
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
