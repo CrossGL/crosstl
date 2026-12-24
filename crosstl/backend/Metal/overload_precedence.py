@@ -1,8 +1,8 @@
-"""Prove that an exact-match constrained template outranks a non-template overload that needs a conversion.
+"""Rank an enabled constrained template and a visible non-template overload, where that can be proven.
 
 Constrained overload resolution refuses a call when another declaration of the callee is visible, because it
-does not rank the two. One case can be ranked without the full rules ([over.match.best]/2.1,
-[over.ics.rank]/3.2):
+does not rank the two. Two cases can be ranked without the full rules. The template is the better function
+([over.match.best]/2.1, [over.ics.rank]/3.2) when:
 
 * every parameter of the enabled template candidate is taken by value and, after substitution, has exactly the
   type of its argument, so each implicit conversion sequence is the identity, which no other sequence beats;
@@ -11,14 +11,20 @@ does not rank the two. One case can be ranked without the full rules ([over.matc
 
 Then the template candidate is the better function, whatever the competitor's other parameters are. The
 non-template tie-breaker ([over.match.best]/2.4) applies only when no argument tells the two apart, which the
-second condition rules out. Other shapes stay unproven, so the call is still refused.
+second condition rules out.
+
+The non-template function is the better one when it takes every argument by value as its own type. No conversion
+sequence of the template betters the identity, so the template ties on every argument or is worse on one, and a tie
+goes to the non-template function. This holds whatever the template's parameters are.
+
+Other shapes stay unproven, so the call is still refused.
 """
 
 from __future__ import annotations
 
 from typing import Sequence
 
-__all__ = ["exact_template_outranks"]
+__all__ = ["exact_declaration_outranks", "exact_template_outranks"]
 
 # Spellings of one type. Equal entries must be the same type; a pair that is
 # merged here wrongly can only make the proof fail.
@@ -111,3 +117,20 @@ def exact_template_outranks(
         if competitor is not None and competitor != argument:
             return True
     return False
+
+
+def exact_declaration_outranks(
+    preprocessor,
+    argument_types: Sequence[str | None],
+    competitor_parameters: Sequence[str],
+) -> bool:
+    """Whether the non-template declaration takes every argument by value as its own type."""
+    if len(competitor_parameters) < len(argument_types):
+        return False
+    for parameter, argument_type in zip(competitor_parameters, argument_types):
+        argument = _builtin_value_type(preprocessor, argument_type)
+        if argument is None or argument != _parameter_value_type(
+            preprocessor, parameter
+        ):
+            return False
+    return True

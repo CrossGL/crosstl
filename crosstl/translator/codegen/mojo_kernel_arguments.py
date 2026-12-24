@@ -211,6 +211,7 @@ class MojoKernelArgumentMixin:
     def reset_mojo_kernel_arguments(self, ast=None):
         self.mojo_module_kernel_arguments = {}
         self.mojo_stage_kernel_arguments = {}
+        self.mojo_module_constant_names = set()
         self.reset_mojo_buffer_objects(ast)
 
     def mojo_kernel_argument_type(self, node, variable_type):
@@ -376,6 +377,7 @@ class MojoKernelArgumentMixin:
     def generate_module_constant_declaration(self, node, variable_type):
         """A compile-time ``comptime`` value for a constant declared outside a function."""
         self.register_variable_type(node.name, variable_type)
+        self.mojo_module_constant_names.add(node.name)
         context = f"global declaration {node.name}"
         self.validate_expression_target_shape(
             node.initial_value, variable_type, context

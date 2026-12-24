@@ -14,6 +14,7 @@ never changes the text of a source that spells each specialization one way.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 __all__ = ["canonical_scalar_type_spelling"]
 
@@ -55,6 +56,7 @@ _ALIAS_PATTERN = re.compile(
 )
 
 
+@lru_cache(maxsize=8192)
 def canonical_scalar_type_spelling(type_text: str) -> str:
     """``type_text`` with each built-in scalar alias spelled canonically (``device uint32_t*`` -> ``device uint*``)."""
     if not isinstance(type_text, str) or not type_text:

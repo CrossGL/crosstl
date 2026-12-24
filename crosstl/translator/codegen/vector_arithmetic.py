@@ -1049,7 +1049,7 @@ class VectorArithmeticMixin:
 
     def lower_vector_unary_operation(self, operand_node, operand_expr, operator):
         """Lower vector unary arithmetic into a helper call when required."""
-        if operator not in {"-", "!", "not"}:
+        if operator not in {"-", "~", "!", "not"}:
             return None
 
         operand_type = self.expression_result_type(operand_node)
@@ -1057,10 +1057,8 @@ class VectorArithmeticMixin:
         if vector_info is None:
             return None
 
-        helper_name = (
-            self.require_vector_logical_not_helper(vector_info)
-            if operator in {"!", "not"}
-            else self.require_vector_negation_helper(vector_info)
+        helper_name = self.require_vector_unary_helper(
+            vector_info, "!" if operator == "not" else operator
         )
         if helper_name is None:
             return None
@@ -1925,40 +1923,25 @@ class VectorArithmeticMixin:
             return vector_info["component_type"] in {"float", "double", "half"}
         return self.scalar_component_type(vtype) in {"float", "double", "half"}
 
-    def require_vector_negation_helper(self, vector_info):
-        """Register and return a helper function for vector unary negation."""
-        if vector_info["component_type"] in {"bool", "uint", "u64"}:
+    def require_vector_unary_helper(self, vector_info, operator):
+        """Register and return a helper that applies ``-``, ``~`` or, to a bool vector, ``!`` to each component.
+
+        CUDA's vector types are plain structures without operators.
+        """
+        component_type = vector_info["component_type"]
+        if (component_type == "bool") != (operator == "!") or (
+            operator == "~" and component_type in {"float", "double", "half"}
+        ):
             return None
 
         vector_type = vector_info["type"]
-        helper_name = f"cgl_{vector_type}_neg"
+        name = {"-": "neg", "~": "complement", "!": "not"}[operator]
+        helper_name = f"cgl_{vector_type}_{name}"
         if helper_name in self.helper_functions:
             return helper_name
 
         components = [
-            f"(-value.{component})" for component in vector_info["components"]
-        ]
-        helper = (
-            f"__device__ inline {vector_type} {helper_name}({vector_type} value)\n"
-            "{\n"
-            f"    return {vector_info['constructor']}({', '.join(components)});\n"
-            "}"
-        )
-        self.helper_functions[helper_name] = helper
-        return helper_name
-
-    def require_vector_logical_not_helper(self, vector_info):
-        """Register and return a helper function for bool-vector logical not."""
-        if vector_info["component_type"] != "bool":
-            return None
-
-        vector_type = vector_info["type"]
-        helper_name = f"cgl_{vector_type}_not"
-        if helper_name in self.helper_functions:
-            return helper_name
-
-        components = [
-            f"(!value.{component})" for component in vector_info["components"]
+            f"({operator}value.{component})" for component in vector_info["components"]
         ]
         helper = (
             f"__device__ inline {vector_type} {helper_name}({vector_type} value)\n"

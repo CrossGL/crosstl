@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .. import ast as A
+from ..semantics.double_literals import type_double_literals
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
 from .opencl_builtins import convert, helper_definition, needs_subgroups
 from .opencl_expressions import OpenCLExpressionMixin, Symbol, call_name
@@ -157,6 +158,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         Each compute stage is one ``__kernel`` of the program. A program without a compute stage is a library of
         functions, which OpenCL C compiles as it is (``clCompileProgram`` needs no kernel).
         """
+        type_double_literals(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(
