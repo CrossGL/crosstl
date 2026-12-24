@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -254,3 +255,16 @@ def test_report_mode_lists_every_drifted_pin_after_the_session(tmp_path, workers
     assert {record["actual"] for record in lines} == {"a" * 64}
     assert "4 passed" in completed.stdout
     assert "MLX generated-artifact pin drift: 4 pins" in summary.read_text()
+
+
+def test_generated_digests_are_only_pinned_through_the_pin_checks():
+    """A bare ``assert digest == X_GENERATED_SHA256`` fails in report mode too."""
+    bare = []
+    for path in sorted(Path(__file__).parent.rglob("test_*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Assert):
+                continue
+            names = (n.id for n in ast.walk(node.test) if isinstance(n, ast.Name))
+            if any(name.endswith("_GENERATED_SHA256") for name in names):
+                bare.append(f"{path.name}:{node.lineno}")
+    assert bare == [], "use check_generated_artifact or check_pin"
