@@ -19,8 +19,8 @@ from ..common_ast import (
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
 from .aggregate_cast_import import HLSLAggregateCastMixin
-from .converted_out_arguments import HLSLConvertedOutArgumentMixin
 from .compute_quad_groups import compute_quad_group_layout
+from .converted_out_arguments import HLSLConvertedOutArgumentMixin
 from .crossgl_codegen.call_expressions import CallExpressionMixin
 from .crossgl_codegen.control_flow import ControlFlowMixin
 from .crossgl_codegen.function_statements import FunctionStatementMixin
