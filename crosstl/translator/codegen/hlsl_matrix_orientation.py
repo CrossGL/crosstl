@@ -23,12 +23,28 @@ from ..ast import ArrayAccessNode, MemberAccessNode
 from ..matrix_shape import crossgl_matrix_shape
 from .hlsl_matrix_column_writes import hlsl_column_write
 
-__all__ = ["HLSLMatrixOrientation"]
+__all__ = ["HLSLMatrixOrientation", "is_integer_matrix_name"]
 
 _SIMPLE_OPERAND = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\[\]]*\]))*"
     r"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFhHlLuU]*"
 )
+
+# CrossGL spells integer and boolean matrices ``intRxC``, rows first, and still fills and indexes them by columns.
+_INTEGER_MATRIX = re.compile(r"(int|uint|bool)([234])x([234])")
+
+
+def is_integer_matrix_name(name):
+    """Whether ``name`` is CrossGL's spelling of an integer or boolean matrix."""
+    return _INTEGER_MATRIX.fullmatch(str(name or "")) is not None
+
+
+def _constructed_shape(spelling):
+    """``(scalar, columns, rows)`` of a CrossGL matrix constructor, or ``None``."""
+    integer = _INTEGER_MATRIX.fullmatch(str(spelling or "").strip())
+    if integer is not None:
+        return integer[1], int(integer[3]), int(integer[2])
+    return crossgl_matrix_shape(spelling)
 
 
 def _array(node):
@@ -257,7 +273,7 @@ class HLSLMatrixOrientation:
         half = spelling.startswith("f16mat") and getattr(
             self.generator, "has_half_matrices", False
         )
-        shape = crossgl_matrix_shape(spelling[3:] if half else spelling)
+        shape = _constructed_shape(spelling[3:] if half else spelling)
         if shape is None or not args:
             return None
         scalar_kind, columns, rows = shape

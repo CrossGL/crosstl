@@ -501,12 +501,24 @@ class DirectXWaveIntrinsicMixin:
             return matrix_shape[0]
         return None
 
-    def hlsl_wave_result_context_matches(self, actual_type, expected_type):
+    def hlsl_wave_result_context_matches(self, operation, actual_type, expected_type):
+        if (
+            operation in self.HLSL_WAVE_VALUE_RESULT_INTRINSICS
+            and self.map_type(actual_type) != "bool"
+            and self.is_scalar_value_type(self.map_type(actual_type))
+            and self.is_vector_value_type(self.map_type(expected_type))
+            and self.hlsl_result_component_type(expected_type) != "bool"
+        ):
+            # HLSL gives a scalar to every component of a vector.
+            return True
         if not self.hlsl_value_shape_matches(actual_type, expected_type):
             return False
 
         actual_component = self.hlsl_result_component_type(actual_type)
         expected_component = self.hlsl_result_component_type(expected_type)
+        if self.map_type(actual_type) == "bool" and expected_component is not None:
+            # HLSL converts the result of a vote to 0 or 1.
+            return True
         if actual_component == "bool" or expected_component == "bool":
             return actual_component == expected_component
         return True
@@ -550,7 +562,7 @@ class DirectXWaveIntrinsicMixin:
         actual_type = self.hlsl_wave_intrinsic_return_type(operation, args)
         if not actual_type:
             return
-        if self.hlsl_wave_result_context_matches(actual_type, expected_type):
+        if self.hlsl_wave_result_context_matches(operation, actual_type, expected_type):
             return
         if self.hlsl_wave_shuffle_bool_conversion(operation, args):
             return

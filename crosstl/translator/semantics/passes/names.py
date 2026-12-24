@@ -11,6 +11,7 @@ from ..block_parameters import specialize_block_parameters
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
+from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
 from ..leading_type_arguments import name_leading_type_arguments
@@ -49,11 +50,12 @@ def run(program, report, entry_point=None) -> None:
     refuse_work_graph_nodes(program, report.target)
     check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
-    # These three passes only read the program, so they share one computation of its unreachable functions.
+    # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         refuse_undeclared_types(program, report.target, entry_point)
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
+        resolve_external_functions(program, report.target, entry_point)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
     lower_void_casts(program, report.target)

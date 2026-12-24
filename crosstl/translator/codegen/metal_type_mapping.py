@@ -114,7 +114,6 @@ class MetalTypeMappingMixin:
 
         if self.is_metal_ray_query_type_name(vtype_str):
             self.require_metal_ray_query_runtime()
-            self.refuse_metal_ray_query()
             return "CglRayQuery"
 
         standard_array = self.split_metal_array_resource_type(vtype_str)
