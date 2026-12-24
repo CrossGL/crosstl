@@ -164,17 +164,7 @@ class MojoVectorOpMixin:
             code += f"    def __mul__(self, other: {name}) -> {name}:\n"
             code += f"        return {name}({matrix_args})\n\n"
 
-            transpose_args = []
-            zero = self.matrix_zero_literal(dtype)
-            for column in range(columns):
-                components = [f"m.c{row}[{column}]" for row in range(rows)]
-                if rows == 3:
-                    components.append(zero)
-                transpose_args.append(f"{column_type}({', '.join(components)})")
-            code += f"def transpose(m: {name}) -> {name}:\n"
-            code += f"    return {name}({', '.join(transpose_args)})\n\n"
-            code += f"def inverse(m: {name}) -> {name}:\n"
-            code += "    return m\n\n"
+        code += self.generate_matrix_methods(key)
         return code + "\n"
 
     def generate_matrix_constructor_helper(self, helper):

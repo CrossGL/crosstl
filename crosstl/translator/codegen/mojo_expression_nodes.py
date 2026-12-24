@@ -75,6 +75,9 @@ class MojoExpressionNodeMixin:
         target_context,
     ):
         """Render a binary operator."""
+        matrix_binary = self.generate_matrix_binary_op(expr)
+        if matrix_binary is not None:
+            return matrix_binary
         comparison = self.generate_vector_comparison(expr)
         if comparison is not None:
             return comparison
