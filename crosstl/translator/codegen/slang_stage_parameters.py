@@ -698,9 +698,11 @@ class SlangStageParametersMixin:
         return candidates
 
     def slang_stage_intrinsic_builtin_candidates(self, shader_stage):
-        if shader_stage == "compute":
+        if shader_stage in ("compute", None):
             # Slang has no SV_ system value for the dispatch size; it exposes
             # the number of workgroups through the WorkgroupCount() intrinsic.
+            # Both intrinsics are callable from a helper function (stage None):
+            # slangc reads them for each compute entry point that calls it.
             return {
                 "gl_NumWorkGroups": ("uvec3", "WorkgroupCount()"),
                 # Slang declares no gl_WorkGroupSize; WorkgroupSize() is the entry's numthreads as an int3.
