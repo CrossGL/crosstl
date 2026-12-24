@@ -204,8 +204,44 @@ class ViewWriter:
         except _ViewError as error:
             raise _PointerFormError(str(error)) from error
 
+    def _which(self, place):
+        """The number of the memory that ``place`` is in."""
+        return self.integer(place.which)
+
+    def _kinds(self, place):
+        """``[(memory, number, word kind)]`` of the memories ``place`` may be in, for a helper to choose from."""
+        lowering = self.lowering
+        return [
+            (
+                name,
+                lowering.number(name).value,
+                lowering.word_kind(name, lowering.globals[name]),
+            )
+            for name in place.members
+            if name is not None
+        ]
+
+    def _choosing_helper(self, action, place, shape):
+        try:
+            return self.lowering.views.choosing_helper(
+                action, place.root, self._kinds(place), shape
+            )
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+
+    def points_somewhere(self, place):
+        """Whether the pointer ``place`` is not null."""
+        if None not in place.members:
+            return A.LiteralNode(True, A.PrimitiveType("bool"))
+        return A.BinaryOpNode(self._which(place), "!=", _int(0))
+
     def load(self, place):
         """The value at ``place``."""
+        if place.members:
+            leaf = self._leaf(place)
+            name = self._choosing_helper("load", place, leaf.shape)
+            value = call(name, [self._which(place), self._address(leaf)])
+            return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
         return self._loaded(place, self._leaf(place), self._kind(place))
 
     def _loaded(self, place, leaf, kind):
@@ -233,8 +269,11 @@ class ViewWriter:
         place = self.viewed_place(target)
         if place is None:
             return None
-        leaf, kind = self._leaf(place), self._kind(place)
         value = _int(1) if value is None else self.node(value)
+        if place.members:
+            written = self._stored_in_one(place, target, operator, value)
+            return [_statement(w) for w in written] if statement else written
+        leaf, kind = self._leaf(place), self._kind(place)
         if ViewWords.is_word(leaf) and leaf.shape.kind == kind:
             word = self._word(place, leaf)
             written = [A.AssignmentNode(word, value, f"{operator}=")]
@@ -251,6 +290,22 @@ class ViewWriter:
         if not statement:
             return written
         return [_statement(w) for w in written]
+
+    def _stored_in_one(self, place, target, operator, value):
+        """The statements that write ``value`` to ``place``, which may be in one of several memories."""
+        leaf = self._leaf(place)
+        if leaf.swizzle or operator and not is_pure(target):
+            raise _PointerFormError(place.root)
+        for name in place.members:
+            memory = self.lowering.globals.get(name)
+            if isinstance(memory, Buffer) and not memory.spelling.startswith("RW"):
+                raise _PointerFormError(name)
+        if operator:
+            value = A.BinaryOpNode(self.load(place), operator, value)
+        if leaf.shape.form not in ("struct", "array", "matrix"):
+            value = call(spelling(leaf.shape), [value])
+        name = self._choosing_helper("store", place, leaf.shape)
+        return [call(name, [self._which(place), self._address(leaf), value])]
 
     def _pinned(self, leaf):
         """``leaf`` at an address a new local holds, and the statement that declares it."""
@@ -297,18 +352,21 @@ class ViewWriter:
 
     def compared(self, operator, left, right):
         """The comparison or difference of two pointers into one view."""
-        if len(left.indices) != 2 or len(right.indices) != 2:
+        if len(left.path) != 3 or len(right.path) != 3:
             raise _PointerFormError("a comparison of pointers inside an element")
         stride = self.lowering.views.stride(
             self.lowering.views.shape(left.path[0][1].type)
         )
         sides = [
-            (*place.indices[0], ("+", Scaled(place.indices[1], stride)))
+            (*place.path[1][1], ("+", Scaled(place.path[2][1], stride)))
             for place in (left, right)
         ]
         compared = A.BinaryOpNode(
             *[self.integer(sides[0]), operator, self.integer(sides[1])]
         )
+        if left.members and operator in ("==", "!="):
+            same = A.BinaryOpNode(self._which(left), operator, self._which(right))
+            return A.BinaryOpNode(same, "&&" if operator == "==" else "||", compared)
         if operator != "-":
             return compared
         return A.BinaryOpNode(compared, "/", _int(stride))
@@ -336,6 +394,8 @@ class ViewWriter:
         place = self.lowering.pointer(self.instance, memory)
         if place is None or not place.viewed or not isinstance(place.type, A.TypeNode):
             return None
+        if place.members:
+            raise _PointerFormError("length")
         declared = self._memory(place)
         self._kind(place)
         if not isinstance(declared, Buffer):
@@ -360,6 +420,8 @@ class ViewWriter:
             place = self.lowering.pointer(self.instance, node.arguments[0])
             if place is None or not place.viewed:
                 return None
+        if place.members:
+            raise _PointerFormError(name)
         leaf, kind = self._leaf(place), self._kind(place)
         if not ViewWords.is_word(leaf):
             raise _PointerFormError(name)

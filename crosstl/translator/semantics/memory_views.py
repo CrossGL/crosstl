@@ -174,6 +174,7 @@ class ViewWords:
         self.shapes = _ViewShapes(program, "metal" if rules == "cuda" else rules)
         self.helpers = {}  # (root, "load" or "store", type) -> (name, text).
         self.names = set()
+        self.owners = {}  # The name of several memories -> one of them.
 
     # Layout -------------------------------------------------------------------------------------------------------
 
@@ -311,10 +312,42 @@ class ViewWords:
             self.helpers[key] = (name, write(name, root, kind, shape))
         return self.helpers[key][0]
 
+    def choosing_helper(self, action, root, memories, shape):
+        """The name of the function that loads or stores ``shape`` in one of ``memories``, told by its number."""
+        text = spelling(shape)
+        key = (root, action, text)
+        if key not in self.helpers:
+            self.owners[root] = memories[0][0]
+            loads = action == "load"
+            calls = []
+            for memory, number, kind in memories:
+                called = self.helper(action, memory, kind, shape)
+                access = f"return {called}(at);" if loads else f"{called}(at, value);"
+                calls.append((number, access))
+            # A null pointer is not followed, so the last memory needs no test of its own.
+            *tested, (_number, last) = calls
+            lines = [
+                f"if (memory == {number}) {{ {access}{'' if loads else ' return;'} }}"
+                for number, access in tested
+            ]
+            name, suffix = f"cgl_{action}_{text}_{root}", 1
+            base = name
+            while name in self.names:
+                name, suffix = f"{base}_{suffix}", suffix + 1
+            self.names.add(name)
+            result = f"{text} {name}(int memory, uint at)"
+            if not loads:
+                result = f"void {name}(int memory, uint at, {text} value)"
+            self.helpers[key] = (
+                name,
+                f"{result} {{ {' '.join(lines)} {last} }}",
+            )
+        return self.helpers[key][0]
+
     def functions(self):
         """The parsed helper functions, each with the root it reads."""
         return [
-            (key[0], _parse_helpers([text])[0])
+            (self.owners.get(key[0], key[0]), _parse_helpers([text])[0])
             for key, (_name, text) in self.helpers.items()
         ]
 

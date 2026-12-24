@@ -1,0 +1,3 @@
+SPIR-V, WGSL and Slang output accept a pointer that may point into one of several buffers or be null, as in
+`p = flag ? src0 : src1 + n` and `mask = flag ? src : nullptr`. The pointer becomes the number of the buffer and an
+index, and each access chooses the buffer by its number. They refused such kernels.

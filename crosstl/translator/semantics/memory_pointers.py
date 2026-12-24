@@ -59,6 +59,8 @@ from .memory_places import (
     TypeTable,
     View,
     _NeedsGlobal,
+    _OneOfSeveral,
+    is_null_pointer,
     is_zero_literal,
     literal_int,
     memory_parameter_kind,
@@ -77,7 +79,7 @@ from .memory_views import (
     packs_vectors,
     word_kind,
 )
-from .rewrite import child_slots, get_child, set_child
+from .rewrite import child_slots, get_child, is_pure, set_child
 from .structured_layouts import _substitute
 
 __all__ = ["TARGETS", "lower_memory_pointers"]
@@ -142,7 +144,13 @@ class Instance:
 
     @property
     def roots(self):
-        return {place.root for place in self.places.values() if place.space == "global"}
+        return {
+            name
+            for place in self.places.values()
+            if place.space == "global"
+            for name in _members(place)
+            if name is not None
+        }
 
 
 def _stages(program):
@@ -168,6 +176,7 @@ class PointerLowering:
         words=(),
         views=("metal", False),
         blocks=(),
+        several=None,
     ):
         self.program, self.target = program, target
         self.viewed = (
@@ -176,6 +185,9 @@ class PointerLowering:
         self.as_words = words  # The names of the ones declared as ``uint``.
         self.views = ViewWords(program, *views, blocks)
         self.pass_buffers = pass_buffers
+        self.several = several or {}  # Pointer variable -> the memories it points into.
+        self.groups = {}  # The name of several memories -> their names.
+        self.numbers = {}  # Memory -> the number that tells it from the others.
         self.types = TypeTable(program)
         self.globals = self._module_storage()
         structured = target not in _PASSES_BUFFERS or bool(viewed)
@@ -265,7 +277,8 @@ class PointerLowering:
             space = "global" if binding.kind == "global" else "local"
             if binding.kind == "shared":
                 value_type = instance.info.pointers[name]
-            place = Place(binding.root, space, binding.shape, value_type, True)
+            members = self.groups.get(binding.root, ()) if space == "global" else ()
+            place = Place(binding.root, space, binding.shape, value_type, True, members)
         else:
             space = "entry" if binding.kind == "buffer" else "local"
             element = self.types.element(value_type)
@@ -294,7 +307,7 @@ class PointerLowering:
                     if id(value) in places:
                         continue
                     try:
-                        place = self.pointer(instance, value)
+                        place = self.defined(instance, name, value)
                     except _Unsettled:
                         continue
                     self._define(instance, name, place)
@@ -303,6 +316,8 @@ class PointerLowering:
         for name, values in definitions.items():
             for value in values:
                 if id(value) not in places:
+                    raise _Unlowerable(name)
+                if places[id(value)].members != instance.places[name].members:
                     raise _Unlowerable(name)
                 self._note_indices(instance.places[name], places[id(value)])
         for name in info.pointers:
@@ -323,7 +338,59 @@ class PointerLowering:
         if known is None:
             instance.places[name] = self._with_slots(instance, name, place)
         elif not known.same_memory(place):
+            if name in instance.bindings:
+                raise _Unlowerable(name)
+            self._point_at_several(instance, name, [*_members(known), *_members(place)])
+
+    def _point_at_several(self, instance, name, members):
+        """Start over with the pointer ``name`` pointing into any of ``members``."""
+        key = (id(instance.info.function), name)
+        known = self.several.get(key, ())
+        if self.target not in _VIEW_TARGETS or set(members) <= set(known):
             raise _Unlowerable(name)
+        raise _OneOfSeveral(instance.info.function, name, {*known, *members})
+
+    def defined(self, instance, name, value):
+        """The place the value ``value`` of the pointer variable ``name`` points at."""
+        known = instance.places.get(name)
+        if is_null_pointer(value):
+            if known is None:
+                raise _Unsettled(name)
+            if None not in known.members:
+                self._point_at_several(instance, name, [*_members(known), None])
+            return self._null(known)
+        place = self.pointer(instance, value)
+        members = self.several.get((id(instance.info.function), name))
+        if members is None or place is None:
+            return place
+        return self._one_of(instance, place, members)
+
+    def _null(self, place):
+        """The null pointer among the pointers to ``place``'s memories."""
+        return place.with_indices([_ZERO for _ in place.indices])
+
+    def _one_of(self, instance, place, members):
+        """``place`` as a pointer that may point into any of ``members``."""
+        if place.space == "local" or place.type is None:
+            raise _Unlowerable("a pointer into a local variable or another memory")
+        if place.space == "entry":
+            raise _NeedsGlobal(instance.info, place.root)
+        if not place.viewed:
+            raise _NeedsView(self._memory_key(instance, place))
+        if len(place.path) != 3:
+            place = self._view_from(place, place.type)
+        members = tuple(sorted(members, key=lambda name: (name is None, name)))
+        root = "_or_".join(name or "null" for name in members)
+        self.groups[root] = members
+        which = place.which
+        if not place.members:
+            which = (("+", self.number(place.root)),)
+        return replace(place, root=root, members=members, which=which, derived=True)
+
+    def number(self, root):
+        """The literal that stands for the memory ``root``."""
+        value = self.numbers.setdefault(root, len(self.numbers) + 1)
+        return A.LiteralNode(value, A.PrimitiveType("int"))
 
     def _note_indices(self, variable, place):
         for mine, given in zip(variable.indices, place.indices):
@@ -349,6 +416,9 @@ class PointerLowering:
             return term not in self.nonzero
         if isinstance(term, Scaled):
             return all(self.is_zero(inner) for _, inner in term.terms)
+        if isinstance(term, Choice):
+            sides = (*term.when_true, *term.when_false)
+            return is_pure(term.condition) and all(self.is_zero(t) for _, t in sides)
         return is_zero_literal(term)
 
     # Calls --------------------------------------------------------------------------------------------------------
@@ -652,6 +722,10 @@ class PointerLowering:
             if place.derived and place.space == "local":
                 raise _Unlowerable("a view of an inout parameter")
             raise _NeedsView(self._memory_key(instance, place))
+        return self._view_from(place, pointee)
+
+    def _view_from(self, place, pointee):
+        """The pointer to ``pointee`` that starts at the viewed ``place``."""
         if place.path[-1][0] == INDEX and len(place.path) == 3:
             stride = self.views.stride(self.views.shape(place.path[0][1].type))
             (_, start), (_, index) = place.path[1:]
@@ -737,18 +811,38 @@ class PointerLowering:
         return pointer.advanced(((sign, step),))
 
     def _choice(self, instance, node):
-        sides = [self.pointer(instance, e) for e in (node.true_expr, node.false_expr)]
+        values = (node.true_expr, node.false_expr)
+        sides = [
+            None if is_null_pointer(e) else self.pointer(instance, e) for e in values
+        ]
+        null = [is_null_pointer(e) for e in values]
+        if any(null) and any(sides) and self.target in _VIEW_TARGETS:
+            index = null.index(False)
+            given = self._one_of(
+                instance, sides[index], {*_members(sides[index]), None}
+            )
+            sides[index], sides[1 - index] = given, self._null(given)
         if None in sides:
             return None
         first, second = sides
         if not first.same_memory(second):
-            raise _Unlowerable("a conditional pointer into two memories")
+            if self.target not in _VIEW_TARGETS:
+                raise _Unlowerable("a conditional pointer into two memories")
+            members = {*_members(first), *_members(second)}
+            first, second = (self._one_of(instance, s, members) for s in sides)
+            if not first.same_memory(second):
+                raise _Unlowerable("a conditional pointer into two memories")
         return first.with_indices(
             [
                 (("+", Choice(node.condition, mine, theirs)),)
                 for mine, theirs in zip(first.indices, second.indices)
             ]
         )
+
+
+def _members(place):
+    """The names of the memories ``place`` may be in, ``None`` for the null pointer."""
+    return place.members or (place.root,)
 
 
 def _reads_a_sum(node):
@@ -1092,11 +1186,12 @@ def lowered_program(work, target, source, blocks=frozenset()):
     _point_references(work)
     _point_moved_buffers(work)
     pass_buffers = target in _PASSES_BUFFERS
+    several = {}
     viewed, words = {(None, name) for name in blocks}, set(blocks)
     views = layout_rules(source), packs_vectors(source)
     while True:
         lowering = PointerLowering(
-            work, target, pass_buffers, viewed, words, views, blocks
+            work, target, pass_buffers, viewed, words, views, blocks, several
         )
         try:
             lowering.build()
@@ -1107,6 +1202,8 @@ def lowered_program(work, target, source, blocks=frozenset()):
             if needed.key in viewed:
                 return None
             viewed.add(needed.key)
+        except _OneOfSeveral as needed:
+            several[needed.key] = needed.members
         except _WordsNeeded as needed:
             if needed.root in words:
                 return None

@@ -34,6 +34,7 @@ __all__ = [
     "TypeTable",
     "View",
     "array_elements",
+    "is_null_pointer",
     "is_zero_literal",
     "literal_int",
     "memory_parameter_kind",
@@ -86,6 +87,14 @@ class _NeedsGlobal(Exception):
         self.info, self.name = info, name
 
 
+class _OneOfSeveral(Exception):
+    """The pointer variable ``name`` of ``function`` points into any of the memories ``members``."""
+
+    def __init__(self, function, name, members):
+        super().__init__(name)
+        self.key, self.members = (id(function), name), members
+
+
 class Scaled(NamedTuple):
     """``factor`` times the sum of ``terms``: the bytes that many elements take."""
 
@@ -132,6 +141,9 @@ class Place:
     Memory that a pointer to another type reaches (:mod:`.memory_views`) has the path ``(VIEW, view)``, the index of
     the byte the view starts at, the index of its element, and the path inside the element. ``derived`` says that a
     pointer variable or a lowered parameter led there.
+
+    A pointer that may point into several memories has the names of them as ``members`` (``None`` stands for a null
+    pointer), ``root`` names them together, and ``which`` is the index that tells the memory, 0 for none.
     """
 
     root: str
@@ -139,6 +151,8 @@ class Place:
     path: tuple = ()
     type: object = None
     derived: bool = False
+    members: tuple = ()
+    which: tuple = ()
 
     @property
     def shape(self):
@@ -146,7 +160,8 @@ class Place:
 
     @property
     def indices(self):
-        return [value for kind, value in self.path if kind == INDEX]
+        inner = [value for kind, value in self.path if kind == INDEX]
+        return [self.which, *inner] if self.members else inner
 
     @property
     def viewed(self):
@@ -154,8 +169,9 @@ class Place:
 
     def with_indices(self, indices):
         remaining = iter(indices)
+        which = next(remaining) if self.members else ()
         path = tuple((k, next(remaining) if k == INDEX else v) for k, v in self.path)
-        return replace(self, path=path, derived=True)
+        return replace(self, path=path, derived=True, which=which)
 
     def extended(self, kind, value, value_type):
         return replace(self, path=(*self.path, (kind, value)), type=value_type)
@@ -173,6 +189,15 @@ class Place:
             other.space,
             other.shape,
         )
+
+
+def is_null_pointer(node):
+    """Whether ``node``, a value of pointer type, is ``nullptr``, ``NULL`` or ``0``."""
+    if isinstance(node, A.PointerReinterpretNode):
+        return is_null_pointer(node.expression)
+    if isinstance(node, A.LiteralNode):
+        return type(node.value) is int and node.value == 0
+    return isinstance(node, A.IdentifierNode) and node.name in ("nullptr", "NULL")
 
 
 def literal_int(node):

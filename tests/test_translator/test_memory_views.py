@@ -273,9 +273,8 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
 @pytest.mark.parametrize(
     "body",
     [
-        # A view of one of two buffers.
-        "uint16_t* p = (uint16_t*)words; p = (uint16_t*)other; outp[0] = uint(p[1]);",
-        "outp[0] = second(outp[1] > 1u ? (uint16_t*)words : (uint16_t*)other);",
+        # Atomics on one of two buffers.
+        "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
         # Parts of the words of a local array.
         "uint local[4]; uint16_t* p = (uint16_t*)local; outp[0] = uint(p[1]);",
     ],
@@ -399,15 +398,79 @@ def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
 @pytest.mark.parametrize(
     "body",
     (
-        "p[0] = a; p[1] = b; out[0] = p[0][0] + p[1][0];",
         "p[0] = a; p[1] = a; device const float* q = p[0]++; out[0] = *q;",
+        "float x[2] = {1.0, 2.0}; p[0] = a; p[1] = x; out[0] = *p[i & 1];",
     ),
 )
 def test_untraced_arrays_of_pointers_are_refused(tmp_path, target, body):
     source = (
         "#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device float* out [[buffer(0)]], "
-        "device const float* a [[buffer(1)]], device const float* b [[buffer(2)]]) {"
+        "device const float* a [[buffer(1)]], uint i [[thread_position_in_grid]]) {"
         f" device const float* p[2]; {body} }}\n"
     )
     with pytest.raises(ValueError):
         _translate(tmp_path, source, target)
+
+
+POINTER_CHOICES = """#include <metal_stdlib>
+using namespace metal;
+float at(device const float* p, int i) { return p[i]; }
+kernel void k(device float* out [[buffer(0)]], device const char* a [[buffer(1)]],
+              device const char* b [[buffer(2)]], device float* other [[buffer(3)]],
+              device const int* flags [[buffer(4)]]) {
+    device const float* p = flags[0] ? (device const float*)a : (device const float*)b + 1;
+    device const float* m = flags[1] ? (device const float*)(b + 4) : nullptr;
+    device const float* none = flags[0] ? nullptr : p;
+    device const float* x;
+    if (flags[2] > 2) { x = (device const float*)(a + 8); } else { x = (device const float*)b; }
+    device float* w = flags[0] ? other : out + 4;
+    out[0] = p[1] + at(p, 2) + at(x, 0);
+    out[1] = (m ? m[1] : 0.5) + (none == nullptr ? 100.0 : *none);
+    if (!m) { out[2] = -1.0; }
+    if (m != nullptr) { out[2] = *m; }
+    w[1] = 5.0;
+    w[1] += 2.0;
+    p = flags[1] ? x : p;
+    p++;
+    out[3] = *p;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("flags", ((1, 0, 3), (0, 1, 1)))
+def test_a_pointer_into_one_of_several_buffers(tmp_path, target, flags):
+    def words(*values):
+        packed = struct.pack(f"<{len(values)}f", *values)
+        return list(struct.unpack(f"<{len(values)}I", packed))
+
+    buffers = [[0] * 6, words(1, 2, 3, 4), words(10, 20, 30, 40), [0] * 2, list(flags)]
+    written = _results(tmp_path, target, POINTER_CHOICES, ".metal", buffers)
+    if flags[0]:
+        assert written[0] == words(2 + 3 + 3, 100.5, -1, 2, 0, 0)
+        assert written[3] == words(0, 7)
+    else:
+        assert written[0] == words(30 + 40 + 10, 30 + 20, 20, 20, 0, 7)
+        assert written[3] == words(0, 0)
+
+
+SEVERAL_FORMS = """
+        uint16_t* p = (uint16_t*)words;
+        p = (uint16_t*)other;
+        outp[0] = uint(p[1]);
+        outp[1] = second(outp[1] > 1u ? (uint16_t*)words : (uint16_t*)other);
+        uint* q = words;
+        if (q) { outp[2] = q[1]; }
+        uint* rows[2];
+        rows[0] = words;
+        rows[1] = other;
+        outp[3] = rows[1][0] + rows[0][2];
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_pointer_variables_assigned_two_buffers(tmp_path, target):
+    buffers = [[0x00020001, 0x00040003, 5, 6], [0x00080007, 0, 0, 0], [0, 9, 0, 0]]
+    source = CROSSGL.format(body=SEVERAL_FORMS)
+    *_read, outp = _results(tmp_path, target, source, ".cgl", buffers)
+    assert outp == [8, 2, 0x00040003, 0x00080007 + 5]

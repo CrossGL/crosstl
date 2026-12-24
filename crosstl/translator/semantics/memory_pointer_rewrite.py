@@ -16,6 +16,7 @@ from .memory_places import (
     Slot,
     Step,
     array_elements,
+    is_null_pointer,
     literal_int,
 )
 from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
@@ -73,6 +74,8 @@ class InstanceWriter(ViewWriter):
                 continue
             if slot is not slots[-1]:
                 part = "byte" if place.viewed else f"index{slot.position}"
+                if place.members and slot is slots[0]:
+                    part = "memory"
                 self.slot_names[slot] = self._unique(f"{name}_{part}", used)
             elif keeps_name or name in roots or name not in self.info.pointers:
                 self.slot_names[slot] = self._unique(f"{name}_offset", used)
@@ -297,7 +300,7 @@ class InstanceWriter(ViewWriter):
             return self._declared_array(node, place)
         values = [None] * len(place.indices)
         if node.initial_value is not None:
-            values = self.lowering.pointer(self.instance, node.initial_value).indices
+            values = self._pointed(node.name, node.initial_value)
         return [
             A.VariableNode(
                 self.slot_names[slot],
@@ -308,13 +311,17 @@ class InstanceWriter(ViewWriter):
             if slot in self.slot_names
         ]
 
+    def _pointed(self, name, value):
+        """The indices that the value ``value`` gives the pointer variable ``name``."""
+        return self.lowering.defined(self.instance, name, value).indices
+
     def _declared_array(self, node, place):
         """An array of ``int`` for each index of the array of pointers that ``node`` declares."""
         size = self.info.arrays[node.name].size
         elements = array_elements(node.initial_value)
         if node.initial_value is not None and len(elements) != literal_int(size):
             raise _PointerFormError(node.name)
-        given = [self.lowering.pointer(self.instance, e).indices for e in elements]
+        given = [self._pointed(node.name, element) for element in elements]
         declared = []
         for position, ((_, slot),) in enumerate(place.indices):
             if slot not in self.slot_names:
@@ -334,13 +341,13 @@ class InstanceWriter(ViewWriter):
         target = self.lowering.pointer(self.instance, node.target)
         if node.operator != "=" or not is_pure(node.target.index_expr):
             raise _PointerFormError(node.target.array_expr.name)
-        value = self.lowering.pointer(self.instance, node.value)
+        value = self._pointed(node.target.array_expr.name, node.value)
         written = [
             A.AssignmentNode(self._term(element), self.integer(terms))
-            for ((_, element),), terms in zip(target.indices, value.indices)
+            for ((_, element),), terms in zip(target.indices, value)
             if element.slot in self.slot_names
         ]
-        if len(written) > 1 and any(slots_in(terms) for terms in value.indices):
+        if len(written) > 1 and any(slots_in(terms) for terms in value):
             raise _PointerFormError(node.target.array_expr.name)
         return written
 
@@ -355,9 +362,9 @@ class InstanceWriter(ViewWriter):
             return [A.AssignmentNode(index, step, node.operator)]
         if node.operator != "=":
             raise _PointerFormError(name)
-        value = self.lowering.pointer(self.instance, node.value)
+        value = self._pointed(name, node.value)
         written, changed = [], set()
-        for ((_, slot),), terms in zip(place.indices, value.indices):
+        for ((_, slot),), terms in zip(place.indices, value):
             if slot not in self.slot_names or terms == (("+", slot),):
                 continue
             if changed & slots_in(terms):
@@ -370,12 +377,27 @@ class InstanceWriter(ViewWriter):
     def _write_IdentifierNode(self, node):
         name = node.name
         if name in self.info.pointers:
+            if self._is_condition(node):
+                return self.points_somewhere(self.instance.places[name])
             raise _PointerFormError(name)
         if name in self.instance.places:
             return self.memory(self.instance.places[name])
         if name in self.renames:
             return A.IdentifierNode(self.renames[name])
         return None
+
+    def _is_condition(self, node):
+        """Whether ``node`` is an expression whose truth is tested: ``if (p)``, ``p ? a : b``, ``!p``, ``p && q``."""
+        parent = self.info.parents.get(id(node))
+        if isinstance(parent, (A.IfNode, A.TernaryOpNode)):
+            tested = getattr(parent, "condition", None)
+            if tested is None:
+                tested = getattr(parent, "if_condition", None)
+            return tested is node
+        operator = getattr(parent, "operator", None)
+        if isinstance(parent, A.UnaryOpNode):
+            return operator == "!"
+        return isinstance(parent, A.BinaryOpNode) and operator in ("&&", "||")
 
     def _write_VariableNode(self, node):
         if node.name not in self.renames:
@@ -436,6 +458,13 @@ class InstanceWriter(ViewWriter):
     def _write_BinaryOpNode(self, node):
         if node.operator not in _COMPARISONS and node.operator != "-":
             return None
+        if is_null_pointer(node.left) or is_null_pointer(node.right):
+            pointer = node.right if is_null_pointer(node.left) else node.left
+            place = self.lowering.pointer(self.instance, pointer)
+            if place is None or node.operator not in ("==", "!="):
+                return None
+            found = self.points_somewhere(place)
+            return found if node.operator == "!=" else A.UnaryOpNode("!", found)
         sides = [
             self.lowering.pointer(self.instance, side)
             for side in (node.left, node.right)
