@@ -44,6 +44,10 @@ from .compute_entry_resources import (
     hoist_compute_entry_resources,
 )
 from .compute_entry_values import ComputeEntryValueNameError, lower_compute_entry_values
+from .compute_input_parameters import (
+    ComputeInputParameterError,
+    lower_compute_input_parameters,
+)
 from .constant_buffer_layouts import hoist_constant_buffer_layouts
 from .constant_buffer_size import (
     ConstantBufferTooLargeError,
@@ -311,6 +315,7 @@ __all__ = [
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
     "ComputeEntryValueNameError",
+    "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
     "PackedMemberLayoutError",
@@ -424,6 +429,12 @@ class RuleReport:
         }
 
 
+def _place_builtin_inputs(program, target, entry_point):
+    """Read the compute inputs ``target`` takes no parameter for, then pass helpers the built-ins they read."""
+    lower_compute_input_parameters(program, target)
+    pass_builtin_inputs(program, target, entry_point)
+
+
 def _shape_initializers(program, report):
     """Give initializer lists the shape of the type they initialize, and refuse vectors and matrices of another."""
     zero_empty_scalar_initializers(program, report.target)
@@ -507,11 +518,11 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     target cannot express being refused with :class:`BuiltinValueUnsupportedError` (:mod:`.builtin_values`). So is an
     ``SV_`` semantic Direct3D does not define or an index its kind does not take (:mod:`.system_values`). For HLSL, MSL,
     SPIR-V and Slang, the plain-value parameters of ``@ compute fn`` entries move into one constant block per entry
-    (:mod:`.compute_entry_values`). For MSL and
-    HLSL, a vertex or fragment stage's stage-level interface variables become the entry point's input and output
-    structures (:mod:`.stage_interface_structs`). A structure an
-    HLSL or Slang program converts from one scalar, ``(S)0``, is written member by member (:mod:`.struct_scalar_splats`).
-    A structure constructor argument whose type converts implicitly to its member's type is converted explicitly
+    (:mod:`.compute_entry_values`), and compute inputs in a structure or of another type than their own become locals
+    (:mod:`.compute_input_parameters`). For MSL and HLSL, a vertex or fragment stage's stage-level interface variables
+    become the entry point's input and output structures (:mod:`.stage_interface_structs`). A structure an HLSL or Slang
+    program converts from one scalar, ``(S)0``, is written member by member (:mod:`.struct_scalar_splats`). A structure
+    constructor argument whose type converts implicitly to its member's type is converted explicitly
     (:mod:`.struct_constructor_conversions`).
     For GLSL and SPIR-V, an HLSL-style geometry stage's input primitive and output stream become GLSL's per-vertex
     inputs, stage outputs and ``EmitVertex()`` (:mod:`.geometry_streams`); for HLSL a GLSL-style geometry stage
@@ -677,7 +688,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_mixed_metal_barycentrics(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
-    pass_builtin_inputs(program, report.target, entry_point)
+    _place_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
