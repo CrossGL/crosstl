@@ -14,6 +14,9 @@ definition of every template it keeps, so a template whose every call reaches a 
 member of a class template instance, for example) was refused for a definition nothing calls
 (:class:`.generic_local_aliases.MetalLocalTypeAliasResolutionError`).
 
+The same holds for ``if constexpr (bits == 4)`` in a body whose template parameter ``bits`` has no value: only an
+instantiation can select the branch (:class:`.crossgl_codegen.support.MetalConstexprBranchLoweringError`).
+
 The refusal is deferred instead. If the rendered program names the generic definition anywhere, the deferred error is
 raised, so a generic call never loses its callee. Only a definition no emitted code names is left out; an unused
 definition has no effect on the program ([basic.def.odr]: a function that is not odr-used needs no definition).
@@ -27,15 +30,17 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from .crossgl_codegen.support import MetalConstexprBranchLoweringError
 from .generic_local_aliases import MetalLocalTypeAliasResolutionError
 
 __all__ = [
+    "STAGE_QUALIFIERS",
     "raise_referenced_deferred_definitions",
     "render_generic_definition",
 ]
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_STAGE_QUALIFIERS = frozenset(
+STAGE_QUALIFIERS = frozenset(
     {"vertex", "fragment", "kernel", "mesh", "object", "visible", "intersection"}
 )
 
@@ -49,7 +54,7 @@ def _type_parameter_names(converter: Any, function: Any) -> list[str]:
     ]
 
 
-def _deferrable_name(converter: Any, function: Any) -> str | None:
+def _deferrable_name(converter: Any, function: Any, error: Exception) -> str | None:
     """The CrossGL name of ``function`` when its refusal may wait for a use, else ``None``."""
 
     name = getattr(function, "name", None)
@@ -57,9 +62,12 @@ def _deferrable_name(converter: Any, function: Any) -> str | None:
         return None
     if name.startswith("operator") or getattr(function, "method_qualifiers", None):
         return None
-    if getattr(function, "qualifier", None) in _STAGE_QUALIFIERS:
+    if getattr(function, "qualifier", None) in STAGE_QUALIFIERS:
         return None
-    if not _type_parameter_names(converter, function):
+    if isinstance(error, MetalConstexprBranchLoweringError):
+        if not converter.unbound_template_parameter_names(function):
+            return None
+    elif not _type_parameter_names(converter, function):
         return None
     output = converter.sanitize_identifier(converter.function_output_name(function))
     if not isinstance(output, str) or not _PLAIN_NAME.fullmatch(output):
@@ -70,16 +78,19 @@ def _deferrable_name(converter: Any, function: Any) -> str | None:
 def render_generic_definition(
     converter: Any, function: Any, render: Callable[[], str]
 ) -> str:
-    """Render the generic definition of ``function``, deferring an unspellable body-local alias.
+    """Render the generic definition of ``function``, deferring an unspellable body-local alias or an unselected branch.
 
-    When ``render`` raises :class:`MetalLocalTypeAliasResolutionError` for a deferrable free function template, the
+    When ``render`` raises :class:`MetalLocalTypeAliasResolutionError` or :class:`MetalConstexprBranchLoweringError` for a deferrable free function template, the
     error is recorded on ``converter.deferred_generic_definition_errors`` and nothing is emitted.
     """
 
     try:
         return render()
-    except MetalLocalTypeAliasResolutionError as error:
-        name = _deferrable_name(converter, function)
+    except (
+        MetalLocalTypeAliasResolutionError,
+        MetalConstexprBranchLoweringError,
+    ) as error:
+        name = _deferrable_name(converter, function, error)
         if name is None:
             raise
         deferred = converter.__dict__.setdefault(
@@ -89,9 +100,18 @@ def render_generic_definition(
         return ""
 
 
-def raise_referenced_deferred_definitions(converter: Any, code: str) -> None:
-    """Raise the first deferred error whose generic definition ``code`` names."""
+def raise_referenced_deferred_definitions(
+    converter: Any, code: str, has_entry_point: bool
+) -> None:
+    """Raise the first deferred error whose generic definition ``code`` names.
+
+    Without an entry point the source is a library, whose templates its includers instantiate. Leaving out a template
+    for its unselected branch would lose content, so that refusal is raised too.
+    """
 
     for name, error in getattr(converter, "deferred_generic_definition_errors", ()):
-        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", code):
+        unselected = isinstance(error, MetalConstexprBranchLoweringError)
+        if (unselected and not has_entry_point) or re.search(
+            rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", code
+        ):
             raise error

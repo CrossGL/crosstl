@@ -288,29 +288,7 @@ class MetalStructMethodMixin:
         if instance_context is not None:
             return instance_context["owner"]
 
-        function_name = str(getattr(function, "name", ""))
-        matches = []
-        for owner in self.struct_name_map:
-            prefixes = {
-                owner,
-                self.map_struct_name(owner),
-                self.sanitize_identifier(owner),
-            }
-            matched_prefix = next(
-                (
-                    prefix
-                    for prefix in sorted(prefixes, key=len, reverse=True)
-                    if prefix and function_name.startswith(f"{prefix}__")
-                ),
-                None,
-            )
-            if matched_prefix is not None:
-                matches.append((len(matched_prefix), owner))
-        if not matches:
-            return None
-        longest = max(length for length, _owner in matches)
-        owners = {owner for length, owner in matches if length == longest}
-        return next(iter(owners)) if len(owners) == 1 else None
+        return self.member_function_owners.lowered(getattr(function, "name", ""))
 
     def resolve_lowered_static_struct_owner(self, owner_name, lexical_owner):
         """Resolve a scoped static-call owner, including owner-local aliases."""

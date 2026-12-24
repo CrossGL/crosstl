@@ -2,11 +2,11 @@
 
 import re
 
+from ...pointer_elements import pointed_element
 from ..HipAst import (
     HipDevicePropertyNode,
     InitializerListNode,
     MemberAccessNode,
-    UnaryOpNode,
     VariableNode,
 )
 
@@ -72,9 +72,16 @@ class HipExpressionMixin:
         return self.visit(arg)
 
     def format_atomic_argument(self, arg, index):
-        if index == 0 and isinstance(arg, UnaryOpNode) and arg.op == "&":
-            return self.visit(arg.operand)
+        if index == 0:
+            return self.visit(pointed_element(arg, self.expression_pointee_type))
         return self.visit(arg)
+
+    def expression_pointee_type(self, expression):
+        """The CrossGL type ``expression`` points at, ``None`` when it is no pointer or array or is not known."""
+        pointee = self.indexed_expression_type(
+            self.expression_declared_type(expression)
+        )
+        return None if pointee is None else self.convert_hip_type_to_crossgl(pointee)
 
     def visit_AtomicOperationNode(self, node):
         args = [self.format_atomic_argument(arg, i) for i, arg in enumerate(node.args)]
