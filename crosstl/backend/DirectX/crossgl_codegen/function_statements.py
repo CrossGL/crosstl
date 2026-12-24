@@ -1,6 +1,8 @@
 """Functions and call statements in the HLSL to CrossGL converter: function declarations and bodies, stage struct parameters, local structs, clip, sincos and GetDimensions statements, sizeof and long binary expressions."""
 
+import math
 import re
+import struct
 
 from ...common_ast import (
     ArrayAccessNode,
@@ -45,6 +47,13 @@ from ..tiled_status_reads import (
 )
 from ..vk_locations import VK_LOCATION_ATTRIBUTE, check_function_return_vk_location
 from ..work_graph_import import NODE_STAGE, crossgl_node_entry_attributes
+
+
+def _binary32(value):
+    try:
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 class FunctionStatementMixin:
@@ -863,12 +872,25 @@ class FunctionStatementMixin:
         return scalar_sizes.get(self.canonical_composite_type(str(type_name).strip()))
 
     def format_float(self, value: float) -> str:
-        text = format(value, ".10f")
-        text = text.rstrip("0").rstrip(".")
-        if text in ("", "-0"):
-            text = "0"
-        if "." not in text and "e" not in text.lower():
-            text += ".0"
+        """The CrossGL literal of ``value``, with the digits that give the same ``double`` back.
+
+        ``0.1L`` is ``double(0.1)``, which is exact in CrossGL. In a program with doubles ``0.1f`` keeps its suffix,
+        because the binary32 value nearest 0.1 is another ``double`` than 0.1.
+        """
+        suffix = getattr(value, "suffix", "")
+        if math.isinf(value) or suffix == "f" and math.isinf(_binary32(value)):
+            return "INFINITY" if value > 0 else "(-INFINITY)"
+        if math.isnan(value):
+            return "NAN"
+        text = repr(float(value))
+        if "e" in text:
+            digits, exponent = text.split("e")
+            digits = digits if "." in digits else f"{digits}.0"
+            text = f"{digits}e{int(exponent)}"
+        if suffix == "l":
+            return f"double({text})"
+        if suffix == "f" and self.program_has_doubles and _binary32(value) != value:
+            return f"{text}f"
         return text
 
     def maybe_parenthesize(self, expr, rendered: str) -> str:

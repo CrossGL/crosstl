@@ -701,6 +701,7 @@ class HLSLToCrossGLConverter(
         lower_default_arguments(ast)
         instantiate_templates(ast, self.refuse_import)
         self.stage_structure_program = ast
+        self.program_has_doubles = getattr(ast, "names_doubles", False)
         self.overlapping_semantic_locations = None
 
     def generate_store_helpers(self):

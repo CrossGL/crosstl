@@ -9,6 +9,7 @@ from __future__ import annotations
 from ..annotate import Annotator
 from ..bit_functions import legalize_bit_functions
 from ..bool_storage import legalize_bool_storage
+from ..double_literals import round_suffixed_double_literals
 from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
@@ -45,3 +46,4 @@ def run(program, report, entry_point=None) -> None:
         program, source_families(report.source) | report.declared_families, report
     )
     legalize_bool_storage(program, report.source, report.target)
+    round_suffixed_double_literals(program, report.target)
