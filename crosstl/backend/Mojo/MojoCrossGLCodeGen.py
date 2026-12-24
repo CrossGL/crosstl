@@ -983,6 +983,8 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
                         continue
                     param_name = self.map_identifier_name(p.name)
                     param_str = f"{self.map_parameter_type(p)} {param_name}"
+                    if self.is_mutable_reference_parameter(func, p):
+                        param_str = f"inout {param_str}"
                     if getattr(p, "default_value", None) is not None:
                         default_value = self.generate_expression(p.default_value)
                         param_str += f" = {default_value}"
@@ -1077,6 +1079,22 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
         return (
             getattr(param, "name", None) == "self"
             and getattr(param, "parameter_convention", None) is not None
+        )
+
+    def is_mutable_reference_parameter(self, func, param):
+        """Whether ``func`` writes to its caller's variable: ``mut x: T``, or ``inout x: T`` in older Mojo.
+
+        What a function stores through a pointer reaches the caller anyway, so a pointer is a reference only when
+        the function assigns the pointer itself.
+        """
+        convention = getattr(param, "parameter_convention", None) or ""
+        if convention.split("[")[0] not in {"mut", "inout"}:
+            return False
+        return pointer_type(self, param.vtype) is None or any(
+            isinstance(node, AssignmentNode)
+            and isinstance(node.left, VariableNode)
+            and node.left.name == param.name
+            for node in self.iter_ast_nodes(func.body)
         )
 
     def map_return_type(self, mojo_type):
