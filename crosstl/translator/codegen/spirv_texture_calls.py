@@ -786,6 +786,9 @@ class SpirvTextureCallMixin:
                 f"{function_name} bias is not valid for explicit-lod " "SPIR-V sampling"
             )
             return None
+        bias_id = self.convert_value_to_type(
+            bias_id, self.register_primitive_type("float")
+        )
         return f"Bias %{bias_id.id}"
 
     def sampled_texture_axis_component_count(self, metadata) -> int:

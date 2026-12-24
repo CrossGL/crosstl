@@ -73,7 +73,7 @@ def generate_slang_projected_compare(codegen, func_name, args):
     if compare_args is None:
         return refuse(func_name, "requires texture, coordinate, and compare arguments")
     texture_name, coord, compare, extra_args = compare_args
-    if not codegen.is_shadow_compare_resource(args[0]):
+    if not codegen.is_shadow_compare_resource(args):
         return refuse(func_name, "requires a shadow sampler resource")
 
     coord_index = codegen.sampled_texture_coord_index(args)

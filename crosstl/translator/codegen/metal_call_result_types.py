@@ -60,6 +60,8 @@ class MetalCallResultTypeMixin:
             matrix_type = self.metal_matrix_select_result_type(func_name, args)
             if matrix_type is not None:
                 return matrix_type
+            if func_name not in self.user_function_names:
+                return self.expression_result_type(args[0])
         if func_name in self.METAL_WAVE_INTRINSIC_ARITIES:
             return self.metal_wave_result_type(func_name, args)
         numeric_result_type = numeric_trait_method_result_type(self, expr)
