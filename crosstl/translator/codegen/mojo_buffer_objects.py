@@ -40,12 +40,10 @@ from ..semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
     layouts_agree,
 )
-from .buffer_member_layout import member_is_packed
 from .mojo_tables import (
     MOJO_BUFFER_COUNTER_METHODS,
     MOJO_BUFFER_OP_ALIASES,
     MOJO_BYTE_ADDRESS_ATOMIC_METHODS,
-    MOJO_MATRIX_TYPES,
 )
 
 __all__ = ["MojoBufferObjectMixin", "MOJO_POINTER_BUFFER_TYPES"]
@@ -106,8 +104,8 @@ _NO_BYTE_ADDRESS_ATOMICS = "byte-address atomics are not lowered for Mojo"
 _LAYOUT_RULES = {"hlsl_structured": "hlsl", "std430": "std430", "metal": "metal"}
 # The layout of a buffer without the attribute (docs/source/adr/0005-default-buffer-layout.md).
 _DEFAULT_LAYOUT = "std430"
-# Mojo's natural layout of scalars, SIMD vectors, structures and arrays is the MSL rule set of structured_layouts.
-_MOJO_LAYOUT_RULES = "metal"
+# The rule set structured_layouts gives Mojo's own layout of scalars, SIMD vectors, structures and arrays.
+_MOJO_LAYOUT_RULES = "mojo"
 _SKIPPED_ATTRIBUTES = frozenset({"parent", "annotations", "source_location"})
 
 
@@ -250,11 +248,6 @@ class MojoBufferObjectMixin:
             raise MojoRefusal(
                 f"Mojo kernel argument {name}: buffer layout {layout} of {buffer_type} has no Mojo counterpart"
             )
-        if self.mojo_buffer_element_has_unmodelled_layout(element_type, rules):
-            raise MojoRefusal(
-                f"Mojo kernel argument {name}: the {layout} layout of a {buffer_type} element holding a matrix "
-                f"or a packed vector ({element_type}) is not Mojo's"
-            )
         element_node = _element_type_node(node)
         try:
             agree = element_node is not None and layouts_agree(
@@ -275,44 +268,6 @@ class MojoBufferObjectMixin:
                 "places its elements or members at other offsets than Mojo's natural layout (a 3-component "
                 "vector takes 16 bytes and a vector is aligned to its size)"
             )
-
-    def mojo_buffer_element_has_unmodelled_layout(self, type_name, rules, seen=None):
-        """Whether ``type_name`` holds an MSL packed vector or a matrix that ``rules`` do not store by column.
-
-        std430 and MSL store a matrix as an array of its columns, as the matrix structures of the Mojo output do.
-        """
-        type_name = self.type_name(type_name)
-        if type_name in MOJO_MATRIX_TYPES:
-            return rules == "hlsl"
-        if self.is_array_type_name(type_name):
-            return self.mojo_buffer_element_has_unmodelled_layout(
-                self.parse_array_type_name(type_name)[0], rules, seen
-            )
-        struct_name, fields = self.struct_type_name_and_fields(type_name)
-        if struct_name is None:
-            return False
-        seen = set() if seen is None else seen
-        if struct_name in seen:
-            return False
-        seen.add(struct_name)
-        struct_node = self.mojo_program_struct(struct_name)
-        if struct_node is not None and any(
-            member_is_packed(member)
-            for member in getattr(struct_node, "members", None) or []
-        ):
-            return True
-        return any(
-            self.mojo_buffer_element_has_unmodelled_layout(field_type, rules, seen)
-            for field_type in fields.values()
-        )
-
-    def mojo_program_struct(self, name):
-        for node in _walk(
-            getattr(self.mojo_buffer_object_program, "structs", None), set()
-        ):
-            if getattr(node, "name", None) == name and hasattr(node, "members"):
-                return node
-        return None
 
     def mojo_buffer_length_argument(self, name):
         """The ``UInt32`` kernel argument holding the size of buffer ``name``, or None when nothing queries it."""
