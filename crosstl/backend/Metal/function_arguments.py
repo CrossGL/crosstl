@@ -29,7 +29,7 @@ from .template_function_parameters import template_function_pointer_parameter
 
 __all__ = [
     "bind_function_arguments",
-    "function_pointer_positions",
+    "undeduced_argument_positions",
     "names_function_argument",
     "static_member_function_argument",
 ]
@@ -45,13 +45,17 @@ def names_function_argument(code: str, start: int, end: int) -> bool:
     }
 
 
-def function_pointer_positions(
-    preprocessor: Any, templates: list[Any], argument_count: int
+def undeduced_argument_positions(
+    preprocessor: Any, templates: list[Any], arguments: list[str]
 ) -> set[int]:
-    """The parameters that are function pointers in each of ``templates`` that can take ``argument_count`` arguments.
+    """The ``arguments`` that need no type to select one of ``templates`` and deduce its template arguments.
 
-    A function argument needs no type to deduce the template arguments of a call when the other arguments give them.
+    These are functions, for a parameter that is a function pointer in every template that can take the arguments, and
+    ``{x, y}``, which deduces nothing ([temp.deduct.call]/1), when only one template can take them.
     """
+
+    argument_count = len(arguments)
+    accepting = 0
 
     positions: set[int] | None = None
     for template in templates:
@@ -64,13 +68,20 @@ def function_pointer_positions(
         ]
         if len(parameters) < argument_count:
             continue
+        accepting += 1
         found = {
             index
             for index, parameter in enumerate(parameters)
             if template_function_pointer_parameter(parameter) is not None
         }
         positions = found if positions is None else positions & found
-    return positions or set()
+    if accepting != 1:
+        return positions or set()
+    return positions | {
+        index
+        for index, argument in enumerate(arguments)
+        if argument.lstrip().startswith("{")
+    }
 
 
 def static_member_function_argument(

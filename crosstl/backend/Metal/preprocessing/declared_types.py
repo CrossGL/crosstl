@@ -1201,13 +1201,8 @@ class MetalDeclaredTypeMixin:
             struct_field_types = self._lazy_struct_field_types_at(
                 local_variable_types, structs_by_name, position
             )
-            inferred = self._infer_argument_type(
-                initializer,
-                buffer_view,
-                local_view,
-                struct_field_types,
-                structs_by_name,
-            )
+            inference = (buffer_view, local_view, struct_field_types, structs_by_name)
+            inferred = self._infer_argument_type(initializer, *inference)
             if inferred is None and type_aliases:
                 inferred = self._aliased_constructor_type_at(
                     initializer,
@@ -1219,6 +1214,15 @@ class MetalDeclaredTypeMixin:
                     self._is_metal_scalar_or_vector_type(inferred or "")
                 ):
                     inferred = None
+                if inferred is None:
+                    # `ready ? static_cast<Wide>(a) : b` with `using Wide = float;` in the body.
+                    resolved = self._resolve_type_aliases_at(
+                        self._strip_template_argument_comments(initializer),
+                        type_aliases,
+                        position,
+                    )
+                    if resolved != initializer:
+                        inferred = self._infer_argument_type(resolved, *inference)
             if inferred and type_aliases:
                 inferred = self._concrete_type_alias_at(
                     inferred, position, type_aliases, local_integral_constants or {}

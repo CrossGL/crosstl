@@ -23,6 +23,16 @@ from .support import (
 )
 
 
+def names_template_parameter(type_text, function):
+    """Whether ``type_text`` depends on a type parameter of the template ``function``."""
+    parameters = {
+        name
+        for _kind, name in getattr(function, "template_parameters", None) or ()
+        if name
+    }
+    return not parameters.isdisjoint(re.findall(r"[A-Za-z_]\w*", str(type_text)))
+
+
 class MetalSourceOverloadMixin:
     """Members of ``MetalToCrossGLConverter``: function call names, wave arguments and the identity and transport of Metal source overloads."""
 
@@ -300,7 +310,12 @@ class MetalSourceOverloadMixin:
                 return f"{binding[0]}{suffix}"
         resolved = self.resolve_local_type_aliases(metal_type)
         resolved = self.substitute_template_type_text(resolved)
-        resolved = self.resolve_type_alias(resolved)
+        try:
+            resolved = self.resolve_type_alias(resolved)
+        except MetalStructAliasResolutionError:
+            # ``typename Owner<T>::type`` in a template has no type before ``T`` does ([temp.dep.type]).
+            if not names_template_parameter(resolved, context):
+                raise
         return re.sub(r"\s+", " ", str(resolved).strip())
 
     def metal_source_overload_value_type(self, metal_type):
@@ -456,9 +471,22 @@ class MetalSourceOverloadMixin:
             signature.append(descriptor or ("unknown", parameter_type or ""))
         return tuple(signature)
 
+    def parameter_type_descriptor(self, parameter, parameter_type, describe):
+        """``describe(parameter_type)``, or None for a type that a template parameter leaves open."""
+        try:
+            return describe(parameter_type)
+        except MetalStructAliasResolutionError:
+            if not names_template_parameter(
+                parameter_type, self.parameter_type_contexts.get(id(parameter))
+            ):
+                raise
+            return None
+
     def metal_source_overload_parameter_identity(self, parameter):
         parameter_type = self.metal_source_overload_parameter_type(parameter)
-        descriptor = self.metal_source_overload_type_identity(parameter_type)
+        descriptor = self.parameter_type_descriptor(
+            parameter, parameter_type, self.metal_source_overload_type_identity
+        )
         descriptor = descriptor or ("unknown", parameter_type or "")
         reference_depth = 0
         type_without_references = str(parameter_type or "").rstrip()
@@ -472,7 +500,9 @@ class MetalSourceOverloadMixin:
 
     def metal_source_overload_portable_parameter_identity(self, parameter):
         parameter_type = self.metal_source_overload_parameter_type(parameter)
-        descriptor = self.metal_source_overload_portable_type_identity(parameter_type)
+        descriptor = self.parameter_type_descriptor(
+            parameter, parameter_type, self.metal_source_overload_portable_type_identity
+        )
         descriptor = descriptor or ("unknown", parameter_type or "")
         reference_depth = 0
         type_without_references = str(parameter_type or "").rstrip()

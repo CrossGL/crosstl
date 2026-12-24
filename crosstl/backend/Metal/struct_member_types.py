@@ -41,6 +41,10 @@ class StructMemberTypes:
         if self._primaries is not None:
             return self._primaries
         preprocessor = self._preprocessor
+        # `template <> struct Wide<complex<half>>` specializes `Wide` for the `half2` its argument names.
+        from .alias_template_types import expand_plain_alias_templates
+
+        self._code = expand_plain_alias_templates(preprocessor, self._code)
         declared: dict[str, list[Any]] = {}
         for template in preprocessor._find_template_structs(self._code):
             if not template.is_forward_declaration:

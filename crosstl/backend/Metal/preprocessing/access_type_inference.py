@@ -73,7 +73,7 @@ class MetalAccessTypeInferenceMixin:
             "",
             text,
         )
-        array = re.match(r"(?:metal::|c10::metal::)?array\s*<", value_type)
+        array = re.match(r"(?:(?:::)?(?:c10::)?metal::)?array\s*<", value_type)
         if array is not None:
             start = value_type.find("<")
             end = self._find_matching_angle(value_type, start)

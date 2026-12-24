@@ -59,7 +59,9 @@ _VECTOR = re.compile(rf"^{_NAMESPACE}([a-z_]+?)([234])$")
 _GENERIC_VECTOR = re.compile(
     r"^(?:metal::)?vec\s*<\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*,\s*([234])\s*>$"
 )
-_ARRAY = re.compile(r"^(?:metal::)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$")
+_ARRAY = re.compile(
+    r"^(?:(?:::\s*)?metal\s*::\s*)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$"
+)
 
 
 class _Unknown(Exception):

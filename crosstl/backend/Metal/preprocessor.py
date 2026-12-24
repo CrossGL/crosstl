@@ -42,9 +42,9 @@ from .explicit_specialization_aliases import (
 )
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
 from .function_arguments import (
-    function_pointer_positions,
     names_function_argument,
     static_member_function_argument,
+    undeduced_argument_positions,
 )
 from .function_name_literals import expand_function_names
 from .function_references import function_references_as_pointers
@@ -52,6 +52,7 @@ from .function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
     _metal_function_parameter_declarations,
 )
+from .functional_cast_types import functional_cast_type
 from .identifier_scan import named_identifiers
 from .instantiated_alias_types import InstantiatedAliasTypes, without_self_aliases
 from .instantiation_memo import memoized_instantiations
@@ -65,6 +66,7 @@ from .local_aggregate_carriers import (
     dependent_vector_template_names,
     local_aggregate_template_names,
 )
+from .lowered_static_calls import name_lowered_static_calls
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
@@ -73,6 +75,10 @@ from .method_struct_carriers import (
 )
 from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
 from .named_constant_types import NamedConstantTypes
+from .namespaced_specialization_bodies import (
+    namespaced_specialization_body,
+    record_namespaced_specializations,
+)
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
@@ -161,6 +167,7 @@ from .preprocessing.type_traits import MetalTypeTraitMixin
 from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .raytracing_library import lower_raytracing_library
 from .reference_binding import member_call_result
+from .reference_locals import replace_reference_locals
 from .return_type_enablers import fold_concrete_enablers
 from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
@@ -169,6 +176,7 @@ from .simd_group_template_overloads import (
     overloads_simd_group_function,
 )
 from .source_analysis_cache import SourceAnalysisCache
+from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_member_constants import (
     materialized_struct_for_template_id,
@@ -321,6 +329,8 @@ class MetalPreprocessor(
         self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
         self._named_constant_types: Optional[NamedConstantTypes] = None
         self._expanded_pack_names: frozenset[str] = frozenset()
+        self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
+        self._sole_specialized_primaries: Set[Tuple[str, str]] = set()
         self._call_result_scope = CallResultScope()
         self._constraint_variables = None
         # (source, rewrite) for each active call-site scan, innermost last;
@@ -400,6 +410,23 @@ class MetalPreprocessor(
         code = normalize_typedef_declarators(code)
         return distinct_struct_homonyms(code)
 
+    def lower_template_spellings(self, code: str) -> str:
+        """Name the functions, arguments, packs and library aliases of an expanded unit's templates before any is instantiated."""
+        code = expand_function_names(self, code)
+        code = function_references_as_pointers(self, code)
+        code = replace_reference_locals(self, code)
+        code = spell_specialization_arguments(self, code)
+        record_namespaced_specializations(self, code)
+        code, self._expanded_pack_names = expand_parameter_packs(self, code)
+        # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
+        code = expand_library_alias_templates(self, code)
+        # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
+        # each instantiation as it is materialized.
+        self._instantiated_aliases = InstantiatedAliasTypes(self, code)
+        code = self._instantiated_aliases.expand(code)
+        self._named_constant_types = NamedConstantTypes(self, code)
+        return code
+
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._source_analysis_cache.clear()
         self._local_data_member_memo.clear()
@@ -414,6 +441,7 @@ class MetalPreprocessor(
         self._instantiated_aliases = None
         self._named_constant_types = None
         self._expanded_pack_names = frozenset()
+        self._namespaced_specializations = {}
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
@@ -435,16 +463,7 @@ class MetalPreprocessor(
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
-        processed = expand_function_names(self, processed)
-        processed = function_references_as_pointers(self, processed)
-        processed, self._expanded_pack_names = expand_parameter_packs(self, processed)
-        # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
-        processed = expand_library_alias_templates(self, processed)
-        # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
-        # each instantiation as it is materialized.
-        self._instantiated_aliases = InstantiatedAliasTypes(self, processed)
-        processed = self._instantiated_aliases.expand(processed)
-        self._named_constant_types = NamedConstantTypes(self, processed)
+        processed = self.lower_template_spellings(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -521,6 +540,7 @@ class MetalPreprocessor(
             # A body instantiated since member lowering that names a functor struct template (`Less<T> op; op(a, b)`,
             # `Decode<4>{}(x)`) spells it concretely only now, and a struct a pending template call needed has kept its
             # members until now (pending_receiver_structs.py); member lowering lowers both.
+            processed = name_lowered_static_calls(self, processed)
             before_members = processed
             with final_member_lowering(self):
                 processed = lower_late_member_functions(self, processed)
@@ -853,11 +873,11 @@ class MetalPreprocessor(
             argument_types = constrained_call_argument_types(
                 self, call, (buffer_view, local_view, field_types), context
             )
-            function_positions = function_pointer_positions(
-                self, potential_candidates, len(call.arguments)
+            undeduced_positions = undeduced_argument_positions(
+                self, potential_candidates, call.arguments
             )
             if any(
-                argument_type is None and position not in function_positions
+                argument_type is None and position not in undeduced_positions
                 for position, argument_type in enumerate(argument_types)
             ):
                 if call.name in carrier_names:
@@ -2590,17 +2610,9 @@ class MetalPreprocessor(
         if call_result is not None:
             return call_result
 
-        # Functional cast `T(expr)` where T is a recognized scalar/vector type.
-        cast = re.match(r"(?P<type>[A-Za-z_][A-Za-z0-9_]*)\s*\(", expr)
-        if cast is not None:
-            type_name = cast.group("type")
-            paren_start = expr.find("(")
-            paren_end = self._find_matching_delimiter(expr, paren_start, "(", ")")
-            if (
-                paren_end == len(expr) - 1
-                and type_name in self._METAL_SCALAR_VECTOR_TYPES
-            ):
-                return self._normalize_inferred_type(type_name)
+        cast_type = functional_cast_type(self, expr)
+        if cast_type is not None:
+            return cast_type
 
         # A bare tracked pointer/array preserves its complete qualified pointer
         # type. Binding later peels the pointee only when the DECLARED parameter
@@ -2703,6 +2715,11 @@ class MetalPreprocessor(
             template_arguments,
         ):
             return ""
+        specialized = namespaced_specialization_body(
+            self, template, template_arguments, function_identifier
+        )
+        if specialized is not None:
+            return specialized
         substitutions, variadic_bindings = self._template_argument_bindings(
             template,
             template_arguments,

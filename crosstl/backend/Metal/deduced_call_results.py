@@ -27,6 +27,7 @@ from .first_argument_results import declared_return_type
 __all__ = ["deduced_call_result", "returns_dependent_value"]
 
 _PARAMETER_NAME_RE = re.compile(r"(?<=[\s*&>])[A-Za-z_]\w*\s*$")
+_ARRAY_PARAMETER_RE = re.compile(r"(?<=[\s>])[A-Za-z_]\w*\s*(?:\[[^\[\]]*\]\s*)+$")
 
 
 def returns_dependent_value(preprocessor: Any, template: Any) -> bool:
@@ -73,7 +74,8 @@ def deduced_call_result(
     bindings = {name: value.strip() for name, value in zip(names, spelled)}
     text = preprocessor._template_function_parameter_text(template) or ""
     parameters = [
-        _PARAMETER_NAME_RE.sub("", part)
+        # `threadgroup T rows[N]` declares a pointer.
+        _PARAMETER_NAME_RE.sub("", _ARRAY_PARAMETER_RE.sub("*", part.rstrip()))
         for part in preprocessor._split_top_level_commas(text)
     ]
     arguments = preprocessor._split_top_level_commas(expr[open_paren + 1 : -1])

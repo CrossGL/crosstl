@@ -399,7 +399,7 @@ class MetalStructSpecializationMixin:
             allow_unqualified_remove_cv_t=allow_unqualified_remove_cv_t,
             dependent_identifiers=set(template.template_parameters),
         )
-        target = re.sub(r"^metal::", "", target)
+        target = canonical_builtin_type(re.sub(r"^(?:::)?metal::", "", target))
         if target not in self._METAL_SCALAR_VECTOR_TYPES:
             return None
         return target

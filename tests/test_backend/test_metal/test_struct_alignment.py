@@ -7,9 +7,6 @@ import pytest
 
 import crosstl
 from crosstl.backend.Metal.MetalCrossGLCodeGen import MetalImportRefused
-from crosstl.translator.codegen.generic_struct_utils import (
-    GenericStructAttributeError,
-)
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.structured_layouts import (
@@ -140,8 +137,9 @@ def test_a_dependent_alignment_stays_on_the_generic_struct(tmp_path):
 
 
 def test_a_specialization_does_not_drop_a_dependent_alignment(tmp_path):
-    with pytest.raises(GenericStructAttributeError, match="V3<float>"):
-        translate(tmp_path, GENERIC, "metal")
+    output = translate(tmp_path, GENERIC, "metal")
+    assert "struct alignas(16) V3_float {" in output
+    assert "device V3_float* values" in output
 
 
 def parse(source):

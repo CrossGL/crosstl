@@ -355,3 +355,23 @@ def expand_concrete_alias_template_references(preprocessor: Any, code: str) -> s
         _USING_DIRECTIVE_RE.findall(preprocessor._mask_comments_and_literals(code)),
         StructMemberTypes(preprocessor, code),
     )
+
+
+def expand_plain_alias_templates(preprocessor: Any, code: str) -> str:
+    """``code`` with each reference to an alias template of a built-in type spelled out, ``complex<half>`` as ``half2``.
+
+    Unlike :func:`expand_concrete_alias_template_references`, an alias of a structure's member stays as written, so
+    that the member types of the structures can be read from the result.
+    """
+
+    aliases = find_alias_templates(preprocessor, code)
+    hidden = member_alias_template_names(preprocessor, code) if aliases else set()
+    return expand_alias_template_types(
+        preprocessor,
+        code,
+        {
+            name: found
+            for name, found in aliases.items()
+            if len(found) == 1 and name not in hidden
+        },
+    )

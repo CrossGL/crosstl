@@ -13,6 +13,7 @@ from typing import (
 from ..deduction_arguments import deduction_argument_type
 from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
 from ..library_alias_templates import without_library_template_qualifier
+from ..method_arity import with_every_parameter_named
 from ..overload_deduction import deduction_pattern_mismatch
 from ..scalar_type_identity import canonical_scalar_type_spelling
 from ..static_member_constants import fold_argument_static_members
@@ -210,6 +211,10 @@ class MetalTemporaryFunctorMixin:
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]],
         type_alias_fallback_position: Optional[int],
     ) -> str:
+        """The call arguments ``code[start:end]`` with their own member and temporary functor calls rewritten."""
+        rewritten = self._rewritten_call_arguments(code, start - 1, end)
+        if rewritten is not None:
+            return rewritten
         replacements: List[Tuple[int, int, str]] = []
         cursor = start
         while cursor < end:
@@ -498,7 +503,7 @@ class MetalTemporaryFunctorMixin:
             return None
         if self._declared_data_member_name(parameters[0]) != "self":
             return None
-        wrapper_parameters = parameters[1:]
+        wrapper_parameters = with_every_parameter_named(parameters[1:])
         wrapper_parameter_text = ", ".join(wrapper_parameters)
         argument_names = self._parameter_identifier_names(wrapper_parameter_text)
         call_arguments = ", ".join(["self", *argument_names])
@@ -1136,6 +1141,15 @@ class MetalTemporaryFunctorMixin:
         # ignored merely because another parameter supplied every binding.
         for declared_type, concrete_value_type in indirect_pointee_types:
             resolved_declared_type = self._replace_identifiers(declared_type, bindings)
+            if (
+                "<" in resolved_declared_type
+                and "<" not in concrete_value_type
+                and self._instantiated_aliases is not None
+            ):
+                # ``opmath_t<T>*`` deduces nothing ([temp.deduct.type]/5) and names a type once ``T`` is known.
+                resolved_declared_type = self._instantiated_aliases.expand(
+                    resolved_declared_type
+                )
             if owner_struct is not None:
                 resolved_declared_type = self._canonicalize_struct_scoped_type(
                     resolved_declared_type, owner_struct, structs_by_name

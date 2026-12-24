@@ -38,5 +38,10 @@ def constrained_call_argument_types(
             # `message->text` is an array where the message is; the parameter it is passed to is a pointer.
             decayed = decayed_member_array_type(preprocessor, argument.strip(), *views)
             argument_type = argument_type if decayed is None else decayed
+        if argument_type is not None and context.source_type_aliases:
+            # The instantiation is written outside the body that declares `Wide`: `static_cast<Wide>(x)` is a `float`.
+            argument_type = preprocessor._resolve_type_aliases_at(
+                argument_type, context.source_type_aliases, call.argument_open
+            )
         types.append(argument_type)
     return types
