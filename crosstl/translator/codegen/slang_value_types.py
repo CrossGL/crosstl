@@ -177,7 +177,7 @@ class SlangValueTypesMixin:
         type_name = self.convert_type(type_name)
         if not isinstance(type_name, str):
             return False
-        for prefix in ("float", "double"):
+        for prefix in ("float", "double", "half"):
             if not type_name.startswith(prefix):
                 continue
             suffix = type_name[len(prefix) :]
@@ -196,7 +196,7 @@ class SlangValueTypesMixin:
         mapped_type = self.convert_type(type_name)
         if not isinstance(mapped_type, str):
             return None
-        for component_type in ("double", "float"):
+        for component_type in ("double", "float", "half"):
             if not mapped_type.startswith(component_type):
                 continue
             suffix = mapped_type[len(component_type) :]
@@ -315,7 +315,7 @@ class SlangValueTypesMixin:
             matrix_info = self.matrix_value_info(result_type)
             if matrix_info is None:
                 return self.refuse_lowering(
-                    "Slang outerProduct: requires two float or double vectors",
+                    "Slang outerProduct: requires two half, float or double vectors",
                     self.zero_value_for_type(fallback_type),
                 )
             helper_name = self.require_slang_outer_product_helper(matrix_info)
@@ -357,6 +357,20 @@ class SlangValueTypesMixin:
 
         size = matrix_info["rows"]
         component_type = matrix_info["component_type"]
+        if component_type == "half":
+            # Eliminated in float and rounded once, as the other targets do for a half matrix.
+            wide_type = f"float{size}x{size}"
+            wide = self.require_slang_matrix_inverse_helper(
+                {**matrix_info, "type": wide_type, "component_type": "float"}
+            )
+            self.register_helper_function(
+                helper_name,
+                f"{matrix_type} {helper_name}({matrix_type} m)\n"
+                "{\n"
+                f"    return {matrix_type}({wide}({wide_type}(m)));\n"
+                "}",
+            )
+            return helper_name
         vector_type = f"{component_type}{size}"
         identity = ", ".join(
             "1.0" if row == column else "0.0"
