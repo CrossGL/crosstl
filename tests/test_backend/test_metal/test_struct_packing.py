@@ -120,3 +120,20 @@ def test_compiler_hints_do_not_reach_the_output(helper, target, tmp_path):
 
     for hint in ("always_inline", "flatten", "noinline", "nodiscard", "@"):
         assert hint not in generated
+
+
+def test_packing_applies_in_units_with_templates(tmp_path):
+    # A unit with templates is expanded on its own path before its functions are instantiated.
+    path = tmp_path / "packed.metal"
+    path.write_text("""
+#include <metal_stdlib>
+using namespace metal;
+template <typename T> T twice(T value) { return value * 2; }
+#pragma pack(push, 1)
+struct Packed { float a; float2 b; float c; };
+#pragma pack(pop)
+kernel void k(device Packed* p [[buffer(0)]]) { p[1].a = twice(p[0].c); }
+""")
+    output = crosstl.translate(str(path), "opengl", format_output=False)
+    # Four words per element; the aligned structure has six.
+    assert "p[((uint(0) * 4u) + 3u)]" in output

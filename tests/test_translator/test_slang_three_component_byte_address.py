@@ -131,10 +131,8 @@ def test_wide_components_use_typed_helpers(tmp_path):
 
     assert "Load<uint16_t3>" not in code and "Store<uint16_t3>" not in code
     assert "Load<uint64_t3>" not in code and "Store<uint64_t3>" not in code
-    assert (
-        "__crossgl_store3_uint16_t(data,24,uint16_t3(__crossgl_load3_uint16_t(data,8)"
-        in code
-    )
+    assert "__crossgl_store3_uint16_t(data,24,uint16_t3(" in code
+    assert "__crossgl_load3_uint16_t(data,8)+__crossgl_load3_uint16_t(data,16)" in code
     assert "__crossgl_store3_uint64_t(data,96," in code
     assert (
         "returnuint64_t3(buffer.Load<uint64_t2>(offset),buffer.Load<uint64_t>(offset+16u));"

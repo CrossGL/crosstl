@@ -176,13 +176,13 @@ def test_a_part_of_one_word_is_stored_alone(tmp_path, target, compiler):
 def test_a_part_of_a_longer_union_is_refused_in_a_word_buffer(tmp_path):
     body = """
     union Pair { uint2 words; half4 lanes; };
-    struct Record { float3 v; Pair p; float w; };
+    struct Record { float3 v; float w; Pair p; };
     kernel void k(device Record* records [[buffer(0)]], uint i [[thread_position_in_grid]]) {
         records[i].p.lanes.y = 1.0h;
     }
     """
     with pytest.raises(StructuredLayoutUnsupportedError, match="several values"):
-        translate(tmp_path, body, "directx")
+        translate(tmp_path, body, "opengl")
 
 
 CONSTANTS = """

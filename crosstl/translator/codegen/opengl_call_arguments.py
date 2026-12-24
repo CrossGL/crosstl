@@ -1123,7 +1123,8 @@ class OpenGLCallArgumentMixin:
                 ] += f".{self.glsl_member_access_name(target.object, target.member)}"
             return storage
         if not isinstance(target, ArrayAccessNode):
-            return None
+            shared = self.glsl_shared_variable_name(target)
+            return None if shared is None else {"target": shared, "arguments": []}
         container, index = target.array, target.index
         binding = self.glsl_workgroup_pointer_binding(
             container, self.glsl_workgroup_pointer_aliases()

@@ -66,11 +66,13 @@ class OpenCLStatementMixin:
         return [f"{pad}{{", *self.block_lines(node.statements, level + 1), f"{pad}}}"]
 
     def _stmt_ExpressionStatementNode(self, node, level):
+        if isinstance(node.expression, A.AssignmentNode):
+            return self._stmt_AssignmentNode(node.expression, level)
         text, _t = self.expression(node.expression)
         return [f"{_INDENT * level}{strip_parentheses(text)};"]
 
     def _stmt_AssignmentNode(self, node, level):
-        text, _t = self.expression(node)
+        text, _t = self.assignment(node)
         return [f"{_INDENT * level}{strip_parentheses(text)};"]
 
     def _stmt_FunctionCallNode(self, node, level):

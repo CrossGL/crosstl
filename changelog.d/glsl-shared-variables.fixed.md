@@ -1,0 +1,1 @@
+GLSL and GLSL ES output accept a compare-and-exchange on a workgroup variable that is not an array element, such as Metal `threadgroup atomic_int cell` or WGSL `var<workgroup> cell: atomic<i32>`, on a structure member and on a `threadgroup` reference, and the assignment of a whole workgroup array, which refused small WGSL workgroup arrays.
