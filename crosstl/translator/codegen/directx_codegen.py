@@ -6017,6 +6017,9 @@ class HLSLCodeGen(
             )
             if matrix_type is not None:
                 return matrix_type
+            mixed_type = self.hlsl_mixed_floating_type(left_type, right_type)
+            if mixed_type is not None:
+                return mixed_type
             if self.is_vector_value_type(left_type):
                 return left_type
             if self.is_vector_value_type(right_type):
