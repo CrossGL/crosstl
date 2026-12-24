@@ -50,6 +50,7 @@ from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
+from crosstl.backend.Metal.free_template_overloads import select_template_matches
 from crosstl.backend.Metal.function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
     _metal_declared_type_and_name,
@@ -16156,6 +16157,13 @@ def _collect_metal_template_type_bindings(
 
     expected_pointee = _metal_pointer_pointee_type(expected)
     actual_pointee = _metal_pointer_pointee_type(actual)
+    if (
+        expected_pointee is not None
+        and _strip_metal_type_qualifiers(expected_pointee) == "void"
+        and (actual_pointee or _metal_array_element_type(actual)) is not None
+    ):
+        # Any object pointer converts to a pointer to void ([conv.ptr]/2).
+        return True
     if expected_pointee is not None and actual_pointee is not None:
         return _collect_metal_template_type_bindings(
             preprocessor,
@@ -18449,6 +18457,21 @@ def _infer_plain_template_helper_matches(
             _metal_template_header(template),
         )
         matches.append((template, arguments, parameter_declarations))
+    if len(matches) > 1 and template_argument_alias_contexts:
+        argument_types = [
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            for argument in call_arguments
+        ]
+        return select_template_matches(
+            preprocessor,
+            matches,
+            call_arguments,
+            argument_types,
+            type_environment,
+            template_argument_alias_contexts[-1][2],
+        )
     return matches
 
 

@@ -3223,7 +3223,8 @@ class MetalCodeGen(
 
         target = args[0]
         target_type = self.expression_result_type(target)
-        mapped_target_type = self.map_type(target_type)
+        # A ``device uint& count`` parameter names the integer it refers to.
+        mapped_target_type = (self.map_type(target_type) or "").rstrip("& ")
         wide = is_metal_wide_atomic(operation, mapped_target_type)
         if not wide and not self.buffer_atomic_supports_scalar_type(
             operation, mapped_target_type
