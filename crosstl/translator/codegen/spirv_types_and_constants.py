@@ -155,6 +155,7 @@ class SpirvTypeConstantMixin:
         self.inline_storage_buffer_functions = {}
         self.stage_local_inline_storage_buffer_functions = {}
         self.inline_storage_buffer_call_stack = []
+        self.spirv_local_scalar_pointer_names = set()
         self.inline_return_context_stack = []
         self.inline_return_presence_by_node_id = {}
         self.generic_function_definitions = {}
@@ -237,6 +238,8 @@ class SpirvTypeConstantMixin:
         self.tessellation_control_stage = None
 
         self.glsl_std450_id = None
+        # The operand of each packHalf2x16, by the id of its result (pack_builtins).
+        self.packed_halves = {}
         self.main_fn_id = None
         self.requires_compute_derivatives = False
 

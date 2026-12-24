@@ -3,15 +3,32 @@
 import re
 
 from ..ast import (
+    AST_CHILD_FIELD_EXCLUSIONS,
     ArrayAccessNode,
     AttributeNode,
     BinaryOpNode,
+    BlockNode,
+    CaseNode,
     ConstructorNode,
+    ConstructorPatternNode,
+    DoWhileNode,
+    ForInNode,
+    ForNode,
     FunctionCallNode,
     IdentifierNode,
+    IdentifierPatternNode,
+    IfNode,
+    LambdaNode,
+    LoopNode,
+    MatchArmNode,
+    MatchNode,
+    PatternNode,
+    StructPatternNode,
+    SwitchNode,
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
+    WhileNode,
 )
 from .array_utils import (
     format_c_style_array_declaration,
@@ -376,25 +393,6 @@ class DirectXEntryFunctionMixin:
                     source_groups.setdefault(source_key, []).append(function)
                 if len(source_groups) < 2:
                     continue
-
-                if any(
-                    self.hlsl_function_has_resource_contract(function)
-                    for function in mapped_overloads
-                ):
-                    candidates = [
-                        self.hlsl_function_candidate_signature(declarations[0])
-                        for _source_key, declarations in sorted(
-                            source_groups.items(), key=lambda item: repr(item[0])
-                        )
-                    ]
-                    raise DirectXMappedOverloadError(
-                        "DirectX codegen cannot preserve mapped overloads with "
-                        f"resource parameters for '{function_name}'; candidates "
-                        f"are {', '.join(candidates)}",
-                        function_name=function_name,
-                        candidates=candidates,
-                        reason="resource-parameter-collision",
-                    )
 
                 assign_target_names(function_name, source_groups)
 
@@ -1260,7 +1258,19 @@ class DirectXEntryFunctionMixin:
             )
         return required_parameters
 
-    def used_hlsl_compute_builtin_names(self, body):
+    def hlsl_compute_bound_names(self, func):
+        bound_names = set(self.global_variable_types)
+        for parameter in getattr(func, "parameters", getattr(func, "params", [])):
+            name = getattr(parameter, "name", None)
+            if not name:
+                continue
+            semantic = self.semantic_from_node(parameter)
+            if semantic in self.HLSL_GLSL_COMPUTE_BUILTIN_SEMANTICS:
+                continue
+            bound_names.add(name)
+        return bound_names
+
+    def used_hlsl_compute_builtin_names(self, body, bound_names):
         builtin_names = {
             "gl_GlobalInvocationID",
             "gl_LocalInvocationID",
@@ -1273,17 +1283,204 @@ class DirectXEntryFunctionMixin:
             *self.HLSL_WAVE_BUILTIN_INTRINSICS,
         }
         used_names = set()
-        for node in self.walk_ast(body):
-            if not (hasattr(node, "__class__") and "Identifier" in str(node.__class__)):
+
+        def pattern_bound_names(pattern):
+            names = set()
+            stack = [pattern]
+            while stack:
+                item = stack.pop()
+                if isinstance(item, IdentifierPatternNode):
+                    if isinstance(item.name, str) and item.name:
+                        names.add(item.name)
+                elif isinstance(item, ConstructorPatternNode):
+                    stack.extend(item.arguments or ())
+                elif isinstance(item, StructPatternNode):
+                    stack.extend((item.field_patterns or {}).values())
+            return names
+
+        BIND = 0
+        SCOPE_COPY = 1
+        stack = [(body, set(bound_names))]
+        while stack:
+            entry = stack.pop()
+            if len(entry) == 3:
+                action, target, scope = entry
+                if action == BIND:
+                    if isinstance(target, str) and target:
+                        scope.add(target)
+                elif action == SCOPE_COPY:
+                    stack.append((target, set(scope)))
                 continue
-            name = getattr(node, "name", "")
-            base_name = name.split(".", 1)[0]
-            if base_name in builtin_names:
-                used_names.add(base_name)
+
+            node, scope = entry
+            if node is None or isinstance(node, (str, int, float, bool)):
+                continue
+            if isinstance(node, (list, tuple)):
+                for item in reversed(node):
+                    stack.append((item, scope))
+                continue
+            if isinstance(node, dict):
+                for item in reversed(tuple(node.values())):
+                    stack.append((item, scope))
+                continue
+            if isinstance(node, BlockNode):
+                stack.append((node.statements, set(scope)))
+                continue
+            if isinstance(node, VariableNode):
+                # ArrayNode subclasses VariableNode; evaluate initializer before binding.
+                stack.append((BIND, node.name, scope))
+                stack.append((getattr(node, "initial_value", None), scope))
+                continue
+            if isinstance(node, ForNode):
+                loop_scope = set(scope)
+                stack.append((SCOPE_COPY, node.body, loop_scope))
+                stack.append((node.update, loop_scope))
+                stack.append((node.condition, loop_scope))
+                stack.append((node.init, loop_scope))
+                continue
+            if isinstance(node, ForInNode):
+                loop_scope = set(scope)
+                if isinstance(node.pattern, str) and node.pattern:
+                    loop_scope.add(node.pattern)
+                stack.append((node.body, loop_scope))
+                stack.append((node.iterable, scope))
+                continue
+            if isinstance(node, IfNode):
+                stack.append(
+                    (
+                        SCOPE_COPY,
+                        getattr(node, "else_branch", getattr(node, "else_body", None)),
+                        scope,
+                    )
+                )
+                else_ifs = list(
+                    zip(
+                        getattr(node, "else_if_conditions", []) or [],
+                        getattr(node, "else_if_bodies", []) or [],
+                    )
+                )
+                for else_if_condition, else_if_body in reversed(else_ifs):
+                    stack.append((SCOPE_COPY, else_if_body, scope))
+                    stack.append((else_if_condition, scope))
+                stack.append(
+                    (
+                        SCOPE_COPY,
+                        getattr(node, "then_branch", getattr(node, "if_body", None)),
+                        scope,
+                    )
+                )
+                stack.append(
+                    (
+                        getattr(node, "condition", getattr(node, "if_condition", None)),
+                        scope,
+                    )
+                )
+                continue
+            if isinstance(node, WhileNode):
+                stack.append((SCOPE_COPY, node.body, scope))
+                stack.append((node.condition, scope))
+                continue
+            if isinstance(node, DoWhileNode):
+                stack.append((node.condition, scope))
+                stack.append((SCOPE_COPY, node.body, scope))
+                continue
+            if isinstance(node, LoopNode):
+                stack.append((SCOPE_COPY, node.body, scope))
+                continue
+            if isinstance(node, SwitchNode):
+                stack.append((SCOPE_COPY, node.default_case, scope))
+                for case in reversed(list(node.cases or ())):
+                    stack.append((SCOPE_COPY, case, scope))
+                stack.append((node.expression, scope))
+                continue
+            if isinstance(node, CaseNode):
+                stack.append((SCOPE_COPY, node.statements, scope))
+                stack.append((node.value, scope))
+                continue
+            if isinstance(node, MatchNode):
+                for arm in reversed(list(node.arms or ())):
+                    stack.append((SCOPE_COPY, arm, scope))
+                stack.append((node.expression, scope))
+                continue
+            if isinstance(node, MatchArmNode):
+                arm_scope = set(scope)
+                arm_scope.update(pattern_bound_names(node.pattern))
+                stack.append((node.body, arm_scope))
+                stack.append((node.guard, arm_scope))
+                continue
+            if isinstance(node, LambdaNode):
+                lambda_scope = set(scope)
+                params = list(node.parameters or ())
+                for param in params:
+                    param_name = getattr(param, "name", None)
+                    if isinstance(param_name, str) and param_name:
+                        lambda_scope.add(param_name)
+                stack.append((node.body, lambda_scope))
+                for param in reversed(params):
+                    stack.append((getattr(param, "default_value", None), scope))
+                continue
+            if isinstance(node, PatternNode):
+                continue
+            if isinstance(node, IdentifierNode):
+                name = node.name
+                if isinstance(name, str):
+                    base_name = name.split(".", 1)[0]
+                    if base_name in builtin_names and base_name not in scope:
+                        used_names.add(base_name)
+                continue
+            if hasattr(node, "__dict__"):
+                seen_children = set()
+                children = []
+                for key, value in vars(node).items():
+                    if key in AST_CHILD_FIELD_EXCLUSIONS:
+                        continue
+                    if value is None or isinstance(value, (str, int, float, bool)):
+                        continue
+                    value_id = id(value)
+                    if value_id in seen_children:
+                        continue
+                    seen_children.add(value_id)
+                    children.append(value)
+                for child in reversed(children):
+                    stack.append((child, scope))
+
         return used_names
 
+    def bind_hlsl_compute_builtin_parameters(
+        self, func, execution_config, param_names, params_str
+    ):
+        for (
+            builtin_name,
+            name,
+            param_type,
+            semantic,
+            alias,
+        ) in self.required_hlsl_compute_builtin_parameters(func, execution_config):
+            if alias is not None:
+                if builtin_name in self.local_variable_types:
+                    continue
+                self.current_identifier_aliases[builtin_name] = alias
+                self.current_hlsl_implicit_builtin_aliases.add(builtin_name)
+                continue
+            if not name:
+                continue
+            self.current_identifier_aliases[builtin_name] = name
+            self.current_hlsl_implicit_builtin_aliases.add(builtin_name)
+            if name in param_names:
+                continue
+            declaration = f"{param_type} {name}"
+            if semantic:
+                declaration += f" : {semantic}"
+            params_str = self.append_hlsl_parameter_declaration(params_str, declaration)
+            param_names.add(name)
+            self.local_variable_types[name] = param_type
+        return params_str
+
     def required_hlsl_compute_builtin_parameters(self, func, execution_config=None):
-        used_names = self.used_hlsl_compute_builtin_names(getattr(func, "body", []))
+        used_names = self.used_hlsl_compute_builtin_names(
+            getattr(func, "body", []),
+            self.hlsl_compute_bound_names(func),
+        )
         subgroup_invocation_expression = self.HLSL_WAVE_BUILTIN_INTRINSICS[
             "gl_SubgroupInvocationID"
         ]

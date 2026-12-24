@@ -1138,6 +1138,9 @@ class DirectXPointerAssignmentMixin:
             "RasterizerOrderedStructuredBuffer",
         }
         array_expression = target.array
+        if self.is_vector_value_type(self.expression_result_type(array_expression)):
+            # A component of the element, not an element of the buffer.
+            return inferred_type
         resource_type = self.hlsl_struct_buffer_expression_resource_type(target)
         if resource_type is None:
             binding = self.hlsl_resource_pointer_binding(array_expression)

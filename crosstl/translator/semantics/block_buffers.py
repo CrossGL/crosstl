@@ -16,12 +16,16 @@ no buffer received.
 The buffer is marked ``@buffer_layout(std430)``, so that a target whose own layout of the element differs refuses it. A
 block that holds other members before its runtime array, an array of blocks, a block with another layout and one whose
 name a function declares again keep their form, which both generators refuse.
+
+GLSL and HLSL output write blocks themselves, but the atomics of a block's floating-point elements
+(GL_EXT_shader_atomic_float) only on structured buffers. There a block of the first kind that such an atomic uses
+becomes a buffer, and the others keep their form.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from .hub_types import iter_functions, iter_structs
+from .hub_types import call_name, iter_functions, iter_structs
 from .rewrite import call, clone
 from .storage_blocks import (
     StorageBlockNormalizer,
@@ -35,6 +39,11 @@ from .storage_blocks import (
 __all__ = ["TARGETS", "declare_blocks_as_buffers"]
 
 TARGETS = frozenset({"mojo", "rust"})
+_FLOAT_ATOMIC_TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
+_ATOMICS = frozenset(
+    {"atomicAdd", "atomicMin", "atomicMax", "atomicExchange", "atomicCompSwap"}
+)
+_FLOATS = frozenset({"float", "double"})
 _BLOCK = "glsl_buffer_block"
 _READ_ONLY = "readonly"
 _LAYOUT = "std430"
@@ -42,7 +51,11 @@ _LAYOUT = "std430"
 
 def declare_blocks_as_buffers(program, target) -> None:
     """Declare the std430 storage blocks of ``program`` as structured buffers when ``target`` has no other buffer."""
-    if str(target or "") not in TARGETS or not isinstance(program, A.ShaderNode):
+    target = str(target or "")
+    float_atomics_only = target in _FLOAT_ATOMIC_TARGETS
+    if not (float_atomics_only or target in TARGETS):
+        return
+    if not isinstance(program, A.ShaderNode):
         return
     structs = {struct.name: struct for struct in iter_structs(program)}
     blocks = {
@@ -54,6 +67,10 @@ def declare_blocks_as_buffers(program, target) -> None:
         blocks.pop(name, None)
     if not blocks:
         return
+    if float_atomics_only:
+        blocks = _float_atomic_blocks(program, blocks)
+        if not blocks:
+            return
     parents = _parents(program)
     uses = {name: [] for name in blocks}
     for function in iter_functions(program):
@@ -65,6 +82,31 @@ def declare_blocks_as_buffers(program, target) -> None:
             _declare_elements(program, variable, struct, uses[name], parents)
         else:
             _declare_single_element(variable, struct, uses[name], parents)
+
+
+def _float_atomic_blocks(program, blocks):
+    """The blocks of one runtime array of floats that an atomic function of ``program`` changes an element of."""
+    changed = set()
+    for function in iter_functions(program):
+        for node in _walk(function.body):
+            if not isinstance(node, A.FunctionCallNode) or not node.arguments:
+                continue
+            element = node.arguments[0]
+            if call_name(node) in _ATOMICS and isinstance(element, A.ArrayAccessNode):
+                owner = getattr(element.array_expr, "object_expr", None)
+                changed.add(getattr(owner, "name", None))
+    return {
+        name: (variable, struct)
+        for name, (variable, struct) in blocks.items()
+        if name in changed and _is_float_array(struct)
+    }
+
+
+def _is_float_array(struct):
+    if len(struct.members) != 1 or not _ends_in_runtime_array(struct):
+        return False
+    element = struct.members[0].member_type.element_type
+    return getattr(element, "name", None) in _FLOATS
 
 
 def _is_std430_block(variable, structs):

@@ -70,6 +70,9 @@ from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
+from crosstl.backend.Metal.post_member_helpers import (
+    lower_members_before_post_member_helpers,
+)
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
 from crosstl.backend.Metal.template_overloads import (
     declared_type_names,
@@ -177,7 +180,10 @@ from crosstl.translator.codegen import (
 )
 from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
-from crosstl.translator.codegen.entry_selection import prepare_entry_scoped_target
+from crosstl.translator.codegen.entry_selection import (
+    prepare_entry_scoped_target,
+    wgsl_entry_points,
+)
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
@@ -14307,7 +14313,7 @@ def _expand_metal_without_template_materialization(
         source,
         file_path=file_path,
     )
-    processed = preprocessor._canonicalize_metal_library_matrix_typedefs(processed)
+    processed = preprocessor.lower_library_spellings(processed)
     return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
 
@@ -17988,15 +17994,23 @@ def _plain_template_helper_call_sites(
                 continue
             if source[i].isalpha() or source[i] == "_":
                 ident, consumed = preprocessor._read_identifier(source, i)
-                if (
-                    ident not in templates_by_name
-                    or preprocessor._is_member_identifier_context(
-                        source,
-                        i,
-                    )
-                ):
+                if ident not in templates_by_name:
                     i += consumed
                     continue
+                if preprocessor._is_member_identifier_context(source, i):
+                    qualified_start = preprocessor._scoped_identifier_start(source, i)
+                    qualified_name = re.sub(
+                        r"\s+", "", source[qualified_start : i + consumed]
+                    ).removeprefix("::")
+                    if (
+                        qualified_name == ident
+                        or qualified_name not in templates_by_name
+                    ):
+                        i += consumed
+                        continue
+                    name = qualified_name
+                else:
+                    name = ident
                 j = i + consumed
                 while j < scan_end and source[j].isspace():
                     j += 1
@@ -18026,7 +18040,7 @@ def _plain_template_helper_call_sites(
                 )
                 calls.append(
                     (
-                        ident,
+                        name,
                         arguments,
                         (
                             preprocessor._scoped_identifier_start(source, i),
@@ -18516,6 +18530,38 @@ def _metal_reachable_function_return_types(
     }
 
 
+def _qualified_template_names(template: Any) -> list[str]:
+    """``a::b::f`` and ``b::f`` for ``f`` of namespace ``a::b``. ``metal::f`` names the library's function."""
+    scopes = template.namespace.split("::") if template.namespace else []
+    return [
+        "::".join((*scopes[start:], template.name))
+        for start in range(len(scopes))
+        if scopes[start:] != ["metal"]
+    ]
+
+
+def _template_names_with_qualified_calls(
+    preprocessor: Any, source: str, templates: Sequence[Any]
+) -> set[str]:
+    """The names of ``templates`` that a call without template arguments, such as ``lib::conj(x)``, still uses.
+
+    An explicit call of the same template (``lib::conj<float2>(x)``) may have its concrete copy already.
+    """
+    qualified = {
+        name: template.name
+        for template in templates
+        for name in _qualified_template_names(template)
+    }
+    if not qualified:
+        return set()
+    calls = re.finditer(
+        r"(?<![\w:])(?:::\s*)?((?:[A-Za-z_]\w*\s*::\s*)+[A-Za-z_]\w*)\s*\(",
+        preprocessor._mask_comments_and_literals(source),
+    )
+    names = {re.sub(r"\s+", "", match.group(1)) for match in calls}
+    return {template_name for name, template_name in qualified.items() if name in names}
+
+
 def _materialize_plain_template_helper_calls(
     preprocessor: Any,
     source: str,
@@ -18579,7 +18625,8 @@ def _materialize_plain_template_helper_calls(
         )
         templates_by_name: dict[str, list[Any]] = {}
         for template in templates:
-            templates_by_name.setdefault(template.name, []).append(template)
+            for name in (template.name, *_qualified_template_names(template)):
+                templates_by_name.setdefault(name, []).append(template)
         template_spans = preprocessor._find_template_declaration_spans(working)
         reachable_function_spans = preprocessor._reachable_function_spans(
             working,
@@ -18589,7 +18636,10 @@ def _materialize_plain_template_helper_calls(
             return (
                 working,
                 specialization_records,
-                materialized_template_names,
+                materialized_template_names
+                - _template_names_with_qualified_calls(
+                    preprocessor, working, templates
+                ),
                 materialized_names,
             )
 
@@ -18868,7 +18918,7 @@ def _materialize_plain_template_helper_calls(
                             child_parameter_declarations,
                         ) = inferred_matches[0]
                         child_materialized_name = ensure_plain_helper(
-                            child_name,
+                            child_template.name,
                             child_template,
                             child_arguments,
                             child_parameter_declarations,
@@ -18947,7 +18997,7 @@ def _materialize_plain_template_helper_calls(
                     continue
                 template, arguments, parameter_declarations = inferred_matches[0]
                 materialized_name = ensure_plain_helper(
-                    function_name,
+                    template.name,
                     template,
                     arguments,
                     parameter_declarations,
@@ -18959,7 +19009,11 @@ def _materialize_plain_template_helper_calls(
             return (
                 working,
                 specialization_records,
-                materialized_template_names - unresolved_template_names,
+                materialized_template_names
+                - unresolved_template_names
+                - _template_names_with_qualified_calls(
+                    preprocessor, working, templates
+                ),
                 materialized_names,
             )
 
@@ -20197,6 +20251,61 @@ def _canonicalize_relocated_metal_template_aliases(
             break
         working = preprocessor._apply_text_replacements(working, replacements)
     return working
+
+
+def _lower_metal_members_before_post_member_helpers(
+    preprocessor: Any,
+    source: str,
+    *,
+    work_budget: Any,
+    decay_local_array_arguments: bool,
+    known_materializations: Mapping[tuple[str, tuple[str, ...], tuple[str, ...]], str],
+) -> tuple[
+    str,
+    list[dict[str, Any]],
+    set[str],
+    dict[tuple[str, tuple[str, ...], tuple[str, ...]], str],
+]:
+    """Lower struct members, then materialize the helpers lowered bodies call."""
+    from crosstl.backend.Metal.preprocessor import MetalStructMethodError
+
+    def lower(text: str) -> str:
+        lowered = _lower_metal_struct_members_with_generated_aliases(
+            preprocessor,
+            text,
+            work_budget=work_budget,
+            rematerialize=True,
+        )
+        return preprocessor._materialize_inferred_constrained_template_function_calls(
+            lowered
+        )
+
+    def materialize_helpers(text: str, known: Mapping[Any, str]) -> Any:
+        return _materialize_plain_template_helper_calls(
+            preprocessor,
+            text,
+            work_budget=work_budget,
+            include_struct_members=True,
+            decay_local_array_arguments=decay_local_array_arguments,
+            known_materializations=known,
+        )
+
+    def materialize(text: str) -> str:
+        return preprocessor._materialize_explicit_template_struct_instantiations(
+            text,
+            work_budget=work_budget,
+            allow_partial_object_specializations=True,
+        )
+
+    return lower_members_before_post_member_helpers(
+        preprocessor,
+        source,
+        lower=lower,
+        materialize_helpers=materialize_helpers,
+        materialize=materialize,
+        known=known_materializations,
+        error_type=MetalStructMethodError,
+    )
 
 
 def _lower_metal_struct_members_with_generated_aliases(
@@ -21597,6 +21706,9 @@ def _unresolved_metal_standalone_template_type_records(
             getattr(preprocessor, "_materialized_struct_specializations", None),
             lambda name: declared_type_names.declares(name, offset),
         )
+        missing = [
+            name for name in missing if not declared_type_names.declares_constant(name)
+        ]
         if not missing:
             return
         # Suppress false positives where the "missing" tokens are actually local
@@ -22834,27 +22946,18 @@ def _project_template_materialization_for_artifact(
         # also relocate namespace aliases such as `Int<(Stride)>` into generated
         # global free functions. Resolve only those provenance-backed aliases,
         # then materialize the resulting concrete structs before helper discovery.
-        materialized = _lower_metal_struct_members_with_generated_aliases(
-            preprocessor,
-            materialized,
-            work_budget=explicit_work_budget,
-            rematerialize=True,
-        )
-        materialized = (
-            preprocessor._materialize_inferred_constrained_template_function_calls(
-                materialized
-            )
-        )
+        # Helpers that only lowered member bodies call are materialized after
+        # member lowering; one that calls a lowered struct's member is lowered
+        # with that struct instead (see the helper's module).
         (
             materialized,
             struct_field_specializations,
             struct_field_template_names,
             post_member_materialized_names,
-        ) = _materialize_plain_template_helper_calls(
+        ) = _lower_metal_members_before_post_member_helpers(
             preprocessor,
             materialized,
             work_budget=explicit_work_budget,
-            include_struct_members=True,
             decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
             known_materializations=inferred_plain_materialized_names,
         )
@@ -22901,6 +23004,13 @@ def _project_template_materialization_for_artifact(
         current_template_spans,
         current_reachable_function_spans,
     )
+    qualified_call_names = _template_names_with_qualified_calls(
+        preprocessor, materialized, remaining_templates
+    )
+    explicitly_materialized_names = {
+        *explicit_template_names,
+        *inferred_plain_template_names,
+    } - qualified_call_names
     for template in remaining_templates:
         if _metal_template_is_struct_member(
             preprocessor,
@@ -22915,10 +23025,7 @@ def _project_template_materialization_for_artifact(
             # spurious `complex64_t<T>` / `operator<T>` records from MLX complex.h
             # and the binary-op functors).
             continue
-        if (
-            template.name in explicit_template_names
-            or template.name in inferred_plain_template_names
-        ):
+        if template.name in explicitly_materialized_names:
             body_start = preprocessor._find_next_top_level_char(
                 template.source,
                 0,
@@ -22941,6 +23048,7 @@ def _project_template_materialization_for_artifact(
         if (
             current_reachable_function_spans
             and template.name not in reachable_template_names
+            and template.name not in qualified_call_names
         ):
             replacements.append((template.span[0], template.span[1], ""))
             continue
@@ -28680,18 +28788,22 @@ def _finalize_project_generated_artifact(
 
     if source_entry_point is not None:
         reflected = reflect_target_host_interface(output_path, target=target)
-        reflected_entries = reflected.get("entryPoints", [])
-        if len(reflected_entries) != 1:
-            raise ValueError(
-                "Entry-scoped target artifact must expose exactly one reflected "
-                "entry point"
-            )
-        reflected_entry = reflected_entries[0]
-        artifact["entryPoint"] = {
-            "source": source_entry_point,
-            "target": reflected_entry.get("name"),
-            "stage": reflected_entry.get("stage"),
-        }
+        # Without an interface reader the artifact keeps its planned names. WGSL output names an entry itself.
+        if target == "wgsl":
+            reflected = {"entryPoints": wgsl_entry_points(generated_source)}
+        if reflected is not None:
+            reflected_entries = reflected.get("entryPoints", [])
+            if len(reflected_entries) != 1:
+                raise ValueError(
+                    "Entry-scoped target artifact must expose exactly one reflected "
+                    "entry point"
+                )
+            reflected_entry = reflected_entries[0]
+            artifact["entryPoint"] = {
+                "source": source_entry_point,
+                "target": reflected_entry.get("name"),
+                "stage": reflected_entry.get("stage"),
+            }
     if target == "directx":
         uses_native_16bit_storage = hlsl_requires_native_16bit_types(generated_source)
         if "// CrossGL exact bfloat16 lowering:" in generated_source:
