@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..identifier_scan import named_identifiers
 from ..text_scanners import (
     function_parameter_start,
     mask_comments_and_literals,
@@ -23,6 +24,8 @@ from .support import (
     METAL_TEMPLATE_DELIMITER_RE,
     MetalMacroExpansionError,
 )
+
+TEMPLATE_ARGUMENTS_START_RE = re.compile(r"\s*<")
 
 
 class MetalSourceTextMixin:
@@ -243,46 +246,20 @@ class MetalSourceTextMixin:
         # With ``skip_template_names`` an identifier followed by ``<`` is kept: a
         # plain alias takes no template arguments, so ``Op<`` after
         # ``using Op = Op<T>;`` names the template the alias refers to.
-        result = ""
-        i = 0
-        while i < len(text):
-            if text[i] in "\"'":
-                literal, consumed = self._read_string(text, i)
-                result += literal
-                i += consumed
+        result = []
+        copied = 0
+        for match in named_identifiers(text, replacements):
+            start, end = match.span()
+            if self._is_member_identifier_context(text, start) or (
+                skip_template_names and TEMPLATE_ARGUMENTS_START_RE.match(text, end)
+            ):
                 continue
-            if text.startswith("//", i):
-                end = text.find("\n", i)
-                if end == -1:
-                    result += text[i:]
-                    break
-                result += text[i:end]
-                i = end
-                continue
-            if text.startswith("/*", i):
-                end = text.find("*/", i + 2)
-                if end == -1:
-                    result += text[i:]
-                    break
-                result += text[i : end + 2]
-                i = end + 2
-                continue
-            if text[i].isalpha() or text[i] == "_":
-                ident, consumed = self._read_identifier(text, i)
-                if self._is_member_identifier_context(text, i) or (
-                    skip_template_names
-                    and ident in replacements
-                    and text[i + consumed :].lstrip().startswith("<")
-                ):
-                    result += ident
-                else:
-                    # An identifier that is not replaced is copied as written.
-                    result += replacements[ident] if ident in replacements else ident
-                i += consumed
-                continue
-            result += text[i]
-            i += 1
-        return result
+            result += (text[copied:start], replacements[match.group()])
+            copied = end
+        if not result:
+            return text
+        result.append(text[copied:])
+        return "".join(result)
 
     def _is_member_identifier_context(self, text: str, index: int) -> bool:
         def previous_code_character(before: int) -> int:

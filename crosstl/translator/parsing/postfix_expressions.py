@@ -1,5 +1,7 @@
 """Postfix and primary expressions in the CrossGL parser: member access, calls, generic suffixes, struct constructors, lambda arguments, primary expressions and literals."""
 
+import re
+
 from ..ast import (
     FLOAT_LITERAL_SUFFIX,
     ArrayAccessNode,
@@ -39,6 +41,8 @@ from .vocabulary import (
     WGSL_STYLE_SCALAR_SPELLINGS,
 )
 
+# The type suffix that ends a floating-point literal.
+_FLOAT_SUFFIX = re.compile(r"(?:[lL]?[fF]|[hH])?$")
 # The scalar names of WGSL's ``vecN<T>`` constructors.
 _WGSL_SCALARS = frozenset(WGSL_STYLE_SCALAR_SPELLINGS) | {"bool"}
 
@@ -431,6 +435,8 @@ class ParserPostfixExpressionMixin:
         self.eat("LBRACE")
         arguments = []
         named_arguments = {}
+        # Every value in order, while no field is named with a colon.
+        values = []
 
         while self.current_token[0] != "RBRACE":
             if self.current_token[0] == "COMMA":
@@ -442,12 +448,17 @@ class ParserPostfixExpressionMixin:
                 self.eat(self.current_token[0])
                 self.eat("COLON")
                 named_arguments[field_name] = self.parse_expression()
+                values = None
             elif self.is_constructor_shorthand_field():
                 field_name = str(self.current_token[1])
                 self.eat(self.current_token[0])
                 named_arguments[field_name] = IdentifierNode(field_name)
+                if values is not None:
+                    values.append(named_arguments[field_name])
             else:
                 arguments.append(self.parse_expression())
+                if values is not None:
+                    values.append(arguments[-1])
 
             if self.current_token[0] == "COMMA":
                 self.eat("COMMA")
@@ -460,7 +471,21 @@ class ParserPostfixExpressionMixin:
         )
         node = ConstructorNode(constructor_type, arguments, named_arguments)
         node.is_braced_constructor = True
+        if values and named_arguments:
+            self.shorthand_constructors.append((node, values))
         return node
+
+    def settle_shorthand_constructors(self):
+        """Read ``S{x}`` as a list of values in member order where ``S`` has no member ``x``.
+
+        ``S{x}`` names the member ``x`` when there is one. The structure may be declared after its use, so this runs
+        once the whole program is read.
+        """
+        for node, values in self.shorthand_constructors:
+            members = self.structure_members.get(node.constructor_type.name)
+            if members and not members.issuperset(node.named_arguments):
+                node.arguments = values
+                node.named_arguments = {}
 
     def parse_generic_braced_constructor(self, generic_type, spelled_name):
         """Parse ``Type<args>{...}``, the braced constructor of a generic type, after its type arguments.
@@ -506,7 +531,8 @@ class ParserPostfixExpressionMixin:
                 depth += 1
             elif token_type == "RBRACE":
                 if depth == 1:
-                    return False
+                    # One value, ``S{1.0}``. A statement whose body may follow a name suppresses the constructor.
+                    return True
                 depth -= 1
             elif depth == 1:
                 if token_type in ["COLON", "COMMA"]:
@@ -743,6 +769,7 @@ class ParserPostfixExpressionMixin:
                 "LESS_THAN",
                 "LOGICAL_AND",
                 "LOGICAL_OR",
+                "LOGICAL_XOR",
                 "LPAREN",
                 "MINUS",
                 "MOD",
@@ -789,7 +816,10 @@ class ParserPostfixExpressionMixin:
         return ArrayLiteralNode(elements)
 
     def parse_literal(self):
-        """Parse a scalar literal token into a typed literal node."""
+        """Parse a scalar literal token into a typed literal node.
+
+        ``1.0lf`` is a ``double``, and ``1.0h`` reads as ``half(1.0)``, which converts the exact decimal value once.
+        """
         token_type, value = self.current_token
 
         if token_type == "NUMBER":
@@ -799,14 +829,19 @@ class ParserPostfixExpressionMixin:
 
         elif token_type == "FLOAT_NUMBER":
             self.eat("FLOAT_NUMBER")
-            literal_text = value.rstrip("fF")
+            match = _FLOAT_SUFFIX.search(value)
+            literal_text, suffix = value[: match.start()], match.group().lower()
             literal_value = (
                 float.fromhex(literal_text)
                 if literal_text.lower().startswith("0x")
                 else float(literal_text)
             )
             literal = LiteralNode(literal_value, PrimitiveType("float"))
-            if literal_text != value:
+            if suffix == "lf":
+                return LiteralNode(literal_value, PrimitiveType("double"))
+            if suffix == "h":
+                return FunctionCallNode(IdentifierNode("half"), [literal])
+            if suffix:
                 # ``0.1f`` is a binary32 value; an unsuffixed ``0.1`` is its exact decimal value, rounded once
                 # to the type its context requires (FLOAT_LITERAL_SUFFIX).
                 literal.add_annotation(FLOAT_LITERAL_SUFFIX, "f")

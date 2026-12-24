@@ -399,7 +399,9 @@ def _target_program(
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
         if source_spec.name == "opencl" and normalized_backend != "webgl":
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
+            cgl_ast = normalize_opencl_intermediate_for_target(
+                cgl_ast, normalized_backend
+            )
             validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
         if source_spec.name == "cuda" and normalized_backend in {
             "directx",
