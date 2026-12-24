@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import crosstl
+from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.opengl_values import OpenGLIndexTypeError
 from tests.conformance.runtimes import provision
 
@@ -35,8 +36,8 @@ def _translate(tmp_path, source, suffix="metal", **options):
     )
 
 
-def test_elements_are_reached_through_64_bit_indexes(tmp_path):
-    code = _translate(tmp_path, KERNEL)
+def _run(tmp_path, code, *arrays):
+    """The first of the buffers ``arrays`` after ``COUNT`` invocations of ``code``."""
     glslang = shutil.which("glslangValidator")
     if glslang is None:
         pytest.skip("glslangValidator is not installed")
@@ -51,11 +52,8 @@ def test_elements_are_reached_through_64_bit_indexes(tmp_path):
     runner = dict(provisioned.env or {}).get("CROSSTL_CONFORMANCE_VKRUN")
     if not provisioned.available or provisioned.mode != "host" or not runner:
         pytest.skip("no host Vulkan runtime with vkrun")
-    at = np.array([3, 0, 5, 1, 6, 4, 2, 0], "<i8")
-    source = np.array([0, 1, 2, 3, 4, 5, 6, 7], "<u8")
-    values = np.arange(16, dtype="<f4") * 10
     paths = []
-    for index, array in enumerate((values, at, source)):
+    for index, array in enumerate(arrays):
         paths.append(tmp_path / f"buffer{index}.bin")
         paths[-1].write_bytes(array.tobytes())
     ran = subprocess.run(
@@ -67,12 +65,73 @@ def test_elements_are_reached_through_64_bit_indexes(tmp_path):
         env=dict(provisioned.env),
     )
     assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
+    return np.frombuffer(paths[0].read_bytes(), arrays[0].dtype)
+
+
+def test_elements_are_reached_through_64_bit_indexes(tmp_path):
+    at = np.array([3, 0, 5, 1, 6, 4, 2, 0], "<i8")
+    source = np.arange(COUNT, dtype="<u8")
+    values = np.arange(16, dtype="<f4") * 10
     expected = values.copy()
     for to, origin in zip(at * 2 - 6, source):
         if to >= 0:
             expected[to] = values[origin + 8] + 1 + origin % 4
-    result = np.frombuffer(paths[0].read_bytes(), "<f4")
+    result = _run(tmp_path, _translate(tmp_path, KERNEL), values, at, source)
     np.testing.assert_array_equal(result, expected)
+
+
+ADVANCED = """#include <metal_stdlib>
+using namespace metal;
+float pick(device const float* row, long step, uint i) { row += step * long(i); return row[step - 1] + *row; }
+kernel void k(device float* o [[buffer(0)]], device const float* a [[buffer(1)]],
+              device const long* step [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    device const float* p = a + step[0] * 9;
+    p -= step[0] * 5;
+    p += step[1];
+    device const float* q = &a[step[2] + long(i)];
+    o[i] = p[long(i) - step[1]] + 100 * pick(a, step[2], i) + 10000 * q[-step[2]];
+}
+"""
+
+
+def test_advanced_pointers_reach_their_elements(tmp_path):
+    """The offsets the pointer passes through do not all fit 32 bits; the element it ends at does."""
+    values = np.arange(32, dtype="<f4")
+    steps = np.array([2, 1 << 33, 3], "<i8")
+    index = np.arange(COUNT)
+    row = 3 * index
+    expected = (8 + index) + 100 * (values[row + 2] + values[row]) + 10000 * index
+    code = _translate(tmp_path, ADVANCED)
+    result = _run(tmp_path, code, np.zeros(COUNT, "<f4"), values, steps)
+    np.testing.assert_array_equal(result, expected.astype("<f4"))
+
+
+@pytest.mark.parametrize("source", [KERNEL, ADVANCED], ids=["index", "pointer"])
+def test_a_proof_can_be_asked_for(tmp_path, source):
+    with pytest.raises(OpenGLIndexTypeError, match="index range|range unproven"):
+        _translate(tmp_path, source, index_ranges="proved")
+
+
+def test_the_policy_is_checked(tmp_path):
+    with pytest.raises(ValueError, match="'assumed' or 'proved'"):
+        _translate(tmp_path, KERNEL, index_ranges="trusted")
+
+
+@pytest.mark.parametrize(
+    ("options", "status"), [({}, "failed"), ({"index_ranges": "assumed"}, "translated")]
+)
+def test_projects_ask_for_a_proof_by_default(tmp_path, options, status):
+    (tmp_path / "kernel.metal").write_text(KERNEL)
+    config = ProjectConfig(
+        root=tmp_path,
+        source_roots=(".",),
+        include_patterns=("*.metal",),
+        targets=("opengl",),
+        output_dir="out",
+        source_options={"metal": {"target_options": {"opengl": options}}},
+    )
+    (artifact,) = translate_project(config).to_json()["artifacts"]
+    assert artifact["status"] == status, artifact
 
 
 def test_an_unproved_index_is_saturated(tmp_path):

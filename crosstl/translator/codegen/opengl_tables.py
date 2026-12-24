@@ -14,7 +14,7 @@ from .glsl_wave_extended import (
     GLSL_EXTENDED_WAVE_EXTENSIONS,
     GLSL_QUAD_VOTE_FUNCTIONS,
 )
-from .index_range_contracts import OPENGL_INDEX_PROFILE
+from .index_range_contracts import OPENGL_INDEX_PROFILE, check_index_ranges
 from .opengl_values import (
     OpenGLArithmeticConversionError,
     OpenGLBooleanCompoundAssignmentError,
@@ -47,10 +47,9 @@ class OpenGLTableMixin:
     GLSL_BOOLEAN_ORDERED_INTRINSIC_ERROR = OpenGLBooleanOrderedIntrinsicError
     GLSL_STRUCT_CONSTRUCTION_ERROR = OpenGLStructConstructionError
     GLSL_INDEX_RANGE_ERROR = OpenGLIndexTypeError
-    # Whether a 64-bit subscript or pointer offset without a proved range is written in 32 bits, which is exact for
-    # every element. Without it such an index raises GLSL_INDEX_RANGE_ERROR, as every one does in a target that has no
-    # 64-bit integers.
-    ACCEPTS_UNPROVED_INDEXES = True
+    # "proved" refuses a 64-bit subscript or pointer offset whose range has no proof with GLSL_INDEX_RANGE_ERROR.
+    # "assumed" writes it in 32 bits, which is exact for every element.
+    index_ranges = "proved"
     GLSL_PRECISE_QUALIFIER_ERROR = OpenGLPreciseQualifierError
     GLSL_PRECISE_QUALIFIER_REMEDY = "select GLSL ES 3.20 or desktop GLSL 4.00"
     GLSL_INDEX_TARGET_PROFILE = OPENGL_INDEX_PROFILE
@@ -1144,6 +1143,11 @@ class OpenGLTableMixin:
         "uint64": "uint64_t",
         "uint64_t": "uint64_t",
     }
+
+    def set_index_ranges(self, policy):
+        """Select whether 64-bit indexes need a proved range (``proved``) or not (``assumed``)."""
+        check_index_ranges(policy)
+        self.index_ranges = policy
 
     def set_cooperative_matrix_software_lowering(self, enabled):
         """Enable exact lane-local cooperative-matrix fragment lowering."""

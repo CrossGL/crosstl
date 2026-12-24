@@ -60,6 +60,22 @@ GLSL frontend reads under its ``#version 3x0 es`` line, and writes it back as
 GLSL ES. The WebGL row measures GLSL ES 3.00
 output for WebGL 2.
 
+64-bit Indexes
+--------------
+
+GLSL subscripts have 32 bits. ``crosstl.translate`` converts a 64-bit subscript, and
+the 64-bit amount a pointer advances by, without a proof of its range:
+
+- a subscript becomes ``uint(min(uint64_t(i), 0xFFFFFFFFul))``, so the index of an
+  element is unchanged and any other index is past the end;
+- the offset of an advanced pointer is an ``int`` that wraps at 32 bits, which gives
+  the right offset for every element whatever its parts are.
+
+``index_ranges="proved"`` refuses an index without a proof instead. That is the
+default of project translation, where checked metadata and
+``index_range_assertions`` state the ranges; ``index_ranges = "assumed"`` in the
+target options turns it off.
+
 8- and 16-bit Values in Storage Buffers
 ---------------------------------------
 
@@ -179,10 +195,6 @@ Checked original scalar metadata can also establish index ranges in the selected
 entry. Composed arithmetic, guarded subtraction and local index variables retain
 source overflow checks. Wide pointer rebases require both the converted delta and
 the complete offset at each indexed use to fit the signed target offset domain.
-A 64-bit subscript of a buffer or array that has no proof is saturated:
-``uint(min(uint64_t(i), 0xFFFFFFFFul))`` keeps the index of every element and
-sends any other index past the end. The offset of an advanced pointer is an
-``int`` that wraps at 32 bits, which also reaches every element.
 Without a checked proof, an explicit project index-range assertion can supply
 either range, but only through the complete pointer expression: ``P + D`` (or
 the delta ``D``) for an update ``P += D`` with a proved base, and ``P + I`` for a

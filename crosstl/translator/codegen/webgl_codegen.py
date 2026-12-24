@@ -27,7 +27,7 @@ from .glsl_target_builtins import (
     WEBGL_UNAVAILABLE_BUILTINS,
     WEBGL_UNAVAILABLE_FUNCTION_PATTERNS,
 )
-from .index_range_contracts import WEBGL_INDEX_PROFILE
+from .index_range_contracts import WEBGL_INDEX_PROFILE, check_index_ranges
 from .stage_refusals import StageUnsupportedError
 from .stage_utils import (
     STAGE_QUALIFIER_NAMES,
@@ -112,7 +112,6 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     GLSL_BOOLEAN_ORDERED_INTRINSIC_ERROR = WebGLBooleanOrderedIntrinsicError
     GLSL_STRUCT_CONSTRUCTION_ERROR = WebGLStructConstructionError
     GLSL_INDEX_RANGE_ERROR = WebGLIndexTypeError
-    ACCEPTS_UNPROVED_INDEXES = False
     GLSL_PRECISE_QUALIFIER_ERROR = WebGLPreciseQualifierError
     GLSL_PRECISE_QUALIFIER_REMEDY = (
         "WebGL 2 shaders are GLSL ES 3.00, so translate the shader for a "
@@ -210,6 +209,10 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         "dmat4x3",
         "dmat4x4",
     }
+
+    def set_index_ranges(self, policy):
+        """WebGL 2 has no 64-bit integers to compute an index in, so each one needs a proved range."""
+        check_index_ranges(policy)
 
     def default_glsl_version_line(self, ast, target_stage=None):
         return "#version 300 es"

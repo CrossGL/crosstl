@@ -571,7 +571,7 @@ class OpenGLFunctionSignatureMixin:
                     asserted = asserted_rebased_subscript()
                     if asserted is not None:
                         return asserted
-                    if self.ACCEPTS_UNPROVED_INDEXES:
+                    if self.index_ranges == "assumed":
                         return f"int({rendered})"
                     self.glsl_index_type_error(
                         index_expr,
@@ -624,15 +624,19 @@ class OpenGLFunctionSignatureMixin:
                 asserted = asserted_rebased_subscript()
                 if asserted is not None:
                     return asserted
-                if self.ACCEPTS_UNPROVED_INDEXES:
+                if self.index_ranges == "assumed":
                     return f"int({rendered})"
             elif (
-                self.ACCEPTS_UNPROVED_INDEXES
+                self.index_ranges == "assumed"
                 and source_bits == 64
-                and target_signed is None
                 and decision.reason in _SATURATED_INDEX_REASONS
             ):
-                return saturated_index(rendered)
+                # A signed index is added to the offset of an advanced pointer.
+                return (
+                    saturated_index(rendered)
+                    if target_signed is None
+                    else f"int({rendered})"
+                )
             self.glsl_index_type_error(
                 index_expr,
                 indexed_expr,

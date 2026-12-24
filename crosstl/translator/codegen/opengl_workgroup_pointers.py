@@ -798,7 +798,7 @@ class OpenGLWorkgroupPointerMixin:
                     or combined is None
                     or not combined.is_within(accepted)
                 ) and not (
-                    self.ACCEPTS_UNPROVED_INDEXES
+                    self.index_ranges == "assumed"
                     or self.glsl_asserted_complete_pointer_update(
                         target, operator, right, proved_delta
                     )
