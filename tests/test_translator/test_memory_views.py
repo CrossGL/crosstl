@@ -276,7 +276,7 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
         # Atomics on one of two buffers.
         "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
         # Parts of the words of a local array.
-        "uint local[4]; uint16_t* p = (uint16_t*)local; outp[0] = uint(p[1]);",
+        "uint local[4]; uint16_t* p = (uint16_t*)local; p[1] = uint16_t(3); outp[0] = local[0];",
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):
@@ -515,3 +515,28 @@ def test_members_of_a_union_are_read_and_copied_as_bytes(tmp_path, target):
     _src, out, copies = _results(tmp_path, target, UNION_BLOCKS, ".metal", buffers)
     assert copies == [words[3], words[4], words[1], words[2], 0]
     assert struct.unpack("<2f", struct.pack("<2I", *out)) == (6.5, -119.75)
+
+
+LOCAL_PARTS = """#include <metal_stdlib>
+using namespace metal;
+uint picked(device const uint* src, int i) {
+    const uint word = src[i];
+    thread const uchar* bytes = (thread const uchar*)&word;
+    return bytes[i] + bytes[3];
+}
+kernel void k(device const uint* src [[buffer(0)]], device int* out [[buffer(1)]]) {
+    out[0] = picked(src, 0);
+    out[1] = picked(src, 1);
+    float values[2] = { 1.0f, as_type<float>(src[0]) };
+    thread const short* parts = (thread const short*)values;
+    out[2] = parts[2];
+    out[3] = parts[src[2]];
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_parts_of_local_words(tmp_path, target):
+    buffers = [[0x40FF2001, 0x06050403, 3], [0] * 4]
+    _src, out = _results(tmp_path, target, LOCAL_PARTS, ".metal", buffers)
+    assert out == [1 + 0x40, 4 + 6, 0x2001, 0x40FF]
