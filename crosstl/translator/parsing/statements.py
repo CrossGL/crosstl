@@ -41,6 +41,15 @@ _NUMBER_TOKENS = frozenset(
 )
 
 
+def untyped_binding_error(keyword, name):
+    """The refusal of ``let name;`` or ``var name;``, which writes neither a type nor a value to infer one from."""
+    typed = f"var {name}: <type>;" if keyword == "var" else f"let {name}: <type> = ...;"
+    return CrossGLSyntaxError(
+        f"'{keyword} {name};' has no type and no initializer to infer one from; "
+        f"write '{typed}' or '{keyword} {name} = <value>;'"
+    )
+
+
 class ParserStatementMixin:
     """Statement members of ``Parser``."""
 
@@ -188,6 +197,8 @@ class ParserStatementMixin:
             self.eat("COLON")
             var_type = self.parse_type()
 
+        if var_type is None and self.current_token[0] == "SEMICOLON":
+            raise untyped_binding_error("let", name)
         self.eat("EQUALS")
         initial_value = self.parse_expression()
         self.eat("SEMICOLON")
@@ -218,6 +229,14 @@ class ParserStatementMixin:
             and self.peek(2)[0] in {"EQUALS", "SEMICOLON"}
         )
 
+    def refuse_untyped_var_declaration(self):
+        """Refuse ``var name;`` outside a function; any other declaration is left to the caller."""
+        if (
+            self.current_token_starts_inferred_var_declaration()
+            and self.peek(2)[0] == "SEMICOLON"
+        ):
+            raise untyped_binding_error("var", self.peek()[1])
+
     def parse_inferred_var_declaration(self):
         """Parse ``var name = expr;``: a mutable local typed by its initializer.
 
@@ -228,10 +247,7 @@ class ParserStatementMixin:
         self.eat("VAR")
         name = self.parse_binding_identifier()
         if self.current_token[0] != "EQUALS":
-            raise CrossGLSyntaxError(
-                f"'var {name};' has no type and no initializer to infer one from; "
-                f"write 'var {name}: <type>;' or 'var {name} = <value>;'"
-            )
+            raise untyped_binding_error("var", name)
         self.eat("EQUALS")
         initial_value = self.parse_expression()
         self.eat("SEMICOLON")
