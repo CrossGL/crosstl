@@ -895,6 +895,14 @@ class OpenGLLocalIdentifierMixin:
             "return_type": self.expression_result_type(expr),
         }
 
+    def glsl_dynamic_resource_case_label(self, index, dispatch, selector):
+        """The label of element ``index``: GLSL ES has no conversion of an int label to a uint selector."""
+        index_type = self.expression_result_type(dispatch["index_expr"])
+        unsigned = self.map_type(index_type) == "uint" if index_type else False
+        if self.GLSL_ES_OUTPUT and unsigned and not selector.startswith("int("):
+            return f"{index}u"
+        return str(index)
+
     def generate_glsl_dynamic_resource_switch_statement(
         self,
         dispatch,
@@ -910,7 +918,8 @@ class OpenGLLocalIdentifierMixin:
         )
         code = f"{indent_str}switch ({selector}) {{\n"
         for index, call in dispatch["cases"]:
-            code += f"{indent_str}case {index}:\n"
+            label = self.glsl_dynamic_resource_case_label(index, dispatch, selector)
+            code += f"{indent_str}case {label}:\n"
             code += f"{case_indent}{case_statement(call)}\n"
             code += f"{case_indent}break;\n"
         code += f"{indent_str}default:\n"
@@ -986,7 +995,8 @@ class OpenGLLocalIdentifierMixin:
         )
         code = f"{indent_str}switch ({selector}) {{\n"
         for index, call in dispatch["cases"]:
-            code += f"{indent_str}case {index}:\n"
+            label = self.glsl_dynamic_resource_case_label(index, dispatch, selector)
+            code += f"{indent_str}case {label}:\n"
             code += self.generate_glsl_return_value_statement(call, indent + 1)
         return_type = dispatch.get("return_type") or self.current_function_return_type
         mapped_return_type = self.map_type(return_type)
@@ -1187,6 +1197,8 @@ class OpenGLLocalIdentifierMixin:
         if not name:
             return name
         name = str(name)
+        if name in self.GLSL_BUILTIN_INTERFACE_BLOCK_INSTANCES:
+            return name
         emitted_name = self.glsl_module_identifier_names.get(name)
         if emitted_name is not None:
             return emitted_name

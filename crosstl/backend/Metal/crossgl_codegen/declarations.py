@@ -13,6 +13,7 @@ from ..array_designators import (
 )
 from ..comparison_samplers import collect_comparison_sampler_ids
 from ..constant_constructor_folding import constant_initialization
+from ..imageblocks import pixel_format_annotation, refuse_pixel_data_value
 from ..MetalAst import (
     AssignmentNode,
     AttributeNode,
@@ -776,6 +777,10 @@ class MetalDeclarationMixin:
         declaration = self.format_decl(
             member, include_semantic=True, semantic_context=semantic_context
         )
+        declaration += pixel_format_annotation(self, member)
+        layout = self.metal_pointer_member_layout(member)
+        if layout is not None:
+            declaration = f"@buffer_layout({layout}) {declaration}"
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(member, "qualifiers", []) or []
@@ -883,6 +888,7 @@ class MetalDeclarationMixin:
         )
 
     def format_parameter_decl(self, var, index, semantic_context=None):
+        refuse_pixel_data_value(self, var, "parameter")
         # An empty declaration drops the parameter, so only None falls through.
         for stage_parameter_declaration in (
             self.metal_mesh_parameter_declaration,

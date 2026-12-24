@@ -1,0 +1,1 @@
+GLSL output computes a module variable that starts from a constant buffer member, a constructor or a function call at the start of the entry point. It was refused, or its declaration named a block that was not declared yet. WGSL output does the same for constant buffer members.

@@ -645,6 +645,7 @@ def test_project_package_exposes_public_api_surface():
         "REFLECTION_UNSUPPORTED_FORMAT",
         "ReflectionDiagnostic",
         "DirectXComputeRuntime",
+        "IsolatedComputeRuntime",
         "DirectXRuntimeParityAdapter",
         "MetalComputeRuntime",
         "MetalRuntimeParityAdapter",
@@ -723,6 +724,8 @@ def test_project_package_exposes_public_api_surface():
         "RuntimeVerificationError",
         "VulkanComputeRuntime",
         "VulkanRuntimeParityAdapter",
+        "WebGPUComputeRuntime",
+        "WebGPURuntimeParityAdapter",
         "build_runtime_artifact_manifest",
         "build_runtime_binding_manifest",
         "build_native_deferred_compilation_dispatch_request",
@@ -11369,6 +11372,7 @@ def test_translate_project_filters_invalid_include_dirs_before_frontend(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, defines
         captured_include_paths.append(list(include_paths or ()))
@@ -11943,6 +11947,7 @@ def test_translate_project_expands_named_variants_with_merged_defines(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths
         text = json.dumps({"defines": dict(defines or {})}, sort_keys=True)
@@ -12253,6 +12258,7 @@ def test_translate_project_limits_named_variants_to_selected(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths
         text = json.dumps({"defines": dict(defines or {})}, sort_keys=True)
@@ -12389,6 +12395,7 @@ def test_translate_project_sanitizes_variant_output_segments(tmp_path, monkeypat
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths
         text = json.dumps({"defines": dict(defines or {})}, sort_keys=True)
@@ -15499,7 +15506,11 @@ workgroup_size = [1, 1, 1]
     generated = (project_root / artifact["path"]).read_text(encoding="utf-8")
     assert "StructuredBuffer<int> ndim : register(t0);" in generated
     assert "RWStructuredBuffer<int> output : register(u1);" in generated
-    assert "output[cursor++] = ndim[0];" in generated
+    # DXC may read the right side before the index, so the index is stored first, as for a read through a pointer.
+    assert (
+        "(__crossgl_argument0 = cursor++, output[__crossgl_argument0] = ndim[0]);"
+        in generated
+    )
     assert "output[++cursor]" not in generated
     assert "const int ndim" not in generated
     assert "void CSMain(uint3 gid_dispatchThreadID : SV_DispatchThreadID)" in generated
@@ -16910,7 +16921,7 @@ def test_translate_project_opengl_materializes_decltype_static_member_extent(
     assert artifact["status"] == "translated"
     output = (repo / artifact["path"]).read_text(encoding="utf-8")
     assert "const int values_per_tile = 2;" in output
-    assert "float values[values_per_tile] = float[2](0.0, 0.0);" in output
+    assert "float values[2] = float[2](0.0, 0.0);" in output
     assert "decltype" not in output
     assert "_u3a_u3a" not in output
     assert_compute_glsl_validates_if_available(output, tmp_path)
@@ -20889,6 +20900,7 @@ def test_translate_project_records_artifact_matrix_metadata(tmp_path, monkeypatc
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del format_output, source_backend, include_paths
         text = json.dumps(
@@ -22740,6 +22752,7 @@ def test_translate_project_records_bridge_artifact_provenance_rollups(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths, defines
         Path(save_shader).write_text("// translated\n", encoding="utf-8")
@@ -22800,6 +22813,7 @@ def test_inspect_project_report_groups_direct_and_bridged_artifact_provenance(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del file_path, backend, format_output, source_backend, include_paths, defines
         Path(save_shader).write_text("// translated\n", encoding="utf-8")
@@ -24900,6 +24914,7 @@ def test_translate_project_opengl_smoke_uses_source_stage_metadata(
         *,
         include_paths=None,
         defines=None,
+        index_ranges=None,
     ):
         del backend, format_output, include_paths, defines
         assert Path(file_path).name == "grid.frag"

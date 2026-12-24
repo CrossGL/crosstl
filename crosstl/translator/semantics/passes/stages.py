@@ -14,6 +14,7 @@ from ..compute_entry_resources import (
 )
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
+from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..fragment_colour_outputs import name_fragment_colour_outputs
 from ..fragment_rate_barycentrics import (
@@ -25,11 +26,17 @@ from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..host_threadgroup_memory import declare_host_threadgroup_memory
+from ..inout_sample_masks import separate_inout_sample_masks
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
+from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
+from ..object_pointers import resolve_object_pointers
+from ..ray_queries import adapt_ray_queries
+from ..returned_output_structures import return_output_structures
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
@@ -45,8 +52,12 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
+    separate_inout_sample_masks(program, report.target)
+    pass_distance_arrays(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
+    return_output_structures(program, report.target)
+    require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
@@ -56,7 +67,9 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
+    declare_host_threadgroup_memory(program, report.target, report.source)
     lower_memory_pointers(program, report.target, report.source)
+    resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
@@ -70,5 +83,6 @@ def run(program, report, entry_point=None) -> None:
     raise_glsl_mesh_stages(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
+    adapt_ray_queries(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)

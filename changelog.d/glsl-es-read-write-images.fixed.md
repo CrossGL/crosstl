@@ -1,0 +1,1 @@
+GLSL ES output accepts images of any format that a shader both reads and writes: such an image is declared `writeonly` and `readonly` on the same image unit. It also leaves out function copies with image parameters, which GLSL ES compilers reject.

@@ -15,20 +15,25 @@ value parameter one is refused.
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 
 from crosstl.translator.refusals import DirectXSyntaxError
 
+from ..common_ast import FunctionCallNode, FunctionNode, ReturnNode
 from .namespaces import source_name
 
 __all__ = [
     "TemplateParameter",
+    "add_default_argument_overloads",
     "begin_template_declaration",
     "expire_template_declaration",
     "explicit_specialization_annotation",
     "parse_specialization_declarator_arguments",
     "skip_specialization_declarator_arguments_at",
+    "split_template_arguments",
+    "split_templated_name",
     "take_template_parameters",
     "template_call_result_raw_type",
     "template_function_generic_prefix",
@@ -181,7 +186,8 @@ def parse_specialization_declarator_arguments(parser, name):
 # Emission -----------------------------------------------------------------------------------------------------
 
 
-def _split_template_arguments(text):
+def split_template_arguments(text):
+    """The arguments of a template argument list's ``text``, split at its commas outside brackets."""
     arguments, depth, current = [], 0, []
     for character in text:
         if character in "<([":
@@ -198,11 +204,12 @@ def _split_template_arguments(text):
     return arguments
 
 
-def _split_templated_name(name):
+def split_templated_name(name):
+    """``("sum", ["float", "3"])`` for ``sum<float, 3>``, ``(None, None)`` for a name without arguments."""
     match = _TEMPLATED_NAME.match(str(name or "").strip())
     if match is None:
         return None, None
-    return match.group("base").strip(), _split_template_arguments(
+    return match.group("base").strip(), split_template_arguments(
         match.group("arguments")
     )
 
@@ -302,6 +309,52 @@ def template_function_generic_prefix(codegen, func):
     return f"generic<{', '.join(rendered)}> "
 
 
+def add_default_argument_overloads(ast):
+    """Give a function template one overload for each number of trailing arguments a call may omit.
+
+    ``T cl(T v, T a = (T)0)`` gets ``T cl(T v) { return cl(v, (T)0); }``. The default names the template parameter,
+    which only the call binds, so it cannot be written at the call.
+    """
+    functions = list(getattr(ast, "functions", None) or [])
+    seen = set()
+    added = []
+    for func in functions:
+        params = list(getattr(func, "params", None) or [])
+        if not _is_primary_template(func) or (func.name, len(params)) in seen:
+            continue
+        defaults = [getattr(param, "value", None) for param in params]
+        first = len(params)
+        while first and defaults[first - 1] is not None:
+            first -= 1
+        if first == len(params):
+            continue
+        seen.add((func.name, len(params)))
+        for param in params:
+            param.value = None
+        for count in range(first, len(params)):
+            kept = copy.deepcopy(params[:count])
+            call = FunctionCallNode(
+                func.name,
+                [param.name for param in kept] + copy.deepcopy(defaults[count:]),
+            )
+            is_void = str(func.return_type).strip() == "void"
+            overload = FunctionNode(
+                func.return_type,
+                func.name,
+                kept,
+                [call if is_void else ReturnNode(call)],
+            )
+            overload.template_parameters = func.template_parameters
+            overload.array_sizes = list(getattr(func, "array_sizes", None) or [])
+            overload.qualifier = None
+            overload.semantic = None
+            overload.is_prototype = False
+            overload.hlsl_namespace = getattr(func, "hlsl_namespace", ())
+            added.append(overload)
+    if added:
+        ast.functions = functions + added
+
+
 def _type_base(codegen, type_value):
     return str(codegen.raw_type_base(type_value) or "").strip()
 
@@ -338,7 +391,7 @@ def _deduced_specialization_arguments(codegen, primary, func):
 
 
 def _specialization_primary_and_arguments(codegen, func):
-    base, arguments = _split_templated_name(func.name)
+    base, arguments = split_templated_name(func.name)
     if base is None:
         base = func.name
     primaries = _primary_templates(codegen, base)
@@ -405,7 +458,7 @@ def specialization_identifier_renames(codegen, functions, used_names):
 
 def templated_call_name(codegen, func_name):
     """``twice<vec2>`` for a call of a function template that spells HLSL template arguments."""
-    base, arguments = _split_templated_name(func_name)
+    base, arguments = split_templated_name(func_name)
     primaries = _primary_templates(codegen, base) if base is not None else []
     if not primaries:
         return func_name
@@ -424,7 +477,7 @@ def template_call_result_raw_type(codegen, expr):
     name = getattr(expr, "name", None)
     if not isinstance(name, str):
         return None
-    base, explicit = _split_templated_name(name)
+    base, explicit = split_templated_name(name)
     if base is None:
         base, explicit = name, []
     primaries = [
@@ -485,4 +538,17 @@ def _mentions(type_value, parameters):
     return any(
         parameter.name and re.search(rf"\b{re.escape(parameter.name)}\b", text)
         for parameter in parameters
+    )
+
+
+def template_value_names(ast) -> frozenset:
+    """The names of the value parameters of the program's struct and function templates."""
+    return frozenset(
+        parameter.name
+        for node in [
+            *(getattr(ast, "structs", []) or []),
+            *(getattr(ast, "functions", []) or []),
+        ]
+        for parameter in getattr(node, "template_parameters", None) or []
+        if not getattr(parameter, "is_type", True) and getattr(parameter, "name", None)
     )

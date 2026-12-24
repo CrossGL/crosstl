@@ -44,11 +44,16 @@ class SlangTextureQueriesMixin:
             )
 
         resource_name = self.generate_expression(args[0])
-        base_helper_name = f"cgl_textureQueryLevels_{resource_type}"
+        resource_slang_type = self.resource_query_slang_type(args[0], resource_type)
+        base_helper_name = self.resource_query_helper_name(
+            "textureQueryLevels", resource_type, resource_slang_type
+        )
         helper_name = self.helper_function_name(base_helper_name)
         self.register_helper_function(
             helper_name,
-            self.build_texture_query_levels_helper(helper_name, resource_type, spec),
+            self.build_texture_query_levels_helper(
+                helper_name, spec, resource_slang_type
+            ),
         )
         return f"{helper_name}({resource_name})"
 
@@ -198,8 +203,7 @@ class SlangTextureQueriesMixin:
             "}"
         )
 
-    def build_texture_query_levels_helper(self, helper_name, resource_type, spec):
-        resource_slang_type = self.convert_type(resource_type)
+    def build_texture_query_levels_helper(self, helper_name, spec, resource_slang_type):
         declarations = self.query_local_declarations(spec)
         get_dimensions_args = self.texture_query_levels_args(spec)
         return (
@@ -414,8 +418,12 @@ class SlangTextureQueriesMixin:
             "sampler2DMSArray",
         }
 
+    def texel_fetch_shape_type(self, type_name):
+        """The shape a texel is read from: a depth texture has the shape of the texture without comparison."""
+        return (self.sampled_texture_shape_type(type_name) or "").removesuffix("Shadow")
+
     def is_texel_fetch_sampler_type(self, type_name):
-        return self.sampled_texture_shape_type(type_name) in {
+        return self.texel_fetch_shape_type(type_name) in {
             "sampler1D",
             "sampler1DArray",
             "sampler2D",
@@ -435,7 +443,7 @@ class SlangTextureQueriesMixin:
         }
 
     def texel_fetch_coord_constructor(self, type_name):
-        base_type = self.sampled_texture_shape_type(type_name)
+        base_type = self.texel_fetch_shape_type(type_name)
         if base_type in {"sampler1D", "sampler1DArray"}:
             return "int2" if base_type == "sampler1D" else "int3"
         if base_type in {"sampler3D", "sampler2DArray"}:

@@ -59,6 +59,7 @@ _VECTOR = re.compile(rf"^{_NAMESPACE}([a-z_]+?)([234])$")
 _GENERIC_VECTOR = re.compile(
     r"^(?:metal::)?vec\s*<\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*,\s*([234])\s*>$"
 )
+_POINTEE_QUALIFIER = re.compile(r"\b(?:device|constant|const|volatile)\b\s*")
 _ARRAY = re.compile(r"^(?:metal::)?array\s*<\s*(.+)\s*,\s*([^,<>]+?)\s*>$")
 
 
@@ -202,20 +203,21 @@ def _walk(node):
 class MetalBufferLayoutImport:
     """Mixin for :class:`MetalToCrossGLConverter`: the ``@buffer_layout`` a Metal buffer element needs."""
 
-    def metal_buffer_element_layout(self, element_type, context):
+    def metal_buffer_element_layout(self, element_type, context, refuse=None):
         """``"hlsl_structured"``, ``"metal"`` or ``None`` for ``element_type``; records a refusal when no layout
         fits."""
+        refuse = refuse or self.refuse_import
         try:
             node = self.metal_layout_type(str(element_type), ())
         except _UnfoldedAlignment as error:
-            self.refuse_import(
+            refuse(
                 f"{context}: the alignas alignment of struct {error} in element type {element_type} is not a "
                 "constant power of two, so its Metal layout cannot be determined"
             )
             return None
         except _Unknown:
             if "packed_" in str(element_type):
-                self.refuse_import(
+                refuse(
                     f"{context}: the layout of the packed element type {element_type} cannot be determined"
                 )
             return None
@@ -236,7 +238,7 @@ class MetalBufferLayoutImport:
             return HLSL_STRUCTURED
         if metal == _layout(_crossgl(node), "metal"):
             return METAL
-        self.refuse_import(
+        refuse(
             f"{context}: the Metal layout of {element_type} matches neither the HLSL structured-buffer layout nor "
             "the natural MSL layout of its CrossGL type, whose packed vectors are struct members"
         )
@@ -283,6 +285,27 @@ class MetalBufferLayoutImport:
         )
         return None
 
+    def metal_device_reference_layout(self, parameter, context):
+        """The layout of a ``device T&`` stage-entry parameter, the one ``T`` of a buffer, or ``None``.
+
+        It is the layout of the buffer ``device T*`` (:meth:`metal_buffer_element_layout`). A scalar or a vector is at
+        byte 0 in every layout and needs no mark.
+        """
+        if "device" not in self.effective_declaration_qualifiers(parameter):
+            return None
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return None
+        element = str(self.resolve_type_alias(raw[:-1].strip()))
+        try:
+            form = self.metal_layout_type(element, ()).form
+        except (_Unknown, _UnfoldedAlignment):
+            form = None
+        if form in ("scalar", "vector"):
+            return None
+        return self.metal_buffer_element_layout(element, context)
+
     def metal_packed_member(self, member):
         """Whether a struct member is stored as an MSL packed vector (``packed_float3``) or a one-dimensional array
         of them, the members CrossGL marks ``@ packed``; a deeper array of packed vectors is a plain array there,
@@ -316,6 +339,32 @@ class MetalBufferLayoutImport:
             return None
         element = self.pointer_element_type(raw)
         return self.resolve_type_alias(element) if element else None
+
+    def metal_pointer_member_layout(self, member):
+        """The ``@buffer_layout`` of the buffer that a ``device`` or ``constant`` pointer member points into.
+
+        Such a member makes its struct an argument buffer. Targets that hold no pointer in a buffer bind what it
+        points to as a buffer of its own, whose elements are where the Metal host wrote them. An element that no
+        layout describes has no mark, since Metal output needs none.
+        """
+        text = str(self.resolve_type_alias(getattr(member, "vtype", None)) or "")
+        if "*" not in text:
+            return None
+        array = _ARRAY.match(text.strip())
+        while array is not None:
+            text = str(self.resolve_type_alias(array.group(1).strip()) or "")
+            array = _ARRAY.match(text.strip())
+        qualifiers = {*self.effective_declaration_qualifiers(member), *text.split()}
+        if not qualifiers & {"device", "constant"} or text.count("*") != 1:
+            return None
+        element = self.pointer_element_type(_POINTEE_QUALIFIER.sub("", text))
+        if not element:
+            return None
+        return self.metal_buffer_element_layout(
+            self.resolve_type_alias(element),
+            f"pointer member {member.name}",
+            refuse=lambda reason: None,
+        )
 
     def metal_layout_type(self, type_text, resolving):
         text = self.resolve_type_alias(type_text.strip())
