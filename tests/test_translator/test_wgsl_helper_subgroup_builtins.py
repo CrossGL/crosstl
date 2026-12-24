@@ -149,7 +149,10 @@ def test_a_cuda_helper_reads_the_block_size(tmp_path):
     path = tmp_path / "kernel.cu"
     path.write_text(CUDA)
     code = crosstl.translate(str(path), backend="wgsl", format_output=False)
-    entry = re.search(r"fn compute_main\((.*)\) \{", code).group(1)
-    assert all("@builtin(" in parameter for parameter in entry.split(", ")), code
+    entry = re.search(r"fn compute_main\((.*)\) \{", code)
+    assert entry is not None, code
+    assert all(
+        "@builtin(" in parameter for parameter in entry.group(1).split(", ")
+    ), code
     size = r"vec3<u32>\(crossgl_workgroup_size_x, crossgl_workgroup_size_y, crossgl_workgroup_size_z\)"
     assert re.search(size, code), code
