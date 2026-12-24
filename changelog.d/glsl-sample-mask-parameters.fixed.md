@@ -1,0 +1,1 @@
+GLSL output takes sample mask parameters through `gl_SampleMaskIn[0]` and `gl_SampleMask[0]`. An HLSL `out` or `inout uint : SV_Coverage` was written to the whole array, which does not compile, and rust-gpu's `[u32; 1]` masks were refused. A return value that changes an `inout` mask is now evaluated before the mask is written, in SPIR-V and Slang output too.

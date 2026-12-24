@@ -59692,7 +59692,7 @@ def test_metal_project_materialization_selects_deduced_explicit_specialization(
     )
 
 
-def test_metal_namespaced_explicit_specialization_call_fails_closed(
+def test_metal_namespaced_explicit_specialization_call_runs_the_specialization(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -59741,32 +59741,11 @@ def test_metal_namespaced_explicit_specialization_call_fails_closed(
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    artifact = payload["artifacts"][0]
-    assert artifact["status"] == "failed"
-    assert not (repo / artifact["path"]).exists()
-    unsupported = artifact["templateMaterialization"]["unsupported"]
-    assert len(unsupported) == 1
-    assert unsupported[0]["name"] == "choose"
-    assert unsupported[0]["missingParameters"] == []
-    assert unsupported[0]["reason"] == "unmaterialized-template-function-call"
-    assert unsupported[0]["requiredSignature"] == "choices::choose<uint>"
-
-    diagnostics = [
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"]
-        == "project.translate.template-materialization-unsupported"
-    ]
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic["missingCapabilities"] == ["template.specialization"]
-    assert (
-        diagnostic["details"]["sourceDeclarations"][0]["reason"]
-        == "unmaterialized-template-function-call"
-    )
-    assert "unmaterialized reachable template function call" in diagnostic["message"]
+    assert payload["summary"]["translatedCount"] == 1
+    assert payload["summary"]["failedCount"] == 0
+    output = (repo / payload["artifacts"][0]["path"]).read_text(encoding="utf-8")
+    assert "return value + 99u;" in output
+    assert "value + uint(1)" not in output
 
 
 def test_post_materialization_template_function_call_scan_ignores_object_members(

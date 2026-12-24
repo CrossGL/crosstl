@@ -304,17 +304,29 @@ class ResourceMethodMixin:
             return f"{original} = {atomic_call}"
         return atomic_call
 
-    def texture_gather_compare_red_offsets_expression(self, obj, rendered_args):
-        sampler, coord, compare, *offset_args = rendered_args[:7]
-        components = ("x", "y", "z", "w")
-        values = []
-        for offset, component in zip(offset_args, components):
-            gather = (
-                f"textureGatherCompareOffset({obj}, {sampler}, {coord}, "
-                f"{compare}, {offset})"
-            )
-            values.append(f"{gather}.{component}")
-        return f"vec4({', '.join(values)})"
+    def texture_gather_offsets_expression(
+        self, obj, member, rendered_args, resource_type
+    ):
+        """``GatherRed(S, P, o0, o1, o2, o3)`` and its forms: component ``i`` of the gather at offset ``i``.
+
+        CrossGL's ``textureGatherOffsets`` is GLSL's, which reads texel ``T_i0_j0`` at every offset instead.
+        """
+        compared = self.texture_gather_compare_component_map.get(member)
+        if compared is None:
+            function, head = "textureGatherOffset", 2
+            trailing = [self.texture_gather_component_map[member]]
+        else:
+            # The comparison without a component compares the red one.
+            function, head = "textureGatherCompareOffset", 3
+            trailing = [] if compared == "0" else [compared]
+        operands, offsets = rendered_args[:head], rendered_args[head : head + 4]
+        texels = [
+            f"{function}({', '.join([obj, *operands, offset, *trailing])}).{lane}"
+            for offset, lane in zip(offsets, "xyzw")
+        ]
+        integer = re.search(r"<\s*(u?)int", str(resource_type))
+        prefix = "" if integer is None else integer.group(1) or "i"
+        return f"{prefix}vec4({', '.join(texels)})"
 
     def texture_load_method_arguments(
         self, obj, rendered_args, descriptor, raw_args, is_main=False

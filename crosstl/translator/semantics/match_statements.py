@@ -33,11 +33,18 @@ from .hub_types import (
     iter_functions,
     type_from_node,
 )
-from .rewrite import child_slot_list, get_child, set_child
+from .match_values import guard_changes_variable
+from .rewrite import (
+    child_slot_list,
+    get_child,
+    is_pure,
+    pure_user_function_names,
+    set_child,
+)
 
 __all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 
-TARGETS = frozenset({"wgsl", "slang", "vulkan", "spirv"})
+TARGETS = frozenset({"opencl", "wgsl", "slang", "vulkan", "spirv"})
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
@@ -262,6 +269,7 @@ class Lowering:
         self.functions = {}
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
+        self.pure = pure_user_function_names(iter_functions(program))
         self.scope = TypeScope(program)
         for item in program.constants or []:
             self.scope.declare(item.name, item.const_type)
@@ -758,7 +766,11 @@ class Lowering:
             for item in arm.pattern.walk()
             if isinstance(item, A.IdentifierPatternNode)
         }
-        if not isinstance(place, A.IdentifierNode) or place.name in bound:
+        # A function that a guard calls can change the variable that the match goes over.
+        held = any(
+            arm.guard and not is_pure(arm.guard, self.pure) for arm in node.arms or []
+        )
+        if held or not isinstance(place, A.IdentifierNode) or place.name in bound:
             name = self.temporary("subject")
             before.append(A.VariableNode(name, copy.deepcopy(subject_type), subject))
             subject = A.IdentifierNode(name)
@@ -780,6 +792,11 @@ class Lowering:
                 # Every other value was taken by the arms before.
                 condition = None
             elif sink is not None and not rest:
+                if isinstance(arm.pattern, A.LiteralPatternNode):
+                    self.refuse(
+                        "a match value without an arm for every value, such as a last arm '_'",
+                        arm.pattern,
+                    )
                 # A match with a value has one for every value of its subject.
                 condition = None
         self.scope.push()
@@ -795,6 +812,10 @@ class Lowering:
         for name, _path, declared in bindings:
             self.scope.declare(name, declared)
         if arm.guard is not None:
+            if guard_changes_variable(
+                arm.guard, {name for name, _path, _type in bindings}, self.pure
+            ):
+                self.refuse("a guard that changes a variable", arm.guard)
             # The guard decides whether the next arm is tried, so it is part of the condition and reads the members
             # themselves: the names are only declared in the branch.
             guard = _replace_names(
