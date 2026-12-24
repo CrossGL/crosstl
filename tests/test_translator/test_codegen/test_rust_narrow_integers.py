@@ -12,7 +12,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from crosstl.translator.refusals import RustRefusal
 from tests.test_translator.test_codegen.test_rust_codegen import (
     generate_code,
     parse_code,
@@ -97,10 +97,7 @@ def test_imported_byte_kernels_are_refused(tmp_path, source, name):
     path = tmp_path / name
     path.write_text(source, encoding="utf-8")
 
-    # The imported kernel's buffers bind as storage slices, but its plain-value parameter ``n`` has no rust-gpu
-    # binding yet (a compute entry point takes only built-in inputs), so it is refused by name.
-    with pytest.raises(
-        RustLoweringRefused,
-        match=r"compute entry parameter 'n' is not a compute built-in input",
-    ):
+    # The kernel's buffers bind as storage slices and its plain value ``n`` in a uniform block. Its byte vector has no
+    # rust-gpu form, so it is refused by name.
+    with pytest.raises(RustRefusal, match=r"spirv-std's glam has no vector of u8"):
         crosstl.translate(str(path), backend="rust", format_output=False)
