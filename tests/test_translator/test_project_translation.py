@@ -50529,9 +50529,7 @@ def test_translate_project_metal_template_member_infers_pointer_struct_field(
     )
     directx = (repo / directx_artifact["path"]).read_text(encoding="utf-8")
     assert "int Identity__apply__int(inout Identity self, int value)" in directx
-    assert (
-        "forward_value_int(Identity__apply__int(op, params[uint(0)].stride))" in directx
-    )
+    assert "forward_value_int(Identity__apply__int(op, params[0].stride))" in directx
     assert "apply_Params" not in directx
 
 
