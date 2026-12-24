@@ -17,9 +17,11 @@ from .memory_places import (
     literal_int,
 )
 from .memory_views import (
+    ViewLeaf,
     ViewWords,
     _ViewError,
     converted,
+    holds_union,
     spelling,
     vector_spelling,
     word_kind,
@@ -68,6 +70,10 @@ def slots_in(terms):
         elif isinstance(term, Choice):
             found |= slots_in(term.when_true) | slots_in(term.when_false)
     return found
+
+
+# The unsigned integer of each size in bytes.
+_PIECES = {1: "uint8", 2: "uint16", 4: "uint"}
 
 
 def _int(value):
@@ -269,6 +275,9 @@ class ViewWriter:
         place = self.viewed_place(target)
         if place is None:
             return None
+        copied = value is not None and not operator and self._copied_union(place, value)
+        if copied:
+            return [_statement(copied)] if statement else [copied]
         value = _int(1) if value is None else self.node(value)
         if place.members:
             written = self._stored_in_one(place, target, operator, value)
@@ -291,15 +300,70 @@ class ViewWriter:
             return written
         return [_statement(w) for w in written]
 
+    def _copied_union(self, place, value):
+        """The block that writes the structure ``value`` of a view to ``place``, or ``None`` if a value can hold it.
+
+        A target may have no declaration for a union, so a structure with one is copied piece by piece, where a piece
+        is as large as the structure's alignment.
+        """
+        source = self.viewed_place(value)
+        if source is None or not holds_union(self._leaf(place).shape):
+            return None
+        views, shape = self.lowering.views, self._leaf(source).shape
+        if shape != self._leaf(place).shape:
+            return None
+        alignment = min(views.alignment(shape), 4)
+        piece = views.shape(A.PrimitiveType(_PIECES[alignment]))
+        taken = set(self.names) | self.info.declared
+        names = []
+        for base in ("to_byte", "from_byte", "piece"):
+            names.append(self._unique(base, taken))
+            taken.add(names[-1])
+        steps = []
+        for name, end in zip(names, (place, source)):
+            leaf = self._leaf(end)
+            start = self._sum(leaf.terms, leaf.offset)
+            steps.append(A.VariableNode(name, A.PrimitiveType("int"), start))
+        to, start = (
+            ViewLeaf(
+                piece, ((1, A.IdentifierNode(name)), (1, A.IdentifierNode(names[2]))), 0
+            )
+            for name in names[:2]
+        )
+        if source.members:
+            load = self._choosing_helper("load", source, piece)
+            loaded = call(load, [self._which(source), self._address(start)])
+        else:
+            loaded = self._loaded(source, start, self._kind(source))
+        if place.members:
+            self._refuse_read_only(place)
+            store = self._choosing_helper("store", place, piece)
+            written = [call(store, [self._which(place), self._address(to), loaded])]
+        else:
+            written = self._store(place, to, self._kind(place), loaded)
+        index = A.IdentifierNode(names[2])
+        steps.append(
+            A.ForNode(
+                A.VariableNode(names[2], A.PrimitiveType("int"), _int(0)),
+                A.BinaryOpNode(index, "<", _int(views.stride(shape))),
+                A.AssignmentNode(copy.deepcopy(index), _int(alignment), "+="),
+                A.BlockNode([_statement(w) for w in written]),
+            )
+        )
+        return A.BlockNode(steps)
+
+    def _refuse_read_only(self, place):
+        for name in place.members:
+            memory = self.lowering.globals.get(name)
+            if isinstance(memory, Buffer) and not memory.spelling.startswith("RW"):
+                raise _PointerFormError(name)
+
     def _stored_in_one(self, place, target, operator, value):
         """The statements that write ``value`` to ``place``, which may be in one of several memories."""
         leaf = self._leaf(place)
         if leaf.swizzle or operator and not is_pure(target):
             raise _PointerFormError(place.root)
-        for name in place.members:
-            memory = self.lowering.globals.get(name)
-            if isinstance(memory, Buffer) and not memory.spelling.startswith("RW"):
-                raise _PointerFormError(name)
+        self._refuse_read_only(place)
         if operator:
             value = A.BinaryOpNode(self.load(place), operator, value)
         if leaf.shape.form not in ("struct", "array", "matrix"):
