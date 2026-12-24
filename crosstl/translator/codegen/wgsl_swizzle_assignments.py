@@ -14,6 +14,7 @@ from ..ast import (
     IdentifierNode,
     MemberAccessNode,
     SwizzleNode,
+    UnaryOpNode,
 )
 from .ast_walk import walk_ast_values
 
@@ -81,9 +82,12 @@ def assigns_several_components(item):
     """Whether a loop header's item assigns to a target spelled like a swizzle, before the types are known."""
     if isinstance(item, ExpressionStatementNode):
         item = item.expression
-    if not isinstance(item, AssignmentNode):
+    if isinstance(item, AssignmentNode):
+        target = item.target
+    elif isinstance(item, UnaryOpNode) and item.operator in ("++", "--"):
+        target = item.operand
+    else:
         return False
-    target = item.target
     if isinstance(target, SwizzleNode):
         return len(target.components) > 1
     return (
