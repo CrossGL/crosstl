@@ -315,6 +315,8 @@ class MetalLocalDeclarationMixin:
                     ),
                     type_alias=bool(type_tokens)
                     and type_tokens[0] in {"using", "typedef"},
+                    function=re.search(rf"\b{re.escape(name)}\s*\(", member.type_text)
+                    is not None,
                 ),
             )
             if is_constexpr_integral and value is not None:
