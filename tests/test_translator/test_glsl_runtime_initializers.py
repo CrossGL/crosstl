@@ -58,3 +58,24 @@ def test_constant_initializers_stay_on_the_declaration(tmp_path):
     )
     code = crosstl.translate(str(path), backend="opengl", format_output=False)
     assert "vec2 pair = vec2(1, 2);" in code
+
+
+@pytest.mark.parametrize("target", ["opengl", "wgsl"])
+def test_untyped_variables_get_the_type_of_their_initializer(tmp_path, target):
+    path = tmp_path / "program.cgl"
+    path.write_text(
+        """shader P { cbuffer C @binding(1) { float scale; }
+        static float s = scale; let a = s * 3.0; let c = vec2(scale, a);
+        compute { layout(local_size_x = 1) in; RWStructuredBuffer<float> o @binding(0);
+        void main() { o[0] = a + c.y; } } }""",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if target == "wgsl":
+        assert "a: f32;" in code and "c: vec2<f32>;" in code
+    else:
+        assert "float a;" in code and "vec2 c;" in code
+    language = {"opengl": "glsl"}.get(target, target)
+    if validators.available(language):
+        verdict = validators.validate(language, code, "compute")
+        assert verdict.accepted, verdict.log
