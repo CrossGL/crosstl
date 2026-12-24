@@ -75,6 +75,7 @@ from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .stored_value_types import declared_types, stored_value_types, word_value
 from .structured_layout_arguments import ElementArgumentCopies
+from .type_aliases import resolve_program_alias_types
 
 __all__ = [
     "TARGETS",
@@ -451,6 +452,8 @@ class _Shapes:
         for struct in iter_structs(program):
             if isinstance(struct, A.StructNode) and getattr(struct, "members", None):
                 self.structs.setdefault(struct.name, struct)
+        # The aliases that the MSL, HLSL and GLSL generators declare themselves.
+        self.aliases = resolve_program_alias_types(program)
         self.cache = {}
 
     def opaque(self, type_node, kind, bits, rows, columns=0):
@@ -547,6 +550,8 @@ class _Shapes:
         if matrix is not None:
             columns, rows, bits = matrix
             return self.matrix(type_node, bits, rows, columns)
+        if name in self.aliases and name not in self.structs:
+            return self.of(self.aliases[name], context)
         struct = self.structs.get(name)
         if struct is None:
             raise StructuredLayoutUnsupportedError(
@@ -981,21 +986,25 @@ class _Rewriter:
     # once into reserved temporaries.
 
     def inline_read(self, place, base):
-        if not is_pure(base):
+        buffer, _selector = _helper_buffer(place.buffer)
+        replacements = {"base": base}
+        if place.buffer.array:
+            replacements["selector"] = self.place_selector(place)
+        if not all(map(is_pure, replacements.values())):
             self.refuse(
                 f"a read of a vector or struct from the buffer parameter {place.buffer.name} at an index with side "
                 "effects is not supported"
             )
         if place.swizzle is not None:
-            words = _word_reads(place.buffer.name, place.shape.kind, place.swizzle)
+            words = _word_reads(buffer, place.shape.kind, place.swizzle)
             text = f"{place.shape.type_text()}({words})"
         else:
-            text = self.value_text(place.buffer.name, place.shape)
+            text = self.value_text(buffer, place.shape)
         function = _parse_helpers(
             [f"{place.shape.type_text()} __cgl_inline(uint base) {{ return {text}; }}"]
         )[0]
         statement = function.body.statements[0]
-        return _substitute(statement.value, {"base": base})
+        return _substitute(statement.value, replacements)
 
     def part_write(self, place, value):
         """The block that stores ``value`` in a part of a union of one word: the union is copied, changed and stored."""
@@ -1040,25 +1049,34 @@ class _Rewriter:
     def inline_write(self, place, base, value):
         if place.buffer.readonly:
             self.refuse(f"{place.buffer.name} is a read-only structured buffer")
+        buffer, selector = place.buffer.name, ""
+        replacements = {"__cgl_base_in": base, "__cgl_value_in": value}
+        if place.buffer.array:
+            buffer = f"{buffer}[__cgl_selector]"
+            selector = "uint __cgl_selector = __cgl_selector_in; "
+            chosen = self.place_selector(place)
+            if isinstance(chosen, A.LiteralNode):
+                buffer = f"{place.buffer.name}[{chosen.value}]"
+                selector = ""
+            else:
+                replacements["__cgl_selector_in"] = _uint(chosen)
         if place.swizzle is not None:
             lines = [
-                f"{place.buffer.name}[__cgl_base + {offset}u] = "
+                f"{buffer}[__cgl_base + {offset}u] = "
                 f"{_word_write(place.shape.kind, f'__cgl_value[{lane}]')};"
                 for lane, offset in enumerate(place.swizzle)
             ]
         else:
-            lines = _store_lines(
-                place.buffer.name, place.shape, 0, "__cgl_value", "__cgl_base"
-            )
+            lines = _store_lines(buffer, place.shape, 0, "__cgl_value", "__cgl_base")
         type_text = place.shape.type_text()
         function = _parse_helpers(
             [
-                f"void __cgl_inline() {{ {{ uint __cgl_base = __cgl_base_in; {type_text} __cgl_value = "
+                f"void __cgl_inline() {{ {{ {selector}uint __cgl_base = __cgl_base_in; {type_text} __cgl_value = "
                 f"__cgl_value_in; {' '.join(lines)} }} }}"
             ]
         )[0]
         block = function.body.statements[0]
-        return _substitute(block, {"__cgl_base_in": base, "__cgl_value_in": value})
+        return _substitute(block, replacements)
 
     def value_text(self, buffer, shape, base="base"):
         """The value of ``shape`` whose words start at ``base``; declares the functions its unions need."""
@@ -1303,23 +1321,32 @@ class _Rewriter:
         base, offset = argument, None
         if isinstance(argument, A.BinaryOpNode) and argument.operator in ("+", "-"):
             base, offset = argument.left, argument.right
-        if not (isinstance(base, A.IdentifierNode) and base.name in self.buffers):
+        selected = self.selected_buffer(base)
+        if selected is not None:
+            buffer, selector = selected
+            base = A.ArrayAccessNode(base.array_expr, self.expression(selector))
+        elif isinstance(base, A.IdentifierNode) and base.name in self.buffers:
+            buffer = self.buffers[base.name]
+        else:
             return None
-        buffer = self.buffers[base.name]
+        is_array = buffer.array and selected is None
         plans = [
             parameters[index] if index < len(parameters) else None
             for parameters in self.parameter_plans.get(name, [])
         ]
         if not plans or not all(
-            isinstance(plan, _Buffer) and plan.shape == buffer.shape for plan in plans
+            isinstance(plan, _Buffer)
+            and plan.shape == buffer.shape
+            and plan.array == is_array
+            for plan in plans
         ):
             self.refuse(
-                f"the structured buffer {base.name} is passed to {name}, whose parameter does not take its "
+                f"the structured buffer {buffer.name} is passed to {name}, whose parameter does not take its "
                 "layout"
             )
         if any(buffer.readonly and not plan.readonly for plan in plans):
             self.refuse(
-                f"the read-only structured buffer {base.name} is passed to a writable parameter of {name}"
+                f"the read-only structured buffer {buffer.name} is passed to a writable parameter of {name}"
             )
         if offset is None:
             return base
@@ -1612,7 +1639,7 @@ def _is_buffer_array(slot, var_type):
     """Whether a declaration of ``var_type`` declares an array of structured buffers."""
     element = getattr(var_type, "element_type", None)
     return (
-        slot == "var_type"
+        slot in ("var_type", "param_type")
         and isinstance(var_type, A.ArrayType)
         and isinstance(element, A.NamedType)
         and element.name in _WRAPPERS

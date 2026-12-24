@@ -65,6 +65,16 @@ A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
 ``gl_VertexID``, which every target, WebGL and WGSL included, can express.
 
+In the other direction, ``gl_VertexID``, ``gl_VertexIndex``,
+``gl_InstanceIndex`` and Metal's ``[[vertex_id]]`` and ``[[instance_id]]``
+include the draw's base. Direct3D offers the bases
+(``SV_StartVertexLocation``, ``SV_StartInstanceLocation``) from Shader Model 6.8
+on. A shader that reads ``gl_BaseVertex`` or ``gl_BaseInstance`` needs that
+shader model already, so its output adds the base to ``SV_VertexID`` and
+``SV_InstanceID`` and matches the source for every draw. The output of any
+other shader keeps the lower shader model and matches the source for draws with
+a zero base vertex and a zero base instance.
+
 Unsigned Binary32 Conversions
 -----------------------------
 
