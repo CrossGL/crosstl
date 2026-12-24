@@ -19,6 +19,7 @@ from .block_member_names import (
     function_variable_names,
     instance_block_member_names,
 )
+from .buffer_reference_blocks import buffer_reference_attributes
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
     GLSL_FUNCTION_MAP,
@@ -2103,7 +2104,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def interface_block_attribute_prefix(self, node):
         if not self.is_graphics_interface_block_struct(node):
-            return ""
+            return buffer_reference_attributes(self, node)
 
         attributes = []
         original_name = getattr(node, "glsl_interface_block_name", None)
