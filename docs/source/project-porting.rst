@@ -2749,10 +2749,11 @@ Metal's ``simdgroup_matrix`` needs no option. For a target without such a type,
 each lane of the subgroup gets a structure with all elements of the matrix, and
 loads, stores, products and elementwise operations become loops over them. The
 lanes share the work: of a matrix that is only stored, a lane computes one
-element of every ``lanes``. Sums of products are computed in ``float`` and rounded once to the
-element type of the result. A matrix origin other than zero is refused.
-``thread_elements()`` reads the elements that one lane holds, so it depends on
-the lane mapping, and those programs use the policies below.
+element of every ``lanes``. Sums of products are computed in ``float`` and
+rounded once to the element type of the result. A transposed load or store at a
+matrix origin other than zero is refused. ``thread_elements()`` reads the
+elements that one lane holds, so it depends on the lane mapping, and those
+programs use the policies below.
 
 Two optional target policies are available through project source options:
 
