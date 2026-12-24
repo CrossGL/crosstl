@@ -7,6 +7,7 @@ from ..builtin_names import resolve_builtin_names
 from ..builtin_stage_functions import refuse_misplaced_builtin_functions
 from ..builtin_stage_identifiers import refuse_misplaced_builtin_identifiers
 from ..builtin_stages import refuse_misplaced_builtins
+from ..compiler_hints import drop_compiler_hints
 from ..device_variables import refuse_device_variables
 from ..hit_objects import refuse_hit_objects
 from ..matrix_spellings import refuse_ambiguous_matrix_spellings
@@ -20,6 +21,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    drop_compiler_hints(program, report.target)
     legalize_buffer_references(program, report.target)
     resolve_builtin_names(program, report.target)
     refuse_misplaced_builtins(program, report.target)

@@ -19,7 +19,10 @@ from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.directx_values import (
     DirectXPrivatePointerParameterError,
 )
-from crosstl.translator.codegen.opengl_values import OpenGLPrivatePointerParameterError
+from crosstl.translator.codegen.opengl_values import (
+    OpenGLPrivatePointerParameterError,
+    OpenGLStoragePointerError,
+)
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.conformance.runtimes import provision
@@ -580,3 +583,41 @@ kernel void run(device const uchar* raw [[buffer(0)]], device Pair* pairs [[buff
     )
     assert struct.unpack("<3f", out) == (2.5, 6.0, 504.0)
     assert struct.unpack("<BxHBxH", pairs) == (9, 2, 3, 500)
+POINTER_ARRAYS = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  device const uint* rows[3];
+  device const ushort* halves[2];
+  for (int j = 0; j < 3; ++j) rows[j] = (device const uint*)(src + 8 * (2 - j) + 4 * i);
+  halves[0] = (device const ushort*)src;
+  halves[1] = (device const ushort*)(src + 12 - 2);
+  const device float* floats[1];
+  floats[0] = (const device float*)(src + 20);
+  for (int j = 0; j < 3; ++j) dst[j] = rows[j][1];
+  dst[3] = *rows[1] + (rows[2] + 1)[0];
+  dst[4] = halves[0][2] + halves[1][0] * 100 + as_type<uint>(floats[0][0]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_arrays_of_pointers_into_one_buffer(tmp_path, target):
+    buffers = [[10, 11, 12, 13, 14, 15], [0] * 5]
+    buffers[0][2] = 7 << 16
+    _src, dst = _results(tmp_path, target, POINTER_ARRAYS, ".metal", buffers)
+    assert dst == [15, 13, 11, (7 << 16) + 11, 11 + 700 + 15]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_arrays_of_pointers_into_two_buffers_are_refused(tmp_path, target):
+    source = POINTER_ARRAYS.replace("(device const ushort*)src;", "halves[1];").replace(
+        "(device const ushort*)(src + 12 - 2)", "(device const ushort*)dst"
+    )
+    refusals = (
+        PointerReinterpretationError,
+        SpirvLoweringRefused,
+        OpenGLStoragePointerError,
+    )
+    with pytest.raises(refusals):
+        _translate(tmp_path, source, target)

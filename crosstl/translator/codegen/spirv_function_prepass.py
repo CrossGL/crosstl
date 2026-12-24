@@ -17,6 +17,7 @@ from .enum_utils import (
 )
 from .generic_concrete_call_results import concrete_call_overload
 from .generic_function_utils import (
+    array_type_spelling,
     generic_function_emission_list,
     generic_function_parameters,
 )
@@ -960,6 +961,11 @@ class SpirvFunctionPrepassMixin:
         if type_name is None:
             return None
         type_name = self.normalize_reference_type_name(type_name)
+        # A registered array type is named ``array_float_3``: spelled ``float[3]`` it compares equal too.
+        array_type = array_type_spelling(type_name)
+        if array_type is not None:
+            element, sizes = array_type
+            return f"{self.normalize_signature_type_name(element)}{sizes}"
         # Registered vector types are named ``v4float``; spell them as CrossGL
         # does so call keys and declared signatures compare equal.
         registered_vector = re.fullmatch(

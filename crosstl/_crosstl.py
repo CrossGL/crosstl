@@ -43,6 +43,7 @@ from .translator.semantics.narrow_storage import (
     request_narrow_buffer_layout,
 )
 from .translator.semantics.rule_pragmas import rule_pragma
+from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.word_view_fallback import (
     generate_or_view_words,
     request_word_views,
@@ -424,6 +425,7 @@ def _target_program(
     if word_views:
         request_word_views(program)
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
+    keep_native_matrices(program, requested_backend)
     apply_rule_carrying(
         program, source_spec.name, normalized_backend, entry_points or entry_point
     )

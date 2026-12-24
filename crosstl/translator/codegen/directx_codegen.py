@@ -6409,7 +6409,7 @@ class HLSLCodeGen(
             firstbit_result_type = self.hlsl_firstbit_result_type(func_name, args)
             if firstbit_result_type is not None:
                 return firstbit_result_type
-            if func_name in {"normalize", "reflect"} and args:
+            if func_name in self.HLSL_FIRST_ARGUMENT_TYPED_FUNCTIONS and args:
                 return self.expression_result_type(args[0])
             if self.is_hlsl_bfloat16_type(func_name):
                 return self.hlsl_bfloat16_scalar_type_name(func_name)
