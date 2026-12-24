@@ -546,9 +546,9 @@ class MetalTypeMappingMixin:
                 expression, contract, "source-storage-widened", source_type
             )
 
+        record = self.structs_by_name.get(contract["targetTypeName"])
         if contract.get("recordView") and (
-            metal_struct_layout(self, self.structs_by_name[contract["targetTypeName"]])
-            is None
+            record is None or metal_struct_layout(self, record) is None
         ):
             self.metal_storage_pointer_reinterpret_error(
                 expression, contract, "target-layout-unproven", source_type
