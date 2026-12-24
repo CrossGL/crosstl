@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import half_helpers as H
+from .constant_calls import program_evaluators
 from .half_matrices import (
     MatrixRules,
     column_of,
@@ -322,6 +323,19 @@ def round_to_half(value: float) -> float | None:
     return rounded if math.isfinite(rounded) else None
 
 
+def _half_quotient(a: float, b: float) -> float | None:
+    """``a / b`` of binary16 values, rounded once (a binary64 quotient is precise enough); ``None`` as above."""
+    try:
+        rounded = struct.unpack("<e", struct.pack("<e", a / b))[0]
+    except (OverflowError, ZeroDivisionError):
+        return None
+    return rounded if math.isfinite(rounded) else None
+
+
+# The helpers with a value at translation time, for initializers outside functions.
+_HELPER_VALUES = {"cgl_half_round": round_to_half, "cgl_half_div": _half_quotient}
+
+
 def _number(expr):
     """The numeric value of a literal (or a negated literal) and whether it is floating-point; ``None`` otherwise."""
     negate = False
@@ -394,6 +408,8 @@ class HalfLegalizer(MatrixRules):
         self.return_type = None
         self.return_matrix = None
         self.required = set()
+        # The evaluator of the shader or stage scope whose declarations are legalized; None inside functions.
+        self.evaluator = None
 
     def run(self):
         if not self._mentions_half():
@@ -407,19 +423,29 @@ class HalfLegalizer(MatrixRules):
                     function,
                 )
         program, scope = self.program, self.scope
+        evaluators = [evaluator for _, evaluator in program_evaluators(program)]
+        self.evaluator = evaluators[0]
         for constant in getattr(program, "constants", None) or []:
             scope.declare(constant.name, constant.const_type)
             self._initializer(constant, "const_type", "value")
-        self._declare_variables(getattr(program, "global_variables", None) or [])
+            self._define(constant, constant.const_type, constant.value, evaluators)
+        self._declare_variables(
+            getattr(program, "global_variables", None) or [], evaluators
+        )
+        self.evaluator = None
         for cbuffer in getattr(program, "cbuffers", None) or []:
             scope.declare_cbuffer(cbuffer)
         self._member_initializers()
         for function in getattr(program, "functions", None) or []:
             if isinstance(function, A.FunctionNode):
                 self.function(function)
-        for stage in _stages(program):
+        for stage, evaluator in zip(_stages(program), evaluators[1:]):
             scope.push()
-            self._declare_variables(getattr(stage, "local_variables", None) or [])
+            self.evaluator = evaluator
+            self._declare_variables(
+                getattr(stage, "local_variables", None) or [], [evaluator]
+            )
+            self.evaluator = None
             for cbuffer in getattr(stage, "local_cbuffers", None) or []:
                 scope.declare_cbuffer(cbuffer)
             for function in list(getattr(stage, "local_functions", None) or []) + [
@@ -466,11 +492,23 @@ class HalfLegalizer(MatrixRules):
                     node,
                 )
 
-    def _declare_variables(self, variables):
+    def _declare_variables(self, variables, evaluators):
         for variable in variables:
             self.scope.declare(variable.name, variable.var_type)
             self.scope.declare_block_members(variable)
             self._initializer(variable, "var_type", "initial_value")
+            self._define(
+                variable, variable.var_type, variable.initial_value, evaluators
+            )
+
+    def _define(self, declaration, declared, value, evaluators):
+        """Let the evaluators read a half constant, which the initializers after it may use."""
+        if value is None or half_of(declared) != HALF:
+            return
+        number = self.evaluator.value(value)
+        if number is not None:
+            for evaluator in evaluators:
+                evaluator.define(declaration, float(number))
 
     def _initializer(self, node, type_field, value_field):
         """A declaration outside a function body: legalize its initializer, then round it to a half type."""
@@ -873,10 +911,13 @@ class HalfLegalizer(MatrixRules):
         return self.convert(expr, half, expr)
 
     def _fold(self, expr):
+        """``expr`` as a binary16 literal: a number, or outside functions any scalar the evaluator can compute."""
         number = _number(expr)
-        if number is None:
-            return None
-        rounded = round_to_half(float(number[0]))
+        if number is not None:
+            value = number[0]
+        else:
+            value = self.evaluator.value(expr) if self.evaluator is not None else None
+        rounded = round_to_half(float(value)) if value is not None else None
         return _half_literal(rounded) if rounded is not None else None
 
     def _splat(self, expr, lanes):
@@ -886,6 +927,13 @@ class HalfLegalizer(MatrixRules):
         return _mark(call(f"vec{lanes}", [expr]), lanes)
 
     def helper(self, base, lanes, operands, node, *, mark=True):
+        if self.evaluator is not None and lanes == 1 and base in _HELPER_VALUES:
+            # Targets cannot call a function in a constant, so it gets the value the helper returns.
+            values = [self.evaluator.value(operand) for operand in operands]
+            if None not in values:
+                rounded = _HELPER_VALUES[base](*map(float, values))
+                if rounded is not None:
+                    return _half_literal(rounded)
         self.required.add((base, lanes))
         result = call(H.helper_name(base, lanes), operands)
         result.source_location = getattr(node, "source_location", None)

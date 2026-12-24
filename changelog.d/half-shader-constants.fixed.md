@@ -1,0 +1,1 @@
+WGSL and SPIR-V output now compute a `half` constant outside functions, such as `const half H = 1.0 / 3.0;` or `const half H = K;`, at translation time. WGSL output used to call a rounding function there, which naga rejected, and SPIR-V output refused the program.
