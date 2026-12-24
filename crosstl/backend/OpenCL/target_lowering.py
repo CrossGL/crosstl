@@ -39,6 +39,8 @@ DIRECTX_RELOCATABLE_BINDING_ANNOTATION = "directx.relocatable_binding"
 # The kernel whose parameter a program-scope resource or ``<kernel>_Args`` block was. A target that gives each entry
 # its own argument table (Metal) passes the declaration to that kernel only and checks its binding there.
 ENTRY_ARGUMENT_ANNOTATION = "entry_argument"
+# The targets whose kernels take buffers, images and plain values as arguments, as OpenCL C kernels do.
+TARGETS_WITH_KERNEL_ARGUMENTS = frozenset({"cuda", "hip", "mojo", "opencl"})
 _TARGET_SCALAR_TYPE_ALIASES = {
     "f32": "float",
     "f64": "double",
@@ -900,8 +902,31 @@ def _normalize_opencl_for_loop_counter_types(functions):
             )
 
 
-def normalize_opencl_intermediate_for_target(cgl_ast):
-    """Lower OpenCL bridge compute parameters to neutral CrossGL resources."""
+def _kernel_stage(function, parameters=(), local_variables=()):
+    """The compute stage of a kernel, which keeps ``parameters`` and declares ``local_variables``."""
+    function.parameters = list(parameters)
+    function.attributes = _target_function_attributes(function)
+    _strip_synthetic_builtin_aliases(function)
+    return StageNode(
+        ShaderStage.COMPUTE,
+        function,
+        local_variables=list(local_variables),
+        execution_config=_stage_execution_config(function),
+    )
+
+
+def _is_workgroup_parameter(parameter):
+    return "workgroup" in _resource_qualifiers(parameter)
+
+
+def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
+    """Lower the kernels of an OpenCL bridge program for ``target_backend``.
+
+    A kernel becomes a compute stage. The graphics targets bind resources at module scope, so its buffers and images
+    become neutral CrossGL resources and its plain values one constant block. CUDA, HIP, Mojo and OpenCL C kernels
+    take buffers and values as arguments (``TARGETS_WITH_KERNEL_ARGUMENTS``), so there the kernel keeps its parameters
+    and the host passes the same list; only ``__local`` arguments, which CUDA, HIP and Mojo kernels declare, leave it.
+    """
 
     functions = list(getattr(cgl_ast, "functions", []) or [])
     _materialize_opencl_sdk_reduce_helpers(functions)
@@ -918,10 +943,25 @@ def normalize_opencl_intermediate_for_target(cgl_ast):
         else:
             remaining_functions.append(function)
 
-    if not target_functions:
+    if not target_functions or target_backend == "opencl":
         return cgl_ast
 
     cgl_ast.functions = remaining_functions
+    if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
+        for function in target_functions:
+            parameters = getattr(function, "parameters", None) or []
+            cgl_ast.stages.append(
+                ShaderStage.COMPUTE,
+                _kernel_stage(
+                    function,
+                    [p for p in parameters if not _is_workgroup_parameter(p)],
+                    map(
+                        _stage_local_variable,
+                        filter(_is_workgroup_parameter, parameters),
+                    ),
+                ),
+            )
+        return cgl_ast
 
     for function in target_functions:
         global_variables = []
@@ -998,17 +1038,9 @@ def normalize_opencl_intermediate_for_target(cgl_ast):
         for variable in global_variables:
             variable.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         cgl_ast.global_variables.extend(global_variables)
-        function.parameters = []
-        function.attributes = _target_function_attributes(function)
-        _strip_synthetic_builtin_aliases(function)
         cgl_ast.stages.append(
             ShaderStage.COMPUTE,
-            StageNode(
-                ShaderStage.COMPUTE,
-                function,
-                local_variables=local_variables,
-                execution_config=_stage_execution_config(function),
-            ),
+            _kernel_stage(function, local_variables=local_variables),
         )
 
     return cgl_ast
