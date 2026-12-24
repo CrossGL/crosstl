@@ -34,6 +34,8 @@ address space rounds to 16 bytes), so its rules are std430's:
 * a vector, struct or multi-component swizzle is read and written through generated helper functions that take the
   element's first word, so the index is evaluated once;
 * an atomic on an ``int`` or ``uint`` scalar operates on its word;
+* an element passed to an ``out`` or ``inout`` parameter is copied into a local and back
+  (:mod:`.structured_layout_arguments`);
 * ``buffer_dimensions`` reports elements and the declared stride, and so do the method forms ``b.length()`` (an
   ``int``) and ``b.GetDimensions(count, stride)``, which become ``buffer_dimensions``.
 
@@ -64,6 +66,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .structured_layout_arguments import ElementArgumentCopies
 
 __all__ = [
     "TARGETS",
@@ -129,7 +132,6 @@ _ATOMICS = frozenset(
     }
 )
 _SIGNED_ORDER_ATOMICS = frozenset({"atomicMin", "atomicMax"})
-_OUT_PARAMETER_BUILTINS = frozenset({"modf", "frexp", "buffer_dimensions"})
 # Methods of a buffer that report its size: GLSL's runtime-array length() and HLSL's GetDimensions(count, stride).
 _DIMENSION_METHODS = frozenset({"length", "GetDimensions"})
 # Fields that hold a statement, where a block may replace it (the slot of a loop header holds an expression).
@@ -673,11 +675,9 @@ class _Rewriter:
         self.parameter_plans = parameter_plans or {}
         self.helpers = {}
         self.owners = {}  # helper name -> the stage that declares its buffer, or None
-        self.functions = {
-            function.name: function
-            for function in iter_functions(program)
-            if isinstance(getattr(function, "name", None), str)
-        }
+        self.element_arguments = ElementArgumentCopies(
+            program, self.access, _type_node, self.refuse
+        )
 
     def refuse(self, reason):
         raise StructuredLayoutUnsupportedError(reason, target=self.target)
@@ -1063,13 +1063,13 @@ class _Rewriter:
             place = self.access(arguments[0])
             if place is not None:
                 return self.atomic(node, name, place, arguments)
-        out_positions = self.out_positions(name, len(arguments))
+        written = self.element_arguments.positions(name, len(arguments))
         for index, argument in enumerate(arguments):
             passed = self.passed_buffer(name, index, argument)
             if passed is not None:
                 arguments[index] = passed
                 continue
-            if index in out_positions and self.access(argument) is not None:
+            if index in written and self.access(argument) is not None:
                 self.refuse(
                     f"a structured-buffer element passed to an out parameter of {name}"
                 )
@@ -1141,17 +1141,6 @@ class _Rewriter:
             return base
         words = _product(_uint(self.expression(offset)), _literal(buffer.shape.words))
         return A.BinaryOpNode(base, argument.operator, words)
-
-    def out_positions(self, name, count):
-        function = self.functions.get(name)
-        if function is None:
-            return set(range(count)) if name in _OUT_PARAMETER_BUILTINS else set()
-        positions = set()
-        for index, parameter in enumerate(getattr(function, "parameters", None) or []):
-            qualifiers = {str(q) for q in getattr(parameter, "qualifiers", None) or []}
-            if qualifiers & {"out", "inout"}:
-                positions.add(index)
-        return positions
 
     def atomic(self, node, name, place, arguments):
         kind = place.shape.kind
@@ -1641,6 +1630,10 @@ def _parse_helpers(texts):
     return list(_parse(texts).functions)
 
 
+def _type_node(shape):
+    return _parse_helpers([f"{shape.type_text()} __cgl_type() {{ }}"])[0].return_type
+
+
 def _add_words_structs(program, buffers, scopes, target):
     """Declare the word struct of every lowered append or consume buffer and buffer parameter."""
     plans = [plan for group in buffers.values() for plan in group.values()]
@@ -1700,6 +1693,7 @@ def legalize_structured_layouts(program, target) -> int:
         _canonicalize_buffer_calls(function.body, kept)
         if scope:
             rewriter.buffers = scope
+            rewriter.element_arguments.rewrite(function)
             rewriter.statement(function.body)
     groups = {}
     for name in sorted(rewriter.helpers):

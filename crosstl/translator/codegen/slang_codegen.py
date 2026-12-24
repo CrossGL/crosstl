@@ -57,6 +57,7 @@ from .comma_expressions import (
 )
 from .constant_ordering import partition_constants_by_struct_dependency
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .entry_resources import EntryResources, separate_entry_resources
 from .enum_utils import (
     collect_enum_struct_variant_fields,
     collect_enum_type_names,
@@ -380,6 +381,7 @@ class SlangCodeGen(
         self.explicit_sampler_texture_names = set()
         self.explicit_comparison_sampler_names = set()
         self.identifier_aliases = {}
+        self.slang_entry_resources = EntryResources(None)
         self.slang_resource_register_cursors = {}
         self.slang_used_resource_registers = {}
         self.slang_source_sampler_register_assignments = {}
@@ -491,6 +493,7 @@ class SlangCodeGen(
         refuse_cooperative_matrices(ast, label="Slang", target="slang")
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
+        ast, self.slang_entry_resources = separate_entry_resources(ast)
         validate_recursion_free(ast, "slang")
         # A GLSL interlock critical section orders the resources it reaches, as Slang's RasterizerOrdered* views do.
         ast = lower_metal_fragment_interlocks(ast)
