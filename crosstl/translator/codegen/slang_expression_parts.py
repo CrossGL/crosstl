@@ -1,5 +1,6 @@
 """Expression pieces of the Slang generator: call arguments, literals, precedence, bit queries and synchronization calls."""
 
+import math
 import re
 
 from ..ast import (
@@ -206,6 +207,13 @@ class SlangExpressionPartsMixin:
         if isinstance(value, str):
             escaped = self.escape_literal(value, quote='"')
             return f'"{escaped}"'
+        if (
+            literal_type == "double"
+            and isinstance(value, float)
+            and math.isfinite(value)
+        ):
+            # Slang reads an unsuffixed literal as a ``float``.
+            return f"{value!r}lf"
         return str(value)
 
     def escape_literal(self, value, quote):

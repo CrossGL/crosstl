@@ -28,6 +28,7 @@ from ..integral_casts import (
 from .pointer_member_writes import pointer_member_is_written
 from .support import (
     IDENTIFIER_RE,
+    LOCAL_DATA_MEMBER_MEMO_LIMIT,
     _MetalStructDefinition,
     _MetalStructMethod,
     _PointerPromotionPlan,
@@ -50,6 +51,18 @@ class MetalPointerPromotionMixin:
         ).strip()
         if not text or len(text) > 512:
             return False, None
+        # The value depends only on this text. Kernels of one template repeat the same few expressions.
+        memo = self._static_integral_value_cache
+        result = memo.get(text)
+        if result is None:
+            if len(memo) >= LOCAL_DATA_MEMBER_MEMO_LIMIT:
+                memo.clear()
+            result = memo[text] = self._evaluate_sizeof_free_integral_expression(text)
+        return result
+
+    def _evaluate_sizeof_free_integral_expression(
+        self, text: str
+    ) -> Tuple[bool, Optional[int]]:
         if re.search(r"\b(?:if|else)\b", text):
             return False, None
         if self._static_integral_expression_has_ambiguous_precedence(text):
@@ -1303,6 +1316,8 @@ class MetalPointerPromotionMixin:
         # leaving member accesses on OTHER objects (`obj.x`, `obj->x`), already
         # rewritten `self.x`, and function-name uses untouched. Generalizes
         # `_qualify_member_references` to an arbitrary member -> replacement map.
+        if not any(name in body for name in mapping):
+            return body
         result: List[str] = []
         i = 0
         n = len(body)

@@ -49,6 +49,7 @@ from .push_constant_blocks import (
     is_push_constant,
     push_constant_block_layout,
 )
+from .union_layout import union_block_members
 
 __all__ = ["SPIRV_GUARD", "hlsl_push_constant_block", "is_push_constant"]
 
@@ -261,6 +262,9 @@ def _layout_type(codegen, node, structs):
         struct = structs.get(name)
         if struct is None:
             return None
+        words = union_block_members(struct)
+        if words is not None:
+            return [(*word, False, None, None) for word in words]
         return [codegen.hlsl_block_member(member) for member in _members(struct)]
 
     return crossgl_struct_layout_type(

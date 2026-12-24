@@ -87,10 +87,17 @@ def test_nested_calls_exclude_later_competing_declarations():
     assert "return inner_int(value) * int(2);" in output
 
 
-def test_nested_calls_reject_visible_competing_declarations():
+@pytest.mark.parametrize("parameter", ["int value", "thread const int& value"])
+def test_nested_calls_rank_visible_competing_declarations(parameter):
     source = _source().replace(
-        f"{CONSTRAINT}\nT outer", f"int inner(int value);\n{CONSTRAINT}\nT outer"
+        f"{CONSTRAINT}\nT outer", f"int inner({parameter});\n{CONSTRAINT}\nT outer"
     )
+    if parameter == "int value":
+        output = MetalPreprocessor().preprocess(
+            source.replace("results[1] = inner(1);", "results[1] = 2;")
+        )
+        assert "return inner(value) * int(2);" in output
+        return
     with pytest.raises(
         MetalTemplateSpecializationError, match="competing free-function overload"
     ):

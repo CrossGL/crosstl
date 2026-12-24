@@ -92,12 +92,15 @@ def test_brace_initializers_do_not_narrow_double_literals(backend):
 
 
 @pytest.mark.parametrize("backend", sorted(GENERATORS))
-def test_float_literal_in_double_arithmetic_keeps_crossgl_type(backend):
-    # A CrossGL floating literal is a float, as in GLSL, so it is widened in
-    # double arithmetic rather than read as a double.
-    code = generate(backend)
+def test_unsuffixed_literal_in_double_arithmetic_is_a_double(backend):
+    # An unsuffixed CrossGL floating literal is the decimal value rounded to the
+    # type its context requires (ast.FLOAT_LITERAL_SUFFIX); a suffixed one is a
+    # float, which double arithmetic widens.
+    assert "(d * 0.25)" in generate(backend)
 
-    assert "(d * 0.25f)" in code
+    suffixed = LITERAL_SOURCE.replace("0.25", "0.25f")
+    assert suffixed != LITERAL_SOURCE
+    assert "(d * 0.25f)" in generate(backend, suffixed)
 
 
 @pytest.mark.parametrize("backend", sorted(GENERATORS))
