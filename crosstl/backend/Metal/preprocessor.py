@@ -225,9 +225,7 @@ class MetalPreprocessor(
         defines: Optional[Dict[str, str]] = None,
         strict: bool = False,
         max_expansion_depth: int = 64,
-        max_template_specializations: int = (
-            DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
-        ),
+        max_template_specializations: Optional[int] = None,
         template_specialization_limit_source: Optional[str] = None,
         promote_derived_pointer_members: bool = False,
         group_non_type_template_substitutions: bool = True,
@@ -255,6 +253,14 @@ class MetalPreprocessor(
         self.group_non_type_template_substitutions = (
             group_non_type_template_substitutions
         )
+        # Without a configured limit, each kernel the source instantiates adds to the default one.
+        self.specialization_limit_is_configured = (
+            max_template_specializations is not None
+        )
+        if max_template_specializations is None:
+            max_template_specializations = (
+                DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+            )
         if isinstance(max_template_specializations, bool):
             raise MetalSourceRefusal(
                 "Metal max_template_specializations must be a non-negative integer"

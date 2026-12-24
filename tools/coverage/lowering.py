@@ -79,6 +79,10 @@ KEEP_BINDINGS = {"hlsl": ("-fspv-preserve-bindings",), "slang": ("-preserve-para
 # constant buffer's members are packed into Direct3D's 16-byte registers (DXC, docs/SPIR-V.rst, "Memory layout
 # rules"). Such a module needs Vulkan's scalar block layout, which it declares with :data:`SCALAR_LAYOUT`.
 DX_LAYOUT = {"hlsl": ("-fvk-use-dx-layout",)}
+# The flags that give HLSL's samplers bindings of their own. A Direct3D program may bind a sampler to s0 and a writable
+# buffer to u0, but DXC numbers a Vulkan binding after the register alone, so the two share binding 0 unless one
+# register class is shifted (DXC, docs/SPIR-V.rst, "HLSL global variables and Vulkan binding").
+SAMPLER_SHIFT = {"hlsl": ("-fvk-s-shift", "1000", "all")}
 # How a module says that its blocks rely on Vulkan's scalar block layout, as glslang writes it for
 # GL_EXT_scalar_block_layout; the conformance harness validates such a module with spirv-val --scalar-block-layout.
 SCALAR_LAYOUT = 'OpSourceExtension "GL_EXT_scalar_block_layout"'
@@ -119,14 +123,16 @@ def lower(
     auto_locations: bool = False,
     debug: bool = True,
     dx_layout: bool = False,
+    shift_samplers: bool = False,
 ) -> tuple[str, str]:
     """Compile a probe to SPIR-V and disassemble it: ``(assembly, "")`` on success, ``("", log)`` if not.
 
     ``raw_ids`` numbers every id instead of naming it after its debug name, so assemblies compare by instruction.
     ``keep_bindings`` keeps the resources the probe never reads (:data:`KEEP_BINDINGS`), ``auto_locations``
     numbers the stage inputs and outputs that have no location (:data:`AUTO_LOCATIONS`), ``debug`` adds the
-    compiler's debug information (:data:`DEBUG_INFO`), and ``dx_layout`` lays HLSL's resources out as Direct3D does
-    (:data:`DX_LAYOUT`). GLSL is lowered with the Vulkan names of its vertex and
+    compiler's debug information (:data:`DEBUG_INFO`), ``dx_layout`` lays HLSL's resources out as Direct3D does
+    (:data:`DX_LAYOUT`), and ``shift_samplers`` keeps HLSL's samplers off its buffers' bindings
+    (:data:`SAMPLER_SHIFT`). GLSL is lowered with the Vulkan names of its vertex and
     instance index (:func:`vulkan_glsl`), and WGSL as naga reads it (:func:`.validators.naga_source`). A translation
     whose host chooses its workgroup size gets a size of one in each dimension, as its validation does. Call only
     when :func:`can_lower` is true.
@@ -163,6 +169,8 @@ def lower(
             filled += AUTO_LOCATIONS.get(language, ())
         if debug:
             filled += DEBUG_INFO.get(language, ())
+        if shift_samplers:
+            filled += SAMPLER_SHIFT.get(language, ())
         relaxed = dx_layout and language in DX_LAYOUT
         if relaxed:
             filled += DX_LAYOUT[language]

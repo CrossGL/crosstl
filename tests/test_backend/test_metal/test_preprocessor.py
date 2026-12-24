@@ -1078,7 +1078,7 @@ def test_preprocessor_materialized_type_substitution_ignores_comment_punctuation
 
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
 
     assert "int first = int(tid);" in materialized
@@ -1118,7 +1118,7 @@ def test_preprocessor_removes_proven_static_assertion_after_specialization():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1350,7 +1350,7 @@ def test_preprocessor_resolves_specialized_constexpr_static_assert_dependencies(
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1390,7 +1390,7 @@ def test_preprocessor_caches_nested_constexpr_assert_helpers_per_specialization(
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1427,7 +1427,7 @@ def test_preprocessor_constexpr_assert_helper_respects_local_shadowing():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -1458,7 +1458,7 @@ def test_preprocessor_rejects_false_specialized_constexpr_helper_assertion():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -1507,7 +1507,7 @@ def test_preprocessor_keeps_unresolved_constexpr_assert_helpers_fail_closed(
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -1535,7 +1535,7 @@ def test_preprocessor_short_circuits_unsupported_constexpr_assert_helper():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1570,7 +1570,7 @@ def test_preprocessor_removes_proven_static_assertion_with_logical_chain():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1601,7 +1601,7 @@ def test_preprocessor_removes_proven_static_assertion_for_concrete_struct_layout
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1627,7 +1627,7 @@ def test_preprocessor_removes_proven_static_assertion_for_template_struct_layout
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1654,7 +1654,7 @@ def test_preprocessor_removes_proven_static_assertion_for_aliased_template_layou
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     output = preprocessor._lower_struct_member_functions(materialized)
 
@@ -1681,7 +1681,7 @@ def test_preprocessor_keeps_pointer_template_layout_assertion_fail_closed():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -1954,7 +1954,7 @@ def test_preprocessor_rejects_false_static_assertion_for_padded_struct_layout():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -1990,7 +1990,7 @@ def test_preprocessor_keeps_unsupported_struct_layout_assertions_fail_closed(
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -2019,7 +2019,7 @@ def test_preprocessor_lays_out_struct_member_declarator_lists(size, holds):
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     if holds:
         lowered = preprocessor._lower_struct_member_functions(materialized)
@@ -2045,7 +2045,7 @@ def test_preprocessor_rejects_false_static_assertion_with_source_context():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -2078,7 +2078,7 @@ def test_preprocessor_rejects_false_static_assertion_logical_chain():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -2107,7 +2107,7 @@ def test_preprocessor_rejects_unresolved_static_assertion_with_dependencies():
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
     with pytest.raises(MetalStaticAssertionError) as exc_info:
         preprocessor._lower_struct_member_functions(materialized)
@@ -2176,7 +2176,7 @@ def test_preprocessor_rejects_malformed_static_assertion(assertion):
     preprocessor = MetalPreprocessor()
     materialized = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
     )
 
     with pytest.raises(MetalStaticAssertionError) as exc_info:
@@ -2436,7 +2436,7 @@ def test_preprocessor_materializes_helper_calls_from_local_alias_arguments():
     assert "qdot_U" not in output
 
 
-def test_preprocessor_leaves_large_decltype_instantiation_families_bounded():
+def test_preprocessor_materializes_decltype_instantiations_over_the_helper_limit():
     declarations = "\n".join(
         f'template [[host_name("kernel" "{index}")]] [[kernel]] '
         f"decltype(arange<uint>) arange<uint>;"
@@ -2455,46 +2455,10 @@ def test_preprocessor_leaves_large_decltype_instantiation_families_bounded():
 
     output = MetalPreprocessor(max_template_specializations=3).preprocess(code)
 
-    assert "decltype(arange<uint>)" in output
-    assert "void kernel0(" not in output
-    assert "template <typename T>" in output
-
-
-def test_preprocessor_materializes_all_project_instantiations_when_limit_not_enforced():
-    # Counterpart of the "bounded" test above: template-hostile targets cannot
-    # emit residual generic templates, so the project pipeline calls the
-    # instantiation materializer with enforce_specialization_limit=False. Every
-    # explicit instantiation is then materialized even though the count (4)
-    # exceeds max_template_specializations (3); the default path still bails.
-    declarations = "\n".join(
-        f'template [[host_name("kernel" "{index}")]] [[kernel]] '
-        f"decltype(arange<uint>) arange<uint>;"
-        for index in range(4)
-    )
-    code = f"""
-    template <typename T>
-    [[kernel]] void arange(
-        device T* out [[buffer(0)]],
-        uint gid [[thread_position_in_grid]]) {{
-        out[gid] = T(gid);
-    }}
-
-    {declarations}
-    """
-
-    preprocessor = MetalPreprocessor(max_template_specializations=3)
-
-    bounded = preprocessor._materialize_project_template_instantiations(code)
-    assert "decltype(arange<uint>)" in bounded
-    assert "void kernel0(" not in bounded
-
-    materialized = preprocessor._materialize_project_template_instantiations(
-        code, enforce_specialization_limit=False
-    )
-    assert "decltype(arange<uint>)" not in materialized
-    assert "template <typename T>" not in materialized
+    assert "decltype(arange<uint>)" not in output
+    assert "template <typename T>" not in output
     for index in range(4):
-        assert f"void kernel{index}(" in materialized
+        assert f"void kernel{index}(" in output
 
 
 def test_preprocessor_materializes_only_selected_project_host_names():
@@ -2516,7 +2480,7 @@ def test_preprocessor_materializes_only_selected_project_host_names():
 
     materialized = MetalPreprocessor()._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
         host_names={"kernel2"},
     )
 
@@ -9502,7 +9466,7 @@ def test_preprocessor_infers_materialized_free_template_call_argument():
     preprocessor = MetalPreprocessor()
     selected = preprocessor._materialize_project_template_instantiations(
         code,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
         host_names={"reduce_float32"},
     )
     selected = preprocessor._materialize_explicit_template_function_calls(selected)
