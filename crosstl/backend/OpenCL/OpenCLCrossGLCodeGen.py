@@ -39,6 +39,7 @@ from .global_variables import (
     is_read_only_global_variable,
     refuse_writable_global_variable,
 )
+from .library_helpers import OpenCLLibraryHelperMixin
 from .OpenCLAst import OpenCLBlockLiteralNode, OpenCLMacroBlockNode, OpenCLProgramNode
 from .pointer_qualifiers import (
     opencl_pointee_qualifiers,
@@ -195,6 +196,7 @@ class OpenCLToCrossGLConverter(
     OpenCLEnumerationMixin,
     OpenCLSizeofScopeMixin,
     OpenCLPointerResultMixin,
+    OpenCLLibraryHelperMixin,
     OpenCLCompareExchangeMixin,
     HipToCrossGLConverter,
 ):
@@ -1125,6 +1127,9 @@ class OpenCLToCrossGLConverter(
             if image_read is not None:
                 return image_read
             if is_conversion_name(func_name) and len(raw_args) == 1:
+                converted = self.format_opencl_helper_conversion(func_name, raw_args[0])
+                if converted is not None:
+                    return converted
                 return format_conversion(
                     func_name, self.visit(raw_args[0]), self.convert_hip_type_to_crossgl
                 )
@@ -1139,6 +1144,9 @@ class OpenCLToCrossGLConverter(
             library_call = format_opencl_library_call(self, func_name, raw_args)
             if library_call is not None:
                 return library_call
+            helper_call = self.format_opencl_helper_call(func_name, raw_args)
+            if helper_call is not None:
+                return helper_call
             builtin = self.format_opencl_builtin_call(func_name, raw_args)
             if builtin is not None:
                 return builtin
