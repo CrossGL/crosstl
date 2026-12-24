@@ -1,0 +1,1 @@
+`condition ? a : b` on a vector condition, as in HLSL `n > 0 ? 1 : 0`, translates to OpenGL, OpenGL ES, WebGL and Mojo, which refused it. Scalar and integer values of such a selection or of `select` are repeated and converted, so WGSL, SPIR-V, CUDA and HIP output no longer selects between values of different types.
