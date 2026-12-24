@@ -26,6 +26,15 @@ from .slang_texture_arguments import link_texture_arguments
 from .stage_utils import normalize_stage_name
 
 
+def _names_type(name, code):
+    """Whether ``code`` uses ``name`` as a type; a structure member or variable may be called ``T`` as well."""
+    name = re.escape(name)
+    return re.search(
+        rf"(?<!\.)\b{name}\s+[A-Za-z_]|(?<!\.)\b{name}\(|[<,(]\s*{name}\s*(?:>|,[^()]*>|\)\s*[\w(])",
+        code,
+    )
+
+
 class SlangProgramSymbolsMixin:
     """Program-collection members of ``SlangCodeGen``."""
 
@@ -69,7 +78,7 @@ class SlangProgramSymbolsMixin:
             for param in generic_function_parameters(func)
         }
         for name in sorted(generic_names):
-            if re.search(rf"\b{re.escape(name)}\b", result):
+            if _names_type(name, result):
                 raise SlangRefusal(
                     "Slang codegen cannot emit unresolved generic parameter "
                     f"'{name}'; specialize generic declarations before Slang "

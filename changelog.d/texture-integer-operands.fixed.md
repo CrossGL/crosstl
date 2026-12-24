@@ -1,0 +1,1 @@
+HLSL texture calls accept integers for the level, bias, comparison reference, gradients and coordinate, and a scalar for a vector, as in `t.SampleLevel(s, uv, 0)` and `d.SampleCmp(c, uv, 1)`. Every other target now gets the conversion to `float`: GLSL ES, WGSL, Rust and SPIR-V output was invalid, and most targets refused the comparison and gradient forms.

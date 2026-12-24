@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.refusals import DirectXRefusal
+from crosstl.translator.semantics.ray_queries import RayQueryUnsupportedError
 
 GLSL = """#version 460
 #extension GL_EXT_ray_query : require
@@ -86,7 +86,9 @@ def test_directx_refuses_the_vertex_positions_of_a_hit(tmp_path):
         "BODY",
         "vec3 p[3]; rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p); values[0].xyz = p[1];",
     )
-    with pytest.raises(DirectXRefusal, match="CommittedTriangleVertexPositions"):
+    with pytest.raises(
+        RayQueryUnsupportedError, match="CommittedTriangleVertexPositions"
+    ):
         _translate(tmp_path, "comp", source, "directx")
 
 
