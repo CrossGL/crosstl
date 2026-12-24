@@ -97,6 +97,29 @@ def test_an_integer_argument_is_converted(tmp_path):
     assert "metal_precise_sin_float(float(angle))" in _translate(tmp_path, source)
 
 
+def test_a_type_named_by_decltype_is_resolved(tmp_path):
+    """MLX's FFT computes a twiddle factor's angle in ``decltype(M_PI_F * T(0))``."""
+    source = """
+template <typename T>
+metal::vec<T, 2> twiddle(int k) {
+    using phase_type = decltype(M_PI_F * T(0));
+    phase_type theta = phase_type(k);
+    auto sine = metal::fast::sin(theta);
+    return metal::vec<T, 2>(T(metal::fast::cos(theta)), T(sine));
+}
+kernel void rotate(device float2* results [[buffer(0)]],
+                   uint i [[thread_position_in_grid]]) {
+    results[i] = twiddle<float>(int(i)) + float2(twiddle<half>(int(i)));
+}
+"""
+    native = _translate(tmp_path, source, profile=None)
+    portable = _translate(tmp_path, source)
+
+    assert native.count("float sine = sin(theta)") == 2
+    assert portable.count("float sine = __crossgl_metal_precise_sin_float(theta)") == 2
+    _compile(portable, "directx", tmp_path)
+
+
 def test_the_argument_is_evaluated_once(tmp_path):
     source = """
 float next(thread float& state) { state += 1.0f; return state; }

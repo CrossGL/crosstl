@@ -317,6 +317,11 @@ class MetalSourceOverloadMixin:
         )
         if not text or text == "auto":
             return None
+        if "decltype" in text:
+            # A template's local type alias leaves ``decltype(M_PI_F * float(0))`` as a declared type.
+            text = self.resolve_metal_decltype_type(text) or text
+            while text.endswith("&"):
+                text = text[:-1].strip()
         if "::" in text:
             # ``ops::P`` names the struct a parameter declared inside ``namespace ops`` spells ``P``; the struct
             # table knows it by that unqualified name when no other namespace declares one.
