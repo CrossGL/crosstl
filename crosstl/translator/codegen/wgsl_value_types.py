@@ -82,19 +82,6 @@ class WGSLValueTypeMixin:
         for struct in structs:
             self.register_struct_member_identifier_metadata(struct)
 
-    def constant_literal_values(self, constants):
-        values = {}
-        for constant in constants:
-            name = getattr(constant, "name", "")
-            value = getattr(getattr(constant, "value", None), "value", None)
-            if not name:
-                continue
-            try:
-                values[name] = int(value)
-            except (TypeError, ValueError):
-                continue
-        return values
-
     def collect_cbuffer_member_identifier_metadata(self, cbuffers):
         for cbuffer in cbuffers:
             self.register_struct_member_identifier_metadata(cbuffer)

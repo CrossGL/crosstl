@@ -11,6 +11,7 @@ from ..semantics.enum_values import (
     enum_values,
 )
 from ..semantics.rewrite import pure_user_function_names
+from .array_utils import collect_literal_int_constants
 from .ast_walk import walk_ast_values
 from .enum_utils import (
     collect_enum_type_names,
@@ -175,7 +176,7 @@ class WGSLProgramSectionMixin:
         self._enum_type_names = collect_enum_type_names(enums)
         self._enum_variant_constants = collect_enum_variant_constants(enums)
         constants, _ = split_global_specialization_constants(ast)
-        self._constant_values = self.constant_literal_values(constants)
+        self._constant_values = collect_literal_int_constants(constants)
         self._stage_output_lowerings = self.stage_output_lowerings(
             ast, target_stage, structs
         )

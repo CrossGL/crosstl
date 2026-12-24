@@ -1,0 +1,1 @@
+WGSL output now counts the arguments of an array constructor sized by a constant, as it does for a literal size. With `const int COUNT = 3;`, `float[COUNT](x)` is filled with zeros and a constructor with four values is refused. Both were written unchanged, and naga rejected them.
