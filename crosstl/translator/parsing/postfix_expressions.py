@@ -27,6 +27,7 @@ from ..math_namespaces import (
     metal_math_namespace,
 )
 from ..refusals import CrossGLSyntaxError
+from ..semantics.builtin_type_names import vector_type_name
 from ..wave_operations import GLSL_SUBGROUP_FUNCTIONS
 from .vocabulary import (
     _GENERIC_VECTOR_TYPE_NAMES,
@@ -35,7 +36,11 @@ from .vocabulary import (
     RAYQUERY_METHODS,
     RAYTRACING_INTRINSICS,
     WAVE_INTRINSICS,
+    WGSL_STYLE_SCALAR_SPELLINGS,
 )
+
+# The scalar names of WGSL's ``vecN<T>`` constructors.
+_WGSL_SCALARS = frozenset(WGSL_STYLE_SCALAR_SPELLINGS) | {"bool"}
 
 
 class ParserPostfixExpressionMixin:
@@ -121,6 +126,10 @@ class ParserPostfixExpressionMixin:
                     continue
                 args = ", ".join(self.format_type_argument(arg) for arg in generic_args)
                 spelled_name = f"{left.name}<{args}>"
+                if left.name in {"vec2", "vec3", "vec4"} and args not in _WGSL_SCALARS:
+                    # ``vec2<int>(x)`` constructs an ``ivec2``, as ``(vec2<int>)x`` does. WGSL's own spellings,
+                    # ``vec2<i32>(x)``, stay as written: every generator reads them, and a refusal names them.
+                    spelled_name = vector_type_name(args, left.name[-1])
                 if (
                     self.current_token[0] == "LBRACE"
                     and not getattr(self, "suppress_braced_constructor", False)
