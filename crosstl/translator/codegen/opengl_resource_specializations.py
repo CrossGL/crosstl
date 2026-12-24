@@ -296,12 +296,16 @@ class OpenGLResourceSpecializationMixin:
         carry ``[[buffer(n)]]``) only has a valid GLSL form once a call binds
         those parameters to concrete blocks.  The unspecialized original would
         declare unsized array parameters, which GLSL rejects.
+
+        GLSL ES cannot state the format or the access of an image parameter
+        either, and an image needs both to be loaded from.
         """
         if getattr(function, "_glsl_resource_source_name", None) is not None:
             return False
         name = getattr(function, "name", None)
-        if not name or not self.glsl_function_structured_buffer_parameter_aliases(
-            function
+        if not name or not (
+            self.glsl_function_structured_buffer_parameter_aliases(function)
+            or self.glsl_es_image_parameters(function)
         ):
             return False
         target_name = self.glsl_module_identifier_name(name)

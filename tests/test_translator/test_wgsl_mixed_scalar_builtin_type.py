@@ -7,7 +7,6 @@ import textwrap
 import pytest
 
 import crosstl
-from crosstl.translator.refusals import WGSLRefusal
 
 PROGRAM = textwrap.dedent("""
     shader main {
@@ -72,6 +71,7 @@ def validate_wgsl_with_naga(tmp_path, code):
         ("mix(f, f, f > 2.0)", "f32"),
         ("mix(1, 2, !b)", "i32"),
         ("mix(1, 2, b && b)", "i32"),
+        ("max(determinant(mat2(1.0)), 1)", "f32"),
     ],
 )
 def test_mixed_scalar_builtin_types_validate_with_naga(
@@ -100,14 +100,3 @@ def test_unchanged_builtin_types_validate_with_naga(
     output = translate(tmp_path, f"var x = {expression}; {assignment}")
     assert f"var x: {expected_type}" in output, output
     validate_wgsl_with_naga(tmp_path, output)
-
-
-@pytest.mark.parametrize(
-    "expression",
-    [
-        "max(determinant(mat2(1.0)), 1)",
-    ],
-)
-def test_unresolved_scalar_builtin_types_are_refused(tmp_path, expression):
-    with pytest.raises(WGSLRefusal, match="cannot infer a concrete type"):
-        translate(tmp_path, f"var x = {expression}; data[0] = float(x);")

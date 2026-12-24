@@ -190,6 +190,7 @@ class DirectXPointerAssignmentMixin:
         )
         self.current_identifier_reserved_names.add(offset_name)
         rendered_offset = binding["offset"]
+        kept_indexes = self.hlsl_fixed_buffer_selection(node.name, binding, indent)
         binding.update(
             {
                 "offset": offset_name,
@@ -202,7 +203,7 @@ class DirectXPointerAssignmentMixin:
         offset_type = "int" if is_workgroup_pointer else "int64_t"
         self.local_variable_types[offset_name] = offset_type
         return (
-            f"{'    ' * indent}{offset_type} {offset_name} = "
+            f"{kept_indexes}{'    ' * indent}{offset_type} {offset_name} = "
             f"{offset_type}({rendered_offset});\n"
         )
 
@@ -432,6 +433,7 @@ class DirectXPointerAssignmentMixin:
         replacement = self.hlsl_materialized_resource_pointer_array_element(
             self.hlsl_resource_pointer_binding(value), value
         )
+        self.hlsl_refuse_moving_buffer_selection(target_name, replacement, value)
         if replacement is None:
             if current.get("kind") == "workgroup-pointer":
                 raise self.hlsl_workgroup_pointer_error(

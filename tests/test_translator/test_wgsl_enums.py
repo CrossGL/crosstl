@@ -11,7 +11,6 @@ import textwrap
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.wgsl_enums import WGSLEnumUnsupportedError
 
 PROGRAM = textwrap.dedent("""
     shader Probe {
@@ -117,6 +116,7 @@ def test_variant_is_an_i32_value(tmp_path):
     assert "case Mode_First: {" in output
 
 
-def test_enum_with_payload_is_refused(tmp_path):
-    with pytest.raises(WGSLEnumUnsupportedError, match="Mode"):
-        translate(tmp_path, "enum Mode { First(float), Second, Third }")
+def test_enum_with_payload_is_a_structure(tmp_path):
+    output = translate(tmp_path, "enum Mode { First(float), Second, Third }")
+    assert "struct Mode {" in output
+    assert "First_0: f32," in output

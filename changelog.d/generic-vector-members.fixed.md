@@ -1,0 +1,1 @@
+- WGSL and SPIR-V output substitute the type argument in `vecN<T>` members of generic structures, and Slang output declares a generic enum instance that only a specialized function returns.

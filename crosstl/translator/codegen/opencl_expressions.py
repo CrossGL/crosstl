@@ -18,10 +18,11 @@ from .opencl_builtins import (
     common_type,
     convert,
     lower_builtin_call,
+    mask,
     work_item_read,
 )
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, CLType, convert_type, spell
+from .opencl_types import BOOL, CLType, convert_type, lane, spell
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
 
@@ -200,6 +201,8 @@ class OpenCLExpressionMixin:
         op = node.operator
         left, lt = self.expression(node.left)
         right, rt = self.expression(node.right)
+        if op in _LOGICAL and lt.is_vector and lt == rt and lt.is_bool:
+            return f"({left} {_LOGICAL[op]} {right})", lt
         if op in _LOGICAL:
             return (
                 f"({self._truth(left, lt)} {_LOGICAL[op]} {self._truth(right, rt)})",
@@ -215,12 +218,9 @@ class OpenCLExpressionMixin:
                 BOOL,
             )
         if op in _RELATIONAL | _EQUALITY:
-            if lt.is_vector or rt.is_vector:
-                refuse(
-                    f"operator: {op} of vectors gives a bool vector, which OpenCL C lacks"
-                )
             t = common_type([lt, rt])
-            return f"({convert(left, lt, t)} {op} {convert(right, rt, t)})", BOOL
+            text = f"({convert(left, lt, t)} {op} {convert(right, rt, t)})"
+            return (mask(text, t) if t.is_vector else text), BOOL.with_lanes(t.lanes)
         if op in _SHIFTS:
             if not (lt.is_integer and rt.is_integer):
                 refuse(f"operator: {op} takes integer operands")
@@ -233,6 +233,8 @@ class OpenCLExpressionMixin:
             if t.is_bool:
                 if op not in _BITWISE:
                     refuse(f"operator: {op} on bool operands")
+                if t.is_vector:
+                    return f"({convert(left, lt, t)} {op} {convert(right, rt, t)})", t
                 return f"(({left} {op} {right}) != 0)", BOOL
             if op in _BITWISE and not t.is_integer:
                 refuse(f"operator: {op} takes integer operands")
@@ -266,6 +268,8 @@ class OpenCLExpressionMixin:
                 refuse(f"operator: {op} on a {t.kind} value")
             return (f"({target}{op})" if node.is_postfix else f"({op}{target})"), t
         text, t = self.expression(node.operand)
+        if op == "!" and t.is_vector and t.is_bool:
+            return f"(!{text})", t
         if op == "!":
             return f"(!{self._truth(text, t)})", BOOL
         if not t.is_value or t.is_bool:
@@ -297,10 +301,19 @@ class OpenCLExpressionMixin:
         )
 
     def _expr_AssignmentNode(self, node):
+        text, t = self.assignment(node)
+        if t == BOOL and self._is_vector_lane(node.target):
+            text = f"({text} != 0)"
+        return text, t
+
+    def assignment(self, node):
+        """The text of an assignment, whose value a component of a ``bvec`` leaves as -1 or 0, and its type."""
         target, t, _space = self.lvalue(node.target)
         op = node.operator
         if t.kind == "array":
             refuse("assignment: OpenCL C arrays are not assignable")
+        if op == "=" and t == BOOL and self._is_vector_lane(node.target):
+            return f"({target} = ({self.typed(node.value, t)} ? -1 : 0))", t
         if op == "=":
             return f"({target} = {self.typed(node.value, t)})", t
         binary = op[:-1]
@@ -315,6 +328,14 @@ class OpenCLExpressionMixin:
         if t.is_vector and vt.is_vector and vt.lanes != t.lanes:
             refuse(f"assignment: {op} of vectors of different sizes")
         return f"({target} {op} {operand})", t
+
+    def _is_vector_lane(self, node):
+        """Whether the assignable ``node`` is one component of a vector."""
+        if isinstance(node, A.MemberAccessNode):
+            return self.lvalue(node.object_expr)[1].is_vector
+        if isinstance(node, A.ArrayAccessNode):
+            return self.lvalue(node.array_expr)[1].is_vector
+        return False
 
     def _expr_CastNode(self, node):
         target = convert_type(node.target_type, self.structs, self.constant_values)
@@ -345,10 +366,9 @@ class OpenCLExpressionMixin:
             return f"{text}.{member}", member_type
         if t.is_vector:
             components = self._swizzle(node.member, t.lanes)
-            result = (
-                t.with_lanes(len(components)) if len(components) > 1 else t.scalar()
-            )
-            return f"{text}.{components}", result
+            if len(components) == 1:
+                return lane(text, components, t)
+            return f"{text}.{components}", t.with_lanes(len(components))
         if t.is_scalar:
             components = self._swizzle(node.member, 1)
             if len(components) == 1:
@@ -391,7 +411,9 @@ class OpenCLExpressionMixin:
             if constant is not None:
                 if not 0 <= constant < t.lanes:
                     refuse(f"index: lane {constant} of a {t.lanes}-lane vector")
-                return f"{base}.s{constant}", t.scalar()
+                return lane(base, f"s{constant}", t)
+        if t.is_vector and t.is_bool:
+            return f"({base}[{self._index(index_node)}] != 0)", BOOL
         return f"{base}[{self._index(index_node)}]", self._element(t)
 
     def _expr_WaveOpNode(self, node):
@@ -442,7 +464,7 @@ class OpenCLExpressionMixin:
                 refuse(f"constructor: {spell(t)} takes one argument")
             text, source = rendered[0]
             if source.is_vector:
-                text, source = f"{text}.x", source.scalar()
+                text, source = lane(text, "x", source)
             return convert(text, source, t), t
         if len(rendered) == 1 and rendered[0][1].is_scalar:
             text, source = rendered[0]
@@ -458,10 +480,14 @@ class OpenCLExpressionMixin:
             if source.lanes > take and position != len(rendered) - 1:
                 refuse(f"constructor: an argument of {spell(t)} is only partly used")
             if source.is_vector and take < source.lanes:
-                text = f"{text}.{'xyzw'[:take]}" if take > 1 else f"{text}.x"
-                source = source.with_lanes(take) if take > 1 else source.scalar()
+                if take > 1:
+                    text = f"{text}.{'xyzw'[:take]}"
+                    source = source.with_lanes(take)
+                else:
+                    text, source = lane(text, "x", source)
             target = element if source.is_scalar else element.with_lanes(source.lanes)
-            parts.append(convert(text, source, target))
+            text = convert(text, source, target)
+            parts.append(f"({text} ? -1 : 0)" if target == BOOL else text)
             filled += take
         if filled != t.lanes:
             refuse(f"constructor: {spell(t)} needs {t.lanes} components, got {filled}")
