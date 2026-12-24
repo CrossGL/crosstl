@@ -6736,12 +6736,16 @@ class HLSLCodeGen(
         target_type = getattr(expression.target_type, "pointee_type", None)
         target_type_name = self.type_name_string(target_type)
         mapped_target_type = self.map_type(target_type_name)
-        view_type_name = (
+        # A pointer declared through a typedef, such as an array of ``const device float16_t*``, views its scalar.
+        view_type_name = self.hlsl_alias_resolved_type_text(
             binding.get("view_element_type")
             or binding.get("source_element_type")
             or binding.get("element_type")
         )
-        source_type_name = binding.get("source_element_type") or view_type_name
+        source_type_name = (
+            self.hlsl_alias_resolved_type_text(binding.get("source_element_type"))
+            or view_type_name
+        )
         # A one-scalar wrapper record backs the view with its member's words.
         view_layout, _ = reinterpret_source_layout(view_type_name, self.structs_by_name)
         source_layout, source_member = reinterpret_source_layout(

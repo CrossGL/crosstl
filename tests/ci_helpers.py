@@ -23,7 +23,14 @@ CURRENT_PARITY_JOBS = (
 CURRENT_PARITY_UPLOAD = "Upload current MLX native parity evidence"
 # Every current-tree parity step also skips a leg the MLX plan did not select
 # (``demos/integrations/mlx/ci_conditions.py``, ``STEP_GUARD``).
-CURRENT_PARITY_LEG_GUARD = "env.MLX_LEG_SELECTED == 'true'"
+PLAN_LEG = "MLX_LEG_SELECTED"
+CURRENT_PARITY_LEG_GUARD = f"env.{PLAN_LEG} == 'true'"
+# The current-tree parity jobs name each runner's target in their environment.
+CURRENT_PARITY_TARGET = (
+    "${{ matrix.os == 'ubuntu-latest' && 'opengl' || "
+    "matrix.os == 'windows-latest' && 'directx' || "
+    "matrix.os == 'macOS-latest' && 'metal' || 'unsupported' }}"
+)
 MAX_MATRIX_LEGS = 256
 
 
@@ -170,7 +177,38 @@ def current_parity_shard_step(workflow, name, *, family, count):
     return _checked_parity_step(workflow, job, name, step)
 
 
+def current_parity_env(workflow):
+    """The current-tree parity jobs' shared environment, as written.
+
+    The parity jobs' mappings differ only in the leg they read from the plan,
+    and each maps a matrix runner to the target that runner proves.
+    """
+    jobs = yaml.safe_load(workflow)["jobs"]
+    shared = [
+        {key: value for key, value in jobs[name]["env"].items() if key != PLAN_LEG}
+        for name in CURRENT_PARITY_JOBS
+    ]
+    env = shared[0]
+    assert all(other == env for other in shared[1:])
+    assert env["CROSTL_MLX_CURRENT_TARGET"] == CURRENT_PARITY_TARGET
+    assert env["CROSTL_MLX_CURRENT_ROOT"] == (
+        "${{ github.workspace }}/mlx-current-tree-upstream"
+    )
+    lines = workflow_text.workflow_job_text(workflow, CURRENT_PARITY_JOB).splitlines()
+    (start,) = (index for index, line in enumerate(lines) if line == "    env:")
+    section = []
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("      "):
+            break
+        section.append(line)
+    return "\n".join(section)
+
+
 def _checked_parity_step(workflow, job, name, step):
+    # The job's mapping is the only one: a step that chose its own target
+    # could prove one runner's target on another.
+    assert "CROSTL_MLX_CURRENT_TARGET" not in step, name
+    assert "CROSTL_MLX_CURRENT_ROOT" not in step, name
     # A family that also ran in the porting job would spend its budget twice.
     assert not workflow_text.workflow_job_step_section(
         workflow, "mlx-metal-porting", name
@@ -179,4 +217,5 @@ def _checked_parity_step(workflow, job, name, step):
     assert "if: always()" in upload
     assert "path: mlx-current-results" in upload
     assert job.index(name) < job.index(CURRENT_PARITY_UPLOAD)
-    return step
+    # The step runs with the job's environment.
+    return current_parity_env(workflow) + "\n" + step
