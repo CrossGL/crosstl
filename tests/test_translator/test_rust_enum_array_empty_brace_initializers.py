@@ -14,6 +14,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.rust_refusals import RustEnumEmptyBraceError
+from crosstl.translator.semantics import EnumInitializerError
 
 SHADER = textwrap.dedent("""
     shader P {
@@ -85,7 +86,7 @@ def test_array_of_an_enum_with_data_is_refused(tmp_path):
         .replace("return int(arr[1]);", "return 1;")
         .replace("INITIALIZER", "{}")
     )
-    with pytest.raises(RustEnumEmptyBraceError, match="variants carry data"):
+    with pytest.raises(EnumInitializerError, match="variants carry data"):
         translate(tmp_path, source)
 
 

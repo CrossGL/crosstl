@@ -9,8 +9,8 @@ that names the declared workgroup size (Metal's ``threads_per_threadgroup`` is a
 constant length for ``OpTypeArray``; without one the array became an ``OpTypeRuntimeArray`` in Workgroup storage,
 which Vulkan forbids. These generators therefore replace every ``gl_WorkGroupSize`` component of an array extent with
 the declared size before they render the program. A component the pipeline specializes (``local_size_x_id``), or one
-the host chooses, has no value at translation time, so MSL and HLSL refuse such an extent rather than emit an
-undeclared name. SPIR-V instead names the extent with a module-scope constant whose initializer reads the component
+the host chooses, has no value at translation time, so MSL refuses such an extent rather than emit an undeclared
+name, as HLSL does for one the host chooses. HLSL names the constant that sets a specialized component. SPIR-V instead names the extent with a module-scope constant whose initializer reads the component
 from the ``WorkgroupSize`` composite (an ``OpSpecConstantOp CompositeExtract``, with any arithmetic on it a further
 ``OpSpecConstantOp``), and the array takes that constant as its ``OpTypeArray`` length, as glslang writes it. A
 component on which the entries disagree has no single value on any target, so such an extent is refused. GLSL keeps
@@ -43,11 +43,15 @@ from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .array_utils import evaluate_literal_int_expression
 from .ast_walk import walk_ast_values
 from .host_workgroup_size_ids import is_host_sized_workgroup
-from .specialized_workgroup_size import workgroup_size_specialization_ids
+from .specialized_workgroup_size import (
+    WorkgroupSizeConstantName,
+    workgroup_size_specialization_ids,
+)
 from .stage_utils import compute_local_size, function_stage_name, stage_matches
 
 __all__ = [
     "WORKGROUP_SIZE_BUILTIN",
+    "fold_workgroup_size_constants",
     "fold_workgroup_size_extents",
     "glsl_workgroup_size_declaration_layout",
     "program_reads_workgroup_size_outside_entries",
@@ -145,12 +149,18 @@ def _workgroup_entries(ast: Any, target_stage: Any = None) -> list:
 
 
 def _entry_components(config: dict, target: str) -> list:
-    """Each component of one entry's size: an ``int``, or the reason it has no value at translation time."""
+    """Each component of one entry's size: an ``int``, a constant's name, or why it has no value at translation time."""
     if is_host_sized_workgroup(config):
         return ["the host chooses it at dispatch"] * 3
     specialization_ids = workgroup_size_specialization_ids(config, target)
     components = []
-    for size, spec_id in zip(compute_local_size(config), specialization_ids):
+    for axis, size, spec_id in zip(
+        _AXIS_NAMES, compute_local_size(config), specialization_ids
+    ):
+        declared = config.get(f"local_size_{axis}")
+        if isinstance(declared, WorkgroupSizeConstantName):
+            components.append(declared)
+            continue
         if spec_id is not None:
             components.append(
                 f"the pipeline specializes it (local_size_*_id = {spec_id})"
@@ -165,8 +175,12 @@ def _entry_components(config: dict, target: str) -> list:
     return components
 
 
+def _size_order(size: str) -> tuple:
+    return (0, int(size), "") if size.isdigit() else (1, 0, size)
+
+
 def program_workgroup_size(ast: Any, target: str) -> list:
-    """The program's workgroup size, one entry per component: an ``int``, or the reason it has no single value."""
+    """The program's workgroup size per component: an ``int``, a constant's name, or why it has no single value."""
     configs = [config for _stage_name, config in _workgroup_entries(ast)]
     if not configs:
         return ["the program has no compute, mesh or task entry"] * 3
@@ -174,11 +188,16 @@ def program_workgroup_size(ast: Any, target: str) -> list:
     resolved = []
     for axis in range(3):
         values = [components[axis] for components in per_entry]
-        reasons = [value for value in values if isinstance(value, str)]
+        reasons = [
+            value
+            for value in values
+            if isinstance(value, str)
+            and not isinstance(value, WorkgroupSizeConstantName)
+        ]
         if reasons:
             resolved.append(reasons[0])
         elif len(set(values)) > 1:
-            sizes = ", ".join(str(value) for value in sorted(set(values)))
+            sizes = ", ".join(sorted(set(map(str, values)), key=_size_order))
             resolved.append(f"the program's entries declare different sizes ({sizes})")
         else:
             resolved.append(values[0])
@@ -238,6 +257,8 @@ def _substitute(expr: Any, sizes: list, refuse: Callable[[int], None]) -> Any:
     if axis is not None:
         if isinstance(sizes[axis], int):
             return _uint_literal(sizes[axis])
+        if isinstance(sizes[axis], WorkgroupSizeConstantName):
+            return IdentifierNode(str(sizes[axis]))
         refuse(axis)
         return _uint_literal(1)
     if _is_builtin(expr):
@@ -264,6 +285,8 @@ def _substitute_text(text: str, sizes: list, refuse: Callable[[int], None]) -> s
         axis = _AXES[match.group(1)]
         if isinstance(sizes[axis], int):
             return f"{sizes[axis]}u"
+        if isinstance(sizes[axis], WorkgroupSizeConstantName):
+            return str(sizes[axis])
         refuse(axis)
         return "1u"
 
@@ -428,6 +451,35 @@ def _specialization_dependent_names(ast: Any) -> set:
                 dependent.add(name)
                 changed = True
     return dependent
+
+
+def fold_workgroup_size_constants(ast: Any, target: str) -> Any:
+    """Return ``ast`` with each ``gl_WorkGroupSize`` component that a constant's value reads replaced by the size.
+
+    ``const uint W = gl_WorkGroupSize.x * 2u;`` is a module-scope constant, where the generators have no entry to take
+    the size from. A copy is made only for a value to replace. Components without a value here, and reads of the
+    whole vector, stay for the generator to refuse.
+    """
+
+    def places(program):
+        sizes = None
+        for constant in getattr(program, "constants", None) or []:
+            if not _references_builtin(constant.value):
+                continue
+            sizes = sizes or program_workgroup_size(program, target)
+            axes, whole = _extent_axes(constant.value)
+            if not whole and all(
+                isinstance(sizes[axis], (int, WorkgroupSizeConstantName))
+                for axis in axes
+            ):
+                yield constant, sizes
+
+    if _declares_builtin_name(ast) or not any(places(ast)):
+        return ast
+    ast = deepcopy(ast)
+    for constant, sizes in list(places(ast)):
+        constant.value = _substitute(constant.value, sizes, lambda _axis: None)
+    return ast
 
 
 def fold_workgroup_size_extents(

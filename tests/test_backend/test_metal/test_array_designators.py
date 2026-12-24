@@ -79,7 +79,7 @@ def test_designators_resolve_to_positional_lists(tmp_path):
 
 def test_glsl_receives_every_element(tmp_path):
     glsl = translate(tmp_path, "opengl")
-    assert "float S[NQ] = float[3](" in glsl
+    assert "float S[3] = float[3](" in glsl
     assert "int u[5] = int[5](int(0), int(0), int(0), 9, 4);" in glsl
     assert "P p[3] = P[3](P(0.0, 0), P(0.0, 0), P(1.0, 2));" in glsl
     glslang = shutil.which("glslangValidator")

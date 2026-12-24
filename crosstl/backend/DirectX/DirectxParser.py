@@ -16,6 +16,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..switch_clauses import record_default_position
+from .cast_names import value_names
 from .class_declarations import class_definitions_as_structs
 from .DirectxAst import (
     AssignmentNode,
@@ -401,6 +402,7 @@ class HLSLParser:
         self.template_names = declared_template_names(tokens)
         self.current_index = 0
         self.current_token = tokens[0] if tokens else ("EOF", "")
+        self.declared_value_names = None
         self.synthetic_structs = []
         self.synthetic_cbuffer_names = set()
         self.synthetic_enum_count = 0
@@ -3890,6 +3892,9 @@ class HLSLParser:
             return False
 
         next_token = self.tokens[idx + 1] if idx + 1 < len(self.tokens) else ("EOF", "")
+        signs = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
+        if next_token[0] in signs and self.names_value_at(self.current_index + 1):
+            return False
         return next_token[0] in {
             "IDENTIFIER",
             "NUMBER",
@@ -3910,6 +3915,14 @@ class HLSLParser:
             "DECREMENT",
             *TYPE_TOKENS,
         }
+
+    def names_value_at(self, idx):
+        """Whether the token at ``idx`` is the name of a variable of the program, such as ``a`` in ``(a) + b``."""
+        if self.tokens[idx][0] != "IDENTIFIER":
+            return False
+        if self.declared_value_names is None:
+            self.declared_value_names = value_names(self.tokens, TYPE_TOKENS)
+        return self.tokens[idx][1] in self.declared_value_names
 
     def skip_cast_target_type_at(self, idx):
         while idx < len(self.tokens) and self.is_qualifier_token_at(idx):
