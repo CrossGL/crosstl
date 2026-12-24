@@ -10,9 +10,6 @@ import crosstl
 from crosstl.translator.ast import MemberAccessNode
 from crosstl.translator.codegen.glsl_stage_entries import OpenGLRepeatedStageEntryError
 from crosstl.translator.codegen.lowering_refusals import LoweringRefused
-from crosstl.translator.codegen.specialized_workgroup_size import (
-    SpecializedWorkgroupSizeError,
-)
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from crosstl.translator.codegen.workgroup_size_extents import (
     fold_workgroup_size_extents,
@@ -22,6 +19,7 @@ from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from tests.spirv_friendly_names import translate_spirv
 from tests.stage_entry_helpers import translate_each_entry
+from tools.coverage import validators
 
 TILE = """#version 450
 layout(LAYOUT) in;
@@ -194,12 +192,26 @@ def test_an_extent_expression_of_components_is_folded(tmp_path, backend):
 
 
 def test_a_specialized_extent_is_refused_for_metal(tmp_path):
-    # MSL array bounds must be compile-time constants and HLSL has no specialization
-    # constants, so both keep refusing a specialized extent; SPIR-V expresses it below.
+    # MSL array bounds must be compile-time constants; SPIR-V and HLSL express the extent below.
     with pytest.raises(REFUSED, match=r"gl_WorkGroupSize\.x.*specializes"):
         _translate(tmp_path, _tile(SPECIALIZED), "metal")
-    with pytest.raises(SpecializedWorkgroupSizeError, match="local_size_x_id = 3"):
-        _translate(tmp_path, SPECARR, "directx")
+
+
+def test_hlsl_sizes_arrays_and_constants_by_a_specialized_workgroup_size(tmp_path):
+    code = _translate(tmp_path, SPECARR, "directx")
+    size = "crossgl_workgroup_size_3"
+    assert f"static const uint {size} = 64u;" in code
+    assert f"static const uint W = ({size} * 2u);" in code
+    assert f"groupshared float tile[{size}];" in code
+    assert "groupshared float wide[W];" in code
+    if validators.available("hlsl"):
+        verdict = validators.validate("hlsl", code, "compute")
+        assert verdict.accepted, verdict.log
+
+
+def test_hlsl_constants_read_a_fixed_workgroup_size(tmp_path):
+    code = _translate(tmp_path, SPECARR.replace(", local_size_x_id = 3", ""), "directx")
+    assert "static const uint W = (64u * 2u);" in code
 
 
 def test_spirv_sizes_arrays_and_constants_by_a_specialized_workgroup_size(tmp_path):

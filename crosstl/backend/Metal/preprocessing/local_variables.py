@@ -184,6 +184,9 @@ class MetalLocalVariableMixin:
         name_match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", declarator)
         if name_match is None:
             return None
+        if re.search(r"(?:\.|->)\s*$", declarator[: name_match.start()]):
+            # `result.count = count` assigns a member and declares nothing.
+            return None
         return name_match.group(1)
 
     def _declared_local_type(self, statement: str, name: str) -> Optional[str]:
