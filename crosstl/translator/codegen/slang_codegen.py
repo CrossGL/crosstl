@@ -99,6 +99,7 @@ from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import infer_match_expression_result_type
 from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
+from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
@@ -187,6 +188,8 @@ from .slang_workgroup_atomics import SlangWorkgroupAtomics, workgroup_variable_n
 from .slang_workgroup_size import SlangWorkgroupSizeConstants
 from .spirv_union_storage import lower_union_storage
 from .storage_parameter_texels import StorageParameterTexels
+
+_BOOLEAN_RESULT_OPERATORS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 
 
 class SlangCodeGen(
@@ -325,6 +328,7 @@ class SlangCodeGen(
         self.current_function_return_type = None
         self.current_shader_type = None
         self.current_expression_expected_type = None
+        self.slang_expected_value_node = None
         self.user_function_names = set()
         self.user_functions_by_name = {}
         self.user_function_return_types = {}
@@ -540,9 +544,13 @@ class SlangCodeGen(
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
             self.slang_declared_builtin_names = declared_builtin_names(ast)
+            self.slang_program_has_fragment_stage = "fragment" in program_stage_names(
+                ast
+            )
             self.current_function_return_type = None
             self.current_shader_type = None
             self.current_expression_expected_type = None
+            self.slang_expected_value_node = None
             self.user_function_names = self.collect_user_function_names(ast)
             self.user_functions_by_name = self.collect_user_functions_by_name(ast)
             self.pure_user_function_names = pure_user_function_names(
@@ -1671,8 +1679,14 @@ class SlangCodeGen(
         return self.glsl_bitcast_result_type(func_name, args)
 
     def generate_binary_expression(self, node):
-        left = self.generate_expression(node.left)
-        right = self.generate_expression(node.right)
+        # The type a use expects of a comparison or a logical operation is not the type of its operands.
+        operand = (
+            self.generate_expression_without_expected
+            if node.op in _BOOLEAN_RESULT_OPERATORS
+            else self.generate_expression
+        )
+        left = operand(node.left)
+        right = operand(node.right)
         # Type each operand at most once: typing it again per use doubles the work at every chain level.
         typed = node.op == "*" or (
             self.slang_narrow_scalars_promote and node.op in PROMOTING_BINARY
@@ -1782,6 +1796,12 @@ class SlangCodeGen(
         }.get(callee)
 
     def generate_slang_wave_op_expression(self, node):
+        if (
+            self.current_expression_expected_type is not None
+            and node is not self.slang_expected_value_node
+        ):
+            # An operand of a larger expression keeps its own type: ``f = WaveActiveSum(k) / 2u`` divides integers.
+            return self.generate_expression_without_expected(node)
         if node.operation in SLANG_WAVE_SHUFFLE_ARITIES:
             return self.generate_slang_wave_shuffle_expression(node)
         if node.operation in SLANG_EXTENDED_WAVE_OPERATIONS:
