@@ -539,4 +539,13 @@ class ValueTypeMixin:
             return f"floatBitsToInt({rendered_args[0]})"
         elif func_name == "asuint" and source_family == "float":
             return f"floatBitsToUint({rendered_args[0]})"
+        elif source_family in {"int", "uint"}:
+            # The bits of an integer stay; only its type changes.
+            target = func_name.removeprefix("as")
+            if source_family == target:
+                return rendered_args[0]
+            width = self.hlsl_component_width(original_args[0])
+            if width is not None:
+                target = target if width == 1 else f"{target}{width}"
+                return f"{self.map_type(target)}({rendered_args[0]})"
         return None

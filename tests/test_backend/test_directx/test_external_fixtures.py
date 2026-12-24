@@ -962,7 +962,7 @@ EXTERNAL_FIXTURES = [
             "uint k_Packed : 6;",
             "uint i_Packed : 15;",
             "uint j_Packed : 11;",
-            "buffer_store(BufferOut, p.x, asuint(p.y));",
+            "buffer_store(BufferOut, p.x, uint(p.y));",
         ),
     ),
     ExternalFixture(

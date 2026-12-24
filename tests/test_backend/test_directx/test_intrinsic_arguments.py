@@ -48,6 +48,8 @@ CONVERSIONS = {
     "asfloat(asuint(x) ^ 0x80000000u)": (
         "uintBitsToFloat(floatBitsToUint(x) ^ 2147483648u)"
     ),
+    "asint(asuint(x))": "int(floatBitsToUint(x))",
+    "round(i)": "roundEven(float(i))",
     "asuint(x * 2)": "floatBitsToUint(x * 2)",
 }
 
