@@ -30,6 +30,7 @@ from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
+from ..ray_query_transforms import lower_ray_query_transforms
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
@@ -71,4 +72,5 @@ def run(program, report, entry_point=None) -> None:
     declare_task_payload_storage(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
+    lower_ray_query_transforms(program, report.target)
     declare_interface_block_instances(program, report.target)
