@@ -1593,10 +1593,10 @@ def test_codegen_double_float_suffix_literals_from_glslang_numeral_reparse():
     crossgl = assert_roundtrip(code, "fragment", ShaderStage.FRAGMENT)
 
     assert "lf" not in crossgl.lower()
-    assert "double gf1 = 1.0;" in crossgl
-    assert "double gf2 = 2.;" in crossgl
-    assert "double gf3 = .3e1;" in crossgl
-    assert "double gf4 = .4e1;" in crossgl
+    assert "double gf1 = double(1.0);" in crossgl
+    assert "double gf2 = double(2.);" in crossgl
+    assert "double gf3 = double(.3e1);" in crossgl
+    assert "double gf4 = double(.4e1);" in crossgl
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
     assert "double gf1 = 1.0lf;" in glsl

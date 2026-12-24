@@ -1,1 +1,0 @@
-GLSL output of a texture array read through one sampler at a `nonuniformEXT` or `NonUniformResourceIndex` index no longer names an undeclared sampler, and GLSL input accepts `nonuniformEXT(sampler2D(t[i], s))`.

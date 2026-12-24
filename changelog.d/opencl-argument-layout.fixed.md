@@ -1,1 +1,0 @@
-The by-value arguments of an OpenCL C kernel are read at the offsets OpenCL C gives them. An argument after a `float3` or a structure, and the members of a structure with a `float3`, were read at std140 offsets in GLSL, HLSL, WGSL and SPIR-V output.
