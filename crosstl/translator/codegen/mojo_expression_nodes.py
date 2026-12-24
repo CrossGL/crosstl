@@ -79,6 +79,7 @@ class MojoExpressionNodeMixin:
         target_context,
     ):
         """Render a binary operator."""
+        expr = self.mojo_pointer_first(expr)
         matrix_binary = self.generate_matrix_binary_op(expr)
         if matrix_binary is not None:
             return matrix_binary

@@ -38,14 +38,17 @@ _CLOSERS = {")", "]", "}"}
 
 
 def _previous_significant_character(
-    code: str, position: int, spans: Sequence[Tuple[int, int]]
+    code: str,
+    position: int,
+    spans: Sequence[Tuple[int, int]],
+    starts: Sequence[int],
 ) -> Optional[str]:
     """Return the nearest non-space character before ``position``.
 
-    Comments and literals in ``spans`` (sorted, disjoint) are skipped, so a
+    Comments and literals in ``spans`` (sorted, disjoint, starting at
+    ``starts``) are skipped, so a
     comment line above a declaration does not hide the preceding ``;``.
     """
-    starts = [start for start, _end in spans]
     index = position - 1
     while index >= 0:
         containing = bisect_right(starts, index) - 1
@@ -113,6 +116,7 @@ def split_struct_declarator_lists(
         rf"(?P<type>{'|'.join(re.escape(name) for name in names)})\b"
     )
     spans = sorted(ignored_spans)
+    starts = [start for start, _end in spans]
     replacements: List[Tuple[int, int, str]] = []
     last_end = 0
     for match in pattern.finditer(code):
@@ -123,7 +127,7 @@ def split_struct_declarator_lists(
             match.group("type"), match.start("type")
         ):
             continue
-        if _previous_significant_character(code, start, spans) not in (
+        if _previous_significant_character(code, start, spans, starts) not in (
             None,
             ";",
             "{",

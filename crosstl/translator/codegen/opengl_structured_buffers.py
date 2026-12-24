@@ -356,7 +356,6 @@ class OpenGLStructuredBufferMixin:
         self, vtype, name, binding, array_size=None, node=None
     ):
         element_type = self.structured_buffer_element_type(vtype)
-        self.union_storage.validate_buffer(element_type)
         opaque_reason = opaque_block_member_reason(
             self, "storage buffer", name, element_type
         )
@@ -816,7 +815,6 @@ class OpenGLStructuredBufferMixin:
         self, vtype, var_name, binding, array_suffix="", node=None
     ):
         struct_name = str(self.resource_base_type(vtype))
-        self.union_storage.validate_buffer(struct_name)
         opaque_reason = opaque_block_member_reason(
             self, "uniform block", var_name, struct_name
         )
