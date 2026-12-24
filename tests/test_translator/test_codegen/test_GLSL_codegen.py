@@ -49690,10 +49690,10 @@ def test_glsl_isfinite_uses_exact_exponent_mask_and_evaluates_once(tmp_path):
     )
 
 
-def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
+def test_glsl_isfinite_rejects_non_float_operand_with_metadata():
     source = """
     shader InvalidIsFinite {
-        bool invalid(double value) {
+        bool invalid(int value) {
             return isfinite(value);
         }
     }
@@ -49712,7 +49712,7 @@ def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
     )
     assert diagnostic.missing_capabilities == ("opengl.isfinite-lowering",)
     assert diagnostic.operation == "isfinite"
-    assert diagnostic.operand_type == "double"
+    assert diagnostic.operand_type == "int"
     assert diagnostic.target_profile == "glsl-460"
     assert diagnostic.reason == "unsupported-operand-type"
     assert diagnostic.source_location == source_location
