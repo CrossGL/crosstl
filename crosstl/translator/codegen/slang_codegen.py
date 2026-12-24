@@ -114,6 +114,7 @@ from .slang_declaration_modifiers import (
     slang_member_modifier_prefix,
 )
 from .slang_declarations import SlangDeclarationsMixin
+from .slang_entry_bindings import SlangEntryBindings
 from .slang_expression_nodes import (
     HIT_TRIANGLE_VERTEX_POSITIONS,
     SlangExpressionNodeMixin,
@@ -378,6 +379,7 @@ class SlangCodeGen(
         self.explicit_sampler_texture_names = set()
         self.explicit_comparison_sampler_names = set()
         self.identifier_aliases = {}
+        self.slang_entry_bindings = SlangEntryBindings(self)
         self.slang_resource_register_cursors = {}
         self.slang_used_resource_registers = {}
         self.slang_source_sampler_register_assignments = {}
@@ -489,6 +491,8 @@ class SlangCodeGen(
         refuse_cooperative_matrices(ast, label="Slang", target="slang")
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
+        self.slang_entry_bindings = SlangEntryBindings(self)
+        ast = self.slang_entry_bindings.separate(ast)
         validate_recursion_free(ast, "slang")
         # A GLSL interlock critical section orders the resources it reaches, as Slang's RasterizerOrdered* views do.
         ast = lower_metal_fragment_interlocks(ast)
@@ -771,6 +775,7 @@ class SlangCodeGen(
             cbuffers = getattr(ast, "cbuffers", [])
             for node in cbuffers:
                 result += self.generate_cbuffer(node) + "\n\n"
+            result += self.slang_entry_bindings.marker()
 
             functions = getattr(ast, "functions", [])
             for function in functions:
@@ -885,6 +890,7 @@ class SlangCodeGen(
         cbuffers = getattr(node, "cbuffers", [])
         for cbuffer in cbuffers:
             result += self.generate_cbuffer(cbuffer) + "\n\n"
+        result += self.slang_entry_bindings.marker()
 
         functions = getattr(node, "functions", [])
         for function in functions:
