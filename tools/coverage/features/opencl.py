@@ -32,7 +32,7 @@ there is listed without a signature, so it reports as untested rather than dropp
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..model import OPENCL_ATOMICS as ATOMIC_TYPES
 from ..model import OPENCL_ENUMERATIONS as ENUMERATIONS
@@ -100,6 +100,10 @@ _WIDTH = re.compile(
 )
 # The width a function the specification writes with ``n`` is probed at.
 PROBED_WIDTH = "4"
+# The vector and half-precision loads and stores, whose pointer addresses the elements of an array, and the length of
+# the array a probe passes them.
+_VECTOR_MEMORY = re.compile(r"v(?:load|store)a?(?:_half)?\d*(?:_rt[enpz])?")
+_ELEMENTS = 16
 # The rank of each scalar type when one overload is chosen: the plainest types first. An atomic function is probed on
 # int, which every atomic function takes; atomic float arithmetic is an extension (cl_ext_float_atomics).
 _PREFERENCE = ("float", "int", "uint", "bool", "int64", "uint64", "double")
@@ -180,6 +184,13 @@ def parameter(text: str, atomic: bool, first: bool) -> tuple[Param, str]:
     if re.search(r"\bconst\b", pointee):
         return Param(kind, "address"), space
     return Param(kind, "out"), space
+
+
+def _elements(param: Param) -> Param:
+    """The pointer parameter of a vector load or store, which addresses several elements, as a local array."""
+    if param.direction not in ("address", "out"):
+        return param
+    return Param(replace(param.type, count=_ELEMENTS), "elements")
 
 
 def _pointee(kind: Type) -> Type:
@@ -294,6 +305,8 @@ def declarations(header: str) -> list[_Declaration]:
         atomic = name.startswith(("atomic_", "atom_"))
         parts = [p for p in params.split(",") if p.strip() and p.strip() != "void"]
         parsed = [parameter(p, atomic, i == 0) for i, p in enumerate(parts)]
+        if _VECTOR_MEMORY.fullmatch(name):
+            parsed = [(_elements(p), space) for p, space in parsed]
         if section == "work-item":
             # Kernels name a dimension with a constant, which an importer maps to a component of a built-in.
             parsed = [(Param(p.type, "const"), space) for p, space in parsed]

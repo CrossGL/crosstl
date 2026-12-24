@@ -223,6 +223,10 @@ class Dialect:
         """The declaration of a local that a method changes in place; locals are mutable unless a dialect says."""
         return self.declare(kind, name, value)
 
+    def declare_elements(self, kind: Type, name: str, value: str) -> str:
+        """A local array of type ``kind`` whose first element is ``value``, passed as a pointer to its elements."""
+        return f"{self.type(kind.element)} {name}[{kind.count}] = {{{value}}};"
+
     def resource(self, spelling: str, name: str, register: str) -> str:
         """The declaration of a resource object, such as a texture or a sampler, of type ``spelling``."""
         raise ProbeError(f"no probe for {self.language} {spelling} objects yet")
