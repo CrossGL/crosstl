@@ -88,8 +88,8 @@ def test_other_targets_read_elements_at_the_msl_stride(tmp_path, backend):
     generated = translate(tmp_path, kernel("alignas(16)"), backend)
     # The 16-byte MSL stride, not the 8-byte member list.
     if backend == "directx":
-        assert "Rec value;\n    uint padding0[2];" in generated
-        assert "recs[id].value.b" in generated
+        assert "float a;\n    float b;\n    uint padding0[2];" in generated
+        assert "recs[id].b" in generated
         return
     assert "(uint(id) * 4u)" in generated
     assert "((uint(id) * 4u) + 1u)" in generated
@@ -188,7 +188,7 @@ def test_msl_buffer_layout_applies_a_crossgl_struct_alignment(tmp_path, backend)
     if backend == "opengl":
         assert "((uint(id) * 8u) + 1u)" in generated
     elif backend == "directx":
-        assert "Rec value;\n    uint padding0[6];" in generated
+        assert "float a;\n    float b;\n    uint padding0[6];" in generated
 
 
 @pytest.mark.parametrize("alignment", ["3", "0", "N"])
