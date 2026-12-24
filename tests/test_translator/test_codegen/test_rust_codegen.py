@@ -12281,7 +12281,7 @@ def test_resource_arrays_map_to_rust_arrays_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'fixedImages' \(image2D\) has no format layout qualifier, and rust\-g",
+        match=r"resource: 'fixedWeights' \(StructuredBuffer<float>\[2\]\) is not lowered to a rust-gpu resource binding",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -12416,7 +12416,7 @@ def test_storage_image_and_buffer_helpers_map_to_rust_resources_and_compile(tmp_
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'colorImage' \(image2D\) has no format layout qualifier, and rust\-gp",
+        match=r"resource: 'appendValues' \(AppendStructuredBuffer<uint>\) is not lowered to a rust-gpu resource binding",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -12865,7 +12865,7 @@ def test_multisample_storage_image_helpers_map_to_rust_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'msImage' \(image2DMS\) has no format layout qualifier, and rust\-gpu",
+        match=r"'imageLoad' has no spirv-std method for these operands on a Image!\(2D, type=f32, sampled=false, multisampled\)",
     ):
         generate_code(parse_code(tokenize_code(code)))
 

@@ -20,7 +20,6 @@ from .bit_fields import BitFieldUnsupportedError
 from .block_matrix_orders import BlockMatrixOrderError
 from .builtin_values import BuiltinValueUnsupportedError
 from .compute_entry_resources import ComputeEntryResourceError
-from .compute_entry_values import ComputeEntryValueNameError
 from .compute_input_parameters import ComputeInputParameterError
 from .constant_buffer_size import ConstantBufferTooLargeError
 from .constant_reference_layouts import ConstantReferenceLayoutError
@@ -139,7 +138,6 @@ __all__ = [
     "BlockMatrixOrderError",
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
-    "ComputeEntryValueNameError",
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",

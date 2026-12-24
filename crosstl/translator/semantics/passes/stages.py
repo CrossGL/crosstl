@@ -8,7 +8,10 @@ from ..builtin_output_writes import (
     declare_builtin_outputs,
 )
 from ..builtin_values import canonicalize_builtin_values
-from ..compute_entry_resources import hoist_compute_entry_resources
+from ..compute_entry_resources import (
+    hoist_compute_entry_resources,
+    separate_compute_entry_resources,
+)
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
@@ -52,6 +55,7 @@ def run(program, report, entry_point=None) -> None:
     deliver_unsigned_system_values(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
+    separate_compute_entry_resources(program, report.target)
     lower_memory_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)

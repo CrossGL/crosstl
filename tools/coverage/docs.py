@@ -164,7 +164,7 @@ def _table(data: dict, rows: list[dict]) -> list[str]:
     for row in rows:
         _, direction = label(row)
         if not row["offered"]:
-            lines.append(f"| {direction} | not offered | | | | | | |")
+            lines.append(f"| {direction} | not measured | | | | | | |")
             continue
         counts = row["counts"]
         lines.append(
@@ -172,7 +172,7 @@ def _table(data: dict, rows: list[dict]) -> list[str]:
             f"{counts['wrong']} | {counts['untested']} | {_executed_cell(row)} | {_tool(data, row)} |"
         )
     reasons = [
-        f"{chart.name(r['language'])} {r['direction']} is not offered: {r['reason']}."
+        f"{chart.name(r['language'])} {r['direction']} is not measured: {r['reason']}."
         for r in rows
         if not r["offered"] and r.get("reason")
     ]

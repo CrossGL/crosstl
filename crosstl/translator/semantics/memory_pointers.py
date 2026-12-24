@@ -32,6 +32,7 @@ from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
+from ..codegen.hlsl_entry_arguments import ENTRY_ARGUMENT_ANNOTATION
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .hub_types import call_name
@@ -690,7 +691,10 @@ def _declare_globally(lowering, info, name):
             # The remaining resource parameters would be numbered after the globals.
             raise _Unlowerable(name)
         for parameter in resources:
-            declarations.append(_global_buffer(parameter))
+            declaration = _global_buffer(parameter)
+            if _is_compute_entry(program, function):
+                declaration.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
+            declarations.append(declaration)
         function.parameters = [p for p in function.parameters if p not in resources]
     for declaration in declarations:
         if declaration.name in taken:
@@ -704,6 +708,14 @@ def _declare_globally(lowering, info, name):
         *(getattr(program, "global_variables", None) or []),
         *declarations,
     ]
+
+
+def _is_compute_entry(program, function):
+    """Whether ``function`` is a compute entry point, which is a pipeline of its own."""
+    return function_stage_name(function) == "compute" or any(
+        stage.stage == A.ShaderStage.COMPUTE and stage.entry_point is function
+        for stage in _stages(program)
+    )
 
 
 def _is_resource(parameter):
