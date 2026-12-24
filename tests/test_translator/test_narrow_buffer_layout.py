@@ -94,7 +94,7 @@ def _spirv(tmp_path, code, backend):
     return binary
 
 
-def _run(tmp_path, code, backend, *arrays):
+def _run(tmp_path, code, *arrays, backend="opengl"):
     """The buffers at bindings 0, 1, ... after ``COUNT`` invocations of ``code``."""
     binary = _spirv(tmp_path, code, backend)
     entry = "main" if backend == "opengl" else "CSMain"
@@ -132,9 +132,9 @@ def test_mixed_width_structs_keep_their_bytes(tmp_path, backend, suffix):
     out, results = _run(
         tmp_path,
         _translate(tmp_path, MIXED[suffix], suffix, backend),
-        backend,
         pixels,
         np.zeros(COUNT, "<u4"),
+        backend=backend,
     )
     wide = {name: pixels[name].astype(np.uint32) for name in PIXEL.names}
     expected = pixels.copy()
@@ -162,7 +162,10 @@ def test_elements_that_start_inside_a_word(tmp_path, backend):
     dtype = np.dtype([("r", "u1"), ("g", "u1"), ("b", "u1")])
     pixels = _random(dtype)
     (out,) = _run(
-        tmp_path, _translate(tmp_path, source, "metal", backend), backend, pixels
+        tmp_path,
+        _translate(tmp_path, source, "metal", backend),
+        pixels,
+        backend=backend,
     )
     expected = pixels.copy()
     expected["g"], expected["r"] = pixels["r"] // 2, np.arange(COUNT)
@@ -210,10 +213,10 @@ def test_nested_structs_arrays_vectors_and_helpers(tmp_path, backend):
     out, after, results = _run(
         tmp_path,
         _translate(tmp_path, NESTED, "metal", backend),
-        backend,
         pixels,
         records,
         np.zeros(COUNT, "<u4"),
+        backend=backend,
     )
 
     def made(k):
@@ -270,9 +273,9 @@ RWStructuredBuffer<M> p : register(u0); RWStructuredBuffer<float> o : register(u
     after, found = _run(
         tmp_path,
         _translate(tmp_path, source, "hlsl", backend),
-        backend,
         records,
         np.zeros(COUNT, "<f4"),
+        backend=backend,
     )
     for name in layout.names:
         np.testing.assert_array_equal(after[name], expected[name], err_msg=name)
@@ -294,9 +297,9 @@ RWStructuredBuffer<P> p : register(u0); RWStructuredBuffer<uint> o : register(u1
     out, results = _run(
         tmp_path,
         _translate(tmp_path, source, "hlsl", backend),
-        backend,
         records,
         np.zeros(COUNT, "<u4"),
+        backend=backend,
     )
     expected = records.copy()
     expected["c"][:, 1], expected["c"][:, 2] = -5, 6
@@ -325,7 +328,10 @@ def test_64_bit_members_beside_narrow_ones(tmp_path, backend):
     )
     records = _random(dtype)
     (out,) = _run(
-        tmp_path, _translate(tmp_path, source, "metal", backend), backend, records
+        tmp_path,
+        _translate(tmp_path, source, "metal", backend),
+        records,
+        backend=backend,
     )
     np.testing.assert_array_equal(out["b"], records["b"] + records["a"])
     np.testing.assert_array_equal(out["d"][:, 1], records["d"][:, 0] + records["c"])
@@ -345,11 +351,11 @@ def test_buffers_of_plain_narrow_values(tmp_path, backend):
     a, b, c, results = _run(
         tmp_path,
         _translate(tmp_path, source, "metal", backend),
-        backend,
         narrow,
         pairs,
         halves,
         np.zeros(COUNT, "<f4"),
+        backend=backend,
     )
     np.testing.assert_array_equal(a, narrow * np.uint8(2))
     np.testing.assert_array_equal(b["x"], np.arange(COUNT) - 4)
@@ -404,7 +410,9 @@ def test_hlsl_members_of_halves_and_half_matrices(tmp_path, layout):
         values = np.arange(records[name].size) * scale / (1 if name == "v" else 4)
         records[name] = values.reshape(records[name].shape)
     code = _translate(tmp_path, HALF_MATRICES, "metal", "directx", layout)
-    after, results = _run(tmp_path, code, "directx", records, np.zeros(COUNT, "<f4"))
+    after, results = _run(
+        tmp_path, code, records, np.zeros(COUNT, "<f4"), backend="directx"
+    )
     expected = records.copy()
     expected["m"][:, 1] *= 2
     expected["m"][:, 0] += records["g"][:, :2]
@@ -438,7 +446,7 @@ def test_a_vector_lane_of_a_padded_buffer_is_stored(tmp_path):
     records = np.zeros(COUNT, dtype)
     records["b"] = 5
     code = _translate(tmp_path, source, "metal", "directx", "widened")
-    (after,) = _run(tmp_path, code, "directx", records)
+    (after,) = _run(tmp_path, code, records, backend="directx")
     expected = records.copy()
     index = np.arange(COUNT)
     expected["m"][index, index % 2, 1] = 2
