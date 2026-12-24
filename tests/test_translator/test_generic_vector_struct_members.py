@@ -3,7 +3,7 @@
 ``struct VBox<T> { vec2<T> v; T s; }`` specialized for ``float`` declared ``T2 v;``: the generators spell the member
 ``T2`` before substituting it, so Metal, HLSL, HIP and CUDA named an undeclared type and GLSL refused the program
 (issue #4198). The same spelling broke an array of generic vectors, ``vec2<T> q[2]``. Each case below fails on that
-code.
+code. WGSL must also substitute the element type in specialized vector members.
 """
 
 import shutil
@@ -28,9 +28,9 @@ PROGRAM = textwrap.dedent("""
             b.s = 3.0;
             results[0] = b.v.x + b.v.y + b.s;
             IVec<int> u;
-            u.p = vec3(1, 2, 3);
-            u.q[0] = vec2(4, 5);
-        u.q[1] = vec2(6, 7);
+            u.p = ivec3(1, 2, 3);
+            u.q[0] = ivec2(4, 5);
+            u.q[1] = ivec2(6, 7);
             u.s = 6;
             iresults[0] = u.p.x + u.p.y + u.p.z + u.q[0].x + u.q[1].y + u.s;
         }
@@ -60,6 +60,13 @@ def _validate(tmp_path, backend, output):
         path = tmp_path / "out.metal"
         path.write_text(output)
         command = [xcrun, "-sdk", "macosx", "metal", "-c", str(path), "-o", "/dev/null"]
+    elif backend == "wgsl":
+        tool = shutil.which("naga")
+        if tool is None:
+            pytest.skip("naga is not installed")
+        path = tmp_path / "out.wgsl"
+        path.write_text(output)
+        command = [tool, str(path)]
     else:
         tool = shutil.which("dxc")
         if tool is None:
@@ -96,6 +103,13 @@ def _validate(tmp_path, backend, output):
             ),
         ),
         (
+            "wgsl",
+            (
+                "struct VBox_f32 {\n    v: vec2<f32>,\n    s: f32,\n};",
+                "struct IVec_i32 {\n    p: vec3<i32>,\n    q: array<vec2<i32>, 2>,\n    s: i32,\n};",
+            ),
+        ),
+        (
             "hip",
             (
                 "struct VBox_float {\n    float2 v;\n    float s;\n};",
@@ -112,9 +126,10 @@ def test_specialized_vector_struct_members_are_concrete(
     for declaration in declarations:
         assert declaration in output, declaration
     assert "T2" not in output
+    assert "<T>" not in output
 
 
-@pytest.mark.parametrize("backend", ["metal", "directx", "opengl"])
+@pytest.mark.parametrize("backend", ["metal", "directx", "opengl", "wgsl"])
 def test_specialized_vector_struct_members_translate_to_valid_targets(
     tmp_path, backend
 ):

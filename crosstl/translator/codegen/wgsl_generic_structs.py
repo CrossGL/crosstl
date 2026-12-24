@@ -356,7 +356,10 @@ class WGSLGenericStructMixin:
                 ),
                 is_mutable=vtype.is_mutable,
             )
-        if isinstance(vtype, GenericType) and vtype.name in substitutions:
+        if (
+            isinstance(vtype, (GenericType, PrimitiveType))
+            and vtype.name in substitutions
+        ):
             return copy.deepcopy(substitutions[vtype.name])
         return copy.deepcopy(vtype)
 
