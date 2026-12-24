@@ -92,9 +92,8 @@ class _Conversions(ScopedWalker):
             not _is_spelled(target)
             or not _is_spelled(source)
             or target.lanes == 1
-            or target.scalar == source.scalar
+            or target == source
             or source.lanes not in (1, target.lanes)
-            or isinstance(value, A.LiteralNode)
         ):
             return None
         self.converted += 1

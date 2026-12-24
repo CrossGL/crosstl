@@ -31,6 +31,17 @@ float4 x = o[0];
 int i = a.x;
 o[1] = min(a, x) + dot(a, x) + dot(a, a) + max(i, 0.5) + lerp(a, x, 0.5) + pow(2, x) + atan2(x, i) + length(a.xyz);
 """
+SCALARS = """
+float f = o[0].x;
+float4 x = f;
+x = -1;
+uint4 u = -1;
+int3 k = f;
+float3 v = 0.5;
+v = k;
+o[1] = spread(f) + x + float4(v, k.x);
+o[2] = float4(u.xy, k.yz);
+"""
 
 
 def program(body):
@@ -39,6 +50,7 @@ RWStructuredBuffer<float4> o : register(u0);
 RWStructuredBuffer<int4> p : register(u1);
 float4 widen(float4 v) {{ return v; }}
 int4 narrow(float4 v) {{ return v; }}
+float4 spread(float v) {{ return v; }}
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {{
 {body}
@@ -53,7 +65,9 @@ def translate(tmp_path, source, backend):
 
 
 @pytest.mark.parametrize("target", TARGETS)
-@pytest.mark.parametrize("body", [VALUES, CALLS], ids=["values", "calls"])
+@pytest.mark.parametrize(
+    "body", [VALUES, CALLS, SCALARS], ids=["values", "calls", "scalars"]
+)
 def test_output_compiles(tmp_path, target, body):
     generated = translate(tmp_path, program(body), target)
     if validators.missing(target):
@@ -96,3 +110,19 @@ def test_integer_dot_of_hlsl_stays_integer(tmp_path):
     source = program("int4 a = p[0]; p[1].x = dot(a, a);")
     generated = translate(tmp_path, source, "cuda")
     assert "cgl_int4_dot(a, a)" in generated
+
+
+def test_a_depth_comparison_is_one_value(tmp_path):
+    source = """
+Texture2D<float> t : register(t0);
+SamplerComparisonState s : register(s0);
+float4 main(float2 uv : TEXCOORD0, float z : TEXCOORD1) : SV_Target
+{
+    return t.SampleCmp(s, uv, z) + t.SampleCmpLevelZero(s, uv, 0.25);
+}
+"""
+    generated = translate(tmp_path, source, "rust")
+    assert "Vec4::new(__cgl_vec_arg_0, " in generated
+    if not validators.missing("rust"):
+        verdict = validators.validate("rust", generated, "fragment")
+        assert verdict.accepted, verdict.log
