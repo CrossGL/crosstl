@@ -202,6 +202,12 @@ def _shape(type_name):
     return None
 
 
+def _operand_shape(converter, argument):
+    """``(lanes, element)`` of a scalar or short vector argument, or ``None``."""
+    shape = converter.opencl_shape(argument)
+    return None if shape is None else (shape[1], shape[0])
+
+
 def _typed(lanes, element):
     return element if lanes == 1 else f"vec{lanes}<{element}>"
 
@@ -210,7 +216,7 @@ def _reinterpret(converter, func_name, arg):
     """``as_<type>(arg)``, or ``None`` when ``func_name`` is not one or the sizes differ."""
     target = converter.convert_hip_type_to_crossgl(func_name[3:])
     target_shape = _shape(target)
-    source_shape = _shape(converter.opencl_expression_vector_type(arg))
+    source_shape = _operand_shape(converter, arg)
     if target_shape is None or source_shape is None:
         return None
     (lanes, element), (source_lanes, source_element) = target_shape, source_shape
@@ -247,7 +253,7 @@ def _scalar_operands(converter, args, repeated=True):
     ``None``."""
     texts = []
     for arg in args:
-        shape = _shape(converter.opencl_expression_vector_type(arg))
+        shape = _operand_shape(converter, arg)
         text = converter.visit(arg)
         if shape is None or shape[0] != 1 or (repeated and _SIDE_EFFECT.search(text)):
             return None
@@ -273,7 +279,7 @@ def _bitselect(converter, args):
     operands = _scalar_operands(converter, args)
     if operands is None:
         return None
-    element = _shape(converter.opencl_expression_vector_type(args[0]))[1]
+    element = _operand_shape(converter, args[0])[1]
     if element == "f32":
         a, b, c = (f"floatBitsToUint({text})" for text in operands)
         return f"uintBitsToFloat(({a} & ~{c}) | ({b} & {c}))"
@@ -291,7 +297,7 @@ def _bitfield(converter, func_name, args):
         return f"bitfieldInsert({base}, {insert}, i32({offset}), i32({count}))"
     if len(values) != 3:
         return None
-    shape = _shape(converter.opencl_expression_vector_type(args[0]))
+    shape = _operand_shape(converter, args[0])
     if shape is None:
         return None
     lanes, element = shape
