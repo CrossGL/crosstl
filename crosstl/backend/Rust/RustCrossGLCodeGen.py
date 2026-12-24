@@ -33,6 +33,7 @@ from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
 from .operator_spelling import RustOperatorSpellingMixin
 from .primitive_stages import TASK_PAYLOAD, RustPrimitiveStageMixin
+from .ray_stages import RustRayStageMixin
 from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
@@ -54,6 +55,7 @@ class RustToCrossGLConverter(
     RustExecutionModeMixin,
     RustStageInterfaceMixin,
     RustPrimitiveStageMixin,
+    RustRayStageMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
@@ -438,6 +440,7 @@ class RustToCrossGLConverter(
         self.local_binding_name_scopes = []
         self.local_callable_scopes = []
         self.entry_program_constants = {}
+        self.start_ray_program()
         self.reset_entry_resource_declarations()
         code = "shader main {\n"
 
@@ -692,6 +695,15 @@ class RustToCrossGLConverter(
                 qualifier = "inout"
             if shader_type is not None and semantic:
                 semantic = self.stage_parameter_semantic(semantic, qualifier)
+            bound = self.bind_ray_stage_parameter(
+                param, param_type, name, semantic, shader_type, used_names
+            )
+            if bound is not None:
+                aliases[param.name], declaration = bound
+                param_types.append((aliases[param.name], param_type))
+                if declaration is not None:
+                    declarations.append(declaration)
+                continue
             if TASK_PAYLOAD in self.spirv_attribute_args(param):
                 name = self.declare_task_payload(param_type, name, used_names)
                 aliases[param.name] = name

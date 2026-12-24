@@ -1272,9 +1272,9 @@ def test_rust_gpu_ray_payload_spirv_attributes_codegen_from_release_notes():
     result = parse_and_generate(code)
 
     assert "ray_miss miss_ {" in result
-    assert "ShadowPayload payload @ rayPayloadInEXT" in result
+    assert "inout ShadowPayload payload @ payload" in result
     assert "ray_generation raygen {" in result
-    assert "ShadowPayload payload @ rayPayloadEXT" in result
+    assert "ShadowPayload payload;" in result
     assert "incoming_ray_payload" not in result
     assert "ray_payload" not in result
     crosstl.translator.parse(result)

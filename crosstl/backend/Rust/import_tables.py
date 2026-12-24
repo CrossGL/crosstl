@@ -163,6 +163,8 @@ RUST_TYPE_MAP = {
     "ByteAddressBuffer": "ByteAddressBuffer",
     "RwByteAddressBuffer": "RWByteAddressBuffer",
     "Sampler": "sampler",
+    "AccelerationStructure": "accelerationStructureEXT",
+    "RayFlags": "uint",
     # Reference types (stripped in CrossGL)
     "&f32": "float",
     "&i32": "int",

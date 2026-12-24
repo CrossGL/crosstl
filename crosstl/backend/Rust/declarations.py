@@ -5,6 +5,7 @@ import re
 from crosstl.translator.renames import renamed
 
 from .import_tables import BLOCK_EXPRESSION_NODE_TYPES
+from .ray_stages import RAY_STAGES
 from .RustAst import (
     ArrayNode,
     AssignmentNode,
@@ -204,6 +205,7 @@ class RustDeclarationMixin:
         """Render a Rust shader attribute as a named CrossGL stage entry."""
         local_binding_names = self.collect_simple_local_binding_names(func.body)
         self.reset_entry_resource_declarations()
+        self.in_ray_stage = shader_type in RAY_STAGES
         self.current_stage_modes = self.stage_execution_modes(
             func.attributes, shader_type
         )
@@ -253,6 +255,7 @@ class RustDeclarationMixin:
             self.pop_name_alias_scope()
             self.pop_local_callable_scope()
             self.pop_value_type_scope()
+            self.in_ray_stage = False
             self.reset_entry_resource_declarations()
 
         code = helper_code

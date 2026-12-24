@@ -671,6 +671,10 @@ class RustExpressionResultMixin:
             )
         if isinstance(expression, BreakNode):
             return self.generate_break_statement(expression, indent, loop_contexts)
+        if isinstance(expression, FunctionCallNode):
+            trace = self.ray_trace_statement(expression, indent_str)
+            if trace is not None:
+                return trace
         if isinstance(expression, ContinueNode):
             return self.generate_continue_statement(expression, indent, loop_contexts)
         if isinstance(expression, LabeledBlockNode):

@@ -666,6 +666,8 @@ class RustCallMixin:
         args,
         receiver_type,
     ):
+        if method_name == "bits" and not args and self.is_ray_flags(receiver_type):
+            return obj
         if method_name != "to_bits" or args:
             return None
         bitcast_info = self.primitive_float_bitcast_info(receiver_type)
@@ -967,6 +969,9 @@ class RustCallMixin:
             return arch_call
         if "::" not in function_name:
             return None
+        ray_flags = self.ray_flags_from_bits(function_name, args)
+        if ray_flags is not None:
+            return ray_flags
 
         type_name, constructor_name = function_name.rsplit("::", 1)
         if constructor_name not in {"new", "splat", "from"} and not (
@@ -1127,6 +1132,10 @@ class RustCallMixin:
     def format_scalar_associated_constant(self, value):
         if not isinstance(value, str):
             return None
+        type_path, _separator, name = value.rpartition("::")
+        ray_flag = self.ray_flag_constant(type_path, name)
+        if ray_flag is not None:
+            return ray_flag
         return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
 
     def format_impl_associated_const(self, value):
