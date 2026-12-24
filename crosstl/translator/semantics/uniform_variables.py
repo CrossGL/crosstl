@@ -96,5 +96,6 @@ def lower_uniform_variables(program, target) -> None:
             attributes=list(variable.attributes or []),
         )
         block.is_cbuffer = True
+        block.annotations.update(variable.annotations)
         block.source_location = getattr(variable, "source_location", None)
         program.cbuffers.append(block)

@@ -47,7 +47,7 @@ def _float_literal(expr):
     if not isinstance(value, float):
         return None
     literal_type = getattr(expr, "literal_type", None)
-    if getattr(literal_type, "name", literal_type) != "float":
+    if getattr(literal_type, "name", literal_type) not in {"float", "double"}:
         return None
     return sign, expr
 
