@@ -16,6 +16,9 @@ it stays unrecognized and the caller refuses the specialization.
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
+_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+
+
 _STRUCT_HEAD = re.compile(r"\s*(?:struct|class)\s+(?P<name>[A-Za-z_]\w*)\b")
 _VALUE_MEMBER = re.compile(
     r"(?:\b(?:static|constexpr|constant|const|inline)\s+)+bool\s+value\s*=\s*"
@@ -90,10 +93,10 @@ def _scan(preprocessor, code: str, definition_type) -> Dict[str, List[object]]:
     )
     cursor = 0
     while True:
-        match = re.search(r"\btemplate\s*<", code[cursor:])
+        match = _TEMPLATE_HEAD_RE.search(code, cursor)
         if match is None:
             break
-        template_start = cursor + match.start()
+        template_start = match.start()
         cursor = template_start + len("template")
         if preprocessor._containing_span(template_start, ignored) is not None:
             continue

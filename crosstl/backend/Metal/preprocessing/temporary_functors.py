@@ -1205,6 +1205,11 @@ class MetalTemporaryFunctorMixin:
         instantiated_return = re.sub(r"\s+", " ", instantiated_return).strip()
         instantiated_parameters = self._replace_identifiers(method.parameters, bindings)
         instantiated_body = self._replace_identifiers(method.body, bindings)
+        if self._instantiated_aliases is not None:
+            expand = self._instantiated_aliases.expand
+            instantiated_return = expand(instantiated_return)
+            instantiated_parameters = expand(instantiated_parameters)
+            instantiated_body = expand(instantiated_body)
         source_body = instantiated_body
         instantiated_body = self._specialize_concrete_method_body(
             struct, method, instantiated_body, rewrite_structs_by_name

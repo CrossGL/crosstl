@@ -16,6 +16,7 @@ from .alias_template_types import (
     fold_expression_decltypes,
 )
 from .array_element_receivers import array_element_receiver_end, array_rank_at
+from .atomic_call_results import atomic_call_result_type
 from .atomic_handle_parameters import atomic_handle_template_names
 from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
@@ -40,11 +41,19 @@ from .explicit_specialization_aliases import (
     resolve_explicit_specialization_aliases,
 )
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
+from .function_arguments import (
+    function_pointer_positions,
+    names_function_argument,
+    static_member_function_argument,
+)
+from .function_name_literals import expand_function_names
+from .function_references import function_references_as_pointers
 from .function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
     _metal_function_parameter_declarations,
 )
 from .identifier_scan import named_identifiers
+from .instantiated_alias_types import InstantiatedAliasTypes, without_self_aliases
 from .instantiation_memo import memoized_instantiations
 from .integral_constant_arithmetic import fold_integral_constant_function_arithmetic
 from .integral_constant_tags import (
@@ -63,9 +72,12 @@ from .method_struct_carriers import (
     method_struct_template_names,
 )
 from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
+from .named_constant_types import NamedConstantTypes
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
+from .overload_partial_order import most_specialized_templates
+from .parameter_packs import expand_parameter_packs
 from .parenthesized_receivers import unwrap_parenthesized_receivers
 from .pending_receiver_structs import (
     deferred_receiver_structs,
@@ -306,6 +318,9 @@ class MetalPreprocessor(
             {}
         )
         self._known_member_function_return_types: Dict[str, str] = {}
+        self._instantiated_aliases: Optional[InstantiatedAliasTypes] = None
+        self._named_constant_types: Optional[NamedConstantTypes] = None
+        self._expanded_pack_names: frozenset[str] = frozenset()
         self._call_result_scope = CallResultScope()
         self._constraint_variables = None
         # (source, rewrite) for each active call-site scan, innermost last;
@@ -396,6 +411,9 @@ class MetalPreprocessor(
         self._materialized_struct_specialization_namespaces.clear()
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
+        self._instantiated_aliases = None
+        self._named_constant_types = None
+        self._expanded_pack_names = frozenset()
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
@@ -417,8 +435,16 @@ class MetalPreprocessor(
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
+        processed = expand_function_names(self, processed)
+        processed = function_references_as_pointers(self, processed)
+        processed, self._expanded_pack_names = expand_parameter_packs(self, processed)
         # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
         processed = expand_library_alias_templates(self, processed)
+        # `result_of<F, T>` as a call operator's result (instantiated_alias_types.py), here in concrete code and in
+        # each instantiation as it is materialized.
+        self._instantiated_aliases = InstantiatedAliasTypes(self, processed)
+        processed = self._instantiated_aliases.expand(processed)
+        self._named_constant_types = NamedConstantTypes(self, processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -533,6 +559,7 @@ class MetalPreprocessor(
         )
         processed = resolve_concrete_qualified_type_aliases(self, processed)
         processed = concretize_integral_constant_tags(self, processed)
+        processed = without_self_aliases(self, processed)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
     def preprocess_for_entry_discovery(
@@ -595,6 +622,10 @@ class MetalPreprocessor(
             | atomic_handle_template_names(self, code, templates)
             | local_aggregate_template_names(self, code, templates)
             | dependent_vector_template_names(self, code, templates)
+            # A pack takes whatever a call passes, also the pointers no generic function carries.
+            | self._expanded_pack_names.intersection(
+                template.name for template in templates
+            )
             | (
                 struct_instance_parameter_template_names(self, code, templates)
                 if simd_group_overloads
@@ -822,7 +853,13 @@ class MetalPreprocessor(
             argument_types = constrained_call_argument_types(
                 self, call, (buffer_view, local_view, field_types), context
             )
-            if any(argument_type is None for argument_type in argument_types):
+            function_positions = function_pointer_positions(
+                self, potential_candidates, len(call.arguments)
+            )
+            if any(
+                argument_type is None and position not in function_positions
+                for position, argument_type in enumerate(argument_types)
+            ):
                 if call.name in carrier_names:
                     # The generic path instantiates it; it and the templates it needs stay.
                     keep_carrier(call, owner_key, lookup_position)
@@ -954,6 +991,8 @@ class MetalPreprocessor(
                     call,
                     "a viable SFINAE constraint is not recognized",
                 )
+            if len(enabled) > 1:
+                enabled = most_specialized_templates(self, enabled)
             if len(enabled) > 1:
                 self._raise_constrained_free_function_error(
                     code,
@@ -1616,6 +1655,13 @@ class MetalPreprocessor(
             field_variable_types = variable_types
         if field_structs_by_name is None:
             field_structs_by_name = structs_by_name
+        rewriting = {
+            "instantiated_template_functions": instantiated_template_functions,
+            "template_methods_by_struct": template_methods_by_struct,
+            "methods_by_struct": methods_by_struct,
+            "operator_call_structs": operator_call_structs,
+            "rewrite_structs_by_name": structs_by_name,
+        }
         nested_member_rewrite = self._try_rewrite_nested_member_call_at(
             code,
             ident_start,
@@ -1736,13 +1782,21 @@ class MetalPreprocessor(
                 return None
             after = k + consumed
             call_suffix = self._member_template_call_suffix(code, after)
-            if call_suffix is None:
-                return None
-            arg_open, explicit_template_arguments = call_suffix
             template_overloads = template_methods_by_struct.get(
                 qualified_struct, {}
             ).get(member)
             owner_struct = structs_by_name.get(qualified_struct)
+            if call_suffix is None:
+                return static_member_function_argument(
+                    self,
+                    code,
+                    (ident_start, after),
+                    owner_struct,
+                    member,
+                    template_overloads or [],
+                    **rewriting,
+                )
+            arg_open, explicit_template_arguments = call_suffix
             method = None
             if owner_struct is not None and explicit_template_arguments is None:
                 method = self._select_concrete_method_for_call(
@@ -1781,13 +1835,9 @@ class MetalPreprocessor(
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
-                    instantiated_template_functions=instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     explicit_template_arguments=explicit_template_arguments,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
@@ -1898,13 +1948,9 @@ class MetalPreprocessor(
                     temporary_call.argument_open,
                     buffer_element_types,
                     local_variable_types,
-                    instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
                     argument_type_fallback_position=type_alias_fallback_position,
@@ -1929,7 +1975,10 @@ class MetalPreprocessor(
             struct_names,
             struct_type_aliases,
         )
-        if receiver_declaration is None:
+        if receiver_declaration is None and (
+            code[j] != "(" or ident not in self._find_receiver_declarations(code)
+        ):
+            # A call `f(a, b)` where every `F f;` is in another scope names a function.
             struct_type = self._resolve_declared_type_at(
                 variable_types,
                 ident,
@@ -2154,13 +2203,9 @@ class MetalPreprocessor(
                     arg_open=arg_open,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
-                    instantiated_template_functions=instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     explicit_template_arguments=explicit_template_arguments,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
@@ -2212,13 +2257,9 @@ class MetalPreprocessor(
                     arg_open=j,
                     buffer_element_types=buffer_element_types,
                     local_variable_types=local_variable_types,
-                    instantiated_template_functions=instantiated_template_functions,
                     structs_by_name=field_structs_by_name,
                     variable_types=field_variable_types,
-                    template_methods_by_struct=template_methods_by_struct,
-                    methods_by_struct=methods_by_struct,
-                    operator_call_structs=operator_call_structs,
-                    rewrite_structs_by_name=structs_by_name,
+                    **rewriting,
                     local_integral_constants=local_integral_constants,
                     argument_type_aliases=type_aliases,
                     argument_type_fallback_position=type_alias_fallback_position,
@@ -2545,7 +2586,7 @@ class MetalPreprocessor(
             local_variable_types,
             structs_by_name,
             infer_operand,
-        )
+        ) or atomic_call_result_type(self, expr, struct_field_types, infer_operand)
         if call_result is not None:
             return call_result
 
@@ -2576,6 +2617,10 @@ class MetalPreprocessor(
             predefined = metal_predefined_constant_type(expr)
             if predefined is not None:
                 return self._normalize_inferred_expression_type(predefined)
+        if self._named_constant_types is not None:
+            constant_type = self._named_constant_types.type_of(expr)
+            if constant_type is not None:
+                return constant_type
 
         # Member access `obj.member` / `obj->member` -> the declared field type.
         # Pointer fields are not value-typeable as a bare access, so a trailing
@@ -2681,6 +2726,8 @@ class MetalPreprocessor(
             )
         )
         materialized = fold_integral_constant_function_arithmetic(self, materialized)
+        if self._instantiated_aliases is not None:
+            materialized = self._instantiated_aliases.expand(materialized)
         materialized = self._rename_function_definition(
             materialized,
             template.name,
@@ -2769,14 +2816,16 @@ class MetalPreprocessor(
             k = angle_end + 1
             while k < len(code) and code[k].isspace():
                 k += 1
-            if k >= len(code) or code[k] != "(":
+            span_start = self._scoped_identifier_start(code, i)
+            if k >= len(code) or not (
+                code[k] == "(" or names_function_argument(code, span_start, k)
+            ):
                 continue
             template_arguments = self._split_top_level_commas(code[j + 1 : angle_end])
             key = self._template_specialization_key(ident, template_arguments)
             if key in explicit_specialization_keys:
                 resume = angle_end + 1
                 continue
-            span_start = self._scoped_identifier_start(code, i)
             qualified_name = re.sub(
                 r"\s*::\s*",
                 "::",

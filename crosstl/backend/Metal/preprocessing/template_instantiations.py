@@ -23,6 +23,8 @@ from .support import (
     _MLXKernelInstantiation,
 )
 
+_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+
 
 class MetalTemplateInstantiationMixin:
     """Members of ``MetalPreprocessor``: discovery of declared template instantiations and the materialization of template functions and structs."""
@@ -219,10 +221,10 @@ class MetalTemplateInstantiationMixin:
         )
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
+            match = _TEMPLATE_HEAD_RE.search(code, pos)
             if match is None:
                 break
-            start = pos + match.start()
+            start = match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
@@ -319,11 +321,11 @@ class MetalTemplateInstantiationMixin:
         template_type_traits = self._find_template_type_traits(code, namespace_spans)
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
+            match = _TEMPLATE_HEAD_RE.search(code, pos)
             if match is None:
                 break
-            start = pos + match.start()
-            angle_start = code.find("<", start)
+            start = match.start()
+            angle_start = match.end() - 1
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
                 pos = start + len("template")
@@ -574,7 +576,7 @@ class MetalTemplateInstantiationMixin:
         if name_match is None:
             return None
         return_type = self._replace_identifiers(
-            header[: name_match.start()],
+            self._strip_template_argument_comments(header[: name_match.start()]),
             substitutions,
         )
         return_type = re.sub(r"\[\[[^\]]*\]\]", " ", return_type)

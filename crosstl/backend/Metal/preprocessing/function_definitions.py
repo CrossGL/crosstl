@@ -38,6 +38,8 @@ from .support import (
     _MetalTemplateStruct,
 )
 
+_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+
 
 class MetalFunctionDefinitionMixin:
     """Members of ``MetalPreprocessor``: out-of-line member definitions, function definition scans, function references and explicit template function materialization."""
@@ -161,6 +163,7 @@ class MetalFunctionDefinitionMixin:
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
         )
         merge_receiver_variable_types(
             code, local_variable_types, receiver_variable_types
@@ -185,6 +188,7 @@ class MetalFunctionDefinitionMixin:
                 self._active_static_constexpr_functions,
                 include_file_scope=True,
             ),
+            receiver_variable_types=receiver_variable_types,
         )
         return _MetalReachabilityTypeContext(
             buffer_element_types=buffer_element_types,
@@ -786,10 +790,10 @@ class MetalFunctionDefinitionMixin:
         spans: List[Tuple[int, int]] = []
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
+            match = _TEMPLATE_HEAD_RE.search(code, pos)
             if match is None:
                 break
-            start = pos + match.start()
+            start = match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:

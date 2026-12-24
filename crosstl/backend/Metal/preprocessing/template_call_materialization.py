@@ -25,6 +25,7 @@ from ..template_overloads import (
     declared_type_names,
     select_instantiated_overload,
 )
+from ..template_prototypes import declares_template
 from ..unreachable_constrained_callers import (
     materialize_with_unreachable_callers,
     unreachable_caller_scope,
@@ -743,6 +744,10 @@ class MetalTemplateCallMaterializationMixin:
                 )
                 for namespace in namespaces
             ):
+                if lexical_namespace == template.namespace and declares_template(
+                    self, code, declaration, template
+                ):
+                    continue
                 if (
                     call.template_arguments is None
                     and self._containing_span(declaration.span[0], template_spans)

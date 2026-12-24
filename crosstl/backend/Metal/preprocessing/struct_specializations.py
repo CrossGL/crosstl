@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..builtin_type_spellings import canonical_builtin_type
 from ..library_alias_templates import without_library_template_qualifier
 from ..partial_struct_specializations import select_most_specialized
 from ..source_analysis_cache import memoized
@@ -585,7 +586,9 @@ class MetalStructSpecializationMixin:
         return (
             struct_name,
             tuple(
-                self._normalize_struct_specialization_argument(argument)
+                canonical_builtin_type(
+                    self._normalize_struct_specialization_argument(argument)
+                )
                 for argument in template_arguments
             ),
         )

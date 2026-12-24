@@ -142,7 +142,8 @@ def test_pointer_conversion_type_requires_whole_addressed_pointer_cast(
         ("auto*", "device float**", "auto"),
         ("auto*", None, "auto"),
         ("auto&", "float", "auto"),
-        ("device auto*", "device float*", "auto"),
+        ("device auto*", "device float*", "device float*"),
+        ("constant auto*", "device float*", "auto"),
     ),
 )
 def test_auto_placeholders_take_only_deducible_types(declared, initializer, expected):

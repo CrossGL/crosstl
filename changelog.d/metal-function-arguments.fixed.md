@@ -1,0 +1,1 @@
+Metal input translates functions passed to function pointer and function reference parameters by copying the called function for each function passed, and refuses a pointer that does not name one function. It also expands function templates with a parameter pack, folds and `sizeof...`, and reads `__func__`, `device auto*` locals and the result types of atomic functions.

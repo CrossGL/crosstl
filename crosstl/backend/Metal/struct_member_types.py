@@ -23,7 +23,7 @@ from typing import Any
 __all__ = ["StructMemberTypes"]
 
 _MEMBER_OF_TEMPLATE_ID_RE = re.compile(
-    r"(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*(?P<owner>[A-Za-z_]\w*)\s*<(?P<arguments>[^<>()]*)>"
+    r"(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*(?P<owner>[A-Za-z_]\w*)\s*<(?P<arguments>[^<>()]*(?:<[^<>()]*>[^<>()]*)*)>"
     r"\s*::\s*(?P<member>[A-Za-z_]\w*)"
 )
 
@@ -110,13 +110,15 @@ class StructMemberTypes:
         """
 
         preprocessor = self._preprocessor
-        key = preprocessor._template_specialization_key(owner, arguments)
+        key = preprocessor._struct_specialization_comparison_key(owner, arguments)
         concrete = [
             name
             for name, (
                 template,
                 bound,
             ) in preprocessor._materialized_struct_specializations.items()
-            if template == key[0] and tuple(bound) == tuple(key[1])
+            if template == owner
+            and preprocessor._struct_specialization_comparison_key(template, bound)
+            == key
         ]
         return f"typename {concrete[0]}::{member}" if len(concrete) == 1 else None

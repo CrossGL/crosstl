@@ -2,6 +2,7 @@
 
 import re
 
+from ..library_overloads import LIBRARY_OVERLOAD_NAMES
 from ..MetalAst import (
     DesignatedInitializerNode,
     FunctionCallNode,
@@ -58,6 +59,17 @@ class MetalSourceOverloadMixin:
             generic_call_name = self.map_generic_function_call_name(name)
             if generic_call_name is not None:
                 return generic_call_name
+            unscoped = name.removeprefix("metal::")
+            if (
+                unscoped != name
+                and unscoped not in self.user_function_names
+                and (
+                    unscoped in LIBRARY_OVERLOAD_NAMES
+                    or unscoped in METAL_LIBRARY_MATH_FUNCTIONS
+                )
+            ):
+                # `metal::ldexp(x, n)` calls what `ldexp(x, n)` does when the source declares no `ldexp` of its own.
+                return unscoped
             return self.sanitize_identifier(name)
 
         target_type = self.normalized_metal_type(

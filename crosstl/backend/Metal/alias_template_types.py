@@ -37,6 +37,7 @@ __all__ = [
     "expand_concrete_alias_template_references",
     "find_alias_templates",
     "fold_expression_decltypes",
+    "member_alias_template_names",
 ]
 
 _DECLTYPE_RE = re.compile(r"(?<![\w:.])decltype\s*\(")
@@ -307,7 +308,7 @@ def _encloses(namespace: str, enclosing: str) -> bool:
     return inner[: len(outer)] == outer
 
 
-def _member_alias_template_names(preprocessor: Any, code: str) -> set[str]:
+def member_alias_template_names(preprocessor: Any, code: str) -> set[str]:
     """Names of the alias templates that aggregates of ``code`` declare."""
 
     masked = preprocessor._mask_comments_and_literals(code)
@@ -341,7 +342,7 @@ def expand_concrete_alias_template_references(preprocessor: Any, code: str) -> s
     aliases = find_alias_templates(preprocessor, code)
     if not aliases:
         return code
-    hidden = _member_alias_template_names(preprocessor, code)
+    hidden = member_alias_template_names(preprocessor, code)
     aliases = {name: found for name, found in aliases.items() if name not in hidden}
     if not aliases:
         return code

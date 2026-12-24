@@ -629,6 +629,8 @@ class MetalParser(
         attribute_qualifier, attributes = self.extract_stage_attributes(attributes)
         if qualifier is None:
             qualifier = attribute_qualifier
+        if qualifier is None:
+            self.decay_unsized_array_parameters(params)
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")

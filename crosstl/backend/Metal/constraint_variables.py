@@ -31,10 +31,14 @@ class ConstraintVariables:
 
 
 @contextmanager
-def constraint_variables(preprocessor: Any, source: str) -> Iterator[None]:
+def constraint_variables(
+    preprocessor: Any, source: str | ConstraintVariables
+) -> Iterator[None]:
     """Let constrained member overloads name the variable templates of ``source``."""
     previous = preprocessor._constraint_variables
-    preprocessor._constraint_variables = ConstraintVariables(source)
+    preprocessor._constraint_variables = (
+        ConstraintVariables(source) if isinstance(source, str) else source
+    )
     try:
         yield
     finally:

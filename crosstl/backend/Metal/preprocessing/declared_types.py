@@ -15,11 +15,10 @@ from ..array_element_receivers import (
     array_subscript_element_type,
 )
 from ..atomic_handle_parameters import is_library_atomic_type
-from ..auto_placeholders import deduced_auto_type
+from ..auto_placeholders import deduced_auto_type, record_deduced_pointer
 from ..declarator_lists import plain_declarators_after
 from ..library_arrays import library_array_declarations
 from ..text_scanners import declares_function, find_named_type_declarations
-from .lazy_type_views import LazyTypeView
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -1164,6 +1163,7 @@ class MetalDeclaredTypeMixin:
         local_integral_constants: Optional[
             Dict[str, List[_MetalIntegralConstantBinding]]
         ] = None,
+        receiver_variable_types: Optional[Dict[str, List[Tuple[int, str]]]] = None,
     ) -> None:
         # Type `auto name = <initializer>;` locals from the inferred type of their
         # initializer, so a later call argument that uses such a local resolves.
@@ -1178,7 +1178,7 @@ class MetalDeclaredTypeMixin:
         lexical_scopes = self._find_lexical_brace_scopes(code)
         pattern = re.compile(
             r"(?:(?<=[;{}()])|^)\s*(?P<specifier>(?:(?:static|constexpr|const)\s+)*auto(?=\s)"
-            r"|(?:const\s+)?auto\s*\*)"
+            r"|(?:(?:const|constant|device|thread|threadgroup)\s+)*auto\s*\*)"
             r"\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)",
             re.MULTILINE,
         )
@@ -1236,6 +1236,15 @@ class MetalDeclaredTypeMixin:
                 (position, _MetalAddressableValueType(normalized or "", scope=scope))
             )
             entries.sort(key=lambda item: item[0])
+            if normalized and normalized.endswith("*"):
+                record_deduced_pointer(
+                    self,
+                    match.group("name"),
+                    (position, match.start("name")),
+                    normalized,
+                    buffer_element_types,
+                    receiver_variable_types,
+                )
 
     def _pointer_or_array_parameter_element_type(self, parameter: str) -> Optional[str]:
         # Element type of a pointer (`device T* p`) or array (`T p[N]`) parameter,

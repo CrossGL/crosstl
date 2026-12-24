@@ -21,6 +21,8 @@ from .support import (
     _TemplateParameter,
 )
 
+_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+
 
 class MetalTemplateParameterMixin:
     """Members of ``MetalPreprocessor``: standard type aliases, template parameter lists, defaults and constraints, and namespace scans."""
@@ -51,10 +53,10 @@ class MetalTemplateParameterMixin:
             return False
         position = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[position:])
+            match = _TEMPLATE_HEAD_RE.search(code, position)
             if match is None:
                 break
-            start = position + match.start()
+            start = match.start()
             position = start + len("template")
             if self._containing_span(start, ignored_spans) is not None:
                 continue
@@ -1269,10 +1271,10 @@ class MetalTemplateParameterMixin:
         traits: Dict[str, Dict[str, object]] = {}
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
+            match = _TEMPLATE_HEAD_RE.search(code, pos)
             if match is None:
                 break
-            start = pos + match.start()
+            start = match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:

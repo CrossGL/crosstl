@@ -18,9 +18,9 @@ A template whose result type the generic path cannot carry is a carrier as well,
 (dependent_result_templates.py).
 
 Only an unambiguous template can be a carrier: no constrained template and no concrete overload share its name, and
-it is the only free function template of that name, or it is a carrier by itself and no two templates of the name take
-the same number of arguments, so that the argument count of a call selects one of them. Anything else stays with the
-generic path, as before.
+it is the only free function template of that name, or it is a carrier by itself and the templates of the name have no
+constraints, so that the argument count, deduction or partial ordering (overload_partial_order.py) selects one of them.
+Anything else stays with the generic path, as before.
 """
 
 from typing import AbstractSet, Any, Iterable, List, Sequence, Set
@@ -61,7 +61,10 @@ def constrained_call_carriers(
         if len(declared) == 1
         or (
             name in required_names
-            and _told_apart_by_argument_count(preprocessor, declared)
+            and (
+                _told_apart_by_argument_count(preprocessor, declared)
+                or not any(template.template_constraints for template in declared)
+            )
         )
     }
     candidates = [

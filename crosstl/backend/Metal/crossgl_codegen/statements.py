@@ -192,7 +192,11 @@ class MetalStatementMixin:
             if is_constexpr:
                 value = self.evaluate_value_template_constant_expression(
                     self.substitute_local_integral_constant_text(rendered),
-                    constants={"true": 1, "false": 0},
+                    constants={
+                        **self.scoped_enumerator_constants,
+                        "true": 1,
+                        "false": 0,
+                    },
                 )
                 if value is None:
                     raise MetalConstexprBranchLoweringError(

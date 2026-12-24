@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from .member_address_types import decayed_member_array_type
+
 __all__ = ["constrained_call_argument_types"]
 
 
@@ -32,5 +34,9 @@ def constrained_call_argument_types(
                 call.argument_open,
             )
             argument_type = infer(resolved)
+        if argument_type is not None and argument_type.endswith("]"):
+            # `message->text` is an array where the message is; the parameter it is passed to is a pointer.
+            decayed = decayed_member_array_type(preprocessor, argument.strip(), *views)
+            argument_type = argument_type if decayed is None else decayed
         types.append(argument_type)
     return types

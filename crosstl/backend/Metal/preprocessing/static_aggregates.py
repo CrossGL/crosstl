@@ -37,6 +37,9 @@ from .support import (
 )
 
 _TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+_BOOLEAN_VARIABLE_RE = re.compile(
+    r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+(?P<name>[A-Za-z_]\w*)"
+)
 _FREE_OPERATOR_NAME_RE = re.compile(
     r"\boperator\s*(?P<operator>==|!=|<=|>=|[+\-*/%]=|[+\-*/%<>])\s*\("
 )
@@ -547,10 +550,10 @@ class MetalStaticAggregateMixin:
         )
         cursor = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[cursor:])
+            match = _TEMPLATE_HEAD_RE.search(code, cursor)
             if match is None:
                 break
-            template_start = cursor + match.start()
+            template_start = match.start()
             cursor = template_start + len("template")
             if self._containing_span(template_start, ignored) is not None:
                 continue
@@ -560,16 +563,12 @@ class MetalStaticAggregateMixin:
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
                 continue
-            header = re.match(
-                r"\s*(?:static\s+)?constexpr\s+(?:constant\s+)?bool\s+"
-                r"(?P<name>[A-Za-z_]\w*)",
-                code[angle_end + 1 :],
-            )
+            header = _BOOLEAN_VARIABLE_RE.match(code, angle_end + 1)
             if header is None:
                 cursor = angle_end + 1
                 continue
             name = header.group("name")
-            name_end = angle_end + 1 + header.end()
+            name_end = header.end()
             position = name_end
             while position < len(code) and code[position].isspace():
                 position += 1
