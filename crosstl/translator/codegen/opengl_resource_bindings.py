@@ -928,13 +928,22 @@ class OpenGLResourceBindingMixin:
                 return raw_source[0]
         return None
 
+    @staticmethod
+    def is_hlsl_tbuffer_block(node):
+        return any(
+            str(getattr(attribute, "name", "")).lower() == "tbuffer"
+            for attribute in getattr(node, "attributes", None) or []
+        )
+
     def expected_resource_register_prefix(self, node):
         if (
             hasattr(node, "members")
             and not hasattr(node, "var_type")
             and not hasattr(node, "param_type")
         ):
-            return "b", "uniform buffer binding"
+            # A tbuffer is a uniform block here, with a register of HLSL's texture class.
+            register_class = "t" if self.is_hlsl_tbuffer_block(node) else "b"
+            return register_class, "uniform buffer binding"
 
         vtype = self.resource_node_type(node)
 
