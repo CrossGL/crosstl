@@ -1,0 +1,594 @@
+"""Storage buffers whose structs hold 8- and 16-bit members, as 32-bit words read and written at byte offsets.
+
+GLSL has 8- and 16-bit storage only through Vulkan extensions, so the GLSL generator widens ``uchar``, ``short`` and
+``half`` to 32 bits. A struct's members then moved: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
+in Metal, CUDA, HIP, OpenCL C and HLSL and took 16 in the output, so the kernel read and wrote other bytes than the
+host without a diagnostic.
+
+:func:`legalize_narrow_storage` rewrites each buffer whose element holds a struct with such members into a buffer of
+``uint`` words, and every access into reads and writes of the bits at the member's own offset:
+
+.. code-block:: glsl
+
+    o[i] = p[i].b;     o[i] = uint8(p[i * 2u] >> 8u);
+    p[i].b = v;        atomicAnd(p[i * 2u], 0xFFFF00FFu); atomicOr(p[i * 2u], (uint(v) & 0xFFu) << 8u);
+
+- A member that shares its word with others is written with ``atomicAnd`` and ``atomicOr``: two invocations may write
+  neighbouring bytes at the same time, and a plain read, change and write of the word would lose one of them. A store
+  of a whole struct writes each word it fills with a plain assignment. Padding is not written.
+- An element whose size is not a multiple of four (``struct { uchar r, g, b; }``) starts inside a word, so its
+  offsets are computed in bytes. The host has to bind a whole number of words.
+- The offsets follow the buffer's ``@buffer_layout``, or std430's rules without one (docs/source/adr/0005), which give
+  an 8- or 16-bit scalar the alignment of its size.
+- ``bool`` takes one byte in the C languages and 32 bits elsewhere.
+
+A buffer of plain scalars or vectors (``device uchar* p``) and one of structs that hold only ``half`` values keep one
+32-bit value for each narrow one, the layout the runtime binding manifest reports to the host as ``physicalType`` and
+``elementStrideBytes``.
+
+The pass shares the traversal of :mod:`.structured_layouts`, whose diagnostics it raises for the accesses neither can
+follow.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .. import ast as A
+from .hub_types import HubType, type_from_node
+from .rewrite import call, is_pure
+from .structured_layouts import (
+    _KINDS,
+    _QUEUES,
+    _READ,
+    _SOURCE_RULES,
+    _WRAPPERS,
+    StructuredLayoutUnsupportedError,
+    _Buffer,
+    _component,
+    _helper_buffer,
+    _is_buffer_array,
+    _literal,
+    _parse_helpers,
+    _product,
+    _Rewriter,
+    _Shape,
+    _Shapes,
+    _substitute,
+    _sum,
+    _uint,
+    _word_type,
+    declared_layout,
+    rewrite_buffers,
+)
+
+__all__ = ["TARGETS", "legalize_narrow_storage"]
+
+TARGETS = frozenset({"opengl", "glsl"})
+# Languages whose ``bool`` takes one byte in a buffer.
+_BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo", "rust"})
+_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
+def _value_type(type_node):
+    """:func:`.hub_types.type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
+    match = _NARROW_VECTOR.fullmatch(str(getattr(type_node, "name", "") or ""))
+    if match is None or getattr(type_node, "generic_args", None):
+        return type_from_node(type_node)
+    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
+
+
+class _ByteShapes(_Shapes):
+    """The shapes of element types whose scalars take one, two, four or eight bytes, with offsets in bytes."""
+
+    unit = 1
+
+    def __init__(self, program, rules, bool_bits):
+        super().__init__(program, rules)
+        self.bool_bits = bool_bits
+
+    def value(self, type_node):
+        value = _value_type(type_node)
+        if value is None:
+            return None
+        if value.kind not in _KINDS:
+            return self.opaque(type_node, value.kind, value.bits, value.lanes)
+        return _Shape(
+            "scalar" if value.lanes == 1 else "vector",
+            kind=value.kind,
+            lanes=value.lanes,
+            source=self.source,
+            bits=self.bool_bits if value.kind == "b" else value.bits,
+        )
+
+
+def _has_narrow_scalar(shape):
+    if shape.form == "array":
+        return _has_narrow_scalar(shape.element)
+    if shape.form == "struct":
+        return any(_has_narrow_scalar(member) for _name, member, _o in shape.members)
+    if shape.form == "opaque":
+        kind, bits, _rows, _columns = shape.opaque
+        return kind != "b" and bits < 32
+    return shape.kind != "b" and shape.bits < 32
+
+
+def _scalar_types(shape):
+    """The ``(kind, bits)`` of the scalars in ``shape``."""
+    if shape.form == "array":
+        return _scalar_types(shape.element)
+    if shape.form == "struct":
+        return {
+            pair for _n, member, _o in shape.members for pair in _scalar_types(member)
+        }
+    if shape.form == "opaque":
+        return {shape.opaque[:2]}
+    return {(shape.kind, shape.bits)}
+
+
+def _has_moved_members(shape):
+    """Whether widening the narrow scalars of ``shape`` moves the members of a struct in it.
+
+    A struct of ``half`` values alone is widened as a whole, which the host is told about.
+    """
+    while shape.form == "array":
+        shape = shape.element
+    return (
+        shape.form == "struct"
+        and _has_narrow_scalar(shape)
+        and _scalar_types(shape) != {("f", 16)}
+    )
+
+
+# -- planning ----------------------------------------------------------------------------
+
+
+def _storage_element(declaration):
+    """The ``(type slot, element type)`` of a storage buffer or a parameter that takes one, or ``None``."""
+    slot = "param_type" if isinstance(declaration, A.ParameterNode) else "var_type"
+    declared = getattr(declaration, slot, None)
+    qualifiers = {str(q) for q in getattr(declaration, "qualifiers", None) or []}
+    if isinstance(declared, A.PointerType):
+        space = str(declared.address_space or "")
+        if space == "device" or qualifiers & {"buffer", "device"}:
+            return slot, declared.pointee_type
+        return None
+    if _is_buffer_array(slot, declared):
+        return slot, declared.element_type.generic_args[0]
+    if isinstance(declared, A.ArrayType):
+        # ``var<storage> p: array<T>``, the parameter of a compute entry.
+        storage = {
+            str(q).lower()
+            for q in getattr(declaration, "resource_qualifiers", None) or []
+        }
+        if slot == "param_type" and declared.size is None and "storage" in storage:
+            return slot, declared.element_type
+        return None
+    if (
+        isinstance(declared, A.NamedType)
+        and len(declared.generic_args or []) == 1
+        and (
+            declared.name in _WRAPPERS | _QUEUES
+            or (slot == "param_type" and declared.name == "ptr")
+        )
+    ):
+        return slot, declared.generic_args[0]
+    return None
+
+
+class _Planner:
+    def __init__(self, program, source, target):
+        self.program, self.target = program, target
+        self.bool_bits = 8 if source in _BYTE_BOOL_SOURCES else 32
+        self.shapes = {}
+
+    def shape(self, rules, element, context):
+        if rules not in self.shapes:
+            self.shapes[rules] = _ByteShapes(self.program, rules, self.bool_bits)
+        return self.shapes[rules].of(element, context)
+
+    def __call__(self, declaration, inline, passed):
+        """A :class:`_Buffer` for a buffer whose structs have narrow members, else ``None``."""
+        found = _storage_element(declaration)
+        if found is None:
+            return None
+        slot, element = found
+        rules = _SOURCE_RULES.get(declared_layout(declaration), "std430")
+        context = f"buffer {declaration.name}"
+        try:
+            shape = self.shape(rules, element, context)
+        except StructuredLayoutUnsupportedError:
+            # Its element has no computable layout, which the later layout passes report where it matters.
+            return None
+        if not _has_moved_members(shape):
+            return None
+        declared = getattr(declaration, slot)
+        name = getattr(declared, "name", "")
+        if name in _QUEUES:
+            raise StructuredLayoutUnsupportedError(
+                f"{context}: an append or consume buffer of a struct with 8- or 16-bit members",
+                target=self.target,
+            )
+        if not shape.lowerable:
+            raise StructuredLayoutUnsupportedError(
+                f"{context}: its element type holds 8- or 16-bit members, which {self.target} output stores in "
+                "32-bit words, beside a matrix or another value that cannot be split into words",
+                target=self.target,
+            )
+        qualifiers = {str(q) for q in getattr(declaration, "qualifiers", None) or []}
+        if name == "ptr":
+            new_type, readonly = A.NamedType("ptr", [A.PrimitiveType("uint")]), False
+        else:
+            new_type, readonly = _word_type(declared)
+        setattr(declaration, slot, new_type)
+        if slot == "var_type":
+            declaration.vtype = new_type
+        declaration.attributes = [
+            attribute
+            for attribute in getattr(declaration, "attributes", None) or []
+            if str(getattr(attribute, "name", "")).lower() != "buffer_layout"
+        ]
+        return _Buffer(
+            declaration.name,
+            shape,
+            readonly or "const" in qualifiers,
+            inline,
+            array=_is_buffer_array(slot, declared),
+        )
+
+
+# -- words of a value ----------------------------------------------------------------------
+
+
+class _Words:
+    """How generated text names the word and the bit of a byte offset from ``base``.
+
+    ``aligned`` text has ``base`` count words and ``rest`` give the bytes the value starts after it; other text has
+    ``base`` count bytes.
+    """
+
+    def __init__(self, buffer, aligned, rest=0, base="base"):
+        self.buffer, self.aligned, self.rest, self.base = buffer, aligned, rest, base
+
+    def word(self, offset):
+        if self.aligned:
+            return f"{self.buffer}[{self.at((self.rest + offset) // 4)}]"
+        return f"{self.buffer}[{self.at(offset)} >> 2u]"
+
+    def at(self, offset):
+        return f"({self.base} + {offset}u)" if offset else self.base
+
+    def shift(self, offset):
+        """How far the bits at ``offset`` are from the low end of their word, or ``""`` for no distance."""
+        if self.aligned:
+            start = (self.rest + offset) % 4 * 8
+            return f"{start}u" if start else ""
+        return f"(({self.at(offset)} & 3u) * 8u)"
+
+    def read(self, shape, offset):
+        """The value of the scalar ``shape`` at ``offset``."""
+        word = self.word(offset)
+        if shape.bits == 64:
+            high = self.word(offset + 4)
+            if shape.kind == "f":
+                return f"packDouble2x32(uvec2({word}, {high}))"
+            bits = f"((uint64_t({high}) << 32u) | uint64_t({word}))"
+            return f"int64_t({bits})" if shape.kind == "i" else bits
+        if shape.bits == 32:
+            if shape.kind == "b":
+                return f"({word} != 0u)"
+            return f"{_READ[shape.kind]}({word})" if shape.kind in _READ else word
+        if shape.kind == "i":
+            word = f"asint({word})"
+        shift = self.shift(offset)
+        bits = f"({word} >> {shift})" if shift else word
+        if shape.kind == "b":
+            return f"(({bits} & {(1 << shape.bits) - 1}u) != 0u)"
+        if shape.kind == "f":
+            return f"as_type<float16>(uint16({bits}))"
+        # The conversion keeps the low bits.
+        return f"{shape.type_text()}({bits})"
+
+    def value(self, shape, offset=0):
+        """The value of ``shape`` at ``offset``."""
+        if shape.form == "scalar":
+            return self.read(shape, offset)
+        if shape.form == "vector":
+            lane = _component(shape)
+            step = lane.bits // 8
+            return self.lanes(shape, range(offset, offset + shape.lanes * step, step))
+        if shape.form == "struct":
+            members = [
+                self.value(member, offset + start)
+                for _name, member, start in shape.members
+            ]
+            return f"{shape.name}({', '.join(members)})"
+        if shape.form == "matrix":
+            column = _column(shape)
+            columns = [
+                self.value(column, offset + index * column.stride)
+                for index in range(shape.count)
+            ]
+            return f"{shape.type_text()}({', '.join(columns)})"
+        element = shape.element
+        if element.form == "array":
+            raise StructuredLayoutUnsupportedError(
+                "a storage-buffer member that is an array of arrays cannot be read whole"
+            )
+        elements = [
+            self.value(element, offset + index * element.stride)
+            for index in range(shape.count)
+        ]
+        return f"{element.type_text()}[{shape.count}]({', '.join(elements)})"
+
+    def lanes(self, shape, offsets):
+        lane = _component(shape)
+        values = ", ".join(self.read(lane, offset) for offset in offsets)
+        return f"{shape.type_text()}({values})"
+
+    def store(self, leaves):
+        """The statements that store ``leaves``, ``(byte offset, scalar shape, value text)`` triples."""
+        lines, shared = [], {}
+        for offset, shape, value in leaves:
+            if shape.bits == 64:
+                if shape.kind == "f":
+                    halves = [f"unpackDouble2x32({value}).{lane}" for lane in "xy"]
+                else:
+                    bits = f"uint64_t({value})"
+                    halves = [f"uint({bits})", f"uint({bits} >> 32u)"]
+                for index, half in enumerate(halves):
+                    lines.append(f"{self.word(offset + 4 * index)} = {half};")
+            elif shape.bits == 32:
+                bits = f"asuint({value})" if shape.kind in _READ else f"uint({value})"
+                lines.append(f"{self.word(offset)} = {bits};")
+            else:
+                key = self.word(offset) if self.aligned else (offset,)
+                shared.setdefault(key, []).append((offset, shape, value))
+        for parts in shared.values():
+            word = self.word(parts[0][0])
+            fields, mask = [], 0
+            for offset, shape, value in parts:
+                field, shift = _bits(shape, value), self.shift(offset)
+                fields.append(f"({field} << {shift})" if shift else field)
+                if self.aligned:
+                    mask |= (1 << shape.bits) - 1 << (self.rest + offset) % 4 * 8
+            joined = " | ".join(fields)
+            if mask == 0xFFFFFFFF:
+                lines.append(f"{word} = {joined};")
+                continue
+            if self.aligned:
+                kept = f"{~mask & 0xFFFFFFFF}u"
+            else:
+                width = (1 << parts[0][1].bits) - 1
+                kept = f"~({width}u << {self.shift(parts[0][0])})"
+            lines.append(f"atomicAnd({word}, {kept});")
+            lines.append(f"atomicOr({word}, {joined});")
+        return lines
+
+
+def _bits(shape, value):
+    """The bits of the scalar ``value`` in the low end of a word, the rest zero."""
+    if shape.kind == "b":
+        return f"uint({value})"
+    if shape.kind == "f":
+        return f"uint(as_type<uint16>({value}))"
+    if shape.kind == "i":
+        return f"(asuint(int({value})) & {(1 << shape.bits) - 1}u)"
+    return f"(uint({value}) & {(1 << shape.bits) - 1}u)"
+
+
+def _column(shape):
+    return _Shape(
+        "vector",
+        kind=shape.kind,
+        lanes=shape.lanes,
+        source=shape.source,
+        bits=shape.bits,
+    )
+
+
+def _leaves(shape, offset, value):
+    """The ``(byte offset, scalar shape, value text)`` of each scalar of ``value``."""
+    if shape.form == "scalar":
+        return [(offset, shape, value)]
+    if shape.form == "struct":
+        return [
+            leaf
+            for name, member, start in shape.members
+            for leaf in _leaves(member, offset + start, f"{value}.{name}")
+        ]
+    if shape.form == "vector":
+        element, count = _component(shape), shape.lanes
+        stride = element.bits // 8
+    elif shape.form == "matrix":
+        element, count = _column(shape), shape.count
+        stride = element.stride
+    else:
+        element, count = shape.element, shape.count
+        stride = element.stride
+    return [
+        leaf
+        for index in range(count)
+        for leaf in _leaves(element, offset + index * stride, f"{value}[{index}]")
+    ]
+
+
+# -- accesses ------------------------------------------------------------------------------
+
+
+class _ByteRewriter(_Rewriter):
+    """Rewrites accesses into reads and writes of the bits at byte offsets."""
+
+    checks_calls = True
+
+    @staticmethod
+    def size(shape):
+        return shape.stride
+
+    @staticmethod
+    def aligned(place):
+        return place.buffer.shape.stride % 4 == 0 and not any(
+            size % 4 for _expression, size in place.terms
+        )
+
+    def base(self, place, rewritten_index, rewritten_terms):
+        """The word a place starts in, or its byte where a dynamic index moves it by part of a word."""
+        unit = 4 if self.aligned(place) else 1
+        expression = _scaled(rewritten_index, place.buffer.shape.stride // unit)
+        for term, (_original, size) in zip(rewritten_terms, place.terms):
+            expression = _sum(expression, _scaled(term, size // unit))
+        if place.offset // unit:
+            expression = _sum(expression, _literal(place.offset // unit))
+        return expression
+
+    def words(self, place, buffer, base="base"):
+        aligned = self.aligned(place)
+        return _Words(buffer, aligned, place.offset % 4 if aligned else 0, base)
+
+    def suffix(self, place):
+        """What tells apart helpers of one value type that start at different bytes of a word."""
+        if not self.aligned(place):
+            return "_bytes"
+        return f"_{place.offset % 4}" if place.offset % 4 else ""
+
+    @staticmethod
+    def whole_word(place):
+        return (
+            place.shape.form == "scalar"
+            and place.shape.bits == 32
+            and place.swizzle is None
+        )
+
+    def read(self, place):
+        if self.whole_word(place):
+            return super().read(place)
+        base = self.place_base(place)
+        # A scalar inside a known word reads that word once; other values repeat the index of their first word.
+        if place.buffer.inline or (
+            place.shape.form == "scalar"
+            and place.shape.bits < 32
+            and self.aligned(place)
+            and place.selector is None
+        ):
+            return self.inline_read(place, base)
+        return call(self.load_helper(place), self.helper_arguments(place, base))
+
+    def write(self, place, value):
+        if self.whole_word(place):
+            return super().write(place, value)
+        base = self.place_base(place)
+        if place.buffer.inline:
+            return self.inline_write(place, base, value)
+        return call(self.store_helper(place), self.helper_arguments(place, base, value))
+
+    def value_text(self, place, words):
+        if place.swizzle is None:
+            return words.value(place.shape)
+        step = place.shape.bits // 8
+        return words.lanes(place.shape, [lane * step for lane in place.swizzle])
+
+    def store_text(self, place, words, value):
+        if place.swizzle is None:
+            return " ".join(words.store(_leaves(place.shape, 0, value)))
+        lane, step = _component(place.shape), place.shape.bits // 8
+        leaves = [
+            (offset * step, lane, f"{value}[{index}]")
+            for index, offset in enumerate(place.swizzle)
+        ]
+        return " ".join(words.store(leaves))
+
+    def inline_read(self, place, base):
+        single = place.shape.form == "scalar" and self.aligned(place)
+        if not single and not is_pure(base):
+            self.refuse(
+                f"a read from the buffer parameter {place.buffer.name} at an index with side effects is not "
+                "supported"
+            )
+        text = self.value_text(place, self.words(place, place.buffer.name))
+        function = _parse_helpers(
+            [f"{place.shape.type_text()} __cgl_inline(uint base) {{ return {text}; }}"]
+        )[0]
+        return _substitute(function.body.statements[0].value, {"base": base})
+
+    def inline_write(self, place, base, value):
+        self.check_writable(place)
+        words = self.words(place, place.buffer.name, "__cgl_base")
+        type_text = place.shape.type_text()
+        function = _parse_helpers(
+            [
+                f"void __cgl_inline() {{ {{ uint __cgl_base = __cgl_base_in; {type_text} __cgl_value = "
+                f"__cgl_value_in; {self.store_text(place, words, '__cgl_value')} }} }}"
+            ]
+        )[0]
+        block = function.body.statements[0]
+        return _substitute(block, {"__cgl_base_in": base, "__cgl_value_in": value})
+
+    def check_writable(self, place):
+        if place.buffer.readonly:
+            self.refuse(f"{place.buffer.name} is a read-only structured buffer")
+
+    def load_helper(self, place):
+        name = self.helper_name("load", place) + self.suffix(place)
+        self.owners[name] = place.buffer.stage
+        if name not in self.helpers:
+            buffer, selector = _helper_buffer(place.buffer)
+            text = self.value_text(place, self.words(place, buffer))
+            self.helpers[name] = f"{place.shape.type_text()} {name}({selector}uint base) {{ return {text}; }}"
+        return name
+
+    def store_helper(self, place):
+        self.check_writable(place)
+        name = self.helper_name("store", place) + self.suffix(place)
+        self.owners[name] = place.buffer.stage
+        if name not in self.helpers:
+            buffer, selector = _helper_buffer(place.buffer)
+            body = self.store_text(place, self.words(place, buffer), "value")
+            self.helpers[name] = f"void {name}({selector}uint base, {place.shape.type_text()} value) {{ {body} }}"
+        return name
+
+    # The buffer as a whole --------------------------------------------------------------------
+
+    def passed_buffer(self, name, index, argument):
+        passed = super().passed_buffer(name, index, argument)
+        if passed is None and any(
+            index < len(plans) and plans[index]
+            for plans in self.parameter_plans.get(name, [])
+        ):
+            self.refuse(
+                f"{name} takes a buffer of a struct with 8- or 16-bit members and is called with memory that is not "
+                "such a buffer"
+            )
+        return passed
+
+    def atomic(self, node, name, place, arguments):
+        if place.shape.bits != 32:
+            self.refuse(
+                f"{name} on a member of {place.buffer.name} that is not 32 bits wide"
+            )
+        return super().atomic(node, name, place, arguments)
+
+    def passed_words(self, buffer, offset):
+        if buffer.shape.stride % 4:
+            self.refuse(
+                f"a pointer into {buffer.name}, whose elements do not start at whole words, is passed to a function"
+            )
+        return _product(offset, _literal(buffer.shape.words))
+
+    def element_count(self, buffer, words):
+        stride = buffer.shape.stride
+        if stride % 4 == 0:
+            return super().element_count(buffer, words)
+        return A.BinaryOpNode(_product(words, _literal(4)), "/", _literal(stride))
+
+
+def _scaled(index, factor):
+    return _uint(index) if factor == 1 else _product(_uint(index), _literal(factor))
+
+
+def legalize_narrow_storage(program, source, target) -> int:
+    """Rewrite the buffers whose structs have 8- or 16-bit members for ``target``; returns how many."""
+    target = str(target or "").lower()
+    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    planner = _Planner(program, str(source or "").lower(), target)
+    return rewrite_buffers(program, target, planner, _ByteRewriter)
