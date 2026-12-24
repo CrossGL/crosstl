@@ -15477,23 +15477,29 @@ def test_mixed_vector_and_matrix_scalar_binary_operands_cast_to_components():
         in generated_code
     )
     assert (
-        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
     assert (
-        "let inferredMatReverse: DMat2 = (precise + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
+        "let inferredMatReverse: DMat2 = (DMat2::from_cols_array(&[precise; 4]) + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
         in generated_code
     )
     assert (
-        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
-    assert "let indexedMat: Mat2 = (transform + (index as f32));" in generated_code
+    assert (
+        "let indexedMat: Mat2 = (transform + Mat2::from_cols_array(&[(index as f32); 4]));"
+        in generated_code
+    )
     assert (
         "let sameVec: Vec2 = Vec2::new((amount.x + weight), (amount.y + weight));"
         in generated_code
     )
-    assert "let sameMat: DMat2 = (preciseInput + precise);" in generated_code
+    assert (
+        "let sameMat: DMat2 = (preciseInput + DMat2::from_cols_array(&[precise; 4]));"
+        in generated_code
+    )
     assert "(pixel + weight)" not in generated_code
     assert "(transform + precise)" not in generated_code
     assert "{ let __cgl_vec_arg_" not in generated_code

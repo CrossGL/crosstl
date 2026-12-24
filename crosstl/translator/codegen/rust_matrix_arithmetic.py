@@ -59,25 +59,35 @@ class RustMatrixArithmeticMixin:
                 "/",
                 left_type,
             )
-        if left_matrix and self.normalize_scalar_type(right_type):
-            if operator not in {"+", "-"}:
-                return None
-            left = self.generate_expression(left_expr)
-            right = self.generate_repeated_matrix(right_expr, right_type, left_type)
-            return f"({left} {operator} {right})"
-        if right_matrix and self.normalize_scalar_type(left_type):
-            if operator in {"+", "-"}:
-                left = self.generate_repeated_matrix(left_expr, left_type, right_type)
-                return f"({left} {operator} {self.generate_expression(right_expr)})"
-            if operator == "/":
-                left = self.generate_binary_composite_operand(
-                    left_expr, left_type, right_type
+        # A double scalar makes the result of a float matrix a double matrix.
+        matrix_type = self.promoted_matrix_scalar_type(left_type, right_type)
+        if operator not in {"+", "-", "/"} or (left_matrix and operator == "/"):
+            return None
+        if not (left_matrix or right_matrix) or matrix_type is None:
+            return None
+        if operator == "/":
+            left, right = (
+                self.generate_binary_composite_operand(expr, source_type, matrix_type)
+                for expr, source_type in (
+                    (left_expr, left_type),
+                    (right_expr, right_type),
                 )
-                right = self.generate_expression(right_expr)
-                return self.generate_columnwise_matrix(
-                    (left, False), (right, True), "/", right_type
-                )
-        return None
+            )
+            return self.generate_columnwise_matrix(
+                (left, False), (right, True), "/", matrix_type
+            )
+        left, right = (
+            (
+                self.generate_binary_composite_operand(expr, source_type, matrix_type)
+                if matrix
+                else self.generate_repeated_matrix(expr, source_type, matrix_type)
+            )
+            for expr, source_type, matrix in (
+                (left_expr, left_type, left_matrix),
+                (right_expr, right_type, right_matrix),
+            )
+        )
+        return f"({left} {operator} {right})"
 
     def generate_componentwise_matrix_product(self, func_name, args):
         """``matrixCompMult(a, b)`` of two square matrices, else ``None``."""
