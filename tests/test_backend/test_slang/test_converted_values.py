@@ -60,6 +60,35 @@ RWStructuredBuffer<int> o;
         [2, 5],
         ("vulkan", "slang", "wgsl"),
     ),
+    "types_of_a_structure": (
+        """interface IBar { int bar(); }
+interface IMaker { associatedtype Made : IBar; Made make(int x); This twice(); int both(int x) { Made m = make(x); return m.bar() + 1; } }
+struct Impl : IBar { int v; int bar() { return v; } }
+struct Holder : IMaker { typedef Impl Made; int k; Made make(int x) { Made b; b.v = x + k; return b; } This twice() { This r; r.k = k * 2; return r; } }
+struct Other : IMaker { struct Made : IBar { int a; int b; int bar() { return a * b; } }; Made make(int x) { Made m = { x, 3 }; return m; } This twice() { return this; } }
+struct List<T, let N : int> { typealias Element = T; typealias Row = Element[2]; Element items[N]; Element at(int i) { Element e = items[i]; return e; } This same() { This c = this; return c; } }
+struct Tree { struct Node { int d; int twice() { return d * 2; } }; enum Kind { Leaf = 3, Inner }; Node n; Kind k; Node get() { return n; } }
+int use<T : IMaker>(T t, int x) { T.Made m = t.make(x); return m.bar(); }
+Tree.Node node(int v) { Tree.Node n; n.d = v; return n; }
+RWStructuredBuffer<int> o;
+[shader("compute")][numthreads(1, 1, 1)] void main() {
+  Holder h; h.k = 5; Other q; o[0] = use(h, 2); o[1] = use(q, 4); o[2] = h.twice().k; o[3] = h.both(1); o[4] = q.both(2);
+  List<int, 3> l = { 4, 5, 6 }; o[5] = l.at(1); List<int, 3>.Element e = l.same().items[2]; o[6] = e;
+  Tree t; t.n = node(9); t.k = Tree.Kind.Inner; o[7] = t.get().twice(); o[8] = int(t.k); Tree::Node z = { 8 }; o[9] = z.d; Holder.Made w; w.v = 3; o[10] = w.bar(); }""",
+        [7, 12, 10, 7, 7, 5, 6, 18, 4, 8, 3],
+        ("vulkan", "slang", "wgsl"),
+    ),
+    "number_methods_and_named_case_labels": (
+        """RWStructuredBuffer<int> o; static const int LOW = 7; static const int HIGH = LOW * 6;
+struct S { static const int Q = 9; };
+int g<T : IInteger, U : IFloat>(T a, U b) { return a.toInt() + int(b.toFloat() * 4); }
+"""
+        + MAIN
+        + """{ o[0] = g(13, 3.5f); o[1] = int(g(uint(5), 2.25f)); switch (o[2] + 7) {
+    case LOW: o[3] = 1; break; case HIGH: o[3] = 2; break; case S::Q: o[3] = 4; break; default: o[3] = 3; } }""",
+        [27, 14, 0, 1],
+        ("vulkan", "slang", "wgsl"),
+    ),
 }
 
 

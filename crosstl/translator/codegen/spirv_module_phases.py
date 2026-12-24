@@ -54,6 +54,13 @@ class SpirvModulePhaseMixin:
             constant
             for constant in getattr(ast, "constants", []) or []
             if not self.spirv_specialization_constant_attributes(constant)
+        ] + [
+            # ``static const int LOW = 7;`` is a variable of the program, but as constant as ``const int LOW = 7;``.
+            ConstantNode(variable.name, variable.var_type, variable.initial_value)
+            for variable in getattr(ast, "global_variables", []) or []
+            if "const" in (getattr(variable, "qualifiers", None) or [])
+            and getattr(variable, "initial_value", None) is not None
+            and not self.spirv_specialization_constant_attributes(variable)
         ]
         self.literal_int_constants = collect_literal_int_constants(
             literal_integer_declarations

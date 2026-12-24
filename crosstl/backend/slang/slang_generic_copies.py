@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 
+from .slang_member_types import alias_target
 from .slang_object_nodes import (
     GenericParameter,
     ObjectProblem,
@@ -38,6 +39,8 @@ __all__ = ["GenericCopies"]
 _MAX_COPIES = 256
 
 
+# ``Owner.Element``, ``Pair<int, float>.First`` or ``Owner::Element[4]``.
+_MEMBER_TYPE = re.compile(r"(\w+(?:<.*>)?)\s*(?:\.|::)\s*(\w+)((?:\[[^\]]*\])*)")
 _FLOATS = frozenset({"double", "float", "float16_t", "float32_t", "float64_t", "half"})
 _SIGNED = frozenset({"int", "int8_t", "int16_t", "int32_t", "int64_t", "intptr_t"})
 _UNSIGNED = frozenset({f"u{name}" for name in _SIGNED})
@@ -97,6 +100,13 @@ class GenericCopies:
         """``name`` with every generic structure of the module replaced by its concrete copy."""
         if not isinstance(name, str):
             return name
+        member = _MEMBER_TYPE.fullmatch(name.strip())
+        if member is not None:
+            # ``T.Element`` once ``T`` is a structure of the module.
+            struct = self.struct_of(member[1])
+            target = alias_target(struct, member[2]) if struct is not None else None
+            if target is not None:
+                return self.lower_type(target + member[3])
         if "<" not in name:
             head = strip_array(name)
             if head in self.interfaces and head not in self.structs:
