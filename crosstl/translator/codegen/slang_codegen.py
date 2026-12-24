@@ -226,6 +226,7 @@ class SlangCodeGen(
     """Emit Slang shader source from the shared CrossGL AST."""
 
     LOWERING_REFUSAL_TYPE = SlangLoweringRefused
+    has_half_matrices = True
 
     BINARY_PRECEDENCE = {
         "||": 1,
@@ -1594,6 +1595,13 @@ class SlangCodeGen(
                 return func_name
             if isinstance(func_name, str) and func_name in {
                 "float",
+                "half",
+                "half2",
+                "half3",
+                "half4",
+                "f16vec2",
+                "f16vec3",
+                "f16vec4",
                 "double",
                 "int",
                 "uint",
@@ -2003,6 +2011,18 @@ class SlangCodeGen(
             "dmat4x2": "double2x4",
             "dmat4x3": "double3x4",
             "dmat4x4": "double4x4",
+            "f16mat2": "half2x2",
+            "f16mat3": "half3x3",
+            "f16mat4": "half4x4",
+            "f16mat2x2": "half2x2",
+            "f16mat2x3": "half3x2",
+            "f16mat2x4": "half4x2",
+            "f16mat3x2": "half2x3",
+            "f16mat3x3": "half3x3",
+            "f16mat3x4": "half4x3",
+            "f16mat4x2": "half2x4",
+            "f16mat4x3": "half3x4",
+            "f16mat4x4": "half4x4",
             "float": "float",
             "int": "int",
             "uint": "uint",

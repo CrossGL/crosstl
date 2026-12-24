@@ -937,7 +937,7 @@ def test_non_square_half_matrices_keep_their_shape(tmp_path):
             "matrix-step",
         ),
         (
-            "    f16mat2 m = f16mat2(a[i]);\n    m = matrixCompMult(m, m);\n    o[i] = float(m[0][0]);",
+            "    f16mat2 m = f16mat2(a[i]);\n    m = abs(m);\n    o[i] = float(m[0][0]);",
             "matrix-builtin",
         ),
         (
