@@ -161,6 +161,11 @@ class MetalWaveOperationMixin:
         arg = self.generate_expression_with_expected(args[0], None)
         return f"as_type<{target_type}>({arg})"
 
+    # MSL defines popcount and reverse_bits for every integer type, at the type's own width.
+    METAL_INTEGER_BIT_TYPE_RE = re.compile(
+        r"(?:(?P<narrow>u?char|u?short)|u?int|u?long)[234]?"
+    )
+
     def metal_integer_bit_result_type(self, func_name, args):
         if (
             func_name not in self.METAL_INTEGER_BIT_FUNCTION_TARGETS
@@ -171,14 +176,14 @@ class MetalWaveOperationMixin:
 
         argument_type = self.expression_result_type(args[0])
         mapped_argument_type = self.map_type(argument_type)
-        component_type = self.vector_component_type(mapped_argument_type)
-        if component_type not in {"int", "uint"}:
+        if not self.METAL_INTEGER_BIT_TYPE_RE.fullmatch(str(mapped_argument_type)):
             return None
 
         return mapped_argument_type
 
     def generate_metal_integer_bit_call(self, func_name, args):
-        if self.metal_integer_bit_result_type(func_name, args) is None:
+        argument_type = self.metal_integer_bit_result_type(func_name, args)
+        if argument_type is None:
             return None
 
         intrinsic_name = self.METAL_INTEGER_BIT_FUNCTION_TARGETS[func_name]
@@ -188,6 +193,9 @@ class MetalWaveOperationMixin:
             else intrinsic_name
         )
         arg = self.generate_expression(args[0])
+        if self.METAL_INTEGER_BIT_TYPE_RE.fullmatch(argument_type).group("narrow"):
+            # The operation counts or reverses the bits of the argument's own width.
+            arg = f"{argument_type}({arg})"
         return f"{call_name}({arg})"
 
     def binary_precedence(self, operator):
