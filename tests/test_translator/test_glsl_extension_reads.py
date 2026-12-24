@@ -31,9 +31,9 @@ FLOATS = """#version 460
 #extension GL_EXT_shader_atomic_float : require
 #extension GL_EXT_shader_atomic_float2 : require
 layout(local_size_x = 1) in;
-layout(std430, binding = 0) buffer Values { float a[]; } values;
-layout(std430, binding = 1) buffer Others { float b[]; } others;
-void main() { others.b[0] = CALL; }
+layout(std430, binding = 0) buffer Values { float a[]; };
+layout(std430, binding = 1) buffer Others { float b[]; };
+void main() { b[0] = CALL; }
 """
 
 
@@ -68,19 +68,19 @@ def test_arb_ballots(tmp_path, target):
 @pytest.mark.parametrize(
     "target,call",
     [
-        ("opengl", "atomicAdd(values.a[1], 1.0)"),
-        ("opengl", "atomicMin(values.a[1], 1.0)"),
-        ("opengl", "atomicMax(values.a[1], 1.0)"),
-        ("opengl", "atomicExchange(values.a[1], 1.0)"),
-        ("directx", "atomicAdd(values.a[1], 1.0)"),
-        ("directx", "atomicExchange(values.a[1], 1.0)"),
+        ("opengl", "atomicAdd(a[1], 1.0)"),
+        ("opengl", "atomicMin(a[1], 1.0)"),
+        ("opengl", "atomicMax(a[1], 1.0)"),
+        ("opengl", "atomicExchange(a[1], 1.0)"),
+        ("directx", "atomicAdd(a[1], 1.0)"),
+        ("directx", "atomicExchange(a[1], 1.0)"),
     ],
 )
 def test_float_atomics_of_storage_blocks(tmp_path, target, call):
     source = FLOATS.replace("CALL", call)
     code = translate(tmp_path, source, target, "comp", "compute")
     if target == "opengl":
-        assert "buffer valuesBuffer { uint values[]; };" in code
+        assert "{ uint a_2[]; };" in code
         # A block without a float atomic keeps its declaration.
         assert "float b[];" in code
         assert ("atomicExchange" if "Exchange" in call else "atomicCompSwap") in code
