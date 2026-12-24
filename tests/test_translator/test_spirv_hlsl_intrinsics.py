@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 
+import pytest
+
 import crosstl
 
 INTRINSICS_HLSL = """
@@ -126,7 +128,7 @@ def test_min_and_max_avoid_nan_where_the_source_says_so(
     path = tmp_path / f"extrema.{suffix}"
     path.write_text(source, encoding="utf-8")
     assembly = crosstl.translate(str(path), backend="vulkan")
-    assert re.findall(r"OpExtInst %\d+ %\d+ (\w)(M\w\w)", assembly) == [
+    assert re.findall(r"OpExtInst %\w+ %\w+ (\w)(M\w\w) ", assembly) == [
         (expected, "Min"),
         (expected, "Max"),
     ]

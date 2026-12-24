@@ -18,6 +18,7 @@ from .generic_function_utils import (
     generic_function_parameters,
     prepare_generic_function_specializations,
 )
+from .spirv_entry_bindings import entry_buffer_table_bindings
 from .spirv_entry_workgroup_sizes import plan_entry_workgroup_sizes
 from .spirv_fragment_interlock import plan_fragment_interlock
 from .spirv_mesh_builtins import is_glsl_mesh_builtin_output_declaration
@@ -330,6 +331,7 @@ class SpirvModulePhaseMixin:
         global_specialization_constant_declarations,
     ):
         """Declare the constant buffers, the default uniform block and the global variables that are not specialization constants."""
+        self.awaited_entry_bindings = entry_buffer_table_bindings(self, ast)
         for cbuffer in getattr(ast, "cbuffers", []) or []:
             self.process_cbuffer_declaration(cbuffer)
         self.declare_default_uniform_block(ast)
@@ -342,6 +344,7 @@ class SpirvModulePhaseMixin:
             ):
                 continue
             self.process_global_variable_declaration(var)
+        self.awaited_entry_bindings = frozenset()
         if not getattr(ast, "stages", None):
             self.bind_default_uniform_block()
 

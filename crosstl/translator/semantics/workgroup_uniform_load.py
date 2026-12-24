@@ -46,7 +46,7 @@ __all__ = [
 FUNCTION = "workgroupUniformLoad"
 PREFIX = "cgl_rule_wul_"
 # Targets that keep the call: WGSL declares it, and CrossGL output writes it as it stands.
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "wgsl"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl"})
 _MARK = "workgroup_uniform_load"
 _SHARED_QUALIFIERS = frozenset({"shared", "groupshared"})
 _BARRIER = "workgroupBarrier"
@@ -132,6 +132,15 @@ class _Calls(ScopedWalker):
             return declaration if _shared(declaration) else None
         return None
 
+    def _is_resource(self, name):
+        """Whether ``name`` names a module variable that is not workgroup memory."""
+        return any(
+            declaration.name == name
+            and not _shared(declaration)
+            and self.scope.lookup(name) is declaration.var_type
+            for declaration in getattr(self.program, "global_variables", None) or []
+        )
+
     def _index_type(self, index):
         value = self.scope.infer(index)
         if value is None or value.lanes != 1:
@@ -147,11 +156,18 @@ class _Calls(ScopedWalker):
         if len(arguments) != 1:
             raise self._error(f"takes 1 operand, not {len(arguments)},")
         found = _path(arguments[0])
+        if found is None and self.target == "wgsl":
+            return
         if found is None:
             raise self._error(
                 "the operand must be a shared variable, or an element or member of one,"
             )
         root, steps = found
+        if self.target == "wgsl":
+            # WGSL's own function reads workgroup memory only, while Slang accepts its call for a buffer too.
+            if self._is_resource(root):
+                raise self._error(f"'{root}' is not a shared variable")
+            return
         if root.startswith(PREFIX):
             raise self._error(f"{root} uses a name reserved for its helpers")
         declaration = self._root_declaration(root)
