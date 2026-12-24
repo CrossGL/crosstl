@@ -8,9 +8,10 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..declaration_scopes import separate_initializer_scopes
-from ..device_references import lower_device_struct_references
+from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
+from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..initializer_shapes import refuse_initializer_shape_mismatches
@@ -35,6 +36,7 @@ def run(program, report, entry_point=None) -> None:
     zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
+    write_glsl_conversions(program, report.source, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
     lower_hlsl_intrinsics(program, report.target)
@@ -44,7 +46,7 @@ def run(program, report, entry_point=None) -> None:
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
     split_union_word_views(program, report.target)
-    lower_device_struct_references(program, report.target)
+    lower_device_references(program, report.target)
     place_threadgroup_memory(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
