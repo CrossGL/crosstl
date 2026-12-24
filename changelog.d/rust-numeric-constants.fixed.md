@@ -1,0 +1,1 @@
+Rust input now translates the constants of `f32` (`f32::MAX`, `f32::NAN`, `core::f32::consts::PI` and the others), also when they are imported, and `MAX`, `MIN`, `INFINITY`, `NEG_INFINITY` and `NAN` of glam's vectors. They kept their Rust spelling. `x / f32::INFINITY` gave infinity instead of zero, and `i32::MIN` became a 64-bit value.

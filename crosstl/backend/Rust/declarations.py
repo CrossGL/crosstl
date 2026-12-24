@@ -87,6 +87,8 @@ class RustDeclarationMixin:
             return
 
         alias = getattr(use_stmt, "alias", None)
+        if path:
+            self.import_float_constants(path, alias)
         if not alias or not path or "*" in path or "{" in path:
             return
 
@@ -103,6 +105,8 @@ class RustDeclarationMixin:
         for item in items:
             alias = item.get("alias")
             item_path = item.get("path")
+            if item_path:
+                self.import_float_constants(f"{base_path}::{item_path}", alias)
             if not alias or not item_path or "*" in item_path or "{" in item_path:
                 continue
 
@@ -526,6 +530,7 @@ class RustDeclarationMixin:
 
     def generate_const_statement(self, node, indent):
         indent_str = "    " * indent
+        self.declare_local_constant(node.name)
         declarator = self.format_typed_declarator(node.vtype, node.name)
         value = self.generate_expression(node.value)
         return f"{indent_str}const {declarator} = {value};\n"

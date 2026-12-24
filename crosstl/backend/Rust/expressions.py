@@ -324,6 +324,9 @@ class RustExpressionMixin:
             scalar_constant = self.format_scalar_associated_constant(value)
             if scalar_constant is not None:
                 return scalar_constant
+            float_constant = self.format_float_constant(value)
+            if float_constant is not None:
+                return float_constant
             vector_constant = self.format_vector_associated_constant(value)
             if vector_constant is not None:
                 return vector_constant

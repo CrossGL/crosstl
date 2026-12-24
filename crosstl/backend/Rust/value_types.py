@@ -369,6 +369,8 @@ class RustValueTypeMixin:
             literal_type = self.infer_numeric_literal_type(expression)
             if literal_type is not None:
                 return literal_type
+            if self.format_float_constant(expression) is not None:
+                return "f32"
             path_type = self.infer_path_value_type(expression)
             if path_type is not None:
                 return path_type

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from ..import_refusals import ImportRefusalMixin, RustImportRefused
 from .calls import RustCallMixin
 from .closures import RustClosureMixin
+from .constants import RustFloatConstantMixin
 from .control_flow import RustControlFlowMixin
 from .declarations import RustDeclarationMixin
 from .default_values import RustDefaultValueMixin
@@ -58,6 +59,7 @@ class RustToCrossGLConverter(
     RustExpressionResultMixin,
     RustTryOperatorMixin,
     RustExactMethodMixin,
+    RustFloatConstantMixin,
     RustGlamApiMixin,
     RustGlamLibraryMixin,
     RustReferenceLocalMixin,
@@ -288,10 +290,12 @@ class RustToCrossGLConverter(
         "i16::MAX": "32767",
         "i16::MIN": "(-32768)",
         "i32::MAX": "2147483647",
-        "i32::MIN": "(-2147483648)",
-        "f32::EPSILON": "1.1920929e-7",
-        "f32::INFINITY": "1.0 / 0.0",
-        "f32::NEG_INFINITY": "-1.0 / 0.0",
+        # 2147483648 is no int, so -2147483648 would be a 64-bit value.
+        "i32::MIN": "(-2147483647 - 1)",
+        "usize::MAX": "4294967295u",
+        "usize::MIN": "0u",
+        "isize::MAX": "2147483647",
+        "isize::MIN": "(-2147483647 - 1)",
     }
     VECTOR_AXIS_CONSTANT_INDICES = {"X": 0, "Y": 1, "Z": 2, "W": 3}
 
@@ -443,6 +447,7 @@ class RustToCrossGLConverter(
         self.local_callable_scopes = []
         self.entry_program_constants = {}
         self.reset_entry_resource_declarations()
+        self.reset_float_constants(ast)
         self.reset_glam_library()
         code = "shader main {\n"
 

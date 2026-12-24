@@ -1121,6 +1121,13 @@ class RustCallMixin:
                 return None
             return [negative_one] * count
 
+        if constant_name in {"INFINITY", "MAX", "MIN", "NAN", "NEG_INFINITY"}:
+            scalar = {"vec": "f32", "ivec": "i32", "uvec": "u32"}.get(mapped_type[:-1])
+            limit = f"{scalar}::{constant_name}"
+            value = self.format_float_constant(limit)
+            value = value or self.format_scalar_associated_constant(limit)
+            return None if value is None else [value] * count
+
         axis_constant_name = constant_name
         axis_value = one
         if constant_name.startswith("NEG_"):
