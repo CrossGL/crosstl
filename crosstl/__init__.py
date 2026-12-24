@@ -3,6 +3,7 @@
 from importlib import import_module
 
 __all__ = [
+    "check",
     "translate",
     "translate_with_metadata",
     "translate_entries",
@@ -34,7 +35,12 @@ def __getattr__(name):
         from ._crosstl import translate
 
         return translate
-    if name in {"translate_with_metadata", "translate_entries", "TranslationResult"}:
+    if name in {
+        "check",
+        "translate_with_metadata",
+        "translate_entries",
+        "TranslationResult",
+    }:
         from . import _crosstl
 
         return getattr(_crosstl, name)

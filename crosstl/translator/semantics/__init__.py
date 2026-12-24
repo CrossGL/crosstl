@@ -50,7 +50,11 @@ from .hlsl_ray_payloads import HlslRayPayloadUnsupportedError
 from .hlsl_stage_interfaces import HlslStageInterfaceUnsupportedError
 from .hlsl_tess_factors import TessFactorUnsupportedError
 from .implicit_lod import ImplicitLodStageUnsupportedError
-from .initializer_shapes import InitializerShapeMismatchError
+from .initializer_shapes import (
+    ArgumentCountError,
+    InitializerShapeMismatchError,
+    ValueShapeMismatchError,
+)
 from .integer_math import IntegerMathError
 from .interface_block_instances import InterfaceBlockInstanceUnsupportedError
 from .intersection_results import IntersectionResultUnsupportedError
@@ -173,7 +177,9 @@ __all__ = [
     "HlslRayPayloadUnsupportedError",
     "HlslStageInterfaceUnsupportedError",
     "ImplicitLodStageUnsupportedError",
+    "ArgumentCountError",
     "InitializerShapeMismatchError",
+    "ValueShapeMismatchError",
     "IntegerMathError",
     "InterfaceBlockInstanceUnsupportedError",
     "IntersectionResultUnsupportedError",

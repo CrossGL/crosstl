@@ -1,0 +1,1 @@
+`crosstl.check(source)` checks a CrossGL program without generating code. The checks, which run before every translation too, now also refuse a vector where a scalar is declared (`float f = vec3(1.0);`), an assigned, returned or passed value of the wrong shape or structure, and a call with the wrong number of arguments, instead of leaving the error to the target's compiler.

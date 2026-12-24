@@ -235,7 +235,9 @@ def test_vector_initializers_without_a_value_are_refused(tmp_path):
         "shader S { const vec2 V = vec2(1.0, 2.0); const bool E = V == V;"
         " compute { void main() {} } }"
     )
-    with pytest.raises(ValueError, match="E has an initializer that is not a constant"):
+    with pytest.raises(
+        ValueError, match="'E' has type 'bool' but its initializer has type 'bvec2'"
+    ):
         _raw_spirv(tmp_path, program)
 
 

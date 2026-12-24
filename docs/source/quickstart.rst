@@ -107,6 +107,14 @@ Then generate the targets you need:
    crosstl saxpy.cgl -o saxpy.metal
    python -m crosstl translate saxpy.cgl --backend directx --output -
 
+``crosstl.check`` takes CrossGL source text and raises the diagnostic for its first
+syntax error, undeclared name, value of the wrong shape or call with the wrong number of
+arguments, without generating code:
+
+.. code-block:: python
+
+   crosstl.check(open("saxpy.cgl", encoding="utf-8").read())
+
 Porting a repository
 --------------------
 

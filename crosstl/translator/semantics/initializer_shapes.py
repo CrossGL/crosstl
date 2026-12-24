@@ -1,4 +1,5 @@
-"""Declarations whose initializer is a vector or matrix of a different shape.
+"""Declarations, assignments, arguments and return values of a different shape, and calls with too many or too few
+arguments.
 
 CrossGL follows GLSL here: a declaration's initializer has the declared type, or converts to it implicitly, and
 GLSL 4.60 section 4.1.10 converts only between component types of the same shape. ``vec4 m = a;`` with ``vec3 a``
@@ -8,9 +9,16 @@ generators copied the declaration, which their own compilers reject.
 
 :func:`refuse_initializer_shape_mismatches` refuses such a declaration in a CrossGL program with
 :class:`InitializerShapeMismatchError`, which names the variable, its type and the initializer's type. Only a
-vector or matrix initializer of another vector or matrix shape is refused. A scalar initializer (``vec4 v = 1.0;``)
+vector or matrix initializer of another vector or matrix shape, a vector or matrix for a scalar (``float f =
+vec3(1.0);``) and a structure for or from another type are refused. A scalar initializer (``vec4 v = 1.0;``)
 is a separate question and is left alone, as is an initializer whose type the pass cannot tell. Programs imported
 from other languages are left alone too: HLSL truncates a wider vector implicitly, and the importers carry that.
+
+The value of an assignment, a returned value and an argument of a call to a function of the program have the same
+rule, refused with :class:`ValueShapeMismatchError`, and such a call has one argument for each parameter without a
+default value, refused with :class:`ArgumentCountError`. A program whose ``cgl_rules`` pragma says that it was
+imported from another language is only checked for the declarations of vectors and matrices: HLSL also truncates the
+value a function returns or takes.
 
 Declarations are checked in function bodies, at module scope (constants and global variables) and at stage
 scope. An initializer that is matrix arithmetic has the shape GLSL 4.60 section 5.10 gives it: ``matCxR * vecC``
@@ -35,12 +43,25 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..matrix_shape import crossgl_matrix_shape, crossgl_matrix_spelling
+from .builtin_function_names import BUILTIN_FUNCTION_NAMES
 from .dxr_ray_interfaces import defined_function_names
-from .hub_types import HubType, call_name, type_from_name, type_from_node
+from .hub_types import (
+    HubType,
+    call_name,
+    iter_functions,
+    iter_structs,
+    type_from_name,
+    type_from_node,
+)
 from .rewrite import child_slots, get_child
-from .scoped_walk import ScopedWalker, program_stages
+from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
-__all__ = ["InitializerShapeMismatchError", "refuse_initializer_shape_mismatches"]
+__all__ = [
+    "ArgumentCountError",
+    "InitializerShapeMismatchError",
+    "ValueShapeMismatchError",
+    "refuse_initializer_shape_mismatches",
+]
 
 # Source languages whose declarations are CrossGL's own.
 _CROSSGL_SOURCES = frozenset({"cgl", "crossgl"})
@@ -54,6 +75,14 @@ _DXR_TRANSFORMS = {
     "WorldToObject4x3": (3, 4),
 }
 _VECTOR_PREFIXES = {"i": "ivec", "u": "uvec", "b": "bvec"}
+_SCALAR_SPELLINGS = {
+    ("f", 16): "half",
+    ("f", 32): "float",
+    ("f", 64): "double",
+    ("i", 32): "int",
+    ("u", 32): "uint",
+    ("b", 1): "bool",
+}
 _FLOAT_VECTOR_PREFIXES = {16: "f16vec", 32: "vec", 64: "dvec"}
 
 
@@ -71,24 +100,77 @@ class InitializerShapeMismatchError(TranslationDiagnostic):
         self.initializer_type = initializer
         super().__init__(
             f"declaration of '{name}' has type '{declared}' but its initializer has type '{initializer}'; "
-            "a vector or matrix initializer must have the declared shape",
+            "the initializer must have the declared shape",
             target=target,
         )
 
 
-def refuse_initializer_shape_mismatches(program, source, target) -> None:
-    """Raise :class:`InitializerShapeMismatchError` for the first mismatched declaration of a CrossGL program."""
+class ValueShapeMismatchError(TranslationDiagnostic):
+    """An assigned, returned or passed value has another shape than its destination."""
+
+    # Invalid CrossGL whatever the target, as above.
+    code = CODE_PREFIX + "value-shape-mismatch"
+
+    def __init__(self, target, place, expected, value, *, source_location=None):
+        self.source_location = source_location
+        self.missing_capabilities = ()
+        self.expected_type = expected
+        self.value_type = value
+        super().__init__(
+            f"{place} has type '{expected}' but its value has type '{value}'",
+            target=target,
+        )
+
+
+class ArgumentCountError(TranslationDiagnostic):
+    """A call to a function of the program has too many or too few arguments."""
+
+    code = CODE_PREFIX + "argument-count-mismatch"
+
+    def __init__(self, target, name, count, expected, *, source_location=None):
+        self.source_location = source_location
+        self.missing_capabilities = ()
+        self.function_name = name
+        super().__init__(
+            f"call to '{name}' has {count} argument{'' if count == 1 else 's'}, but the function takes {expected}",
+            target=target,
+        )
+
+
+def refuse_initializer_shape_mismatches(
+    program, source, target, *, imported=False
+) -> None:
+    """Raise for the first value of a CrossGL program whose shape its destination does not have.
+
+    ``imported`` says that the program was imported from another language and written as CrossGL.
+    """
     if not isinstance(program, A.ShaderNode):
         return
     if str(source or "").lower() not in _CROSSGL_SOURCES:
         return
-    _ShapeWalker(program, target).run_program()
+    _ShapeWalker(program, target, imported).run_program()
 
 
 class _ShapeWalker(ScopedWalker):
-    def __init__(self, program, target):
+    def __init__(self, program, target, imported):
         super().__init__(program)
         self.target = target
+        self.imported = imported
+        self.structs = {
+            struct.name
+            for struct in iter_structs(program)
+            if isinstance(struct, A.StructNode) and not struct.generic_params
+        }
+        # Per name, the functions a call may reach; ``None`` where one of them is generic.
+        self.callees = {}
+        for function in iter_functions(program):
+            known = self.callees.setdefault(function.name, [])
+            if getattr(function, "generic_params", None):
+                self.callees[function.name] = None
+            elif known is not None:
+                known.append(function)
+        self.return_type = None
+        self.function_name = None
         self.defined = defined_function_names(program)
 
     def run_program(self):
@@ -116,34 +198,119 @@ class _ShapeWalker(ScopedWalker):
         if isinstance(node, A.VariableNode) and node.initial_value is not None:
             self.check_declaration(node, node.var_type, node.initial_value)
 
+    def run(self, function, stage):
+        self.return_type, self.function_name = function.return_type, function.name
+        super().run(function, stage)
+
     def visit(self, node):
-        return
+        if self.imported:
+            return
+        if isinstance(node, A.LambdaNode):
+            return
+        if isinstance(node, A.AssignmentNode) and node.operator == "=":
+            self.check_value(
+                node,
+                f"assignment to '{_spelling(node.target)}'",
+                self.value_shape(node.target),
+                node.value,
+            )
+        elif isinstance(node, A.ReturnNode) and node.value is not None:
+            self.check_value(
+                node,
+                f"the result of '{self.function_name}'",
+                self.type_shape(self.return_type),
+                node.value,
+            )
+        elif isinstance(node, A.FunctionCallNode):
+            self.check_call(node)
+
+    def check_call(self, node):
+        name = call_name(node)
+        callees = self.callees.get(name)
+        if not callees or self.scope.is_declared(name) or name in self.structs:
+            return
+        if name in BUILTIN_FUNCTION_NAMES:
+            # The program overloads a built-in function, which takes the calls that the program's own cannot.
+            return
+        count = len(node.arguments)
+        parameters = [callee.parameters or [] for callee in callees]
+        fitting = [p for p in parameters if _required(p) <= count <= len(p)]
+        if not fitting:
+            expected = sorted({f"{_count_range(p)}" for p in parameters})
+            raise ArgumentCountError(
+                self.target,
+                name,
+                count,
+                " or ".join(expected),
+                source_location=getattr(node, "source_location", None),
+            )
+        if len(callees) > 1:
+            return
+        for position, (parameter, argument) in enumerate(
+            zip(fitting[0], node.arguments), 1
+        ):
+            self.check_value(
+                node,
+                f"argument {position} of '{name}'",
+                self.type_shape(parameter_type(parameter)),
+                argument,
+            )
+
+    def check_value(self, node, place, expected, value):
+        found = self.mismatch(expected, value)
+        if found is not None:
+            raise ValueShapeMismatchError(
+                self.target,
+                place,
+                expected[-1],
+                found[-1],
+                source_location=getattr(node, "source_location", None),
+            )
 
     def check_declaration(self, node, declared_type, initial_value):
-        declared = _type_shape(declared_type)
-        if declared is None or declared[0] == "scalar":
-            return
-        initializer = self.value_shape(initial_value)
-        if initializer is None or initializer[0] == "scalar":
-            return
-        if declared[:-1] == initializer[:-1]:
-            return
-        raise InitializerShapeMismatchError(
-            self.target,
-            node.name,
-            declared[-1],
-            initializer[-1],
-            source_location=getattr(node, "source_location", None),
-        )
+        declared = self.type_shape(declared_type)
+        initializer = self.mismatch(declared, initial_value)
+        if initializer is not None:
+            raise InitializerShapeMismatchError(
+                self.target,
+                node.name,
+                declared[-1],
+                initializer[-1],
+                source_location=getattr(node, "source_location", None),
+            )
+
+    def mismatch(self, expected, value):
+        """The shape of ``value`` when a destination of the shape ``expected`` cannot take it, or ``None``."""
+        if expected is None:
+            return None
+        found = self.value_shape(value)
+        if found is None or expected[:-1] == found[:-1]:
+            return None
+        if "struct" in (expected[0], found[0]):
+            return None if self.imported else found
+        if found[0] == "scalar" or (expected[0] == "scalar" and self.imported):
+            return None
+        return found
+
+    def type_shape(self, type_node):
+        """:func:`_type_shape`, and ``("struct", name, name)`` for a structure of the program."""
+        name = getattr(type_node, "name", type_node)
+        if (
+            isinstance(name, str)
+            and name in self.structs
+            and not getattr(type_node, "generic_args", None)
+        ):
+            return ("struct", name, name)
+        return _type_shape(type_node)
 
     def value_shape(self, expr):
         """``("vector", lanes, spelling)``, ``("matrix", columns, rows, spelling)``, ``("scalar", ...)`` or None."""
         if isinstance(expr, (A.IdentifierNode, A.MemberAccessNode)):
             declared = self.scope.node_type(expr)
             if declared is not None:
-                return _type_shape(declared)
+                return self.type_shape(declared)
         if isinstance(expr, A.ConstructorNode):
-            return _type_shape(expr.constructor_type)
+            return self.type_shape(expr.constructor_type)
         if isinstance(expr, A.CastNode):
             return _type_shape(expr.target_type)
         if isinstance(expr, A.FunctionCallNode):
@@ -157,7 +324,7 @@ class _ShapeWalker(ScopedWalker):
                 return _matrix_shape("float", *transform)
             if name in self.scope.functions:
                 returned = self.scope.functions[name]
-                return _type_shape(returned) if returned is not None else None
+                return self.type_shape(returned) if returned is not None else None
             matrix = crossgl_matrix_shape(name)
             if matrix is not None:
                 return _matrix_shape(*matrix)
@@ -231,6 +398,28 @@ class _ShapeWalker(ScopedWalker):
         return ("vector", right[1], _vector_spelling_like(right, right[1]))
 
 
+def _required(parameters):
+    """How many of ``parameters`` have no default value."""
+    return sum(
+        getattr(parameter, "default_value", None) is None for parameter in parameters
+    )
+
+
+def _count_range(parameters):
+    required = _required(parameters)
+    total = len(parameters)
+    return str(total) if required == total else f"{required} to {total}"
+
+
+def _spelling(expr):
+    """A store target in CrossGL, for a message."""
+    if isinstance(expr, A.MemberAccessNode):
+        return f"{_spelling(expr.object_expr)}.{expr.member}"
+    if isinstance(expr, A.ArrayAccessNode):
+        return f"{_spelling(expr.array_expr)}[...]"
+    return str(getattr(expr, "name", "a value"))
+
+
 def _is_matrix(shape):
     return shape is not None and shape[0] == "matrix"
 
@@ -279,7 +468,7 @@ def _hub_shape(hub: HubType | None):
     if hub is None:
         return None
     if hub.lanes == 1:
-        return ("scalar", 1, "scalar")
+        return ("scalar", 1, _SCALAR_SPELLINGS.get((hub.kind, hub.bits), "scalar"))
     if hub.kind == "f":
         prefix = _FLOAT_VECTOR_PREFIXES.get(hub.bits, "vec")
     else:

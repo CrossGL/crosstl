@@ -36,6 +36,9 @@ from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
 )
+from .translator.semantics.declared_identifiers import (
+    refuse_recorded_undeclared_identifier,
+)
 from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
@@ -510,6 +513,21 @@ def translate_entries(
             code, target.normalized_backend, format_output, None
         )
     return artifacts
+
+
+def check(source: str) -> None:
+    """Parse the CrossGL program ``source`` and check its names, types and calls, without generating code.
+
+    Raises the diagnostic that :func:`translate` raises for the first fault that makes the program wrong for every
+    target: a syntax error, an undeclared name, a value of the wrong shape, a call with the wrong number of
+    arguments. A program that passes can still use a feature that some target does not have.
+    """
+    if not isinstance(source, str):
+        raise TypeError(f"CrossGL source must be a string, got {type(source)}")
+    register_default_sources()
+    program = SOURCE_REGISTRY.get("cgl").parse(source)
+    apply_rule_carrying(program, "cgl", "")
+    refuse_recorded_undeclared_identifier(program)
 
 
 def _generate_target_code(codegen, ast, entry_point, backend=None, program=None):

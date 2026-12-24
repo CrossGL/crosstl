@@ -32,7 +32,12 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)
-    refuse_initializer_shape_mismatches(program, report.source, report.target)
+    refuse_initializer_shape_mismatches(
+        program,
+        report.source,
+        report.target,
+        imported=bool(report.declared_families),
+    )
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
     lower_metal_math_spellings(program, report.target)

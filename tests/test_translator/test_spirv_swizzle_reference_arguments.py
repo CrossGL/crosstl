@@ -25,6 +25,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.SPIRV_codegen import UnsupportedSPIRVFeatureError
+from crosstl.translator.semantics import ValueShapeMismatchError
 from tests.spirv_friendly_names import translate_spirv
 
 FORMS = """
@@ -289,16 +290,26 @@ def test_buffer_swizzle_argument_touches_only_its_components(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("call", "feature"),
+    ("call", "error", "message"),
     [
-        ("bump(v.xx, 1);", "duplicate-swizzle-reference-argument"),
-        ("bump(v.xyz, 1);", "incompatible-reference-argument"),
+        (
+            "bump(v.xx, 1);",
+            UnsupportedSPIRVFeatureError,
+            "duplicate-swizzle-reference-argument",
+        ),
+        (
+            "bump(v.xyz, 1);",
+            ValueShapeMismatchError,
+            "argument 1 of 'bump' has type 'ivec2' but its value has type 'ivec3'",
+        ),
     ],
 )
-def test_swizzle_arguments_that_are_not_lvalues_are_refused(tmp_path, call, feature):
-    with pytest.raises(UnsupportedSPIRVFeatureError) as raised:
+def test_swizzle_arguments_that_are_not_lvalues_are_refused(
+    tmp_path, call, error, message
+):
+    with pytest.raises(error) as raised:
         _translate(tmp_path, _shader(call), "refused.cgl")
-    assert raised.value.feature == feature
+    assert message in f"{getattr(raised.value, 'feature', '')} {raised.value}"
 
 
 def test_reference_argument_subscripts_are_evaluated_once(tmp_path):
