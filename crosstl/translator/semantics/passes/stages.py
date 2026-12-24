@@ -16,6 +16,7 @@ from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..fragment_colour_outputs import name_fragment_colour_outputs
+from ..fragment_positions import widen_fragment_positions
 from ..fragment_rate_barycentrics import (
     lower_shading_rate_flags,
     refuse_mixed_metal_barycentrics,
@@ -47,6 +48,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     flatten_nested_stage_interfaces(program, report.target)
+    widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
     declare_builtin_outputs(program, report.target)
