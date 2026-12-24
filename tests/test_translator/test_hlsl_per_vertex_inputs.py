@@ -92,6 +92,19 @@ def test_per_vertex_entry_parameters(tmp_path):
     body = "return vec4(colour[1] * weight[0], 1.0);"
     code = translate(tmp_path, PARAMETER % body, "cgl")
     assert "GetAttributeAtVertex(colour, 1) * GetAttributeAtVertex(weight, 0)" in code
+    body = "return vec4(colour[2] * gl_BaryCoordEXT.x, 1.0);"
+    code = translate(tmp_path, PARAMETER % body, "cgl")
+    assert re.search(r"colour, 2\) \* [\w.]+\), 1\.0\)", code), code
     whole = "vec3 copy[3] = colour; return vec4(copy[1], weight[0]);"
     with pytest.raises(PerVertexInputUnsupportedError, match="'colour'"):
         translate(tmp_path, PARAMETER % whole, "cgl")
+
+
+def test_an_evaluated_input_keeps_its_width(tmp_path):
+    source = """float4 PSMain(float3 c : C, uint i : SV_SampleIndex) : SV_Target {
+        return float4(EvaluateAttributeAtSample(c, i) * 2.0, 1.0);
+    }"""
+    path = tmp_path / "evaluated.hlsl"
+    path.write_text(source, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="directx", format_output=False)
+    assert "float4((EvaluateAttributeAtSample(c, i) * 2.0), 1.0)" in code
