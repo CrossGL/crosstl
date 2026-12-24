@@ -604,7 +604,11 @@ class _Evaluator:
             if node.name in ("true", "false"):
                 return BOOL
             slot = self.frame.find(node.name) if self.frame is not None else None
-            return slot[0] if slot is not None else self._constant(node.name).type
+            if slot is None:
+                return self._constant(node.name).type
+            if slot[0] is None:
+                raise _Unresolved(f"{node.name} is not a compile-time value")
+            return slot[0]
         if isinstance(node, A.BinaryOpNode):
             operator = str(node.operator)
             if operator in _COMPARISONS or operator in ("&&", "||"):

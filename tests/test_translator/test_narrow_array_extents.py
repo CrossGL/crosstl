@@ -70,3 +70,20 @@ def test_a_run_time_local_does_not_size_an_array(tmp_path):
     )
     with pytest.raises(Exception, match="extent"):
         crosstl.translate(str(path), "vulkan", format_output=False)
+
+
+@pytest.mark.parametrize("target", ["wgsl", "opengl", "directx"])
+def test_a_constant_picks_between_run_time_values(tmp_path, target):
+    path = tmp_path / "in.cgl"
+    path.write_text(
+        """shader M { compute { buffer int* o; void main() {
+            int x = int(gl_GlobalInvocationID.x);
+            const int y = true ? x + 1 : 2;
+            const int N = 3;
+            int a[N];
+            a[0] = y;
+            o[x] = a[0];
+        } } }""",
+        encoding="utf-8",
+    )
+    assert "3" in crosstl.translate(str(path), target, format_output=False)
