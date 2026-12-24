@@ -406,6 +406,8 @@ class HLSLParser:
         self.matrix_pack_orientation = None
         # ``(scope, kind, target)`` for each file- or namespace-scope ``using`` directive (see .namespaces).
         self.hlsl_using_directives = []
+        # The ``using`` directives in the body of the function being parsed.
+        self.function_using_directives = []
 
     def parse(self):
         structs = []
@@ -2249,6 +2251,7 @@ class HLSLParser:
             body = []
             is_prototype = True
         else:
+            self.function_using_directives = []
             body = self.parse_block()
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
@@ -2280,6 +2283,8 @@ class HLSLParser:
             array_sizes=return_array_sizes,
         )
         function.is_prototype = is_prototype
+        function.using_directives = self.function_using_directives
+        self.function_using_directives = []
         function.template_parameters = template_parameters
         return function
 
@@ -2807,7 +2812,12 @@ class HLSLParser:
         if self.current_token_is_keyword("USING", "using"):
             # A block-scope alias is a statement: it names a type from here to
             # the end of the block.
-            return self.parse_using_directive()
+            directives = self.hlsl_using_directives
+            self.hlsl_using_directives = self.function_using_directives
+            try:
+                return self.parse_using_directive(record=True)
+            finally:
+                self.hlsl_using_directives = directives
 
         if self.current_token[0] == "TYPEDEF":
             return self.parse_typedef()
