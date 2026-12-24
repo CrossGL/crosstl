@@ -54,6 +54,7 @@ from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
+from .parenthesized_receivers import unwrap_parenthesized_receivers
 from .pending_receiver_structs import (
     deferred_receiver_structs,
     final_member_lowering,
@@ -429,6 +430,7 @@ class MetalPreprocessor(
         # function templates; equivalent parenthesized arguments share the
         # original concrete specialization through normalized keys.  A layer
         # struct that still declares members is lowered by a retry.
+        processed = unwrap_parenthesized_receivers(processed)
         processed = lower_members_with_late_specializations(
             self,
             processed,

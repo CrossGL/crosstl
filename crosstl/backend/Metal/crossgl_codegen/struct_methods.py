@@ -2,7 +2,7 @@
 
 import re
 
-from ..MetalAst import FunctionNode
+from ..MetalAst import FunctionCallNode, FunctionNode, UnaryOpNode
 from .support import (
     MetalOutOfLineCallOperatorLoweringError,
     MetalStructMethodCallResolutionError,
@@ -693,3 +693,67 @@ class MetalStructMethodMixin:
         )
         function_name = self.sanitize_identifier(self.function_output_name(selected))
         return f"{function_name}({', '.join(arguments)})"
+
+    def generate_value_receiver_method_call(self, expression, is_main=False):
+        """Render a struct method called on a computed object, as in ``make(x).weight()``.
+
+        Import lowers a method to a free function with the object as its first argument and rewrites the calls whose
+        receiver starts with a name. The remaining receivers are values such as a call result. ``None`` when the
+        receiver is not a struct of the program.
+        """
+        receiver_value = expression.object
+        through_pointer = getattr(expression, "is_pointer", False)
+        if through_pointer:
+            receiver_value = UnaryOpNode("*", receiver_value)
+        owner = self.expression_metal_type(receiver_value)
+        owner = self.normalized_metal_type(self.resolve_type_alias(owner))
+        if not owner or owner not in self.struct_declarations:
+            return None
+        method_name = str(expression.method)
+        candidates = [
+            candidate
+            for candidate in self.user_function_overloads_by_name.get(
+                f"{owner}__{method_name}", []
+            )
+            if (context := self.lowered_struct_method_context(candidate)) is not None
+            and context["owner"] == owner
+            and len(candidate.params) == 1 + len(expression.args)
+        ]
+        contracts = {
+            tuple(self.lowered_method_parameter_contract(p) for p in candidate.params)
+            for candidate in candidates
+        }
+        if len(contracts) != 1:
+            reason = (
+                "several overloads take this number of arguments"
+                if contracts
+                else "no lowered method takes this receiver and number of arguments"
+            )
+        else:
+            receiver = candidates[0].params[0]
+            qualifiers = self.effective_declaration_qualifiers(receiver)
+            if through_pointer or (
+                self.readonly_parameter(receiver, qualifiers)
+                and not {"device", "constant", "threadgroup"} & set(qualifiers)
+            ):
+                return self.generate_expression(
+                    FunctionCallNode(
+                        candidates[0].name, [receiver_value, *expression.args]
+                    ),
+                    is_main,
+                )
+            reason = "a value can only be the receiver of a const thread method"
+        raise MetalStructMethodCallResolutionError(
+            owner,
+            method_name,
+            tuple(
+                self.expression_mapped_type(argument) or "<unknown>"
+                for argument in expression.args
+            ),
+            tuple(
+                self.lowered_method_candidate_signature(candidate, 0)
+                for candidate in candidates
+            ),
+            reason,
+            getattr(expression, "source_location", None),
+        )
