@@ -683,6 +683,8 @@ class _Sequencer:
 
     def value(self, argument):
         source_type = self.source_type(argument)
+        if source_type is None and isinstance(argument, FunctionCallNode):
+            source_type = _builtin_result_type(_callee_name(argument))
         name = self.temporary(source_type) if source_type is not None else None
         if name is None:
             return None

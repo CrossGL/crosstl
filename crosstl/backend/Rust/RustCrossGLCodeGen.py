@@ -15,6 +15,7 @@ from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
 from .glam_api import RustGlamApiMixin
+from .glam_library import RustGlamLibraryMixin
 from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
@@ -57,6 +58,7 @@ class RustToCrossGLConverter(
     RustTryOperatorMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
+    RustGlamLibraryMixin,
     RustReferenceLocalMixin,
     RustCallMixin,
     RustControlFlowMixin,
@@ -353,6 +355,7 @@ class RustToCrossGLConverter(
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
         self.local_callable_scopes = []
+        self.reset_glam_library()
 
     def get_indent(self):
         return "    " * self.indentation
@@ -437,6 +440,7 @@ class RustToCrossGLConverter(
         self.local_callable_scopes = []
         self.entry_program_constants = {}
         self.reset_entry_resource_declarations()
+        self.reset_glam_library()
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -502,6 +506,7 @@ class RustToCrossGLConverter(
                 code += f"    // Associated constants for {impl_block.struct_name}\n"
                 code += consts_code
 
+        functions_start = len(code)
         for func in ast.functions:
             shader_type = self.get_shader_type_from_attributes(func.attributes)
             if shader_type:
@@ -525,7 +530,8 @@ class RustToCrossGLConverter(
 
         code += self.generate_option_unwrap_or_helpers(indent=1)
         code += "}\n"
-        return code
+        library = self.generate_glam_library(indent=1)
+        return code[:functions_start] + library + code[functions_start:]
 
     def collect_user_function_names(self, ast):
         names = {getattr(func, "name", None) for func in getattr(ast, "functions", [])}

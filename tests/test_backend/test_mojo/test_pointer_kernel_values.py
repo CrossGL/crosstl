@@ -128,6 +128,6 @@ def test_a_method_of_a_local_structure_is_refused(tmp_path):
 
 
 def test_a_parameterized_call_is_refused(tmp_path):
-    body = "    outp[i] = fin[i].cast[DType.float16]().cast[DType.float32]()\n"
+    body = "    outp[i] = fin[i].interleave[DType.float16]()\n"
     with pytest.raises(MojoImportRefused, match="parameterized Mojo call"):
         _import(tmp_path, body)

@@ -39,6 +39,7 @@ from .match_utils import (
     infer_match_expression_result_type,
     is_switch_lowerable_match,
 )
+from .slang_bound_uniforms import constant_buffer_structure
 from .slang_switch_cases import slang_case_needs_scope
 
 
@@ -619,6 +620,7 @@ class SlangControlFlowMixin:
         return (
             self.pointer_pointee_type_name(vtype)
             or self.reference_referent_type_name(vtype)
+            or constant_buffer_structure(vtype)
             or vtype
         )
 
