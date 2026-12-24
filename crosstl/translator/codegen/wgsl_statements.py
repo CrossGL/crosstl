@@ -38,6 +38,7 @@ from .wgsl_integer_operands import (
     wgsl_shift_amount,
 )
 from .wgsl_loop_continuing import WGSLContinuingLoopNode
+from .wgsl_matrix_operators import wgsl_matrix_operator_call
 from .wgsl_must_use import wgsl_call_statement
 from .wgsl_pointer_locals import (
     generate_pointer_local,
@@ -357,7 +358,7 @@ class WGSLStatementMixin:
         return f"{pad}{self.generate_assignment(node)};"
 
     def generate_matrix_scalar_compound_assignment(self, node):
-        """``m = matCxR<T>(m[0] + s, ...)`` for ``m += s``, ``-=`` or ``/=``, else ``None``.
+        """``m = matCxR<T>(m[0] + s, ...)`` for ``m += s``, ``-=`` or ``/=``, and ``m /= n``, else ``None``.
 
         generate_assignment calls it after the target's write checks, so a statement
         and a for-loop update are lowered alike.
@@ -370,25 +371,35 @@ class WGSLStatementMixin:
         if matrix_shape is None:
             return None
         element, columns, rows = matrix_shape
-        if self.matrix_shape(self.expression_type(node.value)) is not None:
+        value_shape = self.matrix_shape(self.expression_type(node.value))
+        if value_shape is not None:
             # WGSL applies `+=` and `-=` to two matrices component by component,
             # but has no `/` on matrices at all.
-            if binary_operator == "/":
+            if binary_operator != "/":
+                return None
+            if value_shape != matrix_shape:
                 self.refuse_matrix_scalar_binary(node)
-            return None
-        if not self.is_matrix_scalar_operand(node.value, element):
-            # WGSL has no `/` on matrices, and a scalar of another type does not
-            # convert to the matrix element type.
-            if binary_operator == "/" or self.scalar_type_name(
-                self.expression_type(node.value)
-            ):
-                self.refuse_matrix_scalar_binary(node)
-            return None
+        else:
+            scalar = self.matrix_scalar_operand(node.value, element)
+            if scalar is None:
+                if binary_operator == "/" or self.scalar_type_name(
+                    self.expression_type(node.value)
+                ):
+                    self.refuse_matrix_scalar_binary(node)
+                return None
         self.require_repeatable_matrix_operands(
-            f"matrix-scalar {operator}", (node.target, node.value)
+            f"matrix-scalar {operator}", (node.target,)
         )
         target = self.generate_expression(node.target)
-        scalar = self.generate_expression(node.value)
+        if value_shape is not None:
+            divisor = self.generate_expression(node.value)
+            call = wgsl_matrix_operator_call(self, "/", matrix_shape, target, divisor)
+            return f"{target} = {call}"
+        if not self.is_repeatable_matrix_operand(node.value):
+            call = wgsl_matrix_operator_call(
+                self, binary_operator, matrix_shape, target, scalar, scalar="right"
+            )
+            return f"{target} = {call}"
         parts = [
             f"{self.matrix_column_expression(target, index)} {binary_operator} {scalar}"
             for index in range(columns)
@@ -490,11 +501,10 @@ class WGSLStatementMixin:
         element = target_shape[0]
         value_type = self.expression_type(node.value)
         if self.matrix_shape(value_type) is not None:
-            if operator == "/=":
-                # WGSL has no division on matrices, as for other targets.
+            if operator == "/=" and self.matrix_shape(value_type) != target_shape:
                 self.refuse_matrix_scalar_binary(node)
             if operator != "*=":
-                # WGSL applies `+=` and `-=` to two matrices component by
+                # `+=`, `-=` and `/=` apply to two matrices component by
                 # component, so the column-wise lowering stays correct.
                 return None
             value = self.generate_expression_for_target(node.value, target_type)
@@ -516,12 +526,12 @@ class WGSLStatementMixin:
             return "\n".join(lines)
         if self.scalar_type_name(value_type) is None:
             return None
-        if not self.is_matrix_scalar_operand(node.value, element):
+        scalar = self.matrix_scalar_operand(node.value, element)
+        if scalar is None:
             self.refuse_matrix_scalar_binary(node)
         # Apply the scalar to each column directly: WGSL has vector-scalar
         # forms of all four operators, and the value is evaluated once into
         # a scalar temporary instead of a matrix temporary.
-        scalar = self.generate_expression(node.value)
         temp_name = self.declare_synthetic_local_identifier(
             self.swizzle_base_name(access["member_name"])
         )
