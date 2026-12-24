@@ -222,6 +222,8 @@ class WGSLFunctionMixin:
         return parameter
 
     def stage_implicit_builtin_parameters(self, function, stage_name):
+        existing = self.existing_parameter_builtin_names(function)
+        self._entry_builtin_names = existing
         referenced = self.stage_direct_builtin_references(function)
         workgroup_size_references = self.direct_workgroup_size_references(function)
         if not referenced and not workgroup_size_references:
@@ -231,8 +233,6 @@ class WGSLFunctionMixin:
             raise WGSLRefusal(
                 "WGSL target does not support gl_WorkGroupSize outside compute stages"
             )
-
-        existing = self.existing_parameter_builtin_names(function)
 
         unsupported = sorted(
             original
@@ -354,11 +354,12 @@ class WGSLFunctionMixin:
         return referenced
 
     def existing_parameter_builtin_names(self, function):
-        builtin_names = set()
+        """The parameter that carries each built-in input ``function`` declares, by the built-in's WGSL name."""
+        builtin_names = {}
         for param in function.parameters:
             for attr in getattr(param, "attributes", []) or []:
                 key = self.semantic_key(str(getattr(attr, "name", attr)))
                 builtin = self.BUILTIN_SEMANTICS.get(key)
                 if builtin:
-                    builtin_names.add(builtin)
+                    builtin_names[builtin] = self.identifier_name(param.name)
         return builtin_names

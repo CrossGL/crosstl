@@ -3183,7 +3183,7 @@ def test_verify_runtime_test_manifest_reports_runtime_adapter_gap_as_unavailable
 def test_runtime_parity_native_factories_create_target_adapters():
     adapters = native_runtime_parity_adapters()
 
-    assert set(adapters) == {"directx", "opengl", "vulkan", "metal"}
+    assert set(adapters) == {"directx", "opengl", "vulkan", "metal", "wgsl"}
     assert adapters["metal"].target == "metal"
     assert adapters["metal"].runtime.name == "metal-compute-runtime"
     assert isinstance(adapters["directx"], DirectXRuntimeParityAdapter)
