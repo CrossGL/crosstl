@@ -8,7 +8,7 @@ take ``float`` (DXC converts a ``double`` operand to ``float``). Slang and Rust 
 but slangc and rust-gpu write the instruction or intrinsic of the same name. A CrossGL program that calls them on
 ``double`` values, as CUDA, HIP and OpenCL C programs do, therefore had no correct form on the OpenGL, Vulkan,
 DirectX, Slang and Rust targets: GLSL and HLSL output computed in binary32 or failed to compile, SPIR-V and Slang
-output was refused, and Rust output did not compile or gave undefined results.
+output was refused, and Rust output compiled to SPIR-V that spirv-val rejects.
 :func:`lower_binary64_math` rewrites each such call on those targets into a call of the binary64 helper
 (:mod:`.exp_log`, :mod:`.power`, :mod:`.trig`, :mod:`.inverse_trig`, :mod:`.hyperbolic`), which it adds to the
 program once, ahead of the program's functions, with the support functions it calls (:mod:`.bits`, :mod:`.roots`). A
