@@ -70,6 +70,9 @@ class ParserTypeDeclarationMixin:
                 self.append_parsed_nodes(members, member)
         finally:
             self.restore_generic_parameter_scope(previous_scope)
+        self.structure_members.setdefault(name, set()).update(
+            getattr(member, "name", None) for member in members
+        )
         mark_template_assertions(
             self.static_assertions[first_assertion:], name, generic_params
         )
