@@ -1412,7 +1412,7 @@ A Metal buffer argument has no size a shader can read. When a program reads one,
 through ``length()`` of a storage block's runtime array or ``GetDimensions`` of a
 structured buffer, the Metal output takes it from one more buffer:
 
-.. code-block:: metal
+.. code-block:: cpp
 
    // crosstl-buffer-sizes: {"resources":{"lightsSize":{"buffer":"lights","unit":"bytes"}},"schemaVersion":1}
    kernel void kernel_main(const device uchar* lights [[buffer(0)]],
