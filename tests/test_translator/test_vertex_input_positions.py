@@ -181,18 +181,9 @@ def test_hlsl_keeps_the_sv_position_input_element(tmp_path, source):
 
 
 @pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])
-def test_structure_that_is_also_an_output_reads_the_attribute(tmp_path, backend):
-    # The input is a vertex attribute and the output the position built-in, so the input takes a copy of V.
-    flat = _flat(_translate(tmp_path, SHARED_STRUCT, backend))
-    expected = {
-        "opengl": ["layout(location = 0) in vec4 pos;", "gl_Position = pos;"],
-        "metal": ["float4 pos [[position]];", "float4 pos [[attribute(0)]];"],
-        "wgsl": ["@builtin(position) pos: vec4<f32>", "@location(0) pos: vec4<f32>"],
-        "vulkan": ["BuiltIn Position", "Location 0"],
-        "slang": ["float4 pos : SV_Position;", "float4 pos : Position;"],
-    }
-    for text in expected[backend]:
-        assert text in flat, flat
+def test_structure_that_is_also_an_output_is_refused(tmp_path, backend):
+    with pytest.raises(VertexInputPositionUnsupportedError, match="Structure 'V'"):
+        _translate(tmp_path, SHARED_STRUCT, backend)
 
 
 @pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])

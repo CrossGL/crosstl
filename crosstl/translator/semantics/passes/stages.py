@@ -39,7 +39,7 @@ from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
-from ..nested_stage_structures import flatten_nested_stage_structures
+from ..nested_vertex_inputs import flatten_nested_vertex_inputs
 from ..object_pointers import resolve_object_pointers
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
@@ -66,8 +66,8 @@ def run(program, report, entry_point=None) -> None:
     require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
-    flatten_nested_stage_structures(program, report.target)
     name_fragment_colour_outputs(program, report.target)
+    flatten_nested_vertex_inputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     split_inout_stage_parameters(program, report.target)
