@@ -25,7 +25,7 @@ texture with sampler ``k``; the read becomes ``texture(t_s[i], P)``. The index s
 Vulkan require of a sampler index without ``NonUniformResourceIndex``, which OpenGL 4.0 and later accept for sampler
 arrays; the GLSL ES emitter selects the element with constant indices. A selection that reaches the texture through a
 helper's sampler parameter, or a texture array read with an unrelated sampler index, has no such form and is refused.
-Sources indexed through ``nonuniformEXT`` keep their separate Vulkan GLSL form, which the emitter preserves for
+A sampler array indexed through ``nonuniformEXT`` keeps its separate Vulkan GLSL form, which the emitter preserves for
 descriptor indexing.
 
 The returned records list every pair of each split texture, in the ``// crosstl-combined-samplers:`` artifact
@@ -65,6 +65,7 @@ COMBINED_SAMPLER_PAIRS = "combined_sampler_pairs"
 __all__ = [
     "COMBINED_SAMPLER_PAIRS",
     "canonicalize_separate_textures",
+    "combined_texture_type",
     "lower_combined_sampler_pairs",
     "with_combined_sampler_header",
 ]
@@ -79,6 +80,7 @@ _SEPARATE_TO_COMBINED = {
     "textureCubeArray": "samplerCubeArray",
     "texture2DMS": "sampler2DMS",
     "texture2DMSArray": "sampler2DMSArray",
+    "textureBuffer": "samplerBuffer",
 }
 _SEPARATE_TO_COMBINED.update(
     {
@@ -132,6 +134,14 @@ _FETCH = ("fetch",)
 _DYNAMIC = ("dynamic",)
 _PARALLEL = "elementwise"
 _SELECTED = "selected"
+
+
+def combined_texture_type(name):
+    """The combined type (``sampler2D``) of the separate texture type ``name`` (``texture2D``); others as they are."""
+    if name in _SEPARATE_TO_COMBINED:
+        return _SEPARATE_TO_COMBINED[name]
+    # Combined samplers, images and buffers have no separate form.
+    return name
 
 
 def _type_of(node):
@@ -434,15 +444,12 @@ class _Lowering:
         texture, _ = self.resolve(function, args[0])
         if texture is None or texture.kind != "texture":
             return
-        if _uses_nonuniform(args[0]):
-            texture.preserved = True
-            return
         sampler = (
             self.sampler_source(function, args[1], args[0], selectable=True)
             if len(args) > 1
             else None
         )
-        if sampler == "preserved":
+        if sampler == "preserved" or (sampler is None and _uses_nonuniform(args[0])):
             texture.preserved = True
             return
         if name in _FETCH_OPS:
@@ -582,7 +589,26 @@ class _Lowering:
     def shadow_capable(base):
         return base in _SHADOW_OF
 
-    def texture_retypes(self, depth_for_compares):
+    def read_as_plain(self, retypes):
+        """Spell the depth textures of ``retypes`` that a use without a comparison reads as colour textures.
+
+        A texture that is passed on has the type of the parameters it reaches, in both directions.
+        """
+        depth = {resource for resource, base in retypes.items() if base in _PLAIN_OF}
+        plain = {r for r in depth if not all(key[1] for key in r.keys)}
+        links = [(r, a) for r in retypes for a in r.arguments if a in retypes]
+        plain |= retypes.keys() - depth
+        changed = True
+        while changed:
+            changed = False
+            for pair in links:
+                if len(plain.intersection(pair)) == 1:
+                    plain.update(pair)
+                    changed = True
+        for resource in depth & plain:
+            retypes[resource] = _PLAIN_OF[retypes[resource]]
+
+    def texture_retypes(self, depth_for_compares, plain_for_reads=False):
         """``{resource: combined base type}`` for every texture whose spelling changes."""
         retypes = {}
         resources = self.texture_resources()
@@ -599,6 +625,8 @@ class _Lowering:
             ):
                 base = _SHADOW_OF[base]
             retypes[resource] = base
+        if plain_for_reads:
+            self.read_as_plain(retypes)
         if not depth_for_compares:
             return retypes
         depth = {}
@@ -642,7 +670,7 @@ class _Lowering:
             parameter.refused_mix = True
             self.refuse(
                 f"texture {self.resource_label(parameter)} receives both depth and colour textures; "
-                "Metal needs a copy of the function per texture type"
+                "one parameter type cannot take both, so the target needs a copy of the function per texture type"
             )
         return True in kinds
 
@@ -906,7 +934,9 @@ def lower_combined_sampler_pairs(ast, target):
     return lowered, lowering.records
 
 
-def canonicalize_separate_textures(ast, target=None, depth_for_compares=False):
+def canonicalize_separate_textures(
+    ast, target=None, depth_for_compares=False, plain_for_reads=False
+):
     """Return ``ast`` with separate texture types spelled as the combined CrossGL type of the same image.
 
     HLSL and MSL textures are separate objects whatever CrossGL spelling they come from: ``sampler2D`` with
@@ -917,7 +947,11 @@ def canonicalize_separate_textures(ast, target=None, depth_for_compares=False):
     ``depth_for_compares`` (MSL, whose ``sample_compare`` exists only on ``depth2d`` and friends) also declares a
     colour texture that any operation depth-compares as the depth texture, with its helper parameters; plain reads
     of it widen the scalar depth back to ``(d, 0, 0, 1)``. A helper parameter that receives both a depth and a colour
-    texture would need one copy per type and is refused under ``target``. The caller's AST is not mutated.
+    texture would need one copy per type and is refused under ``target``.
+
+    ``plain_for_reads`` (Slang, whose ``Texture2D`` has the comparisons too) declares a depth texture that is also
+    sampled, gathered or fetched without a comparison as the colour texture, whose reads return four components.
+    The caller's AST is not mutated.
     """
     if not isinstance(ast, ASTNode) or not hasattr(ast, "global_variables"):
         return ast
@@ -925,13 +959,15 @@ def canonicalize_separate_textures(ast, target=None, depth_for_compares=False):
     survey.collect()
     survey.scan()
     survey.propagate()
-    if not survey.texture_retypes(depth_for_compares) and not _has_separate_types(ast):
+    retypes = survey.texture_retypes(depth_for_compares, plain_for_reads)
+    if not retypes and not _has_separate_types(ast):
         return ast
     lowering = _Lowering(deepcopy(ast), target)
     lowering.collect()
     lowering.scan()
     lowering.propagate()
-    for resource, base in lowering.texture_retypes(depth_for_compares).items():
+    retypes = lowering.texture_retypes(depth_for_compares, plain_for_reads)
+    for resource, base in retypes.items():
         _set_type(resource.node, _with_base_type(_type_of(resource.node), base))
     _combine_remaining_separate_types(lowering.ast)
     return lowering.ast

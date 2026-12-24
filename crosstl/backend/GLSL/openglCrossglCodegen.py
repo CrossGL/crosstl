@@ -653,6 +653,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return self.expression_resource_type(expr.array)
         if self.combined_sampler_constructor_parts(expr) is not None:
             # Vulkan GLSL ``sampler2DShadow(t, s)``: the constructor names the sampled type.
+            while len(expr.args) == 1:  # ``nonuniformEXT(sampler2DShadow(t[i], s))``
+                expr = expr.args[0]
             return self.function_call_name(expr)
         return None
 
@@ -873,7 +875,17 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return f"({expression}).{swizzle}"
 
     def combined_sampler_constructor_parts(self, node):
-        if not isinstance(node, FunctionCallNode) or len(node.args) != 2:
+        """The texture and sampler of a Vulkan GLSL ``samplerX(t, s)``, or ``None``.
+
+        ``nonuniformEXT(samplerX(t[i], s))`` marks the constructed value, which CrossGL does not have, so the
+        marker moves to the indices that select it.
+        """
+        if not isinstance(node, FunctionCallNode):
+            return None
+        if self.function_call_name(node) == "nonuniformEXT" and len(node.args) == 1:
+            parts = self.combined_sampler_constructor_parts(node.args[0])
+            return parts and tuple(self.with_nonuniform_index(part) for part in parts)
+        if len(node.args) != 2:
             return None
 
         constructor_name = self.function_call_name(node)
@@ -884,6 +896,21 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return None
 
         return node.args[0], node.args[1]
+
+    def with_nonuniform_index(self, operand):
+        """``t[i]`` as ``t[nonuniformEXT(i)]``; an operand that is no array element is unchanged."""
+        if not isinstance(operand, ArrayAccessNode):
+            return operand
+        index = operand.index
+        marked = (
+            isinstance(index, FunctionCallNode)
+            and self.function_call_name(index) == "nonuniformEXT"
+        )
+        if marked:
+            return operand
+        return ArrayAccessNode(
+            operand.array, FunctionCallNode("nonuniformEXT", [index])
+        )
 
     def texture_function_arguments(self, args, operation=None):
         if not args:
