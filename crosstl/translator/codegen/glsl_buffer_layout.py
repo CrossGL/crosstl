@@ -72,6 +72,9 @@ def matrix_column_offsets(base_offset, columns, column_stride):
     return byte_offset_sequence(base_offset, columns, column_stride)
 
 
+SCALAR_BUFFER_LAYOUT = "scalar"
+GLSL_STANDARD_BUFFER_LAYOUTS = frozenset({"std140", "std430"})
+GLSL_BUFFER_LAYOUTS = GLSL_STANDARD_BUFFER_LAYOUTS | {SCALAR_BUFFER_LAYOUT}
 GLSL_BUFFER_COMPOUND_BINARY_OPERATORS = {
     "+=": "+",
     "-=": "-",
@@ -287,9 +290,26 @@ def std140_value_type_info(type_name):
     return None if info is None else dict(info)
 
 
+def scalar_value_type_info(type_name):
+    """A value under the ``scalar`` layout (GL_EXT_scalar_block_layout): aligned to its scalar, without padding."""
+    info = std430_value_type_info(type_name)
+    if info is None:
+        return None
+    component_size = info["component_size"]
+    info["align"] = component_size
+    if "matrix_columns" in info:
+        info["column_stride"] = info["matrix_rows"] * component_size
+        info["size"] = info["matrix_columns"] * info["column_stride"]
+    info.pop("array_stride", None)
+    return info
+
+
 def glsl_buffer_layout_value_type_info(type_name, layout):
-    if str(layout).lower() == "std140":
+    layout = str(layout).lower()
+    if layout == "std140":
         return std140_value_type_info(type_name)
+    if layout == SCALAR_BUFFER_LAYOUT:
+        return scalar_value_type_info(type_name)
     return std430_value_type_info(type_name)
 
 
@@ -309,6 +329,17 @@ def glsl_buffer_array_stride(member_info, layout):
     if str(layout).lower() == "std140":
         return max(16, align_to(member_info["size"], member_info["align"]))
     return std430_array_stride(member_info)
+
+
+def glsl_buffer_array_extent(member_info, layout, stride, count):
+    """The bytes that ``count`` elements ``stride`` apart take.
+
+    The scalar layout does not reserve the padding after the last element, so the next member may start in it.
+    """
+    extent = stride * count
+    if str(layout).lower() == SCALAR_BUFFER_LAYOUT:
+        extent -= glsl_buffer_array_stride(member_info, layout) - member_info["size"]
+    return extent
 
 
 def glsl_buffer_block_is_readonly(node):
@@ -404,7 +435,7 @@ def glsl_buffer_struct_type_info(
             members[member_name] = glsl_buffer_array_member(
                 member_info, offset, stride, inner, array_count
             )
-            offset += stride * array_count
+            offset += glsl_buffer_array_extent(member_info, layout, stride, array_count)
             max_align = max(max_align, member_align)
             continue
 
@@ -424,7 +455,12 @@ def glsl_buffer_struct_type_info(
     if str(layout).lower() == "std140":
         struct_align = max(16, struct_align)
     return {
-        "size": align_to(offset, struct_align),
+        # The scalar layout pads a structure only between the elements of an array.
+        "size": (
+            offset
+            if str(layout).lower() == SCALAR_BUFFER_LAYOUT
+            else align_to(offset, struct_align)
+        ),
         "align": struct_align,
         "members": members,
         "is_struct": True,
@@ -584,8 +620,9 @@ def collect_lowered_glsl_buffer_blocks(
     target_type_key,
     unsupported_type_message,
     component_refusal=None,
+    layouts=GLSL_STANDARD_BUFFER_LAYOUTS,
 ):
-    """Lay out each std140 or std430 buffer block in ``global_vars`` for byte-offset access.
+    """Lay out each buffer block in ``global_vars`` whose layout is one of ``layouts`` for byte-offset access.
 
     ``component_refusal(member_info)`` names why the target cannot read or write a
     member, or returns ``None``; by default only 32- and 64-bit components lower.
@@ -609,7 +646,7 @@ def collect_lowered_glsl_buffer_blocks(
             continue
         layout = glsl_buffer_block_layout(node)
         layout_key = str(layout).lower()
-        if layout_key not in {"std140", "std430"}:
+        if layout_key not in layouts:
             continue
 
         type_name = str(resource_base_type(node_type))
@@ -688,7 +725,9 @@ def collect_lowered_glsl_buffer_blocks(
                 members[member_name] = glsl_buffer_array_member(
                     member_info, offset, stride, inner, array_count
                 )
-                offset += stride * array_count
+                offset += glsl_buffer_array_extent(
+                    member_info, layout, stride, array_count
+                )
                 continue
             offset = align_to(offset, member_info["align"])
             members[member_name] = {

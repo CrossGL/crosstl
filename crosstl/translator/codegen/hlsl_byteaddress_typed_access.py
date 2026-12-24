@@ -1,6 +1,6 @@
 """Byte-address access to GLSL buffer members whose components are 16 or 64 bits wide.
 
-A std140 or std430 block lowered to a ``ByteAddressBuffer`` reads a 32-bit member with ``Load``/``Load2``/...,
+A std140, std430 or scalar block lowered to a ``ByteAddressBuffer`` reads a 32-bit member with ``Load``/``Load2``/...,
 which return ``uint`` words. Those methods cannot read an ``int16_t``, ``float16_t`` or ``int64_t`` member: a
 ``Load`` at the member's offset returns 32 bits whatever the member's width, and ``Load2`` of a ``u64vec2``
 returns its first component split into two words, as it does for a ``double``. The templated forms ``Load<T>`` and ``Store<T>`` (HLSL 2018,
