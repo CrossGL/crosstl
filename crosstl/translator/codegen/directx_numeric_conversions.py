@@ -548,9 +548,9 @@ class DirectXNumericConversionMixin:
 
         Direct3D limits groupshared memory to 32 KiB. The profiles without 16-bit types keep a word per element.
         """
-        if getattr(
-            node, "name", None
-        ) not in self.hlsl_groupshared_variable_names or self.target_profile in {
+        if getattr(node, "name", None) not in getattr(
+            self, "hlsl_groupshared_variable_names", ()
+        ) or self.target_profile in {
             "dx10",
             "dx11",
         }:
@@ -577,7 +577,7 @@ class DirectXNumericConversionMixin:
         if not depth or not isinstance(root, (IdentifierNode, VariableNode)):
             return False
         if (
-            name in self.hlsl_groupshared_variable_names
+            name in getattr(self, "hlsl_groupshared_variable_names", ())
             and name not in self.current_identifier_aliases
             and self.target_profile not in {"dx10", "dx11"}
         ):

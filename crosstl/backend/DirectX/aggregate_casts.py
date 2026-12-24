@@ -104,11 +104,11 @@ class HLSLAggregateCastMixin:
     def _zero_structure(self, type_name, extents, is_main):
         """The zero value of a structure that holds an array, or ``None``."""
         try:
-            count = sum(1 for _ in self._components("", type_name, extents))
+            for _component in self._components("", type_name, extents):
+                pass
         except _Unwritten:
             return None
-        zeros = iter([(0, None)] * count)
-        return self._aggregate_value(zeros, type_name, extents, is_main)
+        return self._aggregate_value(None, type_name, extents, is_main)
 
     def _is_repeatable(self, expr):
         """Whether evaluating ``expr`` once per component is the same as evaluating it once."""
@@ -295,7 +295,11 @@ class HLSLAggregateCastMixin:
         return VectorConstructorNode(scalar, [value])
 
     def _aggregate_value(self, components, type_name, extents, is_main):
-        """The CrossGL constructor of a type from the next ``components``."""
+        """The CrossGL constructor of a type from the next ``components``, or of its zero value without any."""
+        if extents and components is None and _NUMERIC.fullmatch(type_name):
+            # The zero constructor, which stays right when a target gives the array another size.
+            sizes = "".join(f"[{extent}]" for extent in extents)
+            return f"{self.map_type(type_name)}{sizes}(0)"
         if extents:
             elements = [
                 self._aggregate_value(components, type_name, extents[1:], is_main)
@@ -316,7 +320,11 @@ class HLSLAggregateCastMixin:
             return f"{name}({', '.join(members)})"
         match = _NUMERIC.fullmatch(type_name)
         count = int(match["first"] or 1) * int(match["second"] or 1)
-        sources = [next(components) for _ in range(count)]
+        sources = (
+            [(0, None)] * count
+            if components is None
+            else [next(components) for _ in range(count)]
+        )
         if (
             count > 1
             and match["second"] is None
