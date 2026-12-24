@@ -60,7 +60,10 @@ _COMPONENT_SIZES = {
     "u8": 1,
 }
 # glam types whose alignment is 16 bytes on the SPIR-V target (``repr(align(16))`` without ``scalar-math``).
-_RUST_ALIGNED_16 = {("vector", "f32", 4), ("matrix", "f32", 2), ("matrix", "f32", 4)}
+_RUST_ALIGNED_16 = {("vector", "f32", 4), ("matrix", "f32", (2, 2))} | {
+    # A matrix with columns of four rows holds Vec4 values.
+    ("matrix", "f32", (columns, 4)) for columns in (2, 3, 4)
+}
 
 _VECTOR = re.compile(r"Vec(?P<n>[234])<(?P<component>\w+)>")
 _MATRIX = re.compile(r"Mat(?P<c>[234])(?:x(?P<r>[234]))?<(?P<component>\w+)>")
@@ -85,7 +88,10 @@ class _Unlaid(Exception):
 
 
 def _value_kind(rust_type):
-    """``(kind, component, count)`` of a Rust scalar, vector or matrix spelling, else ``None``."""
+    """``(kind, component, count)`` of a Rust scalar, vector or matrix spelling, else ``None``.
+
+    The count of a matrix is ``(columns, rows)``.
+    """
     if rust_type in _COMPONENT_SIZES:
         return "scalar", rust_type, 1
     if rust_type == "bool":
@@ -102,8 +108,8 @@ def _value_kind(rust_type):
     if match is not None and match.group("component") in _COMPONENT_SIZES:
         columns = int(match.group("c"))
         if match.group("r") is not None and int(match.group("r")) != columns:
-            return "nonsquare", match.group("component"), columns
-        return "matrix", match.group("component"), columns
+            return "matrix", match.group("component"), (columns, int(match.group("r")))
+        return "matrix", match.group("component"), (columns, columns)
     return None
 
 
@@ -133,20 +139,23 @@ def _value_layout(kind, component, count, rule, rust):
             align = 16 if (kind, component, count) in _RUST_ALIGNED_16 else width
             return _Layout(width * count, align)
         return _std_vector(component, count, rule)
-    # A square matrix is ``count`` column vectors of ``count`` rows, in both layouts.
+    # A matrix is ``columns`` vectors of ``rows`` components, in both layouts.
+    columns, rows = count
     if rust:
         align = 16 if (kind, component, count) in _RUST_ALIGNED_16 else width
-        column = width * count
+        column = width * rows
         return _Layout(
-            column * count, align, [(f" column {c}", c * column) for c in range(count)]
+            column * columns,
+            align,
+            [(f" column {c}", c * column) for c in range(columns)],
         )
-    column = _std_vector(component, count, rule)
+    column = _std_vector(component, rows, rule)
     column_align = max(16, column.align) if rule == STD140 else column.align
     stride = align_to(column.size, column_align)
     return _Layout(
-        stride * count,
+        stride * columns,
         column_align,
-        [(f" column {c}", c * stride) for c in range(count)],
+        [(f" column {c}", c * stride) for c in range(columns)],
     )
 
 
@@ -188,8 +197,6 @@ class _Calculator:
             raise _Unlaid(
                 f"'{path}' is a {text}; a rust-gpu buffer cannot hold a Boolean"
             )
-        if kind == "nonsquare":
-            raise _Unlaid(f"'{path}' is a {text}; glam has no non-square matrix")
         laid = _value_layout(kind, component, count, self.rule, self.rust)
         laid.offsets = [(f"{path}{name}", offset) for name, offset in laid.offsets]
         return laid
@@ -288,7 +295,8 @@ class _RelaxedBlockCheck:
                 self.check(member_type, member, offset + offsets[member])
             return None
         kind, component, count = _value_kind(rust_type)
-        size = _COMPONENT_SIZES[component] * count
+        # A matrix's columns are vectors of its row count.
+        size = _COMPONENT_SIZES[component] * (count[1] if kind == "matrix" else count)
         if kind == "matrix":
             self.aligned(offset, text, path, "the offset")
             self.aligned(size, text, path, "the column stride")

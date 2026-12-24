@@ -1,0 +1,144 @@
+"""Storage blocks that hold members before a runtime array, in Rust output: two buffers at one binding.
+
+GLSL 4.60 section 4.3.9 lets the last member of a storage block be an array without a size, behind other members:
+``buffer C { uint count; vec4 items[]; } c;``. A rust-gpu entry point binds a storage buffer as a reference to a sized
+structure or as a slice, and neither is both. Vulkan lets two variables of one shader have the same binding (Vulkan 1.3
+section 15.5.3), so :func:`split_block_tails` declares the members before the array as one block and the array as
+another one at the same binding. The second starts at the first byte of the buffer, so ``c.items[i]`` becomes
+``c_items.items[i + k]`` for an array that starts ``k`` elements into the block, and its length is ``k`` smaller.
+
+A block whose array does not start at a multiple of its stride keeps its form, which the generator refuses, and so does
+one whose array the program uses other than by element or length.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+from .. import ast as A
+from ..codegen.glsl_block_layout import (
+    STD430_LAYOUT,
+    HlslLayoutError,
+    block_array_stride,
+    block_struct_placements,
+    crossgl_struct_layout_type,
+)
+from .block_buffers import _array_use, _is_std430_block
+from .hub_types import iter_functions, iter_structs
+from .member_placements import _sized, _Structs
+from .static_locals import _declared_names, _fresh_name
+from .storage_blocks import _ends_in_runtime_array, _parents, _replace, _walk
+
+__all__ = ["block_of_tail", "split_block_tails"]
+
+TARGETS = frozenset({"rust"})
+_TAIL = "tail_of_block"
+
+
+def block_of_tail(variable):
+    """The name of the block whose runtime array ``variable`` holds, or ``None``."""
+    for attribute in getattr(variable, "attributes", None) or []:
+        if attribute.name == _TAIL:
+            return attribute.arguments[0].name
+    return None
+
+
+def split_block_tails(program, target) -> int:
+    """Declare the runtime array of each mixed storage block as a block of its own; returns how many."""
+    if str(target or "") not in TARGETS or not isinstance(program, A.ShaderNode):
+        return 0
+    structs = {struct.name: struct for struct in iter_structs(program)}
+    split = 0
+    for variable in list(program.global_variables or []):
+        if not _is_std430_block(variable, structs):
+            continue
+        struct = structs[variable.var_type.name]
+        if len(struct.members) < 2 or not _ends_in_runtime_array(struct):
+            continue
+        if not any(attribute.name == "binding" for attribute in variable.attributes):
+            # The generator assigns the bindings of other blocks, one for each variable.
+            continue
+        first = _first_element(program, struct)
+        uses = _tail_uses(program, variable.name, struct.members[-1].name)
+        if first is not None and uses is not None:
+            _split(program, variable, struct, first, *uses)
+            split += 1
+    return split
+
+
+def _first_element(program, struct):
+    """How many elements of the runtime array would fit before it, or ``None`` when no whole number would."""
+    layouts = _Structs(program)
+    members = [
+        (item[0], _sized(item[1]), *item[2:])
+        for item in layouts.tuples(struct.members, True)
+    ]
+    try:
+        layout_type = crossgl_struct_layout_type(
+            struct.name,
+            members,
+            lambda name: layouts.members(name, True),
+            (struct.name,),
+        )
+        placements, _size = block_struct_placements(
+            layout_type, STD430_LAYOUT, root=True
+        )
+        tail = placements[-1]
+        first, rest = divmod(
+            tail.offset, block_array_stride(tail.layout_type, STD430_LAYOUT)
+        )
+    except HlslLayoutError:
+        return None
+    return None if rest else first
+
+
+def _tail_uses(program, block, member):
+    """``(uses, parents)`` of the array ``member`` of ``block``, or ``None`` when one is not an element or length."""
+    parents = _parents(program)
+    uses = []
+    for function in iter_functions(program):
+        if any(getattr(p, "name", None) == block for p in function.parameters or []):
+            continue
+        for node in _walk(function.body):
+            if isinstance(node, A.VariableNode) and node.name == block:
+                return None
+            if not (isinstance(node, A.IdentifierNode) and node.name == block):
+                continue
+            access = parents.get(id(node), (None, None, None))[0]
+            if not isinstance(access, A.MemberAccessNode):
+                return None
+            if access.member == member:
+                use = _array_use(node, member, parents)
+                if use is None:
+                    return None
+                uses.append((node, use))
+    return uses, parents
+
+
+def _split(program, variable, struct, first, uses, parents):
+    taken = _declared_names(program) | {s.name for s in iter_structs(program)}
+    tail = struct.members.pop()
+    held = deepcopy(struct)
+    held.name = _fresh_name(f"{struct.name}_{tail.name}", taken)
+    held.members = [tail]
+    tail.attributes = [
+        attribute
+        for attribute in tail.attributes or []
+        if attribute.name not in ("offset", "align")
+    ]
+    block = deepcopy(variable)
+    block.name = _fresh_name(f"{variable.name}_{tail.name}", taken)
+    block.var_type = block.vtype = A.NamedType(held.name)
+    block.attributes.append(A.AttributeNode(_TAIL, [A.IdentifierNode(variable.name)]))
+    program.structs.insert(program.structs.index(struct) + 1, held)
+    program.global_variables.insert(program.global_variables.index(variable) + 1, block)
+    for node, use in uses:
+        node.name = block.name
+        if not first:
+            continue
+        count = A.LiteralNode(first, A.PrimitiveType("int"))
+        if isinstance(use, A.ArrayAccessNode):
+            use.index_expr = A.BinaryOpNode(use.index_expr, "+", count)
+        else:
+            length = deepcopy(use)
+            _replace(parents, use, A.BinaryOpNode(length, "-", count))
