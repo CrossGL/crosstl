@@ -990,7 +990,7 @@ class SlangTextureSamplingMixin:
         }.get(resource_type)
 
     def texel_fetch_coordinate_rank(self, resource_type):
-        resource_type = self.sampled_texture_shape_type(resource_type)
+        resource_type = self.texel_fetch_shape_type(resource_type)
         return {
             "sampler1D": 1,
             "sampler1DArray": 2,
