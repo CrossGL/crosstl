@@ -563,18 +563,18 @@ class _Function:
         return statements
 
     def transfer(self, operation, head, row, column):
-        """The loop of a load or a store: element ``(r, c)`` is at ``r * stride + c``, or ``c * stride + r``."""
+        """The loop of a load or a store: element ``(r, c)`` is at ``r * stride + c``, or ``c * stride + r``.
+
+        A matrix origin ``(x, y)`` moves it to ``(y + r) * stride + x + c``.
+        """
         _, _, columns = self.matrix(operation.result)
         pointer, *rest = operation.arguments
         stride, origin, transposed = (*rest, None, None, None)[:3]
-        if origin is not None and not _is_zero(origin):
-            self.refuse(
-                f"a subgroup matrix {operation.name} at a matrix origin other than zero; add the offset to the pointer"
-            )
         operands = {"D": operation.result}
         base, offset, inner = self.address(pointer)
         operands["S"] = base
-        text, position = "", f"{row} * $stride + {column}"
+        text, along = "", f"{row} * $stride + {column}"
+        position = along
         crosswise = f"{column} * $stride + {row}"
         if transposed is not None:
             literal = getattr(transposed, "value", None)
@@ -584,6 +584,15 @@ class _Function:
                 operands["T"] = transposed
                 text += "bool $transposed = $T;"
                 position = f"($transposed ? {crosswise} : {position})"
+        if origin is not None and not _is_zero(origin):
+            if position != along:
+                self.refuse(
+                    f"a transposed subgroup matrix {operation.name} at a matrix origin other than zero; add the "
+                    "offset to the pointer"
+                )
+            operands["X"], operands["Y"] = self.components(origin)
+            text += "uint $left = uint($X); uint $top = uint($Y);"
+            position = f"($top + {row}) * $stride + $left + {column}"
         length = columns if stride is None else literal_int(stride)
         if length is None:
             operands["N"] = stride
@@ -604,6 +613,27 @@ class _Function:
         if operation.name == "store":
             step = f"{place} = $D.elements[$e];"
         return _statements(f"{text} {head} {{ {position} {step} }}", operands)
+
+    def components(self, origin):
+        """The column and the row of the matrix origin ``origin``."""
+        while True:
+            arguments = getattr(origin, "arguments", None) or []
+            if isinstance(origin, A.CastNode):
+                origin = origin.expression
+            elif len(arguments) == 1:
+                origin = arguments[0]
+            else:
+                break
+        if len(arguments) == 2:
+            return tuple(arguments)
+        if isinstance(origin, A.LiteralNode):
+            return origin, origin
+        declared = self.types.get(getattr(origin, "name", None))
+        if not isinstance(_unreferenced(declared), A.VectorType):
+            self.refuse(
+                "a subgroup matrix origin that is not a pair of values or a variable"
+            )
+        return tuple(A.MemberAccessNode(origin, name) for name in "xy")
 
     def address(self, pointer):
         """The memory that ``pointer`` points into, the index it points at and, in an array of arrays, their extent."""

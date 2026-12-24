@@ -28,7 +28,7 @@ TARGETS = {
 # The matrices of a subgroup of 8 lanes, of fewer lanes than a matrix has columns, and of one lane.
 THREADS = (32, 5, 1)
 SIZE, STRIDE = 8, 11
-OUTPUT = 300
+OUTPUT = 410
 
 HEADER = "#include <metal_stdlib>\n#include <metal_simdgroup_matrix>\nusing namespace metal;\n"
 KERNEL = HEADER + """
@@ -50,6 +50,9 @@ kernel void run(device const float* a [[buffer(0)]], device const float* b [[buf
   scale(ma, twice);
   mc[1] = ma;
   simdgroup_store(-mc[1], &c[216], 8);
+  simdgroup_load(ma, a, 10, ulong2(stride[0] - 9, 2));
+  uint2 origin = uint2(3, 1);
+  simdgroup_store(ma, c + 300, 12, ulong2(origin));
 }
 """
 
@@ -77,6 +80,7 @@ def _expected(a, b):
         out[64 + i * 8 + j] = product
         out[128 + j * 9 + i] = left[i, j] + 0.5
         out[216 + i * 8 + j] = -2 * left[i, j]
+        out[300 + (1 + i) * 12 + 3 + j] = a[(2 + i) * 10 + 2 + j]
     return out
 
 
@@ -126,7 +130,7 @@ def test_a_lane_computes_only_the_elements_it_stores(tmp_path):
 
 
 @pytest.mark.parametrize("target", ("directx", "opengl", "vulkan", "wgsl", "slang"))
-def test_an_origin_inside_the_matrix_memory_is_refused(tmp_path, target):
+def test_a_transposed_transfer_at_an_origin_is_refused(tmp_path, target):
     source = KERNEL.replace("ulong2(0, 0)", "ulong2(1, 0)")
     with pytest.raises(SubgroupMatrixUnsupportedError, match="origin"):
         _translate(tmp_path, source, target)
