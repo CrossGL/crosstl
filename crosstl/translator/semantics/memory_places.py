@@ -17,16 +17,20 @@ from ..codegen.generic_pointer_spaces import function_body_nodes
 from .hub_types import iter_structs, type_from_node
 
 __all__ = [
+    "INDEX",
+    "MEMBER",
+    "SWIZZLE",
+    "VIEW",
     "Buffer",
     "Choice",
     "FunctionMemory",
-    "INDEX",
-    "MEMBER",
+    "NeedsGlobal",
     "Place",
-    "SWIZZLE",
+    "Scaled",
     "Slot",
     "Step",
     "TypeTable",
+    "View",
     "is_zero_literal",
     "literal_int",
     "memory_parameter_kind",
@@ -34,7 +38,7 @@ __all__ = [
     "storage_buffer",
 ]
 
-INDEX, MEMBER, SWIZZLE = "[", ".", "~"
+INDEX, MEMBER, SWIZZLE, VIEW = "[", ".", "~", "@"
 _WORKGROUP = frozenset({"workgroup", "threadgroup", "shared", "groupshared"})
 _REFERENCE_SPACES = frozenset({"device", "threadgroup", "constant"})
 _INCREMENTS = frozenset({"++", "--"})
@@ -63,6 +67,37 @@ class Choice(NamedTuple):
     when_false: tuple
 
 
+class NeedsGlobal(Exception):
+    """A helper has to name ``name``, which the entry point ``info`` declares."""
+
+    def __init__(self, info, name):
+        super().__init__(name)
+        self.info, self.name = info, name
+
+
+class Scaled(NamedTuple):
+    """``factor`` times the sum of ``terms``: the bytes that many elements take."""
+
+    terms: tuple
+    factor: int
+
+
+class View(NamedTuple):
+    """The element type of a pointer into memory of another type; ``key`` is its :meth:`TypeTable.key`."""
+
+    key: object
+    type: object
+
+    def __eq__(self, other):
+        return isinstance(other, View) and self.key == other.key
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __hash__(self):
+        return hash(self.key)
+
+
 @dataclass(frozen=True)
 class Buffer:
     """A runtime-sized storage buffer.
@@ -82,7 +117,9 @@ class Place:
     ``space`` is ``global`` for a variable every function can name, ``entry`` for a buffer parameter or a workgroup
     variable of an entry point, and ``local`` for a function's own storage. ``path`` holds ``(INDEX, terms)``,
     ``(MEMBER, name)`` and ``(SWIZZLE, components)`` steps; ``terms`` are ``(sign, term)`` pairs whose sum is the
-    index, each term an expression, a :class:`Slot`, a :class:`Step` or a :class:`Choice`. ``derived`` says that a
+    index, each term an expression, a :class:`Slot`, a :class:`Step`, a :class:`Choice` or a :class:`Scaled` sum.
+    Memory that a pointer to another type reaches (:mod:`.memory_views`) has the path ``(VIEW, view)``, the index of
+    the byte the view starts at, the index of its element, and the path inside the element. ``derived`` says that a
     pointer variable or a lowered parameter led there.
     """
 
@@ -99,6 +136,10 @@ class Place:
     @property
     def indices(self):
         return [value for kind, value in self.path if kind == INDEX]
+
+    @property
+    def viewed(self):
+        return bool(self.path) and self.path[0][0] == VIEW
 
     def with_indices(self, indices):
         remaining = iter(indices)
@@ -136,6 +177,8 @@ def literal_int(node):
 
 def is_zero_literal(term) -> bool:
     """Whether an index term is the literal zero."""
+    if isinstance(term, Scaled):
+        return all(is_zero_literal(inner) for _, inner in term.terms)
     return literal_int(term) == 0
 
 
@@ -171,6 +214,8 @@ def storage_buffer(declaration, type_field, entry_parameter=False):
     )
     if isinstance(declared, A.PointerType):
         qualifiers = _names(getattr(declaration, "qualifiers", None))
+        if _WORKGROUP & {*qualifiers, str(declared.address_space).lower()}:
+            return None
         if entry_parameter or "buffer" in qualifiers:
             read_only = qualifiers & {"readonly", "const", "constant"}
             return Buffer(
@@ -295,6 +340,9 @@ class FunctionMemory:
         self.entry = entry
         self.parameters = list(function.parameters or [])
         self.nodes = list(function_body_nodes(function))
+        self.reinterprets = any(
+            isinstance(node, A.PointerReinterpretNode) for node in self.nodes
+        )
         # Memory parameters: index -> "pointer", "handle", "unsized" or "reference".
         self.kinds = {}
         self.pointers = {}  # Pointer variable -> pointee type.
