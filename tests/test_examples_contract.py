@@ -147,6 +147,7 @@ PRIMARY_GRAPHICS_FIXED_CASES = (
     ("advanced/GenericPatternMatching.cgl", "metal"),
     ("advanced/GenericPatternMatching.cgl", "opengl"),
     ("advanced/GenericPatternMatching.cgl", "webgl"),
+    ("advanced/GenericPatternMatching.cgl", "wgsl"),
     ("cross_platform/UniversalPBRShader.cgl", "directx"),
     ("cross_platform/UniversalPBRShader.cgl", "metal"),
     ("cross_platform/UniversalPBRShader.cgl", "opengl"),
@@ -175,15 +176,7 @@ GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES = (
     ),
 )
 
-KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = (
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "wgsl",
-        ValueError,
-        "WGSL target cannot specialize generic struct Option; "
-        "member OptionType uses unsupported EnumNode",
-    ),
-)
+KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = ()
 
 
 def _example_path(relative_path):

@@ -200,8 +200,9 @@ def _has_data(node):
 
 def _data_enum(node):
     """The enumeration ``node`` stands for when it needs a structure, else None."""
+    parameters = [item.name for item in getattr(node, "generic_params", None) or []]
     if isinstance(node, A.EnumNode):
-        return _Enum(node.name, node, []) if _has_data(node) else None
+        return _Enum(node.name, node, parameters) if _has_data(node) else None
     if not isinstance(node, A.StructNode):
         return None
     members = list(node.members or [])
@@ -211,7 +212,7 @@ def _data_enum(node):
     other = members[1 - members.index(inner[0])]
     if getattr(getattr(other, "member_type", None), "name", None) != inner[0].name:
         return None
-    return _Enum(node.name, inner[0], [item.name for item in node.generic_params or []])
+    return _Enum(node.name, inner[0], parameters)
 
 
 # Lowering -------------------------------------------------------------------------------------------------------
@@ -253,16 +254,35 @@ class _Lowering:
         self.scope = TypeScope(program)
         for item in program.constants or []:
             self.scope.declare(item.name, item.const_type)
-        for item in program.global_variables or []:
-            if getattr(item, "name", None) is not None:
-                self.scope.declare(item.name, item.var_type)
-                self.scope.declare_block_members(item)
-        for cbuffer in program.cbuffers or []:
-            self.scope.declare_cbuffer(cbuffer)
+        self.declare_module(program.global_variables, program.cbuffers)
         self.result = None
+        self.parameters = frozenset()
         self.count = 0
         # The type of each constructed value, by the identity of its node, which is kept.
         self.built = {}
+
+    def declare_module(self, variables, cbuffers):
+        for item in variables or []:
+            if getattr(item, "name", None) is not None:
+                self.scope.declare(item.name, item.var_type)
+                self.scope.declare_block_members(item)
+        for cbuffer in cbuffers or []:
+            self.scope.declare_cbuffer(cbuffer)
+
+    def run_program(self):
+        for function in self.program.functions or []:
+            self.run(function)
+        for stage in (self.program.stages or {}).values():
+            self.scope.push()
+            self.declare_module(
+                getattr(stage, "local_variables", None),
+                getattr(stage, "local_cbuffers", None),
+            )
+            for function in getattr(stage, "local_functions", None) or []:
+                self.run(function)
+            if getattr(stage, "entry_point", None) is not None:
+                self.run(stage.entry_point)
+            self.scope.pop()
 
     def refuse(self, reason, node=None):
         raise MatchUnsupportedError(self.target, reason, node)
@@ -273,10 +293,15 @@ class _Lowering:
         return name
 
     def run(self, function):
+        if getattr(function, "body", None) is None:
+            return
         self.scope.push()
         for parameter in function.parameters or []:
             self.scope.declare(parameter.name, parameter.param_type)
         self.result = function.return_type
+        self.parameters = {
+            item.name for item in getattr(function, "generic_params", None) or []
+        }
         sink = None
         if getattr(self.result, "name", self.result) not in (None, "void"):
             sink = _Return(self.result)
@@ -307,6 +332,8 @@ class _Lowering:
                 return declared
             return self.type_of(A.IdentifierNode(declared.name))
         elif isinstance(expr, A.FunctionCallNode):
+            if id(expr) in self.built:
+                return self.built[id(expr)][1]
             name = str(getattr(expr.function, "name", ""))
             if "::" in name:
                 return self.type_of(A.IdentifierNode(name))
@@ -319,6 +346,12 @@ class _Lowering:
             declared = self.scope.node_type(expr)
             if declared is not None:
                 return declared
+        elif isinstance(expr, A.BinaryOpNode) and expr.operator in ("+", "-", "*", "/"):
+            # Arithmetic on values of a type parameter's type.
+            for operand in (expr.left, expr.right):
+                declared = self.type_of(operand)
+                if getattr(declared, "name", None) in self.parameters:
+                    return declared
         return _type_of_value(self.scope.infer(expr))
 
     def callee(self, name, arguments):
@@ -440,12 +473,11 @@ class _Lowering:
             )
         name = getattr(declared, "name", None)
         generic = getattr(self.structs.get(name), "generic_params", None)
-        if (
-            generic
-            and not getattr(declared, "generic_args", None)
-            and getattr(expected, "name", None) == name
-        ):
-            declared = expr.constructor_type = copy.deepcopy(expected)
+        if generic and not getattr(declared, "generic_args", None):
+            declared = expr.constructor_type = (
+                self.instance(name, [item.name for item in generic], named, expected)
+                or declared
+            )
         for key, value in named.items():
             named[key] = self.value(value, self.member_type(declared, key))
         members = getattr(self.structs.get(name), "members", None) or []
@@ -455,6 +487,23 @@ class _Lowering:
                 wanted = self.member_type(declared, members[index].name)
             expr.arguments[index] = self.value(value, wanted)
         return expr
+
+    def instance(self, name, parameters, named, expected):
+        """The type of the generic structure ``name`` with the members ``named``, or None when it is not certain."""
+        if getattr(expected, "name", None) == name and expected.generic_args:
+            return copy.deepcopy(expected)
+        bound = {}
+        for member in self.structs[name].members:
+            if member.name in named:
+                _bind(
+                    member.member_type,
+                    self.type_of(named[member.name]),
+                    parameters,
+                    bound,
+                )
+        if set(bound) != set(parameters):
+            return None
+        return A.NamedType(name, [copy.deepcopy(bound[item]) for item in parameters])
 
     def number(self, variant):
         return A.IdentifierNode(f"{variant.enum.name}_{variant.name}")
@@ -596,7 +645,8 @@ class _Lowering:
                 )
                 node.initial_value = self.value(value, declared)
                 if node.var_type is None:
-                    declared = self.constructed_type(node.initial_value) or declared
+                    # The value may name its type arguments only now.
+                    declared = self.type_of(node.initial_value) or declared
                 self.scope.declare(node.name, declared)
             else:
                 self.scope.declare(node.name, node.var_type)
@@ -624,10 +674,6 @@ class _Lowering:
             lowered.append(node)
         self.scope.declare(node.name, declared)
         return lowered
-
-    def constructed_type(self, value):
-        """The type of a value :meth:`construct` built, which names its type arguments."""
-        return self.built.get(id(value), (None, None))[1]
 
     def match_type(self, node):
         """The type of the first arm whose value has a known one."""
@@ -695,8 +741,13 @@ class _Lowering:
                 condition = None
         self.scope.push()
         body = [
-            A.VariableNode(name, None, path, is_mutable=self.is_written(arm.body, name))
-            for name, path, _declared in bindings
+            A.VariableNode(
+                name,
+                copy.deepcopy(declared),
+                path,
+                is_mutable=self.is_written(arm.body, name),
+            )
+            for name, path, declared in bindings
         ]
         for name, _path, declared in bindings:
             self.scope.declare(name, declared)
@@ -867,6 +918,7 @@ def lower_match_statements(program, target) -> None:
     """Write ``match`` as ``if``/``else`` and enumerations with data as structures, for :data:`TARGETS`."""
     if target not in TARGETS:
         return
+    _declare_builtin_option(program)
     enums, plain = {}, {}
     declared = [program.structs or []]
     for stage in (program.stages or {}).values():
@@ -879,23 +931,64 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    functions = [
-        function
-        for function in iter_functions(program)
-        if getattr(function, "body", None) is not None
-    ]
     if not enums and not any(
         isinstance(node, A.MatchNode)
-        for function in functions
+        for function in iter_functions(program)
+        if getattr(function, "body", None) is not None
         for node in _walk_body(function.body)
     ):
         return
-    lowering = _Lowering(program, target, declared, enums, plain)
-    for function in functions:
-        lowering.run(function)
+    _Lowering(program, target, declared, enums, plain).run_program()
     program.constants = [
         *(constant for enum in enums.values() for constant in enum.constants()),
         *(program.constants or []),
+    ]
+
+
+def _declare_builtin_option(program):
+    """Declare CrossGL's built-in ``Option<T>`` when a ``match`` reads one, and qualify ``Some`` and ``None``."""
+    names = {item.name for item in program.structs or []}
+    names |= {function.name for function in iter_functions(program)}
+    if names & {"Option", "Some", "None"}:
+        return
+    nodes = [
+        node
+        for function in iter_functions(program)
+        if getattr(function, "body", None) is not None
+        for node in _walk_body(function.body)
+    ]
+    variants = {"Some": "Option::Some", "None": "Option::None"}
+    fields = {
+        A.ConstructorPatternNode: "type_name",
+        A.IdentifierPatternNode: "name",
+    }
+    patterns = [node for node in nodes if type(node) in fields]
+    if not any(
+        getattr(node, fields[type(node)]) in {*variants, *variants.values()}
+        for node in patterns
+    ):
+        return
+    fields[A.IdentifierNode] = "name"
+    for node in nodes:
+        field = fields.get(type(node))
+        if field is not None:
+            setattr(
+                node, field, variants.get(getattr(node, field), getattr(node, field))
+            )
+    kinds = [
+        A.EnumVariantNode("Some", fields=[A.NamedType("T")]),
+        A.EnumVariantNode("None"),
+    ]
+    program.structs = [
+        A.StructNode(
+            "Option",
+            [
+                A.EnumNode("OptionType", kinds),
+                A.StructMemberNode("variant", A.NamedType("OptionType")),
+            ],
+            generic_params=[A.GenericParameterNode("T")],
+        ),
+        *(program.structs or []),
     ]
 
 

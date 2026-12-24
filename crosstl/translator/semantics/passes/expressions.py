@@ -16,6 +16,7 @@ from ..integer_dots import lower_integer_dots
 from ..match_statements import lower_match_statements
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
+from ..numeric_traits import lower_numeric_traits
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..scalar_brace_values import zero_empty_scalar_initializers
@@ -32,6 +33,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_numeric_traits(program, report.target)
     lower_match_statements(program, report.target)
     return_tail_values(program, report.target)
     zero_empty_scalar_initializers(program, report.target)

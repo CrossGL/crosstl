@@ -150,6 +150,38 @@ def test_match_inside_an_expression_is_refused(tmp_path):
         _wgsl(tmp_path, body="results[0] = 1.0 + (match 3 { 3 => 1.0, _ => 0.0 });")
 
 
+def test_generic_enumeration_without_a_structure_around_it(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "generic<T> enum Maybe { Just(T), Nothing } "
+        "fn f(a: uint) -> Maybe<uint> { if (a > 1u) { return Maybe::Just(a); } return Maybe::Nothing; }",
+        "match f(3u) { Maybe::Just(v) => { results[0] = float(v); }, Maybe::Nothing => {} }",
+    )
+    assert "struct Maybe_u32 { variant: i32, Just_0: u32, };" in code
+
+
+def test_builtin_option(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn find(a: int) -> Option<float> { if (a > 2) { return Some(1.5); } return None; }",
+        "Option<float> o = find(3); if (is_Some(o)) { results[1] = unwrap_Some(o); } "
+        "match o { Some(x) => { results[0] = x; }, None => { results[0] = 2.0; } }",
+    )
+    assert code.count("struct Option_f32 {") == 1
+    assert "let x: f32 = o.Some_0; results[0] = x; } else { results[0] = 2.0; }" in code
+
+
+def test_numeric_trait_methods_are_operators(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "trait Numeric { fn mul(self, other: Self) -> Self; fn one() -> Self; } "
+        "generic<T: Numeric> struct Pair { T a; T b; } "
+        "generic<T: Numeric> fn swap(p: Pair<T>) -> Pair<T> { Pair { a: p.b.mul(T::one()), b: p.a } }",
+        "let p = swap(Pair { a: 1.0, b: 2.0 }); results[0] = p.a;",
+    )
+    assert "return Pair_f32((p.b * f32(1)), p.a);" in code
+
+
 def test_trait_declares_nothing(tmp_path):
     code = _wgsl(
         tmp_path,

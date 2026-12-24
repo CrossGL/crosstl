@@ -66,8 +66,6 @@ class WGSLProgramCollectionMixin:
         structs = list(getattr(ast, "structs", []) or [])
         for stage_node in self._stage_nodes(ast, target_stage):
             structs.extend(getattr(stage_node, "local_structs", []) or [])
-        # A trait is parsed as a structure of functions: it bounds type parameters and has no values.
-        structs = [item for item in structs if not getattr(item, "is_trait", False)]
         return self._dedupe_by_name(structs)
 
     def _collect_cbuffers(self, ast, target_stage):
