@@ -20,7 +20,7 @@ the copy is never shared between threads.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List
 
 from ..ast import ArrayType, FunctionNode, NamedType
@@ -59,6 +59,10 @@ _PACKOFFSET = re.compile(r"\s*:\s*packoffset\s*\([^)]*\)\s*$")
 _ORIENTATION = re.compile(r"^(?:row_major|column_major)\s+")
 
 
+# The name of a block's loader is this prefix and the block's name.
+LOADER_PREFIX = "__crossgl_load_"
+
+
 @dataclass(frozen=True)
 class HlslRegisterBlockPlan:
     """A GLSL block whose layout ``packoffset`` cannot reproduce, with its layout shape."""
@@ -93,6 +97,27 @@ def _without_placements(layout_type):
         struct_name=layout_type.struct_name,
         members=tuple(
             (name, _without_placements(member)) for name, member in layout_type.members
+        ),
+    )
+
+
+def with_byte_booleans(layout_type):
+    """``layout_type`` with MSL's one-byte booleans, or ``None`` when it holds no boolean."""
+    if layout_type.scalar == "bool":
+        return replace(layout_type, scalar=BYTE_BOOL)
+    if layout_type.kind == "array":
+        element = with_byte_booleans(layout_type.element)
+        return None if element is None else replace(layout_type, element=element)
+    changed = [
+        (name, with_byte_booleans(member)) for name, member in layout_type.members
+    ]
+    if not any(member for _name, member in changed):
+        return None
+    return replace(
+        layout_type,
+        members=tuple(
+            (name, new or old)
+            for (name, new), (_name, old) in zip(changed, layout_type.members)
         ),
     )
 
@@ -270,7 +295,7 @@ class HlslGlslBlockRegisters:
             first_offset=min((placement.offset for placement in placements), default=0),
             statics=declarations,
             word_reader=word_reader,
-            loader_name=f"__crossgl_load_{node.name}",
+            loader_name=f"{LOADER_PREFIX}{node.name}",
             loader_body="".join(f"{line}\n" for line in loader.lines),
         )
 
@@ -309,8 +334,11 @@ class HlslGlslBlockRegisters:
                 names.add(str(name).strip().strip('"'))
         return names
 
-    def generate_hlsl_glsl_block_loads(self, function_name, is_entry, indent):
-        """Calls of every register loader, first in a stage entry or patch-constant function."""
+    def generate_hlsl_glsl_block_loads(self, function, function_name, is_entry, indent):
+        """Calls of the register loaders, first in a stage entry or patch-constant function.
+
+        A block at a register that another entry point uses for something else is copied only where it is read.
+        """
         loaders = getattr(self, "hlsl_glsl_block_loaders", None) or ()
         if not loaders:
             return ""
@@ -318,7 +346,13 @@ class HlslGlslBlockRegisters:
         if not is_entry and function_name not in patch_functions:
             return ""
         prefix = "    " * indent
-        return "".join(f"{prefix}{name}();\n" for name in loaders)
+        resources = self.hlsl_entry_resources
+        return "".join(
+            f"{prefix}{name}();\n"
+            for name in loaders
+            if resources is None
+            or resources.loads_block(function, name.removeprefix(LOADER_PREFIX))
+        )
 
     # Loaders ----------------------------------------------------------------
 
@@ -464,4 +498,5 @@ __all__ = [
     "hlsl_members_hold_struct_placements",
     "hlsl_value_from_words",
     "hlsl_value_from_word_pair",
+    "with_byte_booleans",
 ]

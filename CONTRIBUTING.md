@@ -82,9 +82,11 @@ compute is wrong.
 - [`help wanted`](https://github.com/CrossGL/crosstl/issues?q=is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee)
   is larger, and just as welcome.
 
-Comment `/take` on its own line to have an issue assigned to you, so nobody
-else starts on it, and `/drop` if you change your mind. Ask in the issue when
-something in it is unclear.
+Say in the issue that you would like to work on it, or that you have a fix, and
+it is assigned to you, usually within a minute, so nobody else starts on it. If
+your words were not understood, comment `/take` on its own line. `/drop` gives
+the issue back if you change your mind. Ask in the issue when something in it is
+unclear.
 
 The other labels help you choose:
 
