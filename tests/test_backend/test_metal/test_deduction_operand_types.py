@@ -8,7 +8,8 @@ so every template-hostile target refused the program.
 import pytest
 
 import crosstl
-from crosstl.project.pipeline import _split_metal_expression_operator
+from crosstl.backend.Metal.preprocessor import MetalPreprocessor
+from crosstl.project.metal_expression_types import top_level_operands
 
 PREFIX = "#include <metal_stdlib>\nusing namespace metal;\n"
 
@@ -23,6 +24,10 @@ kernel void k(device float* f [[buffer(0)]], device half* h [[buffer(1)]],
   h[i] = outer(h[i]);
 }}
 """
+
+
+def _operands(expression, operator):
+    return list(top_level_operands(MetalPreprocessor(), expression, operator))
 
 
 def _translate(tmp_path, source, backend="directx"):
@@ -56,10 +61,10 @@ def test_predefined_float_constant_promotes_half_operands(tmp_path):
 
 
 def test_unary_signs_arrows_and_updates_do_not_split_binary_operators():
-    assert _split_metal_expression_operator("x * -y", "-") == []
-    assert _split_metal_expression_operator("x * -y", "*") == ["x", "-y"]
-    assert _split_metal_expression_operator("-x", "-") == []
-    assert _split_metal_expression_operator("p->x - 1", "-") == ["p->x", "1"]
-    assert _split_metal_expression_operator("i++ - j", "-") == ["i++", "j"]
-    assert _split_metal_expression_operator("a+-b", "+") == ["a", "-b"]
-    assert _split_metal_expression_operator("a - b", "-") == ["a", "b"]
+    assert _operands("x * -y", "-") == []
+    assert _operands("x * -y", "*") == ["x", "-y"]
+    assert _operands("-x", "-") == []
+    assert _operands("p->x - 1", "-") == ["p->x", "1"]
+    assert _operands("i++ - j", "-") == ["i++", "j"]
+    assert _operands("a+-b", "+") == ["a", "-b"]
+    assert _operands("a - b", "-") == ["a", "b"]
