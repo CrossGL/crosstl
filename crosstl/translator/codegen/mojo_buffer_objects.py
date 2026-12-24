@@ -170,7 +170,12 @@ def _declared_layout(node):
 
 
 def _element_type_node(node):
-    type_node = getattr(node, "var_type", None) or getattr(node, "vtype", None)
+    """The element type of the structured buffer a variable or a parameter declares."""
+    type_node = (
+        getattr(node, "var_type", None)
+        or getattr(node, "param_type", None)
+        or getattr(node, "vtype", None)
+    )
     if isinstance(type_node, NamedType) and len(type_node.generic_args) == 1:
         return type_node.generic_args[0]
     return None
