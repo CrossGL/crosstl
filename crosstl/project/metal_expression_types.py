@@ -123,7 +123,10 @@ class MetalSourceTypes:
         known = self._defined.get(function)
         if known is None:
             known = bool(
-                re.search(rf"[\w>&*]\s+{function}\s*\([^;{{}}]*\)\s*\{{", self.source)
+                re.search(
+                    rf"[\w>&*]\s+{re.escape(function)}\s*\([^;{{}}]*\)\s*\{{",
+                    self.source,
+                )
             )
             self._defined[function] = known
         return known
@@ -247,7 +250,8 @@ class _Typer:
                         if not binary and prefix is None:
                             prefix, prefix_end = "cast", position
                         continue
-                elif token != "(" and not operand and token == "[":
+                elif not operand:
+                    # ``[`` and ``{`` start no expression that has a type of its own.
                     return None
                 operand = True
                 continue

@@ -234,10 +234,12 @@ def test_a_source_function_hides_the_library_function():
 
 @pytest.mark.skipif(not shutil.which("xcrun"), reason="needs the Metal compiler")
 def test_the_metal_compiler_gives_each_expression_the_same_type(tmp_path):
+    # The type of a member of a returned structure is an rvalue reference ([dcl.type.decltype]), so it is copied.
     checks = "\n".join(
-        f"  static_assert(is_same_v<remove_cvref_t<decltype({expression})>, {expected}>);"
+        f"  static_assert(is_same_v<remove_cvref_t<decltype({copied})>, {expected}>);"
         for expression, expected in TYPES.items()
         if "=" not in expression.replace("==", "")
+        for copied in (f"value_of({expression})" if ")." in expression else expression,)
     )
     source = DECLARATIONS + textwrap.dedent("""
         template <typename T> struct unqualified { using type = T; };
@@ -246,6 +248,7 @@ def test_the_metal_compiler_gives_each_expression_the_same_type(tmp_path):
         template <typename T> struct unqualified<constant T&> { using type = T; };
         template <typename T>
         using remove_cvref_t = remove_cv_t<typename unqualified<T>::type>;
+        template <typename T> T value_of(T value) { return value; }
         kernel void k(constant Params* p [[buffer(0)]], constant Params& c [[buffer(1)]],
                       device const Light* lights [[buffer(2)]], device const float* data [[buffer(3)]],
                       device float4* colors [[buffer(4)]], device atomic_uint* counters [[buffer(5)]],
