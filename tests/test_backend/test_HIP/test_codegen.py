@@ -2118,15 +2118,15 @@ class TestHipCodeGen:
         codegen = HipToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "atomicAdd(out, 1);" in result
-        assert "atomicSub(out, 1);" in result
-        assert "atomicMin(out, 0);" in result
-        assert "atomicMax(out, 7);" in result
-        assert "atomicExchange(out, 2);" in result
-        assert "atomicCompareExchange(expected, 0, 3);" in result
-        assert "atomicAnd(out, 1);" in result
-        assert "atomicOr(out, 2);" in result
-        assert "atomicXor(out, 3);" in result
+        assert "atomicAdd(out[0], 1);" in result
+        assert "atomicSub(out[0], 1);" in result
+        assert "atomicMin(out[0], 0);" in result
+        assert "atomicMax(out[0], 7);" in result
+        assert "atomicExchange(out[0], 2);" in result
+        assert "atomicCompareExchange(expected[0], 0, 3);" in result
+        assert "atomicAnd(out[0], 1);" in result
+        assert "atomicOr(out[0], 2);" in result
+        assert "atomicXor(out[0], 3);" in result
         assert "hipAtomicExch" not in result
         assert "hipAtomic" not in result
         assert "atomicCAS(" not in result
@@ -2184,7 +2184,7 @@ class TestHipCodeGen:
 
         assert "i32 hipAtomicExch(i32 value)" in result
         assert "var value: i32 = hipAtomicExch(7);" in result
-        assert "atomicAdd(out, 1);" in result
+        assert "atomicAdd(out[0], 1);" in result
         assert "atomicExchange(7)" not in result
 
     def test_user_defined_atomic_name_declared_later_does_not_convert_to_builtin(
@@ -2211,7 +2211,7 @@ class TestHipCodeGen:
 
         assert "i32 hipAtomicExch(i32 value)" in result
         assert "var value: i32 = hipAtomicExch(7);" in result
-        assert "atomicAdd(out, 1);" in result
+        assert "atomicAdd(out[0], 1);" in result
         assert "atomicExchange(7)" not in result
 
     def test_lerp_builtin_converts_to_crossgl_mix(self):
