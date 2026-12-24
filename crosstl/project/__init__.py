@@ -38,6 +38,7 @@ from .host_reflection import (
     ReflectionDiagnostic,
     reflect_target_host_interface,
 )
+from .isolated_runtime import IsolatedComputeRuntime
 from .metal_runtime import MetalComputeRuntime
 from .native_deferred_compilation import (
     NATIVE_DEFERRED_COMPILATION_KIND,
@@ -336,6 +337,7 @@ __all__ = [
     "ReflectionDiagnostic",
     "DirectXComputeRuntime",
     "DirectXRuntimeParityAdapter",
+    "IsolatedComputeRuntime",
     "MetalComputeRuntime",
     "MetalRuntimeParityAdapter",
     "NativeRuntimeBufferBinding",

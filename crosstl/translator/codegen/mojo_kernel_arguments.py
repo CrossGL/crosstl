@@ -267,7 +267,11 @@ class MojoKernelArgumentMixin:
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
         }
-        return "const" in qualifiers or getattr(node, "is_mutable", True) is False
+        # ``constant`` is MSL's program-scope constant, read as CrossGL's.
+        return (
+            bool(qualifiers & {"const", "constant"})
+            or getattr(node, "is_mutable", True) is False
+        )
 
     def generate_module_variable_declaration(self, node, stage_scope=False):
         """Declare a module- or stage-scope variable as a kernel argument or a constant.

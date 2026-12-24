@@ -215,7 +215,7 @@ class MojoResultTypeMixin:
                     if self.vector_type_info(arg_type) is not None:
                         return arg_type
                 return self.expression_result_type(expr.args[0]) or "float"
-            if func_name == "pow" and expr.args:
+            if func_name in {"pow", "modf", "frexp", "ldexp"} and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name == "mod" and expr.args:
                 for arg in expr.args:

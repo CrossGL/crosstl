@@ -109,14 +109,12 @@ def test_mixed_scalar_reflection(tmp_path, target, fields, offsets, stride):
     "body",
     [
         "int rank; half weight;",
-        "int rank; float2 vector;",
         "int rank; float weights[];",
         "int rank; float weights[0];",
         "int rank; float weights[COUNT];",
         "int rank; float weights[-2];",
         "int rank; float weights[2 + ];",
         "int rank; float weights[4097];",
-        "int rank; float weights[2][2];",
         "int rank; half weights[2];",
         "int rank; bool flags[2];",
         "int rank; Metadata nested;",
@@ -125,6 +123,24 @@ def test_mixed_scalar_reflection(tmp_path, target, fields, offsets, stride):
 )
 def test_unproven_record_fields_stay_unavailable(tmp_path, target, body):
     assert "scalarLayout" not in _reflect(tmp_path, target, body)
+
+
+@pytest.mark.parametrize("target", STORAGE)
+@pytest.mark.parametrize(
+    "body, stride",
+    [("int rank; float2 vector;", 12), ("int rank; float weights[2][2];", 20)],
+)
+def test_vectors_and_nested_arrays_are_records_in_structured_buffers(
+    tmp_path, target, body, stride
+):
+    # The strides are those of DXC's layout report; the other targets' rules are not described yet.
+    resource = _reflect(tmp_path, target, body)
+    if target != "directx":
+        assert "scalarLayout" not in resource
+        return
+    assert validate_storage_record_layout(resource["scalarLayout"]) == stride
+    vector = resource["scalarLayout"]["structMembers"][1]
+    assert (vector["offsetBytes"], vector["sizeBytes"]) == (4, stride - 4)
 
 
 # MLXConvParams<2> from MLX's steel/conv/params.h, as CrossTL emits it. The
@@ -606,21 +622,43 @@ def test_nested_record_reflection(tmp_path, target):
     assert validate_storage_record_layout(layout) == 72
 
 
-@pytest.mark.parametrize("target", STORAGE)
 @pytest.mark.parametrize(
-    "inner",
+    ("target", "inner"),
     [
-        "struct Inner { float3x3 value; };",
-        "struct Inner { int value[]; };",
-        "struct Inner { int value[2][2]; };",
-        "struct Inner { short value; };",
-        "",
+        (target, inner)
+        for target in STORAGE
+        for inner in (
+            "struct Inner { float3x3 value; };",
+            "struct Inner { int value[]; };",
+            "struct Inner { int value[2][2]; };",
+            "struct Inner { short value; };",
+            "",
+        )
+        # test_hlsl_records_nest_matrices_and_arrays_of_arrays has the layouts of these two.
+        if target != "directx" or not ("float3x3" in inner or "[2][2]" in inner)
     ],
 )
 def test_records_that_nest_an_unproven_record_stay_unavailable(tmp_path, target, inner):
     declarations = f"{inner}\nstruct Metadata {{ int before; Inner one; }};"
 
     assert "scalarLayout" not in _reflect_source(tmp_path, target, declarations)
+
+
+@pytest.mark.parametrize(
+    ("member", "stride", "count"),
+    [("float3x3 value", 40, 9), ("int value[2][2]", 20, 4)],
+)
+def test_hlsl_records_nest_matrices_and_arrays_of_arrays(
+    tmp_path, member, stride, count
+):
+    """An HLSL structured buffer packs a matrix and an array of arrays as an array of their scalars."""
+    declarations = (
+        f"struct Inner {{ {member}; }};\nstruct Metadata {{ int before; Inner one; }};"
+    )
+
+    layout = _reflect_source(tmp_path, "directx", declarations)["scalarLayout"]
+    assert validate_storage_record_layout(layout) == stride
+    assert layout["structMembers"][-1]["arrayLength"] == count
 
 
 def test_records_that_expand_to_too_many_fields_stay_unavailable(tmp_path):

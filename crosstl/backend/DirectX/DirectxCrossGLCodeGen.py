@@ -78,6 +78,7 @@ from .struct_templates import (
     struct_template_type_names,
     unsupported_struct_templates,
 )
+from .template_instances import instantiate_templates
 from .texel_access import HLSLTexelAccessMixin
 from .texel_buffers import HLSLTexelBufferMixin
 from .thin_matrix_import import HLSLThinMatrixMixin
@@ -600,8 +601,10 @@ class HLSLToCrossGLConverter(
         member = self.templated_method_base(expr.name.member)
         resource_type = self.expression_raw_type(expr.name.object)
         resource_base = self.raw_type_base(resource_type)
+        # ``items[i].f()`` and ``a.f().g()`` call the methods of the value, not of the variable it comes from.
+        owner = self.raw_type_base(self.struct_method_receiver_type(expr.name.object))
         method = self.struct_method_overload(
-            self.struct_methods.get(resource_base, {}).get(member), expr.args
+            self.struct_methods.get(owner, {}).get(member), expr.args
         )
         if method is not None and method.definition is not None:
             return method.definition.return_type
@@ -685,6 +688,7 @@ class HLSLToCrossGLConverter(
         resolve_namespaces(ast, self.refuse_import)
         # Calls of namespaced functions name their function only now.
         lower_default_arguments(ast)
+        instantiate_templates(ast, self.refuse_import)
         structs = [
             struct
             for struct in getattr(ast, "structs", []) or []

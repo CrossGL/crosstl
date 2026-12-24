@@ -49,7 +49,7 @@ _FLOAT_UNARY = {
     name: name
     for name in (
         "sin cos tan asin acos sinh cosh tanh asinh acosh atanh exp exp2 log log2 sqrt floor ceil trunc round "
-        "radians degrees normalize"
+        "radians degrees normalize exp10 log10 cbrt expm1 log1p erf erfc lgamma tgamma sinpi cospi tanpi rint"
     ).split()
 }
 _FLOAT_UNARY.update({"inversesqrt": "rsqrt", "rsqrt": "rsqrt", "roundEven": "rint"})
@@ -64,6 +64,22 @@ _FLOAT_NARY = {
     "smoothstep": ("smoothstep", 3),
     "fma": ("fma", 3),
     "mad": ("fma", 3),
+    "fmin": ("fmin", 2),
+    "fmax": ("fmax", 2),
+    "fdim": ("fdim", 2),
+    "hypot": ("hypot", 2),
+    "nextafter": ("nextafter", 2),
+    "copysign": ("copysign", 2),
+    "remainder": ("remainder", 2),
+}
+# GLSL's vector relations, which give a ``bool`` per component.
+_VECTOR_RELATIONS = {
+    "lessThan": "<",
+    "lessThanEqual": "<=",
+    "greaterThan": ">",
+    "greaterThanEqual": ">=",
+    "equal": "==",
+    "notEqual": "!=",
 }
 # Functions of integer or floating-point operands of one type.
 _GENERIC_NARY = {"min": ("min", 2), "max": ("max", 2), "clamp": ("clamp", 3)}
@@ -126,8 +142,14 @@ BUILTIN_FUNCTIONS = frozenset(
         "reflect",
         "refract",
         "faceforward",
+        *_VECTOR_RELATIONS,
+        "any",
+        "all",
+        "not",
+        "ilogb",
         "isnan",
         "isinf",
+        "isfinite",
         "bitCount",
         "ldexp",
     }
@@ -173,15 +195,34 @@ def convert(text: str, source: CLType, target: CLType) -> str:
             return f"(({text}) != 0)"
         return f"(({spell(target)})({text}))"
     if source.is_scalar:
+        if target.is_bool:
+            return f"(({spell(target)})({convert(text, source, BOOL)} ? -1 : 0))"
         element = target.scalar()
         return f"(({spell(target)})({convert(text, source, element)}))"
     if source.lanes != target.lanes:
         refuse(
             f"conversion: a {source.lanes}-lane vector does not convert to {target.lanes} lanes"
         )
-    if source.is_bool or target.is_bool:
-        spell(BOOL.with_lanes(source.lanes))
+    if target.is_bool:
+        zero = (
+            "0"
+            if source.value.bits == 32 and source.value.kind == "i"
+            else f"({scalar_name(source)})0"
+        )
+        return mask(f"({text} != {zero})", source)
+    if source.is_bool:
+        # -1 for true: the negated lane is 1.
+        text = f"-({text})"
+        if target.value == HubType("i", 32, target.lanes):
+            return f"({text})"
     return f"convert_{spell(target)}({text})"
+
+
+def mask(text: str, compared: CLType) -> str:
+    """A vector comparison of ``compared`` operands, whose integer lanes have their width, as a ``bvec``."""
+    if compared.is_bool or compared.value.bits == 32:
+        return text
+    return f"convert_int{compared.lanes}({text})"
 
 
 def _float_operand(text, t):
@@ -227,7 +268,7 @@ def lower_builtin_call(gen, name, arguments):
         cl, expected = _FLOAT_NARY[name]
         arity(expected)
         if name in ("mix", "lerp") and types[2].is_bool:
-            refuse("function: mix with a boolean selector has no OpenCL C lowering yet")
+            return _select(texts, types)
         return _nary(gen, cl, texts, types, floating=True)
     if name in _GENERIC_NARY:
         cl, expected = _GENERIC_NARY[name]
@@ -280,13 +321,29 @@ def lower_builtin_call(gen, name, arguments):
         if t.lanes != 3:
             refuse("function: cross takes 3-lane vectors")
         return text, t
-    if name in ("isnan", "isinf"):
+    if name in ("any", "all", "not"):
+        arity(1)
+        t = types[0]
+        if not t.is_bool:
+            refuse(f"function: {name} takes a bool operand")
+        if name == "not":
+            return f"(!{texts[0]})", t
+        return (f"({name}({texts[0]}) != 0)" if t.is_vector else texts[0]), BOOL
+    if name in _VECTOR_RELATIONS:
+        arity(2)
+        t = common_type(types)
+        left, right = (convert(text, source, t) for text, source in zip(texts, types))
+        text = f"({left} {_VECTOR_RELATIONS[name]} {right})"
+        return (mask(text, t) if t.is_vector else text), BOOL.with_lanes(t.lanes)
+    if name == "ilogb":
+        arity(1)
+        text, t = _float_operand(texts[0], types[0])
+        return f"ilogb({text})", INT.with_lanes(t.lanes)
+    if name in ("isnan", "isinf", "isfinite"):
         arity(1)
         text, t = _float_operand(texts[0], types[0])
         if t.is_vector:
-            refuse(
-                f"function: {name} of a vector gives a bool vector, which OpenCL C lacks"
-            )
+            return mask(f"{name}({text})", t), BOOL.with_lanes(t.lanes)
         return f"(({name}({text})) != 0)", BOOL
     if name == "bitCount":
         arity(1)
@@ -303,6 +360,22 @@ def lower_builtin_call(gen, name, arguments):
             refuse("function: ldexp takes an integer exponent")
         return f"ldexp({text}, {convert(texts[1], types[1], exponent)})", t
     refuse(f"function: {name} has no OpenCL C lowering")
+
+
+def _select(texts, types):
+    """``mix(x, y, a)`` with a ``bool`` selector: ``y`` in the components where ``a`` is true."""
+    t = common_type(types[:2])
+    selector = types[2]
+    if selector.lanes != t.lanes:
+        refuse("function: mix takes a selector with the components of its operands")
+    x, y = (convert(text, source, t) for text, source in zip(texts[:2], types[:2]))
+    if t.is_scalar:
+        return f"({texts[2]} ? {y} : {x})", t
+    chosen = texts[2]
+    if not t.is_bool and t.value.bits != 32:
+        width = {8: "char", 16: "short", 64: "long"}[t.value.bits]
+        chosen = f"convert_{width}{t.lanes}({chosen})"
+    return f"select({x}, {y}, {chosen})", t
 
 
 def _nary(gen, cl, texts, types, floating):

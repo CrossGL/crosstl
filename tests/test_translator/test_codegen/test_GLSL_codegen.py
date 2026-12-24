@@ -36727,12 +36727,13 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         "layout(binding = 5) uniform usamplerCubeArray unsignedCubeArray;"
         in generated_code
     )
+    # textureProjLod(cube, ...) names no sampler, so it reads the cube's own state and the others read linearSampler.
     assert (
-        "ivec4 signedProjected(isampler2D map, isamplerCube cube, isamplerCubeArray cubeArray, vec3 uvq, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset)"
+        "ivec4 signedProjected(isampler2D map, isamplerCube cube, isamplerCubeArray cubeArray, vec3 uvq, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset, isamplerCube cube_own)"
         in generated_code
     )
     assert (
-        "uvec4 unsignedProjected(usampler2DArray mapArray, usamplerCube cube, usamplerCubeArray cubeArray, vec4 uvLayerQ, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset)"
+        "uvec4 unsignedProjected(usampler2DArray mapArray, usamplerCube cube, usamplerCubeArray cubeArray, vec4 uvLayerQ, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset, usamplerCube cube_own_2)"
         in generated_code
     )
     assert "ivec4 planar = textureProj(map, uvq);" in generated_code
@@ -36746,11 +36747,11 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         in generated_code
     )
     assert (
-        "ivec4 cubeLod = textureLod(cube, cubeProj.xyz / cubeProj.w, lod);"
+        "ivec4 cubeLod = textureLod(cube_own, cubeProj.xyz / cubeProj.w, lod);"
         in generated_code
     )
     assert (
-        "uvec4 cubeLod = textureLod(cube, cubeProj.xyz / cubeProj.w, lod);"
+        "uvec4 cubeLod = textureLod(cube_own_2, cubeProj.xyz / cubeProj.w, lod);"
         in generated_code
     )
     assert (
@@ -36778,12 +36779,12 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         in generated_code_refusal
     )
     assert (
-        "unsignedProjected(unsignedLayerMap, unsignedCube, unsignedCubeArray, uvLayerQ, cubeProj, lod, ddx, ddy, offset)"
-        in generated_code
+        "unsignedProjected(unsignedLayerMap, unsignedCube_linearSampler, unsignedCubeArray, uvLayerQ, cubeProj, lod, "
+        "ddx, ddy, offset, unsignedCube)" in generated_code
     )
     assert (
-        "signedProjected(signedMap, signedCube, signedCubeArray, uvq, cubeProj, lod, ddx, ddy, offset)"
-        in generated_code
+        "signedProjected(signedMap, signedCube_linearSampler, signedCubeArray, uvq, cubeProj, lod, ddx, ddy, offset, "
+        "signedCube)" in generated_code
     )
     assert "linearSampler" not in glsl_body_identifiers(generated_code)
     assert "textureProj(cube" not in generated_code
@@ -47886,11 +47887,15 @@ GLSL_ES_READ_WRITE_IMAGE_BODY = (
 )
 
 
-def test_glsl_es_refuses_a_read_write_storage_image_of_another_format():
-    with pytest.raises(
-        ValueError, match="read-write access only to r32f, r32i and r32ui images"
-    ):
-        glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+def test_glsl_es_declares_a_read_write_storage_image_of_another_format_twice():
+    generated_code = glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+
+    layout = r"layout\(rgba32f, ([^)]*\)?)\) "
+    written = re.search(layout + "writeonly uniform image2D img;", generated_code)
+    read = re.search(layout + "readonly uniform image2D img_read;", generated_code)
+    assert written and read and written.group(1) == read.group(1)
+    assert "imageStore(img, " in generated_code
+    assert "imageLoad(img_read, " in generated_code
 
 
 def test_glsl_es_read_write_storage_image_keeps_a_single_channel_format_unqualified():

@@ -26,6 +26,7 @@ from .translator.codegen import (
 )
 from .translator.codegen.ast_text_leaks import refuse_ast_text
 from .translator.codegen.entry_selection import prepare_entry_scoped_target
+from .translator.codegen.index_range_contracts import check_index_ranges
 from .translator.codegen.pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
@@ -172,6 +173,7 @@ def translate_with_metadata(
     source_options: Optional[Mapping[str, Any]] = None,
     entry_point: Optional[str] = None,
     narrow_buffer_layout: str = "widened",
+    index_ranges: str = "assumed",
 ) -> TranslationResult:
     """Translate a shader file and return the code with its binding table.
 
@@ -189,6 +191,7 @@ def translate_with_metadata(
         source_options=source_options,
         entry_point=entry_point,
         narrow_buffer_layout=narrow_buffer_layout,
+        index_ranges=index_ranges,
     )
     records = ()
     reporter = getattr(codegen, "resource_binding_records", None)
@@ -213,6 +216,7 @@ def translate(
     source_options: Optional[Mapping[str, Any]] = None,
     entry_point: Optional[str] = None,
     narrow_buffer_layout: str = "widened",
+    index_ranges: str = "assumed",
 ) -> str:
     """Translate a shader file to another language.
 
@@ -234,6 +238,9 @@ def translate(
         narrow_buffer_layout (str, optional): How a target without 8- and 16-bit storage
             holds such values in storage buffers: "widened" gives each one 32 bits,
             "source" keeps the source's byte offsets (OpenGL). Defaults to "widened".
+        index_ranges (str, optional): What OpenGL output, whose subscripts have 32 bits,
+            does with a 64-bit one it cannot prove to fit: "assumed" converts it, which
+            is exact for every element, "proved" refuses it. Defaults to "assumed".
 
     Returns:
         str: The translated shader code
@@ -249,6 +256,7 @@ def translate(
         source_options=source_options,
         entry_point=entry_point,
         narrow_buffer_layout=narrow_buffer_layout,
+        index_ranges=index_ranges,
     )
     return generated_code
 
@@ -262,6 +270,7 @@ class _TargetProgram:
     normalized_backend: str
     program: Any = None
     code: Optional[str] = None
+    index_ranges: str = "assumed"
 
 
 def _target_program(
@@ -427,6 +436,9 @@ def _generate_for_target(target, entry_point, program=None):
     """Generate one artifact of ``target``: the whole program, or the entry ``entry_point``."""
     program = target.program if program is None else program
     codegen = get_codegen(target.requested_backend)
+    set_index_ranges = getattr(codegen, "set_index_ranges", None)
+    if callable(set_index_ranges):
+        set_index_ranges(target.index_ranges)
     selected_ast, remaining_entry_point = prepare_entry_scoped_target(
         codegen,
         program,
@@ -468,6 +480,7 @@ def _translate_with_codegen(
     source_options=None,
     entry_point=None,
     narrow_buffer_layout="widened",
+    index_ranges="assumed",
 ):
     target = _target_program(
         file_path,
@@ -479,6 +492,8 @@ def _translate_with_codegen(
         entry_point=entry_point,
         narrow_buffer_layout=narrow_buffer_layout,
     )
+    check_index_ranges(index_ranges)
+    target.index_ranges = index_ranges
     codegen = None
     if target.code is not None:
         generated_code = target.code
@@ -501,6 +516,7 @@ def translate_entries(
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
     narrow_buffer_layout: str = "widened",
+    index_ranges: str = "assumed",
 ) -> dict:
     """Translate each of ``entry_points`` to its own artifact, reading and importing the source once.
 
@@ -520,6 +536,8 @@ def translate_entries(
         entry_points=names,
         narrow_buffer_layout=narrow_buffer_layout,
     )
+    check_index_ranges(index_ranges)
+    target.index_ranges = index_ranges
     artifacts = {}
     for name in names:
         program = target.program
@@ -1399,10 +1417,12 @@ def _load_project_runtime_executors(
     *,
     native_adapter_specs=(),
     validate_native_runtime=True,
+    native_timeout_seconds=None,
 ):
     executors = _load_project_native_runtime_adapters(
         native_adapter_specs,
         validate=validate_native_runtime,
+        timeout_seconds=native_timeout_seconds,
     )
     for spec in specs or ():
         key, separator, reference = spec.partition("=")
@@ -1415,7 +1435,7 @@ def _load_project_runtime_executors(
     return executors
 
 
-def _load_project_native_runtime_adapters(specs, *, validate):
+def _load_project_native_runtime_adapters(specs, *, validate, timeout_seconds=None):
     if not specs:
         return {}
     from .project import native_runtime_parity_adapter
@@ -1443,6 +1463,7 @@ def _load_project_native_runtime_adapters(specs, *, validate):
             normalized_target,
             runtime=runtime,
             validate=validate,
+            timeout_seconds=timeout_seconds if runtime is None else None,
         )
     return executors
 
@@ -1720,6 +1741,7 @@ def _run_execute_project_test_runner(args):
             args.runtime_executor,
             native_adapter_specs=args.native_runtime_adapter,
             validate_native_runtime=not args.no_native_runtime_validation,
+            native_timeout_seconds=args.native_runtime_timeout,
         ),
     )
     if args.format == "sarif":
@@ -7716,6 +7738,15 @@ def _build_parser():
         help=(
             "Use a built-in native runtime parity adapter for TARGET; repeatable. "
             "MODULE:OBJECT may provide the backend runtime driver."
+        ),
+    )
+    execute_test_runner_parser.add_argument(
+        "--native-runtime-timeout",
+        type=float,
+        metavar="SECONDS",
+        help=(
+            "Deadline of each operation of a built-in native runtime driver "
+            "(default: 120)"
         ),
     )
     execute_test_runner_parser.add_argument(
