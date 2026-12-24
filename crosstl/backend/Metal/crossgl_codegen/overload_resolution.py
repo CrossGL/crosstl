@@ -4,7 +4,8 @@ from ..generic_local_aliases import (
     generic_alias_constructor,
     refuse_unresolved_local_alias_type,
 )
-from ..MetalAst import InitializerListNode
+from ..library_overloads import library_parameter_lists
+from ..MetalAst import InitializerListNode, VariableNode
 from ..namespaced_functions import nominated_namespaces_in_scope
 from .support import (
     MetalBuiltinOverloadResolutionError,
@@ -114,13 +115,65 @@ class MetalOverloadResolutionMixin:
             for scope in self.namespace_lookup_scopes(self.function_lookup_namespace())
         ]
 
+    def names_hidden_from_library(self, function_name):
+        """``{function_name}`` when a namespace around the call declares it, which hides the library's functions."""
+        enclosing = set(self.namespace_lookup_scopes(self.function_lookup_namespace()))
+        hides = any(
+            getattr(function, "namespace", None) in enclosing - {""}
+            for function in self.metal_user_function_overloads(function_name)
+        )
+        return {str(function_name)} if hides else set()
+
+    def converts_better_to_user_overload(self, function_name, arguments):
+        """Whether a function of the source takes ``arguments`` with better conversions than any library overload.
+
+        ``pow(s, 3)`` on a ``short`` calls the source's ``pow(int, int)``: integral promotion beats the conversion to
+        ``pow(float, float)`` ([over.ics.rank]/3).
+        """
+        name = str(function_name)
+        library_lists = library_parameter_lists(name)
+        types = [
+            self.metal_source_overload_value_type(self.expression_metal_type(argument))
+            for argument in arguments
+        ]
+        if "::" in name or not library_lists or None in types:
+            return False
+
+        def viable(parameter_lists):
+            for parameters in parameter_lists:
+                if len(parameters) != len(arguments):
+                    continue
+                ranks = [
+                    self.metal_source_overload_argument_match_rank(*candidate)
+                    for candidate in zip(arguments, types, parameters)
+                ]
+                if None not in ranks:
+                    yield ranks
+
+        library = list(
+            viable(
+                [VariableNode(spelling, "argument") for spelling in parameters]
+                for parameters in library_lists
+            )
+        )
+        return any(
+            all(
+                ranks != other and all(a >= b for a, b in zip(ranks, other))
+                for other in library
+            )
+            for ranks in viable(
+                getattr(function, "params", None) or []
+                for function in self.metal_user_function_overloads(name)
+            )
+        )
+
     def resolve_transported_metal_source_overload(
         self, function_name, arguments, source_location=None
     ):
         library_operation = self.qualified_metal_math_operation(function_name)
         if library_operation is None and str(function_name) in getattr(
             self, "metal_using_declared_library_names", set()
-        ):
+        ) - self.names_hidden_from_library(function_name):
             library_operation = str(function_name)
         if library_operation in getattr(
             self, "metal_builtin_name_collision_groups", set()
@@ -128,7 +181,10 @@ class MetalOverloadResolutionMixin:
             binding, function = self.resolve_metal_user_function_overload(
                 function_name, arguments
             )
-            if binding == "none" or (
+            if (
+                binding == "none"
+                and not self.converts_better_to_user_overload(function_name, arguments)
+            ) or (
                 binding == "user"
                 and self.is_materialized_metal_stdlib_wrapper(function)
             ):

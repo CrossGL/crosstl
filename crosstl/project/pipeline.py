@@ -21643,6 +21643,9 @@ def _unresolved_metal_standalone_template_type_records(
             getattr(preprocessor, "_materialized_struct_specializations", None),
             lambda name: declared_type_names.declares(name, offset),
         )
+        missing = [
+            name for name in missing if not declared_type_names.declares_constant(name)
+        ]
         if not missing:
             return
         # Suppress false positives where the "missing" tokens are actually local

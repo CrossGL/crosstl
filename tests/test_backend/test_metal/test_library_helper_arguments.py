@@ -273,3 +273,35 @@ template [[host_name("b")]] kernel void k<false, float2>(device float2* o [[buff
     )
     assert re.search(r"void tile_true_float\w*\(device float\* a", output)
     assert re.search(r"void tile_false_float2\w*\(.*device float2\*", output)
+
+
+TILES = """
+namespace lib {
+template <typename T, typename U> using common = decltype(U(0) + T(0));
+template <typename T, typename U> inline common<T, U> mul(const T x, const U y) { return x * y; }
+}
+constant uint D = 16;
+template <typename T, typename A>
+inline A inner(device const T* a, constant metal::array<uint2, 3>& strides, threadgroup A left[D][D], uint2 tid) {
+  A sum = 0;
+  left[tid.y][tid.x] = static_cast<A>(a[tid.x * strides[0].x]);
+  for (uint k = 0; k < D; k++) { sum += lib::mul(left[tid.y][k], left[k][tid.x]); }
+  return sum;
+}
+template <typename T>
+kernel void k(device const T* a [[buffer(0)]], device T* o [[buffer(1)]], constant metal::array<uint2, 3>& strides [[buffer(2)]],
+              uint2 tid [[thread_position_in_threadgroup]]) {
+  threadgroup float left[D][D];
+  o[tid.x] = static_cast<T>(inner(a, strides, left, tid));
+}
+template [[host_name("a")]] kernel void k<half>(device const half* a [[buffer(0)]], device half* o [[buffer(1)]],
+    constant metal::array<uint2, 3>& strides [[buffer(2)]], uint2 tid [[thread_position_in_threadgroup]]);
+"""
+
+
+@pytest.mark.parametrize("backend", ["metal", "directx", "opengl"])
+def test_an_argument_for_a_concrete_parameter_needs_no_type(tmp_path, backend):
+    # `D` is a constant of the file, not a template parameter left without an argument.
+    output = translate(tmp_path, TILES, backend)
+    assert re.search(r"= .*inner_half_float\w*\(", output), output
+    assert re.search(r"sum \+?= .*mul_float_float\(", output), output

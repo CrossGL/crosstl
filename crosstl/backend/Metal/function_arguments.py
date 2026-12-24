@@ -19,6 +19,7 @@ function, an overloaded name) and a function that uses the pointer other than to
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -51,13 +52,15 @@ def undeduced_argument_positions(
     """The ``arguments`` that need no type to select one of ``templates`` and deduce its template arguments.
 
     These are functions, for a parameter that is a function pointer in every template that can take the arguments, and
-    ``{x, y}``, which deduces nothing ([temp.deduct.call]/1), when only one template can take them.
+    ``{x, y}``, which deduces nothing ([temp.deduct.call]/1), when only one template can take them. Such a template needs
+    no type either for a parameter whose own type names none of the template's parameters.
     """
 
     argument_count = len(arguments)
     accepting = 0
 
     positions: set[int] | None = None
+    concrete: set[int] = set()
     for template in templates:
         parameters = [
             parameter
@@ -69,6 +72,13 @@ def undeduced_argument_positions(
         if len(parameters) < argument_count:
             continue
         accepting += 1
+        dependent = set(template.template_parameters)
+        concrete = {
+            index
+            for index, parameter in enumerate(parameters)
+            if "..." not in parameter
+            and dependent.isdisjoint(re.findall(r"[A-Za-z_]\w*", parameter))
+        }
         found = {
             index
             for index, parameter in enumerate(parameters)
@@ -80,7 +90,7 @@ def undeduced_argument_positions(
     return positions | {
         index
         for index, argument in enumerate(arguments)
-        if argument.lstrip().startswith("{")
+        if argument.lstrip().startswith("{") or index in concrete
     }
 
 
