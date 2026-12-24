@@ -27,7 +27,12 @@ from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .builtin_type_names import vector_type_name
 
-__all__ = ["TypeAliasUnsupportedError", "resolve_type_aliases", "type_constructor_name"]
+__all__ = [
+    "TypeAliasUnsupportedError",
+    "resolve_program_alias_types",
+    "resolve_type_aliases",
+    "type_constructor_name",
+]
 
 # Targets whose generators declare program-scope aliases themselves.
 NATIVE_PROGRAM_ALIAS_TARGETS = frozenset(
@@ -508,6 +513,19 @@ def _resolve_alias_chains(resolver, variables):
         if aliased is not None and aliased is not alias.var_type:
             resolver.replace(alias, alias.var_type, aliased)
     resolver.kept_aliases = chain
+
+
+def resolve_program_alias_types(program) -> dict:
+    """The type each remaining program-scope alias names, by the alias's name.
+
+    :func:`resolve_type_aliases` keeps these aliases for the targets of :data:`NATIVE_PROGRAM_ALIAS_TARGETS` and
+    points each at the end of its chain, so one lookup finds the type.
+    """
+    return {
+        alias.name: alias.var_type
+        for alias in getattr(program, "global_variables", None) or []
+        if _is_alias(alias)
+    }
 
 
 def resolve_type_aliases(program, target) -> int:
