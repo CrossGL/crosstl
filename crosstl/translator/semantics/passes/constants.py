@@ -10,6 +10,10 @@ from ..function_name_collisions import rename_colliding_functions
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
+from ..stage_constants import (
+    hoist_stage_specialization_constants,
+    rename_shared_stage_names,
+)
 from ..stage_private_variables import (
     assign_global_values_in_entry_points,
     assign_stage_values_in_entry_points,
@@ -23,6 +27,8 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    hoist_stage_specialization_constants(program, report.target)
+    rename_shared_stage_names(program, report.target)
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
     bind_vulkan_slots(program, report.target)
