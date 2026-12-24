@@ -1,27 +1,19 @@
-name: FFT on Direct3D check
-# Temporary: runs MLX's FFT kernels on Direct3D for this branch alone, outside the merge queue.
+name: FFT pins
+# Temporary: prints the hashes of MLX's FFT translations for this branch alone.
 on:
   push:
     branches: [mlx/fft-direct3d-check]
 permissions:
   contents: read
 jobs:
-  fft:
-    runs-on: windows-latest
-    timeout-minutes: 120
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
-    env:
-      CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream
-      CROSTL_MLX_CURRENT_TARGET: directx
-      CROSTL_REQUIRE_MLX_CURRENT_FFT: "1"
-      CROSTL_MLX_CURRENT_FFT_SHARD_INDEX: ${{ matrix.shard }}
-      CROSTL_MLX_CURRENT_FFT_SHARD_COUNT: "5"
-      CROSSTL_MLX_PIN_MODE: report
-      PYTEST_XDIST_AUTO_NUM_WORKERS: "2"
-      PYTHONUNBUFFERED: "1"
+        target: [metal, opengl, directx]
+        shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,93 +21,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install CrossTL
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[directx-runtime]" pytest-xdist "PyYAML>=6,<7" numpy==2.2.6
-
-      - name: Install Windows DirectX Shader Compiler
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ProgressPreference = "SilentlyContinue"
-          $archive = Join-Path $env:RUNNER_TEMP "dxc.zip"
-          $dxcRoot = Join-Path $env:RUNNER_TEMP "dxc"
-          $dxcUri = "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602.24/dxc_2026_05_27.zip"
-          for ($attempt = 1; $attempt -le 5; $attempt++) {
-            try {
-              Invoke-WebRequest -Uri $dxcUri -OutFile $archive
-              break
-            } catch {
-              if ($attempt -eq 5) {
-                throw
-              }
-              Write-Warning "DXC download failed on attempt $attempt; retrying."
-              Start-Sleep -Seconds (10 * $attempt)
-            }
-          }
-          Expand-Archive -Path $archive -DestinationPath $dxcRoot -Force
-          $dxc = Get-ChildItem -Path $dxcRoot -Recurse -Filter dxc.exe |
-            Where-Object { $_.FullName -match "\\bin\\x64\\dxc.exe$" } |
-            Select-Object -First 1
-          if ($null -eq $dxc) {
-            throw "dxc.exe not found in release archive."
-          }
-          $dxc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - name: Install pinned Windows WARP runtime
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ProgressPreference = "SilentlyContinue"
-          $warpVersion = "1.0.21"
-          $warpSha256 = "ea44b77eb30eec14427193e20f40cdb2e4c31ed11ab39cb880538fdf4bac2681"
-          $archive = Join-Path $env:RUNNER_TEMP "microsoft.direct3d.warp.$warpVersion.zip"
-          $warpRoot = Join-Path $env:RUNNER_TEMP "microsoft.direct3d.warp.$warpVersion"
-          $warpUri = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$warpVersion/microsoft.direct3d.warp.$warpVersion.nupkg"
-          for ($attempt = 1; $attempt -le 5; $attempt++) {
-            try {
-              Invoke-WebRequest -Uri $warpUri -OutFile $archive
-              break
-            } catch {
-              if ($attempt -eq 5) {
-                throw
-              }
-              Write-Warning "WARP download failed on attempt $attempt; retrying."
-              Start-Sleep -Seconds (10 * $attempt)
-            }
-          }
-          $archiveSha256 = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($archiveSha256 -ne $warpSha256) {
-            throw "WARP archive checksum mismatch: expected $warpSha256, got $archiveSha256."
-          }
-          Expand-Archive -Path $archive -DestinationPath $warpRoot -Force
-          $warp = Join-Path $warpRoot "build\native\bin\x64\d3d10warp.dll"
-          if (-not (Test-Path -Path $warp -PathType Leaf)) {
-            throw "d3d10warp.dll not found in WARP package."
-          }
-          $pythonWarp = Join-Path $env:pythonLocation "d3d10warp.dll"
-          Copy-Item -Path $warp -Destination $pythonWarp -Force
-          Write-Host "Installed WARP $((Get-Item $pythonWarp).VersionInfo.FileVersion) beside python.exe."
-          Write-Host "WARP DLL SHA256: $((Get-FileHash -Path $pythonWarp -Algorithm SHA256).Hash.ToLowerInvariant())"
-          # WARP JIT-compiles shaders for the host CPU; record it beside each result.
-          $cpu = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
-          Write-Host "Runner CPU: $($cpu.Name.Trim()) ($($cpu.NumberOfLogicalProcessors) logical processors)"
-
-      - name: Checkout current MLX kernel tree
-        shell: bash
-        run: python -m demos.integrations.mlx.fetch_upstream mlx-current-tree-upstream 9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8 --sparse mlx/backend/metal/kernels python/tests tests
-
-      - name: Run the FFT kernels
-        shell: bash
-        run: |
-          mkdir -p mlx-current-results
-          python -m pytest -q -n auto -rP --basetemp=mlx-current-results/fft demos/integrations/mlx/tests/kernels/test_current_fft.py -k native_parity | tee fft.log
-          status=${PIPESTATUS[0]}
-          python - <<'EOF'
-          import re
-          rows = re.findall(r"RATIO (\S+) (\d+) (\S+)", open("fft.log", encoding="utf-8", errors="replace").read())
-          rows = sorted(set(rows), key=lambda r: -float(r[2]))[:12]
-          print("::notice title=Worst errors over the limit::" + " | ".join(" ".join(r) for r in rows))
-          EOF
-          exit $status
+      - run: python -m pip install -e . "PyYAML>=6,<7" numpy==2.2.6 pytest
+      - run: python -m demos.integrations.mlx.fetch_upstream mlx-current-tree-upstream 9c3d35571ac450a8ecf5c17b4d0e3fac52c08bc8 --sparse mlx/backend/metal/kernels python/tests tests
+      - run: python tools/fftpins/pins.py mlx-current-tree-upstream ${{ matrix.target }} ${{ matrix.shard }} 3
