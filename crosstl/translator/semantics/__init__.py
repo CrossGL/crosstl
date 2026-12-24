@@ -69,6 +69,7 @@ from .passes import GROUPS
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
 from .relative_vertex_ids import RelativeVertexIdUnsupportedError
+from .returned_pointers import WrittenCallError
 from .row_major_members import RowMajorMemberError
 from .row_major_struct_members import RowMajorStructMemberUnsupportedError
 from .rule_pragmas import take_declared_families
@@ -168,6 +169,7 @@ __all__ = [
     "WorkGraphUnsupportedError",
     "WorkgroupCollectiveError",
     "WorkgroupUniformLoadError",
+    "WrittenCallError",
     "HlslGeometryStreamUnsupportedError",
     "RowMajorStructMemberUnsupportedError",
     "HlslRayPayloadUnsupportedError",
