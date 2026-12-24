@@ -102,6 +102,7 @@ from .relational_builtins import lower_relational_builtins
 from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
 from .slang_array_size_locals import slang_array_size_locals
+from .slang_block_registers import SlangBlockRegisters
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
 from .slang_byte_address_words import SlangThreeComponentAccess
@@ -371,6 +372,7 @@ class SlangCodeGen(
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.required_byteaddress_atomic_helpers = set()
         self.slang_array_values = HlslArrayValueArguments(self)
+        self.slang_block_registers = SlangBlockRegisters(self, None)
         self.slang_storage_array_elements = HlslStorageArrayElements(self)
         self.slang_three_component_access = SlangThreeComponentAccess()
         self.slang_byteaddress_temp_variable_index = 0
@@ -717,6 +719,7 @@ class SlangCodeGen(
             self.required_glsl_buffer_aggregate_load_helpers = {}
             self.required_byteaddress_atomic_helpers = set()
             self.slang_array_values = HlslArrayValueArguments(self)
+            self.slang_block_registers = SlangBlockRegisters(self, ast)
             self.slang_storage_array_elements = HlslStorageArrayElements(self)
             self.slang_three_component_access = SlangThreeComponentAccess()
             self.slang_byteaddress_temp_variable_index = 0
@@ -1314,6 +1317,12 @@ class SlangCodeGen(
         params, local_alias_declarations = self.slang_function_parameter_declarations(
             node, shader_type, stage_role, body_statements, effective_param_list
         )
+
+        if shader_type or stage_role:
+            local_alias_declarations = [
+                *self.slang_block_registers.loads(node),
+                *local_alias_declarations,
+            ]
 
         params_str = ", ".join(params)
         identifier_aliases = self.slang_stage_system_value_aliases(
