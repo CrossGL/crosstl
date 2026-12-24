@@ -4,6 +4,8 @@ import pytest
 
 import crosstl
 from crosstl.backend.Metal.alignment_specifiers import MetalAlignedMemberError
+from crosstl.backend.Metal.MetalLexer import MetalLexer
+from crosstl.backend.Metal.MetalParser import MetalParser
 
 
 def _translate(tmp_path, declaration, target, body="v[i].a += 1.0;"):
@@ -68,3 +70,10 @@ def test_sizeof_counts_the_alignment(tmp_path):
     source = "struct V { alignas(16) float a; };"
     metal = _translate(tmp_path, source, "metal", "v[i].a = float(sizeof(V));")
     assert "float(16" in metal
+
+
+def test_a_constant_block_keeps_its_member_alignments():
+    source = "constant Block { alignas(16) float a; float b; };"
+    program = MetalParser(MetalLexer(source).tokenize()).parse()
+    first, second = program.constant[0].members
+    assert first.alignas and not second.alignas

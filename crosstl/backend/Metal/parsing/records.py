@@ -989,7 +989,7 @@ class MetalRecordParsingMixin:
             var_node = VariableNode(member_type, var_name, qualifiers=qualifiers)
             var_node.array_sizes = array_sizes
             self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
-            var_node.alignas = [*member_alignas, *take_gnu_alignments(attributes)]
+            var_node.alignas = member_alignas
             members.append(var_node)
 
         self.eat("RBRACE")
