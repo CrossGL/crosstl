@@ -85,8 +85,6 @@ from .mojo_tables import (
     MOJO_BYTE_ADDRESS_BUFFER_TYPES,
     MOJO_BYTE_ADDRESS_LOAD_METHODS,
     MOJO_BYTE_ADDRESS_STORE_METHODS,
-    MOJO_CONCRETE_RESOURCE_TYPES,
-    MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES,
     MOJO_DTYPE_INFO,
     MOJO_DTYPE_SUFFIX,
     MOJO_FLOAT_DTYPES,
@@ -146,6 +144,7 @@ from .mojo_tables import (
     MojoScalarConversionError,
 )
 from .mojo_target_shapes import MojoTargetShapeMixin
+from .mojo_texture_helpers import MojoTextureHelperMixin
 from .mojo_type_declarations import MojoTypeDeclarationMixin
 from .mojo_types import MojoTypeMixin
 from .mojo_values import MojoValueMixin
@@ -172,8 +171,6 @@ __all__ = [
     "MOJO_BYTE_ADDRESS_BUFFER_TYPES",
     "MOJO_BYTE_ADDRESS_LOAD_METHODS",
     "MOJO_BYTE_ADDRESS_STORE_METHODS",
-    "MOJO_CONCRETE_RESOURCE_TYPES",
-    "MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES",
     "MOJO_DTYPE_INFO",
     "MOJO_DTYPE_SUFFIX",
     "MOJO_FLOAT_DTYPES",
@@ -243,6 +240,7 @@ class MojoCodeGen(
     MojoReturnAliasMixin,
     MojoGenericTypeMixin,
     MojoResourceTypeMixin,
+    MojoTextureHelperMixin,
     MojoResourceAccessMixin,
     MojoSemanticMixin,
     MojoTypeDeclarationMixin,
@@ -338,6 +336,9 @@ class MojoCodeGen(
         self.requires_bitcast_import = False
         self.requires_threadfence_import = False
         self.requires_atomic_import = False
+        self.required_texture_runtime = set()
+        self.mojo_image_formats = {}
+        self.mojo_resource_argument_types = {}
         self.requires_shared_memory_imports = False
         self.required_bit_imports = set()
         self.required_wave_helpers = {}
@@ -650,6 +651,9 @@ class MojoCodeGen(
         self.requires_bitcast_import = False
         self.requires_threadfence_import = False
         self.requires_atomic_import = False
+        self.required_texture_runtime = set()
+        self.mojo_image_formats = {}
+        self.mojo_resource_argument_types = {}
         self.requires_shared_memory_imports = False
         self.required_bit_imports = set()
         self.required_wave_helpers = {}
@@ -829,6 +833,7 @@ class MojoCodeGen(
                         stage.entry_point, shader_type=stage_name, stage_node=stage
                     )
                     self.stage_local_function_extra_params = previous_extra_params
+        helpers = self.generate_required_helpers()
         if self.required_reinterpret_helpers or self.requires_bitcast_import:
             header += "from std.memory import bitcast\n"
         if self.requires_shared_memory_imports:
@@ -851,7 +856,7 @@ class MojoCodeGen(
 
         return (
             header
-            + self.generate_required_helpers()
+            + helpers
             + self.mojo_buffer_object_helper_source()
             + wave_helpers
             + code
@@ -1128,99 +1133,7 @@ class MojoCodeGen(
             or resource_builtin_sampler_required
         ):
             resource_types.add("Sampler")
-        if (
-            self.required_resource_types
-            or resource_sampled_types
-            or self.required_resource_builtin_helpers
-            or self.required_buffer_resource_types
-            or self.required_buffer_load_helpers
-            or self.required_buffer_store_helpers
-            or self.required_buffer_append_helpers
-            or self.required_buffer_consume_helpers
-            or self.required_buffer_dimensions_helpers
-            or self.required_byte_address_vector_load_helpers
-            or self.required_byte_address_vector_store_helpers
-        ):
-            if self.resource_requirements_use_concrete_bindings(resource_types):
-                code += "# CrossGL resource bindings\n"
-                for resource_type in sorted(resource_types):
-                    code += self.generate_concrete_resource_type(resource_type)
-                for resource_type in sorted(
-                    self.required_resource_sample_sampler_types
-                ):
-                    code += self.generate_concrete_resource_sample_sampler_helper(
-                        resource_type
-                    )
-            else:
-                code += "# CrossGL resource placeholders\n"
-                for resource_type in sorted(resource_types):
-                    code += self.generate_resource_type(resource_type)
-                for buffer_type in sorted(self.required_buffer_resource_types):
-                    code += self.generate_buffer_resource_type(buffer_type)
-                for resource_type in sorted(self.required_resource_sample_types):
-                    code += self.generate_resource_sample_helper(resource_type)
-                for resource_type in sorted(
-                    self.required_resource_sample_sampler_types
-                ):
-                    code += self.generate_resource_sample_sampler_helper(resource_type)
-                for resource_type in sorted(self.required_resource_lod_types):
-                    code += self.generate_resource_lod_helper(resource_type)
-                for resource_type in sorted(self.required_resource_lod_sampler_types):
-                    code += self.generate_resource_lod_sampler_helper(resource_type)
-                for resource_type in sorted(self.required_resource_grad_types):
-                    code += self.generate_resource_grad_helper(resource_type)
-                for resource_type in sorted(self.required_resource_grad_sampler_types):
-                    code += self.generate_resource_grad_sampler_helper(resource_type)
-                if any(
-                    helper_name == "texture_size"
-                    for helper_name, _resource_type in (
-                        self.required_resource_size_helpers
-                    )
-                ):
-                    code += self.generate_mip_dimension_helper()
-                for helper_name, resource_type in sorted(
-                    self.required_resource_size_helpers
-                ):
-                    code += self.generate_resource_size_helper(
-                        helper_name, resource_type
-                    )
-                for resource_type in sorted(self.required_resource_query_level_types):
-                    code += self.generate_resource_query_levels_helper(resource_type)
-                for helper_name, resource_type in sorted(
-                    self.required_resource_sample_count_helpers
-                ):
-                    code += self.generate_resource_sample_count_helper(
-                        helper_name, resource_type
-                    )
-                for resource_type in sorted(self.required_resource_texel_fetch_types):
-                    code += self.generate_texel_fetch_helper(resource_type)
-                for resource_type in sorted(
-                    self.required_resource_texel_fetch_offset_types
-                ):
-                    code += self.generate_texel_fetch_offset_helper(resource_type)
-                for resource_type in sorted(self.required_image_load_types):
-                    code += self.generate_image_load_helper(resource_type)
-                for resource_type in sorted(self.required_image_store_types):
-                    code += self.generate_image_store_helper(resource_type)
-                for key in sorted(self.required_resource_builtin_helpers):
-                    code += self.generate_resource_builtin_helper(
-                        self.required_resource_builtin_helpers[key]
-                    )
-                for key in sorted(self.required_buffer_load_helpers):
-                    code += self.generate_buffer_load_helper(*key)
-                for key in sorted(self.required_buffer_store_helpers):
-                    code += self.generate_buffer_store_helper(*key)
-                for key in sorted(self.required_buffer_append_helpers):
-                    code += self.generate_buffer_append_helper(*key)
-                for key in sorted(self.required_buffer_consume_helpers):
-                    code += self.generate_buffer_consume_helper(*key)
-                for key in sorted(self.required_buffer_dimensions_helpers):
-                    code += self.generate_buffer_dimensions_helper(*key)
-                for key in sorted(self.required_byte_address_vector_load_helpers):
-                    code += self.generate_byte_address_vector_load_helper(*key)
-                for key in sorted(self.required_byte_address_vector_store_helpers):
-                    code += self.generate_byte_address_vector_store_helper(*key)
-            code += "\n"
+        code += self.generate_mojo_resource_helpers(resource_types)
 
         if self.required_geometry_stream_helpers:
             code += "# CrossGL geometry stream placeholders\n"
@@ -1369,7 +1282,7 @@ class MojoCodeGen(
             if target_type in MOJO_SCALAR_ATOMIC_TYPES:
                 return target_type
             resource_type = self.map_type(self.expression_result_type(expr.target))
-            value_type = self.image_value_type(resource_type)
+            value_type = self.image_atomic_value_type(resource_type)
             if value_type == "UInt32":
                 return "uint"
             return "int"

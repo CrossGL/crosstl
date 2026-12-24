@@ -11,6 +11,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.sampler_states import is_sampler_constructor
 from ..unhandled import (
     UNHANDLED,
 )
@@ -237,8 +238,7 @@ class MojoResultTypeMixin:
             if func_name in {"texture", "textureLod", "textureGrad"}:
                 args = self.strip_split_sampler_arg(expr.args)
                 if args:
-                    resource_type = self.map_type(self.expression_result_type(args[0]))
-                    return self.texture_result_type_name(resource_type)
+                    return self.texture_call_result_type(args)
                 return "vec4"
             if func_name in {"texelFetch", "texelFetchOffset"}:
                 if expr.args:
@@ -260,6 +260,8 @@ class MojoResultTypeMixin:
                     return "ivec2"
                 if size_type == "SIMD[DType.int32, 4]":
                     return "ivec3"
+            if is_sampler_constructor(expr):
+                return "sampler"
             if func_name == "imageLoad" and expr.args:
                 resource_type = self.map_type(self.expression_result_type(expr.args[0]))
                 return self.image_result_type_name(resource_type)
@@ -296,7 +298,9 @@ class MojoResultTypeMixin:
                         self.expression_result_type(expr.args[0])
                     )
                     if self.is_texture_resource_type(resource_type):
-                        return self.texture_result_type_name(resource_type)
+                        return self.texture_call_result_type(
+                            self.strip_split_sampler_arg(expr.args)
+                        )
                 return "vec4"
             if func_name == "atomicStore" and not self.is_user_defined_function(
                 func_name
@@ -308,7 +312,7 @@ class MojoResultTypeMixin:
                     return target_type
             if func_name in MOJO_IMAGE_ATOMIC_BUILTINS and expr.args:
                 resource_type = self.map_type(self.expression_result_type(expr.args[0]))
-                value_type = self.image_value_type(resource_type)
+                value_type = self.image_atomic_value_type(resource_type)
                 if value_type == "UInt32":
                     return "uint"
                 return "int"
@@ -386,7 +390,7 @@ class MojoResultTypeMixin:
                 resource_type = self.map_type(
                     self.expression_result_type(expr.texture_expr)
                 )
-                value_type = self.image_value_type(resource_type)
+                value_type = self.image_atomic_value_type(resource_type)
                 if value_type == "UInt32":
                     return "uint"
                 return "int"

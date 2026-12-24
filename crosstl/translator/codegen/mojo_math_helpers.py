@@ -509,7 +509,10 @@ class MojoMathHelperMixin:
         )
         self.validate_expression_target_shape(expr, target_type, context)
         # The constructor converts its argument, so the argument is not converted to target_type first.
-        return self.generate_expression_value(expr, target_type, context)
+        value = self.generate_expression_value(expr, target_type, context)
+        if self.loads_whole_texel(expr, target_type):
+            return f"{value}[0]"
+        return value
 
     def constructor_helper_argument_target_type(self, piece, target_dtype):
         if piece["kind"] == "scalar" and self.image_result_target_types_in_expression(

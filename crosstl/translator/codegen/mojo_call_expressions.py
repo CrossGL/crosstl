@@ -6,6 +6,7 @@ from ..ast import (
 from ..refusals import (
     MojoRefusal,
 )
+from ..semantics.sampler_states import is_sampler_constructor
 from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
@@ -185,13 +186,21 @@ class MojoCallExpressionMixin:
         if func_name == "imageSamples":
             return self.generate_resource_sample_count_call(expr.args, "image_samples")
         if func_name == "texelFetch":
-            return self.generate_texel_fetch_call(expr.args)
+            args = list(expr.args)
+            if len(args) == 2 and self.map_type(
+                self.expression_result_type(args[0])
+            ).endswith("Buffer"):
+                # A texel buffer has no mip levels.
+                args.append(0)
+            return self.generate_texel_fetch_call(args)
         if func_name == "texelFetchOffset":
             return self.generate_texel_fetch_call(expr.args, with_offset=True)
         if func_name == "imageSize":
             return self.generate_resource_size_call(expr.args, "image_size")
+        if is_sampler_constructor(expr):
+            return self.mojo_sampler_state(expr)
         if func_name == "imageLoad":
-            return self.generate_image_load_call(expr.args)
+            return self.generate_image_load_shorthand(expr, target_type)
         if func_name == "imageStore":
             return self.generate_image_store_call(expr.args)
         if func_name == "buffer_load":
