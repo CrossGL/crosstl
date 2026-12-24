@@ -185,7 +185,6 @@ void main() {
         "query.comp",
     )
     assert (
-        in output
         "scene, 16u, 255, CglRayDesc(float3(0.0), 0.01, float3(0.0, 0.0, 1.0), 1000.0));"
         in output
     )
@@ -196,8 +195,7 @@ void main() {
     ("body", "reason"),
     [
         (
-            TRACE
-            + "results[0] = q.CommittedInstanceContributionToHitGroupIndex();",
+            TRACE + "results[0] = q.CommittedInstanceContributionToHitGroupIndex();",
             "does not report the intersection function table offset",
         ),
         (TRACE + "results[0] = q.RayFlags();", "does not report the flags"),
