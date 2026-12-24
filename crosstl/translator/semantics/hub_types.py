@@ -137,6 +137,11 @@ _BUILTIN_VARIABLES = {
     "gl_PrimitiveID": INT32,
     "gl_FragCoord": FLOAT32.with_lanes(4),
     "gl_Position": FLOAT32.with_lanes(4),
+    "gl_PointCoord": FLOAT32.with_lanes(2),
+    "gl_TessCoord": FLOAT32.with_lanes(3),
+    "gl_HitTEXT": FLOAT32,
+    "gl_RayTminEXT": FLOAT32,
+    "gl_RayTmaxEXT": FLOAT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
