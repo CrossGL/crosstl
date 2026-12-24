@@ -19,10 +19,11 @@ from __future__ import annotations
 import re
 
 from .import_tables import RUST_INTERPOLATION_SEMANTICS
+from .primitive_stages import PRIMITIVE_STAGES
 
 __all__ = ["RustStageInterfaceMixin"]
 
-_STAGES = frozenset({"vertex", "fragment"})
+_STAGES = frozenset({"vertex", "fragment"}) | PRIMITIVE_STAGES
 _INTERPOLATION = frozenset(RUST_INTERPOLATION_SEMANTICS.values())
 _LOCATION = re.compile(r"location\((\d+)\)")
 _MATRIX = re.compile(r"d?mat([234])(?:x[234])?")

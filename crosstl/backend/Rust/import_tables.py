@@ -250,6 +250,9 @@ RUST_SEMANTICS = {
     "invocation_id": "gl_InvocationID",
     "patch_vertices": "gl_PatchVerticesIn",
     "tess_coord": "gl_TessCoord",
+    "tess_level_outer": "gl_TessLevelOuter",
+    "tess_level_inner": "gl_TessLevelInner",
+    "tess_coord": "gl_TessCoord",
     "tess_level_inner": "gl_TessLevelInner",
     "tess_level_outer": "gl_TessLevelOuter",
     # NV mesh/stereo/SM builtins surfaced by rust-gpu compiletests

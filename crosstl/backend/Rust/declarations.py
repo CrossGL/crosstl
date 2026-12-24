@@ -213,6 +213,7 @@ class RustDeclarationMixin:
             shader_type=shader_type,
         )
         stage_declarations = list(self.entry_stage_declarations)
+        prologue = list(self.entry_prologue)
         program_declarations = list(self.entry_program_declarations)
         return_type = self.map_function_return_type(func.return_type)
         entry_point_name = self.get_entry_point_name_from_attributes(func.attributes)
@@ -260,7 +261,8 @@ class RustDeclarationMixin:
         for mode_line in self.stage_execution_mode_lines(func, shader_type):
             code += f"        {mode_line}\n"
         code += "".join(f"        {line}\n" for line in stage_declarations)
-        code += f"        {return_type} main({params_str}){numthreads_suffix} {{\n"
+        code += f"        {self.entry_attributes}{return_type} main({params_str}){numthreads_suffix} {{\n"
+        code += "".join(f"            {line}\n" for line in prologue)
         code += pattern_binding_code
         code += body_code
         code += "        }\n"

@@ -2389,7 +2389,7 @@ class RustParser:
             elif self.current_token[0] == "STATIC":
                 statements.append(self.parse_static())
             elif self.current_starts_block_expression():
-                expression = self.parse_expression()
+                expression = self.parse_statement_expression()
                 has_semicolon = self.current_token[0] == "SEMICOLON"
                 if self.current_token[0] == "SEMICOLON":
                     self.eat("SEMICOLON")
@@ -3799,7 +3799,7 @@ class RustParser:
                         self.eat("SEMICOLON")
                     statements.append(stmt)
             else:
-                parsed_expression = self.parse_expression()
+                parsed_expression = self.parse_statement_expression()
                 if self.current_token[0] == "SEMICOLON":
                     self.eat("SEMICOLON")
                     statements.append(parsed_expression)
@@ -3823,6 +3823,26 @@ class RustParser:
 
         self.eat("RBRACE")
         return BlockNode(statements, expression)
+
+    def parse_statement_expression(self):
+        """The expression of an expression statement.
+
+        A block that starts a statement ends it (the Rust Reference, "Expression statements"), so in
+        ``unsafe { emit_vertex() } *position = p;`` the ``*`` is a dereference. A method call or ``?`` still
+        applies to the block.
+        """
+        if self.current_token[0] not in {"LBRACE", "UNSAFE"}:
+            return self.parse_expression()
+        start_index, start_token = self.current_index, self.current_token
+        block = (
+            self.parse_unsafe_block_expression()
+            if self.current_token[0] == "UNSAFE"
+            else self.parse_block_expression()
+        )
+        if self.current_token[0] not in {"DOT", "QUESTION"}:
+            return block
+        self.current_index, self.current_token = start_index, start_token
+        return self.parse_expression()
 
     def is_block_like_expression_statement(self, expression):
         return isinstance(

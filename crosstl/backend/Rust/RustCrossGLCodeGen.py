@@ -32,6 +32,7 @@ from .import_tables import (
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
 from .operator_spelling import RustOperatorSpellingMixin
+from .primitive_stages import RustPrimitiveStageMixin
 from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
@@ -52,6 +53,7 @@ class RustToCrossGLConverter(
     RustEnumMixin,
     RustExecutionModeMixin,
     RustStageInterfaceMixin,
+    RustPrimitiveStageMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
@@ -690,6 +692,14 @@ class RustToCrossGLConverter(
                 qualifier = "inout"
             if shader_type is not None and semantic:
                 semantic = self.stage_parameter_semantic(semantic, qualifier)
+            if id(param) in interface:
+                bound_name = self.bind_primitive_stage_parameter(
+                    param, param_type, name, semantic, shader_type
+                )
+                if bound_name is not None:
+                    aliases[param.name] = bound_name
+                    param_types.append((bound_name, param_type))
+                    continue
             param_types.append((name, param_type))
             if shader_type is not None and self.declare_entry_resource_parameter(
                 param, param_type, name, semantic
