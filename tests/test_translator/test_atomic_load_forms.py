@@ -58,7 +58,11 @@ def translate(tmp_path, source, target, name="kernel.metal"):
 
 def _binary(tmp_path, target, code):
     name = TARGETS[target]
-    if not (validators.available(name) and validators.command("spirv-as")):
+    if not (
+        validators.available(name)
+        and validators.command("spirv-as")
+        and validators.command("spirv-dis")
+    ):
         pytest.skip(f"the {target} tools are not available")
     assembly = code if target == "vulkan" else execution.as_spirv(name, code)
     assert assembly, code

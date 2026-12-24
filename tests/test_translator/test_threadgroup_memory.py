@@ -99,7 +99,11 @@ def test_metal_keeps_the_arguments(tmp_path):
 @pytest.mark.parametrize("target", ["glsl", "hlsl", "slang", "wgsl", "spirv", "rust"])
 def test_the_threads_of_a_group_share_the_memory(tmp_path, target):
     code = translate(tmp_path, SHARED, "cgl", target)
-    if not (validators.available(target) and validators.command("spirv-as")):
+    if not (
+        validators.available(target)
+        and validators.command("spirv-as")
+        and validators.command("spirv-dis")
+    ):
         pytest.skip(f"no {target} compiler is installed")
     assembly = execution.as_spirv(target, code)
     assert assembly, code

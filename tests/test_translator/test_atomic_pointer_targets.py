@@ -192,7 +192,11 @@ VALUES = [5, 2, 7, 0, 1, 6, 3, 9]
 @pytest.mark.parametrize("extension", ["cu", "hip", "cl", "metal"])
 def test_a_histogram_counts_on_every_target(tmp_path, extension, target):
     code = translate(tmp_path, HISTOGRAM[extension], extension, target)
-    if not (validators.available(target) and validators.command("spirv-as")):
+    if not (
+        validators.available(target)
+        and validators.command("spirv-as")
+        and validators.command("spirv-dis")
+    ):
         pytest.skip(f"no {target} compiler is installed")
     assembly = execution.as_spirv(target, code)
     assert assembly, code

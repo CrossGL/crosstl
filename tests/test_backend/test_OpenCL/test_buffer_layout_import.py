@@ -137,7 +137,8 @@ def test_struct_members_are_read_and_written_where_the_host_stores_them(
     from tools.coverage import execution, validators
 
     code = _translate(tmp_path, READ_WRITE, target)
-    if not validators.available(target):
+    tools = all(validators.command(tool) for tool in ("spirv-as", "spirv-dis"))
+    if not (validators.available(target) and tools):
         pytest.skip(f"no {target} compiler")
     assembly = tmp_path / "out.spvasm"
     assembly.write_text(execution.as_spirv(target, code), encoding="utf-8")
