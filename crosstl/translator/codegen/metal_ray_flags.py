@@ -44,6 +44,7 @@ __all__ = [
     "RAY_FLAG_CONSTANTS",
     "constant_ray_flags",
     "invalid_ray_flags_reason",
+    "metal_runtime_ray_flag_statements",
     "metal_trace_ray_flag_statements",
 ]
 
@@ -179,7 +180,11 @@ def _runtime_mode(flags_name, choices, none_mode):
     return selected
 
 
-def _runtime_statements(intersector, flags_name):
+def metal_runtime_ray_flag_statements(intersector, flags_name):
+    """Setter calls that select each mode of ``intersector`` from the ``uint`` named ``flags_name`` at run time.
+
+    ``intersection_params`` of an inline ray query has the same setters.
+    """
     statements = [
         f"{intersector}.{setter}({_runtime_mode(flags_name, choices, none_mode)})"
         for setter, choices, none_mode in _MODE_SETTERS
@@ -207,5 +212,5 @@ def metal_trace_ray_flag_statements(
         return _constant_statements(intersector, flags), None
     flags_name = new_temporary()
     statements = [f"uint {flags_name} = uint({rendered_flags})"]
-    statements.extend(_runtime_statements(intersector, flags_name))
+    statements.extend(metal_runtime_ray_flag_statements(intersector, flags_name))
     return statements, None
