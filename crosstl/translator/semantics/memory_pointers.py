@@ -69,6 +69,7 @@ from .memory_places import (
     storage_buffer,
 )
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_view_unions import drop_unused_unions
 from .memory_views import (
     ViewWords,
     _ViewError,
@@ -1197,6 +1198,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
             lowering.build()
             _write(lowering)
             _declare_words(lowering)
+            drop_unused_unions(work)
             return work
         except _NeedsView as needed:
             if needed.key in viewed:

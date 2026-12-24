@@ -483,3 +483,28 @@ def test_pointer_variables_assigned_two_buffers(tmp_path, target):
     source = CROSSGL.format(body=SEVERAL_FORMS)
     *_read, outp = _results(tmp_path, target, source, ".cgl", buffers)
     assert outp == [8, 2, 0x00040003, 0x00080007 + 5]
+
+
+UNION_BLOCKS = """#include <metal_stdlib>
+using namespace metal;
+typedef struct {
+    union { struct { half d; half m; }; half2 dm; };
+    uint8_t qs[4];
+} block;
+float scaled(device const block* b, int i) { return b[i].d * float(b[i].qs[i]) + b[i].dm.y; }
+kernel void k(device const char* src [[buffer(0)]], device float* out [[buffer(1)]]) {
+    device const block* blocks = (device const block*)(src + 4);
+    out[0] = scaled(blocks, 0);
+    out[1] = scaled(blocks, 1);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_members_of_a_union_are_read_from_their_bytes(tmp_path, target):
+    data = struct.pack(
+        "<4x2e4B2e4B", 0.5, 1.5, 10, 20, 30, 40, -2, 0.25, 50, 60, 70, 80
+    )
+    buffers = [list(struct.unpack("<5I", data)), [0, 0]]
+    _src, out = _results(tmp_path, target, UNION_BLOCKS, ".metal", buffers)
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == (6.5, -119.75)
