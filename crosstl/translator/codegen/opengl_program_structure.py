@@ -68,6 +68,7 @@ from .generic_struct_utils import (
     generic_struct_specialized_fields,
     generic_struct_specialized_type_name,
 )
+from .glsl_buffer_references import buffer_reference_forward_declarations
 from .glsl_builtin_functions import called_builtin_spellings, reset_builtin_spellings
 from .glsl_call_helpers import reset_glsl_call_helpers
 from .glsl_exact_lookups import glsl_undeclared_call_reasons
@@ -975,7 +976,7 @@ class OpenGLProgramStructureMixin:
                 }
             )
 
-        code = ""
+        code = buffer_reference_forward_declarations(self, data_struct_nodes)
         for entry in self.order_struct_declaration_entries(entries):
             code += entry["code"]
         return code

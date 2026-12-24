@@ -20,6 +20,7 @@ from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
 from ..template_assertions import resolve_template_assertions
 from ..tuple_fields import refuse_tuple_fields
+from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
 from ..void_values import refuse_void_values
 from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
@@ -48,6 +49,7 @@ def run(program, report, entry_point=None) -> None:
         refuse_undeclared_types(program, report.target, entry_point)
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
+    type_untyped_declarations(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)
