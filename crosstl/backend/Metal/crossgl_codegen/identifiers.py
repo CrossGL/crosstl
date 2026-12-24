@@ -400,9 +400,7 @@ class MetalIdentifierMixin:
         if layout is not None:
             self.record_elided_parameter_uses(operand)
             return str(layout[0 if operator == "sizeof" else 1])
-        size = (
-            self.metal_sizeof_bytes(resolved_type) if operator == "sizeof" else None
-        )
+        size = self.metal_sizeof_bytes(resolved_type) if operator == "sizeof" else None
         if size is not None:
             self.record_elided_parameter_uses(operand)
             return str(size)
