@@ -101,7 +101,7 @@ def test_chart_is_valid_svg_with_scores_commit_and_date():
     assert "2 executed" in texts and "compile-only" in texts
     assert texts[-1] == chart.LEGEND[-1]
     assert "CUDA output 100.0 %, compile-only" in root.find(f"{SVG}desc").text
-    assert "not offered: CrossTL has no WGSL source frontend" in texts
+    assert "not measured: CrossTL has no WGSL source frontend" in texts
     assert "CrossGL IR" in texts
     assert root.find(f"{SVG}title").text.startswith("CrossTL coverage")
     # The supported share of the bar, in the direction's colour, is proportional to the score.
@@ -136,7 +136,7 @@ def test_markdown_lists_scores_sources_and_gaps():
     # A report measured without running probes says so for a language that has a runtime.
     assert "| GLSL | input | 100.0 % | 4 | 0 | 0 | 0 | not run |" in lines
     assert "| CUDA | output | 100.0 % | 1 | 0 | 0 | 0 | compile-only |" in lines
-    assert "| WGSL | input | not offered | | | | | |" in lines
+    assert "| WGSL | input | not measured | | | | | |" in lines
     assert "| CrossGL IR | expressiveness | 100.0 % | 2 | 0 | 0 | 5 |  |" in lines
     assert "The Executed column counts the compute probes" in text
     assert "https://github.com/CrossGL/crosstl/commit/0123456789abcdef" in text

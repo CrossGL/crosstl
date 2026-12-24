@@ -28,7 +28,7 @@ __all__ = [
 
 POSITION_ATTRIBUTE = "Position"
 _KEPT_TARGETS = frozenset(
-    {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang", "cgl", "crossgl"}
+    {"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "cgl", "crossgl"}
 )
 
 

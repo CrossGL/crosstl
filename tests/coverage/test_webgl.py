@@ -129,7 +129,7 @@ def test_webgl_output_uses_the_crossgl_es_dialect_and_input_reads_glsl_es():
     assert runner.CROSSGL_DIALECTS["webgl"] == "crossgl-es"
     assert runner.OUTPUT_BACKENDS["webgl"] == "webgl"
     assert runner.INPUT_BACKENDS["webgl"] == "webgl"
-    assert ("webgl", "input") not in report.NOT_OFFERED
+    assert ("webgl", "input") not in report.NOT_MEASURED
 
 
 def test_webgl_validator_requires_glsl_es_300():
