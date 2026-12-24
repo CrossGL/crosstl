@@ -523,6 +523,27 @@ class SlangCodeGen(
         refuse_written_generic_pointers(code, self.refuse_lowering, "Slang")
         return code
 
+    def collect_function_tables(self, ast):
+        """Set what the generator knows of the program's functions before it writes any of them."""
+        self.user_function_names = self.collect_user_function_names(ast)
+        self.user_functions_by_name = self.collect_user_functions_by_name(ast)
+        self.pure_user_function_names = pure_user_function_names(
+            self.user_functions_by_name.values()
+        )
+        self.user_function_return_types = self.collect_user_function_return_types(ast)
+        self.user_function_parameter_types = self.collect_user_function_parameter_types(
+            ast
+        )
+        self.slang_helper_resource_arguments = helper_resource_argument_names(
+            ast, self.user_function_names
+        )
+        self.slang_rasterizer_ordered_parameters = rasterizer_ordered_parameters(ast)
+        self.generic_function_definitions = {}
+        self.generic_function_definition_ordinals = {}
+        self.generic_function_specializations = {}
+        self.generic_function_specialized_names = {}
+        self.current_generic_function_substitutions = {}
+
     def generate_program(self, ast):
         outermost = not self._generating
         if outermost:
@@ -554,28 +575,7 @@ class SlangCodeGen(
             self.current_shader_type = None
             self.current_expression_expected_type = None
             self.slang_expected_value_node = None
-            self.user_function_names = self.collect_user_function_names(ast)
-            self.user_functions_by_name = self.collect_user_functions_by_name(ast)
-            self.pure_user_function_names = pure_user_function_names(
-                self.user_functions_by_name.values()
-            )
-            self.user_function_return_types = self.collect_user_function_return_types(
-                ast
-            )
-            self.user_function_parameter_types = (
-                self.collect_user_function_parameter_types(ast)
-            )
-            self.slang_helper_resource_arguments = helper_resource_argument_names(
-                ast, self.user_function_names
-            )
-            self.slang_rasterizer_ordered_parameters = rasterizer_ordered_parameters(
-                ast
-            )
-            self.generic_function_definitions = {}
-            self.generic_function_definition_ordinals = {}
-            self.generic_function_specializations = {}
-            self.generic_function_specialized_names = {}
-            self.current_generic_function_substitutions = {}
+            self.collect_function_tables(ast)
             user_structs = self.collect_user_structs(ast)
             self.user_struct_names = {
                 struct.name for struct in user_structs if getattr(struct, "name", None)
