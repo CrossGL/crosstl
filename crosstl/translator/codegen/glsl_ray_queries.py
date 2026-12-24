@@ -17,6 +17,7 @@ from __future__ import annotations
 from ..ast import IdentifierNode
 from ..ray_query_vocabulary import glsl_ray_query_constant, ray_query_type_flags
 from ..refusals import OpenGLRefusal
+from .array_utils import collect_struct_member_types
 
 RAY_DESC_MEMBER_TYPES = {
     "Origin": "vec3",
@@ -34,11 +35,18 @@ _DXR_CONSTANT_PREFIXES = ("RAY_FLAG_", "COMMITTED_", "CANDIDATE_")
 _TYPE_ATTRIBUTES = ("vtype", "var_type", "param_type", "const_type", "return_type")
 
 __all__ = (
-    "RAY_DESC_MEMBER_TYPES",
     "glsl_ray_desc_declaration",
     "glsl_ray_query_constant_expression",
     "glsl_ray_query_initialize_flags",
+    "glsl_struct_member_types",
 )
+
+
+def glsl_struct_member_types(structs, type_name_string) -> dict[str, dict[str, str]]:
+    """The member types of ``structs`` and of ``RayDesc``, which a program uses without declaring it."""
+    types = collect_struct_member_types(structs, type_name_string)
+    types.setdefault("RayDesc", dict(RAY_DESC_MEMBER_TYPES))
+    return types
 
 
 def glsl_ray_query_constant_expression(codegen, expr) -> str | None:
