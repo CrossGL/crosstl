@@ -53,7 +53,7 @@ void main() {
     compact = _compact(rust)
     assert "binding=1)]" in compact
     assert ":&mut[u32]" in compact
-    assert ".len()asi32" in compact
+    assert ".len()asu32)asi32" in compact
     assert "structCounts" not in compact
     assert_generated_rust_smoke_compiles(rust, tmp_path)
 
@@ -82,8 +82,45 @@ shader main {
     assert "binding=0)]src:&[f32]" in compact
     assert "binding=1)]dst:&mut[Vec4]" in compact
     assert "dst[iasusize]=" in compact
-    assert ".extend(0.0)" in compact
+    assert ").extend(dst[iasusize].w);" in compact
     assert "structIn" not in compact and "structOut" not in compact
+    assert_generated_rust_smoke_compiles(rust, tmp_path)
+
+
+def test_a_vec3_store_leaves_the_padding_as_it_is(tmp_path):
+    # Bytes 12 to 15 of an element belong to no component: WGSL, GLSL and HLSL stores do not write them.
+    source = tmp_path / "padding.wgsl"
+    source.write_text(
+        """@group(0) @binding(0) var<storage, read_write> o: array<vec3<f32>>;
+@group(0) @binding(1) var<storage, read_write> n: array<vec3<i32>>;
+fn next(count: ptr<function, u32>) -> u32 { *count = *count + 1u; return *count; }
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    o[id.x] = vec3<f32>(1.0, 2.0, 3.0);
+    o[id.x + 1u] += o[id.x];
+    var count = 0u;
+    n[next(&count)] = vec3<i32>(1, 2, 3);
+    n[3].y = 4;
+}
+""",
+        encoding="utf-8",
+    )
+    rust = crosstl.translate(str(source), backend="rust", format_output=False)
+    assert (
+        "o[id.x as usize] = (Vec3::new(1.0, 2.0, 3.0)).extend(o[id.x as usize].w);"
+        in rust
+    )
+    assert (
+        "{ let __index = (id.x + 1) as usize; o[__index] = "
+        "(o[__index].truncate() + (o[id.x as usize].truncate())).extend(o[__index].w); }"
+        in rust
+    )
+    # The index is evaluated once.
+    assert (
+        "{ let __index = next(&mut count) as usize; n[__index] = "
+        "(IVec3::new(1, 2, 3)).extend(n[__index].w); }" in rust
+    )
+    assert "n[3].y = 4;" in rust
     assert_generated_rust_smoke_compiles(rust, tmp_path)
 
 

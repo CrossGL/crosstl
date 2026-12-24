@@ -36,6 +36,8 @@ from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
+from .spirv_arch_calls import RustSpirvArchCallMixin
+from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
 from .type_mapping import RustTypeMappingMixin
 from .value_types import RustValueTypeMixin
@@ -49,6 +51,7 @@ class RustToCrossGLConverter(
     RustOperatorSpellingMixin,
     RustEnumMixin,
     RustExecutionModeMixin,
+    RustStageInterfaceMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
@@ -59,6 +62,7 @@ class RustToCrossGLConverter(
     RustControlFlowMixin,
     RustMatchMixin,
     RustLoopControlMixin,
+    RustSpirvArchCallMixin,
     RustExpressionMixin,
     RustClosureMixin,
     RustTypeMappingMixin,
@@ -451,8 +455,14 @@ class RustToCrossGLConverter(
             if alias_code:
                 code += alias_code
 
+        self.register_spirv_memory_constants(ast)
         for global_var in ast.global_variables:
             if isinstance(global_var, ConstNode):
+                memory_constant = self.format_spirv_memory_constant(global_var)
+                if memory_constant is not None:
+                    self.add_value_type(global_var.name, "u32")
+                    code += f"    {memory_constant}\n"
+                    continue
                 self.add_value_type(global_var.name, global_var.vtype)
                 declarator = self.format_global_declarator(
                     global_var.vtype, global_var.name
@@ -644,6 +654,7 @@ class RustToCrossGLConverter(
         aliases = {}
         declarations = []
         param_types = []
+        interface = self.stage_interface(params, shader_type)
 
         for param in params:
             forbidden = (original_names - {param.name}) | used_names | extra_forbidden
@@ -661,7 +672,9 @@ class RustToCrossGLConverter(
                 struct_name,
                 attributes=getattr(param, "attributes", []),
             )
-            if self.is_graphics_mutable_output_parameter(
+            if id(param) in interface:
+                qualifier, semantic = interface[id(param)]
+            elif self.is_graphics_mutable_output_parameter(
                 param, shader_type, qualifier, semantic
             ):
                 qualifier = "out"

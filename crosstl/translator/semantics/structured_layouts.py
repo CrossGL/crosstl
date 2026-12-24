@@ -17,11 +17,15 @@ element type unchanged, so a translated program read and wrote other bytes than 
   (GLSL 4.60 section 7.6.2.2), so ``vec3 v[]`` has a 16-byte stride and the two structs above take 16 bytes;
 * CUDA and HIP lay a struct out by C++ rules with their built-in vector types: a two- or four-component vector is
   aligned to its size, up to 16 bytes, and a three-component one to its scalar (CUDA C++ Programming Guide, "Built-in
-  Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array.
+  Vector Types"). ``bool`` takes one byte, and the matrix types the generators declare hold a plain scalar array;
+* Mojo's ``SIMD[dtype, N]`` is aligned to its size and N is a power of two, so the output holds a three-component
+  vector in four lanes. That is MSL's natural layout, without its packed vectors and ``alignas`` members;
+* rust-gpu gives a structure its ``repr(C)`` offsets, and glam aligns ``Vec4``, ``Mat2`` and ``Mat4`` to 16 bytes and
+  its other types to their component, so ``struct { vec3 a; vec3 b; }`` has ``b`` at byte 12.
 
 :func:`legalize_structured_layouts` rewrites, for OpenGL, SPIR-V and WGSL (std430), for HLSL and Slang
-(structured-buffer rules) and for CUDA and HIP, every marked buffer whose element type the target lays out differently
-into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
+(structured-buffer rules), for CUDA and HIP, for Mojo and for Rust, every marked buffer whose element type the target
+lays out differently into a buffer of ``uint`` words, and every access to it into word accesses at the declared offsets.
 WGSL lays out a ``var<storage>`` struct of 32-bit scalars, vectors, matrices and arrays as std430 does (only the uniform
 address space rounds to 16 bytes), so its rules are std430's:
 
@@ -76,6 +80,8 @@ HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 # Slang declares HLSL's structured buffers and keeps their element layout.
 _HLSL_RULE_TARGETS = HLSL_TARGETS | {"slang"}
 CUDA_TARGETS = frozenset({"cuda", "hip"})
+MOJO_TARGETS = frozenset({"mojo"})
+RUST_TARGETS = frozenset({"rust"})
 # WGSL storage buffers follow std430 for every value this pass splits into words.
 WGSL_TARGETS = frozenset({"wgsl", "webgpu"})
 TARGETS = (
@@ -83,6 +89,8 @@ TARGETS = (
     | _HLSL_RULE_TARGETS
     | WGSL_TARGETS
     | CUDA_TARGETS
+    | MOJO_TARGETS
+    | RUST_TARGETS
 )
 # ``@buffer_layout`` values this pass reproduces, and the rules they name.
 _SOURCE_RULES = {"hlsl_structured": "hlsl", "metal": "metal", "std430": "std430"}
@@ -91,6 +99,8 @@ _RULE_NAMES = {
     "std430": "std430",
     "metal": "MSL",
     "cuda": "CUDA and HIP",
+    "mojo": "Mojo",
+    "rust": "rust-gpu",
 }
 # The OpenGL generator stores the struct elements of global buffers as scalarized struct copies itself
 # (glsl_hlsl_structured); buffer parameters are lowered here.
@@ -217,31 +227,40 @@ def _vector_layout(scalar, lanes, rules, packed=False):
     HLSL structured buffers align a vector to its scalar (D3D11.3 section 5.3.7); std430 aligns a two-component
     vector to twice and a three- or four-component one to four times its scalar (GLSL 4.60 section 7.6.2.2); MSL
     sizes and aligns ``T3`` like ``T4`` (MSL 3.2 table 2.4), and a ``packed`` vector like its scalars; CUDA aligns a
-    two- or four-component vector to its size, up to 16 bytes, and a three-component one to its scalar. A target
-    declares a packed vector as a plain one, so only the MSL rules read ``packed``.
+    two- or four-component vector to its size, up to 16 bytes, and a three-component one to its scalar; Mojo output
+    declares the vectors MSL's plain ones have. A target declares a packed vector as a plain one, so only the MSL rules read ``packed``.
     """
     leaves = tuple((scalar * lane, scalar) for lane in range(lanes))
     if rules == "hlsl" or lanes == 1 or (packed and rules == "metal"):
         return scalar * lanes, scalar, leaves
-    if rules == "metal":
+    if rules in ("metal", "mojo"):
         size = scalar * (4 if lanes == 3 else lanes)
         return size, size, leaves
     if rules == "cuda":
         size = scalar * lanes
         return size, scalar if lanes == 3 else min(size, 16), leaves
+    if rules == "rust":
+        # glam aligns Vec4, Mat2 and Mat4 to 16 bytes and its other types to their component.
+        return scalar * lanes, 16 if lanes == 4 else scalar, leaves
     return scalar * lanes, scalar * (2 if lanes == 2 else 4), leaves
 
 
 def _opaque_layout(opaque, rules):
     kind, bits, rows, columns = opaque
-    # MSL, CUDA and HIP bool is one byte; HLSL and GLSL store it in 32 bits.
-    scalar = (1 if rules in ("metal", "cuda") else 4) if kind == "b" else bits // 8
+    # MSL, CUDA, HIP and Mojo bool is one byte; HLSL and GLSL store it in 32 bits.
+    scalar = (
+        (1 if rules in ("metal", "cuda", "mojo") else 4) if kind == "b" else bits // 8
+    )
+    if rules == "rust" and (kind, bits) != ("f", 32):
+        rules = "hlsl"
     if not columns:
         return _vector_layout(scalar, rows, rules)
     # The matrix structs of CUDA and HIP output hold a scalar array, not vectors.
     column_rules = "hlsl" if rules == "cuda" else rules
     size, alignment, leaves = _vector_layout(scalar, rows, column_rules)
     stride = _round(size, alignment)
+    if rules == "rust" and rows == columns == 2:
+        alignment = 16
     return (
         stride * columns,
         alignment,
@@ -255,10 +274,13 @@ def _opaque_layout(opaque, rules):
 
 @lru_cache(maxsize=None)
 def _layout(shape: _Shape, rules: str) -> tuple[int, int, tuple]:
-    """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430``, ``metal`` or
-    ``cuda``); leaves are ``(offset, size)`` pairs of its scalars."""
+    """``(size, alignment, leaves)`` of ``shape`` under ``rules`` (``hlsl``, ``std430``, ``metal``,
+    ``cuda``, ``mojo`` or ``rust``); leaves are ``(offset, size)`` pairs of its scalars.
+    """
     if shape.form in ("scalar", "vector"):
-        scalar = 1 if rules == "cuda" and shape.kind == "b" else 4
+        scalar = 1 if rules in ("cuda", "mojo") and shape.kind == "b" else 4
+        if rules == "rust" and shape.kind != "f":
+            rules = "hlsl"  # glam aligns its integer vectors to their component.
         return _vector_layout(scalar, shape.lanes, rules, shape.packed)
     if shape.form == "opaque":
         return _opaque_layout(shape.opaque, rules)
@@ -322,6 +344,45 @@ def metal_alignment(struct, context) -> int:
             "power-of-two literal"
         )
     return value
+
+
+def _rust_slice_reads(shape: _Shape) -> bool:
+    """Whether a rust-gpu slice of ``shape`` reads the layout of its source rules.
+
+    The generator binds a buffer of three-component vectors 16 bytes apart as a slice of four-component ones. Vulkan
+    accepts any other layout than std430's only where no vector crosses a 16-byte boundary and arrays, matrices,
+    structures and the elements keep their std430 alignment (Vulkan specification, "Offset and Stride Assignment").
+    """
+    if shape.form == "vector" and shape.lanes == 3 and shape.source != "hlsl":
+        return True
+    return _same_layout(shape, "rust") and (
+        _same_layout(shape, "std430") or _is_relaxed_block(shape)
+    )
+
+
+def _is_relaxed_block(shape, offset=0, element=True):
+    size, alignment, _leaves = _layout(shape, shape.source)
+    required = _layout(shape, "std430")[1]
+    if element and _round(size, alignment) % required:
+        return False
+    if shape.form in ("scalar", "vector"):
+        return offset // 16 == (offset + 4 * shape.lanes - 1) // 16
+    if offset % required:
+        return False
+    if shape.form == "array":
+        size, alignment, _leaves = _layout(shape.element, shape.source)
+        stride = _round(size, alignment)
+        # The offsets repeat modulo 16 bytes, which is all a vector's position depends on, after at most four.
+        return all(
+            _is_relaxed_block(shape.element, offset + index * stride)
+            for index in range(min(shape.count, 4))
+        )
+    if shape.form == "struct":
+        return all(
+            _is_relaxed_block(member, offset + 4 * word, False)
+            for _name, member, word in shape.members
+        )
+    return _same_layout(shape, "std430")
 
 
 def _same_layout(shape: _Shape, target_rules: str) -> bool:
@@ -475,7 +536,7 @@ def element_stride(program, type_node, rules, context, cache=None) -> int:
 
 def _cached_shape(program, type_node, source, rules, context, cache):
     cache = {} if cache is None else cache
-    shapes = "metal" if "metal" in (source, rules) else "hlsl"
+    shapes = "metal" if {"metal", "mojo"} & {source, rules} else "hlsl"
     if shapes not in cache:
         cache[shapes] = _Shapes(program, shapes)
     return cache[shapes].of(type_node, context)
@@ -498,7 +559,8 @@ def holds_boolean(program, type_node, context, cache=None) -> bool:
 
 def layouts_agree(program, type_node, source, rules, context, cache=None) -> bool:
     """Whether a runtime array of ``type_node`` has the same stride and scalar offsets under ``rules`` as under
-    the rules of ``source`` (``hlsl``, ``std430`` or ``metal``).
+    the rules of ``source`` (``hlsl``, ``std430`` or ``metal``); ``rules`` may also be a target's (``mojo``
+    or ``rust``).
 
     ``cache`` is as for :func:`element_stride`. Raises :class:`StructuredLayoutUnsupportedError` for a type without
     a layout.
@@ -1369,6 +1431,10 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     slot, var_type, element_type, source = found
     if target in CUDA_TARGETS:
         target_rules = "cuda"
+    elif target in MOJO_TARGETS:
+        target_rules = "mojo"
+    elif target in RUST_TARGETS:
+        target_rules = "rust"
     else:
         target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
     if source == target_rules:
@@ -1376,9 +1442,13 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     kind = "buffer parameter" if inline else "structured buffer"
     context = f"{kind} {declaration.name}"
     shape = shapes[source].of(element_type, context)
-    if _same_layout(shape, target_rules) and not (
-        target_rules == "std430" and _holds_bool(shape)
-    ):
+    if target_rules == "rust":
+        keeps = _rust_slice_reads(shape) or not shape.lowerable
+    else:
+        keeps = _same_layout(shape, target_rules) and not (
+            target_rules == "std430" and _holds_bool(shape)
+        )
+    if keeps:
         return None
     queue = (
         var_type.name

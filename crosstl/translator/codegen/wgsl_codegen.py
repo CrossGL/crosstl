@@ -140,6 +140,7 @@ from .wgsl_resource_arrays import WGSLResourceArrayMixin
 from .wgsl_specialization_constants import WGSLSpecializationPlan
 from .wgsl_specialized_workgroup_size import WorkgroupSizeOverrides
 from .wgsl_stage_interfaces import WGSLStageInterfaceMixin
+from .wgsl_stage_member_writes import constant_stage_matrix_column
 from .wgsl_statements import WGSLStatementMixin
 from .wgsl_storage_textures import WGSLStorageTextureMixin
 from .wgsl_struct_initializers import (
@@ -151,6 +152,7 @@ from .wgsl_subgroup_operations import wgsl_wave_operation, wgsl_wave_result_type
 from .wgsl_texture_calls import WGSLTextureCallMixin
 from .wgsl_texture_gather import GATHER_OPERATIONS, WGSLTextureGatherMixin
 from .wgsl_type_names import WGSLTypeNameMixin
+from .wgsl_unbound_builtins import refuse_unbound_wgsl_builtin
 from .wgsl_uniform_registers import wgsl_uniform_register_load
 from .wgsl_unsigned_builtin_members import is_int_builtin_member
 from .wgsl_unsigned_negation import wgsl_unsigned_negation
@@ -632,24 +634,6 @@ class WGSLCodeGen(
         "uimagecube": "2d_array",
         "uimagecubearray": "2d_array",
     }
-    STORAGE_TEXTURE_FORMAT_MAP = {
-        "r32f": "r32float",
-        "r32i": "r32sint",
-        "r32ui": "r32uint",
-        "rg32f": "rg32float",
-        "rg32i": "rg32sint",
-        "rg32ui": "rg32uint",
-        "rgba8": "rgba8unorm",
-        "rgba8snorm": "rgba8snorm",
-        "rgba8i": "rgba8sint",
-        "rgba8ui": "rgba8uint",
-        "rgba16f": "rgba16float",
-        "rgba16i": "rgba16sint",
-        "rgba16ui": "rgba16uint",
-        "rgba32f": "rgba32float",
-        "rgba32i": "rgba32sint",
-        "rgba32ui": "rgba32uint",
-    }
     SAMPLER_TYPE_NAMES = {
         "sampler",
         "samplerstate",
@@ -950,6 +934,7 @@ class WGSLCodeGen(
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -1375,6 +1360,7 @@ class WGSLCodeGen(
                         cbuffer_access, self._cbuffer_member_types.get(expr.name)
                     )
                     return bool_value or cbuffer_access
+            refuse_unbound_wgsl_builtin(self, expr.name)
             return self.identifier_name(expr.name)
         if isinstance(expr, BinaryOpNode):
             option_none_comparison = self.generate_builtin_option_none_comparison(
@@ -1497,6 +1483,9 @@ class WGSLCodeGen(
             stage_array = self.generate_stage_interface_array_access(expr)
             if stage_array is not None:
                 return stage_array
+            stage_column = constant_stage_matrix_column(self, expr)
+            if stage_column is not None:
+                return stage_column
             if isinstance(
                 expr.array_expr, IdentifierNode
             ) and self.is_pointer_identifier(expr.array_expr.name):
@@ -2012,6 +2001,9 @@ class WGSLCodeGen(
             option_call_type = self.builtin_option_call_type(expr, function_name)
             if option_call_type is not None:
                 return option_call_type
+            image_load_type = self.storage_image_load_type(expr, function_name)
+            if image_load_type is not None:
+                return image_load_type
             atomic_call_type = self.buffer_atomic_call_type(expr)
             if atomic_call_type is not None:
                 return atomic_call_type

@@ -198,6 +198,7 @@ _INT_TYPES = frozenset({int})
 _OPENGL_SPIRV_HEADER_BYTE_LENGTH = 5 * 4
 _OPENGL_SUBGROUP_SIZE_KHR = 0x9532
 _OPENGL_SUBGROUP_EXTENSION = "GL_KHR_shader_subgroup"
+_OPENGL_VERSION = 0x1F02
 _OPENGL_REQUIRED_SUBGROUP_WIDTH_RE = re.compile(
     r"^\s*#define\s+CROSSTL_REQUIRED_SUBGROUP_WIDTH\s+" r"(?P<width>[^\s]+)\s*$",
     re.MULTILINE,
@@ -1506,6 +1507,7 @@ class OpenGLComputeRuntime:
         except Exception:
             gl_spirv = None
 
+        _read_opengl_version(gl)
         specialize_shader = None
         specialize_entry_point = None
         arb_specialize = getattr(gl_spirv, "glSpecializeShaderARB", None)
@@ -3986,6 +3988,23 @@ def _opengl_entry_point_available(function: Any) -> bool:
         return bool(function)
     except Exception:
         return False
+
+
+def _read_opengl_version(gl: Any) -> None:
+    """Resolve glGetString before the first extension lookup of a process.
+
+    PyOpenGL 4.0.0 reads the extension list with glGetString. When that call is
+    also the one that resolves the function, it reads no list, and PyOpenGL
+    keeps every extension it was asked about as missing for the context.
+    """
+    query = getattr(gl, "glGetString", None)
+    if not callable(query):
+        return
+    try:
+        query(getattr(gl, "GL_VERSION", _OPENGL_VERSION))
+    except Exception:
+        # The entry points are checked next and report what is missing.
+        return
 
 
 def _opengl_context_version_code(context: Any) -> int:

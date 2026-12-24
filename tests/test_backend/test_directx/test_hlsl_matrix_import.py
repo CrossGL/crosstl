@@ -310,14 +310,27 @@ def test_row_and_element_writes():
         m[0][2] = 4.0;
         m[1].y = 5.0;
         m._m01 = 6.0;
+        float3 r;
+        r = m[1] = float3(1.0, 2.0, 3.0);
+        r = m[k] += float3(1.0, 2.0, 3.0);
         o[0] = m[0][0];
     """)
-    assert "cgl_hlsl_set_row_mat3x2(m, int(1), vec3(1.0, 2.0, 3.0));" in output
+    # A statement writes the components; a row write used as a value calls a generated setter.
+    flat = " ".join(output.split())
     assert (
-        "cgl_hlsl_set_row_mat3x2(m, int(k), vec3(transpose(m)[k] + (vec3(1.0, 2.0, 3.0))));"
+        "{ vec3 cgl_matrix_value = vec3(1.0, 2.0, 3.0); m[0][1] = cgl_matrix_value.x; "
+        "m[1][1] = cgl_matrix_value.y; m[2][1] = cgl_matrix_value.z; }"
+    ) in flat
+    assert (
+        "{ vec3 cgl_matrix_value = vec3(1.0, 2.0, 3.0); m[0][k] += cgl_matrix_value.x; "
+        "m[1][k] += cgl_matrix_value.y; m[2][k] += cgl_matrix_value.z; }"
+    ) in flat
+    assert "vec3 cgl_matrix_value = vec3(2.0); m[0][0] = cgl_matrix_value.x;" in flat
+    assert "r = cgl_hlsl_set_row_mat3x2(m, int(1), vec3(1.0, 2.0, 3.0));" in output
+    assert (
+        "r = cgl_hlsl_set_row_mat3x2(m, int(k), vec3(transpose(m)[k] + (vec3(1.0, 2.0, 3.0))));"
         in output
     )
-    assert "cgl_hlsl_set_row_mat3x2(m, int(0), vec3(2.0));" in output
     assert "m[2][0] = 4.0;" in output
     assert "m[1][1] = 5.0;" in output
     assert "m[1][0] = 6.0;" in output
@@ -410,9 +423,18 @@ def test_arrays_of_matrices_and_constant_buffer_members():
 @pytest.mark.parametrize(
     "statement, reason",
     [
-        ("m._m00_m11 = float2(1.0, 2.0);", "multi-component matrix swizzle"),
-        ("m[0].xy = float2(1.0, 2.0);", "multi-component matrix swizzle"),
-        ("m[next()] = float2(1.0, 2.0);", "side effects"),
+        (
+            "float2 r = float2(0.0, 0.0); r = m._m00_m11 = float2(1.0, 2.0);",
+            "multi-component matrix swizzle",
+        ),
+        (
+            "float2 r = float2(0.0, 0.0); r = m[0].xy = float2(1.0, 2.0);",
+            "multi-component matrix swizzle",
+        ),
+        (
+            "float2 r = float2(0.0, 0.0); r = m[next()] = float2(1.0, 2.0);",
+            "side effects",
+        ),
         ("float2x2 n = (float2x2)next();", "side effects"),
     ],
 )

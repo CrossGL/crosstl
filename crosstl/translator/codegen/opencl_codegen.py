@@ -329,6 +329,16 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
 
     def _workgroup_size(self, stage):
         config = getattr(stage, "execution_config", None) or {}
+        # ``@ numthreads(x, y, z)`` and ``@ workgroup_size``, as HLSL, Slang and WGSL entries carry, are one tuple.
+        for name in ("local_size", "workgroup_size", "numthreads"):
+            if name in config:
+                sizes = [
+                    literal_int(str(size).rstrip("uU"), self.constant_values)
+                    for size in config[name]
+                ]
+                if any(size is None or size <= 0 for size in sizes):
+                    refuse(f"stage: {name} is not three positive integer literals")
+                return tuple(sizes)
         sizes = []
         for axis in ("local_size_x", "local_size_y", "local_size_z"):
             if axis not in config:

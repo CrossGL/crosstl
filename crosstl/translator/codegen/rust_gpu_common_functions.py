@@ -22,6 +22,8 @@ Anything else returns ``None``, so the caller refuses the call.
 
 from __future__ import annotations
 
+import re
+
 _FLOATS = frozenset({"f32", "f64"})
 _INTEGERS = frozenset({"i32", "u32"})
 _GLAM_PREFIX = {
@@ -63,6 +65,7 @@ COMMON_FUNCTION_NAMES = frozenset(
         "asfloat",
     }
 )
+_LITERAL_ARITHMETIC = re.compile(r"[-+*/%() \d.eE]+")
 # Bit reinterpretations: CrossGL name -> (source scalar, result scalar). HLSL's as* accept any 32-bit source.
 _BITCASTS = {
     "floatBitsToInt": ({"f32"}, "i32"),
@@ -83,7 +86,9 @@ def _bitcast_scalar(value, source, result):
     if source == result:
         return value
     if source == "f32":
-        bits = f"{value}.to_bits()"
+        # A float literal, or arithmetic on literals, has no type yet that could name the method.
+        untyped = _LITERAL_ARITHMETIC.fullmatch(value) is not None
+        bits = f"f32::to_bits({value})" if untyped else f"{value}.to_bits()"
         return bits if result == "u32" else f"({bits} as i32)"
     if result == "f32":
         return (

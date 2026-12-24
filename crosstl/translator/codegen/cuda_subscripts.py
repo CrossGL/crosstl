@@ -97,14 +97,13 @@ def _column_view_lines(scalar, rows):
     return lines
 
 
-def matrix_column_view_helpers():
-    """C++ column views for every matrix column type, emitted before the matrix structures that return them."""
+def matrix_column_view_helpers(columns):
+    """C++ views of the ``(scalar, rows)`` matrix columns, emitted before the matrix structures that return them."""
     lines = [
         "// CrossGL matrix columns: m[i] is column i of a column-major matrix and m[i][j] its element j.",
     ]
-    for scalar in ("float", "double"):
-        for rows in range(2, 5):
-            lines.extend(_column_view_lines(scalar, rows))
+    for scalar, rows in columns:
+        lines.extend(_column_view_lines(scalar, rows))
     return lines
 
 

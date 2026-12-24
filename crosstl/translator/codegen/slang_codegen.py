@@ -97,6 +97,7 @@ from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import infer_match_expression_result_type
+from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
 from .sampler_pairs import canonicalize_separate_textures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
@@ -162,6 +163,10 @@ from .slang_structured_atomics import structured_buffer_atomic_location
 from .slang_structured_buffers import SlangStructuredBuffersMixin
 from .slang_texture_queries import SlangTextureQueriesMixin
 from .slang_texture_sampling import SlangTextureSamplingMixin
+from .slang_unbound_builtins import (
+    declared_builtin_names,
+    slang_unbound_builtin_refusal,
+)
 from .slang_value_types import SlangValueTypesMixin
 from .slang_varying_locations import (
     fragment_output_location_node_ids,
@@ -376,6 +381,7 @@ class SlangCodeGen(
         self.slang_source_sampler_register_assignments = {}
         self.slang_vk_binding_cursors = {}
         self.slang_used_vk_bindings = {}
+        self.slang_vulkan_slots = {}
         self.slang_global_declaration_signatures = {}
         self.function_stage_parameter_dependencies = {}
         self.expression_prelude_stack = []
@@ -482,6 +488,8 @@ class SlangCodeGen(
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
         validate_recursion_free(ast, "slang")
+        # A GLSL interlock critical section orders the resources it reaches, as Slang's RasterizerOrdered* views do.
+        ast = lower_metal_fragment_interlocks(ast)
         ast = lower_slang_builtin_input_members(ast)
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
         ast = canonicalize_separate_textures(ast)
@@ -531,6 +539,7 @@ class SlangCodeGen(
             self.workgroup_size_constants = SlangWorkgroupSizeConstants(ast)
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
+            self.slang_declared_builtin_names = declared_builtin_names(ast)
             self.current_function_return_type = None
             self.current_shader_type = None
             self.current_expression_expected_type = None
@@ -712,6 +721,7 @@ class SlangCodeGen(
             self.slang_source_sampler_register_assignments = {}
             self.slang_vk_binding_cursors = {}
             self.slang_used_vk_bindings = {}
+            self.slang_vulkan_slots = {}
             self.slang_global_declaration_signatures = {}
             self.function_stage_parameter_dependencies = (
                 self.collect_slang_function_stage_parameter_dependencies(ast)
@@ -1050,7 +1060,9 @@ class SlangCodeGen(
                 return ""
             declaration = self.slang_resource_memory_qualifier_prefix(
                 lowered_block_type, node
-            ) + format_c_style_array_declaration(lowered_block_type, node.name)
+            ) + format_c_style_array_declaration(
+                slang_rasterizer_ordered_type(self, lowered_block_type, node), node.name
+            )
             declaration = self.apply_slang_resource_binding_decorations(
                 declaration, node, lowered_block_type, auto_assign=True
             )
@@ -1701,7 +1713,12 @@ class SlangCodeGen(
                 if enum_value is not None:
                     return enum_value
             # ``identifier_aliases`` holds the stage system values an entry renames; other names keep theirs.
-            return renamed(self.identifier_aliases, node.name)
+            name = renamed(self.identifier_aliases, node.name)
+            if name == node.name:
+                refusal = slang_unbound_builtin_refusal(self, name)
+                if refusal is not None:
+                    return refusal
+            return name
         elif isinstance(node, LiteralNode):
             return self.generate_literal(node)
         elif isinstance(node, ExpressionStatementNode):

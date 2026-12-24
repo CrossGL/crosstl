@@ -15,6 +15,7 @@ from .enum_utils import (
 from .generic_struct_utils import (
     named_struct_constructor_arguments,
 )
+from .hlsl_matrix_column_writes import slang_column_increment
 from .slang_cull_distance import (
     slang_cull_distance_argument,
     slang_is_scalar_cull_distance_member,
@@ -168,6 +169,10 @@ class SlangExpressionNodeMixin:
         ):
             # ``*name`` of a ``buffer T* name`` is its first element: a structured buffer has no address.
             return f"{postfix_operand(self.generate_expression(node.operand))}[0]"
+        if slang_column_increment(self, node) is not None:
+            return self.refuse_lowering(
+                "Slang writes a dynamic matrix column through a copy of the matrix, and the increment's value is used"
+            )
         operand = self.generate_expression(node.operand)
         if self.slang_promotes_unary(node):
             # C promotes a narrow scalar operand to int (``slang_integer_promotion``).

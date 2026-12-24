@@ -1964,6 +1964,7 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "binary32RsqrtProfile",
         "binary32PowerOperandProfile",
         "binary32PowerAccuracyProfile",
+        "binary32TrigonometricAccuracyProfile",
     )
 )
 REPORT_ARTIFACT_ENTRY_POINT_FIELDS = frozenset(("source", "target", "stage"))
@@ -29878,6 +29879,20 @@ def _translate_project_impl(
                     if (
                         unit.source_backend == "metal"
                         and comparison_profile is not None
+                    trigonometric_accuracy_profile = source_options.get(
+                        "binary32_trigonometric_accuracy_profile"
+                    )
+                    if (
+                        unit.source_backend == "metal"
+                        and trigonometric_accuracy_profile is not None
+                    ):
+                        if trigonometric_accuracy_profile != "portable":
+                            raise ValueError(
+                                "binary32_trigonometric_accuracy_profile must be 'portable' or None"
+                            )
+                        artifact["provenance"][
+                            "binary32TrigonometricAccuracyProfile"
+                        ] = trigonometric_accuracy_profile
                     ):
                         if comparison_profile not in (
                             "preserve-subnormals",
@@ -48332,6 +48347,15 @@ def _provenance_contract_reasons(
         try:
             region = DispatchRegion.from_json(provenance["dispatchRegion"])
             if artifact.get("target") not in {"directx", "opengl"}:
+    if "binary32TrigonometricAccuracyProfile" in provenance:
+        if artifact.get("sourceBackend") != "metal":
+            reasons.append(
+                f"{prefix}.binary32TrigonometricAccuracyProfile requires a Metal source"
+            )
+        if provenance["binary32TrigonometricAccuracyProfile"] != "portable":
+            reasons.append(
+                f"{prefix}.binary32TrigonometricAccuracyProfile must be portable"
+            )
                 raise ValueError("dispatch regions require DirectX or OpenGL")
             if artifact.get("status") == "translated":
                 _validate_project_dispatch_region_execution(
@@ -48530,6 +48554,18 @@ def _provenance_contract_reasons(
             DISPATCH_REGION_SOURCE_OPTION
         ):
             reasons.append(
+        expected_trigonometric_profile = (
+            options.get("binary32_trigonometric_accuracy_profile")
+            if artifact["sourceBackend"] == "metal"
+            else None
+        )
+        if (
+            provenance.get("binary32TrigonometricAccuracyProfile")
+            != expected_trigonometric_profile
+        ):
+            reasons.append(
+                f"{prefix}.binary32TrigonometricAccuracyProfile must match the resolved project source options"
+            )
                 f"{prefix}.dispatchRegion must match the resolved project source options"
             )
     pipeline = provenance.get("pipeline")

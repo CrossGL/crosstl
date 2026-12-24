@@ -87,6 +87,10 @@ CROSSGL_SCALARS = {
     "uint": "uint",
     "bool": "bool",
     "double": "double",
+    "f32": "float",
+    "i32": "int",
+    "u32": "uint",
+    "f64": "double",
 }
 CROSSGL_VECTOR_PREFIXES = {
     "vec": "float",

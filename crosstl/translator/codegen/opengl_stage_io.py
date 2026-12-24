@@ -207,7 +207,26 @@ class OpenGLStageIoMixin:
             return None
         return type_name
 
+    def struct_carries_semantics(self, struct_name, enclosing=frozenset()):
+        """Whether a member of ``struct_name``, or of a structure it holds, has a semantic."""
+        members = getattr(self.structs_by_name[struct_name], "members", None) or []
+        nested = enclosing | {struct_name}
+        for member in members:
+            if self.semantic_from_node(member) is not None:
+                return True
+            member_type = str(self.member_type_name(member) or "").split("[", 1)[0]
+            if member_type in self.structs_by_name and member_type not in nested:
+                if self.struct_carries_semantics(member_type, nested):
+                    return True
+        return False
+
     def stage_entry_compute_value_parameter_type(self, param):
+        """The type of a compute parameter the host passes by value (a kernel argument), or ``None``.
+
+        That is a parameter of plain data with no semantic, as CUDA, HIP and Mojo kernels take them: a
+        scalar, vector, matrix, fixed-size array, or a structure of those. A structure whose members carry the
+        stage's built-ins (HLSL's ``struct CSInput { uint3 id : SV_DispatchThreadID; }``) is the stage's input.
+        """
         if self.semantic_from_node(param) is not None:
             return None
         if self.is_stage_entry_resource_parameter(param):
@@ -217,10 +236,13 @@ class OpenGLStageIoMixin:
         if isinstance(raw_type, (PointerType, ReferenceType)):
             return None
         type_name = self.type_name_string(raw_type)
-        if not type_name or type_name in self.structs_by_name:
+        if not type_name:
             return None
-        if "[" in str(type_name) and "]" in str(type_name):
+        element_name = str(type_name).split("[", 1)[0].strip()
+        if "[]" in str(type_name).replace(" ", ""):
             return None
+        if element_name in self.structs_by_name:
+            return None if self.struct_carries_semantics(element_name) else type_name
         if self.is_sampler_type(type_name):
             return None
         if self.is_structured_buffer_type(type_name) or self.is_constant_buffer_type(

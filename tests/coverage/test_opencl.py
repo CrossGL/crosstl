@@ -134,7 +134,7 @@ def test_opencl_probes_the_plainest_overload():
     assert features["sincos"].signature.params[1] == Param(Type("float"), "out")
     assert features["vloadn"].signature.params == (
         Param(Type("uint64")),
-        Param(Type("float"), "address"),
+        Param(Type("float", count=16), "elements"),
     )
     assert features["atomic_add"].signature.params[0] == Param(Type("int"), "inout")
 
@@ -179,7 +179,8 @@ def test_opencl_probe_is_a_kernel_over_global_buffers():
 def test_opencl_probe_spells_casts_vector_literals_and_constants():
     source = _probe("vloadn")
     assert "ulong a0 = (ulong)uin[i + 0u];" in source
-    assert "float4 r = vload4(a0, &a1);" in source
+    assert "float a1[16] = {fin[i + 0u]};" in source
+    assert "float4 r = vload4(a0, a1);" in source
     assert "barrier(CLK_LOCAL_MEM_FENCE);" in _probe("barrier")
     assert "get_global_id(1u)" in _probe("get_global_id")
     assert "atomic_add(&outp[i], a1);" in _probe("atomic_add")
