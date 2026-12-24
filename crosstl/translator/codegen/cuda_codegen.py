@@ -59,6 +59,10 @@ from .cuda_shared_memory import helper_shared_variables
 from .cuda_stage_attributes import CudaStageAttributeMixin
 from .cuda_stage_checks import CudaStageCheckMixin
 from .cuda_statements import CudaStatementMixin
+from .cuda_storage_texel_buffers import (
+    STORAGE_TEXEL_BUFFER_TYPE,
+    CudaStorageTexelBufferMixin,
+)
 from .cuda_subgroup_inputs import is_subgroup_builtin_input
 from .cuda_subscripts import matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
@@ -158,6 +162,7 @@ class CudaCodeGen(
     CudaVectorTypeMixin,
     CudaTextureMixin,
     CudaTexelBufferMixin,
+    CudaStorageTexelBufferMixin,
     CudaSurfaceTexelMixin,
     CudaGatherMixin,
     LoweringRefusalMixin,
@@ -1321,6 +1326,9 @@ class CudaCodeGen(
             "samplerBuffer": "cudaTextureObject_t",
             "isamplerBuffer": "cudaTextureObject_t",
             "usamplerBuffer": "cudaTextureObject_t",
+            "imageBuffer": STORAGE_TEXEL_BUFFER_TYPE,
+            "iimageBuffer": STORAGE_TEXEL_BUFFER_TYPE,
+            "uimageBuffer": STORAGE_TEXEL_BUFFER_TYPE,
             "image1D": "cudaSurfaceObject_t",
             "image1DArray": "cudaSurfaceObject_t",
             "image2D": "cudaSurfaceObject_t",
@@ -1626,6 +1634,9 @@ class CudaCodeGen(
 
     def generate_resource_call(self, func_name, raw_args, args):
         handled = self.texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
+        handled = self.storage_texel_buffer_call(func_name, raw_args, args)
         if handled is not UNHANDLED:
             return handled
 

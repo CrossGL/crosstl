@@ -12,6 +12,7 @@ from ..feedback_textures import refuse_feedback_textures
 from ..fixed_samplers import bind_fixed_samplers
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
+from ..image_parameter_formats import format_image_parameters
 from ..implicit_lod import legalize_implicit_lod
 from ..opaque_structs import legalize_opaque_struct_members
 from ..runtime_array_lengths import declare_runtime_array_lengths
@@ -49,6 +50,7 @@ def run(program, report, entry_point=None) -> None:
     annotate_hlsl_ray_payloads(program, report.target)
     legalize_opaque_struct_members(program, report.target)
     flatten_descriptor_arrays(program, report.target)
+    format_image_parameters(program, report.target)
     legalize_shadow_samples(program, report.target)
     legalize_implicit_lod(program, report.target)
     select_sampler_array_elements(program, report.target)

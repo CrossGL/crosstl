@@ -43,6 +43,10 @@ from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
 from .cuda_matrix_types import matrix_expression_type
 from .cuda_reserved_names import rename_reserved_program_names
+from .cuda_storage_texel_buffers import (
+    CudaStorageTexelBufferMixin,
+    storage_texel_buffer_type,
+)
 from .cuda_subscripts import matrix_column_type, matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_texel_buffers import (
@@ -171,6 +175,7 @@ class HipCodeGen(
     HipVectorTypeMixin,
     HipTextureMixin,
     CudaTexelBufferMixin,
+    CudaStorageTexelBufferMixin,
     CudaSurfaceTexelMixin,
     HipBufferCallMixin,
     HipBufferMetadataMixin,
@@ -785,6 +790,9 @@ class HipCodeGen(
         handled = self.texel_buffer_call(func_name, raw_args, args)
         if handled is not UNHANDLED:
             return handled
+        handled = self.storage_texel_buffer_call(func_name, raw_args, args)
+        if handled is not UNHANDLED:
+            return handled
 
         if func_name in {"textureSize", "imageSize"}:
             return self.generate_dimension_query(func_name, raw_args, args)
@@ -1050,6 +1058,9 @@ class HipCodeGen(
         base_type = self.resource_base_type(type_name)
         if sampled_texel_buffer_type(base_type) is not None:
             return dict(TEXEL_BUFFER_QUERY_SPEC)
+        if storage_texel_buffer_type(base_type) is not None:
+            # The descriptor of a storage texel buffer holds its size.
+            return None
         if isinstance(base_type, str) and base_type.startswith(
             ("isampler", "usampler")
         ):
