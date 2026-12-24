@@ -12,7 +12,7 @@ from .. import ast as A
 from .hub_types import call_name
 from .rewrite import call
 from .scoped_walk import ScopedWalker
-from .texture_float_operands import _type_name
+from .texture_float_operands import resource_type_name
 from .texture_residency import HLSL_TARGETS
 
 __all__ = ["add_multisample_offsets"]
@@ -29,7 +29,7 @@ class _Offsets(ScopedWalker):
             or len(node.arguments) not in (4, 5)
         ):
             return
-        name = str(_type_name(self.scope.node_type(node.arguments[0])))
+        name = str(resource_type_name(self.scope.node_type(node.arguments[0])))
         if "2DMS" not in name:
             return
         *_, coordinate, _sample, offset = node.arguments
