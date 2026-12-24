@@ -73,6 +73,7 @@ from .hlsl_buffer_layout import (
     struct_type,
     vector_type,
 )
+from .union_layout import union_block_members
 
 COMPONENTS = "xyzw"
 WORD_SIZE = 4
@@ -391,6 +392,15 @@ class GLSLHlslConstantBuffers:
         name = self.glsl_source_type_identifier_name(type_name)
         if name in stack:
             raise HlslLayoutError(f"recursive struct '{name}' in an HLSL buffer")
+        words = union_block_members(struct)
+        if words is not None:
+            return struct_type(
+                name,
+                [
+                    (field, self.glsl_hlsl_cbuffer_layout_type(word_type))
+                    for field, word_type in words
+                ],
+            )
         member_types = self.glsl_struct_member_types(name)
         members, offsets, alignments = [], [], []
         for member in getattr(struct, "members", []) or []:
