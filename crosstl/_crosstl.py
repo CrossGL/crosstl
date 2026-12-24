@@ -42,11 +42,11 @@ from .translator.semantics.narrow_storage import (
     request_narrow_buffer_layout,
 )
 from .translator.semantics.rule_pragmas import rule_pragma
+from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.semantics.unwritten_reserved_calls import (
     refuse_copied_reserved_calls,
     reserved_calls,
 )
-from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     BINARY_SPIRV_UNSUPPORTED_MESSAGE,
