@@ -5,7 +5,8 @@ An HLSL structured buffer packs its elements tightly (D3D11.3 functional specifi
 and ``k`` at byte 28, where std430 puts ``b`` at byte 16 with a 16-byte stride (GLSL 4.60 section 7.6.2.2). The
 OpenGL generator copies structs of scalars and vectors into packed storage itself; any other struct element was
 declared unchanged under std430, so the shader read and wrote other bytes than the host's. Such elements are now
-held as 32-bit words, as SPIR-V output holds them, and an element whose layout needs a matrix split is refused.
+held as 32-bit words, as SPIR-V output holds them, and an element whose layout needs a
+double matrix split is refused.
 
 The expected values of the native check are written out by hand from the HLSL rules above, so they do not depend
 on the planner under test.
@@ -134,10 +135,10 @@ def test_opengl_keeps_struct_elements_with_arrays_whose_layout_matches(tmp_path)
 
 @pytest.mark.parametrize(
     "member",
-    ["float3x3 m;", "float2x3 m;", "float3 v; float3x2 m;"],
+    ["double3x3 m;", "double2x3 m;", "float3 v; double3x2 m;"],
 )
 @pytest.mark.parametrize("backend", ["opengl", "vulkan"])
-def test_struct_elements_whose_matrices_change_layout_are_refused(
+def test_struct_elements_whose_double_matrices_change_layout_are_refused(
     tmp_path, member, backend
 ):
     source = f"""

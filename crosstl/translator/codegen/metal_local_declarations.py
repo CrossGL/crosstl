@@ -32,6 +32,7 @@ from .metal_buffer_handle_values import (
     is_metal_buffer_handle_type,
     metal_buffer_handle_pointer_type,
 )
+from .metal_narrow_storage_views import native_width_local_declaration_ids
 from .stage_utils import (
     function_stage_name,
     normalize_stage_name,
@@ -573,6 +574,7 @@ class MetalLocalDeclarationMixin:
         return getattr(stmt, "var_type", None) or getattr(stmt, "vtype", None)
 
     def metal_native_width_local_array_declaration_ids(self, func):
+        viewed = native_width_local_declaration_ids(self, func)
         declarations = {}
         for current in self.metal_render_walks.body_nodes_of_type(
             func, (VariableNode, BackendVariableNode)
@@ -586,9 +588,9 @@ class MetalLocalDeclarationMixin:
             if name and array_suffix and native_type is not None:
                 declarations.setdefault(name, []).append((current, native_type))
         if not declarations:
-            return set()
+            return viewed
 
-        required = set()
+        required = viewed
         for current in self.metal_render_walks.body_nodes_of_type(
             func, FunctionCallNode
         ):
@@ -666,6 +668,7 @@ class MetalLocalDeclarationMixin:
         ):
             return mapped_type
 
+        self.current_metal_native_width_names.add(getattr(node, "name", None))
         source_type = self.type_name_string(declared_type)
         base_type, array_suffix = split_array_type_suffix(source_type)
         native_type = self.metal_native_narrow_bitcast_storage_type(base_type)

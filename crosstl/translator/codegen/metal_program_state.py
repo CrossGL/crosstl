@@ -106,6 +106,7 @@ class MetalProgramStateMixin:
         self.metal_hlsl_register_bindings_by_id = {}
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
+        self.metal_native_width_globals = set()
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -527,6 +528,7 @@ class MetalProgramStateMixin:
         self.required_metal_ray_query_helpers = set()
         self.local_variable_types = {}
         self.current_metal_native_width_local_array_declaration_ids = set()
+        self.current_metal_native_width_names = set()
         self.current_metal_graphics_builtin_parameter_names = {}
 
     def collect_metal_buffer_block_layouts(

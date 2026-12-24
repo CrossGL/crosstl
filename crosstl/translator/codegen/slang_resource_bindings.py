@@ -520,6 +520,8 @@ class SlangResourceBindingsMixin:
                 continue
             if used_start == start and used_end == end and used_name == name:
                 return
+            if not self.slang_entry_resources.meet(name, used_name):
+                continue
             raise SlangRefusal(
                 f"Conflicting Slang resource binding for '{name}': "
                 f"{self.slang_resource_range_label(register_prefix, start, end, space)} "
@@ -539,6 +541,8 @@ class SlangResourceBindingsMixin:
                 continue
             if used_start == start and used_end == end and used_name == name:
                 return
+            if not self.slang_entry_resources.meet(name, used_name):
+                continue
             raise SlangRefusal(
                 f"Conflicting Slang Vulkan resource binding for '{name}': "
                 f"{self.slang_vk_binding_range_label(start, end, descriptor_set)} "

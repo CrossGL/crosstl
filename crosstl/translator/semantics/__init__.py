@@ -43,8 +43,9 @@ from .colour_attachment_inputs import refuse_colour_attachment_inputs
 from .compute_entry_resources import (
     ComputeEntryResourceError,
     hoist_compute_entry_resources,
+    separate_compute_entry_resources,
 )
-from .compute_entry_values import ComputeEntryValueNameError, lower_compute_entry_values
+from .compute_entry_values import lower_compute_entry_values
 from .compute_input_parameters import (
     ComputeInputParameterError,
     lower_compute_input_parameters,
@@ -75,6 +76,7 @@ from .declared_identifiers import (
 )
 from .declared_types import (
     UndeclaredTypeError,
+    VectorElementTypeError,
     refuse_undeclared_types,
     shared_dead_functions,
 )
@@ -159,6 +161,7 @@ from .matrix_spellings import (
     refuse_ambiguous_matrix_spellings,
 )
 from .member_placements import refuse_unplaced_member_offsets
+from .memory_dereferences import index_memory_dereferences
 from .memory_pointers import lower_memory_pointers
 from .metal_argument_buffers import legalize_metal_resource_types
 from .metal_math_spellings import lower_metal_math_spellings
@@ -317,7 +320,6 @@ __all__ = [
     "BlockMatrixOrderError",
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
-    "ComputeEntryValueNameError",
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
@@ -398,6 +400,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",
     "apply_rule_carrying",
@@ -459,11 +462,12 @@ def _lower_math_calls(program, target):
     lower_metal_math_spellings(program, target)
 
 
-def _place_compute_memory(program, target):
+def _place_compute_memory(program, source, target):
     """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
     lower_compute_entry_values(program, target)
     hoist_compute_entry_resources(program, target)
-    lower_memory_pointers(program, target)
+    separate_compute_entry_resources(program, target)
+    lower_memory_pointers(program, target, source)
 
 
 def _settle_storage_blocks(program, report):
@@ -481,25 +485,22 @@ def _settle_bindings(program, target):
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
-    Structures declared in function bodies first move to module scope under fresh names (:mod:`.local_structs`).
-    Two different structures of one name in a scope are then refused with :class:`ConflictingStructError`, two
-    different program constants of one name with :class:`ConflictingConstantError`, and a repeated identical one
-    is kept once (:mod:`.struct_declarations`).
-    Workgroup reductions, scans, votes and broadcasts become calls of CrossGL helpers that combine the
-    invocations' values through a ``shared`` array, on every target that does not write them itself, or are refused
-    with :class:`WorkgroupCollectiveError` (:mod:`.workgroup_collectives`).
-    Shader-scope functions that name a stage's declarations become functions of the stages that call them
-    (:mod:`.stage_bound_functions`).
-    Structure member functions then become free functions taking the receiver first (:mod:`.struct_methods`).
-    A ``gl_`` built-in value attribute CrossGL does not define is refused with :class:`BuiltinValueUnsupportedError`,
-    and the aliases ``gl_IsFrontFace`` and ``gl_FragStencilRefARB`` take their canonical names (:mod:`.builtin_names`).
-    A ``gl_`` built-in used in a stage or direction GLSL does not declare it for is refused (:mod:`.builtin_stages`).
-    So is one that a function body of the stage names directly (:mod:`.builtin_stage_identifiers`).
-    Direct3D's base-exclusive vertex ID ``gl_RelativeVertexID`` (HLSL ``SV_VertexID``) is then spelled for the
-    target: ``SV_VertexID`` on Direct3D and Slang, the vertex index minus the base vertex elsewhere
-    (:mod:`.relative_vertex_ids`).
-    Non-square ``floatNxM`` matrix spellings, whose shape depends on the language, are refused with
-    :class:`AmbiguousMatrixSpellingError` (:mod:`.matrix_spellings`).
+    Structures declared in function bodies first move to module scope under fresh names (:mod:`.local_structs`). Two
+    different structures of one name in a scope are then refused with :class:`ConflictingStructError`, two different
+    program constants of one name with :class:`ConflictingConstantError`, and a repeated identical one is kept once
+    (:mod:`.struct_declarations`). Workgroup reductions, scans, votes and broadcasts become calls of CrossGL helpers
+    that combine the invocations' values through a ``shared`` array, on every target that does not write them itself,
+    or are refused with :class:`WorkgroupCollectiveError` (:mod:`.workgroup_collectives`). Shader-scope functions that
+    name a stage's declarations become functions of the stages that call them (:mod:`.stage_bound_functions`).
+    Structure member functions then become free functions taking the receiver first (:mod:`.struct_methods`). A ``gl_``
+    built-in value attribute CrossGL does not define is refused with :class:`BuiltinValueUnsupportedError`, and the
+    aliases ``gl_IsFrontFace`` and ``gl_FragStencilRefARB`` take their canonical names (:mod:`.builtin_names`). A
+    ``gl_`` built-in used in a stage or direction GLSL does not declare it for is refused (:mod:`.builtin_stages`). So
+    is one that a function body of the stage names directly (:mod:`.builtin_stage_identifiers`). Direct3D's
+    base-exclusive vertex ID ``gl_RelativeVertexID`` (HLSL ``SV_VertexID``) is then spelled for the target:
+    ``SV_VertexID`` on Direct3D and Slang, the vertex index minus the base vertex elsewhere
+    (:mod:`.relative_vertex_ids`). Non-square ``floatNxM`` matrix spellings, whose shape depends on the language, are
+    refused with :class:`AmbiguousMatrixSpellingError` (:mod:`.matrix_spellings`).
     Calls of program functions in compile-time initializers and ``static_assert`` conditions become their values,
     evaluated at translation time (:mod:`.constant_calls`).
     Index attributes that name enumerators or integer constants (``@buffer(BufferIndexVertices)``,
@@ -513,9 +514,11 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     then becomes its byte count where every target agrees on it, and ``metal_sizeof`` its byte count with MSL's
     layout; other operands are refused with :class:`SizeofUnsupportedError` (:mod:`.sizeof_values`). Every use of a
     type alias then names the aliased type, the MSL, HLSL and GLSL generators keeping program-scope aliases
-    (:mod:`.type_aliases`). For targets other than Metal, an intersection entry that returns Metal's result
-    structure becomes a ``void`` entry that calls ``ReportHit`` (:mod:`.intersection_results`). Each ``static_assert`` is then checked and removed, a false or unevaluable one being
-    refused with :class:`StaticAssertionFailedError` or :class:`StaticAssertionUnresolvedError`
+    (:mod:`.type_aliases`), and C's pointer notation on buffers and arrays becomes indexing for the targets without
+    pointers (:mod:`.memory_dereferences`). For targets other than Metal, an intersection entry that returns Metal's
+    result structure becomes a ``void`` entry that calls ``ReportHit`` (:mod:`.intersection_results`). Each
+    ``static_assert`` is then checked and removed, a false or unevaluable one being refused with
+    :class:`StaticAssertionFailedError` or :class:`StaticAssertionUnresolvedError`
     (:mod:`.static_assertions`). Scalar brace initializers become zero or their single converted value,
     and excess scalar values are refused (:mod:`.scalar_brace_values`). GLSL's
     ``stpq`` swizzles are spelled ``xyzw``, which every target accepts (:mod:`.texture_swizzles`), and swizzles of
@@ -676,6 +679,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    index_memory_dereferences(program, report.target)
     lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
@@ -708,7 +712,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     deliver_unsigned_system_values(program, report.target)
-    _place_compute_memory(program, report.target)
+    _place_compute_memory(program, report.source, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)

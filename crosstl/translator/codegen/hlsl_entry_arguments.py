@@ -30,6 +30,10 @@ from .stage_utils import declaration_signature
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
+    "entry_argument_owner",
+    "rename_entry_arguments",
+    "rename_module_references",
+    "rename_references",
     "separate_entry_argument_names",
 ]
 
@@ -44,7 +48,7 @@ _SKIPPED_FIELDS = frozenset(
 _CALLEE_FIELDS = frozenset({"function", "name"})
 
 
-def _entry_of(declaration):
+def entry_argument_owner(declaration):
     """The kernel ``declaration`` was hoisted from, or ``None`` for an ordinary module declaration."""
     get_annotation = getattr(declaration, "get_annotation", None)
     if not callable(get_annotation):
@@ -65,7 +69,7 @@ def drop_other_entry_arguments(program, entry_name):
             [
                 declaration
                 for declaration in declarations
-                if _entry_of(declaration) in (None, entry_name)
+                if entry_argument_owner(declaration) in (None, entry_name)
             ],
         )
 
@@ -83,7 +87,7 @@ def _kernel_order(program):
             order.append(name)
     for attribute in _DECLARATION_GROUPS:
         for declaration in getattr(program, attribute, []) or []:
-            entry = _entry_of(declaration)
+            entry = entry_argument_owner(declaration)
             if entry is not None and entry not in order:
                 order.append(entry)
     return order
@@ -96,10 +100,10 @@ def _kernel_declarations(program, kernel):
     cbuffer is always a second declaration of the name.
     """
     for declaration in getattr(program, "global_variables", []) or []:
-        if _entry_of(declaration) == kernel:
+        if entry_argument_owner(declaration) == kernel:
             yield declaration, declaration_signature(declaration)
     for cbuffer in getattr(program, "cbuffers", []) or []:
-        if _entry_of(cbuffer) == kernel:
+        if entry_argument_owner(cbuffer) == kernel:
             for member in getattr(cbuffer, "members", []) or []:
                 yield member, None
 
@@ -243,6 +247,16 @@ class _References:
         self.visit(getattr(function, "body", None), scope)
 
 
+def rename_module_references(function, renames):
+    """Spell the module names ``function`` refers to by ``renames``, leaving names its declarations shadow alone."""
+    _References().function(function, dict(renames))
+
+
+def rename_references(function, renames):
+    """Spell the parameters of ``function`` in its body by ``renames``, leaving names its locals shadow alone."""
+    _References().visit(getattr(function, "body", None), dict(renames))
+
+
 def _kernel_functions(program, kernel):
     for _stage_type, stage in getattr(program, "stages", {}).items():
         entry = getattr(stage, "entry_point", None)
@@ -253,26 +267,46 @@ def _kernel_functions(program, kernel):
             yield function
 
 
-def separate_entry_argument_names(program):
-    """Return ``program``, or a copy in which no two kernels' hoisted arguments share a global name."""
-    if not any(
-        _entry_of(declaration) is not None
+def _is_separate(program) -> bool:
+    return not any(
+        entry_argument_owner(declaration) is not None
         for attribute in _DECLARATION_GROUPS
         for declaration in getattr(program, attribute, []) or []
-    ):
+    )
+
+
+def _apply_plan(program, plan) -> None:
+    """Rename the declarations of ``plan``, nodes of ``program``, with their kernels' references to them."""
+    references = _References()
+    for kernel, declarations in plan.items():
+        renames = {}
+        for node, fresh in declarations:
+            renames[node.name] = fresh
+            node.name = fresh
+        for function in _kernel_functions(program, kernel):
+            references.function(function, renames)
+
+
+def separate_entry_argument_names(program):
+    """Return ``program``, or a copy in which no two kernels' hoisted arguments share a global name."""
+    if _is_separate(program):
         return program
     plan = _rename_plan(program)
     if not plan:
         return program
     memo = {}
     renamed = deepcopy(program, memo)
-    references = _References()
-    for kernel, declarations in plan.items():
-        renames = {}
-        for node, fresh in declarations:
-            copied = memo[id(node)]
-            renames[copied.name] = fresh
-            copied.name = fresh
-        for function in _kernel_functions(renamed, kernel):
-            references.function(function, renames)
+    _apply_plan(
+        renamed,
+        {
+            kernel: [(memo[id(node)], fresh) for node, fresh in declarations]
+            for kernel, declarations in plan.items()
+        },
+    )
     return renamed
+
+
+def rename_entry_arguments(program) -> None:
+    """Give the kernels' hoisted arguments in ``program`` separate global names, in place."""
+    if not _is_separate(program):
+        _apply_plan(program, _rename_plan(program))

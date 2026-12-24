@@ -47,7 +47,7 @@ def test_atomic_fetch_sub_imports_as_atomic_add_of_the_negation(tmp_path):
     crossgl = _translate(tmp_path, KERNEL, "cgl")
 
     assert "atomic_fetch_sub_explicit" not in crossgl
-    assert "atomicAdd(buffer_load(bins, id).instanceCount, -(1));" in crossgl
+    assert "atomicAdd(bins[id].instanceCount, -(1));" in crossgl
     assert "uint before = atomicAdd(counters[id], 0u - 2u);" in crossgl
     assert "atomicAdd(counters[id + 1], 0u - uint(1));" in crossgl
 

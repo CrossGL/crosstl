@@ -78,6 +78,9 @@ CAPABILITIES = (
     "ImageBuffer",
     # Storage image formats outside the Shader capability's set (rg32f, r16f, r8, ...); glslang declares it for GLSL.
     "StorageImageExtendedFormats",
+    # Storage images without a format qualifier, as Metal and OpenCL C declare them.
+    "StorageImageReadWithoutFormat",
+    "StorageImageWriteWithoutFormat",
     "ImageQuery",
     "InputAttachment",
     "Geometry",
