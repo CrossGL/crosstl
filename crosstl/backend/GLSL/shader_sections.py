@@ -30,7 +30,6 @@ class GLSLShaderSectionMixin:
         node,
     ):
         """Reset the per-shader tables and normalise the stage variables before rendering."""
-        self.shader_uses_doubles = getattr(node, "uses_doubles", False)
         self.uniform_vars = []
         self.inputs = []
         self.outputs = []

@@ -20,7 +20,6 @@ from .block_member_names import (
     instance_block_member_names,
 )
 from .buffer_reference_blocks import buffer_reference_attributes
-from .float_literals import float_literal
 from .import_exact_lookups import crossgl_operator, declared_name, folded_operator
 from .import_tables import (
     GLSL_FUNCTION_MAP,
@@ -344,7 +343,6 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
     def __init__(self, shader_type=None):
         self.shader_type = shader_type
-        self.shader_uses_doubles = False
         self.indent_level = 0
         self.indent_str = "    "
 
@@ -3059,8 +3057,6 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return crossgl_legacy_octal(long_integer_match.group("body"))
         match = SHORT_INTEGER_LITERAL_SUFFIX_RE.match(text)
         if not match:
-            if self.shader_uses_doubles:
-                text = float_literal(text)
             return crossgl_legacy_octal(text)
         suffix = match.group("suffix")
         if suffix[0].lower() == "u":

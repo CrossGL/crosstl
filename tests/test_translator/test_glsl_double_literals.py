@@ -144,39 +144,24 @@ def test_glsl_double_constants_round_trip(tmp_path):
 GLSL_LITERALS = """#version 450
 layout(local_size_x = 1) in;
 layout(std430, binding = 0) buffer Out { double d[]; };
-const double WIDENED = 0.1;
-dvec2 pair(double x) { return dvec2(x, 0.3); }
 void main() {
     d[0] = 0.1lf * 3.0LF;
-    d[1] = 0.1;
-    d[2] = d[3] * 0.7;
-    d[4] = 0.5;
-    d[5] = WIDENED + pair(0.2).x;
-    d[6] = 16777217.0;
-    float f = 0.1;
-    d[7] = d[8] > 0.1lf ? 1e-3 : 1e-3lf;
+    float f = float(0.1lf * 3.3lf);
+    bool same = 0.1lf + 0.2lf == 0.3lf;
+    d[1] = d[2] > 0.1lf ? 0.5 : 1e-3lf;
 }
 """
 
 
-def test_glsl_literals_keep_their_precision(tmp_path):
+def test_glsl_double_literals_stay_doubles_in_arithmetic_of_literals(tmp_path):
     glsl = _translate(tmp_path, "probe.comp", GLSL_LITERALS)
+
+    # Before: double((0.1 * 3.0)) and ((0.1 + 0.2) == 0.3), in single precision.
     for expected in (
-        "= (0.1lf * 3.0lf);",  # Two doubles.
-        "= 0.10000000149011612lf;",  # A float that a double stores.
-        "* 0.699999988079071lf);",
-        "= 0.5lf;",
-        "WIDENED = 0.10000000149011612lf;",
-        "pair(0.20000000298023224lf)",
-        "return dvec2(x, 0.30000001192092896lf);",
-        "= 16777216.0lf;",
-        "float f = 0.1;",
-        "> 0.1lf) ? 0.0010000000474974513lf : 0.001lf);",
+        "= (0.1lf * 3.0lf);",
+        "float((0.1lf * 3.3lf))",
+        "((0.1lf + 0.2lf) == 0.3lf)",
+        "> 0.1lf) ? 0.5lf : 0.001lf);",
     ):
-        assert expected in glsl
+        assert expected in glsl, glsl
     _spirv_constants(tmp_path, glsl)
-
-
-def test_glsl_literals_without_doubles_keep_their_spelling(tmp_path):
-    source = "#version 450\nlayout(location = 0) out vec4 c;\nvoid main() { c = vec4(0.1); }\n"
-    assert "vec4(0.1)" in _translate(tmp_path, "probe.frag", source, "cgl")
