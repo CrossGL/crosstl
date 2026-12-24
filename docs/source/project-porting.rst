@@ -2745,6 +2745,16 @@ side-effect-free updates may be omitted only when their result is discarded.
 Unknown rebasing, escaping pointer values, and unsupported aliasing remain
 translation errors.
 
+Metal's ``simdgroup_matrix`` needs no option. For a target without such a type,
+each lane of the subgroup gets a structure with all elements of the matrix, and
+loads, stores, products and elementwise operations become loops over them. The
+lanes share the work: of a matrix that is only stored, a lane computes one
+element of every ``lanes``. Sums of products are computed in ``float`` and
+rounded once to the element type of the result. A transposed load or store at a
+matrix origin other than zero is refused. ``thread_elements()`` reads the
+elements that one lane holds, so it depends on the lane mapping, and those
+programs use the policies below.
+
 Two optional target policies are available through project source options:
 
 .. code-block:: toml
@@ -3702,8 +3712,8 @@ factory returning an object with ``run(request)`` or the parity-adapter methods
 ``prepare_buffers(state)``, ``dispatch(state, buffers)``, and
 ``collect_outputs(state, result)``.
 
-For the built-in DirectX, OpenGL, and Vulkan native parity adapters, callers can
-also pass ``--native-runtime-adapter TARGET`` or
+For the built-in DirectX, OpenGL, Vulkan, Metal, and WebGPU native parity adapters,
+callers can also pass ``--native-runtime-adapter TARGET`` or
 ``--native-runtime-adapter TARGET=MODULE:OBJECT``. The optional object is the
 backend runtime driver consumed by the native adapter after artifact validation.
 Use ``--no-native-runtime-validation`` only when the caller has already handled
@@ -3716,6 +3726,40 @@ setup failures when the required API, loader, device, or resource contract is
 not available. Their supported resource shapes are intentionally narrower than
 the translated shader languages; a successful translation does not imply that
 one of these reference drivers can execute the complete host workload.
+
+Native Runtime Deadlines
+------------------------
+
+A call into a graphics driver can block for ever, and Python cannot interrupt
+it. The built-in native adapters therefore run the Direct3D, OpenGL, Vulkan and
+WebGPU drivers in a Python process of their own. Each operation (the
+availability check, one dispatch, or a sequence of dispatches) has a deadline of
+120 seconds. Set another one with ``--native-runtime-timeout SECONDS`` or with
+``native_runtime_parity_adapter(target, timeout_seconds=...)``. The Metal driver
+applies the same deadline to each of its commands.
+
+When an operation misses its deadline, CrossTL ends that process and the ones it
+started, so the driver releases its resources. The fixture reports
+``runtime-failed`` with ``reasonKind`` ``operation-timeout``. Its details name
+the target, the operation, and the artifact and entry point of every dispatch.
+They keep the execution plan with inputs and bindings, the steps of the adapter,
+the output of the driver, and in ``stack`` the Python stack of the process at
+the deadline, which shows whether setup, a dispatch or a readback was waiting.
+The translated artifact stays where it was. A driver that crashes reports
+``worker-exited`` with its return code, and later fixtures run in a new process.
+
+A driver that you pass yourself runs in the calling process. To give it a
+deadline, wrap it:
+
+.. code-block:: python
+
+   from crosstl.project import IsolatedComputeRuntime, native_runtime_parity_adapter
+
+   runtime = IsolatedComputeRuntime(MyOpenGLRuntime(), timeout_seconds=30)
+   adapter = native_runtime_parity_adapter("opengl", runtime)
+
+The driver object is sent to the process with ``pickle``, so its class must be
+importable there. One that cannot be sent reports ``runtime-not-transferable``.
 
 Native Dispatch Limits
 ----------------------
@@ -4377,6 +4421,25 @@ treated as generated host code. The manifest carries package inspection
 diagnostics and runtime-reference review actions forward, and it remains a
 metadata contract only: it does not rewrite host application code, execute
 device code, generate runtime framework code, or install target SDKs.
+
+Native WebGPU Execution
+-----------------------
+
+``WebGPURuntimeParityAdapter`` and ``WebGPUComputeRuntime`` execute WGSL compute
+artifacts on the default WebGPU adapter of the machine, through Vulkan, Metal or
+Direct3D 12. They need the ``wgpu`` Python package, which
+``pip install "crosstl[webgpu-runtime]"`` adds; without it, or without a device,
+the adapter reports itself unavailable. The device validates the shader, the
+bindings and the dispatch as a browser does, so no other tool is required.
+
+A request binds storage and uniform buffers by resource set (``@group``) and
+binding. Outputs need a ``read_write`` storage buffer. Values are 32-bit or
+64-bit integers and 32-bit floats: WGSL output holds a narrower element in a
+32-bit word, and uploads must use that layout. Specialization constants set the
+``override`` with their numeric ID, or their name if they have none. Several
+bindings may view one allocation at offsets that are multiples of the device's
+binding alignment, which is 256 bytes or less. A shader that needs 16-bit floats
+or subgroups runs only on a device with those features.
 
 Native Metal Package Execution
 ------------------------------

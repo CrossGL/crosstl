@@ -5,6 +5,7 @@ from crosstl.translator.codegen.hlsl_buffer_layout import (
     BUFFER_LAYOUT_ATTRIBUTE,
     HLSL_CBUFFER_LAYOUT,
 )
+from crosstl.translator.default_arguments import lower_default_arguments
 from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
 from crosstl.translator.refusals import DirectXSourceRefusal
 
@@ -18,7 +19,9 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
+from .aggregate_cast_import import HLSLAggregateCastMixin
 from .compute_quad_groups import compute_quad_group_layout
+from .converted_out_arguments import HLSLConvertedOutArgumentMixin
 from .crossgl_codegen.call_expressions import CallExpressionMixin
 from .crossgl_codegen.control_flow import ControlFlowMixin
 from .crossgl_codegen.function_statements import FunctionStatementMixin
@@ -34,8 +37,10 @@ from .DirectxAst import *
 from .DirectxLexer import *
 from .DirectxParser import *
 from .function_templates import (
+    add_default_argument_overloads,
     specialization_identifier_renames,
     template_call_result_raw_type,
+    template_value_names,
 )
 from .hlsl_matrix_import import HLSLMatrixImportMixin, hlsl_matrix_type_map
 from .implicit_vector_truncation import HLSLImplicitVectorTruncationMixin
@@ -56,11 +61,13 @@ from .import_tables import (
     HLSL_TEXTURE_GATHER_COMPONENTS,
     HLSL_TEXTURE_METHODS,
 )
+from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .namespaces import resolve_namespaces
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
 from .raw_gather_textures import collect_raw_gather_texture_declaration_ids
 from .shader_record_import import is_hlsl_shader_record, shader_record_layout
+from .struct_member_lowering import lower_struct_members
 from .struct_method_calls import HLSLStructMethodCallMixin
 from .struct_methods import analyze_receiver_mutations, collect_struct_methods
 from .struct_templates import (
@@ -71,8 +78,10 @@ from .struct_templates import (
     struct_template_type_names,
     unsupported_struct_templates,
 )
+from .template_instances import instantiate_templates
 from .texel_access import HLSLTexelAccessMixin
 from .texel_buffers import HLSLTexelBufferMixin
+from .thin_matrix_import import HLSLThinMatrixMixin
 from .trigonometric_reduction import HLSLTrigonometricReductionMixin
 from .unorm_store_rounding import HLSLUnormStoreRoundingMixin
 from .value_shapes import HLSLValueShapeMixin
@@ -114,6 +123,10 @@ class HLSLToCrossGLConverter(
     ControlFlowMixin,
     TypeMappingMixin,
     HLSLMatrixImportMixin,
+    HLSLIntrinsicArgumentMixin,
+    HLSLThinMatrixMixin,
+    HLSLConvertedOutArgumentMixin,
+    HLSLAggregateCastMixin,
     ImportRefusalMixin,
     HLSLPreciseArithmeticMixin,
     HLSLUnormStoreRoundingMixin,
@@ -413,6 +426,7 @@ class HLSLToCrossGLConverter(
         self.structs_by_name = {}
         self.flattened_stage_struct_names = set()
         self.integer_constant_values = {}
+        self.enumerator_values = {}
         self.specialization_constant_names = set()
         self.suppress_storage_image_index_lowering = False
         self.read_raw_texel_method_result = False
@@ -579,13 +593,19 @@ class HLSLToCrossGLConverter(
                     for t in returns
                 ):
                     raise HLSLIntegerConversionError("ambiguous-function-result")
+                if return_type is None:
+                    return self.intrinsic_result_raw_type(expr)
                 return return_type
             return None
 
         member = self.templated_method_base(expr.name.member)
         resource_type = self.expression_raw_type(expr.name.object)
         resource_base = self.raw_type_base(resource_type)
-        method = self.struct_methods.get(resource_base, {}).get(member)
+        # ``items[i].f()`` and ``a.f().g()`` call the methods of the value, not of the variable it comes from.
+        owner = self.raw_type_base(self.struct_method_receiver_type(expr.name.object))
+        method = self.struct_method_overload(
+            self.struct_methods.get(owner, {}).get(member), expr.args
+        )
         if method is not None and method.definition is not None:
             return method.definition.return_type
         raytracing_matrix = self.raytracing_matrix_call_raw_type(expr)
@@ -664,7 +684,11 @@ class HLSLToCrossGLConverter(
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
+        add_default_argument_overloads(ast)
         resolve_namespaces(ast, self.refuse_import)
+        # Calls of namespaced functions name their function only now.
+        lower_default_arguments(ast)
+        instantiate_templates(ast, self.refuse_import)
         structs = [
             struct
             for struct in getattr(ast, "structs", []) or []
@@ -681,6 +705,7 @@ class HLSLToCrossGLConverter(
         self.explicit_struct_specializations = name_explicit_struct_specializations(
             self, structs
         )
+        lower_struct_members(ast, self.iter_ast_children, self.refuse_import)
         self.struct_methods = collect_struct_methods(
             getattr(ast, "structs", []) or [], ast.functions
         )
@@ -725,6 +750,7 @@ class HLSLToCrossGLConverter(
             for param in getattr(node, "template_parameters", None) or []
             if getattr(param, "is_type", False) and getattr(param, "name", None)
         )
+        self.program_template_value_names = template_value_names(ast)
         self.integer_compound_helpers = {}
         self.integer_helper_reserved_names = set()
         self.reset_matrix_import_state()
@@ -744,7 +770,7 @@ class HLSLToCrossGLConverter(
         analyze_receiver_mutations(
             self.struct_methods,
             {
-                owner: set(members) - self.struct_static_member_names(owner)
+                owner: set(members) - set(self.struct_static_member_names(owner))
                 for owner, members in self.struct_member_types.items()
             },
             self.iter_ast_children,
@@ -790,6 +816,7 @@ class HLSLToCrossGLConverter(
         self.current_variable_types = {}
         self.current_resource_array_dims = {}
         self.integer_constant_values = self.collect_integer_constant_values(ast)
+        self.collect_named_constants(ast)
         self.specialization_constant_names = {
             node.name for node in ast.global_variables if has_vk_constant_id(node)
         }
@@ -942,6 +969,7 @@ class HLSLToCrossGLConverter(
 
         code += self.generate_integer_compound_helpers()
         code += self.generate_matrix_row_setters()
+        code += self.generate_converted_out_helpers()
         reduction_helpers = (
             self.generate_trigonometric_helpers()
             + self.generate_precise_arithmetic_helpers()
@@ -1026,6 +1054,9 @@ class HLSLToCrossGLConverter(
             )
             if splat is not None:
                 return splat
+            base_value = self.base_struct_value(expected_type, expr, is_main)
+            if base_value is not None:
+                return base_value
         if isinstance(expr, str):
             receiver_member = self.struct_method_context_identifier(expr)
             if receiver_member is not None:
@@ -1042,6 +1073,11 @@ class HLSLToCrossGLConverter(
             flat_expression = self.generate_flat_long_binary_expression(expr, is_main)
             if flat_expression is not None:
                 return flat_expression
+            overloaded = self.struct_operator_expression(
+                self.binary_operator_text(expr.op), expr.left, [expr.right], is_main
+            )
+            if overloaded is not None:
+                return overloaded
             converted = self.wide_integer_binary_expression(expr, is_main)
             if converted is not None:
                 return converted
@@ -1052,6 +1088,7 @@ class HLSLToCrossGLConverter(
             matrix_product = self.matrix_product_expression(expr, left, right)
             if matrix_product is not None:
                 return matrix_product
+            left, right = self.integer_quotient_operands(expr, left, right)
             return f"{left} {expr.op} {right}"
 
         elif isinstance(expr, AssignmentNode):
@@ -1086,6 +1123,11 @@ class HLSLToCrossGLConverter(
             texel_access = self.generate_texel_access(expr, is_main)
             if texel_access is not None:
                 return texel_access
+            overloaded = self.struct_operator_expression(
+                "[]", expr.array, [expr.index], is_main
+            )
+            if overloaded is not None:
+                return overloaded
             matrix_index = self.matrix_index_expression(expr, is_main)
             if matrix_index is not None:
                 return matrix_index
@@ -1103,6 +1145,9 @@ class HLSLToCrossGLConverter(
                 return self.matrix_conversion_expression(
                     matrix_shape, expr.expression, is_main
                 )
+            aggregate = self.aggregate_cast_expression(expr, is_main)
+            if aggregate is not None:
+                return aggregate
             if (
                 expr.expression == 0
                 and not isinstance(expr.expression, bool)
@@ -1112,8 +1157,14 @@ class HLSLToCrossGLConverter(
                 zero_value = self.zero_value_expression(expr.target_type)
                 if zero_value is not None:
                     return zero_value
+            base_value = self.base_struct_value(
+                expr.target_type, expr.expression, is_main
+            )
+            if base_value is not None:
+                return base_value
             target_type = self.map_type(expr.target_type)
             expression = self.generate_expression(expr.expression, is_main)
+            expression = self.first_component_text(expr, expression)
             return f"{target_type}({expression})"
         elif isinstance(expr, TextureSampleNode):
             # Sample returns the texture's element type; CrossGL returns four.

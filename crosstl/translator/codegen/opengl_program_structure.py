@@ -1341,7 +1341,9 @@ class OpenGLProgramStructureMixin:
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:
-                return code
+                return self.unbounded_resource_arrays.finish(
+                    self, ast, target_stage, code
+                )
             self.glsl_vulkan_resource_exclusions = (
                 self.glsl_vulkan_resource_exclusions | unwrapped
             )
@@ -1399,7 +1401,10 @@ class OpenGLProgramStructureMixin:
         if normalize_stage_name(qualifier):
             return False
 
-        return self.function_signature_has_unresolved_type(func)
+        # A CUDA kernel is a stage by its attribute, and its image parameters are resources.
+        return self.function_signature_has_unresolved_type(func) or bool(
+            not function_stage_name(func) and self.glsl_es_image_parameters(func)
+        )
 
     def function_signature_has_unresolved_type(self, func):
         if self.type_name_is_unresolved_glsl_placeholder(

@@ -2047,7 +2047,7 @@ def test_parse_dependent_scoped_template_call_from_dxc_udt_validation():
     returned = function.body[0].value
 
     assert function.return_type == "Animal::LegType"
-    assert returned.right.name == "Leg<typename Animal::LegType>::zero"
+    assert returned.right.name == "Leg<Animal::LegType>::zero"
 
 
 def test_parse_variable_template_id_expressions_from_dxc_var_template():

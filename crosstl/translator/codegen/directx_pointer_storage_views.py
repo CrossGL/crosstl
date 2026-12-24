@@ -1,5 +1,7 @@
 """Pointer storage views in the HLSL generator: struct and array views of resources and workgroup memory, element records and bindings, null and bare pointer selection and transfer, and escape checks."""
 
+import re
+
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
@@ -109,6 +111,7 @@ class DirectXPointerStorageViewMixin:
             if self.hlsl_resource_pointer_array_offset_has_side_effects(parts[3]):
                 reject("side-effecting-offset", parts[3])
             replacement = self.hlsl_resource_pointer_binding(parts[3])
+            self.hlsl_refuse_moving_buffer_selection(node.name, replacement, parts[3])
             initialization_assignments.append(parts)
         elif len(following) >= 2:
             seed = assignment_parts(following[0])
@@ -156,6 +159,7 @@ class DirectXPointerStorageViewMixin:
             ):
                 reject("side-effecting-offset", chain_parts[3])
             replacement = self.hlsl_resource_pointer_binding(seed[3])
+            self.hlsl_refuse_moving_buffer_selection(node.name, replacement, seed[3])
             initialization_assignments.extend((seed, chain_parts))
         else:
             reject("initialization-unproven")
@@ -476,6 +480,128 @@ class DirectXPointerStorageViewMixin:
             return physical_element_type
         return source_element_type
 
+    def hlsl_buffer_array_type(self, expression):
+        """The type of ``expression`` when it is an array of buffers, such as ``RWStructuredBuffer<float>[2]``."""
+        resource_type = self.type_name_string(self.expression_result_type(expression))
+        if not resource_type or not resource_type.endswith("]"):
+            return None
+        if self.hlsl_buffer_helper_resource_type(expression) is None:
+            return None
+        return resource_type
+
+    def hlsl_buffer_array_element_binding(self, expression):
+        """The buffer that ``buffers[i]`` selects from an array of buffers, or ``None`` for any other access.
+
+        The index picks the resource, so it belongs to the root; it is no element offset into a buffer.
+        """
+        if self.hlsl_buffer_array_type(expression.array) is None:
+            return None
+        if self.hlsl_buffer_array_type(expression) is not None:
+            return None
+        base = expression
+        while isinstance(base, ArrayAccessNode):
+            base = base.array
+        binding = self.hlsl_buffer_root_binding(
+            self.expression_name(base),
+            self.hlsl_buffer_helper_resource_type(expression),
+            self.generate_expression(expression),
+            "0",
+        )
+        if binding is not None and not re.fullmatch(
+            r"\w+(\[\d+u?\])+", binding["root"]
+        ):
+            binding["selected_buffer"] = expression
+        return binding
+
+    def hlsl_fixed_buffer_selection(self, name, binding, indent):
+        """Declarations that keep the indices of a pointer's buffer, so that later changes to them do not move it.
+
+        ``binding`` belongs to the new pointer ``name``; its root then reads the kept indices.
+        """
+        selected = binding.pop("selected_buffer", None)
+        if selected is None:
+            return ""
+        indexes = []
+        while isinstance(selected, ArrayAccessNode):
+            indexes.append(self.generate_expression(selected.index))
+            selected = selected.array
+        declarations, accesses = [], []
+        for index in reversed(indexes):
+            if re.fullmatch(r"\d+u?", index) is None:
+                kept = self.hlsl_unique_local_identifier(
+                    f"{name}_buffer",
+                    {
+                        *self.current_identifier_reserved_names,
+                        *self.local_variable_types,
+                        *self.current_identifier_aliases.values(),
+                    },
+                )
+                self.current_identifier_reserved_names.add(kept)
+                self.local_variable_types[kept] = "uint"
+                declarations.append(f"{'    ' * indent}uint {kept} = uint({index});\n")
+                nonuniform = index.startswith("NonUniformResourceIndex(")
+                index = f"NonUniformResourceIndex({kept})" if nonuniform else kept
+            accesses.append(f"[{index}]")
+        binding["root"] = self.generate_expression(selected) + "".join(accesses)
+        return "".join(declarations)
+
+    def hlsl_refuse_moving_buffer_selection(self, name, binding, node):
+        """Refuse to point the existing pointer ``name`` at ``buffers[i]``: ``i`` may change before the pointer is read."""
+        if (binding or {}).get("selected_buffer") is None:
+            return
+        raise DirectXResourcePointerParameterError(
+            f"DirectX resource pointer assignment to '{name}' selects a buffer with an index that is not constant",
+            function_name=self.current_function_name,
+            parameter_name=name,
+            address_space=binding.get("address_space"),
+            expected_access=binding.get("access"),
+            reason="assignment-buffer-selection-unsupported",
+            source_location=getattr(node, "source_location", None),
+        )
+
+    def hlsl_buffer_root_binding(self, raw_name, resource_type, rendered_root, offset):
+        """The pointer to element ``offset`` of the buffer that HLSL writes ``rendered_root``."""
+        resource_name = self.hlsl_resource_type_name(resource_type)
+        if resource_name not in {
+            "Buffer",
+            "StructuredBuffer",
+            "RWBuffer",
+            "RWStructuredBuffer",
+            "RasterizerOrderedBuffer",
+            "RasterizerOrderedStructuredBuffer",
+        }:
+            return None
+        access = (
+            "read_write"
+            if resource_name.startswith(("RW", "RasterizerOrdered"))
+            else "read"
+        )
+        contract_element_type = self.hlsl_storage_root_element_type(
+            raw_name, resource_type
+        )
+        if contract_element_type is not None:
+            return self.hlsl_resource_pointer_parameter_alias_binding(
+                {
+                    "address_space": "storage",
+                    "access": access,
+                    "element_type": contract_element_type,
+                    "resource_type": resource_type,
+                },
+                root=rendered_root,
+                offset=offset,
+                logical_storage=True,
+            )
+        return {
+            "root": rendered_root,
+            "offset": offset,
+            "resource_type": resource_type,
+            "element_type": self.hlsl_resource_pointer_element_type(resource_type),
+            "source_element_type": self.hlsl_resource_pointer_element_type(
+                resource_type
+            ),
+            "access": access,
+        }
+
     def hlsl_resource_pointer_binding(self, expression):
         if expression is None:
             return None
@@ -486,6 +612,9 @@ class DirectXPointerStorageViewMixin:
             )
             if pointer_array_binding is not None:
                 return pointer_array_binding
+            element_binding = self.hlsl_buffer_array_element_binding(expression)
+            if element_binding is not None:
+                return element_binding
             binding = self.hlsl_resource_pointer_binding(expression.array)
             if binding is None:
                 return None
@@ -529,51 +658,19 @@ class DirectXPointerStorageViewMixin:
                     )
                 return dict(binding)
 
+            if self.hlsl_buffer_array_type(expression) is not None:
+                # The whole array: only an element of it is a buffer.
+                return None
             resource_type = self.current_hlsl_parameter_resource_types.get(
                 raw_name
             ) or self.hlsl_buffer_helper_resource_type(expression)
-            resource_name = self.hlsl_resource_type_name(resource_type)
-            if resource_name not in {
-                "Buffer",
-                "StructuredBuffer",
-                "RWBuffer",
-                "RWStructuredBuffer",
-                "RasterizerOrderedBuffer",
-                "RasterizerOrderedStructuredBuffer",
-            }:
-                return None
-            access = (
-                "read_write"
-                if resource_name.startswith(("RW", "RasterizerOrdered"))
-                else "read"
-            )
-            contract_element_type = self.hlsl_storage_root_element_type(
-                raw_name, resource_type
-            )
             rendered_root = self.hlsl_identifier_name(raw_name)
-            offset = self.current_hlsl_resource_pointer_offsets.get(rendered_root, "0")
-            if contract_element_type is not None:
-                return self.hlsl_resource_pointer_parameter_alias_binding(
-                    {
-                        "address_space": "storage",
-                        "access": access,
-                        "element_type": contract_element_type,
-                        "resource_type": resource_type,
-                    },
-                    root=rendered_root,
-                    offset=offset,
-                    logical_storage=True,
-                )
-            return {
-                "root": rendered_root,
-                "offset": offset,
-                "resource_type": resource_type,
-                "element_type": self.hlsl_resource_pointer_element_type(resource_type),
-                "source_element_type": self.hlsl_resource_pointer_element_type(
-                    resource_type
-                ),
-                "access": access,
-            }
+            return self.hlsl_buffer_root_binding(
+                raw_name,
+                resource_type,
+                rendered_root,
+                self.current_hlsl_resource_pointer_offsets.get(rendered_root, "0"),
+            )
 
         if isinstance(expression, TernaryOpNode):
             condition = self.literal_int_value(

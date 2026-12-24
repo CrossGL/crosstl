@@ -381,6 +381,17 @@ def decide_index_narrowing(
     )
 
 
+INDEX_RANGE_POLICIES = ("assumed", "proved")
+
+
+def check_index_ranges(policy) -> None:
+    """Refuse an ``index_ranges`` policy that does not exist."""
+    if policy not in INDEX_RANGE_POLICIES:
+        raise TargetRefusal(
+            f"index_ranges must be 'assumed' or 'proved', got {policy!r}"
+        )
+
+
 def parse_index_range_assertions(
     value: Any,
     *,

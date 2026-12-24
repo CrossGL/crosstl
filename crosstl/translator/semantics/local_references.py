@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import ScopedRenamer, _declared, _names, _repeats
+from .declaration_scopes import ScopedRenamer, _repeats, declared_names, read_names
 from .hub_types import (
     INT32,
     UINT32,
@@ -36,7 +36,11 @@ from .hub_types import (
 )
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 
-__all__ = ["LocalReferenceUnsupportedError", "lower_local_references"]
+__all__ = [
+    "LocalReferenceUnsupportedError",
+    "lower_local_references",
+    "replace_references",
+]
 
 _KEEPING = frozenset({"cgl", "crossgl", ""})
 # These generators refuse the references to private and buffer memory that the pass leaves.
@@ -124,9 +128,10 @@ def _changed_names(body, writable):
 class _Binder:
     """Replaces the local references of one function."""
 
-    def __init__(self, function, scope, changed, renamer, target):
+    def __init__(self, function, scope, changed, renamer, target, is_replaced):
         self.scope, self.changed = scope, changed
         self.renamer, self.target = renamer, target
+        self.is_replaced = is_replaced
         self.objects = {}  # Reference -> the expression that names its object.
         self.fixed = {
             parameter.name
@@ -145,9 +150,7 @@ class _Binder:
         self.scope.push()
         written = []
         for item in items:
-            if _is_reference(item) and not (
-                self.target == "metal" and item.var_type.address_space
-            ):
+            if _is_reference(item) and self.is_replaced(item):
                 written.extend(self.bind(item))
                 continue
             self.visit(item)
@@ -327,27 +330,42 @@ def lower_local_references(program, target) -> None:
     target = str(target or "").lower()
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
         return
+
+    def is_replaced(node):
+        return target != "metal" or not node.var_type.address_space
+
+    _replace(program, target, iter_functions(program), is_replaced)
+
+
+def replace_references(program, target, function, nodes) -> None:
+    """Replace the references that ``nodes`` of ``function`` declare, and leave the others."""
+    wanted = {id(node) for node in nodes}
+    _replace(program, target, [function], lambda node: id(node) in wanted)
+
+
+def _replace(program, target, chosen, is_replaced):
     functions = [
         function
         for function in iter_functions(program)
         if isinstance(getattr(function, "body", None), A.BlockNode)
     ]
+    chosen = {id(function) for function in chosen}
     renamer = writable = scope = None
     for function in functions:
-        references = [node for node in function.body.walk() if _is_reference(node)]
-        if target == "metal" and all(r.var_type.address_space for r in references):
+        if id(function) not in chosen:
             continue
-        if not references:
+        references = [node for node in function.body.walk() if _is_reference(node)]
+        if not any(is_replaced(node) for node in references):
             continue
         if renamer is None:
-            renamer = ScopedRenamer(_names(program) | _declared(program), None)
+            renamer = ScopedRenamer(read_names(program) | declared_names(program), None)
             writable = _writable_positions(functions)
             scope = TypeScope(program)
             module = _module_variables(program)
             for name, declared in module:
                 scope.declare(name, declared)
         names = {node.name for node in references}.union(
-            *(_names(node.initial_value) for node in references)
+            *(read_names(node.initial_value) for node in references)
         )
         parameters = [parameter.name for parameter in function.parameters or []]
         renamer.is_renamed = _repeats(
@@ -358,7 +376,7 @@ def lower_local_references(program, target) -> None:
         for parameter in function.parameters or []:
             scope.declare(parameter.name, parameter.param_type)
         changed = _changed_names(function.body, writable)
-        binder = _Binder(function, scope, changed, renamer, target)
+        binder = _Binder(function, scope, changed, renamer, target, is_replaced)
         function.body.statements = binder.statements(function.body.statements)
         scope.pop()
 
