@@ -234,6 +234,7 @@ class MetalParser(
         self.known_function_templates = set()
         # Names of the function prototypes the parser drops (see external_functions).
         self.function_prototypes = {}
+        self.function_declarations = []
         self.known_value_template_parameters = set()
         self.declaration_context_stack = []
         self.namespace_aliases = {}
@@ -567,6 +568,7 @@ class MetalParser(
         shader.namespace_aliases = dict(self.namespace_aliases)
         shader.declared_namespaces = sorted(self.declared_namespaces)
         shader.function_prototypes = dict(self.function_prototypes)
+        shader.function_declarations = list(self.function_declarations)
         self.associate_out_of_line_call_operators(shader)
         return shader
 
@@ -628,10 +630,6 @@ class MetalParser(
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
-            if not preserve_declaration:
-                self.function_prototypes.setdefault(name, len(self.function_prototypes))
-                self.pop_declaration_context()
-                return None
             body = None
         elif self.is_defaulted_or_deleted_function_declaration():
             self.skip_defaulted_or_deleted_function_declaration()
@@ -667,4 +665,9 @@ class MetalParser(
                 owner = f"{namespace}::{owner}"
             function.out_of_line_call_operator_owner = owner
         self.pop_declaration_context()
+        if body is None and not preserve_declaration:
+            # A declaration of an ordinary function matters only when no definition follows (external_functions.py).
+            self.function_prototypes.setdefault(name, len(self.function_prototypes))
+            self.function_declarations.append(function)
+            return None
         return function
