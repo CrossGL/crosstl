@@ -73,6 +73,7 @@ from .hub_types import (
 )
 from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .sizeof_values import bfloat_lanes
 from .stored_value_types import declared_types, stored_value_types, word_value
 from .structured_layout_arguments import ElementArgumentCopies
 from .type_aliases import resolve_program_alias_types
@@ -478,7 +479,8 @@ class _Shapes:
         """The shape of a scalar or vector type, or ``None`` for another type."""
         value = buffer_value_type(type_node)
         if value is None:
-            return None
+            lanes = bfloat_lanes(type_node)
+            return lanes and self.opaque(type_node, "bf", 16, lanes)
         if (
             value.kind not in _KINDS
             or (value.bits != 32 and value.kind != "b")
