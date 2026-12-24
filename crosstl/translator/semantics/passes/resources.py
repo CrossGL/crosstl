@@ -1,0 +1,47 @@
+"""Samplers, textures and other resources, and the operations on them that a target refuses."""
+
+from __future__ import annotations
+
+from ..array_length import fold_array_lengths
+from ..colour_attachment_inputs import refuse_colour_attachment_inputs
+from ..constant_buffer_size import refuse_large_constant_buffers
+from ..debug_printf import refuse_debug_printf, refuse_debug_printf_values
+from ..descriptor_arrays import flatten_descriptor_arrays
+from ..feedback_textures import refuse_feedback_textures
+from ..fixed_samplers import bind_fixed_samplers
+from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
+from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
+from ..implicit_lod import legalize_implicit_lod
+from ..opaque_structs import legalize_opaque_struct_members
+from ..sampler_states import legalize_sampler_states
+from ..shader_records import refuse_shader_record_buffers
+from ..shadow_samples import legalize_shadow_samples
+from ..texture_lod_clamp import refuse_texture_lod_clamp
+from ..texture_operands import check_texture_operands
+from ..texture_residency import (declare_hlsl_residency_status,
+                                 refuse_texture_residency)
+
+__all__ = ["run"]
+
+
+def run(program, report, entry_point=None) -> None:
+    """Run this group's passes on ``program``, in order."""
+    bind_fixed_samplers(program, report.target)
+    refuse_colour_attachment_inputs(program, report.target)
+    legalize_sampler_states(program, report.target)
+    refuse_shader_record_buffers(program, report.target)
+    refuse_debug_printf(program, report.target)
+    refuse_debug_printf_values(program, report.source, report.target)
+    check_texture_operands(program, report.target)
+    refuse_texture_lod_clamp(program, report.target)
+    refuse_texture_residency(program, report.target)
+    refuse_feedback_textures(program, report.target)
+    declare_hlsl_residency_status(program, report.target)
+    fold_array_lengths(program, report.target)
+    refuse_large_constant_buffers(program, report.target)
+    legalize_hlsl_stage_interfaces(program, report.target)
+    annotate_hlsl_ray_payloads(program, report.target)
+    legalize_opaque_struct_members(program, report.target)
+    flatten_descriptor_arrays(program, report.target)
+    legalize_shadow_samples(program, report.target)
+    legalize_implicit_lod(program, report.target)
