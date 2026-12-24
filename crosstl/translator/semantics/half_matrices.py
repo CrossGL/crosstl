@@ -223,6 +223,15 @@ class MatrixRules:
         return mark_matrix(diagonal, shape)
 
     def coerce_matrix(self, expr, shape):
+        if isinstance(expr, A.ArrayLiteralNode):
+            # A brace list gives the columns of the matrix or its components, so each of them is rounded.
+            for index, item in enumerate(expr.elements):
+                if isinstance(item, A.ArrayLiteralNode):
+                    lanes = shape[1]
+                else:
+                    lanes = getattr(self.kind(item), "lanes", 1)
+                expr.elements[index] = self.coerce(item, HALF.with_lanes(lanes))
+            return expr
         return self.convert_matrix(expr, shape, expr)
 
     def construct_matrix(self, shape, arguments, node):

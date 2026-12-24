@@ -406,7 +406,6 @@ class HalfLegalizer(MatrixRules):
         for function in _functions(program):
             self.functions.setdefault(function.name, []).append(function)
         self.return_type = None
-        self.return_matrix = None
         self.required = set()
         # The evaluator of the shader or stage scope whose declarations are legalized; None inside functions.
         self.evaluator = None
@@ -544,14 +543,12 @@ class HalfLegalizer(MatrixRules):
         self.scope.push()
         for parameter in function.parameters or []:
             self.scope.declare(parameter.name, _parameter_type(parameter))
-        previous = self.return_type, self.return_matrix
-        self.return_type = half_of(function.return_type)
-        self.return_matrix = matrix_shape(function.return_type)
+        previous, self.return_type = self.return_type, function.return_type
         if isinstance(function.body, list):
             function.body[:] = [self.statement(item) for item in function.body]
         else:
             self.visit(function.body)
-        self.return_type, self.return_matrix = previous
+        self.return_type = previous
         self.scope.pop()
 
     def visit(self, node):
@@ -652,17 +649,8 @@ class HalfLegalizer(MatrixRules):
                 return self.convert_matrix(node.expression, shape, node)
             return node
         if isinstance(node, A.ReturnNode):
-            if node.value is not None and self.return_type is not None:
-                set_child(
-                    node, "value", None, self.coerce(node.value, self.return_type)
-                )
-            elif node.value is not None and self.return_matrix is not None:
-                set_child(
-                    node,
-                    "value",
-                    None,
-                    self.coerce_matrix(node.value, self.return_matrix),
-                )
+            if node.value is not None:
+                set_child(node, "value", None, self.fit(node.value, self.return_type))
             return node
         if isinstance(node, A.BinaryOpNode):
             return self.rewrite_binary(node)
@@ -724,6 +712,8 @@ class HalfLegalizer(MatrixRules):
         half = self.half_lvalue(node.target)
         shape = self.matrix_value(node.target) if half is None else None
         if half is None and shape is None:
+            if node.operator == "=" and isinstance(node.value, A.ArrayLiteralNode):
+                self.fit(node.value, self.scope.node_type(node.target))
             return node
 
         def fit(value):
@@ -793,20 +783,19 @@ class HalfLegalizer(MatrixRules):
                     continue
                 if set(getattr(parameter, "qualifiers", None) or []) & {"out", "inout"}:
                     continue
-                expected = half_of(declared)
-                if expected is not None:
-                    node.arguments[index] = self.coerce(arguments[index], expected)
-                elif matrix_shape(declared) is not None:
-                    node.arguments[index] = self.coerce_matrix(
-                        arguments[index], matrix_shape(declared)
-                    )
+                node.arguments[index] = self.fit(arguments[index], declared)
+            node.args = node.arguments
+            return node
+        members = self.scope.structs.get(name)
+        if members is not None:
+            for index, member in enumerate(list(members.values())[: len(arguments)]):
+                node.arguments[index] = self.fit(arguments[index], member)
             node.args = node.arguments
             return node
         if name == "buffer_store" and len(arguments) == 3:
-            element = half_of(self._element_type(arguments[0]))
-            if element is not None:
-                node.arguments[2] = self.coerce(arguments[2], element)
-                node.args = node.arguments
+            element = self._element_type(arguments[0])
+            node.arguments[2] = self.fit(arguments[2], element)
+            node.args = node.arguments
             return node
         if name == "buffer_load" and len(arguments) == 2:
             element = half_of(self._element_type(arguments[0]))
@@ -910,6 +899,27 @@ class HalfLegalizer(MatrixRules):
             return expr
         return self.convert(expr, half, expr)
 
+    def fit(self, value, declared):
+        """``value`` as it is stored in a variable of the type ``declared``, with each half in it rounded.
+
+        The values of a brace list go to the elements of an array or the members of a structure, at any depth.
+        """
+        half = half_of(declared)
+        if half is not None:
+            return self.coerce(value, half)
+        shape = matrix_shape(declared)
+        if shape is not None:
+            return self.coerce_matrix(value, shape)
+        if isinstance(value, A.ArrayLiteralNode):
+            element = element_type_node(declared)
+            if element is not None:
+                types = [element] * len(value.elements)
+            else:
+                types = self.scope.member_types(declared) or []
+            for index, (item, item_type) in enumerate(zip(value.elements, types)):
+                value.elements[index] = self.fit(item, item_type)
+        return value
+
     def _fold(self, expr):
         """``expr`` as a binary16 literal: a number, or outside functions any scalar the evaluator can compute."""
         number = _number(expr)
@@ -973,29 +983,14 @@ class HalfLegalizer(MatrixRules):
             )
 
     def _normalize_declaration(self, node, type_field, value_field):
-        declared = getattr(node, type_field, None)
-        half = half_of(declared)
         value = getattr(node, value_field, None)
-        if value is None:
-            return
-        if half is not None:
-            set_child(node, value_field, None, self.coerce(value, half))
-        elif matrix_shape(declared) is not None:
+        if value is not None:
             set_child(
                 node,
                 value_field,
                 None,
-                self.coerce_matrix(value, matrix_shape(declared)),
+                self.fit(value, getattr(node, type_field, None)),
             )
-        elif isinstance(value, A.ArrayLiteralNode):
-            element_type = getattr(declared, "element_type", None)
-            element, shape = half_of(element_type), matrix_shape(element_type)
-            if element is not None:
-                value.elements = [self.coerce(item, element) for item in value.elements]
-            elif shape is not None:
-                value.elements = [
-                    self.coerce_matrix(item, shape) for item in value.elements
-                ]
 
     def _element_type(self, buffer):
         declared = self.scope.node_type(buffer)

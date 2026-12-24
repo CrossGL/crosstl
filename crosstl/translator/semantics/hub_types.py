@@ -431,6 +431,11 @@ class TypeScope:
                 return left if points[0] else right
         return None
 
+    def member_types(self, node):
+        """The member types of the structure that the type ``node`` names, in order, or ``None``."""
+        members = self.structs.get(_struct_name(node))
+        return None if members is None else list(members.values())
+
     def _object_type(self, access):
         """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer."""
         if isinstance(access, A.PointerAccessNode):
