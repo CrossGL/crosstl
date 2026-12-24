@@ -87,7 +87,7 @@ option for its OpenGL artifacts:
 Such a buffer is declared as ``uint`` words. A read extracts the value's bits, and a
 write to part of a word uses ``atomicAnd`` and ``atomicOr``, so invocations can write
 neighbouring bytes. The bound range has to be a whole number of words. Accesses that
-words cannot express, such as an atomic on a 16-bit member or a matrix beside one,
+words cannot express, such as an atomic on a 16-bit member or a ``half`` matrix,
 are refused. Constant buffers are not affected.
 
 Half-Precision Values

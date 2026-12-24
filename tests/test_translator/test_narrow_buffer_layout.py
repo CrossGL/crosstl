@@ -210,6 +210,39 @@ def test_nested_structs_arrays_vectors_and_helpers(tmp_path):
     )
 
 
+def test_float_matrices_beside_16_bit_members(tmp_path):
+    source = """struct M { uint16_t a; float3x3 m; uint16_t b; row_major float2x3 r; };
+RWStructuredBuffer<M> p : register(u0); RWStructuredBuffer<float> o : register(u1);
+[numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) {
+    o[i.x] = mul(p[i.x].m, float3(1, 2, 3)).y + p[i.x].r[1][0];
+    p[i.x].a += 1; p[i.x].b = p[i.x].a * 2; p[i.x].m[1][2] = 5.0;
+}"""
+    layout = np.dtype(
+        {
+            "names": ["a", "m", "b", "r"],
+            "formats": ["<u2", ("<f4", (3, 3)), "<u2", ("<f4", (2, 3))],
+            "offsets": [0, 4, 40, 44],
+            "itemsize": 68,
+        }
+    )
+    records = np.zeros(COUNT, layout)
+    records["a"] = np.arange(COUNT) + 65530
+    records["m"] = np.arange(COUNT * 9).reshape(COUNT, 3, 3)
+    records["r"] = np.arange(COUNT * 6).reshape(COUNT, 2, 3)
+    expected = records.copy()
+    expected["a"] += np.uint16(1)
+    expected["b"] = expected["a"] * np.uint16(2)
+    # A column_major matrix stores its columns, so row 1 is the element 1 of each.
+    expected["m"][:, 2, 1] = 5
+    results = records["m"][:, :, 1] @ np.array([1, 2, 3], "<f4") + records["r"][:, 1, 0]
+    after, found = _run(
+        tmp_path, _translate(tmp_path, source, "hlsl"), records, np.zeros(COUNT, "<f4")
+    )
+    for name in layout.names:
+        np.testing.assert_array_equal(after[name], expected[name], err_msg=name)
+    np.testing.assert_array_equal(found, results)
+
+
 def test_hlsl_structured_buffers_pack_16_bit_vectors(tmp_path):
     source = """struct P { uint16_t a; int16_t3 c; float16_t h; uint d; };
 RWStructuredBuffer<P> p : register(u0); RWStructuredBuffer<uint> o : register(u1);
@@ -329,8 +362,8 @@ def test_project_option(tmp_path):
 
 
 def test_what_words_cannot_hold_is_refused(tmp_path):
-    source = """struct M { uint16_t a; float3x3 m; };
+    source = """struct M { uint16_t a; float16_t3x3 m; };
 RWStructuredBuffer<M> p : register(u0);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) { p[i.x].a = 1; }"""
-    with pytest.raises(StructuredLayoutUnsupportedError, match="8- or 16-bit members"):
+    with pytest.raises(StructuredLayoutUnsupportedError, match="no word layout"):
         _translate(tmp_path, source, "hlsl")
