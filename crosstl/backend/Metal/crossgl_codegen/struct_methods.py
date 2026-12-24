@@ -2,7 +2,15 @@
 
 import re
 
-from ..MetalAst import FunctionCallNode, FunctionNode, UnaryOpNode
+from ..MetalAst import (
+    ArrayAccessNode,
+    FunctionCallNode,
+    FunctionNode,
+    MemberAccessNode,
+    UnaryOpNode,
+    VariableNode,
+)
+from ..unused_generic_definitions import STAGE_QUALIFIERS
 from .support import (
     MetalOutOfLineCallOperatorLoweringError,
     MetalStructMethodCallResolutionError,
@@ -694,16 +702,48 @@ class MetalStructMethodMixin:
         function_name = self.sanitize_identifier(self.function_output_name(selected))
         return f"{function_name}({', '.join(arguments)})"
 
+    def function_is_reachable(self, function):
+        """Whether an entry point can call ``function``; ``True`` in a source without entry points."""
+        functions = [
+            candidate
+            for overloads in self.user_function_overloads_by_name.values()
+            for candidate in overloads
+        ]
+        pending = [
+            candidate
+            for candidate in functions
+            if getattr(candidate, "qualifier", None) in STAGE_QUALIFIERS
+        ]
+        if not pending or function is None:
+            return True
+        reached = set()
+        while pending:
+            candidate = pending.pop()
+            if id(candidate) in reached:
+                continue
+            reached.add(id(candidate))
+            if candidate is function:
+                return True
+            for node in self.iter_runtime_ast_nodes(candidate):
+                name = getattr(node, "name", None)
+                if isinstance(name, str):
+                    pending.extend(self.user_function_overloads_by_name.get(name, ()))
+        return False
+
     def generate_value_receiver_method_call(self, expression, is_main=False):
         """Render a struct method called on a computed object, as in ``make(x).weight()``.
 
         Import lowers a method to a free function with the object as its first argument and rewrites the calls whose
-        receiver starts with a name. The remaining receivers are values such as a call result. ``None`` when the
-        receiver is not a struct of the program.
+        receiver starts with a name. The remaining receivers are values such as a call result, and names in a function
+        that no entry point calls. ``None`` when the receiver is not a struct of the program, or when an uncalled
+        function has no lowered method to call.
         """
         receiver_value = expression.object
-        through_pointer = getattr(expression, "is_pointer", False)
-        if through_pointer:
+        is_lvalue = isinstance(
+            receiver_value, (ArrayAccessNode, MemberAccessNode, VariableNode)
+        )
+        if getattr(expression, "is_pointer", False):
+            is_lvalue = True
             receiver_value = UnaryOpNode("*", receiver_value)
         owner = self.expression_metal_type(receiver_value)
         owner = self.normalized_metal_type(self.resolve_type_alias(owner))
@@ -732,7 +772,7 @@ class MetalStructMethodMixin:
         else:
             receiver = candidates[0].params[0]
             qualifiers = self.effective_declaration_qualifiers(receiver)
-            if through_pointer or (
+            if is_lvalue or (
                 self.readonly_parameter(receiver, qualifiers)
                 and not {"device", "constant", "threadgroup"} & set(qualifiers)
             ):
@@ -743,6 +783,8 @@ class MetalStructMethodMixin:
                     is_main,
                 )
             reason = "a value can only be the receiver of a const thread method"
+        if not self.function_is_reachable(self.current_function):
+            return None
         raise MetalStructMethodCallResolutionError(
             owner,
             method_name,
