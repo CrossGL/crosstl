@@ -895,7 +895,8 @@ set under ``[project.source_options.<source-backend>]`` and are forwarded only
 to source frontend and reverse-codegen callables that expose matching keyword
 options. Metal source imports
 support ``max_template_specializations`` as the project-specific unique concrete
-helper specialization cap and ``max_template_materialization_work`` as the
+helper specialization cap (by default 512, and 16 more for each kernel that the
+source instantiates explicitly) and ``max_template_materialization_work`` as the
 project template materialization work budget. Materialization work is charged
 to the reachable concrete graph and the type information actually resolved. It
 counts each unique reachable source entry, concrete helper specialization, and
