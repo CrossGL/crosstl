@@ -179,6 +179,58 @@ def test_oriented_hlsl_compiles_with_dxc(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+HALF_CONSTRUCTORS = """
+shader HalfConstructors {
+    float corner(f16mat2 m) { return float(m[0][1]); }
+    compute {
+        layout(std430, binding = 0) buffer Out { float data[]; } outBuf;
+        void main() {
+            float16_t s = float16_t(outBuf.data[0]);
+            f16vec2 a = f16vec2(s, 2.0);
+            f16vec2 b = f16vec2(3.0, 4.0);
+            f16mat2 columns = f16mat2(a, b);
+            f16mat2x3 scalars = f16mat2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+            f16mat3 diagonal = f16mat3(s);
+            f16mat2 copied = f16mat2(columns);
+            outBuf.data[1] = corner(f16mat2(a, b)) + float(columns[0][1] + scalars[1][0]);
+            outBuf.data[2] = float(diagonal[0][1] + diagonal[2][2] + copied[1][0]);
+        }
+    }
+}
+"""
+
+
+def test_hlsl_half_matrix_constructors_fill_columns(tmp_path):
+    hlsl = HLSLCodeGen().generate(parse(HALF_CONSTRUCTORS))
+
+    assert "float16_t2x2 columns = transpose(float16_t2x2(a, b));" in hlsl
+    # f16mat2x3 is float16_t3x2 in HLSL: two columns of three rows.
+    assert (
+        "float16_t3x2 scalars = transpose(float16_t2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0));"
+        in hlsl
+    )
+    assert (
+        "float16_t3x3 diagonal = float16_t3x3(s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s);"
+        in hlsl
+    )
+    assert "float16_t2x2 copied = float16_t2x2(columns);" in hlsl
+    assert "corner(transpose(float16_t2x2(a, b)))" in hlsl
+
+    dxc = shutil.which("dxc")
+    if dxc is None:
+        pytest.skip("dxc is not installed")
+    path = tmp_path / "half.hlsl"
+    path.write_text(hlsl)
+    command = [dxc, "-T", "cs_6_2", "-enable-16bit-types", "-E", "CSMain", str(path)]
+    result = subprocess.run(
+        [*command, "-Fo", str(tmp_path / "o")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 METAL_CONSTRUCTORS = """
 shader Constructors {
     cbuffer Frame {
