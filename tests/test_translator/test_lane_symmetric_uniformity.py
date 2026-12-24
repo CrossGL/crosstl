@@ -406,6 +406,57 @@ def test_opengl_refuses_helper_calls_a_condition_may_skip(tmp_path, condition):
     assert _reasons(report) == ["helper-call-not-uniform"]
 
 
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        # Every invocation sees the same sum, so all of them leave together.
+        ("if (WaveActiveSum(step) > 40u) { break; }", True),
+        # Some invocations leave, alone or inside a branch the others take too.
+        ("if (index > 3u) { break; }", False),
+        ("if (WaveActiveSum(step) > 40u) { if (index > 2u) { break; } }", False),
+        # The sum of a value that differs between subgroups differs as well.
+        ("if (WaveActiveSum(index) > 40u) { break; }", False),
+    ],
+)
+def test_opengl_loops_leave_only_where_every_invocation_does(body, accepted):
+    source = _source(
+        "uint",
+        "for (uint step = 0u; step < 4u; ++step) {"
+        f" {body} outputWords[index] = WaveActiveSum(index); }}",
+    )
+    generator = GLSLCodeGen(software_subgroup_width=32)
+    if accepted:
+        assert "break;" in generator.generate_stage(parse(source), "compute")
+    else:
+        with pytest.raises(OpenGLSoftwareSubgroupError):
+            generator.generate_stage(parse(source), "compute")
+
+
+@pytest.mark.parametrize(
+    ("stop", "threads", "accepted"),
+    [
+        ("WaveActiveSum(1u)", "32, 4, 1", True),
+        ("WaveActiveSum(1u)", "48, 1, 1", False),
+        ("WaveActiveSum(index)", "32, 4, 1", False),
+    ],
+)
+def test_opengl_full_subgroup_reduction_bounds_a_collective_loop(
+    stop, threads, accepted
+):
+    source = _source(
+        "uint",
+        f"uint stop = {stop};"
+        "for (uint step = 0u; step < stop; ++step) {"
+        " outputWords[index] = WaveActiveSum(index); }",
+    ).replace("@numthreads(32, 4, 1)", f"@numthreads({threads})")
+    generator = GLSLCodeGen(software_subgroup_width=32)
+    if accepted:
+        assert "step < stop" in generator.generate_stage(parse(source), "compute")
+    else:
+        with pytest.raises(OpenGLSoftwareSubgroupError):
+            generator.generate_stage(parse(source), "compute")
+
+
 def _literal(value):
     return LiteralNode(value, PrimitiveType("int"))
 

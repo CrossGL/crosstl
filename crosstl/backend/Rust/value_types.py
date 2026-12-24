@@ -452,6 +452,9 @@ class RustValueTypeMixin:
         if expression.op in {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}:
             return "bool"
 
+        quaternion_type = self.infer_quaternion_binary_type(expression)
+        if quaternion_type is not None:
+            return quaternion_type
         left_type = self.infer_value_type(expression.left)
         # A shift has its left operand's type, whatever the shift amount's (core::ops::Shl, Shr).
         if expression.op in {"<<", ">>"} and left_type:
@@ -463,6 +466,9 @@ class RustValueTypeMixin:
         if right_type and _is_unsuffixed_numeric_literal(expression.left):
             return right_type
         if left_type and right_type:
+            glam_type = self.infer_glam_binary_type(left_type, right_type)
+            if glam_type is not None:
+                return glam_type
             return self.common_inferred_value_type([left_type, right_type])
         return left_type or right_type
 
@@ -472,6 +478,9 @@ class RustValueTypeMixin:
 
         path = self.resolve_imported_module_path(expression)
         type_name = path.rsplit("::", 1)[0]
+        quaternion = self.quaternion_type(type_name)
+        if quaternion is not None:
+            return quaternion
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
             return None
@@ -605,6 +614,9 @@ class RustValueTypeMixin:
             return primitive_bitcast_return_type
 
         if "::" in function_name:
+            library_type = self.infer_glam_library_associated_type(function_name, args)
+            if library_type is not None:
+                return library_type
             type_name, method_name = function_name.rsplit("::", 1)
             if method_name in {"new", "splat", "from"}:
                 mapped_type = self.map_type(type_name)
@@ -621,6 +633,11 @@ class RustValueTypeMixin:
         )
 
     def infer_builtin_method_return_type(self, method_name, receiver_type, args):
+        library_type = self.infer_glam_library_method_type(
+            method_name, receiver_type, args
+        )
+        if library_type is not None:
+            return library_type
         glam_type = self.infer_glam_method_return_type(method_name, receiver_type, args)
         if glam_type is not None:
             return glam_type
