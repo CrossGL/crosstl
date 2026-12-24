@@ -19,7 +19,7 @@ OpName %102 "id"
 OpName %104 "prime_indicesBuffer"
 OpMemberName %104 0 "prime_indices"
 OpName %106 "prime_indices"
-OpName %109 "index"
+OpName %107 "index"
 OpDecorate %99 BuiltIn GlobalInvocationId
 OpDecorate %103 ArrayStride 4
 OpDecorate %104 BufferBlock
@@ -180,17 +180,17 @@ OpFunctionEnd
 %96 = OpFunction %2 None %95
 %97 = OpLabel
 %102 = OpVariable %101 Function
-%109 = OpVariable %14 Function
+%107 = OpVariable %14 Function
 %100 = OpLoad %94 %99
 OpStore %102 %100
-%107 = OpLoad %94 %102
-%108 = OpCompositeExtract %9 %107 0
-OpStore %109 %108
-%110 = OpLoad %9 %109
+%108 = OpLoad %94 %102
+%109 = OpCompositeExtract %9 %108 0
+OpStore %107 %109
+%110 = OpLoad %9 %107
 %112 = OpAccessChain %111 %106 %16 %110
 %113 = OpLoad %9 %112
 %115 = OpFunctionCall %9 %57 %113 %114
-%116 = OpLoad %9 %109
+%116 = OpLoad %9 %107
 %117 = OpAccessChain %111 %106 %16 %116
 OpStore %117 %115
 OpReturn
