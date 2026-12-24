@@ -35829,6 +35829,26 @@ def test_directx_texture_dimension_descriptors():
     expect("RWTexture3D<float4>", coordinate_dimension=3)
 
 
+def _offset_gathers(call, offsets):
+    """GLSL's gather with four offsets: the last texel of one gather per offset, where ``call`` stops before it."""
+    return f"float4({', '.join(f'{call}{offset}).w' for offset in offsets)})"
+
+
+def _dynamic_offset_gathers(component, texture, operands, offsets):
+    """:func:`_offset_gathers` of the channel that ``component`` selects at run time."""
+    texels = []
+    for offset in offsets:
+        calls = [
+            f"{texture}.Gather{channel}({operands}, {offset})"
+            for channel in ("Red", "Green", "Blue", "Alpha")
+        ]
+        texels.append(
+            f"({component} == 0 ? {calls[0]} : {component} == 1 ? {calls[1]} : "
+            f"{component} == 2 ? {calls[2]} : {calls[3]}).w"
+        )
+    return f"float4({', '.join(texels)})"
+
+
 def test_directx_texture_gather_offset_variants_keep_sampler_arguments():
     shader = """
     shader GatherOffsetVariants {
@@ -35928,10 +35948,10 @@ def test_directx_texture_gather_offset_variants_keep_sampler_arguments():
         "float4 gatherArrayOffsets(Texture2DArray layers, SamplerState s, float3 uvLayer, int2 offsets[4])"
         in generated_code
     )
-    assert (
-        "return layers.GatherBlue(s, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]);"
-        in generated_code
+    gathers = _offset_gathers(
+        "layers.GatherBlue(s, uvLayer, ", [f"offsets[{index}]" for index in range(4)]
     )
+    assert f"return {gathers};" in generated_code
     assert (
         "float4 gatherOps(Texture2D tex, Texture2DArray layers, SamplerState s, float2 uv, float3 uvLayer, int2 offset, int2 offset0, int2 offset1, int2 offset2, int2 offset3, int component)"
         in generated_code
@@ -35950,12 +35970,9 @@ def test_directx_texture_gather_offset_variants_keep_sampler_arguments():
         "component == 2 ? tex.GatherBlue(s, uv, offset) : "
         "tex.GatherAlpha(s, uv, offset)" in generated_code
     )
-    assert (
-        "component == 0 ? layers.GatherRed(s, uvLayer, offset0, offset1, offset2, offset3) : "
-        "component == 1 ? layers.GatherGreen(s, uvLayer, offset0, offset1, offset2, offset3) : "
-        "component == 2 ? layers.GatherBlue(s, uvLayer, offset0, offset1, offset2, offset3) : "
-        "layers.GatherAlpha(s, uvLayer, offset0, offset1, offset2, offset3)"
-        in generated_code
+    offsets = [f"offset{index}" for index in range(4)]
+    assert _dynamic_offset_gathers("component", "layers", "s, uvLayer", offsets) in (
+        generated_code
     )
     assert (
         "implicitGatherOffset(colorMap, colorMapSampler, input.uv, input.offset)"
@@ -36029,19 +36046,10 @@ def test_directx_texture_gather_offsets_mix_literal_and_dynamic_offsets():
         in generated_code
     )
     assert "textureGatherOffsets(" not in generated_code
-    methods = {
-        0: "GatherRed",
-        1: "GatherGreen",
-        2: "GatherBlue",
-        3: "GatherAlpha",
-    }
-    for component, method in methods.items():
-        call = (
-            f"layers.{method}(s, uvLayer, int2(-1, 0), dynamic0, int2(1, -1), dynamic1)"
-        )
-        assert call in generated_code
-        if component < 3:
-            assert f"component == {component} ? {call}" in generated_code
+    offsets = ["int2(-1, 0)", "dynamic0", "int2(1, -1)", "dynamic1"]
+    assert _dynamic_offset_gathers("component", "layers", "s, uvLayer", offsets) in (
+        generated_code
+    )
     assert (
         "gatherOps(layerMap, linearSampler, input.uvLayer, input.dynamic0, input.dynamic1, input.component)"
         in generated_code
@@ -36105,13 +36113,10 @@ def test_directx_direct_stage_gather_offsets_use_input_members():
         "input.component == 2 ? colorMap.GatherBlue(linearSampler, input.uv, input.offset) : "
         "colorMap.GatherAlpha(linearSampler, input.uv, input.offset)" in generated_code
     )
-    assert (
-        "input.component == 0 ? layerMap.GatherRed(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3) : "
-        "input.component == 1 ? layerMap.GatherGreen(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3) : "
-        "input.component == 2 ? layerMap.GatherBlue(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3) : "
-        "layerMap.GatherAlpha(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3)"
-        in generated_code
-    )
+    offsets = [f"input.offset{index}" for index in range(4)]
+    assert _dynamic_offset_gathers(
+        "input.component", "layerMap", "linearSampler, input.uvLayer", offsets
+    ) in (generated_code)
     assert "textureGather(" not in generated_code
     assert "textureGatherOffset(" not in generated_code
     assert "textureGatherOffsets(" not in generated_code
