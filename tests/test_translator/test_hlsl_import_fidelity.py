@@ -128,8 +128,8 @@ def test_overlapping_interface_semantics_become_locations(tmp_path):
     assert "layout(location = 0) out vec3 LightColor[2];" in glsl
     assert "layout(location = 2) out vec3 ViewVec;" in glsl
     hlsl = _translate(tmp_path, OVERLAPPING_SEMANTICS, "overlap.vert.hlsl", "directx")
-    assert re.search(r"LightColor\[2\] : TEXCOORD0;", hlsl)
-    assert re.search(r"ViewVec : TEXCOORD2;", hlsl)
+    assert re.search(r"LightColor\[2\] ?: TEXCOORD0;", hlsl)
+    assert re.search(r"ViewVec ?: TEXCOORD2;", hlsl)
 
 
 HULL = """
