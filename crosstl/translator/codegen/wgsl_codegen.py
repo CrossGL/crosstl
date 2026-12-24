@@ -1201,12 +1201,10 @@ class WGSLCodeGen(
         visit(value)
 
     def generate_module_scope_value(self, value, target_type):
-        # A brace list takes the declared type, as in a local declaration: a
-        # short array list is zero-filled and a structure's, vector's or
-        # matrix's list becomes its constructor.
-        if isinstance(value, ArrayLiteralNode):
-            return self.generate_expression_for_target(value, target_type)
-        return self.generate_expression(value)
+        # The value takes the declared type, as in a local declaration: a short
+        # array list is zero-filled, a structure's, vector's or matrix's list
+        # becomes its constructor, and a value of another type is converted.
+        return self.generate_expression_for_target(value, target_type)
 
     def generate_expression_for_target(self, expr, target_type, splat_scalars=True):
         struct_value = wgsl_struct_initializer(self, expr, target_type)
