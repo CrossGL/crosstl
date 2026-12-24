@@ -454,6 +454,15 @@ def test_a_pointer_into_one_of_several_buffers(tmp_path, target, flags):
         assert written[3] == words(0, 0)
 
 
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_identity_of_two_buffers_is_refused(tmp_path, target):
+    body = (
+        "uint16_t* p = (uint16_t*)words; if (words != other) { outp[0] = uint(p[0]); }"
+    )
+    with pytest.raises(PointerReinterpretationError, match="the same buffer"):
+        _translate(tmp_path, CROSSGL.format(body=body), target, ".cgl")
+
+
 SEVERAL_FORMS = """
         uint16_t* p = (uint16_t*)words;
         p = (uint16_t*)other;

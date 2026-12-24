@@ -6,6 +6,7 @@ import copy
 from dataclasses import replace
 
 from .. import ast as A
+from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from .hub_types import INT32, call_name, type_from_node
 from .memory_places import (
     INDEX,
@@ -469,7 +470,10 @@ class InstanceWriter(ViewWriter):
             self.lowering.pointer(self.instance, side)
             for side in (node.left, node.right)
         ]
-        if None in sides or not any(side.derived for side in sides):
+        if None in sides:
+            return None
+        self._refuse_buffer_comparison(node, *sides)
+        if not any(side.derived for side in sides):
             return None
         if sides[0].viewed and sides[0].same_memory(sides[1]):
             return self.compared(node.operator, *sides)
@@ -477,6 +481,19 @@ class InstanceWriter(ViewWriter):
             raise _PointerFormError("a comparison of pointers into two memories")
         left, right = (self.integer(side.indices[0]) for side in sides)
         return A.BinaryOpNode(left, node.operator, right)
+
+    def _refuse_buffer_comparison(self, node, left, right):
+        """Refuse ``src0 == src1``: the host may bind one buffer twice, and the shader cannot tell."""
+        apart = left.root != right.root and "local" not in (left.space, right.space)
+        if apart and not left.members and not right.members:
+            target = self.lowering.target
+            raise PointerReinterpretationError(
+                f"{target} output cannot tell whether '{left.root}' and '{right.root}' are the same buffer: they "
+                "have bindings of their own, and a shader does not see which memory is bound to them",
+                target_backend=target,
+                reason="buffer-identity",
+                source_location=getattr(node, "source_location", None),
+            )
 
     def _write_FunctionCallNode(self, node):
         target = self.instance.calls.get(id(node))
