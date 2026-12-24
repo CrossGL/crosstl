@@ -24,6 +24,7 @@ from . import (
     constants_cases,
     control_flow_cases,
     conversion_cases,
+    fixed_width_cases,
     half_cases,
     integer_cases,
     libm_cases,
@@ -2542,6 +2543,25 @@ CASES = [
         integer_cases.bit_scan_inputs(),
         np.uint32,
         integer_cases.narrow_bit_function_reference,
+    ),
+    Case(
+        "m_fixed_width_functions",
+        "integer",
+        "absdiff, addsat, hadd, madhi, madsat, mulhi, rhadd, rotate and subsat of 8-, 16- and 32-bit scalars, "
+        "some of vectors, and mul24 and mad24",
+        "MSL 3.2 §6.13: exact sums, differences and products, clamped, halved or cut to the operands' type",
+        integer_cases.integer_pair_inputs(),
+        np.uint32,
+        fixed_width_cases.narrow_and_int_reference,
+    ),
+    Case(
+        "m_fixed_width_functions_64",
+        "integer",
+        "absdiff, addsat, hadd, madhi, madsat, mulhi, rhadd, rotate and subsat of long and ulong",
+        "MSL 3.2 §6.13: exact sums, differences and products, clamped, halved or cut to the operands' type",
+        integer_cases.integer_pair_inputs(),
+        np.uint32,
+        fixed_width_cases.wide_reference,
     ),
     Case(
         "g_bit_scans",

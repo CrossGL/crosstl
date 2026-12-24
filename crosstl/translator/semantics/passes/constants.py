@@ -6,6 +6,7 @@ from ..binding_constants import fold_binding_constants
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..device_private_globals import lower_device_private_globals
+from ..fixed_width_math import lower_fixed_width_math
 from ..function_name_collisions import rename_colliding_functions
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
@@ -26,6 +27,7 @@ def run(program, report, entry_point=None) -> None:
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
     lower_integer_math(program, report.target)
+    lower_fixed_width_math(program, report.target)
     hoist_stage_private_variables(program, report.target)
     hoist_static_locals(program, report.target)
     lower_device_private_globals(program, report.target)
