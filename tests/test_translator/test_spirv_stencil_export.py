@@ -6,6 +6,7 @@ knew only the EXT name, so a GLSL fragment shader writing the ARB name was refus
 variable.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -35,9 +36,13 @@ def test_a_written_stencil_reference_is_the_stencil_export_builtin(tmp_path, spe
     assert "OpCapability StencilExportEXT" in spirv
     assert 'OpExtension "SPV_EXT_shader_stencil_export"' in spirv
     assert "StencilRefReplacingEXT" in spirv
-    assert f"OpDecorate %{spelling} BuiltIn FragStencilRefEXT" in spirv
-    assert f"%{spelling} = OpVariable %_ptr_Output_int Output" in spirv
-    assert f"OpStore %{spelling} %int_3" in spirv
+    # Ids are numbers unless spirv-dis names them, so they are read from the declarations.
+    variable = re.search(r"OpDecorate (%\w+) BuiltIn FragStencilRefEXT", spirv)[1]
+    pointer = re.search(rf"{variable} = OpVariable (%\w+) Output", spirv)[1]
+    integer = re.search(rf"{pointer} = OpTypePointer Output (%\w+)", spirv)[1]
+    assert f"{integer} = OpTypeInt 32 1" in spirv
+    three = re.search(rf"(%\w+) = OpConstant {integer} 3\b", spirv)[1]
+    assert f"OpStore {variable} {three}" in spirv
 
     if shutil.which("spirv-as") and shutil.which("spirv-val"):
         assembly = tmp_path / "stencil.spvasm"
