@@ -150,9 +150,13 @@ def test_hlsl_round_of_integer_converts_to_float_for_metal_rint(
         ("min16float", "Float16", "round_even(v)"),
         ("double", "Float64", "round_even(v)"),
         ("double4", "SIMD[DType.float64, 4]", "round_even(v)"),
-        ("int", "Float32", "round_even((v).cast[DType.float32]())"),
-        ("uint", "Float32", "round_even((v).cast[DType.float32]())"),
-        ("int2", "SIMD[DType.float32, 2]", "round_even((v).cast[DType.float32]())"),
+        ("int", "Float32", "round_even(Float32(v))"),
+        ("uint", "Float32", "round_even(Float32(v))"),
+        (
+            "int2",
+            "SIMD[DType.float32, 2]",
+            "round_even(SIMD[DType.float32, 2](v[0].cast[DType.float32](), v[1].cast[DType.float32]()))",
+        ),
     ],
 )
 def test_hlsl_round_calls_an_existing_mojo_round_even_overload(
@@ -177,13 +181,13 @@ def test_mojo_round_even_casts_integer_buffer_elements(tmp_path):
     path = tmp_path / "round.hlsl"
     path.write_text(HLSL_ROUND.replace("<float>", "<int>"))
     out = crosstl.translate(str(path), backend="mojo", format_output=False)
-    assert "round_even((output[Int(id[0])]).cast[DType.float32]())" in out
+    assert "round_even(Float32(output[Int(id[0])]))" in out
 
 
 @pytest.mark.parametrize(
     "literal, call",
     [
-        ("3", "round_even(Float32(3))"),
+        ("3", "round_even(Float32(3.0))"),
         ("2.5", "round_even(Float32(2.5))"),
         ("-2.5", "round_even(Float32((-2.5)))"),
     ],
