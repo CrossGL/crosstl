@@ -691,6 +691,8 @@ class RustToCrossGLConverter(
                 # A `&mut T` parameter writes the caller's place. Safe Rust lets nothing else reach that place
                 # during the call, so CrossGL's copy-in/copy-out `inout` observes the same values.
                 qualifier = "inout"
+            if shader_type is not None and semantic:
+                semantic = self.stage_parameter_semantic(semantic, qualifier)
             param_types.append((name, param_type))
             if shader_type is not None and self.declare_entry_resource_parameter(
                 param, param_type, name, semantic

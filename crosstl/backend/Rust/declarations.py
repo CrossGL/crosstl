@@ -206,6 +206,9 @@ class RustDeclarationMixin:
         """Render a Rust shader attribute as a named CrossGL stage entry."""
         local_binding_names = self.collect_simple_local_binding_names(func.body)
         self.reset_entry_resource_declarations()
+        self.current_stage_modes = self.stage_execution_modes(
+            func.attributes, shader_type
+        )
         params_str, param_types, name_aliases = self.prepare_function_parameters(
             func.params,
             extra_forbidden=local_binding_names,
