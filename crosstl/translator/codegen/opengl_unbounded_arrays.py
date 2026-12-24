@@ -30,9 +30,13 @@ import re
 from ..ast import ArrayAccessNode, IdentifierNode
 from ..stage_utils import normalize_stage_name
 from .glsl_vulkan_resources import NONUNIFORM_EXTENSION
-from .resource_array_bounds import ResourceArrayIndexUnboundedError
+from .resource_array_bounds import (
+    DynamicIndexSizes,
+    ResourceArrayIndexUnboundedError,
+)
+from .resource_arrays import collect_resource_array_size_hints
 
-__all__ = ["UnboundedResourceArrays"]
+__all__ = ["OpenGLResourceArraySizeMixin", "UnboundedResourceArrays"]
 
 _VULKAN_ONLY = re.compile(
     r"^\s*#\s*extension\s+GL_EXT_ray_(?:query|tracing)\s*:\s*(?:require|enable)\b", re.M
@@ -175,3 +179,52 @@ class UnboundedResourceArrays:
             f"range gives the array no size; declare the array with a size{advice}",
             target="opengl",
         )
+
+
+class OpenGLResourceArraySizeMixin:
+    """Lengths of the unsized resource arrays of ``GLSLCodeGen``."""
+
+    def collect_resource_array_size_hints(self, ast):
+        texture_globals = self.collect_unsized_sampled_texture_globals(ast)
+        texture_parameters = self.collect_unsized_sampled_texture_parameters(ast)
+        buffer_globals = self.collect_unsized_structured_buffer_globals(ast)
+        functions = self.collect_functions(ast)
+        dynamic_sizes = DynamicIndexSizes(
+            global_arrays=set(texture_globals) | set(buffer_globals),
+            shared_globals=texture_globals,
+            function_arrays=texture_parameters,
+            functions=functions,
+            constants=self.visible_literal_int_constants,
+            target="opengl",
+            unbounded=UnboundedResourceArrays.candidates(
+                self, ast, set(texture_globals) | set(buffer_globals)
+            ),
+        )
+        global_hints, function_hints = collect_resource_array_size_hints(
+            global_arrays=texture_globals,
+            function_arrays=texture_parameters,
+            fixed_global_array_sizes=self.collect_fixed_resource_global_sizes(ast),
+            fixed_function_array_sizes=self.collect_fixed_resource_parameter_sizes(ast),
+            functions=functions,
+            walk_nodes=self.walk_ast,
+            expression_name=self.expression_name,
+            literal_int_value=self.literal_int_value,
+            visible_literal_int_constants=self.visible_literal_int_constants,
+            function_call_name=self.function_call_name,
+            initial_size=0,
+            format_size=lambda size: str(size) if size > 1 else "",
+            initial_literal_int_constants=self.initial_literal_int_constants,
+            required_sizes=dynamic_sizes,
+        )
+        global_hints.update(
+            self.collect_structured_buffer_global_array_size_hints(ast, function_hints)
+        )
+        buffer_sizes = dynamic_sizes.result()
+        for name in sorted(set(buffer_globals) & set(buffer_sizes)):
+            hint = str(global_hints.get(name) or "")
+            if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
+                global_hints[name] = str(buffer_sizes[name])
+        unbounded = UnboundedResourceArrays(dynamic_sizes.unbounded, buffer_globals)
+        self.unbounded_resource_arrays = unbounded
+        global_hints.update(unbounded.sizes())
+        return global_hints, function_hints
