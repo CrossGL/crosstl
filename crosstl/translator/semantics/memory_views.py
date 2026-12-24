@@ -136,6 +136,12 @@ def lanes_of(shape):
     return None
 
 
+def _only_member(shape):
+    """The member of a struct that has one, or ``shape``."""
+    members = shape.members if shape.form == "struct" else ()
+    return members[0][1] if len(members) == 1 else shape
+
+
 def spelling(shape):
     lanes, scalar = lanes_of(shape), (
         _scalar_of(shape) if shape.form != "struct" else None
@@ -238,6 +244,38 @@ class ViewWords:
 
     def alignment(self, shape):
         return _layout(shape, self.rules)[1]
+
+    def is_narrow(self, value_type):
+        """Whether ``value_type`` is an 8- or 16-bit scalar or a vector of them."""
+        shape = self.shape(value_type)
+        return lanes_of(shape) is not None and _scalar_of(shape)[1] in (8, 16)
+
+    def reads_words(self, element, pointee):
+        """Whether GLSL output writes the view of ``element``s as ``pointee`` itself.
+
+        It does for the 32-bit scalars, vectors of them and smaller integers in a buffer of 32-bit scalars, and for
+        the vectors of a buffer's own 8- or 16-bit scalars. A struct with one member counts as that member. It also
+        copies structs that hold one array, and refuses the uses of them it has no words for.
+        """
+        try:
+            memory, viewed = (
+                _only_member(self.shape(value_type))
+                for value_type in (element, pointee)
+            )
+        except _ViewError:
+            return False
+        lanes = lanes_of(viewed)
+        if viewed.form == "array":
+            return True
+        if lanes is None or lanes_of(memory) != 1:
+            return False
+        kind, bits = _scalar_of(memory)
+        viewed_kind, viewed_bits = _scalar_of(viewed)
+        if bits != 32:
+            return bits in (8, 16) and (kind, bits) == (viewed_kind, viewed_bits)
+        return viewed_bits == 32 or (
+            lanes == 1 and viewed_kind in "iu" and viewed_bits in (8, 16)
+        )
 
     def members(self, shape):
         """``(name, shape, byte offset)`` of the members of a struct or union shape."""

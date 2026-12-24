@@ -34,8 +34,12 @@ HLSL_BUFFER_LAYOUTS = (HLSL_CBUFFER_LAYOUT, HLSL_STRUCTURED_LAYOUT)
 
 CBUFFER_REGISTER_SIZE = 16
 
+# A boolean of MSL memory, whose nonzero byte is true (MSL 3.2 section 2.1). A layout names it only where the reader
+# extracts bytes.
+BYTE_BOOL = "byte_bool"
 HLSL_SCALAR_SIZES = {
     "bool": 4,
+    BYTE_BOOL: 1,
     "int": 4,
     "uint": 4,
     "float": 4,
