@@ -36,7 +36,15 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-TARGETS = frozenset({"opengl", "glsl", "webgl", "vulkan", "spirv"}) | HLSL_TARGETS
+TARGETS = HLSL_TARGETS | {
+    "opengl",
+    "glsl",
+    "webgl",
+    "vulkan",
+    "spirv",
+    "wgsl",
+    "slang",
+}
 
 
 class ConstantReferenceLayoutError(TranslationDiagnostic):

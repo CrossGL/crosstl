@@ -802,6 +802,9 @@ class SlangResourceBindingsMixin:
             forced_register_prefix="b",
             auto_assign=True,
         )
+        registers = self.slang_block_registers.declaration(node, declaration)
+        if registers is not None:
+            return registers
         result = f"{declaration} {{\n"
         hlsl_packoffsets = slang_hlsl_cbuffer_packoffsets(self, node) or {}
         for member in node.members:
