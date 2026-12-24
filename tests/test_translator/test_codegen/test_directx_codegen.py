@@ -1351,7 +1351,7 @@ def test_hlsl_metal_union_bool4_uint_alias_preserves_packed_bytes(tmp_path):
             "member-size-mismatch",
         ),
         (
-            "struct Pair { uint2 words; }; union Nested { uint2 words; Pair pair; };",
+            "struct Turn { float2x2 rows; }; union Nested { uint4 words; Turn turn; };",
             "member-shape-unsupported",
         ),
         (
