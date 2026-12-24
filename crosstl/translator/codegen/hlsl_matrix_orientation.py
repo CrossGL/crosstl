@@ -25,6 +25,7 @@ from .hlsl_matrix_column_writes import hlsl_column_write
 
 __all__ = ["HLSLMatrixOrientation"]
 
+_HALF_MATRIX = re.compile(r"f16mat[234](?:x[234])?")
 _SIMPLE_OPERAND = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:\.[A-Za-z_][A-Za-z0-9_]*|\[[^\[\]]*\]))*"
     r"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFhHlLuU]*"
@@ -253,12 +254,19 @@ class HLSLMatrixOrientation:
         ``render(arg)`` renders one argument. A one-matrix argument is handled by the resize constructor, or is a
         copy when the shapes match.
         """
-        shape = crossgl_matrix_shape(constructor_type)
-        if shape is None or not args:
-            return None
-        scalar_kind, columns, rows = shape
-        scalar = "double" if scalar_kind == "double" else "float"
         generator = self.generator
+        shape = crossgl_matrix_shape(constructor_type)
+        if shape is not None:
+            scalar_kind, columns, rows = shape
+            scalar = "double" if scalar_kind == "double" else "float"
+        elif _HALF_MATRIX.fullmatch(str(constructor_type or "").strip()):
+            scalar, rows, columns = self.dimensions(
+                generator.map_type(constructor_type)
+            )
+        else:
+            return None
+        if not args:
+            return None
         if len(args) == 1:
             if self.expression_dimensions(args[0]) is not None:
                 return None

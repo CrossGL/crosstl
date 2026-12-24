@@ -25146,18 +25146,14 @@ def test_slang_keeps_user_outer_product_function():
     [
         (
             "outerProduct(s, s)[0].x",
-            "Slang outerProduct: requires two float or double vectors",
-        ),
-        (
-            "float(outerProduct(h, h)[0].x)",
-            "Slang outerProduct: requires two float or double vectors",
+            "Slang outerProduct: requires two half, float or double vectors",
         ),
         (
             "matrixCompMult(v, v).x",
             "Slang matrixCompMult: requires a matrix of a known shape",
         ),
     ],
-    ids=["scalar-outer-product", "half-outer-product", "vector-comp-mult"],
+    ids=["scalar-outer-product", "vector-comp-mult"],
 )
 def test_slang_refuses_matrix_builtins_without_a_known_shape(expression, reason):
     code = f"""
@@ -25170,7 +25166,6 @@ def test_slang_refuses_matrix_builtins_without_a_known_shape(expression, reason)
                 uint i = gl_GlobalInvocationID.x;
                 float s = fin[i];
                 vec2 v = vec2(s, 1.0);
-                f16vec2 h = f16vec2(half(s), half(1.0));
                 outp[i] = {expression};
             }}
         }}

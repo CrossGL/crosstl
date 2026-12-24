@@ -172,7 +172,7 @@ from .slang_unbound_builtins import (
     declared_builtin_names,
     slang_unbound_builtin_refusal,
 )
-from .slang_value_types import SlangValueTypesMixin
+from .slang_value_types import VALUE_CONSTRUCTORS, SlangValueTypesMixin
 from .slang_varying_locations import (
     fragment_output_location_node_ids,
     location_attribute_index,
@@ -1608,37 +1608,7 @@ class SlangCodeGen(
                 return structured_result_type
             if isinstance(func_name, str) and func_name in self.user_struct_names:
                 return func_name
-            if isinstance(func_name, str) and func_name in {
-                "float",
-                "double",
-                "int",
-                "uint",
-                "bool",
-                "vec2",
-                "vec3",
-                "vec4",
-                "ivec2",
-                "ivec3",
-                "ivec4",
-                "uvec2",
-                "uvec3",
-                "uvec4",
-                "bvec2",
-                "bvec3",
-                "bvec4",
-                "float2",
-                "float3",
-                "float4",
-                "int2",
-                "int3",
-                "int4",
-                "uint2",
-                "uint3",
-                "uint4",
-                "bool2",
-                "bool3",
-                "bool4",
-            }:
+            if isinstance(func_name, str) and func_name in VALUE_CONSTRUCTORS:
                 return str(func_name)
             if isinstance(func_name, str) and self.matrix_value_info(func_name):
                 return str(func_name)
@@ -2019,6 +1989,18 @@ class SlangCodeGen(
             "dmat4x2": "double2x4",
             "dmat4x3": "double3x4",
             "dmat4x4": "double4x4",
+            "f16mat2": "half2x2",
+            "f16mat3": "half3x3",
+            "f16mat4": "half4x4",
+            "f16mat2x2": "half2x2",
+            "f16mat2x3": "half3x2",
+            "f16mat2x4": "half4x2",
+            "f16mat3x2": "half2x3",
+            "f16mat3x3": "half3x3",
+            "f16mat3x4": "half4x3",
+            "f16mat4x2": "half2x4",
+            "f16mat4x3": "half3x4",
+            "f16mat4x4": "half4x4",
             "float": "float",
             "int": "int",
             "uint": "uint",
