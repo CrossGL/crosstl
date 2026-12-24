@@ -10,6 +10,7 @@ from ..bit_fields import lower_bit_fields
 from ..intersection_results import lower_intersection_results
 from ..match_statements import lower_match_statements
 from ..memory_dereferences import index_memory_dereferences
+from ..returned_pointers import inline_pointer_functions
 from ..row_major_constant_members import store_row_major_constant_members_transposed
 from ..row_major_members import store_row_major_members_transposed
 from ..row_major_struct_members import (
@@ -37,6 +38,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    inline_pointer_functions(program, report.target)
     index_array_element_loops(program, report.target)
     lower_match_statements(program, report.target)
     index_memory_dereferences(program, report.target)

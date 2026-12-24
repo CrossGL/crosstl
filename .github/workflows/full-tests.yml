@@ -482,6 +482,15 @@ jobs:
             tests/test_translator/test_spirv_nested_member_placements.py \
             tests/test_translator/test_nested_member_placement_registers.py
 
+      - name: Run WGSL kernels on WebGPU over lavapipe
+        if: matrix.adapter == 'vulkan' && steps.probe_runtime_parity.outputs.available == 'true'
+        shell: bash
+        env:
+          CROSSTL_REQUIRE_WEBGPU_EXECUTION: "1"
+        run: |
+          python -m pip install -e ".[webgpu-runtime]"
+          python -m pytest -q tests/test_translator/test_webgpu_native_runtime.py
+
       - name: Record unavailable runtime parity adapter
         if: steps.probe_runtime_parity.outputs.available != 'true'
         shell: bash

@@ -7,6 +7,7 @@ from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
+from ..comma_statements import split_comma_statements
 from ..declaration_scopes import separate_initializer_scopes
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
@@ -46,6 +47,7 @@ def run(program, report, entry_point=None) -> None:
     split_union_word_views(program, report.target)
     lower_device_references(program, report.target)
     place_threadgroup_memory(program, report.target)
+    split_comma_statements(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
