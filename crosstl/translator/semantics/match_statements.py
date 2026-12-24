@@ -1,7 +1,8 @@
 """``match`` statements and enumerations that carry data, for targets without either.
 
 WGSL has integer constants and ``if``, and neither enumerations nor pattern matching. This pass runs before the other
-rules, on the targets in :data:`TARGETS`:
+rules, on the targets in :data:`TARGETS`. The ones in :data:`NATIVE_MATCHES` keep the matches of a program without such
+an enumeration:
 
 - An enumeration with data becomes a structure of the variant's number and the data of every variant::
 
@@ -33,13 +34,24 @@ from .hub_types import (
     iter_functions,
     type_from_node,
 )
-from .rewrite import child_slot_list, get_child, set_child
+from .match_values import guard_changes_variable
+from .rewrite import (
+    child_slot_list,
+    get_child,
+    is_pure,
+    pure_user_function_names,
+    set_child,
+)
 
 __all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 
-TARGETS = frozenset({"wgsl", "slang", "vulkan", "spirv"})
+# The targets whose generator writes a match over numbers and enumerators, but no enumeration with data in every place.
+NATIVE_MATCHES = frozenset({"cuda", "hip", "mojo", "rust"})
+TARGETS = NATIVE_MATCHES | {"opencl", "wgsl", "slang", "vulkan", "spirv"}
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
+# The targets whose generator does not find every structure that a generic function or a buffer names.
+CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "opencl", "rust"})
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -262,6 +274,7 @@ class Lowering:
         self.functions = {}
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
+        self.pure = pure_user_function_names(iter_functions(program))
         self.scope = TypeScope(program)
         for item in program.constants or []:
             self.scope.declare(item.name, item.const_type)
@@ -676,6 +689,12 @@ class Lowering:
         target = self.value(node.target)
         return self.match(node.value, _Assign(target, self.type_of(target)))
 
+    def is_generic_instance(self, declared):
+        """Whether ``declared`` is a structure with type arguments, such as ``Result<float, int>``."""
+        return bool(getattr(declared, "generic_args", None)) and (
+            getattr(declared, "name", None) in self.structs
+        )
+
     def declaration(self, node):
         value = node.initial_value
         if not isinstance(value, A.MatchNode):
@@ -687,6 +706,9 @@ class Lowering:
                 if node.var_type is None:
                     # The value may name its type arguments only now.
                     declared = self.type_of(node.initial_value) or declared
+                    if self.is_generic_instance(declared):
+                        # Only this pass knows the result of a function it made concrete.
+                        node.var_type = node.vtype = copy.deepcopy(declared)
                 self.scope.declare(node.name, declared)
             else:
                 self.scope.declare(node.name, node.var_type)
@@ -758,7 +780,11 @@ class Lowering:
             for item in arm.pattern.walk()
             if isinstance(item, A.IdentifierPatternNode)
         }
-        if not isinstance(place, A.IdentifierNode) or place.name in bound:
+        # A function that a guard calls can change the variable that the match goes over.
+        held = any(
+            arm.guard and not is_pure(arm.guard, self.pure) for arm in node.arms or []
+        )
+        if held or not isinstance(place, A.IdentifierNode) or place.name in bound:
             name = self.temporary("subject")
             before.append(A.VariableNode(name, copy.deepcopy(subject_type), subject))
             subject = A.IdentifierNode(name)
@@ -780,6 +806,11 @@ class Lowering:
                 # Every other value was taken by the arms before.
                 condition = None
             elif sink is not None and not rest:
+                if isinstance(arm.pattern, A.LiteralPatternNode):
+                    self.refuse(
+                        "a match value without an arm for every value, such as a last arm '_'",
+                        arm.pattern,
+                    )
                 # A match with a value has one for every value of its subject.
                 condition = None
         self.scope.push()
@@ -795,6 +826,10 @@ class Lowering:
         for name, _path, declared in bindings:
             self.scope.declare(name, declared)
         if arm.guard is not None:
+            if guard_changes_variable(
+                arm.guard, {name for name, _path, _type in bindings}, self.pure
+            ):
+                self.refuse("a guard that changes a variable", arm.guard)
             # The guard decides whether the next arm is tried, so it is part of the condition and reads the members
             # themselves: the names are only declared in the branch.
             guard = _replace_names(
@@ -974,7 +1009,14 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    if not enums and not any(
+    generic = target in CONCRETE_STRUCTURE_TARGETS and any(
+        isinstance(node, A.StructNode) and getattr(node, "generic_params", None)
+        for structs in declared
+        for node in structs
+    )
+    if not enums and not generic and target in NATIVE_MATCHES:
+        return
+    if not (enums or generic) and not any(
         isinstance(node, A.MatchNode)
         for function in iter_functions(program)
         if getattr(function, "body", None) is not None

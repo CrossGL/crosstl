@@ -164,14 +164,6 @@ ADDITIONAL_FIXED_CASES = (
     ("cross_platform/UniversalPBRShader.cgl", "slang"),
 )
 
-GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES = (
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "mojo",
-        "Mojo generic payload enum specializations must be concrete",
-    ),
-)
-
 KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = ()
 
 
@@ -386,18 +378,6 @@ def test_additional_fixed_examples_translate(relative_path, backend):
     _assert_generated_output_is_usable(generated)
     if backend == "slang":
         assert "unsupported Slang match" not in generated
-
-
-@pytest.mark.parametrize(
-    "relative_path,backend,message", GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES
-)
-def test_generic_function_examples_report_backend_diagnostics(
-    relative_path, backend, message
-):
-    with pytest.raises(ValueError, match=re.escape(message)):
-        crosstl.translate(
-            str(_example_path(relative_path)), backend=backend, format_output=False
-        )
 
 
 @pytest.mark.parametrize(
