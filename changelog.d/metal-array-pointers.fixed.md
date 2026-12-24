@@ -1,0 +1,1 @@
+Metal input translates pointers to arrays, such as `device float (*rows)[4]`, as pointers to their elements: `rows[i][j]` reads element `i * 4 + j`, and `rows + 1` moves by four. Such a parameter used to become four separate pointers, or the program was refused. The same holds for `device float m[][4] [[buffer(0)]]`, references to a row and casts to such a pointer.
