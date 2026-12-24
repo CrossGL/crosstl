@@ -4,7 +4,7 @@ Every source language lets an inner declaration hide a global one: a ``float t``
 generators look resources up by name, so the GLSL and Metal ones refused such a program, and the SPIR-V and Slang ones
 sampled the wrong ``t`` after the block that hid it. :func:`rename_resource_shadows` gives each such local or
 parameter, with its uses in its scope, a name of its own. An entry point's parameters keep their names, which are
-part of the stage's interface.
+part of the stage's interface, and so do pointer parameters, which stand for the buffer they are called with.
 
 The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
 WGSL output lets a local hide a resource as its source does.
@@ -45,6 +45,13 @@ def _is_resource(type_node, buffers=True):
     return False
 
 
+def _is_pointer(type_node):
+    """Whether a parameter is a pointer or a reference; the OpenCL reader names pointers ``ptr<T>``."""
+    return isinstance(type_node, (A.PointerType, A.ReferenceType)) or (
+        getattr(type_node, "name", None) == "ptr"
+    )
+
+
 def _resource_names(program, buffers):
     variables = list(getattr(program, "global_variables", None) or [])
     for stage in program_stages(program):
@@ -82,6 +89,7 @@ def rename_resource_shadows(program, target) -> None:
             for parameter in function.parameters or []
             if id(function) not in entries
             and parameter.name in names
+            and not _is_pointer(parameter.param_type)
             and not _is_resource(parameter.param_type)
         ]
         if not parameters and not any(
