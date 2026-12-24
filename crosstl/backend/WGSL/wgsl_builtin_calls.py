@@ -509,7 +509,8 @@ def _emit_builtin(converter, node, arg_types, want):
         return _emit_bit_field(converter, node, arg_types, scalar)
     if name == "quantizeToF16":
         (arg,) = _emit_args(converter, node, arg_types, F32)
-        return f"f16tof32(f32tof16({arg}))"
+        rounding = converter.require_f16_rounding(concretize(arg_types[0]))
+        return f"{rounding}({arg})"
     if name == "pack4xU8Clamp":
         (arg,) = _emit_args(converter, node, arg_types, U32)
         return f"pack_u8(min({arg}, uvec4(255u)))"
