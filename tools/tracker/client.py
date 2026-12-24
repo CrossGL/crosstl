@@ -165,6 +165,9 @@ class GitHub(CoverageGitHub):
     def unassign(self, number: int, login: str) -> None:
         self._api("DELETE", f"issues/{number}/assignees", {"assignees": [login]})
 
+    def comments(self, number: int) -> list[dict]:
+        return self.pages(f"issues/{number}/comments")
+
     def comment(self, number: int, body: str) -> None:
         self._api("POST", f"issues/{number}/comments", {"body": body})
 
