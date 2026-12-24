@@ -3,8 +3,8 @@
 A CUDA, HIP or OpenCL kernel, and a CrossGL ``@ compute fn`` entry written in their style, takes plain values
 (``i32 n``) beside its buffers, and its host sets them for each dispatch. Compute entry points of the graphics
 targets have no such parameters: an HLSL or Slang entry parameter needs a system-value semantic, an MSL kernel
-parameter needs a ``[[buffer]]`` attribute, and a SPIR-V ``GLCompute`` entry has no user-defined inputs. The
-generators used to emit the parameter anyway, which the target compilers reject, or for SPIR-V an ``Input``
+parameter needs a ``[[buffer]]`` attribute, and a SPIR-V ``GLCompute`` entry, which rust-gpu compiles a Rust entry
+to, has no user-defined inputs. The generators used to emit the parameter anyway, which the target compilers reject, or for SPIR-V an ``Input``
 variable the host cannot set.
 
 For those targets this pass moves an entry's plain-value parameters, in order, into one constant block named
@@ -47,6 +47,7 @@ TARGETS = frozenset(
         "spirv",
         "slang",
         "wgsl",
+        "rust",
     }
 )
 
