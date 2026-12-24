@@ -2890,7 +2890,7 @@ class MetalPreprocessor(
                 (
                     name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is None and not binding.type_alias
+                    if binding.unresolved
                 ),
             )
             if unresolved_local_constants:
@@ -3210,7 +3210,7 @@ class MetalPreprocessor(
                     (
                         name
                         for name, binding in visible_local_constants.items()
-                        if binding.value is None and not binding.type_alias
+                        if binding.unresolved
                     ),
                 )
                 if unresolved_local_constants:
