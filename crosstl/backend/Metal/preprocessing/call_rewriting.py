@@ -62,9 +62,9 @@ class MetalCallRewriteMixin:
         )
         source_type = self._infer_argument_type(
             argument,
-            self._flatten_types_at(buffer_element_types, arg_open),
-            self._flatten_types_at(local_variable_types, arg_open),
-            self._struct_field_types_at(
+            self._lazy_flattened_types_at(buffer_element_types, arg_open),
+            self._lazy_flattened_types_at(local_variable_types, arg_open),
+            self._lazy_struct_field_types_at(
                 field_variable_types,
                 field_structs_by_name,
                 arg_open,
