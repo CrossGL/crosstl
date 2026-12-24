@@ -49,10 +49,12 @@ Per target:
 - The GLSL importer passes `matCxR` through unchanged, and no longer renames the ray-query transforms
   (`mat4x3`, GLSL_EXT_ray_query) to `mat3x4`.
 - The HLSL importer (`crosstl/backend/DirectX/hlsl_matrix_import.py`) maps `floatRxC` to `matCxR`. A row read
-  `m[i]` becomes `transpose(m)[i]`, `m[i][j]` becomes `m[j][i]`, a row write calls a setter helper, constructors,
+  `m[i]` becomes `transpose(m)[i]`, `m[i][j]` becomes `m[j][i]`, a row write writes its components (or calls a setter
+  helper where its value is used), constructors,
   brace initializers and vector casts become `transpose(matRxC(...))`, `m._mRC` and `m._RC` become `m[C][R]`,
   `*` of two matrices becomes `matrixCompMult`, a matrix cast keeps the upper-left elements and a scalar cast fills
-  every element. Row writes and multi-component swizzle writes whose operands have side effects are refused.
+  every element. Statements write a row, a multi-component swizzle of one or several elements component
+  by component; a swizzle write used as a value is refused.
 - The Slang importer (`crosstl/backend/slang/slang_matrix_import.py`) applies the same lowering as the HLSL
   importer with default packing, since Slang matrices follow HLSL: `floatRxC` becomes `matCxR` and `mul(a, b)` stays
   `a * b`. `row_major` and `column_major` declarations become `@ row_major` and `@ column_major`.

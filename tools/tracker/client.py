@@ -15,7 +15,7 @@ LABELS = (LABEL, "coverage", "epic")
 # A read that fails in GitHub or on the way there is tried again after each of these waits, in seconds.
 RETRIES = (2, 10, 30)
 _TRANSIENT = re.compile(
-    r"HTTP 5\d\d|connection reset|stream error|timeout|EOF", re.IGNORECASE
+    r"HTTP (?:429|5\d\d)|connection reset|stream error|timeout|EOF", re.IGNORECASE
 )
 
 

@@ -13,6 +13,9 @@ from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
 from crosstl.translator.codegen.wgsl_comparison_samplers import (
     WGSLComparisonSamplerUnsupportedError,
 )
+from crosstl.translator.codegen.wgsl_cube_texel_fetch import (
+    WGSLCubeTexelFetchUnsupportedError,
+)
 from crosstl.translator.codegen.wgsl_cube_texture_offsets import (
     WGSLCubeTextureOffsetUnsupportedError,
 )
@@ -1368,7 +1371,9 @@ def test_wgsl_codegen_image_size_follows_glsl_result_shape(
     assert "imageSize" not in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_representable_format():
+def test_wgsl_codegen_gives_unformatted_storage_image_its_texel_format():
+    # WGSL has no unknown texel format, so an image that names none takes the
+    # 32-bit format of its texel type, as slangc writes for WGSL.
     shader = """
     shader WGSLStorageImageMissingFormat {
         uimage2D dstTexture @binding(2) @writeonly;
@@ -1380,14 +1385,9 @@ def test_wgsl_codegen_rejects_storage_image_without_representable_format():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            "WGSL target requires storage image resource dstTexture to declare "
-            r"a representable image format such as layout\(rgba8\) or @rgba8"
-        ),
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "var dstTexture: texture_storage_2d<rgba32uint, write>;" in generated
 
 
 def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
@@ -2289,10 +2289,9 @@ def test_wgsl_codegen_converts_buffer_length_to_uint_argument_and_return(tmp_pat
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint():
-    # A `buffer float*` helper parameter is passed to arrayLength as it is, and
-    # its length still converts to u32 for a uint local (#3617). naga 30 refuses
-    # storage pointer parameters, so only the text is pinned.
+def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint(tmp_path):
+    # A `buffer float*` helper parameter names the buffer it is called with
+    # (#5252), and its length still converts to u32 for a uint local (#3617).
     shader = """
     shader Probe {
         buffer float* outp;
@@ -2311,14 +2310,15 @@ def test_wgsl_codegen_converts_buffer_pointer_parameter_length_to_uint():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "var n: u32 = u32(i32(arrayLength(data)));" in generated
+    assert "var n: u32 = u32(i32(arrayLength(&outp)));" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length():
-    # A `buffer float*` helper parameter is already a pointer to the storage
-    # array, so arrayLength takes it as it is; `&values` is not a reference.
-    # naga 30 refuses storage pointer parameters themselves (they need WGSL's
-    # unrestricted_pointer_parameters extension), so only the text is pinned.
+def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length(tmp_path):
+    # Core WGSL has no storage pointer parameters (they need the
+    # unrestricted_pointer_parameters extension, which naga refuses), so the
+    # helper is written for the buffer it is called with and takes its length
+    # as arrayLength(&outp) (#5252).
     shader = """
     shader Probe {
         compute {
@@ -2336,11 +2336,10 @@ def test_wgsl_codegen_passes_buffer_pointer_parameter_to_array_length():
 
     generated = WGSLCodeGen().generate(parse_shader(shader))
 
-    assert "fn count(values: ptr<storage, array<f32>, read_write>) -> i32 {" in (
-        generated
-    )
-    assert "return i32(arrayLength(values));" in generated
-    assert "outp[0] = f32(count(&outp));" in generated
+    assert "fn count_outp() -> i32 {" in generated
+    assert "return i32(arrayLength(&outp));" in generated
+    assert "outp[0] = f32(count_outp());" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_converts_mixed_integer_comparison_and_buffer_length_loop(
@@ -2553,6 +2552,44 @@ def test_wgsl_codegen_converts_mixed_integer_bitwise_operands(tmp_path):
     assert "var f: u32 = (s & u32(t));" in generated
     assert "var g: u32 = (u32(t) | s);" in generated
     assert "var h: vec2<i32> = (k & vec2<i32>(t));" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
+
+
+def test_wgsl_codegen_converts_shift_results_like_bitwise_results(tmp_path):
+    # A shift has the type of its left operand, so a shift stored in a float
+    # scalar or vector gets the same conversion as & (#3720).
+    shader = """
+    shader Probe {
+        compute {
+            layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+            buffer uint* uin;
+            buffer float* fout;
+            void main() {
+                uint i = gl_GlobalInvocationID.x;
+                uint x = uin[i];
+                float f = x >> 1u;
+                float g = x & 255u;
+                vec2 fv = uvec2(x) >> 1u;
+                vec2 fw = uvec2(x, x) & 255u;
+                float h = x << 2u;
+                fout[i] = f + g + fv.x + fw.y + h;
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "var f: f32 = f32((x >> 1u));" in generated
+    assert "var g: f32 = f32((x & 255u));" in generated
+    assert (
+        "var fv: vec2<f32> = vec2<f32>((vec2<u32>(x) >> vec2<u32>(1u)));" in generated
+    )
+    assert (
+        "var fw: vec2<f32> = vec2<f32>((vec2<u32>(x, x) & vec2<u32>(255u)));"
+        in generated
+    )
+    assert "var h: f32 = f32((x << 2u));" in generated
     validate_wgsl_with_naga(tmp_path, generated)
 
 
@@ -2784,7 +2821,7 @@ def test_wgsl_codegen_rejects_unsupported_structured_buffer_helpers(
         WGSLCodeGen().generate(parse_shader(shader))
 
 
-def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings():
+def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings(tmp_path):
     shader = """
     shader WGSLBufferPointers {
         float readAt(buffer float* values, int index) {
@@ -2818,15 +2855,16 @@ def test_wgsl_codegen_lowers_buffer_pointers_to_storage_bindings():
         "@group(0) @binding(1)\nvar<storage, read_write> outputValues: array<f32>;"
         in generated
     )
-    assert (
-        "fn readAt(values: ptr<storage, array<f32>, read_write>, index: i32) -> f32"
-        in generated
-    )
-    assert "return (*values)[index];" in generated
-    assert "return readAt(values, index);" in generated
-    assert "(*values)[index] = value;" in generated
-    assert "var value: f32 = readAlias(&inputValues, i32(gid.x));" in generated
-    assert "writeAt(&outputValues, i32(gid.x), value);" in generated
+    # Core WGSL has no storage pointer parameters, so each helper is written
+    # for the buffer it is called with (#5252).
+    assert "ptr<storage" not in generated
+    assert "fn readAt_inputValues(index: i32) -> f32 {" in generated
+    assert "return inputValues[index];" in generated
+    assert "return readAt_inputValues(index);" in generated
+    assert "outputValues[index] = value;" in generated
+    assert "var value: f32 = readAlias_inputValues(i32(gid.x));" in generated
+    assert "writeAt_outputValues(i32(gid.x), value);" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_emits_unique_entry_names_for_duplicate_stages():
@@ -3205,7 +3243,7 @@ def test_wgsl_codegen_lowers_do_while_statement_to_loop_with_break_if():
             }
             """,
             "WGSL target requires storage image resource colorImage to declare "
-            "a representable image format",
+            "an access mode",
         ),
         (
             """
@@ -3539,6 +3577,95 @@ def test_wgsl_codegen_lowers_texture_bias_on_every_biased_texture_type(
 
     assert f"return {expected};" in generated
     validate_wgsl_with_naga(tmp_path, generated)
+
+
+@pytest.mark.parametrize(
+    ("sampler_type", "coordinate", "call", "expected"),
+    [
+        (
+            "sampler2D",
+            "ivec2",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, vec2<f32>(c))",
+        ),
+        (
+            "sampler2D",
+            "uvec2",
+            "texture(tex, c, 1.0)",
+            "textureSampleBias(tex, tex_sampler, vec2<f32>(c), 1.0)",
+        ),
+        (
+            "sampler3D",
+            "ivec3",
+            "textureLod(tex, c, 0.0)",
+            "textureSampleLevel(tex, tex_sampler, vec3<f32>(c), 0.0)",
+        ),
+        (
+            "sampler2D",
+            "ivec2",
+            "textureGrad(tex, c, vec2(0.1), vec2(0.1))",
+            "textureSampleGrad(tex, tex_sampler, vec2<f32>(c), "
+            "vec2<f32>(0.1), vec2<f32>(0.1))",
+        ),
+        (
+            "sampler2D",
+            "ivec2",
+            "textureGather(tex, c)",
+            "textureGather(0, tex, tex_sampler, vec2<f32>(c))",
+        ),
+        (
+            "sampler1D",
+            "int",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, f32(c))",
+        ),
+        (
+            "sampler2DArray",
+            "ivec3",
+            "texture(tex, c)",
+            "textureSample(tex, tex_sampler, (vec3<f32>(c)).xy, "
+            "i32(floor((vec3<f32>(c)).z + 0.5)))",
+        ),
+    ],
+)
+def test_wgsl_codegen_converts_an_integer_sample_coordinate_to_f32(
+    tmp_path, sampler_type, coordinate, call, expected
+):
+    # HLSL and CrossGL convert an integer coordinate implicitly; WGSL converts
+    # no i32 or u32 value, and its filtered lookups take only f32 coordinates.
+    shader = f"""
+    shader WGSLIntegerCoordinate {{
+        uniform {sampler_type} tex;
+        fragment {{
+            vec4 main(vec4 pos @ gl_FragCoord) @ gl_FragColor {{
+                {coordinate} c = {coordinate}(1);
+                return {call};
+            }}
+        }}
+    }}
+    """
+
+    code = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert f"return {expected};" in code
+    validate_wgsl_with_naga(tmp_path, code)
+
+
+def test_wgsl_codegen_converts_an_integer_coordinate_of_a_sampled_texture_array():
+    shader = """
+    shader WGSLIntegerCoordinateDispatch {
+        uniform sampler2D textures[2];
+        fragment {
+            vec4 main(int index @ TEXCOORD0) @ gl_FragColor {
+                return texture(textures[index], ivec2(1, 2));
+            }
+        }
+    }
+    """
+
+    code = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "textures_sample(i32(index), vec2<f32>(vec2<i32>(1, 2)))" in code
 
 
 def test_wgsl_codegen_converts_an_integer_texture_bias_to_f32(tmp_path):
@@ -4743,6 +4870,40 @@ def test_wgsl_codegen_refuses_offset_lookups_on_cube_textures(sampler_type, look
     assert raised.value.code == "project.translate.wgsl-cube-texture-offset-unsupported"
 
 
+@pytest.mark.parametrize(
+    ("sampler_type", "fetch"),
+    [
+        ("samplerCube", "texelFetch(tex, ivec3(1, 2, 3), 0)"),
+        ("samplerCubeArray", "texelFetch(tex, ivec4(1, 2, 3, 4), 0)"),
+        ("isamplerCube", "texelFetch(tex, ivec3(1, 2, 3), 0)"),
+        ("usamplerCubeArray", "texelFetch(tex, ivec4(1, 2, 3, 4), 0)"),
+        ("samplerCube", "texelFetchOffset(tex, ivec3(1, 2, 3), 0, ivec3(1))"),
+        ("samplerCubeArray", "texelFetchOffset(tex, ivec4(1, 2, 3, 4), 0, ivec3(1))"),
+    ],
+)
+def test_wgsl_codegen_refuses_texel_fetches_on_cube_textures(sampler_type, fetch):
+    shader = f"""
+    shader WGSLCubeTexelFetch {{
+        uniform {sampler_type} tex;
+        fragment {{
+            vec4 main(vec3 uv @ TEXCOORD0) @ gl_FragColor {{
+                return vec4({fetch});
+            }}
+        }}
+    }}
+    """
+
+    with pytest.raises(
+        WGSLCubeTexelFetchUnsupportedError,
+        match=r"cannot lower \w+\(\) on a cube texture \(tex\)",
+    ) as raised:
+        WGSLCodeGen().generate(parse_shader(shader))
+
+    assert raised.value.code == "project.translate.wgsl-cube-texel-fetch-unsupported"
+    assert raised.value.target == "wgsl"
+    assert raised.value.function_name == fetch.split("(")[0]
+
+
 def test_wgsl_codegen_refuses_array_texture_coordinate_from_a_user_function():
     shader = """
     shader WGSLArrayTextureCallCoordinate {
@@ -5383,7 +5544,7 @@ def test_wgsl_codegen_rejects_matrix_compound_assignment_it_cannot_lower():
             buffer float* outp;
             void main() {
                 mat2 m = mat2(1.0);
-                mat2 n = mat2(2.0);
+                mat2x3 n = mat2x3(2.0);
                 m /= n;
                 outp[0] = m[1].x;
             }
@@ -5393,7 +5554,7 @@ def test_wgsl_codegen_rejects_matrix_compound_assignment_it_cannot_lower():
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix /= only with a scalar operand",
+        match=r"WGSL target lowers matrix /= only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -5468,12 +5629,12 @@ def test_wgsl_codegen_lowers_stage_interface_matrix_compound_assignment(
     validate_wgsl_with_naga(tmp_path, matrix_added)
 
 
-def test_wgsl_codegen_refuses_stage_interface_matrix_division_by_matrix():
-    shader = WGSL_STAGE_MATRIX_COMPOUND_SHADER % "o.m /= n;"
+def test_wgsl_codegen_refuses_stage_interface_matrix_division_by_another_shape():
+    shader = WGSL_STAGE_MATRIX_COMPOUND_SHADER % "o.m /= mat2x3(n);"
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix /= only with a scalar operand",
+        match=r"WGSL target lowers matrix /= only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -5629,8 +5790,11 @@ def test_wgsl_codegen_lowers_stage_interface_matrix_with_repeatable_object(tmp_p
 
 @pytest.mark.parametrize(
     "statement, operator",
-    [("m += next_scalar();", r"\+="), ("ms[next_index()] -= 1.0;", "-=")],
-    ids=["value", "target"],
+    [
+        ("ms[next_index()] += next_scalar();", r"\+="),
+        ("ms[next_index()] -= 1.0;", "-="),
+    ],
+    ids=["both", "target"],
 )
 def test_wgsl_codegen_rejects_matrix_compound_assignment_with_side_effects(
     statement, operator
@@ -5773,7 +5937,7 @@ def test_wgsl_codegen_keeps_user_functions_named_like_matrix_builtins():
     assert "outerProduct(2.0, 3.0)" in generated
 
 
-def test_wgsl_codegen_rejects_column_lowering_of_operands_with_side_effects():
+def test_wgsl_codegen_passes_operands_with_side_effects_to_a_matrix_helper(tmp_path):
     shader = """
     shader WGSLMatrixSideEffects {
         mat2 next_matrix(float x) {
@@ -5789,14 +5953,15 @@ def test_wgsl_codegen_rejects_column_lowering_of_operands_with_side_effects():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=r"WGSL target lowers matrix-scalar / one column at a time",
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+    assert (
+        "= crosstl_matrix_divide_scalar_right_mat2x2_f32(next_matrix(1.0), 2.0);"
+        in generated
+    )
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
-@pytest.mark.parametrize("expression", ["m / n", "m + count", "m / 2u"])
+@pytest.mark.parametrize("expression", ["m / n", "m / v", "v / m"])
 def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
     shader = f"""
     shader WGSLMatrixUnsupportedOperand {{
@@ -5804,8 +5969,8 @@ def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
             buffer float* outp;
             void main() {{
                 mat2 m = mat2(1.0);
-                mat2 n = mat2(2.0);
-                int count = 2;
+                mat2x3 n = mat2x3(2.0);
+                vec2 v = vec2(2.0);
                 mat2 r = {expression};
                 outp[0] = r[1].x;
             }}
@@ -5815,7 +5980,7 @@ def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix [/+] only with a scalar operand",
+        match=r"WGSL target lowers matrix / only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 

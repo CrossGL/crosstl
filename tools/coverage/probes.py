@@ -16,6 +16,7 @@ from . import constructs, execution, lanes, uniform_probes
 from .dialect import Buffer, Dialect, NoSpelling, ProbeError
 from .languages import DIALECTS
 from .model import (
+    ATOMIC_OPERANDS,
     RAYTRACING_STAGES,
     VOID,
     Feature,
@@ -107,10 +108,6 @@ _STORAGE = {
 
 def _storage(scalar: str) -> str:
     return _STORAGE.get(scalar, scalar)
-
-
-# The parameter directions of an atomic operation's operand, which the probe makes of the output buffer's element.
-_ATOMIC_OPERANDS = ("inout", "atomic")
 
 
 class _Builder:
@@ -300,7 +297,7 @@ class _Builder:
                     kind = dialect.flat(kind)
                 self.inputs.append((kind, local))
                 arguments.append(dialect.stage_input(local))
-            elif param.direction in _ATOMIC_OPERANDS:
+            elif param.direction in ATOMIC_OPERANDS:
                 if output is not None:
                     raise ProbeError("more than one inout parameter")
                 if param.direction == "atomic":
@@ -329,6 +326,10 @@ class _Builder:
                 value = self.value(param.type)
                 self.lines.append(dialect.declare(param.type, local, value))
                 arguments.append(dialect.address(local))
+            elif param.direction == "elements":
+                value = self.value(param.type.element)
+                self.lines.append(dialect.declare_elements(param.type, local, value))
+                arguments.append(local)
             elif param.direction == "workgroup":
                 self.shared.append(dialect.workgroup(param.type, local))
                 if param.type.count:
@@ -519,7 +520,7 @@ def build(
     # call reads no argument still declares an input, unread, for :mod:`.execution` to run it.
     if not buffers and feature.stage == "compute" and execution.runs(feature.language):
         buffers.append((dialect.type(Type("float")), _BUFFERS["float"]))
-    atomic = any(p.direction in _ATOMIC_OPERANDS for p in signature.params)
+    atomic = signature.atomic
     buffers.append((dialect.buffer_element(output, atomic), "outp"))
     declarations = builder.declarations
     extra = {"prelude": dialect.enable(feature.extension)} if feature.extension else {}

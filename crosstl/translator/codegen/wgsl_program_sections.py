@@ -1,6 +1,7 @@
 """Steps of ``WGSLCodeGen.generate_program`` after the AST rewrites: resetting the per-program state, collecting the struct, constant, resource and function tables, recording module variable types and binding access modes, and rendering the module sections in output order."""
 
 from ..ast import (
+    FunctionNode,
     NamedType,
 )
 from ..refusals import (
@@ -9,6 +10,8 @@ from ..refusals import (
 from ..semantics.enum_values import (
     enum_values,
 )
+from ..semantics.rewrite import pure_user_function_names
+from .ast_walk import walk_ast_values
 from .enum_utils import (
     collect_enum_type_names,
     collect_enum_variant_constants,
@@ -38,6 +41,7 @@ from .wgsl_helper_stages import helper_stage_names
 from .wgsl_matrix_inverse import (
     wgsl_matrix_inverse_helpers,
 )
+from .wgsl_matrix_operators import wgsl_matrix_operator_helpers
 from .wgsl_matrix_resize import (
     wgsl_matrix_resize_helpers,
 )
@@ -75,6 +79,9 @@ class WGSLProgramSectionMixin:
     ):
         """Reset every per-program table before a new module is generated."""
         self._workgroup_size_overrides = WorkgroupSizeOverrides(ast)
+        self.pure_user_function_names = pure_user_function_names(
+            node for node in walk_ast_values(ast) if isinstance(node, FunctionNode)
+        )
         self._location_counters = {"in": 0, "out": 0, "generic": 0}
         self._next_implicit_binding_by_group = {}
         self._identifier_scopes = []
@@ -118,6 +125,7 @@ class WGSLProgramSectionMixin:
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -500,6 +508,9 @@ class WGSLProgramSectionMixin:
         matrix_inverse_helpers = wgsl_matrix_inverse_helpers(self)
         if matrix_inverse_helpers:
             emitted_sections.append(matrix_inverse_helpers)
+        matrix_operator_helpers = wgsl_matrix_operator_helpers(self)
+        if matrix_operator_helpers:
+            emitted_sections.append(matrix_operator_helpers)
         matrix_resize_helpers = wgsl_matrix_resize_helpers(self)
         if matrix_resize_helpers:
             emitted_sections.append(matrix_resize_helpers)

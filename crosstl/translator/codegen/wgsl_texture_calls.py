@@ -429,7 +429,7 @@ class WGSLTextureCallMixin:
         }
         return (
             f"{helper_name}(i32({self.generate_expression(texture.index_expr)}), "
-            f"{self.generate_expression(coords)})"
+            f"{self.filtered_texture_coordinate(coords)})"
         )
 
     def sampled_texture_array_sample_helper_name(self, array_name):
@@ -830,7 +830,7 @@ class WGSLTextureCallMixin:
         return (
             f"textureStore({self.generate_expression(image)}, "
             f"{', '.join(call_args)}, "
-            f"{self.generate_expression(value)})"
+            f"{self.storage_image_store_value(image, value)})"
         )
 
     # Array textures whose GLSL coordinate carries the layer in its last
@@ -850,11 +850,30 @@ class WGSLTextureCallMixin:
             re.sub(r"<[^>]*>$", "", texture_type)
         )
 
-    def split_array_texture_coordinates(self, texture_expr, coords_expr, function_name):
+    def filtered_texture_coordinate(self, coords_expr):
+        """The coordinate of a filtered lookup, converted to ``f32`` if it is an integer.
+
+        HLSL and CrossGL convert an integer coordinate implicitly. WGSL has no such
+        conversion, and its ``textureSample*`` and ``textureGather*`` built-ins take
+        only ``f32`` coordinates (WGSL section 17.7).
+        """
+        rendered = self.generate_expression(coords_expr)
+        coords_type = self.expression_type(coords_expr)
+        shape = self.vector_shape(coords_type)
+        if shape is not None and shape[0] in {"i32", "u32"}:
+            return f"vec{shape[1]}<f32>({rendered})"
+        if self.scalar_type_name(coords_type) in {"i32", "u32"}:
+            return f"f32({rendered})"
+        return rendered
+
+    def split_array_texture_coordinates(
+        self, texture_expr, coords_expr, function_name, *, filtered=False
+    ):
         """``(coordinate, layer)`` for a lookup on an array texture, else None.
 
         GLSL and HLSL put the layer in the last coordinate component, WGSL
-        takes it as its own ``array_index`` argument.
+        takes it as its own ``array_index`` argument. The coordinate of a
+        ``filtered`` lookup is converted to ``f32`` first.
         """
         size = self.array_texture_coordinate_size(texture_expr)
         if size is None:
@@ -865,7 +884,11 @@ class WGSLTextureCallMixin:
                 "coordinate of an array texture, which reads the coordinate twice; "
                 "assign the coordinate to a local variable first"
             )
-        rendered = self.generate_expression(coords_expr)
+        rendered = (
+            self.filtered_texture_coordinate(coords_expr)
+            if filtered
+            else self.generate_expression(coords_expr)
+        )
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", rendered):
             rendered = f"({rendered})"
         components = "xyzw"
@@ -882,10 +905,10 @@ class WGSLTextureCallMixin:
         section 8.9), so the float layer is rounded before the conversion.
         """
         split = self.split_array_texture_coordinates(
-            texture_expr, coords_expr, function_name
+            texture_expr, coords_expr, function_name, filtered=True
         )
         if split is None:
-            return self.generate_expression(coords_expr)
+            return self.filtered_texture_coordinate(coords_expr)
         coordinate, layer = split
         return f"{coordinate}, i32(floor({layer} + 0.5))"
 

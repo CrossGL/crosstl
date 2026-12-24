@@ -113,7 +113,7 @@ def test_function_conversion():
     try:
         result = parse_and_generate(code)
         assert "vertex vertex_main {" in result
-        assert "vec4 main(vec3 vertex_)" in result
+        assert "vec4 main(vec3 vertex_ @ location(0))" in result
         assert "vec4(vertex_.x, vertex_.y, vertex_.z, 1.0)" in result
         assert "pos = vec4(" in result
         assert "return pos;" in result
@@ -637,7 +637,7 @@ def test_translate_api_accepts_rust_source_preserves_stage_entry(tmp_path):
 
     cgl_result = crosstl.translate(str(rust_file), backend="cgl", format_output=False)
     assert "vertex vertex_main {" in cgl_result
-    assert "vec4 main(vec3 vertex_)" in cgl_result
+    assert "vec4 main(vec3 vertex_ @ location(0))" in cgl_result
     assert "vec4(vertex_.x, vertex_.y, vertex_.z, 1.0)" in cgl_result
 
     rust_result = crosstl.translate(str(rust_file), backend="rust", format_output=False)
@@ -832,11 +832,9 @@ def test_vulkan_shader_examples_compute_atomic_const_generics_codegen():
     assert "void main(uvec3 global_id @ gl_GlobalInvocationID" in result
     assert "UBOOut ubo_out @ set(0) @ binding(3)" in result
     assert "int lod_count[6];" in result
-    assert (
-        "atomic_i_add<i32, {spirv_std::memory::Scope::Device as u32}, "
-        "{spirv_std::memory::Semantics::NONE.bits()}>"
-        "(ubo_out.lod_count[uint(lod_level)], 1);"
-    ) in result
+    # A relaxed device-scope OpAtomicIAdd is CrossGL's atomicAdd.
+    assert "atomicAdd(ubo_out.lod_count[uint(lod_level)], 1);" in result
+    assert "atomic_i_add" not in result.split("compute main_cs", 1)[1]
 
 
 def test_vulkan_shader_examples_emboss_2d_compute_image_macro_codegen():
@@ -1403,7 +1401,13 @@ def test_vulkan_shader_examples_oit_block_scoped_use_codegen():
         #[spirv(descriptor_set = 0, binding = 1, storage_buffer)] geometry_sbo: &mut GeometrySbo,
         #[spirv(descriptor_set = 0, binding = 2)] head_index_image: &Image2d,
     ) {
-        let node_idx = unsafe { atomic_i_add(&mut geometry_sbo.count, 1) };
+        let node_idx = unsafe {
+            atomic_i_add::<
+                _,
+                { spirv_std::memory::Scope::Device as u32 },
+                { spirv_std::memory::Semantics::NONE.bits() },
+            >(&mut geometry_sbo.count, 1)
+        };
         if node_idx < geometry_sbo.max_node_count {
             let coord = IVec2::new(frag_coord.x as i32, frag_coord.y as i32);
             let prev_head_idx = unsafe {
@@ -1423,6 +1427,7 @@ def test_vulkan_shader_examples_oit_block_scoped_use_codegen():
     assert "// use spirv_std::arch::atomic_exchange" in result
     assert "current = imageLoad(head_index_image, coord).x;" in result
     assert "prev_head_idx = current;" in result
+    assert "atomicAdd(geometry_sbo.count, 1)" in result
 
 
 def test_rust_gpu_image_query_and_fetch_methods_codegen_from_upstream_compiletests():
@@ -2601,7 +2606,10 @@ def test_rust_shader_stage_local_aliases_shadow_parameter_after_initializer(tmp_
     rust_file.write_text(code, encoding="utf-8")
 
     cgl_result = crosstl.translate(str(rust_file), backend="cgl", format_output=False)
-    assert "vec4 main(vec3 vertex_, bool condition)" in cgl_result
+    assert (
+        "vec4 main(vec3 vertex_ @ location(0), bool condition @ location(1))"
+        in cgl_result
+    )
     assert "let vertex_1 = vec4(vertex_.x, vertex_.y, vertex_.z, 1.0);" in cgl_result
     assert "let vertex_2 = vec4(0.0, 0.0, 0.0, 1.0);" in cgl_result
     assert "vec4 fragment_ = vertex_1;" in cgl_result
@@ -2648,7 +2656,7 @@ def test_fragment_shader_conversion():
     try:
         result = parse_and_generate(code)
         assert "fragment fragment_main {" in result
-        assert "vec4 main(vec2 input)" in result
+        assert "vec4 main(vec2 input @ location(0))" in result
         assert "return vec4(input.x, input.y, 0.0, 1.0);" in result
     except Exception as e:
         pytest.fail(f"Fragment shader conversion failed: {e}")

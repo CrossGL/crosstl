@@ -11,6 +11,7 @@ from __future__ import annotations
 from .abstractions import FAMILY as _ABSTRACTIONS
 from .abstractions import GLSL as _ABSTRACTIONS_GLSL
 from .aggregates import FAMILY as _AGGREGATES
+from .atomics import WEBGL as _ATOMICS
 from .base import ABSENT, Template
 from .bindings import WEBGL as _BINDINGS
 from .blocks import WEBGL as _BLOCKS
@@ -130,6 +131,7 @@ WEBGL = {
     **_ELEMENTS,
     **_BLOCKS,
     **_WORKGROUPS,
+    **_ATOMICS,
     **_RECORDS,
     **_IDENTIFIERS,
     **_INTEGERS,

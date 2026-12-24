@@ -3,8 +3,8 @@
 CUDA and HIP output include ``cuda_runtime.h`` or ``hip/hip_runtime.h``, which declare the device math library
 (CUDA Math API: single, double and integer functions, such as ``rsqrt``, ``fabs`` or ``sinf``) and the device
 runtime functions (atomics, texture and surface fetches, ``printf``, ``make_float3`` and the like) in the global
-namespace; HIP mirrors the same API. The generators also write ``transpose`` and ``inverse`` helpers for their
-matrix types. A user function with one of those names is a redefinition (nvcc: ``function "rsqrt(float)" has
+namespace; HIP mirrors the same API. The generators also write ``transpose``, ``inverse`` and other functions of their
+matrix types (:mod:`.cuda_matrix_helpers`). A user function with one of those names is a redefinition (nvcc: ``function "rsqrt(float)" has
 already been defined``; hipcc: ``redefinition of 'fabs'``) or makes its calls ambiguous. CrossGL calls the user
 function, so the CUDA and HIP generators rename it, every overload and every call that one of its overloads accepts
 by argument count (issue #3326), as the Metal generator does for the Metal Standard Library
@@ -23,6 +23,7 @@ from ..semantics.function_name_collisions import (
     rename_functions,
     user_function_names,
 )
+from .cuda_matrix_helpers import MATRIX_FUNCTION_NAMES
 
 __all__ = [
     "CUDA_LIBRARY_FUNCTIONS",
@@ -163,8 +164,6 @@ _VECTOR_CONSTRUCTORS = frozenset(
     "make_cudaPos",
 }
 
-# Matrix helpers the CUDA and HIP generators write for their ``floatNxM`` types.
-_GENERATOR_HELPERS = frozenset({"inverse", "transpose"})
 
 CUDA_LIBRARY_FUNCTIONS = (
     _SINGLE_PRECISION
@@ -174,7 +173,7 @@ CUDA_LIBRARY_FUNCTIONS = (
     | _DEVICE_RUNTIME
     | _ATOMICS
     | _VECTOR_CONSTRUCTORS
-    | _GENERATOR_HELPERS
+    | MATRIX_FUNCTION_NAMES
 )
 
 # Families whose members share a prefix: reserved identifiers (intrinsics such as ``__syncthreads``), and texture

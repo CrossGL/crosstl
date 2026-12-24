@@ -49,4 +49,7 @@ def metal_buffer_handle_pointer_type(codegen, vtype, role):
         space = "device"
     else:
         return None
-    return f"{space} {codegen.structured_buffer_element_type(type_name)}*"
+    element_type = codegen.metal_buffer_pointee_type(
+        codegen.structured_buffer_element_type(type_name)
+    )
+    return f"{space} {element_type}*"

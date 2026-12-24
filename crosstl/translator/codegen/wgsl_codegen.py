@@ -57,6 +57,7 @@ from .wgsl_bindings import WGSLBindingMixin
 from .wgsl_boolean_xor import wgsl_boolean_xor
 from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
 from .wgsl_buffer_dereferences import buffer_dereference_access
+from .wgsl_buffer_parameters import specialize_buffer_parameters
 from .wgsl_buffer_resources import WGSLBufferResourceMixin
 from .wgsl_builtin_options import WGSLBuiltinOptionMixin
 from .wgsl_call_lowering import WGSLCallLoweringMixin
@@ -68,6 +69,7 @@ from .wgsl_clip_distances import (
 from .wgsl_composite_conditionals import WGSLCompositeConditionalMixin
 from .wgsl_conditional_effects import WGSLConditionalEffectsMixin
 from .wgsl_constructors import WGSLConstructorMixin
+from .wgsl_cube_texel_fetch import TEXEL_FETCHES, WGSLCubeTexelFetchUnsupportedError
 from .wgsl_cube_texture_offsets import (
     OFFSET_TEXTURE_LOOKUPS,
     WGSLCubeTextureOffsetUnsupportedError,
@@ -103,6 +105,7 @@ from .wgsl_integer_operands import (
     mixed_integer_call_type,
     unsigned_bitwise_operand_types,
     wgsl_bitwise_operands,
+    wgsl_comparison_operands,
     wgsl_mixed_integer_call_arguments,
     wgsl_mixed_integer_operands,
     wgsl_shift_amount,
@@ -131,11 +134,13 @@ from .wgsl_narrow_storage import narrow_storage_word_type
 from .wgsl_parameter_lowering import WGSLParameterLoweringMixin
 from .wgsl_program_collection import WGSLProgramCollectionMixin
 from .wgsl_program_sections import WGSLProgramSectionMixin
+from .wgsl_rasterizer_ordered import refuse_rasterizer_ordered_resources
 from .wgsl_reference_argument_copies import WGSLReferenceArgumentCopiesMixin
 from .wgsl_resource_arrays import WGSLResourceArrayMixin
 from .wgsl_specialization_constants import WGSLSpecializationPlan
 from .wgsl_specialized_workgroup_size import WorkgroupSizeOverrides
 from .wgsl_stage_interfaces import WGSLStageInterfaceMixin
+from .wgsl_stage_member_writes import constant_stage_matrix_column
 from .wgsl_statements import WGSLStatementMixin
 from .wgsl_storage_textures import WGSLStorageTextureMixin
 from .wgsl_struct_initializers import (
@@ -147,6 +152,7 @@ from .wgsl_subgroup_operations import wgsl_wave_operation, wgsl_wave_result_type
 from .wgsl_texture_calls import WGSLTextureCallMixin
 from .wgsl_texture_gather import GATHER_OPERATIONS, WGSLTextureGatherMixin
 from .wgsl_type_names import WGSLTypeNameMixin
+from .wgsl_unbound_builtins import refuse_unbound_wgsl_builtin
 from .wgsl_uniform_registers import wgsl_uniform_register_load
 from .wgsl_unsigned_builtin_members import is_int_builtin_member
 from .wgsl_unsigned_negation import wgsl_unsigned_negation
@@ -628,24 +634,6 @@ class WGSLCodeGen(
         "uimagecube": "2d_array",
         "uimagecubearray": "2d_array",
     }
-    STORAGE_TEXTURE_FORMAT_MAP = {
-        "r32f": "r32float",
-        "r32i": "r32sint",
-        "r32ui": "r32uint",
-        "rg32f": "rg32float",
-        "rg32i": "rg32sint",
-        "rg32ui": "rg32uint",
-        "rgba8": "rgba8unorm",
-        "rgba8snorm": "rgba8snorm",
-        "rgba8i": "rgba8sint",
-        "rgba8ui": "rgba8uint",
-        "rgba16f": "rgba16float",
-        "rgba16i": "rgba16sint",
-        "rgba16ui": "rgba16uint",
-        "rgba32f": "rgba32float",
-        "rgba32i": "rgba32sint",
-        "rgba32ui": "rgba32uint",
-    }
     SAMPLER_TYPE_NAMES = {
         "sampler",
         "samplerstate",
@@ -946,6 +934,7 @@ class WGSLCodeGen(
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -990,6 +979,7 @@ class WGSLCodeGen(
     def generate_program(self, ast, target_stage=None):
         refuse_cooperative_matrices(ast, label="WGSL", target="wgsl")
         refuse_precise_evaluation(ast, label="WGSL", target="wgsl")
+        refuse_rasterizer_ordered_resources(ast)
         ast = lower_union_storage(ast, "wgsl")
         target_stage = requested_stage_name(target_stage)
         # WGSL textures are separate objects: a separate CrossGL texture (texture2DShadow, utexture2D,
@@ -999,6 +989,8 @@ class WGSLCodeGen(
         lower_relational_builtins(ast)
         lower_workgroup_size_inputs(ast)
         hoist_workgroup_locals(ast, self._function_stage_name)
+        # Core WGSL has no storage pointer parameters: a helper taking a buffer is written once per buffer it gets.
+        ast = specialize_buffer_parameters(ast, self._function_stage_name)
         # Atomic built-ins address atomic<T> memory through pointers (wgsl_buffer_atomics). The entry points'
         # workgroup locals are module-scope variables by now, so their atomic slots are module slots.
         ast = self.plan_buffer_atomics(ast)
@@ -1368,6 +1360,7 @@ class WGSLCodeGen(
                         cbuffer_access, self._cbuffer_member_types.get(expr.name)
                     )
                     return bool_value or cbuffer_access
+            refuse_unbound_wgsl_builtin(self, expr.name)
             return self.identifier_name(expr.name)
         if isinstance(expr, BinaryOpNode):
             option_none_comparison = self.generate_builtin_option_none_comparison(
@@ -1400,6 +1393,10 @@ class WGSLCodeGen(
                     # C-style languages do implicitly (see wgsl_mixed_float_operands).
                     left, right = wgsl_mixed_float_operands(
                         self, expr.left, expr.right, left, right
+                    )
+                if expr.operator in self.BOOLEAN_COMPARISON_OPERATORS:
+                    left, right = wgsl_comparison_operands(
+                        self, expr.left, expr.right, (left, right)
                     )
                 return f"({left} {expr.operator} {right})"
             return (
@@ -1486,6 +1483,9 @@ class WGSLCodeGen(
             stage_array = self.generate_stage_interface_array_access(expr)
             if stage_array is not None:
                 return stage_array
+            stage_column = constant_stage_matrix_column(self, expr)
+            if stage_column is not None:
+                return stage_column
             if isinstance(
                 expr.array_expr, IdentifierNode
             ) and self.is_pointer_identifier(expr.array_expr.name):
@@ -1811,6 +1811,8 @@ class WGSLCodeGen(
             self.refuse_integer_texture_sample(args[0], function_name)
         if normalized_name in OFFSET_TEXTURE_LOOKUPS and args:
             self.refuse_cube_texture_offset(args[0], function_name)
+        if normalized_name in TEXEL_FETCHES and args:
+            self.refuse_cube_texel_fetch(args[0], function_name)
         if len(args) > 1 and self.is_sampler_type(self.expression_type(args[1])):
             self._replaced_companion_samplers.add(self.companion_sampler_name(args[0]))
         if normalized_name == "texture":
@@ -1858,6 +1860,13 @@ class WGSLCodeGen(
         texture_type = self.sampled_texture_type(self.expression_type(texture_expr))
         if is_cube_texture_type(texture_type):
             raise WGSLCubeTextureOffsetUnsupportedError(
+                function_name, self.generate_expression(texture_expr)
+            )
+
+    def refuse_cube_texel_fetch(self, texture_expr, function_name):
+        texture_type = self.sampled_texture_type(self.expression_type(texture_expr))
+        if is_cube_texture_type(texture_type):
+            raise WGSLCubeTexelFetchUnsupportedError(
                 function_name, self.generate_expression(texture_expr)
             )
 
@@ -1992,6 +2001,9 @@ class WGSLCodeGen(
             option_call_type = self.builtin_option_call_type(expr, function_name)
             if option_call_type is not None:
                 return option_call_type
+            image_load_type = self.storage_image_load_type(expr, function_name)
+            if image_load_type is not None:
+                return image_load_type
             atomic_call_type = self.buffer_atomic_call_type(expr)
             if atomic_call_type is not None:
                 return atomic_call_type
@@ -2134,6 +2146,10 @@ class WGSLCodeGen(
             return self._common_value_type(
                 *unsigned_bitwise_operand_types(self, expr.left, expr.right)
             )
+        if expr.operator in SHIFT_OPERATORS:
+            # A shift has the type of its left operand, so conversions that
+            # depend on the value's type apply as they do for & (#3720).
+            return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
             return None
         left_type = self.expression_type(expr.left)

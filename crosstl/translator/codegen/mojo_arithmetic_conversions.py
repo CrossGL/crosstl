@@ -8,6 +8,9 @@ target type, which truncates a float toward zero and wraps an integer, as C does
 
 A literal operand is left alone, since Mojo gives an integer or float literal the type of the other operand; a float
 literal next to an integer operand converts that operand to float instead.
+
+The second and third operands of ``?:`` take their common type too (C17 section 6.5.15p5). Mojo's ``a if c else b``
+needs two values of one type, and gives a literal ``Int`` or ``Float64``, so there a literal is converted as well.
 """
 
 from ..ast import LiteralNode, UnaryOpNode
@@ -123,10 +126,45 @@ class MojoArithmeticConversionMixin:
             self.mojo_converted_operand(expr.right, right, common, right_code),
         )
 
+    def mojo_converted_conditional_branches(self, expr, target_type):
+        """The code of the numeric scalar operands of ``c ? a : b``, both of one type, or ``None`` for other operands.
+
+        That is their common type, or ``target_type`` where the context gives a numeric scalar one: a branch is
+        then converted to a common float type first, whose value the target truncates.
+        """
+        branches = (expr.true_expr, expr.false_expr)
+        dtypes = [
+            mojo_scalar_kind(self, self.expression_result_type(branch))
+            for branch in branches
+        ]
+        if None in dtypes:
+            return None
+        common = common_scalar_dtype(*dtypes)
+        target = mojo_scalar_kind(self, target_type) or common
+        steps = [common, target] if common in _FLOAT_BITS else [target]
+        rendered = []
+        for branch, dtype in zip(branches, dtypes):
+            code = self.generate_expression(branch)
+            if not _is_literal(branch):
+                current = dtype
+            elif isinstance(branch, UnaryOpNode) and steps[0].startswith("DType.uint"):
+                # An unsigned constructor takes no negative literal.
+                code, current = f"{self.mojo_dtype_constructor(dtype)}({code})", dtype
+            else:
+                current = None
+            for step in steps:
+                if step != current:
+                    code, current = f"{self.mojo_dtype_constructor(step)}({code})", step
+            rendered.append(code)
+        return rendered
+
+    def mojo_dtype_constructor(self, dtype):
+        return self.map_type(_DTYPE_TYPE_NAMES[dtype])
+
     def mojo_converted_operand(self, operand, dtype, common, code):
         if dtype == common or _is_literal(operand):
             return code
-        return f"{self.map_type(_DTYPE_TYPE_NAMES[common])}({code})"
+        return f"{self.mojo_dtype_constructor(common)}({code})"
 
     def mojo_binary_common_type(self, op, left_type, right_type):
         """The CrossGL type of a scalar arithmetic result under the usual arithmetic conversions, or ``None``."""
@@ -146,4 +184,4 @@ class MojoArithmeticConversionMixin:
         source = mojo_scalar_kind(self, self.expression_result_type(expr))
         if source is None or source == target:
             return code
-        return f"{self.map_type(_DTYPE_TYPE_NAMES[target])}({code})"
+        return f"{self.mojo_dtype_constructor(target)}({code})"

@@ -1,7 +1,11 @@
 """Resource registers, spaces and Vulkan bindings in the Slang generator, plus constant buffers and global-variable signatures."""
 
 from ..refusals import SlangRefusal
-from .array_utils import evaluate_literal_int_expression
+from ..semantics.vulkan_slots import vulkan_slots
+from .array_utils import (
+    evaluate_literal_int_expression,
+    split_array_type_suffix,
+)
 from .push_constant_blocks import (
     slang_push_constant_cbuffer,
     slang_push_constant_declaration,
@@ -195,16 +199,19 @@ class SlangResourceBindingsMixin:
     def slang_resource_array_is_unbounded_from_type_name(self, type_name):
         if not isinstance(type_name, str) or "[" not in type_name:
             return False
+        _base_type, array_suffix = split_array_type_suffix(type_name)
+        if not array_suffix:
+            return False
 
         index = 0
         while True:
-            start = type_name.find("[", index)
+            start = array_suffix.find("[", index)
             if start < 0:
                 return False
-            end = type_name.find("]", start + 1)
+            end = array_suffix.find("]", start + 1)
             if end < 0:
                 return False
-            if not type_name[start + 1 : end].strip():
+            if not array_suffix[start + 1 : end].strip():
                 return True
             index = end + 1
 
@@ -229,19 +236,22 @@ class SlangResourceBindingsMixin:
     def slang_resource_array_count_from_type_name(self, type_name):
         if not isinstance(type_name, str) or "[" not in type_name:
             return None
+        _base_type, array_suffix = split_array_type_suffix(type_name)
+        if not array_suffix:
+            return None
 
         total = 1
         index = 0
         saw_array = False
         while True:
-            start = type_name.find("[", index)
+            start = array_suffix.find("[", index)
             if start < 0:
                 break
-            end = type_name.find("]", start + 1)
+            end = array_suffix.find("]", start + 1)
             if end < 0:
                 return None
             saw_array = True
-            size_text = type_name[start + 1 : end].strip()
+            size_text = array_suffix[start + 1 : end].strip()
             if not size_text or not size_text.isdigit():
                 return None
             size = int(size_text)
@@ -269,9 +279,18 @@ class SlangResourceBindingsMixin:
         )
 
     def reserve_explicit_slang_resource_declarations(self, node):
-        for declaration, type_name, forced_prefix in self.slang_resource_declarations(
-            node
-        ):
+        declarations = self.slang_resource_declarations(node)
+        self.slang_vulkan_slots = vulkan_slots(
+            [declaration for declaration, _type, _prefix in declarations]
+        )
+        for declaration, _type_name, _prefix in declarations:
+            slot = self.slang_vulkan_slots.get(id(declaration))
+            if slot is not None:
+                # An array of resources takes one Vulkan binding.
+                self.reserve_slang_vk_binding_range(
+                    *slot, 1, self.slang_resource_name(declaration)
+                )
+        for declaration, type_name, forced_prefix in declarations:
             self.reserve_explicit_slang_resource_declaration(
                 declaration, type_name, forced_prefix
             )
@@ -676,7 +695,11 @@ class SlangResourceBindingsMixin:
         ):
             vk_binding = register_binding if isinstance(register_binding, int) else None
             vk_binding_expr = register_binding_expr
-        if vk_binding is None and vk_binding_expr is None and auto_assign:
+        vulkan_slot = self.slang_vulkan_slots.get(id(node))
+        if vulkan_slot is not None:
+            vk_descriptor_set, vk_binding = vulkan_slot
+            vk_descriptor_set_expr, vk_binding_expr = map(str, vulkan_slot)
+        elif vk_binding is None and vk_binding_expr is None and auto_assign:
             preferred_vk_binding = (
                 register_binding if isinstance(register_binding, int) else None
             )
@@ -735,7 +758,7 @@ class SlangResourceBindingsMixin:
             self.advance_slang_resource_register(
                 register_prefix, space_key, register_binding, resource_count
             )
-        if auto_assign and vk_binding is not None:
+        if auto_assign and vk_binding is not None and vulkan_slot is None:
             self.reserve_slang_vk_binding_range(
                 vk_descriptor_set,
                 vk_binding,

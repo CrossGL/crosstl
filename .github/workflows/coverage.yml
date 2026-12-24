@@ -187,11 +187,7 @@ jobs:
       # tools/coverage/upstream.py stores each source under its pinned commit and checks its SHA-256 on every read,
       # so an older cache can seed a new key, and a changed pin downloads only the sources it changes.
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-linux-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-linux-
+        uses: ./.github/actions/coverage-sources
 
       # The verdicts of the last run on main, so that only sources CrossTL now writes differently are checked again
       # (tools/coverage/runner.py) and run again (tools/coverage/executed.py). The key changes with the pinned tools and
@@ -337,11 +333,7 @@ jobs:
           "$RUNNER_TEMP/mojo/bin/mojo" --version
 
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-${{ matrix.backend }}-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-${{ matrix.backend }}-
+        uses: ./.github/actions/coverage-sources
 
       - name: Restore verdicts
         id: verdicts
@@ -453,11 +445,7 @@ jobs:
           targets: ${{ env.RUST_GPU_TARGETS }}
 
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-rust-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-rust-
+        uses: ./.github/actions/coverage-sources
 
       # A native sine probe has to run and match itself, and a translation that computes the cosine has to come out
       # wrong, so the leg shows it can execute Rust probes even when no Rust translation is executable yet.
@@ -553,8 +541,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e . numpy==2.5.4 pyobjc-framework-Metal==12.2.2
 
+      - name: Restore upstream feature sources
+        uses: ./.github/actions/coverage-sources
+
       - name: Measure coverage
         timeout-minutes: 30
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: python -m tools.coverage run --strict --execute --jobs 3 --backend metal --output coverage-metal.json
 
       # A spirv-to-metal probe is compiled from a GLSL probe and disassembled (tools/coverage/spirv_input.py). macOS has
@@ -567,6 +560,8 @@ jobs:
       # rows of the published report define its cells, and the report job reconciles them with this run's rows.
       - name: Measure the translation matrix
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          CROSSTL_COVERAGE_CACHE: ${{ runner.temp }}/coverage-cache
         run: |
           set -euo pipefail
           published="$RUNNER_TEMP/published"
@@ -616,11 +611,7 @@ jobs:
         uses: ./.github/actions/install-windows-d3d12
 
       - name: Restore upstream feature sources
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/coverage-cache
-          key: coverage-upstream-d3d12-${{ hashFiles('tools/coverage/upstream.py') }}
-          restore-keys: coverage-upstream-d3d12-
+        uses: ./.github/actions/coverage-sources
 
       # The report holds only execution verdicts (--execution-only): the Linux job's HLSL rows keep their static
       # verdicts, and the merge adds which probes ran on WARP and which of them diverged there.

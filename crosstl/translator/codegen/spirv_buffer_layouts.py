@@ -32,6 +32,7 @@ from ..semantics.shader_records import (
     shader_record_memory_layout,
 )
 from ..vulkan_memory_scope import needs_device_coherence
+from .buffer_member_layout import member_explicit_offset
 from .memory_qualifier_names import memory_qualifier_name
 from .spirv_entry_resources import spirv_entry_scope
 from .spirv_exact_lookups import SPIRV_MEMORY_QUALIFIERS
@@ -352,7 +353,14 @@ class SpirvBufferLayoutMixin:
             if pointer_element_type_name is not None:
                 is_pointer_descriptor_array = True
                 pointer_descriptor_array_size = outer_array[1]
-        is_named_block = base_type_name in self.struct_types
+        # ``var<storage> p: array<S>`` is one buffer of structures; GLSL's ``buffer S { ... } p[]`` is an array of blocks.
+        is_buffer_of_elements = outer_array is not None and "storage" in {
+            str(qualifier).lower()
+            for qualifier in getattr(node, "resource_qualifiers", None) or ()
+        }
+        is_named_block = (
+            base_type_name in self.struct_types and not is_buffer_of_elements
+        )
         if is_named_block and outer_array is not None and outer_array[1] is None:
             self.require_capability("RuntimeDescriptorArray")
             self.require_extension("SPV_EXT_descriptor_indexing")
@@ -1144,23 +1152,60 @@ class SpirvBufferLayoutMixin:
             )
             self.decorate_storage_buffer_nested_type(element_type, layout)
 
+    def storage_struct_explicit_offsets(self, struct_type: SpirvId):
+        """The CrossGL struct a storage struct declares (a layout clone copies it), and its members' ``@ offset(N)``."""
+        source, seen = struct_type, set()
+        while source.id in self.layout_struct_source_types and source.id not in seen:
+            seen.add(source.id)
+            source = self.layout_struct_source_types[source.id]
+        metadata = self.struct_member_metadata.get(source.type.base_type) or {}
+        return source.type.base_type, [
+            member_explicit_offset((metadata.get(member_name) or {}).get("node"))
+            for _member_type, member_name in self.current_struct_members.get(
+                struct_type.type.base_type, []
+            )
+        ]
+
+    def storage_struct_member_offsets(
+        self, struct_type: SpirvId, layout: str = "std430"
+    ) -> list:
+        """Each member's byte offset in a storage struct: where ``layout`` puts it, or at its ``@ offset(N)``.
+
+        A GLSL ``layout(offset = N)`` buffer member or an HLSL ``[[vk::offset(N)]]`` member starts at byte ``N``,
+        and the members after it continue from there (GLSL 4.60 section 4.4.5). The offset must keep the member's
+        std430 alignment and follow the member above it.
+        """
+        members = self.current_struct_members.get(struct_type.type.base_type, [])
+        struct_name, explicit = self.storage_struct_explicit_offsets(struct_type)
+        offsets = []
+        offset = 0
+        for (member_type, member_name), placed in zip(members, explicit):
+            alignment = self.storage_layout_alignment(member_type, layout)
+            aligned = self.align_to(offset, alignment)
+            if placed is not None and placed != aligned:
+                if layout != "std430" or placed < offset or placed % alignment:
+                    raise UnsupportedSPIRVFeatureError(
+                        "storage member placement",
+                        f"SPIR-V storage struct '{struct_name}' member '{member_name}' "
+                        f"@offset({placed}) cannot be placed under {layout} rules (the member needs "
+                        f"{alignment}-byte alignment at or after byte {offset})",
+                        missing_capabilities=("spirv.storage_member_placement",),
+                    )
+                aligned = placed
+            offsets.append(aligned)
+            offset = aligned + self.storage_layout_size(member_type, layout)
+        return offsets
+
     def storage_struct_member_offset(
         self,
         struct_type: SpirvId,
         target_member_index: int,
         layout: str = "std430",
     ) -> int:
-        offset = 0
-        for member_index, (member_type, _) in enumerate(
-            self.current_struct_members.get(struct_type.type.base_type, [])
-        ):
-            offset = self.align_to(
-                offset, self.storage_layout_alignment(member_type, layout)
-            )
-            if member_index == target_member_index:
-                return offset
-            offset += self.storage_layout_size(member_type, layout)
-        return offset
+        offsets = self.storage_struct_member_offsets(struct_type, layout)
+        if target_member_index < len(offsets):
+            return offsets[target_member_index]
+        return 0
 
     def storage_layout_alignment(self, type_id: SpirvId, layout: str = "std430") -> int:
         if layout == "std140":
@@ -1223,11 +1268,11 @@ class SpirvBufferLayoutMixin:
         if struct_members is not None:
             offset = 0
             max_alignment = 1
-            for member_type, _ in struct_members:
+            offsets = self.storage_struct_member_offsets(type_id, layout)
+            for (member_type, _), member_offset in zip(struct_members, offsets):
                 alignment = self.storage_layout_alignment(member_type, layout)
                 max_alignment = max(max_alignment, alignment)
-                offset = self.align_to(offset, alignment)
-                offset += self.storage_layout_size(member_type, layout)
+                offset = member_offset + self.storage_layout_size(member_type, layout)
             return self.align_to(offset, max_alignment)
 
         vector_info = self.vector_type_info_from_type(type_id)

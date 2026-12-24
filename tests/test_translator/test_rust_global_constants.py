@@ -1,0 +1,86 @@
+"""Module-scope variables that nothing writes are ``const`` items in Rust output.
+
+rust-gpu has no statics: its SPIR-V backend reports "globals are not supported yet" for ``static W: [f32; 4]``. An
+initializer that is no constant expression in Rust, such as an operator on a glam vector, becomes a function.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import crosstl
+
+from .test_codegen.test_rust_codegen import assert_generated_rust_smoke_compiles
+
+HLSL = """
+RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<float> outp : register(u1);
+static const float W[4] = {0.125, 0.25, 0.5, 1.0};
+static const float2 V = float2(1, 2) * 2.0;
+static const float R = radians(90.0);
+static const float S = R * 2.0;
+static const float TWO = 2.0, FOUR = TWO * 2.0;
+static const float3x3 M = float3x3(1, 2, 3, 4, 5, 6, 7, 8, 9);
+static const int N = 3;
+static const int T[N * 2] = {1, 2, 3, 4, 5, 6};
+static float g = 5.0;
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    outp[0] = W[id.x] * fin[0] + V.y + R + S + FOUR;
+    outp[1] = mul(M, float3(1, 0, 0)).y + T[id.x] + g;
+}
+"""
+METAL = """
+#include <metal_stdlib>
+using namespace metal;
+struct Pair { float a; float b; };
+constant Pair ORIGIN = {0.5, 2.0};
+constant float3 AXES[2] = {float3(1, 0, 0), float3(0, 1, 0)};
+kernel void probe(device float* outp [[buffer(0)]], uint3 id [[thread_position_in_grid]])
+{
+    outp[id.x] = ORIGIN.a + ORIGIN.b * AXES[id.x & 1].y;
+}
+"""
+
+
+def translate(tmp_path, name, source):
+    path = tmp_path / name
+    path.write_text(source, encoding="utf-8")
+    rust = crosstl.translate(str(path), backend="rust", format_output=False)
+    assert "static " not in rust
+    return rust
+
+
+@pytest.mark.parametrize("name, source", [("g.hlsl", HLSL), ("g.metal", METAL)])
+def test_rust_gpu_compiles_the_constants(tmp_path, name, source):
+    assert_generated_rust_smoke_compiles(translate(tmp_path, name, source), tmp_path)
+
+
+def test_hlsl_static_variables_are_constants(tmp_path):
+    rust = translate(tmp_path, "globals.hlsl", HLSL)
+    for line in (
+        "const W: [f32; 4] = [0.125, 0.25, 0.5, 1.0];",
+        "const FOUR: f32 = (TWO * 2.0);",
+        "const M: Mat3 = Mat3::from_cols_array(",
+        "const T: [i32; 6] = [1, 2, 3, 4, 5, 6];",
+        # Not const in the source, but nothing writes it.
+        "const G: f32 = 5.0;",
+    ):
+        assert line in rust
+
+
+def test_initializers_rust_cannot_evaluate_are_functions(tmp_path):
+    rust = translate(tmp_path, "globals.hlsl", HLSL)
+    for name, result in (("V", "Vec2"), ("R", "f32"), ("S", "f32")):
+        assert f"fn {name}() -> {result} {{" in rust
+    assert "(V()).y" in rust and "(R() * 2.0)" in rust
+
+
+def test_metal_constant_address_space_variables_are_constants(tmp_path):
+    rust = translate(tmp_path, "globals.metal", METAL)
+    assert "const ORIGIN: Pair = Pair::new(0.5, 2.0);" in rust
+    assert (
+        "const AXES: [Vec3; 2] = [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)];"
+        in rust
+    )

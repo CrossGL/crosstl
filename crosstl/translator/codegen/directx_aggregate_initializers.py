@@ -1197,8 +1197,41 @@ class DirectXAggregateInitializerMixin:
         matrix_initializer = self.hlsl_matrix_aggregate_initializer(expr, mapped_type)
         if matrix_initializer is not None:
             return matrix_initializer
+        # HLSL gives out the scalars of a structure's list in order, so this list may have more values than members.
+        components = self.hlsl_scalar_component_total(mapped_type)
+        if components is not None and len(expr.elements) > components:
+            self.hlsl_aggregate_error(
+                expr,
+                expected_type=mapped_type,
+                reason="element-count-mismatch",
+                expected_element_count=components,
+            )
         elements = [self.generate_expression(element) for element in expr.elements]
         return "{" + ", ".join(elements) + "}"
+
+    def hlsl_scalar_component_total(self, value_type):
+        """How many scalars a value of ``value_type`` holds, or ``None`` when a type in it is unknown."""
+        mapped_type = self.map_type(value_type)
+        array_type = self.hlsl_outer_array_type(mapped_type)
+        if array_type is not None:
+            extent = evaluate_literal_int_expression(
+                array_type[1], self.hlsl_current_visible_int_constants()
+            )
+            inner = self.hlsl_scalar_component_total(array_type[2])
+            return None if extent is None or inner is None else extent * inner
+        fields = self.hlsl_struct_constructor_fields(mapped_type)
+        if fields is not None:
+            totals = [
+                self.hlsl_scalar_component_total(field) for _name, field in fields
+            ]
+            return None if None in totals else sum(totals)
+        shape = self.hlsl_matrix_dimensions(mapped_type)
+        if shape is not None:
+            _component, rows, columns = shape
+            return rows * columns
+        if self.is_scalar_value_type(mapped_type):
+            return 1
+        return self.value_component_count(mapped_type)
 
     def render_hlsl_typed_buffer_atomic_array_literal(
         self, expr, expected_type, indent

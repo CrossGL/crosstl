@@ -255,23 +255,34 @@ def tuple_element(opaque: str) -> tuple[Type, int] | None:
 @dataclass(frozen=True)
 class Param:
     """A parameter; ``direction`` is ``in``, ``out``, ``inout`` (an atomic or read-modify-write operand),
-    ``atomic``, an atomic value whose method the probe calls, made of the output buffer's element,
-    ``const``, an argument the language requires to be a constant expression, ``address``, a pointer to a local
-    value that the function reads and may write, ``pointer``, a pointer to device memory, which the probe declares as
-    a uniform, ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and ``constant address``,
-    a pointer to such a variable or to one in constant memory, ``buffer``, a runtime-sized array, for which the probe
-    passes its input buffer of the parameter's type, ``condition``, a constant the compiler checks, for which the
-    probe passes true, or ``mutable``, a receiver the method changes in place, which the probe stores after the call.
+    ``atomic``, an atomic value whose method the probe calls, made of the output buffer's element, ``const``, an
+    argument the language requires to be a constant expression, ``address``, a pointer to a local value that the
+    function reads and may write, ``elements``, a pointer to the first element of a local array of the type's
+    ``count`` elements, which the function reads or writes, ``pointer``, a pointer to device memory, which the probe
+    declares as a uniform, ``workgroup``, a variable the compute workgroup shares, ``workgroup address`` and
+    ``constant address``, a pointer to such a variable or to one in constant memory, ``buffer``, a runtime-sized
+    array, for which the probe passes its input buffer of the parameter's type, ``condition``, a constant the
+    compiler checks, for which the probe passes true, or ``mutable``, a receiver the method changes in place, which
+    the probe stores after the call.
     """
 
     type: Type
     direction: str = "in"
 
 
+# The parameter directions of an atomic operation's operand, which a probe makes of the output buffer's element.
+ATOMIC_OPERANDS = ("inout", "atomic")
+
+
 @dataclass(frozen=True)
 class Signature:
     result: Type
     params: tuple[Param, ...]
+
+    @property
+    def atomic(self) -> bool:
+        """Whether a probe of it works on the output buffer's element in place."""
+        return any(p.direction in ATOMIC_OPERANDS for p in self.params)
 
     @property
     def unsupported(self) -> str:

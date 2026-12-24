@@ -89,6 +89,13 @@ class SpirvAssignmentMixin:
                         ),
                     )
             constituent_types = self.composite_member_types(array_type)
+            if constituent_types and len(expr.elements) > len(constituent_types):
+                raise UnsupportedSPIRVFeatureError(
+                    "aggregate initializer",
+                    f"the initializer gives {len(expr.elements)} values to a type "
+                    f"with {len(constituent_types)} members",
+                    source_location=getattr(expr, "source_location", None),
+                )
 
         values = []
         for element_index, element in enumerate(expr.elements):

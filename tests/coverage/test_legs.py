@@ -91,6 +91,10 @@ def _legs(*runs):
         ("tests/conformance/runtimes.py", ["metal", "rust", "d3d12"]),
         ("tools/coverage/probes.py", ["metal", "compute", "rust", "d3d12"]),
         (".github/workflows/coverage.yml", ["metal", "compute", "rust", "d3d12"]),
+        (
+            ".github/actions/coverage-sources/action.yml",
+            ["metal", "compute", "rust", "d3d12"],
+        ),
         ("README.md", []),
         # HLSL's own front end and generator modules, and the files the D3D12 runtime executes with.
         ("crosstl/translator/codegen/directx_codegen.py", ["d3d12"]),

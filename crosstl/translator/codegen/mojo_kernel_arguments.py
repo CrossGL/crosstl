@@ -48,6 +48,7 @@ MOJO_COMPUTED_BUILTIN_PLACEHOLDERS = {
     "local_invocation_index": f"UInt32({_LINEAR_THREAD_INDEX})",
     "subgroup_size": "UInt32(WARP_SIZE)",
     "subgroup_invocation_id": "UInt32(lane_id())",
+    "streaming_multiprocessor_id": "UInt32(sm_id())",
     "subgroup_id": f"UInt32(({_LINEAR_THREAD_INDEX}) // WARP_SIZE)",
     "num_subgroups": (
         "UInt32((block_dim.x * block_dim.y * block_dim.z + WARP_SIZE - 1) // WARP_SIZE)"

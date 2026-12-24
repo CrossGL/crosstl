@@ -3,6 +3,7 @@
 from ..ast import (
     StructNode,
 )
+from ..semantics.rewrite import pure_user_function_names
 from .array_utils import (
     collect_literal_int_constants,
     collect_struct_member_types,
@@ -173,6 +174,7 @@ class MetalProgramStateMixin:
         self.functions_by_name = {
             func.name: func for func in all_functions if getattr(func, "name", None)
         }
+        self.pure_user_function_names = pure_user_function_names(all_functions)
         self.function_overloads_by_name = {}
         for func in all_functions:
             func_name = getattr(func, "name", None)
