@@ -1,0 +1,1 @@
+Rust output takes HLSL and Metal buffers whose layout rust-gpu or Vulkan does not reproduce, such as `StructuredBuffer<float3>`, `{ float3 a; float4 b; }` and `packed_float3` members that cross a 16-byte boundary. They become slices of 32-bit words that the shader reads and writes at the declared offsets. Before, such programs were refused.

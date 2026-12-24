@@ -33,6 +33,7 @@ from .rust_global_declarations import RustGlobalDeclarationMixin
 from .rust_gpu_constant_blocks import lower_rust_gpu_constant_blocks
 from .rust_gpu_constants import rust_integer_constants
 from .rust_gpu_debug_printf import add_rust_debug_printf_feature
+from .rust_gpu_double_words import add_double_word_functions
 from .rust_gpu_entry_buffers import normalize_rust_gpu_buffers
 from .rust_gpu_geometry import (
     GEOMETRY_STAGE,
@@ -89,6 +90,10 @@ from .rust_memory_atomics import rust_memory_atomic_result_type
 from .rust_narrow_integers import RUST_EXACT_WIDTH_INTEGER_TYPES
 from .rust_operators import RustOperatorMixin
 from .rust_output_parameters import RustOutputParameterMixin
+from .rust_precise_arithmetic import (
+    lower_rust_precise_arithmetic,
+    rust_precise_function,
+)
 from .rust_program_analysis import RustProgramAnalysisMixin
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
@@ -442,6 +447,7 @@ class RustCodeGen(
         """
         # Rust GPU images are separate from their samplers: a separate CrossGL texture is the same image.
         refuse_cooperative_matrices(ast, label="Rust", target="rust")
+        ast = lower_rust_precise_arithmetic(ast)
         refuse_precise_evaluation(ast, label="Rust", target="rust")
         # A @union_layout structure keeps one storage word its members reinterpret, as in SPIR-V output; a view
         # the words cannot express is refused typed instead of written with separate member storage.
@@ -727,7 +733,7 @@ class RustCodeGen(
 
         code += self.generate_required_generic_math_traits()
         refuse_host_only_rust(self, code)
-        code = add_rust_gpu_image_imports(code)
+        code = add_rust_gpu_image_imports(add_double_word_functions(code))
         code = add_rust_gpu_ray_query_imports(code)
         code = add_rust_debug_printf_feature(code)
         if re.search(r"\bf16\b", code):
@@ -773,8 +779,9 @@ class RustCodeGen(
         extra_params=None,
     ):
         """Render one CrossGL function or shader entry point as Rust code."""
-        if self.is_function_prototype(func):
-            return ""
+        precise = rust_precise_function(self, func)
+        if precise or self.is_function_prototype(func):
+            return precise or ""
 
         code = ""
         code += "  " * indent
