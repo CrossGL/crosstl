@@ -10,7 +10,12 @@ from __future__ import annotations
 
 from .work_graph_nodes import EMPTY_NODE_TYPES
 
-__all__ = ["BUILTIN_TYPE_NAMES", "MOJO_TYPE_NAMES"]
+__all__ = [
+    "BUILTIN_TYPE_NAMES",
+    "MOJO_TYPE_NAMES",
+    "SCALAR_TYPE_NAMES",
+    "vector_type_name",
+]
 
 _COUNTS = (2, 3, 4)
 _SHAPES = tuple(f"{c}x{r}" for c in _COUNTS for r in _COUNTS)
@@ -378,3 +383,27 @@ BUILTIN_TYPE_NAMES = _build()
 
 # Mojo's own numeric, SIMD and pointer types, which a Mojo program spells with square-bracket parameters.
 MOJO_TYPE_NAMES = frozenset(_MOJO_TYPES)
+
+# The names of ``_SCALARS`` that a vector can hold.
+SCALAR_TYPE_NAMES = frozenset(_SCALARS) - {"Self", "str", "void", "auto"}
+# CrossGL's vector families, by the scalar they hold.
+_VECTOR_FAMILIES = {
+    "float": "vec",
+    "int": "ivec",
+    "uint": "uvec",
+    "double": "dvec",
+    "bool": "bvec",
+}
+
+
+def vector_type_name(element, lanes) -> str:
+    """The plain name of a vector of ``lanes`` values of type ``element``: ``ivec2``, ``half3`` or ``vec2<i16>``.
+
+    An element type without vectors of a plain name, such as a type alias or a generic parameter, stays in the
+    ``vec2<...>`` form, where the passes after the parser still read it.
+    """
+    family = _VECTOR_FAMILIES.get(element)
+    if family is not None:
+        return f"{family}{lanes}"
+    spelled = f"{element}{lanes}"
+    return spelled if spelled in BUILTIN_TYPE_NAMES else f"vec{lanes}<{element}>"

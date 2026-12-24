@@ -159,8 +159,8 @@ def test_elements_with_the_same_layout_are_unchanged(tmp_path, element):
         ),
         (
             "float3",
-            "void bump(inout float x) { x += 1.0; }",
-            "bump(b[id.x].y);",
+            "bool bump(inout float x) { x += 1.0; return x < 4.0; }",
+            "while (bump(b[id.x].y)) {}",
             "out parameter of bump",
         ),
     ),
