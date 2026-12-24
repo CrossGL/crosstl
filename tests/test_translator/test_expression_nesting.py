@@ -118,7 +118,9 @@ extern "C" __global__ void probe(const float* a, float* o) {{
 """
 
 
-@pytest.mark.parametrize("backend", ("opengl", "directx", "metal", "vulkan", "cuda"))
+@pytest.mark.parametrize(
+    "backend", ("opengl", "directx", "metal", "vulkan", "cuda", "hip")
+)
 def test_cuda_sum_of_120_terms_translates(tmp_path, backend):
     path = tmp_path / "sum.cu"
     path.write_text(

@@ -26,6 +26,7 @@ Each lowering computes what CrossGL defines for the operand types, with every op
 - ``sincos(x, s, c)`` writes the sine of ``x`` to ``s`` and its cosine to ``c`` (``Float::sin_cos``);
 - GLSL's packing functions (section 8.4) are ``spirv_std::float``'s, which compute the GLSL.std.450 instructions
   of the same names: ``packHalf2x16`` is ``vec2_to_f16x2``, ``unpackSnorm4x8`` is ``u8x4_to_vec4_snorm``;
+  ``packDouble2x32`` and ``unpackDouble2x32`` are the functions of :mod:`.rust_gpu_double_words`;
 - ``nan()``, ``infinity()`` and ``epsilon()`` are ``f32``'s ``NAN``, ``INFINITY`` and ``EPSILON``;
 - ``subgroupBarrier``, ``subgroupMemoryBarrier`` and its ``Buffer``, ``Shared`` and ``Image`` forms are spirv_std's
   functions of the same names (crates/spirv-std/src/arch/subgroup.rs), the GL_KHR_shader_subgroup barriers, and
@@ -38,6 +39,8 @@ Other operand types return ``None``, and the caller refuses the call.
 from __future__ import annotations
 
 import re
+
+from .rust_gpu_double_words import DOUBLE_WORDS
 
 __all__ = [
     "RUST_GPU_MATH_CALL_NAMES",
@@ -102,6 +105,8 @@ _PACKING_RESULTS = {
     "unpackUnorm2x16": "vec2",
     "unpackSnorm4x8": "vec4",
     "unpackUnorm4x8": "vec4",
+    "packDouble2x32": "double",
+    "unpackDouble2x32": "uvec2",
 }
 _FLOAT_CONSTANTS = {"nan": "NAN", "infinity": "INFINITY", "epsilon": "EPSILON"}
 SUBGROUP_BARRIERS = {
@@ -123,6 +128,7 @@ RUST_GPU_MATH_CALL_NAMES = frozenset(
     set(_FLOAT_METHODS)
     | {"cbrt"}
     | set(_PACKING)
+    | set(DOUBLE_WORDS)
     | set(_FLOAT_CONSTANTS)
     | set(SUBGROUP_BARRIERS)
     | {
@@ -197,7 +203,7 @@ def generate_rust_gpu_math_call(generator, name, args):
     if not args or any(scalar is None for scalar, _size in shapes):
         return None
     values = [generator.generate_expression(arg) for arg in args]
-    if name in _PACKING:
+    if name in _PACKING or name in DOUBLE_WORDS:
         return _packing_call(name, shapes, values)
     if name == "select":
         return _select_call(shapes, values)
@@ -245,9 +251,12 @@ def generate_rust_gpu_math_call(generator, name, args):
 
 
 def _packing_call(name, shapes, values):
-    function, size = _PACKING[name]
     if len(values) != 1:
         return None
+    if name in DOUBLE_WORDS:
+        function, operand = DOUBLE_WORDS[name]
+        return f"{function}({values[0]})" if shapes[0] == operand else None
+    function, size = _PACKING[name]
     expected = ("f32", size) if size else ("u32", 0)
     if shapes[0] != expected:
         return None

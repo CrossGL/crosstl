@@ -4,6 +4,7 @@ import hashlib
 
 from crosstl.translator.refusals import HipSourceRefusal
 
+from ...CUDA.buffer_layout_import import MemberPlacement, RecordAttributes
 from ..HipAst import (
     BinaryOpNode,
     EnumNode,
@@ -173,7 +174,11 @@ class HipRecordMixin:
                 if layouts is not None:
                     # HIP stores a three-component vector member at its scalar alignment; see buffer_layout_import.
                     layouts.member(
-                        materialized.name, member_type, member.name, len(self.output)
+                        materialized.name,
+                        member_type,
+                        member.name,
+                        len(self.output),
+                        self.record_member_placement(member),
                     )
                 if union is not None:
                     union.member(
@@ -189,6 +194,12 @@ class HipRecordMixin:
         finally:
             self.pop_type_alias_scope()
             self.record_name_stack.pop()
+
+    def record_member_placement(self, member):
+        """What the CrossGL type of ``member`` does not say about its storage in a kernel buffer."""
+        return MemberPlacement(
+            attributes=RecordAttributes.read(getattr(member, "attributes", None))
+        )
 
     def collect_inherited_record_members(self, node, visiting=None):
         visiting = set(visiting or ())
