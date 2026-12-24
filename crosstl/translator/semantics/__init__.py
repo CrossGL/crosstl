@@ -117,6 +117,7 @@ from .fragment_rate_barycentrics import (
 from .function_name_collisions import rename_colliding_functions
 from .generic_struct_defaults import fill_generic_struct_defaults
 from .geometry_streams import GeometryStreamUnsupportedError, lower_geometry_streams
+from .glsl_implicit_conversions import write_glsl_conversions
 from .glsl_mesh_stages import GlslMeshStageUnsupportedError, raise_glsl_mesh_stages
 from .half import HalfFloatUnsupportedError, legalize_half_floats
 from .hit_objects import HitObjectUnsupportedError, refuse_hit_objects
@@ -455,8 +456,10 @@ def _lower_boolean_operations(program, target):
     write_bool_number_conversions(program, target)
 
 
-def _lower_math_calls(program, target):
-    """Built-in math calls ``target`` lacks: C's functions, ``dot`` of integers and Metal's spellings."""
+def _lower_math_calls(program, source, target):
+    """Built-in math calls ``target`` lacks: GLSL's implicit conversions, C's functions, ``dot`` of integers and Metal's
+    spellings."""
+    write_glsl_conversions(program, source, target)
     lower_portable_math(program, target)
     lower_integer_dots(program, target)
     lower_metal_math_spellings(program, target)
@@ -687,7 +690,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
     _shape_initializers(program, report)
-    _lower_math_calls(program, report.target)
+    _lower_math_calls(program, report.source, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
