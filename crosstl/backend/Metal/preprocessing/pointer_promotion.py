@@ -1444,10 +1444,9 @@ class MetalPointerPromotionMixin:
                         ).get(ident, ())
                     )
                     and not self._is_member_identifier_context(body, i)
-                    and not self._identifier_is_declaration_or_call(
-                        body, i, i + consumed
-                    )
                 ):
+                    # A data member hides every free function of its name, so `op(x)` calls the member
+                    # ([basic.lookup.unqual]).
                     result.append(f"self.{ident}")
                 else:
                     result.append(ident)

@@ -1858,9 +1858,18 @@ class CooperativeMatrixOpNode(ExpressionNode):
         self.operation = operation
         self.arguments = arguments
         self.result_type = result_type
+        # The component types of a product's two factors, and whether the result
+        # has that of the variable it is stored in.
+        self.factor_types = ()
+        self.result_is_given = False
 
         # Keep the common call-node alias available to existing visitors.
         self.args = arguments
+
+    def has_mixed_component_types(self) -> bool:
+        """Whether a product and its factors have more than one component type."""
+        types = [self.result_type.element_type, *self.factor_types]
+        return len({str(getattr(kind, "name", kind)) for kind in types}) > 1
 
     def set_result_contract(self, result_type: CooperativeMatrixType):
         """Set the matrix result contract and its expression-type aliases."""

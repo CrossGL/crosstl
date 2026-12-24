@@ -44,6 +44,11 @@ METAL_LIBRARY_STRUCTS = {
         ("uint", "threadsPerGrid", 3),
         ("uint", "threadsPerThreadgroup", 3),
     ),
+    # The range of commands an indirect command buffer executes, which a kernel writes after encoding them.
+    "MTLIndirectCommandBufferExecutionRange": (
+        ("uint", "location", None),
+        ("uint", "length", None),
+    ),
 }
 
 # CrossGL spellings of each element type.

@@ -23,7 +23,8 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
 
 - A pointer to another element type than the memory's (``(ushort*)words``) is the byte it starts at and an index, and
   its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V output, which writes the other
-  pointers itself, takes this form for the programs that have such a pointer.
+  pointers itself, takes this form for the programs that have such a pointer. GLSL output also writes the views of
+  workgroup memory and those of a buffer of 32-bit scalars, and takes this form for the views of other buffers.
 
 A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
 program is then left as it is, for the generators to refuse.
@@ -42,7 +43,7 @@ from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .declaration_scopes import separate_pointer_names
-from .hub_types import call_name
+from .hub_types import call_name, iter_structs
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -64,7 +65,9 @@ from .memory_places import (
     pointee_type,
     storage_buffer,
 )
+from .memory_pointer_arrays import index_pointer_arrays
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_view_constants import constant_words
 from .memory_views import (
     ViewWords,
     _ViewError,
@@ -75,9 +78,14 @@ from .memory_views import (
     word_kind,
 )
 from .rewrite import child_slots, get_child, set_child
-from .structured_layouts import _substitute
+from .structured_layouts import _substitute, declared_layout
 
-__all__ = ["TARGETS", "lower_memory_pointers"]
+__all__ = [
+    "TARGETS",
+    "has_struct_pointers",
+    "index_struct_pointers",
+    "lower_memory_pointers",
+]
 
 TARGETS = frozenset({"rust", "slang", "wgsl"})
 # Slang passes structured buffers to functions, so a helper takes the buffer itself.
@@ -85,8 +93,9 @@ _PASSES_BUFFERS = frozenset({"slang"})
 # WGSL declares a pointer that is only dereferenced as ``let p = &place;``.
 _NATIVE_POINTERS = frozenset({"wgsl"})
 # The targets that get reinterpreted pointers. SPIR-V output writes its other pointers itself.
-_VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"})
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"})
+_GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
+_VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"}) | _GLSL_TARGETS
+_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _GLSL_TARGETS
 _MAX_INSTANCES = 512
 
 
@@ -181,6 +190,16 @@ class PointerLowering:
         self.instances, self._by_key, self._region = [], {}, {}
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
+        self.elements = {}  # The key of a viewed buffer -> the type of its elements.
+        self.beyond_words = (
+            False  # Whether GLSL output cannot write one of the views itself.
+        )
+
+        self.tables = {  # The constant tables of the module.
+            declaration.name
+            for declaration in getattr(program, "global_variables", None) or []
+            if getattr(declaration, "initial_value", None) is not None
+        }
 
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
@@ -590,8 +609,9 @@ class PointerLowering:
         else:
             return None
         place = Place(name, space, (), value_type)
-        if self._memory_key(instance, place) in self.viewed:
-            return self._whole_view(place)
+        key = self._memory_key(instance, place)
+        if key in self.viewed:
+            return self._whole_view(key, place)
         return place
 
     # Views --------------------------------------------------------------------------------------------------------
@@ -605,11 +625,13 @@ class PointerLowering:
         owner = None if place.space == "global" else id(instance.info.function)
         return owner, place.root
 
-    def _whole_view(self, place):
+    def _whole_view(self, key, place):
         """The place of a whole variable that views reach, as a view of its own element type."""
         element = place.type
         if self.types.is_array(element):
             element = self.types.element(element)
+        if place.space == "entry" or isinstance(self.globals.get(place.root), Buffer):
+            self.elements[key] = element
         view = View(self.types.key(element), element)
         path = ((VIEW, view), (INDEX, _ZERO))
         if element is place.type:
@@ -634,6 +656,15 @@ class PointerLowering:
             if place.derived and place.space == "local":
                 raise _Unlowerable("a view of an inout parameter")
             raise _NeedsView(self._memory_key(instance, place))
+        element = self.elements.get(self._memory_key(instance, place))
+        if place.space == "global" and place.root in self.tables:
+            self.beyond_words = True
+        if element is not None and (
+            # GLSL output takes a pointer that names no address space as one to private memory.
+            not getattr(node.target_type, "address_space", None)
+            or not self.views.reads_words(element, pointee)
+        ):
+            self.beyond_words = True
         if place.path[-1][0] == INDEX and len(place.path) == 3:
             stride = self.views.stride(self.views.shape(place.path[0][1].type))
             (_, start), (_, index) = place.path[1:]
@@ -921,8 +952,18 @@ def _declare_words(lowering):
             element = lowering.types.element(memory)
             if element is None:
                 raise _ViewError(declaration.name)
-            stride = lowering.views.stride(lowering.views.shape(element))
-            declare_words(declaration, stride)
+            shape = lowering.views.shape(element)
+            value = getattr(declaration, "initial_value", None)
+            if value is not None:
+                count = literal_int(getattr(declaration.var_type, "size", None))
+                if count is None:
+                    raise _ViewError(declaration.name)
+                uint = A.PrimitiveType("uint")
+                words = constant_words(lowering.views, shape, count, value)
+                declaration.initial_value = A.ArrayLiteralNode(
+                    [A.LiteralNode(word, uint) for word in words]
+                )
+            declare_words(declaration, lowering.views.stride(shape))
     for root, function in reversed(lowering.views.functions()):
         owner = holders.get(root, program)
         if owner is program:
@@ -1022,11 +1063,12 @@ def _refuse_moved_views(program, target):
             )
 
 
-def _lowered(work, target, source):
+def _lowered(work, target, source, keeps_views=False):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``."""
     separate_pointer_names(work)
     _point_references(work)
     _point_moved_buffers(work)
+    index_pointer_arrays(work)
     pass_buffers = target in _PASSES_BUFFERS
     viewed, words = set(), set()
     views = layout_rules(source), packs_vectors(source)
@@ -1035,6 +1077,8 @@ def _lowered(work, target, source):
         try:
             lowering.build()
             _write(lowering)
+            if keeps_views and not lowering.beyond_words:
+                return None
             _declare_words(lowering)
             return work
         except _NeedsView as needed:
@@ -1059,6 +1103,41 @@ def _lowered(work, target, source):
             return None
 
 
+def has_struct_pointers(program, placed=True) -> bool:
+    """Whether a function of ``program`` has a pointer to a structure as a parameter or a local.
+
+    Without ``placed``, a parameter whose ``@buffer_layout`` names the layout of its elements does not count: such a
+    buffer is passed as words already.
+    """
+    structs = {struct.name for struct in iter_structs(program)}
+    for function in program_function_nodes(program):
+        pointees = [
+            pointee_type(parameter, "param_type")
+            for parameter in function.parameters or []
+            if placed or declared_layout(parameter) is None
+        ]
+        if isinstance(getattr(function, "body", None), A.BlockNode):
+            pointees += [
+                pointee_type(node, "var_type")
+                for node in function_body_nodes(function)
+                if isinstance(node, A.VariableNode)
+            ]
+        if any(getattr(pointee, "name", None) in structs for pointee in pointees):
+            return True
+    return False
+
+
+def index_struct_pointers(program, target, source="") -> bool:
+    """Write the pointers of ``program`` as indices for a target that keeps the others; whether it was possible."""
+    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
+        return False
+    lowered = _lowered(copy.deepcopy(program), target, source)
+    if lowered is None:
+        return False
+    vars(program).update(vars(lowered))
+    return True
+
+
 def lower_memory_pointers(program, target, source="") -> None:
     """Write the pointers of ``program`` as indices for ``target``, or leave a program that has another pointer.
 
@@ -1077,8 +1156,9 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
     ):
         return
-    lowered = _lowered(copy.deepcopy(program), target, source)
+    keeps_views = target in _GLSL_TARGETS
+    lowered = _lowered(copy.deepcopy(program), target, source, keeps_views)
     if lowered is not None:
         vars(program).update(vars(lowered))
-    elif views_only:
+    elif target in _VIEWS_ONLY - _GLSL_TARGETS:
         _refuse_moved_views(program, target)

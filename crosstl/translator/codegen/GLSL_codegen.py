@@ -117,7 +117,7 @@ from .generic_struct_utils import (
 )
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
-from .glsl_compute_derivative_groups import compute_derivative_group_layout
+from .glsl_compute_derivative_groups import compute_derivative_group_layouts
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
 from .glsl_exact_lookups import glsl_call_names_resolving_to
@@ -139,6 +139,7 @@ from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
+from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
@@ -255,6 +256,10 @@ from .opengl_structured_buffers import OpenGLStructuredBufferMixin
 from .opengl_subgroup_control_flow import OpenGLSubgroupControlFlowMixin
 from .opengl_tables import OpenGLTableMixin
 from .opengl_texture_calls import OpenGLTextureCallMixin
+from .opengl_unbounded_arrays import (
+    OpenGLResourceArraySizeMixin,
+    UnboundedResourceArrays,
+)
 from .opengl_values import (  # noqa: F401  (also imported from this module)
     GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES,
     GLSL_FLOAT_TO_INTEGER_RULE_HELPERS,
@@ -305,9 +310,7 @@ from .pointer_reinterpret import PointerReinterpretationError, scalar_storage_la
 from .private_vector_views import lower_private_vector_views
 from .reference_aliases import lower_reference_aliases
 from .resource_aggregates import lower_resource_aggregates
-from .resource_array_bounds import DynamicIndexSizes
 from .resource_arrays import (
-    collect_resource_array_size_hints,
     is_private_pointer_parameter,
 )
 from .sampler_pairs import COMBINED_SAMPLER_PAIRS, lower_combined_sampler_pairs
@@ -347,6 +350,7 @@ class GLSLCodeGen(
     OpenGLProgramStructureMixin,
     OpenGLFunctionIntervalMixin,
     OpenGLResourceSpecializationMixin,
+    OpenGLResourceArraySizeMixin,
     OpenGLFixedArrayParameterMixin,
     OpenGLSpecializationConstantMixin,
     OpenGLMeshLayoutMixin,
@@ -569,6 +573,7 @@ class GLSLCodeGen(
         self.emitted_glsl_resource_specialization_names = set()
         self.unsupported_structured_buffer_array_functions = {}
         self.resource_array_size_hints = {}
+        self.unbounded_resource_arrays = UnboundedResourceArrays()
         self.function_resource_array_size_hints = {}
         self.function_private_pointer_array_size_hints = {}
         self.function_private_pointer_required_spans = {}
@@ -1566,6 +1571,9 @@ class GLSLCodeGen(
         entry_seeds = self.glsl_software_subgroup_uniform_seed_names(
             ast, entry_function, target_stage
         )
+        self.glsl_software_subgroup_lane_facts = lane_symmetry_facts(
+            self, ast, entry_function, functions_by_id, edges, entry_seeds
+        )
         self.glsl_software_subgroup_immutable_uniform_names = (
             self.glsl_software_subgroup_immutable_entry_names(
                 entry_function, entry_seeds
@@ -1584,7 +1592,7 @@ class GLSLCodeGen(
         )
         uniform_entry_call_ids = self.glsl_software_subgroup_uniform_top_level_call_ids(
             getattr(entry_function, "body", None)
-        )
+        ) | set(self.glsl_software_subgroup_lane_facts.calls)
         entry_id = id(entry_function)
 
         for call, error in unresolved_edges.get(entry_id, ()):
@@ -1778,6 +1786,7 @@ class GLSLCodeGen(
         self.glsl_software_subgroup_modular_stride_loops = set()
         self.glsl_software_subgroup_call_mutations = {}
         self.glsl_software_subgroup_uniform_call_ids = set()
+        self.glsl_software_subgroup_lane_facts = LaneSymmetryFacts()
         self.glsl_software_subgroup_uniform_returns = UniformReturnAnalysis({}, set())
         self.glsl_software_subgroup_resource_names = set()
         self.glsl_software_subgroup_function_uniform_seeds = {}
@@ -2052,7 +2061,8 @@ class GLSLCodeGen(
                 )
 
     def glsl_software_subgroup_exit_uniform_expression(self, node, names, components):
-        if isinstance(node, LiteralNode):
+        proven = self.glsl_software_subgroup_lane_facts.expressions
+        if isinstance(node, LiteralNode) or id(node) in proven:
             return True
         if isinstance(node, IdentifierNode):
             return node.name in names
@@ -2306,6 +2316,7 @@ class GLSLCodeGen(
                         }
 
         visit(function.body, facts["uniform_names"], facts["uniform_components"])
+        self.glsl_software_subgroup_lane_facts.add_arguments(self, function, arguments)
         return arguments
 
     def validate_glsl_software_subgroup_exits(
@@ -2391,6 +2402,7 @@ class GLSLCodeGen(
             has_exit = any(
                 isinstance(node, (ReturnNode, BreakNode, ContinueNode))
                 and id(node) not in dead_ids
+                and id(node) not in self.glsl_software_subgroup_lane_facts.exits
                 for node in self.glsl_software_subgroup_reachable_nodes(statement)
             )
             fixed = guards.get(id(statement)) if isinstance(statement, IfNode) else None
@@ -2722,7 +2734,8 @@ class GLSLCodeGen(
             getattr(node, "body", None), control_names
         ):
             if isinstance(child, (BreakNode, ContinueNode, ReturnNode)):
-                return False
+                if id(child) not in self.glsl_software_subgroup_lane_facts.exits:
+                    return False
             if isinstance(child, VariableNode):
                 if child.name in visible:
                     return False
@@ -4298,6 +4311,7 @@ class GLSLCodeGen(
         finally:
             self.enforce_concrete_glsl_types = previous_enforce_concrete_glsl_types
         code += self.glsl_vulkan_resources.sampler_declarations(self)
+        code += compute_derivative_group_layouts(self, ast)
         generated_helper_insertion_index = len(code)
         functions = getattr(ast, "functions", [])
         helper_stage_macros = glsl_helper_stage_macros(self, ast)
@@ -8789,9 +8803,6 @@ class GLSLCodeGen(
         is_native_stage_entry = (entry_name or "main") == "main"
         if shader_type in {"compute", "mesh", "task"} and is_native_stage_entry:
             code += self.generate_compute_layout(execution_config)
-            code += compute_derivative_group_layout(
-                self, shader_type, stage_layout_qualifiers, execution_config
-            )
 
         if shader_type in stage_entry_types:
             code += f"void {entry_name or 'main'}() {{\n"
@@ -11150,45 +11161,6 @@ class GLSLCodeGen(
             self.generate_expression(arg) for arg in extra_args
         ]
         return f"{func_name}({', '.join(mapped_args)})"
-
-    def collect_resource_array_size_hints(self, ast):
-        texture_globals = self.collect_unsized_sampled_texture_globals(ast)
-        texture_parameters = self.collect_unsized_sampled_texture_parameters(ast)
-        buffer_globals = self.collect_unsized_structured_buffer_globals(ast)
-        functions = self.collect_functions(ast)
-        dynamic_sizes = DynamicIndexSizes(
-            global_arrays=set(texture_globals) | set(buffer_globals),
-            shared_globals=texture_globals,
-            function_arrays=texture_parameters,
-            functions=functions,
-            constants=self.visible_literal_int_constants,
-            target="opengl",
-        )
-        global_hints, function_hints = collect_resource_array_size_hints(
-            global_arrays=texture_globals,
-            function_arrays=texture_parameters,
-            fixed_global_array_sizes=self.collect_fixed_resource_global_sizes(ast),
-            fixed_function_array_sizes=self.collect_fixed_resource_parameter_sizes(ast),
-            functions=functions,
-            walk_nodes=self.walk_ast,
-            expression_name=self.expression_name,
-            literal_int_value=self.literal_int_value,
-            visible_literal_int_constants=self.visible_literal_int_constants,
-            function_call_name=self.function_call_name,
-            initial_size=0,
-            format_size=lambda size: str(size) if size > 1 else "",
-            initial_literal_int_constants=self.initial_literal_int_constants,
-            required_sizes=dynamic_sizes,
-        )
-        global_hints.update(
-            self.collect_structured_buffer_global_array_size_hints(ast, function_hints)
-        )
-        buffer_sizes = dynamic_sizes.result()
-        for name in sorted(set(buffer_globals) & set(buffer_sizes)):
-            hint = str(global_hints.get(name) or "")
-            if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
-                global_hints[name] = str(buffer_sizes[name])
-        return global_hints, function_hints
 
     def collect_private_pointer_array_size_hints(self, ast):
         functions = []

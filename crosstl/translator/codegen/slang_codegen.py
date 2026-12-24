@@ -101,6 +101,8 @@ from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
 from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
+from .slang_block_registers import SlangBlockRegisters
+from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
 from .slang_byte_address_words import SlangThreeComponentAccess
@@ -138,6 +140,7 @@ from .slang_mesh_outputs import SlangMeshOutputsMixin
 from .slang_numeric_types import slang_unrepresentable_type_reason
 from .slang_pointer_declarations import refuse_slang_pointer_declarations
 from .slang_precise_functions import SlangPreciseFunctionMixin
+from .slang_private_globals import slang_private_global, written_global_names
 from .slang_program_symbols import SlangProgramSymbolsMixin
 from .slang_push_constant_structs import (
     slang_member_offset_prefix,
@@ -154,6 +157,7 @@ from .slang_resource_calls import SlangResourceCallsMixin
 from .slang_resource_memory import (
     helper_resource_argument_names,
 )
+from .slang_scalar_buffers import slang_scalar_buffer_type
 from .slang_semantics import SlangSemanticsMixin
 from .slang_shader_records import slang_shader_record_declaration
 from .slang_stage_attributes import SlangStageAttributesMixin
@@ -369,6 +373,7 @@ class SlangCodeGen(
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.required_byteaddress_atomic_helpers = set()
         self.slang_array_values = HlslArrayValueArguments(self)
+        self.slang_block_registers = SlangBlockRegisters(self, None)
         self.slang_storage_array_elements = HlslStorageArrayElements(self)
         self.slang_three_component_access = SlangThreeComponentAccess()
         self.slang_byteaddress_temp_variable_index = 0
@@ -569,6 +574,8 @@ class SlangCodeGen(
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
             self.slang_declared_builtin_names = declared_builtin_names(ast)
+            self.slang_written_global_names = written_global_names(ast)
+            bind_uniform_structures(ast)
             self.slang_program_has_fragment_stage = "fragment" in program_stage_names(
                 ast
             )
@@ -714,6 +721,7 @@ class SlangCodeGen(
             self.required_glsl_buffer_aggregate_load_helpers = {}
             self.required_byteaddress_atomic_helpers = set()
             self.slang_array_values = HlslArrayValueArguments(self)
+            self.slang_block_registers = SlangBlockRegisters(self, ast)
             self.slang_storage_array_elements = HlslStorageArrayElements(self)
             self.slang_three_component_access = SlangThreeComponentAccess()
             self.slang_byteaddress_temp_variable_index = 0
@@ -1025,7 +1033,9 @@ class SlangCodeGen(
             for qualifier in getattr(node, "qualifiers", []) or []
         }
         constant = bool(qualifiers & {"const", "constant"})
-        private = bool(qualifiers & {"private", "static", "thread"})
+        private = bool(
+            qualifiers & {"private", "static", "thread"}
+        ) or slang_private_global(self, node)
         if not (constant or private) or qualifiers & {
             "uniform",
             "groupshared",
@@ -1056,7 +1066,10 @@ class SlangCodeGen(
                 direct_buffer_type, node
             ) + format_c_style_array_declaration(
                 self.slang_storage_array_elements.wrapped_resource_type(
-                    slang_rasterizer_ordered_type(self, direct_buffer_type, node)
+                    slang_scalar_buffer_type(
+                        slang_rasterizer_ordered_type(self, direct_buffer_type, node),
+                        node,
+                    )
                 ),
                 node.name,
             )
@@ -1075,7 +1088,10 @@ class SlangCodeGen(
             declaration = self.slang_resource_memory_qualifier_prefix(
                 lowered_block_type, node
             ) + format_c_style_array_declaration(
-                slang_rasterizer_ordered_type(self, lowered_block_type, node), node.name
+                slang_scalar_buffer_type(
+                    slang_rasterizer_ordered_type(self, lowered_block_type, node), node
+                ),
+                node.name,
             )
             declaration = self.apply_slang_resource_binding_decorations(
                 declaration, node, lowered_block_type, auto_assign=True
@@ -1089,7 +1105,10 @@ class SlangCodeGen(
                 return ""
             declaration = format_c_style_array_declaration(
                 self.slang_storage_array_elements.wrapped_resource_type(
-                    slang_rasterizer_ordered_type(self, storage_buffer_type, node)
+                    slang_scalar_buffer_type(
+                        slang_rasterizer_ordered_type(self, storage_buffer_type, node),
+                        node,
+                    )
                 ),
                 node.name,
             )
@@ -1311,6 +1330,12 @@ class SlangCodeGen(
         params, local_alias_declarations = self.slang_function_parameter_declarations(
             node, shader_type, stage_role, body_statements, effective_param_list
         )
+
+        if shader_type or stage_role:
+            local_alias_declarations = [
+                *self.slang_block_registers.loads(node),
+                *local_alias_declarations,
+            ]
 
         params_str = ", ".join(params)
         identifier_aliases = self.slang_stage_system_value_aliases(
