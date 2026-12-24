@@ -365,5 +365,7 @@ def test_what_words_cannot_hold_is_refused(tmp_path):
     source = """struct M { uint16_t a; float16_t3x3 m; };
 RWStructuredBuffer<M> p : register(u0);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) { p[i.x].a = 1; }"""
-    with pytest.raises(StructuredLayoutUnsupportedError, match="no word layout"):
+    with pytest.raises(
+        StructuredLayoutUnsupportedError, match="cannot be split into 32-bit"
+    ):
         _translate(tmp_path, source, "hlsl")
