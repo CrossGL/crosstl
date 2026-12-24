@@ -44,7 +44,7 @@ from .compute_entry_resources import (
     ComputeEntryResourceError,
     hoist_compute_entry_resources,
 )
-from .compute_entry_values import ComputeEntryValueNameError, lower_compute_entry_values
+from .compute_entry_values import lower_compute_entry_values
 from .compute_input_parameters import (
     ComputeInputParameterError,
     lower_compute_input_parameters,
@@ -316,7 +316,6 @@ __all__ = [
     "BlockMatrixOrderError",
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
-    "ComputeEntryValueNameError",
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",

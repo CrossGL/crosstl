@@ -16,7 +16,9 @@ same resources in other ways, and this pass rewrites each into that form before 
   @ binding(0))``), and a WGSL-style bound parameter of an ``@ compute fn`` (``var<storage, read_write> out:
   array<f32>``, ``var<storage, read>``, ``var<uniform> scale: f32``), which the CUDA, HIP and OpenCL importers
   write, becomes a declaration of the same name in the entry's stage, or at module scope for an ``@ compute fn``,
-  keeping its ``@ set``/``@ group`` and ``@ binding`` attributes.
+  keeping its ``@ set``/``@ group`` and ``@ binding`` attributes;
+- a texture, image or sampler parameter of a compute entry point, which the CUDA and HIP importers write for a texture
+  or surface object and the Metal and OpenCL importers for theirs, becomes such a declaration too.
 
 On those storage buffers the element calls ``buffer_load(b, i)`` and ``buffer_store(b, i, v)`` (statement) are the
 element read ``b[i]`` and the store ``b[i] = v``, as the GLSL output writes them; on any other operand they are left
@@ -41,8 +43,10 @@ from ..ast import (
     ReferenceType,
     VariableNode,
 )
+from ..semantics.opaque_structs import _is_opaque
 from ..semantics.rewrite import child_slots, get_child, set_child
 from .rust_gpu_buffer_blocks import lower_rust_gpu_buffer_blocks
+from .rust_gpu_entry_resources import RustEntryResources, pipeline_of
 from .stage_utils import normalize_stage_name
 
 __all__ = [
@@ -132,6 +136,12 @@ def _hoisted_declaration(parameter):
         return _uniform_declaration(
             parameter.name, parameter_type.referenced_type, attributes
         )
+    if _is_opaque(parameter_type):
+        node = VariableNode(parameter.name, parameter_type)
+        node.vtype = parameter_type
+        node.qualifiers = list(getattr(parameter, "qualifiers", None) or [])
+        node.attributes = attributes
+        return node
     return None
 
 
@@ -166,22 +176,17 @@ def _is_compute_function(function) -> bool:
     return any(name and normalize_stage_name(str(name)) == "compute" for name in names)
 
 
-def _compute_entries(ast):
-    """``(function, declarations list)`` for every compute entry point and the scope its resources join."""
-    stages = getattr(ast, "stages", None) or {}
-    for stage_type, stage in stages.items():
+def _entries(ast):
+    """``(function, pipeline)`` for every entry point of a stage, and every ``@ compute fn``."""
+    for stage_type, stage in (getattr(ast, "stages", None) or {}).items():
         entry = getattr(stage, "entry_point", None)
-        stage_name = normalize_stage_name(str(stage_type).split(".")[-1].lower())
-        if entry is not None and stage_name == "compute":
-            if getattr(stage, "local_variables", None) is None:
-                stage.local_variables = []
-            yield entry, stage.local_variables
-    if getattr(ast, "global_variables", None) is None:
-        ast.global_variables = []
+        if entry is not None:
+            stage_name = normalize_stage_name(str(stage_type).split(".")[-1].lower())
+            yield entry, pipeline_of(stage_name, entry)
     for function in getattr(ast, "functions", None) or []:
         if _is_compute_function(function):
             _qualify_compute_function(function)
-            yield function, ast.global_variables
+            yield function, pipeline_of("compute", function)
 
 
 def _qualify_compute_function(function) -> None:
@@ -201,26 +206,43 @@ def _declared_names(ast) -> dict:
     return names
 
 
+def _attributes(node) -> list:
+    return [
+        (
+            str(getattr(attribute, "name", "")),
+            [
+                repr(getattr(argument, "value", argument))
+                for argument in getattr(attribute, "arguments", None) or []
+            ],
+        )
+        for attribute in getattr(node, "attributes", None) or []
+    ]
+
+
 def _same_resource(first, second) -> bool:
     return (
         repr(getattr(first, "var_type", None))
         == repr(getattr(second, "var_type", None))
         and list(map(str, getattr(first, "qualifiers", None) or []))
         == list(map(str, getattr(second, "qualifiers", None) or []))
-        and repr(getattr(first, "attributes", None))
-        == repr(getattr(second, "attributes", None))
+        and _attributes(first) == _attributes(second)
     )
 
 
 def normalize_rust_gpu_buffers(generator, ast) -> None:
-    """Rewrite ``ast``'s structured buffers, buffer blocks of one runtime-sized array and bound compute-entry
-    parameters as rust-gpu storage declarations."""
+    """Rewrite ``ast``'s structured buffers, buffer blocks of one runtime-sized array and the resources its entry
+    points take as parameters as rust-gpu declarations."""
     lower_rust_gpu_buffer_blocks(generator, ast)
     _rewrite_declarations(generator, getattr(ast, "global_variables", None))
     for stage in (getattr(ast, "stages", None) or {}).values():
         _rewrite_declarations(generator, getattr(stage, "local_variables", None))
+    if getattr(ast, "global_variables", None) is None:
+        ast.global_variables = []
+    resources = generator.rust_entry_resources = RustEntryResources(generator, ast)
+    resources.add_marked()
     declared = _declared_names(ast)
-    for function, scope in list(_compute_entries(ast)):
+    for function, pipeline in list(_entries(ast)):
+        resources.entry_pipelines[function.name] = pipeline
         kept = []
         for parameter in getattr(function, "parameters", None) or []:
             declaration = _hoisted_declaration(parameter)
@@ -228,16 +250,16 @@ def normalize_rust_gpu_buffers(generator, ast) -> None:
                 kept.append(parameter)
                 continue
             existing = declared.get(parameter.name)
-            if existing is not None:
-                if not _same_resource(existing, declaration):
-                    generator.refuse_lowering(
-                        f"resource: compute entry parameter '{parameter.name}' of '{function.name}' has the name "
-                        "of another declaration, which rust-gpu would bind in its place"
-                    )
-                continue
-            scope.append(declaration)
-            declared[parameter.name] = declaration
+            if existing is not None and _same_resource(existing, declaration):
+                declaration = existing
+            else:
+                if existing is not None:
+                    resources.rename(function, declaration)
+                ast.global_variables.append(declaration)
+                declared[declaration.name] = declaration
+            resources.add(function, pipeline, declaration)
         function.parameters = kept
+    resources.place()
     rewrite_rust_gpu_element_calls(ast)
 
 

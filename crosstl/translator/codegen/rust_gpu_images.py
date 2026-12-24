@@ -24,10 +24,13 @@ A storage image's format becomes part of its CrossGL type here (``image2D<rgba32
 helpers that receive the image. spirv-std's ``read`` and ``write`` take the format's component count, so a load from a
 one-, two- or three-component format is widened to the four components CrossGL's ``imageLoad`` returns (the missing
 components are 0 and alpha is 1, as GLSL 4.60 section 8.12 defines) and a store writes the leading components.
+An image without a format, as Metal and OpenCL C declare them, becomes ``Image!(2D, type=f32, sampled=false)`` with
+four components. Reading and writing it needs the ``StorageImageReadWithoutFormat`` and
+``StorageImageWriteWithoutFormat`` capabilities, as it does in the SPIR-V output.
 
 Everything else is refused with its reason: texel offsets (spirv-std's image operands have no ``Offset``), gathers
-with a depth reference or a component that is not a constant, storage images without a format, multisampled
-storage and subpass reads, and resource arrays of more than one dimension.
+with a depth reference or a component that is not a constant, multisampled storage and subpass reads, and resource
+arrays of more than one dimension.
 """
 
 from __future__ import annotations
@@ -325,11 +328,6 @@ def rust_gpu_image_declaration_refusal(generator, node, type_name):
             if not _IMAGE_TYPE.match(base) and not _SUBPASS_TYPE.match(base):
                 return None
             return f"resource: '{name}' ({base}) has no spirv-std Image! type"
-        if not shape.sampled and shape.dim != "subpass" and shape.format is None:
-            return (
-                f"resource: storage image '{name}' ({base}) has no format layout qualifier, and rust-gpu "
-                "storage images without a format need the StorageImage*WithoutFormat capabilities"
-            )
     if len(sizes) > 1:
         return f"resource: '{name}' is an array of resource arrays, which rust-gpu does not bind"
     if getattr(node, "initial_value", getattr(node, "value", None)) is not None:
@@ -628,7 +626,7 @@ def _set_parameter_type(param, type_node):
 
 def _received_formats(ast, functions):
     """``{(function, parameter index): formats}``: the formats of the images each caller passes to a storage image
-    parameter that has none."""
+    parameter, with ``""`` for an image without one."""
     by_name = {}
     for function in functions:
         by_name.setdefault(function.name, []).append(function)
@@ -651,7 +649,10 @@ def _received_formats(ast, functions):
                     continue
                 for index, (param, argument) in enumerate(zip(params, arguments)):
                     format_name = scope.get(_root_identifier(argument))
-                    if _storage_format(param.param_type) == "" and format_name:
+                    if (
+                        _storage_format(param.param_type) is not None
+                        and format_name is not None
+                    ):
                         received.setdefault((callee, index), set()).add(format_name)
     return received
 
@@ -660,39 +661,33 @@ def _propagate_parameter_formats(generator, ast):
     """Give each storage image parameter of a helper the format of the images its callers pass it.
 
     rust-gpu spells the format into the ``Image!`` type, so a helper parameter has to name the format of its
-    arguments. A parameter that receives images of two formats, or none with a format, is refused.
+    arguments. A parameter that receives images of two formats, or images with and without one, is refused.
     """
     functions = list(_functions(ast))
     while True:
         received = _received_formats(ast, functions)
         settled = [
-            (key, formats) for key, formats in received.items() if len(formats) == 1
+            (param, spelled)
+            for (function, index), formats in received.items()
+            for param, spelled in [(_parameters(function)[index], formats - {""})]
+            if len(spelled) == 1 and _storage_format(param.param_type) == ""
         ]
-        for (function, index), formats in settled:
-            param = _parameters(function)[index]
+        for param, spelled in settled:
             _set_parameter_type(
-                param, _with_format(param.param_type, next(iter(formats)))
+                param, _with_format(param.param_type, next(iter(spelled)))
             )
         if not settled:
             break
     for function in functions:
         for index, param in enumerate(_parameters(function)):
-            if _storage_format(param.param_type) != "":
-                continue
-            formats = sorted(received.get((function, index), ()))
-            if formats:
-                reason = (
-                    f"receives images of the formats {', '.join(formats)}, and a rust-gpu Image! type has one "
-                    "format"
+            formats = received.get((function, index), set())
+            if formats - {_storage_format(param.param_type)}:
+                names = ", ".join(sorted(formats - {""}))
+                unspecified = ", and one without a format," if "" in formats else ","
+                generator.refuse_lowering(
+                    f"texture argument: storage image parameter '{param.name}' of '{function.name}' receives "
+                    f"images of the formats {names}{unspecified} and a rust-gpu Image! type has one format"
                 )
-            else:
-                reason = (
-                    "receives no image with a format layout qualifier, and rust-gpu storage images without a "
-                    "format need the StorageImage*WithoutFormat capabilities"
-                )
-            generator.refuse_lowering(
-                f"texture argument: storage image parameter '{param.name}' of '{function.name}' {reason}"
-            )
 
 
 def _encode_storage_formats(generator, ast):

@@ -30,6 +30,8 @@ from .stage_utils import declaration_signature
 __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
+    "entry_argument_owner",
+    "rename_references",
     "separate_entry_argument_names",
 ]
 
@@ -44,7 +46,7 @@ _SKIPPED_FIELDS = frozenset(
 _CALLEE_FIELDS = frozenset({"function", "name"})
 
 
-def _entry_of(declaration):
+def entry_argument_owner(declaration):
     """The kernel ``declaration`` was hoisted from, or ``None`` for an ordinary module declaration."""
     get_annotation = getattr(declaration, "get_annotation", None)
     if not callable(get_annotation):
@@ -65,7 +67,7 @@ def drop_other_entry_arguments(program, entry_name):
             [
                 declaration
                 for declaration in declarations
-                if _entry_of(declaration) in (None, entry_name)
+                if entry_argument_owner(declaration) in (None, entry_name)
             ],
         )
 
@@ -83,7 +85,7 @@ def _kernel_order(program):
             order.append(name)
     for attribute in _DECLARATION_GROUPS:
         for declaration in getattr(program, attribute, []) or []:
-            entry = _entry_of(declaration)
+            entry = entry_argument_owner(declaration)
             if entry is not None and entry not in order:
                 order.append(entry)
     return order
@@ -96,10 +98,10 @@ def _kernel_declarations(program, kernel):
     cbuffer is always a second declaration of the name.
     """
     for declaration in getattr(program, "global_variables", []) or []:
-        if _entry_of(declaration) == kernel:
+        if entry_argument_owner(declaration) == kernel:
             yield declaration, declaration_signature(declaration)
     for cbuffer in getattr(program, "cbuffers", []) or []:
-        if _entry_of(cbuffer) == kernel:
+        if entry_argument_owner(cbuffer) == kernel:
             for member in getattr(cbuffer, "members", []) or []:
                 yield member, None
 
@@ -243,6 +245,11 @@ class _References:
         self.visit(getattr(function, "body", None), scope)
 
 
+def rename_references(function, renames):
+    """Spell the module names ``function`` refers to by ``renames``, leaving names its locals shadow alone."""
+    _References().visit(getattr(function, "body", None), dict(renames))
+
+
 def _kernel_functions(program, kernel):
     for _stage_type, stage in getattr(program, "stages", {}).items():
         entry = getattr(stage, "entry_point", None)
@@ -256,7 +263,7 @@ def _kernel_functions(program, kernel):
 def separate_entry_argument_names(program):
     """Return ``program``, or a copy in which no two kernels' hoisted arguments share a global name."""
     if not any(
-        _entry_of(declaration) is not None
+        entry_argument_owner(declaration) is not None
         for attribute in _DECLARATION_GROUPS
         for declaration in getattr(program, attribute, []) or []
     ):

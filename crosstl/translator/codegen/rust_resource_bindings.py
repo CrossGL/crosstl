@@ -82,7 +82,7 @@ def _used_names(function):
     ) - _parameter_names(function)
 
 
-def resource_parameters(entries, helpers, resources):
+def resource_parameters(entries, helpers, resources, owners):
     """Thread each resource to the entry points that use it, directly or through the helpers they call.
 
     ``entries`` maps ``id(entry)`` to an entry function, ``helpers`` lists every other function, and ``resources``
@@ -91,7 +91,9 @@ def resource_parameters(entries, helpers, resources):
     same resources), and each entry point that reaches it receives it as a bound parameter.
 
     A name is used wherever an identifier spells it, even under a local of the same name: the extra parameter
-    such a shadowing local hides is harmless, while a missed use would leave the resource unbound.
+    such a shadowing local hides is harmless, while a missed use would leave the resource unbound. A resource that an
+    entry point declared as a parameter (``owners``, :class:`.rust_gpu_entry_resources.RustEntryResources`) is in the
+    scope of its entry points alone: the same name elsewhere is a local.
 
     Returns ``(entry parameters by id, helper parameters by name)``, each list in resource declaration order.
     """
@@ -103,7 +105,11 @@ def resource_parameters(entries, helpers, resources):
         if name is None:
             continue
         used = _used_names(helper)
-        direct.setdefault(name, set()).update(set(resources) & used)
+        direct.setdefault(name, set()).update(
+            resource
+            for resource in set(resources) & used
+            if resource not in owners.pipelines
+        )
         calls.setdefault(name, set()).update(_called_names(helper, helper_names))
     reach = {name: set(names) for name, names in direct.items()}
     changed = True
@@ -120,7 +126,11 @@ def resource_parameters(entries, helpers, resources):
 
     entry_params = {}
     for entry_id, entry in entries.items():
-        used = set(resources) & _used_names(entry)
+        used = {
+            name
+            for name in set(resources) & _used_names(entry)
+            if owners.takes(entry, name)
+        }
         for callee in _called_names(entry, helper_names):
             used |= reach.get(callee, set())
         params = ordered(used - _parameter_names(entry))
