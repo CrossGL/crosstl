@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..import_refusals import SlangImportRefused
 from .slang_type_names import (
     literal_type,
     split_arguments,
@@ -19,8 +20,11 @@ SKIPPED_FIELDS = frozenset(
 )
 
 
-class ObjectProblem(Exception):
+class ObjectProblem(SlangImportRefused):
     """A structure member or generic use that has no CrossGL form."""
+
+    def __init__(self, problem):
+        super().__init__([f"{problem} has no CrossGL form"])
 
 
 def texts(node, seen):
