@@ -34,6 +34,7 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
+from ..codegen.union_layout import union_size
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import HubType, type_from_node
 from .rewrite import call, is_pure
@@ -117,6 +118,9 @@ class _ByteShapes(_Shapes):
             source=self.source,
             bits=self.bool_bits if value.kind == "b" else value.bits,
         )
+
+    def union(self, struct, context):
+        return self.opaque(struct.name, "u", 8 * union_size(struct), 1)
 
 
 def _has_narrow_scalar(shape):
