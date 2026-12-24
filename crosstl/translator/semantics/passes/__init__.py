@@ -7,8 +7,17 @@ group it belongs to. A group whose passes depend on an earlier group says so in 
 
 from __future__ import annotations
 
-from . import (arithmetic, constants, expressions, inputs, names, resources,
-               stages, storage, types)
+from . import (
+    arithmetic,
+    constants,
+    expressions,
+    inputs,
+    names,
+    resources,
+    stages,
+    storage,
+    types,
+)
 
 __all__ = ["GROUPS"]
 
