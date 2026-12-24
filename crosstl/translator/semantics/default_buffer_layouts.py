@@ -20,7 +20,8 @@ An HLSL structured buffer aligns a vector to its scalar (D3D11.3 functional spec
 ``struct { float a; vec3 b; }`` puts ``b`` at byte 4 where std430 puts it at byte 16, and ``vec3 v[]`` has a
 12-byte stride where std430 has 16. For the HLSL targets the marker adds the same attribute where the HLSL layout
 differs, and :func:`.structured_layouts.legalize_structured_layouts` stores the buffer as 32-bit words at the std430
-offsets. The same holds for Mojo, whose vectors are aligned to their size.
+offsets. The same holds for Mojo, whose vectors are aligned to their size, and for Rust, whose glam vectors are mostly
+aligned to their component.
 
 A buffer whose element type has no computable layout is left to the generator unchanged, and so is one that holds a
 ``bool``: each target stores booleans in its own physical size, which the project package reports to the host
@@ -33,6 +34,7 @@ from .. import ast as A
 from .structured_layouts import (
     HLSL_TARGETS,
     MOJO_TARGETS,
+    RUST_TARGETS,
     StructuredLayoutUnsupportedError,
     holds_boolean,
     layouts_agree,
@@ -45,6 +47,7 @@ _TARGET_RULES = {
     "metal": "metal",
     **{target: "hlsl" for target in sorted(HLSL_TARGETS)},
     **{target: "mojo" for target in sorted(MOJO_TARGETS)},
+    **{target: "rust" for target in sorted(RUST_TARGETS)},
 }
 TARGETS = frozenset(_TARGET_RULES)
 _WRAPPERS = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
