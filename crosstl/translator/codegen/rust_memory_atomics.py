@@ -26,7 +26,9 @@ CrossGL                            spirv_std::arch
 =================================  ============================================================
 
 A value of another scalar type than the location's is converted with ``as``, since the functions take the
-location's type. The result has the location's type.
+location's type. The result has the location's type. The location stays mutably borrowed for the whole call, so an
+operand that reads the location's variable, as ``atomicAdd(data[0], data[1])`` does, is evaluated into a binding
+first.
 
 Refused, through the generation's refusal sink:
 
@@ -42,6 +44,7 @@ Refused, through the generation's refusal sink:
 from __future__ import annotations
 
 from .. import ast as A
+from ..semantics.rewrite import child_slots, get_child
 from .rust_gpu_interface import STORAGE_SLICE_KIND, WORKGROUP_KIND
 
 __all__ = [
@@ -165,8 +168,30 @@ def generate_rust_memory_atomic_call(generator, func_name, args):
     else:
         semantics = _RELAXED
     scope = f"{{ spirv_std::memory::Scope::{_SCOPES[kind]} as u32 }}"
+    # The location is borrowed mutably for the whole call, so a value that reads the same variable
+    # (``atomicAdd(data[0], data[1])``) is evaluated into a binding first (E0503 otherwise).
+    bindings = []
+    operand_args = args[1:] if operation != "compare_exchange" else [args[2], args[1]]
+    for position, (arg, value) in enumerate(zip(operand_args, values)):
+        if _reads(arg, root):
+            name = f"__cgl_atomic_value_{position}"
+            bindings.append(f"let {name} = {value};")
+            values[position] = name
     operands = ", ".join([borrow, *values])
-    return f"unsafe {{ spirv_std::arch::{function}::<_, {scope}, {semantics}>({operands}) }}"
+    call = f"unsafe {{ spirv_std::arch::{function}::<_, {scope}, {semantics}>({operands}) }}"
+    if not bindings:
+        return call
+    return "{ " + " ".join(bindings) + f" {call} }}"
+
+
+def _reads(expression, name) -> bool:
+    """Whether ``expression`` names the variable ``name`` anywhere."""
+    if isinstance(expression, A.IdentifierNode) and expression.name == name:
+        return True
+    return any(
+        _reads(get_child(expression, field, key), name)
+        for field, key in child_slots(expression)
+    )
 
 
 def _converted(generator, arg, scalar):
