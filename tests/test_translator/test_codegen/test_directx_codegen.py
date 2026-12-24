@@ -9060,6 +9060,309 @@ def test_hlsl_non_entry_compute_helper_drops_threads_per_grid_parameter_semantic
     assert not re.search(r"\bgl_[A-Z]", generated_code)
 
 
+def test_hlsl_compute_local_threads_per_grid_is_preserved(tmp_path):
+    shader = """
+    shader Owned {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint threads_per_grid = 7u;
+                output[0] = threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "uint threads_per_grid = 7u;" in generated_code
+    assert "output[0] = threads_per_grid;" in generated_code
+    assert "CrossGLDispatchInfo" not in generated_code
+    assert "crossglNumWorkGroups" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_source_owned_threads_per_grid_scopes_are_preserved(tmp_path):
+    cases = [
+        (
+            "entry-param",
+            """
+            shader OwnedParam {
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main(uint threads_per_grid) {
+                        output[0] = threads_per_grid;
+                    }
+                }
+            }
+            """,
+            "uint threads_per_grid",
+            False,
+        ),
+        (
+            "entry-param-semantic",
+            """
+            shader OwnedParamSemantic {
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main(uint threads_per_grid @SV_GroupIndex) {
+                        output[0] = threads_per_grid;
+                    }
+                }
+            }
+            """,
+            "uint threads_per_grid : SV_GroupIndex",
+            True,
+        ),
+        (
+            "helper-param",
+            """
+            shader OwnedHelper {
+                RWStructuredBuffer<uint> output @register(u0);
+                uint helper(uint threads_per_grid) {
+                    return threads_per_grid + 1u;
+                }
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main() {
+                        output[0] = helper(3u);
+                    }
+                }
+            }
+            """,
+            "uint helper(uint threads_per_grid)",
+            True,
+        ),
+        (
+            "for-decl",
+            """
+            shader OwnedLoop {
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main() {
+                        uint total = 0u;
+                        for (uint threads_per_grid = 0u; threads_per_grid < 4u; ++threads_per_grid) {
+                            total = total + threads_per_grid;
+                        }
+                        output[0] = total;
+                    }
+                }
+            }
+            """,
+            "for (uint threads_per_grid = 0u; (threads_per_grid < 4u); ++threads_per_grid)",
+            True,
+        ),
+        (
+            "global",
+            """
+            shader OwnedGlobal {
+                uint threads_per_grid;
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main() {
+                        output[0] = threads_per_grid;
+                    }
+                }
+            }
+            """,
+            "output[0] = threads_per_grid;",
+            True,
+        ),
+    ]
+
+    for label, shader, expected, check_dxc in cases:
+        generated_code = generate_code(parse_code(tokenize_code(shader)))
+        assert expected in generated_code, f"{label}:\n{generated_code}"
+        assert (
+            "CrossGLDispatchInfo" not in generated_code
+        ), f"{label}:\n{generated_code}"
+        assert (
+            "crossglNumWorkGroups" not in generated_code
+        ), f"{label}:\n{generated_code}"
+        HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+        if check_dxc:
+            case_dir = tmp_path / label
+            case_dir.mkdir(parents=True, exist_ok=True)
+            assert_directx_warnings_clean_if_available(
+                generated_code, case_dir, profile="cs_6_5"
+            )
+
+
+def test_hlsl_compute_nested_shadow_preserves_outer_threads_per_grid(tmp_path):
+    shader = """
+    shader OwnedShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                {
+                    uint threads_per_grid = 7u;
+                    output[0] = threads_per_grid;
+                }
+                output[1] = threads_per_grid.x;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert "uint threads_per_grid = 7u;" in generated_code
+    assert "output[0] = threads_per_grid;" in generated_code
+    assert "output[1] = (crossglNumWorkGroups * uint3(1, 1, 1)).x;" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_self_init_threads_per_grid_reads_outer_builtin(tmp_path):
+    shader = """
+    shader SelfInitShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint threads_per_grid = threads_per_grid.x;
+                output[0] = threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert (
+        "uint threads_per_grid = (crossglNumWorkGroups * uint3(1, 1, 1)).x;"
+        in generated_code
+    )
+    assert "output[0] = threads_per_grid;" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_annotated_threads_per_grid_parameter_kept_with_same_name(
+    tmp_path,
+):
+    shader = """
+    shader AnnotatedThreadsPerGrid {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(2, 1, 1)
+            void main(uint3 threads_per_grid @threads_per_grid) {
+                output[0] = threads_per_grid.x;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert (
+        "uint3 threads_per_grid = (crossglNumWorkGroups * uint3(2, 1, 1));"
+        in generated_code
+    )
+    assert "output[0] = threads_per_grid.x;" in generated_code
+    assert ": threads_per_grid" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_builtin_scan_dedupes_nested_call_aliases():
+    class CountingIdentifier(IdentifierNode):
+        def __init__(self, target):
+            super().__init__(target)
+            self.reads = 0
+
+        @property
+        def name(self):
+            self.reads += 1
+            return self._target_name
+
+        @name.setter
+        def name(self, value):
+            self._target_name = value
+
+    leaf = CountingIdentifier("threads_per_grid")
+    expr = leaf
+    for _ in range(16):
+        expr = FunctionCallNode("f", [expr])
+
+    used = HLSLCodeGen().used_hlsl_compute_builtin_names([expr], set())
+
+    assert used == {"threads_per_grid"}
+    assert leaf.reads == 1
+
+
+def test_hlsl_compute_codegen_tolerates_bind_parent_links(tmp_path):
+    shader = """
+    shader ParentLinks {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                output[0] = 2u;
+            }
+        }
+    }
+    """
+    ast = parse_code(tokenize_code(shader))
+    ast.bind_parent_links()
+
+    generated_code = generate_code(ast)
+
+    assert "output[0] = 2u;" in generated_code
+    assert "CrossGLDispatchInfo" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_hoisted_groupshared_shadowing_threads_per_grid(tmp_path):
+    shader = """
+    shader HoistedGroupsharedShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint a = threads_per_grid.x;
+                groupshared uint threads_per_grid;
+                threads_per_grid = 7u;
+                output[0] = a + threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert "uint a = (crossglNumWorkGroups * uint3(1, 1, 1)).x;" in generated_code
+    assert "groupshared uint main_threads_per_grid;" in generated_code
+    assert "main_threads_per_grid = 7u;" in generated_code
+    assert "output[0] = (a + main_threads_per_grid);" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
 def test_hlsl_stage_entry_buffer_pointer_params_promote_to_resources():
     shader = """
     shader MatMulPointerParameters {
