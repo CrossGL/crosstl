@@ -415,6 +415,12 @@ class WGSLCodeGen(
         "uintBitsToFloat": "f32",
         "intBitsToFloat": "f32",
     }
+    # The component type of the functions that keep their operand's lanes and reinterpret its bits.
+    REINTERPRETED_COMPONENTS = {
+        **BIT_CAST_FUNCTIONS,
+        "f16tof32": "f32",
+        "f32tof16": "u32",
+    }
     DERIVATIVE_FUNCTION_NAME_MAP = {
         "dfdx": "dpdx",
         "ddx": "dpdx",
@@ -2031,20 +2037,14 @@ class WGSLCodeGen(
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
                 return "int" if vector is None else f"vec{vector[1]}<i32>"
+            component = self.REINTERPRETED_COMPONENTS.get(function_name)
             if (
-                function_name == "f32tof16"
+                component is not None
                 and len(expr.arguments) == 1
                 and not self.is_user_function_name(function_name)
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
-                return "u32" if vector is None else f"vec{vector[1]}<u32>"
-            if (
-                function_name == "f16tof32"
-                and len(expr.arguments) == 1
-                and not self.is_user_function_name(function_name)
-            ):
-                vector = self.vector_shape(self.expression_type(expr.arguments[0]))
-                return "f32" if vector is None else f"vec{vector[1]}<f32>"
+                return component if vector is None else f"vec{vector[1]}<{component}>"
             if (
                 isinstance(expr.function, MemberAccessNode)
                 and expr.function.member == "length"
