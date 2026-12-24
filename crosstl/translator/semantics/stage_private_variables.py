@@ -46,6 +46,7 @@ from .static_locals import (
 
 __all__ = [
     "TARGETS",
+    "assign_global_values_in_entry_points",
     "assign_stage_values_in_entry_points",
     "hoist_stage_private_variables",
 ]
@@ -76,6 +77,9 @@ TARGETS = (
 # Targets whose generators keep a stage's variables where they are, but whose module-scope initializers are constant
 # expressions (WGSL section 7.3, SPIR-V section 2.4: ``Initializer`` is a constant instruction).
 _CONSTANT_INITIALIZER_TARGETS = frozenset({"wgsl", "vulkan", "spirv"})
+
+# Targets that write a private variable before the functions its initializer may call.
+_DECLARED_FIRST_TARGETS = TARGETS - _HELPER_ONLY_TARGETS - {"slang", "cuda", "hip"}
 
 _SCALAR_NAMES = frozenset({"bool", "int", "uint", "float", "half", "double"})
 _SIZED_SCALAR = re.compile(r"u?int(?:8|16|32|64)_t|float(?:16|32|64)_t")
@@ -229,6 +233,90 @@ def assign_stage_values_in_entry_points(program, target) -> int:
             _prepend(entry, assignments)
             moved += len(assignments)
     return moved
+
+
+def assign_global_values_in_entry_points(program, target) -> int:
+    """Move module-scope initializers a target cannot run into every entry point; returns how many moved.
+
+    ``static float g = init(1);`` calls a function that HLSL and GLSL output declares after ``g``, and WGSL and SPIR-V
+    take no call or variable in such an initializer at all. Each entry point first calls a function that assigns the
+    values instead, in the order of the declarations, and so does a hull shader's patch constant function, which runs on its own. A
+    variable whose initializer reads a moved one moves with it.
+    """
+    target = str(target or "").lower()
+    constant_only = target in _CONSTANT_INITIALIZER_TARGETS
+    if not isinstance(program, A.ShaderNode) or not (
+        constant_only or target in _DECLARED_FIRST_TARGETS
+    ):
+        return 0
+    first = _first_functions(program)
+    if not first:
+        # Nothing in a library would set the values, so the generators answer for its initializers.
+        return 0
+    structs = {
+        getattr(struct, "name", None): struct
+        for struct in getattr(program, "structs", None) or []
+    }
+    variables = getattr(program, "global_variables", None) or []
+    aliases = _aliases(variables, {})
+    functions = {function.name for function in iter_functions(program)}
+    # The names an initializer may read where it stands.
+    readable = _constant_names(program)
+    if not constant_only:
+        readable |= _module_names(program)
+    assignments = []
+    for variable in variables:
+        value = getattr(variable, "initial_value", None)
+        constant = _is_constant_value(variable, structs, aliases)
+        if value is None or not (
+            constant
+            or ("static" in _qualifiers(variable))
+            and _is_private(variable, structs, aliases)
+        ):
+            continue
+        if not _reads_values(value, readable, functions):
+            continue
+        variable.initial_value = None
+        variable.is_mutable = True
+        variable.qualifiers = ["static"]
+        readable.discard(variable.name)
+        assignments.append(
+            A.ExpressionStatementNode(
+                A.AssignmentNode(A.IdentifierNode(variable.name), value, "=")
+            )
+        )
+    if assignments:
+        # A function of its own, because a parameter of an entry point may have a variable's name.
+        name = _fresh_name("set_global_values", _declared_names(program))
+        for function in first:
+            call = A.FunctionCallNode(A.IdentifierNode(name), [])
+            _prepend(function, [A.ExpressionStatementNode(call)])
+        program.functions = list(program.functions or [])
+        program.functions.append(
+            A.FunctionNode(name, A.PrimitiveType("void"), [], A.BlockNode(assignments))
+        )
+    return len(assignments)
+
+
+def _first_functions(program):
+    """The entry points of ``program`` and the patch constant functions its hull shaders name."""
+    entries = [
+        stage.entry_point
+        for stage in _stages(program)
+        if getattr(stage, "entry_point", None) is not None
+    ]
+    named = {
+        str(getattr(argument, "value", getattr(argument, "name", ""))).strip("\"'")
+        for entry in entries
+        for attribute in getattr(entry, "attributes", None) or []
+        if str(attribute.name).lower() == "patchconstantfunc"
+        for argument in attribute.arguments or []
+    }
+    return entries + [
+        function
+        for function in iter_functions(program)
+        if function.name in named and all(function is not entry for entry in entries)
+    ]
 
 
 def _reads_values(node, constants, functions):

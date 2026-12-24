@@ -11,6 +11,7 @@ from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
 from ..stage_private_variables import (
+    assign_global_values_in_entry_points,
     assign_stage_values_in_entry_points,
     hoist_stage_private_variables,
 )
@@ -33,5 +34,6 @@ def run(program, report, entry_point=None) -> None:
     lower_integer_math(program, report.target)
     hoist_stage_private_variables(program, report.target)
     assign_stage_values_in_entry_points(program, report.target)
+    assign_global_values_in_entry_points(program, report.target)
     hoist_static_locals(program, report.target)
     lower_device_private_globals(program, report.target)
