@@ -35,7 +35,9 @@ __all__ = [
     "literal_int",
     "memory_parameter_kind",
     "pointee_type",
+    "root_name",
     "storage_buffer",
+    "writes_to",
 ]
 
 INDEX, MEMBER, SWIZZLE, VIEW = "[", ".", "~", "@"
@@ -318,7 +320,7 @@ def memory_parameter_kind(parameter, structured_parameters):
     return None
 
 
-def _root_name(node):
+def root_name(node):
     """The variable the l-value ``node`` designates part of, or ``None``."""
     while not isinstance(node, A.IdentifierNode):
         if isinstance(node, A.ArrayAccessNode):
@@ -330,6 +332,17 @@ def _root_name(node):
         else:
             return None
     return node.name
+
+
+def writes_to(function, names):
+    """Whether ``function`` assigns to the variables ``names`` or parts of them, or steps one."""
+    return any(
+        root_name(node.target if isinstance(node, A.AssignmentNode) else node.operand)
+        in names
+        for node in function_body_nodes(function)
+        if isinstance(node, A.AssignmentNode)
+        or (isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS)
+    )
 
 
 class FunctionMemory:
@@ -395,7 +408,7 @@ class FunctionMemory:
         address = declarations[0].initial_value
         if not (isinstance(address, A.UnaryOpNode) and address.operator == "&"):
             return False
-        if self.storage.get(_root_name(address.operand), ("",))[0] == "entry":
+        if self.storage.get(root_name(address.operand), ("",))[0] == "entry":
             return False
         return all(
             isinstance(parent, A.UnaryOpNode) and parent.operator == "*"

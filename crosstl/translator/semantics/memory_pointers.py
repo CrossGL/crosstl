@@ -64,6 +64,7 @@ from .memory_places import (
     memory_parameter_kind,
     pointee_type,
     storage_buffer,
+    writes_to,
 )
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_views import (
@@ -747,6 +748,25 @@ def _mentions_pointers(program, structured_parameters):
     return False
 
 
+def _writes_shared_references(program):
+    """Whether a helper writes through a reference to buffer or workgroup memory.
+
+    HLSL and GLSL copy an ``inout`` argument in and out, which also writes back the parts of the object that the
+    helper leaves alone, over what other invocations wrote to them in the meantime.
+    """
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        references = {
+            parameter.name
+            for parameter in function.parameters or []
+            if memory_parameter_kind(parameter, False) == "reference"
+        }
+        if references and writes_to(function, references):
+            return True
+    return False
+
+
 def _write(lowering):
     """Replace the program's functions by the lowering's instances of them."""
     program = lowering.program
@@ -1127,27 +1147,30 @@ def lower_memory_pointers(program, target, source="") -> None:
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return
-    if not any(_is_view(node) for node in program.walk()) and (
-        target in _ON_REQUEST
-        or not (
-            any(_moved_buffers(program, f) for f in program_function_nodes(program))
-            or any(_reads_a_sum(node) for node in program.walk())
-            or (
-                not views_only
-                and _mentions_pointers(program, target not in _PASSES_BUFFERS)
-            )
-        )
-    ):
-        return
     misread = None
+    asked = program.annotations.get(WORD_VIEWS)
+    if not asked and not any(_is_view(node) for node in program.walk()):
+        pointers = _mentions_pointers(program, target not in _PASSES_BUFFERS)
+        if target in _ON_REQUEST:
+            needed = _writes_shared_references(program)
+        else:
+            needed = (
+                any(_moved_buffers(program, f) for f in program_function_nodes(program))
+                or any(_reads_a_sum(node) for node in program.walk())
+                or (pointers and not views_only)
+            )
+        if not needed:
+            if pointers and views_only:
+                program.annotations[WORD_VIEWS] = False
+            return
     # Buffers that keep the source's bytes can hold the words of the views too.
-    requested = (
-        program.annotations.get(WORD_VIEWS)
-        or program.annotations.get("narrow_buffer_layout") == "source"
-    )
-    if target in _ON_REQUEST and not requested:
+    elif (
+        target in _ON_REQUEST
+        and not asked
+        and program.annotations.get("narrow_buffer_layout") != "source"
+    ):
         misread = _misread(program, target, source)
-        if misread is None:
+        if misread is None and not _writes_shared_references(program):
             program.annotations[WORD_VIEWS] = False
             return
     lowered = _lowered(copy.deepcopy(program), target, source)
