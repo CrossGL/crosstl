@@ -37,9 +37,9 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_numeric_traits(program, report.target)
+    zero_empty_scalar_initializers(program, report.target)
     lower_match_statements(program, report.target)
     return_tail_values(program, report.target)
-    zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
