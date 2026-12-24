@@ -668,6 +668,12 @@ MOJO_SCALAR_ATOMIC_TYPES = {
     "ushort",
     "long",
     "ulong",
+    "i16",
+    "u16",
+    "i32",
+    "u32",
+    "i64",
+    "u64",
 }
 MOJO_TYPED_BUFFER_RESOURCE_TYPES = {
     "Buffer",
