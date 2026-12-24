@@ -63,7 +63,7 @@ def measured(row: dict) -> int:
 def percent(row: dict) -> str:
     """The score as printed everywhere: one decimal, or ``n/a`` when nothing was measured."""
     if not row.get("offered"):
-        return "not offered"
+        return "not measured"
     return "n/a" if row["score"] is None else f"{row['score']:.1f} %"
 
 
@@ -96,7 +96,7 @@ def _bar(row: dict, y: float) -> list[str]:
         f'<rect x="{BAR_X}" y="{top:g}" width="{BAR_WIDTH}" height="{BAR_HEIGHT}" rx="2" class="track"/>'
     ]
     if not row.get("offered"):
-        return [svg_text(BAR_X, y, "not offered: " + row.get("reason", ""), "m")]
+        return [svg_text(BAR_X, y, "not measured: " + row.get("reason", ""), "m")]
     if row["score"]:
         width = round(BAR_WIDTH * row["score"] / 100, 1)
         css = "ir" if row["language"] == ir.LANGUAGE else row["direction"]
