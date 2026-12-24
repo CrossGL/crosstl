@@ -89,3 +89,7 @@ def test_scalars_keep_one_for_true(tmp_path, source, crossgl):
 def test_every_target_takes_the_selection(tmp_path, target):
     body = "o[2] = select(a, b, p < q) + ~(a < b);"
     assert "select" in _import(tmp_path, body, target).lower().replace("mix", "select")
+
+
+def test_a_logical_operator_on_a_call_of_unknown_type_is_left_as_written(tmp_path):
+    assert "(unknown(a) && b)" in _import(tmp_path, "o[2] = unknown(a) && b;")

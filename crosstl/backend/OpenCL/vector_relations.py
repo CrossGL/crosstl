@@ -148,6 +148,9 @@ class OpenCLVectorRelationMixin:
         vectors = [shape for shape in shapes if shape is not None and shape[1] > 1]
         if not vectors:
             return None
+        if isinstance(node, BinaryOpNode) and node.op in _LOGICAL and None in shapes:
+            # An operand of unknown type cannot be compared with zero lane by lane.
+            return None
         scalar, lanes = vectors[0]
         return f"i{_BITS[scalar]}", lanes
 
