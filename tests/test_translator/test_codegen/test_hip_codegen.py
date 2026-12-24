@@ -1907,12 +1907,12 @@ class TestHipCodeGen:
         assert "cgl_half3 c = cgl_cgl_half3_inversesqrt(h);" in hip_code
         assert "cgl_half3 d = cgl_cgl_half3_pow_vector(h, e);" in hip_code
         assert "cgl_half3 g = cgl_cgl_half3_pow_scalar(h, s);" in hip_code
-        assert "half2 a = cgl_half2_sin(h);" in hip_code
-        assert "half2 b = cgl_half2_exp2(h);" in hip_code
-        assert "half2 c = cgl_half2_inversesqrt(h);" in hip_code
-        assert "half2 d = cgl_half2_pow_vector(h, e);" in hip_code
-        assert "half2 g = cgl_half2_pow_scalar(h, s);" in hip_code
-        assert "half2 fl = cgl_half2_floor(h);" in hip_code
+        assert "cgl_half2 a = cgl_cgl_half2_sin(h);" in hip_code
+        assert "cgl_half2 b = cgl_cgl_half2_exp2(h);" in hip_code
+        assert "cgl_half2 c = cgl_cgl_half2_inversesqrt(h);" in hip_code
+        assert "cgl_half2 d = cgl_cgl_half2_pow_vector(h, e);" in hip_code
+        assert "cgl_half2 g = cgl_cgl_half2_pow_scalar(h, s);" in hip_code
+        assert "cgl_half2 fl = cgl_cgl_half2_floor(h);" in hip_code
         assert "__float2half(sinf(__half2float(value.x)))" in hip_code
         assert "__float2half(rsqrtf(__half2float(value.z)))" in hip_code
         assert (
@@ -1924,28 +1924,30 @@ class TestHipCodeGen:
             "(cgl_half3 base, half exponent)" in hip_code
         )
         assert (
-            "__floats2half2_rn(sinf(__half2float(value.x)), sinf(__half2float(value.y)))"
+            "cgl_make_half2(__float2half(sinf(__half2float(value.x))), "
+            "__float2half(sinf(__half2float(value.y))))" in hip_code
+        )
+        assert (
+            "cgl_make_half2(__float2half(exp2f(__half2float(value.x))), "
+            "__float2half(exp2f(__half2float(value.y))))" in hip_code
+        )
+        assert (
+            "cgl_make_half2(__float2half(rsqrtf(__half2float(value.x))), "
+            "__float2half(rsqrtf(__half2float(value.y))))" in hip_code
+        )
+        assert (
+            "cgl_make_half2(__float2half(powf(__half2float(base.x), __half2float(exponent.x))), "
+            "__float2half(powf(__half2float(base.y), __half2float(exponent.y))))"
             in hip_code
         )
         assert (
-            "__floats2half2_rn(exp2f(__half2float(value.x)), exp2f(__half2float(value.y)))"
+            "cgl_make_half2(__float2half(powf(__half2float(base.x), __half2float(exponent))), "
+            "__float2half(powf(__half2float(base.y), __half2float(exponent))))"
             in hip_code
         )
         assert (
-            "__floats2half2_rn(rsqrtf(__half2float(value.x)), rsqrtf(__half2float(value.y)))"
-            in hip_code
-        )
-        assert (
-            "__floats2half2_rn(powf(__half2float(base.x), __half2float(exponent.x)), "
-            "powf(__half2float(base.y), __half2float(exponent.y)))" in hip_code
-        )
-        assert (
-            "__floats2half2_rn(powf(__half2float(base.x), __half2float(exponent)), "
-            "powf(__half2float(base.y), __half2float(exponent)))" in hip_code
-        )
-        assert (
-            "__floats2half2_rn(floorf(__half2float(value.x)), floorf(__half2float(value.y)))"
-            in hip_code
+            "cgl_make_half2(__float2half(floorf(__half2float(value.x))), "
+            "__float2half(floorf(__half2float(value.y))))" in hip_code
         )
         assert "sinf(h)" not in hip_code
         assert "expf(q)" not in hip_code
@@ -2075,9 +2077,9 @@ class TestHipCodeGen:
         assert "#include <hip/hip_fp16.h>" in hip_code
         assert "__device__ half tone(half input)" in hip_code
         assert "half bias = __float2half(0.5f);" in hip_code
-        assert "__device__ half2 pair(half2 input)" in hip_code
-        assert "half2 scale = __floats2half2_rn(1.0f, 2.0f);" in hip_code
-        assert "half2 same = input;" in hip_code
+        assert "__device__ cgl_half2 pair(cgl_half2 input)" in hip_code
+        assert "cgl_half2 scale = cgl_make_half2(1.0f, 2.0f);" in hip_code
+        assert "cgl_half2 same = cgl_make_half2(input.x, input.y);" in hip_code
         assert "vec2<f16>" not in hip_code
         assert "f162" not in hip_code
         assert "f16(" not in hip_code
@@ -2226,30 +2228,29 @@ class TestHipCodeGen:
 
         hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
-        assert "half a = cgl_half2_length(s);" in hip_code
-        assert "half2 n = cgl_half2_normalize(s);" in hip_code
-        assert "half d = cgl_half2_distance(s, r);" in hip_code
-        assert "half t = cgl_half2_dot(s, r);" in hip_code
+        assert "half a = cgl_cgl_half2_length(s);" in hip_code
+        assert "cgl_half2 n = cgl_cgl_half2_normalize(s);" in hip_code
+        assert "half d = cgl_cgl_half2_distance(s, r);" in hip_code
+        assert "half t = cgl_cgl_half2_dot(s, r);" in hip_code
         for bare in ("length(s)", "normalize(s)", "distance(s, r)", "dot(s, r)"):
             assert f" = {bare};" not in hip_code
-        # HIP's __half2 declares x and y as unsigned short bit patterns, so the
-        # helpers read the lanes with __low2float and __high2float.
+        # ROCm's own half2 has no portable lanes, so f16vec2 is a structure of
+        # two halves.
         assert (
-            "__float2half(sqrtf((__low2float(value) * __low2float(value)) +" in hip_code
+            "__float2half(sqrtf((__half2float(value.x) * __half2float(value.x)) +"
+            in hip_code
         )
-        assert "float dx = __low2float(lhs) - __low2float(rhs);" in hip_code
-        assert "float dy = __high2float(lhs) - __high2float(rhs);" in hip_code
-        assert "return __floats2half2_rn((__low2float(value) * inv_length)," in hip_code
-        assert "return __float2half((__low2float(lhs) * __low2float(rhs)) +" in hip_code
+        assert "float dx = __half2float(lhs.x) - __half2float(rhs.x);" in hip_code
+        assert "float dy = __half2float(lhs.y) - __half2float(rhs.y);" in hip_code
+        assert "return cgl_make_half2((__half2float(value.x) * inv_length)," in hip_code
+        assert "return (lhs.x * rhs.x) + (lhs.y * rhs.y);" in hip_code
         helpers = re.findall(
-            r"__device__ inline half2? cgl_half2_(?:length|normalize|distance|dot)"
+            r"__device__ inline (?:half|cgl_half2) cgl_cgl_half2_(?:length|normalize|distance|dot)"
             r"\(.*?\n}",
             hip_code,
             re.S,
         )
         assert len(helpers) == 4
-        for helper in helpers:
-            assert not re.search(r"\b(?:value|lhs|rhs)\.[xy]\b", helper), helper
         if shutil.which("hipcc") is not None:
             compile_hip_if_hipcc_available(hip_code, tmp_path)
 
@@ -2334,62 +2335,56 @@ class TestHipCodeGen:
         hip_code = HipCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
 
         assert (
-            "half2 r0 = ((cgl_half2_abs(a) + cgl_half2_sign(a)) + cgl_half2_fract(a));"
-            in hip_code
+            "cgl_half2 r0 = cgl_cgl_half2_add(cgl_cgl_half2_add(cgl_half2_abs(a), "
+            "cgl_half2_sign(a)), cgl_half2_fract(a));" in hip_code
         )
         assert (
-            "half2 r1 = ((cgl_half2_min(a, b) + cgl_half2_max(a, b)) + "
+            "cgl_half2 r1 = cgl_cgl_half2_add(cgl_cgl_half2_add(cgl_half2_min(a, b), "
+            "cgl_half2_max(a, b)), "
             "cgl_half2_clamp(a, b, c));" in hip_code
         )
         assert (
-            "half2 r2 = ((cgl_half2_step(a, b) + cgl_half2_atan(a, b)) + "
+            "cgl_half2 r2 = cgl_cgl_half2_add(cgl_cgl_half2_add(cgl_half2_step(a, b), "
+            "cgl_half2_atan(a, b)), "
             "cgl_half2_smoothstep(a, b, c));" in hip_code
         )
         assert (
-            "half2 r3 = ((__hfma2(a, b, c) + cgl_half2_min_vh(a, s)) + "
+            "cgl_half2 r3 = cgl_cgl_half2_add(cgl_cgl_half2_add("
+            "cgl_cgl_half2_fma_cgl_half2_xy_cgl_half2_xy_cgl_half2_xy(a, b, c), "
+            "cgl_half2_min_vh(a, s)), "
             "cgl_half2_clamp_vhh(a, s, s));" in hip_code
         )
         assert (
-            "half2 r4 = ((cgl_half2_mix_vvh(a, b, s) + cgl_half2_step_hv(s, a)) + "
+            "cgl_half2 r4 = cgl_cgl_half2_add(cgl_cgl_half2_add("
+            "cgl_half2_mix_vvh(a, b, s), cgl_half2_step_hv(s, a)), "
             "cgl_half2_clamp_vff(a, 0.0f, 1.0f));" in hip_code
         )
-        # A half2 weight keeps the native arithmetic, which compiles.
-        assert "half2 r5 = (a + ((b - a) * c));" in hip_code
-        # Each lane is compared on its own: HIP's operator< on two __half2 is one
-        # bool that is true only when both lanes compare true.
+        assert "cgl_half2 r5 = cgl_cgl_half2_mix_vector(a, b, c);" in hip_code
+        # Each lane is compared on its own.
         assert (
-            "return __floats2half2_rn(((__low2float(x)) > 0.0f ? 1.0f : "
-            "((__low2float(x)) < 0.0f ? -1.0f : 0.0f)), "
-            "((__high2float(x)) > 0.0f ? 1.0f : "
-            "((__high2float(x)) < 0.0f ? -1.0f : 0.0f)));" in hip_code
+            "return cgl_make_half2(((__half2float(x.x)) > 0.0f ? 1.0f : "
+            "((__half2float(x.x)) < 0.0f ? -1.0f : 0.0f)), "
+            "((__half2float(x.y)) > 0.0f ? 1.0f : "
+            "((__half2float(x.y)) < 0.0f ? -1.0f : 0.0f)));" in hip_code
         )
         assert (
-            "__device__ inline half2 cgl_half2_step_hv(__half edge, half2 x)"
+            "__device__ inline cgl_half2 cgl_half2_step_hv(__half edge, cgl_half2 x)"
             in hip_code
         )
-        assert "((__high2float(x)) < (__half2float(edge)) ? 0.0f : 1.0f)" in hip_code
+        assert "((__half2float(x.y)) < (__half2float(edge)) ? 0.0f : 1.0f)" in hip_code
         assert (
-            "fminf(fmaxf(__low2float(x), __low2float(minVal)), __low2float(maxVal))"
+            "fminf(fmaxf(__half2float(x.x), __half2float(minVal.x)), __half2float(maxVal.x))"
             in hip_code
         )
         assert (
-            "cgl_smoothstep_float(__high2float(edge0), __high2float(edge1), "
-            "__high2float(x))" in hip_code
+            "cgl_smoothstep_float(__half2float(edge0.y), __half2float(edge1.y), "
+            "__half2float(x.y))" in hip_code
         )
         for bare in ("fabsf(a)", "fminf(a, b)", "fmaxf(a, b)", "atan2f(a, b)"):
             assert bare not in hip_code
         assert "fmaf(a, b, c)" not in hip_code
         assert "cgl_fract_float(a)" not in hip_code
         assert "(a) > 0.0f" not in hip_code
-        helpers = re.findall(
-            r"__device__ inline half2 cgl_half2_\w+\(.*?\n}", hip_code, re.S
-        )
-        for helper in helpers:
-            if "_sin(" in helper or "_pow_" in helper:
-                continue
-            assert not re.search(
-                r"\b(?:x|y|a|edge|minVal|maxVal)\.[xy]\b", helper
-            ), helper
         if shutil.which("hipcc") is not None:
             compile_hip_if_hipcc_available(hip_code, tmp_path)
 
@@ -2411,15 +2406,14 @@ class TestHipCodeGen:
         # mod() floors the quotient, as for float.
         assert "return cgl_half_mod(a, b);" in hip_code
         assert "return cgl_half_glsl_mod(a, b);" in hip_code
-        assert "return cgl_half2_mod(v, w);" in hip_code
-        assert "return cgl_half2_glsl_mod(v, w);" in hip_code
+        assert "return cgl_cgl_half2_mod(v, w);" in hip_code
+        assert "return cgl_cgl_half2_glsl_mod(v, w);" in hip_code
         assert "return __float2half(fmodf(l, r));" in hip_code
         assert "return __float2half((l - r * floorf(l / r)));" in hip_code
-        assert "__floats2half2_rn(fmodf(lx, rx), fmodf(ly, ry))" in hip_code
         assert (
-            "__floats2half2_rn((lx - rx * floorf(lx / rx)), "
-            "(ly - ry * floorf(ly / ry)))"
-        ) in hip_code
+            "__float2half(fmodf(__half2float(lhs.y), __half2float(rhs.y)))" in hip_code
+        )
+        assert "floorf(__half2float(lhs.y) / __half2float(rhs.y))" in hip_code
         assert "(a % b)" not in hip_code
         assert "(v % w)" not in hip_code
         assert "fmodf(a, b)" not in hip_code
@@ -2439,9 +2433,9 @@ class TestHipCodeGen:
         # Native half2 has no % operator and cannot be passed to fmodf. Both
         # lanes must be converted to float, reduced, and packed again.
         assert "__float2half(fmodf(__half2float(lhs.x), __half2float(rhs)))" in hip_code
-        assert "return __halves2half2(" in hip_code
-        assert "return cgl_half2_mod_scalar(v, s);" in hip_code
-        assert "return cgl_half2_glsl_mod_scalar(v, s);" in hip_code
+        assert "return cgl_make_half2(" in hip_code
+        assert "return cgl_cgl_half2_mod_scalar(v, s);" in hip_code
+        assert "return cgl_cgl_half2_glsl_mod_scalar(v, s);" in hip_code
         assert "return (v % s);" not in hip_code
         assert "return fmodf(v, s);" not in hip_code
 
@@ -2499,7 +2493,7 @@ class TestHipCodeGen:
 
         assert "cgl_half3 r = cgl_make_half3(e.x, e.y, e.z);" in hip_code
         assert "cgl_half4 q = cgl_make_half4(t.x, t.x, t.y, t.z);" in hip_code
-        assert "half2 p = __floats2half2_rn(e.w, e.y);" in hip_code
+        assert "cgl_half2 p = cgl_make_half2(e.w, e.y);" in hip_code
         assert (
             "cgl_half3 m = cgl_cgl_half3_construct_cgl_half4_zyx(make(a));" in hip_code
         )
@@ -2531,14 +2525,14 @@ class TestHipCodeGen:
         assert "cgl_half3 __crossgl_swizzle_value_0 = r;" in hip_code
         assert "o.w = (o.w + __crossgl_swizzle_value_0.x);" in hip_code
         assert "o.y = (o.y + __crossgl_swizzle_value_0.z);" in hip_code
-        assert "half2 __crossgl_swizzle_value_1 = p;" in hip_code
+        assert "cgl_half2 __crossgl_swizzle_value_1 = p;" in hip_code
         assert "o.x = __crossgl_swizzle_value_1.x;" in hip_code
         assert "o.y = __crossgl_swizzle_value_1.y;" in hip_code
-        assert "half2 __crossgl_swizzle_value_2 = p;" in hip_code
+        assert "cgl_half2 __crossgl_swizzle_value_2 = p;" in hip_code
         assert "o.w = (o.w + __crossgl_swizzle_value_2.y);" in hip_code
         assert "half __crossgl_swizzle_value_3 = h;" in hip_code
         assert "o.z = __crossgl_swizzle_value_3;" in hip_code
-        assert "__floats2half2_rn(o." not in hip_code
+        assert "cgl_make_half2(o." not in hip_code
         assert "o.xy" not in hip_code
         assert "o.zw" not in hip_code
 
@@ -2565,10 +2559,10 @@ class TestHipCodeGen:
         hip_code = HipCodeGen().generate(ast)
 
         assert "half x = a.x;" in hip_code
-        assert "half2 xy = __floats2half2_rn(a.x, a.y);" in hip_code
-        assert "half2 xx = __floats2half2_rn(a.x, a.x);" in hip_code
-        assert "half2 yy = __floats2half2_rn(a.y, a.y);" in hip_code
-        assert "half2 s = __floats2half2_rn(a.y, a.x);" in hip_code
+        assert "cgl_half2 xy = cgl_make_half2(a.x, a.y);" in hip_code
+        assert "cgl_half2 xx = cgl_make_half2(a.x, a.x);" in hip_code
+        assert "cgl_half2 yy = cgl_make_half2(a.y, a.y);" in hip_code
+        assert "cgl_half2 s = cgl_make_half2(a.y, a.x);" in hip_code
         assert "cgl_make_half4(a.x, a.y, b.x, b.y)" in hip_code
         assert "cgl_make_half4(d.x, d.y, a.x, a.y)" in hip_code
         assert "cgl_make_half3(a.x, a.y, h)" in hip_code
@@ -2590,13 +2584,13 @@ class TestHipCodeGen:
         ast = Parser(Lexer(source_code).tokens).parse()
         hip_code = HipCodeGen().generate(ast)
 
-        assert "half2 __crossgl_swizzle_value_0 = b;" in hip_code
+        assert "cgl_half2 __crossgl_swizzle_value_0 = b;" in hip_code
         assert "t.y = __crossgl_swizzle_value_0.x;" in hip_code
         assert "t.x = __crossgl_swizzle_value_0.y;" in hip_code
-        assert "half2 __crossgl_swizzle_value_1 = b;" in hip_code
+        assert "cgl_half2 __crossgl_swizzle_value_1 = b;" in hip_code
         assert "t.x = (t.x + __crossgl_swizzle_value_1.x);" in hip_code
         assert "t.y = (t.y + __crossgl_swizzle_value_1.y);" in hip_code
-        assert "__floats2half2_rn(t." not in hip_code
+        assert "cgl_make_half2(t." not in hip_code
         assert "t.yx" not in hip_code
 
     def test_native_half2_constructor_operands_are_evaluated_once(self):
@@ -2619,15 +2613,15 @@ class TestHipCodeGen:
         hip_code = HipCodeGen().generate(ast)
 
         assert (
-            "cgl_half4 c = cgl_cgl_half4_construct_half2_xy_half2_xy(pick(a), b);"
+            "cgl_half4 c = cgl_cgl_half4_construct_cgl_half2_xy_cgl_half2_xy(pick(a), b);"
             in hip_code
         )
         assert (
-            "cgl_half4 e = cgl_cgl_half4_construct_cgl_half4_xy_half2_xy(widen(d), a);"
+            "cgl_half4 e = cgl_cgl_half4_construct_cgl_half4_xy_cgl_half2_xy(widen(d), a);"
             in hip_code
         )
         assert (
-            "cgl_half3 g = cgl_cgl_half3_construct_half2_yx_half(pick(b), h);"
+            "cgl_half3 g = cgl_cgl_half3_construct_cgl_half2_yx_half(pick(b), h);"
             in hip_code
         )
         assert "return cgl_make_half4(arg0.x, arg0.y, arg1.x, arg1.y);" in hip_code
@@ -5216,7 +5210,7 @@ class TestHipCodeGen:
         assert "uint4 mask = make_uint4(1, 2, 3, 4);" in hip_code
         assert "uchar4 bytes = make_uchar4(1, 2, 3, 4);" in hip_code
         assert "short2 shorts = make_short2(1, 2);" in hip_code
-        assert "half2 halves = __floats2half2_rn(1.0f, 2.0f);" in hip_code
+        assert "cgl_half2 halves = cgl_make_half2(1.0f, 2.0f);" in hip_code
         assert "uchar2 flags = make_uchar2(true, false);" in hip_code
         assert "u84" not in hip_code
         assert "i162" not in hip_code
@@ -9937,7 +9931,10 @@ class TestHipCodeGen:
         assert "__device__ float bumpScalar(float weight)" in hip_code
         assert "weight = (weight + 1.0f);" in hip_code
         assert "return (weight * 2.0f);" in hip_code
-        assert "__device__ float bumpArray(float values[3], int slot)" in hip_code
+        assert (
+            "__device__ float bumpArray(float values_crosstl_input[3], int slot)"
+            in hip_code
+        )
         assert "values[slot] = (values[slot] + 1.0f);" in hip_code
         assert "values[0] = (values[slot] * 0.5f);" in hip_code
         assert "return (values[slot] + values[0]);" in hip_code
@@ -9991,7 +9988,7 @@ class TestHipCodeGen:
         assert "struct Payload" in hip_code
         assert "float values[3];" in hip_code
         assert (
-            "__device__ float bumpNested(float values[2][3], int row, int col)"
+            "__device__ float bumpNested(float values_crosstl_input[2][3], int row, int col)"
             in hip_code
         )
         assert "values[row][col] = (values[row][col] + 1.0f);" in hip_code
