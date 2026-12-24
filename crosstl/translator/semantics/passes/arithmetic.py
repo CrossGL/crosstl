@@ -9,6 +9,7 @@ from __future__ import annotations
 from ..annotate import Annotator
 from ..bit_functions import legalize_bit_functions
 from ..half import legalize_half_floats
+from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
 from ..narrow import legalize_narrow_integers
@@ -30,6 +31,7 @@ def run(program, report, entry_point=None) -> None:
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
     legalize_half_floats(program, report.source, report.target)
+    round_half_matrices(program, report.target)
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
     wrap_narrow_arithmetic(program, report.source, report.target)
