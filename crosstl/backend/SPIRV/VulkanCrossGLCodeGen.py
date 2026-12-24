@@ -1058,12 +1058,19 @@ class VulkanToCrossGLConverter:
                 ) + storage_buffer_memory_attribute_suffix(node)
                 if block_name not in self.emitted_storage_buffer_type_names:
                     code += f"    struct {block_name} {{\n"
+                    member_offsets = getattr(node, "member_offsets", None) or ()
                     for index, (field_type, field_name) in enumerate(
                         node.struct_fields
                     ):
+                        offset = (
+                            member_offsets[index]
+                            if index < len(member_offsets)
+                            else None
+                        )
+                        placement = "" if offset is None else f" @offset({offset})"
                         code += (
                             f"        {self.map_type(field_type)} {field_name}"
-                            f"{row_major_field_suffix(node, index)};\n"
+                            f"{placement}{row_major_field_suffix(node, index)};\n"
                         )
                     code += "    };\n\n"
                     self.emitted_storage_buffer_type_names.add(block_name)

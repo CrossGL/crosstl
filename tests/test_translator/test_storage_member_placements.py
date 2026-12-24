@@ -1,10 +1,13 @@
 """Member placements (``@offset``, ``@align``) in the structs a storage buffer holds.
 
-No generator reproduces them: each declares the element struct of a ``StructuredBuffer<S>``, a ``buffer S*`` and
-the struct of a buffer block by the buffer's rules alone, so a placement that moves a scalar made the translated
-program read other bytes than the host wrote. Every target but CrossGL refuses such a placement with
-:class:`MemberPlacementError`; placements that agree with the buffer's rules are accepted.
+SPIR-V output writes the ``@offset`` of a member of a std430 buffer. No other generator reproduces a placement: each
+declares the element struct of a ``StructuredBuffer<S>``, a ``buffer S*`` and the struct of a buffer block by the
+buffer's rules alone, so a placement that moves a scalar made the translated program read other bytes than the host
+wrote. Those targets refuse such a placement with :class:`MemberPlacementError`; placements that agree with the
+buffer's rules are accepted.
 """
+
+import re
 
 import pytest
 
@@ -99,15 +102,31 @@ def test_vector_offset_in_a_buffer_stored_as_words_is_refused(tmp_path, backend)
     assert _outcome(tmp_path, "vector.hlsl", source, backend) == "refused"
 
 
-@pytest.mark.parametrize("backend", ("vulkan", "opengl", "directx", "metal", "cuda"))
-def test_glsl_buffer_block_member_offset_is_refused(tmp_path, backend):
-    source = """#version 450
+GLSL_BLOCK = """#version 450
 layout(local_size_x = 1) in;
 layout(std430, binding = 0) buffer Src { float a; layout(offset = 16) float b; float c; } src;
 layout(std430, binding = 1) buffer Dst { float v[]; } dst;
 void main() { dst.v[0] = src.b + src.c; }
 """
-    assert _outcome(tmp_path, "block.comp", source, backend) == "refused"
+
+
+def _member_offsets(assembly, struct):
+    """The ``Offset`` decorations SPIR-V output writes for ``struct`` or its std430 copy, in member order."""
+    found = re.findall(
+        rf"OpMemberDecorate %{struct}(?:_std430_\d+)? (\d+) Offset (\d+)", assembly
+    )
+    return [int(offset) for _index, offset in sorted(found, key=lambda m: int(m[0]))]
+
+
+@pytest.mark.parametrize("backend", ("opengl", "directx", "metal", "cuda"))
+def test_glsl_buffer_block_member_offset_is_refused(tmp_path, backend):
+    assert _outcome(tmp_path, "block.comp", GLSL_BLOCK, backend) == "refused"
+
+
+def test_spirv_writes_a_glsl_buffer_block_member_offset(tmp_path):
+    # glslang gives the same three offsets: a member after a placed one continues from it.
+    assembly = _translate(tmp_path, "block.comp", GLSL_BLOCK, "vulkan")
+    assert _member_offsets(assembly, "Src") == [0, 16, 20]
 
 
 @pytest.mark.parametrize(
@@ -119,7 +138,7 @@ void main() { dst.v[0] = src.b + src.c; }
             "    struct S { float a; Inner i; float c; }",
             "buffer S* src;",
             "src[1].i.y + src[0].c",
-            "refused",
+            {"Inner": [0, 8], "S": [0, 4, 16]},
         ),
         # An alignment that moves no member of one element still changes the element stride.
         (
@@ -140,7 +159,7 @@ void main() { dst.v[0] = src.b + src.c; }
             "struct S { float a; float b @offset(16); float v[]; }",
             "S src @glsl_buffer_block(std430);",
             "src.v[0]",
-            "refused",
+            {"S": [0, 16, 20]},
         ),
         (
             "struct S { float a; float b @offset(4); float v[]; }",
@@ -154,5 +173,12 @@ void main() { dst.v[0] = src.b + src.c; }
 def test_crossgl_storage_placements(
     tmp_path, backend, structs, declaration, expression, expected
 ):
+    """``expected`` is one outcome for every target, or the offsets SPIR-V writes where the others refuse."""
     source = CROSSGL % (structs, declaration, expression)
-    assert _outcome(tmp_path, "probe.cgl", source, backend) == expected
+    if isinstance(expected, dict) and backend == "vulkan":
+        assembly = _translate(tmp_path, "probe.cgl", source, backend)
+        for struct, offsets in expected.items():
+            assert _member_offsets(assembly, struct) == offsets
+        return
+    refused = "refused" if isinstance(expected, dict) else expected
+    assert _outcome(tmp_path, "probe.cgl", source, backend) == refused
