@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
@@ -450,6 +451,9 @@ class TypeScope:
                 if float_limit_constant(expr.name) is not None:
                     # INFINITY, NAN, FLT_MAX, ...: binary32 constants of the source environments.
                     return FLOAT32
+                constant = standard_math_constant(expr.name)
+                if constant is not None:
+                    return _SCALARS[constant.scalar_type]
                 return _BUILTIN_VARIABLES.get(expr.name)
             return None
         if isinstance(expr, A.BinaryOpNode):

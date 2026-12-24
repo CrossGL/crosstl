@@ -1,0 +1,1 @@
+`M_PI` and the other constants of C's `<math.h>` are now translated for targets that do not declare them. `x * M_PI` gave an undeclared name in Metal, Mojo, Slang and WGSL output, and GLSL and Rust that do not compile; `sin(x * M_PI)` was refused. Metal's `M_PI_F` is now a literal in CUDA, HIP and Mojo output.

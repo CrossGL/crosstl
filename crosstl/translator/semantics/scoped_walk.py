@@ -29,10 +29,11 @@ class ScopedWalker:
     """
 
     infers_locals = False
+    scope_type = TypeScope
 
     def __init__(self, program):
         self.program = program
-        self.scope = TypeScope(program)
+        self.scope = self.scope_type(program)
         for constant in getattr(program, "constants", None) or []:
             self.scope.declare(constant.name, constant.const_type)
         for variable in getattr(program, "global_variables", None) or []:

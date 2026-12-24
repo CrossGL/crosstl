@@ -15,6 +15,7 @@ from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
+from ..math_constants import lower_double_math_constants
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..resource_shadows import rename_resource_shadows
@@ -58,6 +59,7 @@ def run(program, report, entry_point=None) -> None:
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
         resolve_external_functions(program, report.target, entry_point)
+    lower_double_math_constants(program, report.target)
     type_untyped_declarations(program, report.target)
     type_inferred_locals(program, report.target)
     lower_void_casts(program, report.target)
