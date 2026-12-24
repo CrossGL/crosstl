@@ -38,6 +38,10 @@ INTEGER_WIDTHS = {
 }
 
 
+class _NotConstant(Exception):
+    """An expression has no value during translation."""
+
+
 def _divide(left, right):
     quotient = abs(left) // abs(right)
     return quotient if (left < 0) == (right < 0) else -quotient
@@ -148,7 +152,13 @@ class ConstantExpressions:
                     tree, lambda key: self._named_constant(known[key], names)
                 )
             )
-        except (SyntaxError, ValueError, KeyError, ZeroDivisionError, TypeError):
+        except (
+            _NotConstant,
+            SyntaxError,
+            ValueError,
+            KeyError,
+            ZeroDivisionError,
+        ):
             return None
 
     def _named_constant(self, name, names):
@@ -164,7 +174,7 @@ class ConstantExpressions:
             self.static_values[name] = self._static_value(*name.rpartition("::")[::2])
         value = self.static_values[name]
         if value is None:
-            raise ValueError(name)
+            raise _NotConstant(name)
         return value
 
     def _static_value(self, owner, member):
@@ -201,7 +211,7 @@ class ConstantExpressions:
         if isinstance(tree, python_ast.BoolOp):
             values = [bool(self._evaluate(value, lookup)) for value in tree.values]
             return (all if isinstance(tree.op, python_ast.And) else any)(values)
-        raise ValueError(python_ast.dump(tree))
+        raise _NotConstant(python_ast.dump(tree))
 
 
 class StaticMembers:
@@ -224,5 +234,5 @@ class StaticMembers:
     def __getitem__(self, name):
         value = self.instances.constant(self._member(name).value, self)
         if value is None:
-            raise ValueError(name)
+            raise _NotConstant(name)
         return value
