@@ -3816,7 +3816,8 @@ def test_sign_and_classification_calls_convert_to_crossgl_intrinsics():
 
     assert "float classify(vec3 value, float scale)" in result
     assert "signed_value = sign(value);" in result
-    assert "signed_scale = sign(scale);" in result
+    # Rust's signum is 1.0 or -1.0 at zero, where sign is 0.0.
+    assert "signed_scale = glam_float_signum(scale);" in result
     assert "nan_mask = isnan(value);" in result
     assert "inf_mask = isinf(value);" in result
     assert "finite_mask = isfinite(value);" in result
@@ -4799,11 +4800,11 @@ def test_rust_gpu_mouse_shader_untyped_block_expression_let_codegen():
     """
     result = parse_and_generate(code)
 
-    assert "auto background;" in result
+    assert "vec3 background;" in result
     assert "let v = (frag_coord - vec2(400.0, 300.0));" in result
     assert "background = (color * vignette);" in result
     assert "\n        background;\n" not in result
-    assert "output = background.extend(1.0);" in result
+    assert "output = vec4(background, 1.0);" in result
 
 
 def test_if_expression_result_conversion():
@@ -5562,7 +5563,7 @@ def test_match_and_loop_expression_operand_conversion():
     result = parse_and_generate(code)
 
     assert "lambda({" not in result
-    assert "auto _rust_expr_value_0;" in result
+    assert "bool _rust_expr_value_0;" in result
     assert "if (a) {" in result
     assert "_rust_expr_value_0 = true;" in result
     assert "} else {" in result
@@ -6884,14 +6885,14 @@ def test_gpu_resource_method_calls_convert_on_generic_function_returned_receiver
 
     result = parse_and_generate(code)
 
-    assert "T pick(T value)" in result
-    assert "T choose(T left, T right)" in result
-    assert "T unwrap_holder(Holder<T> holder)" in result
-    assert "let local_tex = pick(tex);" in result
-    assert "let explicit_tex = pick(tex);" in result
-    assert "let local_shadow = pick(shadow);" in result
-    assert "let local_values = choose(values, values);" in result
-    assert "let holder_tex = unwrap_holder(holder);" in result
+    assert "ColorTexture pick_ColorTexture(ColorTexture value)" in result
+    assert "RWStructuredBuffer<int> choose_RWStructuredBuffer_int(" in result
+    assert "sampler2D unwrap_holder_sampler2D(" in result
+    assert "let local_tex = pick_ColorTexture(tex);" in result
+    assert "let explicit_tex = pick_ColorTexture(tex);" in result
+    assert "let local_shadow = pick_sampler2DShadow(shadow);" in result
+    assert "let local_values = choose_RWStructuredBuffer_int(values, values);" in result
+    assert "let holder_tex = unwrap_holder_sampler2D(holder);" in result
     assert "base = texture(local_tex, sampler_state, uv);" in result
     assert "explicit_base = texture(explicit_tex, sampler_state, uv);" in result
     assert "lit = textureCompare(local_shadow, uv, 0.5);" in result

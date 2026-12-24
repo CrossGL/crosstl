@@ -62,6 +62,12 @@ class RustCallMixin:
         if method_name == "len" and not args:
             return f"{obj}.length()"
 
+        library_call = self.format_glam_library_method(
+            method_name, obj, args, arg_nodes, receiver_type, receiver_node
+        )
+        if library_call is not None:
+            return library_call
+
         if is_glam_method_name(method_name) or method_name in {"all", "any"}:
             glam_call = self.format_glam_method_call(
                 method_name, obj, args, arg_nodes, receiver_type, receiver_node
@@ -987,6 +993,12 @@ class RustCallMixin:
         if ray_flags is not None:
             return ray_flags
 
+        library_call = self.format_glam_library_associated_call(
+            function_name, args, arg_nodes or []
+        )
+        if library_call is not None:
+            return library_call
+
         type_name, constructor_name = function_name.rsplit("::", 1)
         if constructor_name not in {"new", "splat", "from"} and not (
             constructor_name.startswith("from_")
@@ -1193,7 +1205,11 @@ class RustCallMixin:
             return None
 
         method_name = expr.name.member
-        if not self.method_call_may_need_special_format(method_name, expr.args):
+        if not self.method_call_may_need_special_format(
+            method_name, expr.args
+        ) and not self.is_glam_library_method(
+            method_name, self.infer_value_type(expr.name.object)
+        ):
             return None
 
         if method_name == "unwrap_or" and len(expr.args) == 1:

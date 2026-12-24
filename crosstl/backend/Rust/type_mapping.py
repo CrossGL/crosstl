@@ -297,6 +297,10 @@ class RustTypeMappingMixin:
         if byte_addressable_type is not None:
             return byte_addressable_type
 
+        quaternion_type = self.map_quaternion_type(rust_type)
+        if quaternion_type is not None:
+            return quaternion_type
+
         for type_name in self.type_lookup_names(rust_type):
             mapped = self.type_map.get(type_name)
             if mapped is not None:
@@ -1002,7 +1006,8 @@ class RustTypeMappingMixin:
         return result
 
     def generic_parameter_name(self, generic):
-        return generic.split(":", 1)[0].strip()
+        name = generic.split(":", 1)[0].strip()
+        return name[len("const ") :].strip() if name.startswith("const ") else name
 
     def replace_type_identifier(self, text, name, replacement):
         result = []

@@ -187,10 +187,9 @@ class RustExpressionMixin:
         self, block_node, indent, loop_contexts=None
     ):
         block_node = self.get_block_expression_node(block_node)
-        self.push_local_callable_scope()
-        try:
+        with self.block_scope():
             code = self.generate_function_body(
-                block_node.statements, indent, loop_contexts
+                block_node.statements, indent, loop_contexts, shares_block_scope=True
             )
             expression = self.get_block_expression(block_node)
             if expression is not None:
@@ -200,8 +199,6 @@ class RustExpressionMixin:
                     loop_contexts,
                 )
             return code
-        finally:
-            self.pop_local_callable_scope()
 
     def expression_has_side_effects(self, expression):
         if isinstance(expression, FunctionCallNode):
@@ -330,6 +327,9 @@ class RustExpressionMixin:
             vector_constant = self.format_vector_associated_constant(value)
             if vector_constant is not None:
                 return vector_constant
+            glam_constant = self.format_glam_library_constant(value)
+            if glam_constant is not None:
+                return glam_constant
             return self.resolve_name_alias(value)
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
@@ -346,7 +346,7 @@ class RustExpressionMixin:
                 return method_call
 
             if isinstance(expr.name, str) and expr.name.endswith("!"):
-                func_name = self.map_function(expr.name)
+                func_name = self.call_function_name(expr)
                 special_macro = self.generate_reparseable_macro_call(func_name, expr)
                 if special_macro is not None:
                     return special_macro
@@ -400,7 +400,7 @@ class RustExpressionMixin:
                 )
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
-                func_name = self.map_function(expr.name)
+                func_name = self.call_function_name(expr)
                 self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:
@@ -417,6 +417,9 @@ class RustExpressionMixin:
         elif isinstance(expr, AwaitNode):
             return self.generate_expression(expr.expression)
         elif isinstance(expr, ArrayAccessNode):
+            element = self.format_glam_array_element(expr)
+            if element is not None:
+                return element
             array = self.generate_expression(expr.array)
             index = self.generate_expression(expr.index)
             spelling = self.entry_element_spellings.get(array)

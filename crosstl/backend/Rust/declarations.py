@@ -162,6 +162,7 @@ class RustDeclarationMixin:
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)
         self.local_binding_name_scopes.append(local_binding_names)
+        self.block_local_names.append(set())
         try:
             body_code = self.generate_function_body(
                 func.body,
@@ -175,7 +176,10 @@ class RustDeclarationMixin:
             )
             helper_code = "".join(self.current_closure_helpers)
             code += helper_code
-            code += f"{indent_str}{return_type} {func_name}({params_str}) {{\n"
+            generics = self.generic_parameter_list(func.generics)
+            code += (
+                f"{indent_str}{generics}{return_type} {func_name}({params_str}) {{\n"
+            )
             code += pattern_binding_code
             code += body_code
             code += f"{indent_str}}}\n\n"
@@ -183,6 +187,7 @@ class RustDeclarationMixin:
             self.current_function_return_type = previous_return_type
             self.current_closure_helpers = previous_helpers
             self.local_binding_name_scopes.pop()
+            self.block_local_names.pop()
             self.pop_name_alias_scope()
             self.pop_local_callable_scope()
             self.pop_value_type_scope()
@@ -235,6 +240,7 @@ class RustDeclarationMixin:
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)
         self.local_binding_name_scopes.append(local_binding_names)
+        self.block_local_names.append(set())
         try:
             body_code = self.generate_function_body(
                 func.body,
@@ -252,6 +258,7 @@ class RustDeclarationMixin:
             self.current_function_return_type = previous_return_type
             self.current_closure_helpers = previous_helpers
             self.local_binding_name_scopes.pop()
+            self.block_local_names.pop()
             self.pop_name_alias_scope()
             self.pop_local_callable_scope()
             self.pop_value_type_scope()
@@ -335,12 +342,13 @@ class RustDeclarationMixin:
         indent=1,
         loop_contexts=None,
         allow_implicit_final_return=False,
+        shares_block_scope=False,
     ):
         code = ""
         indent_str = "    " * indent
         body = body or []
         loop_contexts = loop_contexts or []
-        scoped_aliases = self.local_aliasing_enabled()
+        scoped_aliases = self.local_aliasing_enabled() and not shares_block_scope
         if scoped_aliases:
             self.push_name_alias_scope()
         pushed_callable_scope = False
@@ -373,6 +381,10 @@ class RustDeclarationMixin:
                 elif isinstance(stmt, UseNode):
                     code += f"{indent_str}// use {stmt.path}\n"
                 elif isinstance(stmt, LetNode):
+                    if stmt.value is None and stmt.vtype is None:
+                        stmt.vtype = self.infer_deferred_local_type(
+                            stmt.name, body[index + 1 :]
+                        )
                     code += self.generate_let_statement(stmt, indent, loop_contexts)
                 elif isinstance(stmt, AssignmentNode):
                     code += self.generate_assignment_statement(
@@ -665,7 +677,7 @@ class RustDeclarationMixin:
                 self.add_value_type(target_name, stmt.vtype)
                 type_str = self.format_typed_declarator(stmt.vtype, target_name)
                 return f"{indent_str}{type_str};\n"
-            return f"{indent_str}{target_name};\n"
+            return f"{indent_str}auto {target_name};\n"
 
     def generate_macro_pattern_let_statement(self, stmt, indent, loop_contexts=None):
         binding_name = self.size_macro_pattern_binding(stmt.name)
