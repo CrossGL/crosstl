@@ -1,0 +1,1 @@
+WebGL output accepts a shader that declares textures, images or storage buffers GLSL ES 3.00 lacks and does not use them, as shader files that share one resource list do. They are left out of the output.

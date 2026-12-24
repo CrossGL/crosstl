@@ -65,6 +65,7 @@ COMBINED_SAMPLER_PAIRS = "combined_sampler_pairs"
 __all__ = [
     "COMBINED_SAMPLER_PAIRS",
     "canonicalize_separate_textures",
+    "combined_texture_type",
     "lower_combined_sampler_pairs",
     "with_combined_sampler_header",
 ]
@@ -132,6 +133,11 @@ _FETCH = ("fetch",)
 _DYNAMIC = ("dynamic",)
 _PARALLEL = "elementwise"
 _SELECTED = "selected"
+
+
+def combined_texture_type(name):
+    """The combined type (``sampler2D``) of the separate texture type ``name`` (``texture2D``); others as they are."""
+    return _SEPARATE_TO_COMBINED.get(name, name)
 
 
 def _type_of(node):
