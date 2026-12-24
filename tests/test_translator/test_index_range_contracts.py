@@ -27,6 +27,12 @@ from crosstl.translator.codegen.webgl_codegen import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _refuse_unproved_indexes(monkeypatch):
+    """The range analysis decides whether a 64-bit subscript is refused instead of saturated."""
+    monkeypatch.setattr(GLSLCodeGen, "SATURATES_WIDE_INDEXES", False)
+
+
 def _parse(shader):
     return crosstl.translator.parse(shader)
 
