@@ -1,7 +1,7 @@
 """Slang output places the members of a marked storage buffer at the offsets its MSL source gives.
 
-Slang lays out a structured buffer by the HLSL rules, so an HLSL buffer keeps its struct, and a Metal buffer that
-differs, such as one with a member after a ``float3``, is read and written as 32-bit words.
+Slang's scalar data layout is the layout of an HLSL structured buffer, so an HLSL buffer keeps its struct, and a Metal
+buffer that differs, such as one with a member after a ``float3``, is read and written as 32-bit words.
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def test_metal_layout_slang_already_gives_keeps_the_struct(tmp_path):
 def test_hlsl_buffer_keeps_its_element_type(tmp_path, members, read, element):
     source = HLSL.format(members=members, read=read, element=element)
     code = _slang(tmp_path, "shader.hlsl", source)
-    assert f"StructuredBuffer<{element}> items" in code
+    assert f"StructuredBuffer<{element}, ScalarDataLayout> items" in code
     assert _words(code) == []
 
 
