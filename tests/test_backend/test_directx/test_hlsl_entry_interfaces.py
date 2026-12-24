@@ -88,11 +88,9 @@ def test_nested_vertex_inputs_become_one_input_per_field(tmp_path):
     )
     code = translate(tmp_path, source, "opengl")
     assert not re.search(r"\bin (Inner|Input) ", code)
-    assert re.search(r"layout\(location = 1\) in vec3 inner_normal;", code)
-    assert re.search(r"layout\(location = 6\) in vec2 inner_uv\[2\];", code)
-    assert "input_.inner.normal = inner_normal;" in code or re.search(
-        r"\w+\.inner\.normal = inner_normal;", code
-    )
+    assert re.search(r"layout\(location = 1\) in vec3 normal;", code)
+    assert re.search(r"layout\(location = 6\) in vec2 uv\[2\];", code)
+    assert re.search(r"\w+\.inner\.normal = normal;", code)
 
 
 def test_an_array_of_vertex_input_structures_takes_consecutive_semantics(tmp_path):
@@ -205,3 +203,22 @@ def test_out_parameters_next_to_a_returned_structure(tmp_path, backend):
     code = translate(tmp_path, source, backend, "frag")
     if backend in {"metal", "wgsl"}:
         assert re.search(r"struct main_outputs \{[^}]*a[^}]*b[^}]*mask", code)
+
+
+@pytest.mark.parametrize("backend", ["metal", "vulkan", "wgsl"])
+def test_an_array_of_input_structures_has_a_place_per_field(tmp_path, backend):
+    source = NESTED.replace("Inner more[2]", "Small more[2]").replace(
+        "struct Input", "struct Small { float4 tint : COLOR; };\nstruct Input"
+    )
+    source = source.replace("input.more[1].normal", "input.more[0].tint.xyz")
+    source = source.replace("input.more[1].uv[0].xyxy", "input.more[1].tint")
+    if backend == "wgsl":
+        # WGSL takes no arrays between stages, which NESTED has in ``uv``.
+        source = source.replace("float2 uv[2]", "float2 uv")
+    code = translate(tmp_path, source, backend)
+    if backend == "vulkan":
+        places = re.findall(r"OpDecorate %\w+ Location (\d+)", code)
+        assert len(places) == len(set(places)) == 5
+    else:
+        assert re.search(r"tint: vec4<f32>|float4 \w*tint", code)
+        assert "more_0_tint" in code and "more_1_tint" in code

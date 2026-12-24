@@ -228,17 +228,11 @@ class FunctionStatementMixin:
         return flattened_params, member_aliases
 
     def has_stage_struct_output_parameter(self, params):
-        """Whether an output is a structure whose members become parameters.
+        """Whether an entry point writes a structure parameter that can become one parameter per member.
 
-        An only output that nests structures stays whole: the targets that need its fields split it themselves.
+        A structure that contains another one stays: its members have no semantic to take along.
         """
-        written = [
-            param
-            for param in params or []
-            if {str(item).lower() for item in param.qualifiers or []} & {"out", "inout"}
-        ]
-        if len(written) == 1 and self.nests_structures(written[0]):
-            return False
+        found = False
         for param in params or []:
             type_name = self.raw_type_base(getattr(param, "vtype", None))
             if type_name not in self.structs_by_name:
@@ -247,22 +241,14 @@ class FunctionStatementMixin:
                 str(qualifier).lower()
                 for qualifier in getattr(param, "qualifiers", []) or []
             }
-            if qualifiers & {"out", "inout"}:
-                return True
-        return False
-
-    def nests_structures(self, param):
-        """Whether ``param`` is an ``out`` structure with a structure among its members."""
-        struct = self.structs_by_name.get(self.raw_type_base(param.vtype))
-        return (
-            struct is not None
-            and "inout" not in {str(item).lower() for item in param.qualifiers}
-            and any(
+            if any(
                 self.raw_type_base(getattr(member, "vtype", None))
                 in self.structs_by_name
-                for member in struct.members or []
-            )
-        )
+                for member in self.structs_by_name[type_name].members or []
+            ):
+                return False
+            found = found or bool(qualifiers & {"out", "inout"})
+        return found
 
     def unique_flattened_stage_parameter_name(
         self, param_name, member_name, used_names

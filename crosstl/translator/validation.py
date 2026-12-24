@@ -1580,41 +1580,15 @@ def _stage_interface_entries(shader, stage, stage_name, direction):
     return [entry for entry in entries if entry["keys"]]
 
 
-def _interface_members(struct, struct_map, outer=()):
-    """The members of an interface structure, with those of a nested structure in its place.
-
-    A member with a semantic or location of its own stays one entry, and so does an array of structures.
-    """
-    members = []
-    for member in getattr(struct, "members", []) or []:
-        type_node = getattr(member, "member_type", None)
-        nested = (
-            None
-            if hasattr(type_node, "element_type")
-            else _resolve_stage_interface_struct(type_node, struct_map)
-        )
-        if nested is None or nested.name in outer or _stage_interface_keys(member):
-            members.append(member)
-        else:
-            members.extend(
-                _interface_members(nested, struct_map, (*outer, struct.name))
-            )
-    return members
-
-
 def _function_return_stage_interface_entries(function, struct_map, stage_name):
     return_type = getattr(function, "return_type", None)
     return_struct = _resolve_stage_interface_struct(return_type, struct_map)
     if return_struct is not None:
-        return [
-            _stage_interface_entry(
-                member,
-                getattr(member, "member_type", None),
-                f"{stage_name} stage return member "
-                f"'{return_struct.name}.{getattr(member, 'name', '<anonymous>')}'",
-            )
-            for member in _interface_members(return_struct, struct_map)
-        ]
+        return _struct_stage_interface_entries(
+            return_struct,
+            struct_map,
+            f"{stage_name} stage return member '{return_struct.name}",
+        )
 
     return [
         _stage_interface_entry(
@@ -1624,6 +1598,29 @@ def _function_return_stage_interface_entries(function, struct_map, stage_name):
             f"'{getattr(function, 'name', '<anonymous>')}'",
         )
     ]
+
+
+def _struct_stage_interface_entries(struct, struct_map, context, enclosing=()):
+    """The entries of ``struct``'s members, those of a member that is a structure without a semantic included."""
+    entries = []
+    for member in getattr(struct, "members", []) or []:
+        name = f"{context}.{getattr(member, 'name', '<anonymous>')}"
+        member_type = getattr(member, "member_type", None)
+        inner = _resolve_stage_interface_struct(member_type, struct_map)
+        if (
+            inner is None
+            or inner.name in enclosing
+            or inner is struct
+            or _stage_interface_keys(member)
+        ):
+            entries.append(_stage_interface_entry(member, member_type, f"{name}'"))
+        else:
+            entries.extend(
+                _struct_stage_interface_entries(
+                    inner, struct_map, name, (*enclosing, struct.name)
+                )
+            )
+    return entries
 
 
 _GEOMETRY_STREAM_TYPES = frozenset({"PointStream", "LineStream", "TriangleStream"})
@@ -1649,13 +1646,11 @@ def _stream_parameter_stage_interface_entries(function, struct_map, stage_name):
             if element_struct is None:
                 continue
             entries.extend(
-                _stage_interface_entry(
-                    member,
-                    getattr(member, "member_type", None),
-                    f"{stage_name} stage stream vertex member "
-                    f"'{element_struct.name}.{getattr(member, 'name', '<anonymous>')}'",
+                _struct_stage_interface_entries(
+                    element_struct,
+                    struct_map,
+                    f"{stage_name} stage stream vertex member '{element_struct.name}",
                 )
-                for member in _interface_members(element_struct, struct_map)
             )
     return entries
 
@@ -1693,14 +1688,12 @@ def _function_parameter_stage_interface_entries(
         parameter_struct = _resolve_stage_interface_struct(parameter_type, struct_map)
         if parameter_struct is not None:
             entries.extend(
-                _stage_interface_entry(
-                    member,
-                    getattr(member, "member_type", None),
+                _struct_stage_interface_entries(
+                    parameter_struct,
+                    struct_map,
                     f"{stage_name} stage parameter "
-                    f"'{getattr(parameter, 'name', '<anonymous>')}."
-                    f"{getattr(member, 'name', '<anonymous>')}'",
+                    f"'{getattr(parameter, 'name', '<anonymous>')}",
                 )
-                for member in _interface_members(parameter_struct, struct_map)
             )
         else:
             entries.append(

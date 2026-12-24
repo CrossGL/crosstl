@@ -180,18 +180,27 @@ def test_hlsl_keeps_the_sv_position_input_element(tmp_path, source):
         assert "float4 VSMain(float4 p : SV_POSITION," in flat, flat
 
 
-@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])
-def test_structure_that_is_also_an_output_reads_the_attribute(tmp_path, backend):
-    # The input is a vertex attribute and the output the position built-in, so the input takes a copy of V.
+def test_structure_that_is_also_an_output_is_declared_for_each_role(tmp_path):
+    glsl = _flat(_translate(tmp_path, SHARED_STRUCT, "opengl"))
+    assert "layout(location = 0) in vec4 pos;" in glsl
+    assert "gl_Position = i_copy.pos;" in glsl
+
+    metal = _flat(_translate(tmp_path, SHARED_STRUCT, "metal"))
+    assert "float4 pos [[attribute(0)]];" in metal
+    assert "float4 pos [[position]];" in metal
+
+
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [
+        ("wgsl", ["@builtin(position) pos: vec4<f32>", "@location(0) pos: vec4<f32>"]),
+        ("vulkan", ["BuiltIn Position", "Location 0"]),
+        ("slang", ["float4 pos : SV_Position;", "float4 pos : Position;"]),
+    ],
+)
+def test_its_position_is_an_attribute_and_a_built_in(tmp_path, backend, expected):
     flat = _flat(_translate(tmp_path, SHARED_STRUCT, backend))
-    expected = {
-        "opengl": ["layout(location = 0) in vec4 pos;", "gl_Position = pos;"],
-        "metal": ["float4 pos [[position]];", "float4 pos [[attribute(0)]];"],
-        "wgsl": ["@builtin(position) pos: vec4<f32>", "@location(0) pos: vec4<f32>"],
-        "vulkan": ["BuiltIn Position", "Location 0"],
-        "slang": ["float4 pos : SV_Position;", "float4 pos : Position;"],
-    }
-    for text in expected[backend]:
+    for text in expected:
         assert text in flat, flat
 
 

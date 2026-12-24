@@ -131,7 +131,7 @@ def test_metal_fragment_inputs_are_varyings(tmp_path, name):
 @pytest.mark.parametrize("name", SOURCES)
 def test_hlsl_keeps_the_source_structures(tmp_path, name):
     code = translate(tmp_path, SOURCES[name], "directx")
-    assert "_fields" not in code
+    assert "Interface" not in code
     if shutil.which("dxc") is None:
         pytest.skip("dxc is not installed")
     (tmp_path / "a.hlsl").write_text(code)

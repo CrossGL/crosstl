@@ -1,17 +1,19 @@
 """Structure-typed GLSL vertex outputs and fragment inputs.
 
 The GLSL generator declared ``out Inner inner;`` before ``struct Inner``, so a shader with a structure-typed
-varying never compiled. The declarations now follow the data structures. A structure whose fields state how they link, such
-as a built-in one (Metal's nested ``[[stage_in]]`` with ``[[position]]``), becomes one variable per field.
+varying never compiled. Each innermost member is now a varying of its own, and a built-in one (Metal's nested
+``[[stage_in]]`` with ``[[position]]``) reads the built-in.
 """
 
-import re
 import shutil
 import subprocess
 
 import pytest
 
 import crosstl
+from crosstl.translator.semantics.nested_stage_interfaces import (
+    NestedStageInterfaceError,
+)
 
 NESTED = """
 shader NestedVaryings {
@@ -63,8 +65,11 @@ def _translate(tmp_path, name, source):
 def test_structure_varyings_follow_their_structure_and_link(tmp_path):
     code = _translate(tmp_path, "nested.cgl", NESTED)
 
-    assert code.index("struct Inner {") < code.index("out Inner inner;")
-    assert code.index("struct Inner {") < code.index("in Inner inner;")
+    for name in ("vec3 a", "float b", "vec2 uv"):
+        assert f"out {name};" in code
+        assert f"in {name};" in code
+    assert "a = o.inner.a;" in code
+    assert "input_.inner.a = a;" in code
 
     glslang = shutil.which("glslangValidator")
     if glslang is None:
@@ -83,32 +88,18 @@ def test_structure_varyings_follow_their_structure_and_link(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_structure_varying_with_a_builtin_field_is_split_into_its_fields(tmp_path):
+def test_structure_varying_with_a_builtin_field_reads_the_builtin(tmp_path):
     code = _translate(tmp_path, "nested.metal", METAL)
-    assert ".v.position = gl_FragCoord;" in code
-    assert re.search(r"in vec3 \w*normal;", code)
-    assert re.search(r"in vec3 \w*color;", code)
-    assert " in VOut" not in code
-    _compile(tmp_path, code, "frag")
 
+    assert "in_.v.position = gl_FragCoord;" in code
+    assert "in_.v.normal = normal;" in code
+    assert "in_.p.color = color;" in code
+
+
+def test_structure_varying_that_repeats_a_builtin_is_refused(tmp_path):
     vertex_builtin = NESTED.replace(
         "struct Inner {\n        vec3 a;",
         "struct Inner {\n        vec4 clip @gl_Position;\n        vec3 a;",
-    ).replace("vec4 position @gl_Position;", "float w;")
-    vertex_builtin = vertex_builtin.replace(
-        "o.position = vec4(position, 1.0);", "o.inner.clip = vec4(position, 1.0);"
     )
-    code = _translate(tmp_path, "builtin.cgl", vertex_builtin)
-    assert "gl_Position = o.inner.clip;" in code
-    _compile(tmp_path, code, "vert")
-    _compile(tmp_path, code, "frag")
-
-
-def _compile(tmp_path, code, stage):
-    glslang = shutil.which("glslangValidator")
-    if glslang is None:
-        return
-    path = tmp_path / f"split.{stage}"
-    path.write_text(code, encoding="utf-8")
-    result = subprocess.run([glslang, str(path)], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
+    with pytest.raises(NestedStageInterfaceError, match="position and inner.clip"):
+        _translate(tmp_path, "builtin.cgl", vertex_builtin)
