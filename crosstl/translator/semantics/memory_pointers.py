@@ -125,6 +125,18 @@ class _NeedsLocal(Exception):
         self.function, self.name = function, name
 
 
+# What an attempt can find that the next one has to do differently.
+_NEEDS = (_NeedsView, _OneOfSeveral, _NeedsLocal, _WordsNeeded, _NeedsGlobal)
+
+
+class _Needs(Exception):
+    """What several functions need, each found without the others."""
+
+    def __init__(self, needs):
+        super().__init__(len(needs))
+        self.needs = needs
+
+
 class Binding(NamedTuple):
     """What a call passes for a memory parameter.
 
@@ -245,9 +257,20 @@ class PointerLowering:
         for info in self.functions:
             if not info.kinds:
                 self.instance(info, {}, {})
-        # Settling an instance appends the ones it calls.
+        # Settling an instance appends the ones it calls. One that needs another attempt does not stop the others,
+        # so a program with many kernels takes as many attempts as its slowest one.
+        needs, refused = [], None
         for instance in self.instances:
-            self.settle(instance)
+            try:
+                self.settle(instance)
+            except _NEEDS as needed:
+                needs.append(needed)
+            except (_Unlowerable, _PointerFormError, _ViewError) as refusal:
+                refused = refused or refusal
+        if needs:
+            raise _Needs(needs)
+        if refused:
+            raise refused
         for info in self.functions:
             if any(instance.info is info for instance in self.instances):
                 continue
@@ -1277,6 +1300,83 @@ def _refuse_pointer_arrays(program, target):
             )
 
 
+class _Attempts:
+    """The attempts to lower the program ``work``, each with what the ones before it found missing."""
+
+    def __init__(self, work, target, source, blocks):
+        self.work, self.target = work, target
+        self.pass_buffers = target in _PASSES_BUFFERS
+        self.several = {}
+        self.blocks = blocks
+        self.viewed, self.words = {(None, name) for name in blocks}, set(blocks)
+        self.views = layout_rules(source), packs_vectors(source)
+        self.read = {}
+
+    def lowering(self):
+        return PointerLowering(
+            self.work,
+            self.target,
+            self.pass_buffers,
+            self.viewed,
+            self.words,
+            self.views,
+            self.blocks,
+            self.several,
+            self.read,
+        )
+
+    def _forget(self, function):
+        """Drop what was read of ``function``, whose body changes."""
+        for key in [key for key in self.read if key[0] == id(function)]:
+            del self.read[key]
+
+    def meet(self, lowering, needs) -> bool:
+        """Do what the attempt ``lowering`` found missing; whether another attempt can go further."""
+        found = {}
+        for needed in needs:
+            if isinstance(needed, _NeedsView):
+                found["view", needed.key] = needed
+            elif isinstance(needed, _OneOfSeveral):
+                # Two instances of a function may point one variable into different memories.
+                members = self.several.get(needed.key, set())
+                self.several[needed.key] = {*members, *needed.members}
+            elif isinstance(needed, _NeedsLocal):
+                found["local", id(needed.function), needed.name] = needed
+            elif isinstance(needed, _WordsNeeded):
+                found["words", needed.root] = needed
+            elif needed.info.entry:
+                # Declaring one resource of an entry point globally declares the others.
+                found["global", id(needed.info.function)] = needed
+            else:
+                found["global", None] = needed
+        return all(self._meet(lowering, needed) for needed in found.values())
+
+    def _meet(self, lowering, needed) -> bool:
+        if isinstance(needed, _NeedsView):
+            known = needed.key in self.viewed
+            self.viewed.add(needed.key)
+            return not known
+        if isinstance(needed, _WordsNeeded):
+            known = needed.root in self.words
+            self.words.add(needed.root)
+            return not known
+        if isinstance(needed, _NeedsLocal):
+            function = needed.function
+            parameter = next(p for p in function.parameters if p.name == needed.name)
+            if not isinstance(parameter.param_type, A.PointerType):
+                return False
+            pointer = copy.deepcopy(parameter.param_type)
+            _move_local(self.work, function, needed.name, pointer)
+            self._forget(function)
+            return True
+        if needed.info.entry:
+            _declare_globally(lowering, needed.info, needed.name)
+            self.read.clear()
+            return True
+        passed, self.pass_buffers = self.pass_buffers, False
+        return passed
+
+
 def lowered_program(work, target, source, blocks=frozenset()):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``.
 
@@ -1286,50 +1386,21 @@ def lowered_program(work, target, source, blocks=frozenset()):
     _point_references(work)
     _open_unions(work)
     _point_moved_buffers(work)
-    pass_buffers = target in _PASSES_BUFFERS
-    several = {}
-    viewed, words = {(None, name) for name in blocks}, set(blocks)
-    views = layout_rules(source), packs_vectors(source)
-    read = {}
+    attempts = _Attempts(work, target, source, blocks)
     while True:
-        lowering = PointerLowering(
-            work, target, pass_buffers, viewed, words, views, blocks, several, read
-        )
+        lowering = attempts.lowering()
         try:
-            lowering.build()
-            _write(lowering)
-            _declare_words(lowering)
-            drop_unused_unions(work)
-            return work
-        except _NeedsView as needed:
-            if needed.key in viewed:
-                return None
-            viewed.add(needed.key)
-        except _OneOfSeveral as needed:
-            several[needed.key] = needed.members
-        except _NeedsLocal as needed:
-            parameter = next(
-                p for p in needed.function.parameters if p.name == needed.name
-            )
-            if not isinstance(parameter.param_type, A.PointerType):
-                return None
-            pointer = copy.deepcopy(parameter.param_type)
-            _move_local(work, needed.function, needed.name, pointer)
-            read.clear()
-        except _WordsNeeded as needed:
-            if needed.root in words:
-                return None
-            words.add(needed.root)
-        except _NeedsGlobal as needed:
             try:
-                if needed.info.entry:
-                    _declare_globally(lowering, needed.info, needed.name)
-                    read.clear()
-                elif pass_buffers:
-                    pass_buffers = False
-                else:
-                    return None
-            except _Unlowerable:
+                lowering.build()
+                _write(lowering)
+                _declare_words(lowering)
+                drop_unused_unions(work)
+                return work
+            except _Needs as needed:
+                needs = needed.needs
+            except _NEEDS as needed:
+                needs = [needed]
+            if not attempts.meet(lowering, needs):
                 return None
         except (_Unlowerable, _PointerFormError, _ViewError):
             return None
