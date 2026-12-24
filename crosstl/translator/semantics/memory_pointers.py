@@ -117,6 +117,14 @@ class _NeedsView(Exception):
         self.key = key
 
 
+class _NeedsLocal(Exception):
+    """A function points its pointer parameter ``name`` into another memory, which a local pointer can do."""
+
+    def __init__(self, function, name):
+        super().__init__(name)
+        self.function, self.name = function, name
+
+
 class Binding(NamedTuple):
     """What a call passes for a memory parameter.
 
@@ -349,7 +357,7 @@ class PointerLowering:
             instance.places[name] = self._with_slots(instance, name, place)
         elif not known.same_memory(place):
             if name in instance.bindings:
-                raise _Unlowerable(name)
+                raise _NeedsLocal(instance.info.function, name)
             self._point_at_several(instance, name, [*_members(known), *_members(place)])
 
     def _point_at_several(self, instance, name, members):
@@ -386,7 +394,7 @@ class PointerLowering:
         if place.space == "entry":
             raise _NeedsGlobal(instance.info, place.root)
         if not place.viewed:
-            raise _NeedsView(self._memory_key(instance, place))
+            raise self._needs_view(instance, place)
         if len(place.path) != 3:
             place = self._view_from(place, place.type)
         members = tuple(sorted(members, key=lambda name: (name is None, name)))
@@ -708,6 +716,14 @@ class PointerLowering:
         owner = None if place.space == "global" else id(instance.info.function)
         return owner, place.root
 
+    def _needs_view(self, instance, place):
+        """What an attempt has to change for ``place`` to be a view of its memory."""
+        binding = instance.bindings.get(place.root)
+        if binding is not None and binding.kind == "buffer":
+            # A buffer that a call passes is typed. A view reads the module's buffer instead.
+            return _NeedsGlobal(instance.info, place.root)
+        return _NeedsView(self._memory_key(instance, place))
+
     def _whole_view(self, place):
         """The place of a whole variable that views reach, as a view of its own element type."""
         element = place.type
@@ -736,7 +752,7 @@ class PointerLowering:
         if not place.viewed:
             if place.derived and place.space == "local":
                 raise _Unlowerable("a view of an inout parameter")
-            raise _NeedsView(self._memory_key(instance, place))
+            raise self._needs_view(instance, place)
         return self._view_from(place, pointee)
 
     def _view_from(self, place, pointee):
@@ -1194,19 +1210,23 @@ def _point_moved_buffers(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
         for parameter in _moved_buffers(program, function):
-            taken = _global_names(program) | {
-                getattr(node, "name", None) for node in function_body_nodes(function)
-            }
-            name = _unique(f"{parameter.name}_moved", taken)
-            _rename_identifiers(function.body, {parameter.name: name})
-            _index_buffer_calls(function.body, name)
             element = storage_buffer(parameter, "param_type", True).element
-            local = A.VariableNode(
-                name,
-                A.PointerType(element, address_space="device"),
-                A.IdentifierNode(parameter.name),
+            pointer = A.PointerType(element, address_space="device")
+            _index_buffer_calls(
+                function.body, _move_local(program, function, parameter.name, pointer)
             )
-            function.body.statements = [local, *function.body.statements]
+
+
+def _move_local(program, function, parameter, pointer):
+    """Let a local of type ``pointer`` move in place of the parameter named ``parameter``; returns its name."""
+    taken = _global_names(program) | {
+        getattr(node, "name", None) for node in function_body_nodes(function)
+    }
+    name = _unique(f"{parameter}_moved", taken)
+    _rename_identifiers(function.body, {parameter: name})
+    local = A.VariableNode(name, pointer, A.IdentifierNode(parameter))
+    function.body.statements = [local, *function.body.statements]
+    return name
 
 
 def _refuse_moved_views(program, target):
@@ -1287,6 +1307,15 @@ def lowered_program(work, target, source, blocks=frozenset()):
             viewed.add(needed.key)
         except _OneOfSeveral as needed:
             several[needed.key] = needed.members
+        except _NeedsLocal as needed:
+            parameter = next(
+                p for p in needed.function.parameters if p.name == needed.name
+            )
+            if not isinstance(parameter.param_type, A.PointerType):
+                return None
+            pointer = copy.deepcopy(parameter.param_type)
+            _move_local(work, needed.function, needed.name, pointer)
+            read.clear()
         except _WordsNeeded as needed:
             if needed.root in words:
                 return None

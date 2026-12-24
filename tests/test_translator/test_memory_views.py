@@ -443,6 +443,29 @@ def test_elements_of_an_array_of_pointers_move_between_buffers(tmp_path, target)
     assert written[2] == [11, 13, 12, 14, 23, 24, 24, 25]
 
 
+MOVED_PARAMETERS = """#include <metal_stdlib>
+using namespace metal;
+void sum(device const char* a, device const char* b, device const char* c, device uint* out) {
+    for (int step = 0; step < 3; ++step) {
+        if (step == 2) { a = c + 4; b = a + 4; }
+        out[step] = ((device const uint*)a)[step] + ((device const uint*)b)[0];
+        a += 4;
+    }
+}
+kernel void k(device const char* a [[buffer(0)]], device const char* b [[buffer(1)]],
+              device const char* c [[buffer(2)]], device uint* out [[buffer(3)]]) {
+    sum(a, b, c, out);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_function_points_its_parameters_into_another_buffer(tmp_path, target):
+    buffers = [list(range(1, 9)), [100, 200], list(range(1000, 1008)), [0] * 3]
+    written = _results(tmp_path, target, MOVED_PARAMETERS, ".metal", buffers)
+    assert written[3] == [1 + 100, 3 + 100, 1003 + 1002]
+
+
 POINTER_CHOICES = """#include <metal_stdlib>
 using namespace metal;
 float at(device const float* p, int i) { return p[i]; }

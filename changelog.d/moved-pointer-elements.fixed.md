@@ -1,1 +1,1 @@
-Elements of an array of pointers can be moved with `+=`, `-=`, `++` and `--`, and pointed at another buffer, in SPIR-V, WGSL and Slang output.
+Elements of an array of pointers can be moved with `+=`, `-=`, `++` and `--`, and pointed at another buffer, in SPIR-V, WGSL and Slang output. A function can point its pointer parameters into another buffer.
