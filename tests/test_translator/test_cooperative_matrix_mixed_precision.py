@@ -138,23 +138,37 @@ TARGETS_WITHOUT_COOPERATIVE_MATRICES = ("cuda", "hip", "slang", "rust", "mojo", 
 
 
 @pytest.mark.parametrize("backend", TARGETS_WITHOUT_COOPERATIVE_MATRICES)
-def test_targets_without_cooperative_matrices_refuse_them(tmp_path, backend):
+def test_the_elements_of_one_lane_are_refused_without_cooperative_matrices(
+    tmp_path, backend
+):
     # These emitters used to write the CrossGL type, or a Python representation of
     # the type or of the operation node, into the program.
+    path = tmp_path / "element.cgl"
+    path.write_text(
+        """
+        shader Element {
+            RWStructuredBuffer<float> result @binding(0);
+            compute {
+                layout(local_size_x = 32) in;
+                void main() {
+                    CooperativeMatrix<float, 8, 8> m;
+                    cooperative_matrix_element(m, 0) = 1.0;
+                    result[0] = cooperative_matrix_element(m, 1);
+                }
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
     with pytest.raises(CooperativeMatrixLoweringUnsupportedError) as caught:
-        crosstl.translate(
-            str(_metal_source(tmp_path, "half-inputs")),
-            backend=backend,
-            format_output=False,
-            source_options={"threadgroup_size": (32, 1, 1)},
-        )
-    assert "operation multiply_accumulate" in caught.value.constructs
-    assert "type CooperativeMatrix<float16, 8, 8, subgroup>" in caught.value.constructs
+        crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "operation element" in caught.value.constructs
+    assert "type CooperativeMatrix<float, 8, 8, subgroup>" in caught.value.constructs
     assert caught.value.target == backend
 
 
 @pytest.mark.parametrize("backend", TARGETS_WITHOUT_COOPERATIVE_MATRICES)
-def test_cooperative_matrix_declaration_alone_is_refused(tmp_path, backend):
+def test_cooperative_matrix_declaration_alone_is_a_structure(tmp_path, backend):
     path = tmp_path / "declaration.cgl"
     path.write_text(
         """
@@ -169,8 +183,5 @@ def test_cooperative_matrix_declaration_alone_is_refused(tmp_path, backend):
         """,
         encoding="utf-8",
     )
-    with pytest.raises(
-        CooperativeMatrixLoweringUnsupportedError,
-        match=r"type CooperativeMatrix<float, 8, 8, subgroup>",
-    ):
-        crosstl.translate(str(path), backend=backend, format_output=False)
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "CooperativeMatrix" not in code

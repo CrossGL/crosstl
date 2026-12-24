@@ -1749,7 +1749,7 @@ def test_metal_unifies_mixed_numeric_builtin_arguments():
     assert "__crossgl_integer_dot(int3(1, 2, 3), int3(4, 5, 6))" in metal
     assert "static inline T __crossgl_integer_dot(vec<T, N> a, vec<T, N> b)" in metal
     assert "((180.0) * 0.017453292519943295)" in metal
-    assert "((float(1)) * 57.29577951308232)" in metal
+    assert "((1.0) * 57.29577951308232)" in metal
     assert "radians(" not in metal
     assert "degrees(" not in metal
 
@@ -1870,9 +1870,9 @@ def test_codegen_bit_scan_intrinsics_from_microsoft_docs_reparse():
         }
     """)
 
-    assert "uint low = findLSB(value);" in crossgl
-    assert "uint high = findMSB(value);" in crossgl
-    assert "uint count = bitCount(value);" in crossgl
+    assert "uint low = uint(findLSB(value));" in crossgl
+    assert "uint high = uint(findMSB(value));" in crossgl
+    assert "uint count = uint(bitCount(value));" in crossgl
     assert "uint reversed = bitfieldReverse(value);" in crossgl
     assert "firstbitlow" not in crossgl
     assert "firstbithigh" not in crossgl

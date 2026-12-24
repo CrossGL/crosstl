@@ -1,0 +1,1 @@
+WebGL and GLSL ES output accept a shader that declares textures, images or storage buffers the target lacks and does not use them, as shader files that share one resource list do. They are left out of the output.

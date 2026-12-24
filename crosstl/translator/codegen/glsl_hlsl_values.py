@@ -12,6 +12,7 @@ import re
 
 from ..ast import FunctionCallNode
 from .array_utils import split_array_type_suffix
+from .builtin_result_types import GLSL_FAMILY, builtin_call_result_type
 from .float_remainder_assignment import float_remainder_assignment
 from .glsl_half_conversions import glsl_half_conversion_call
 from .glsl_packed_bytes import glsl_infinity_call, packed_byte_result_type
@@ -365,6 +366,15 @@ class GLSLHlslValueMixin:
         return common, width, operands
 
     def glsl_unified_builtin_result_type(self, func_name, args):
+        if func_name in {"and", "or"}:
+            return builtin_call_result_type(
+                func_name,
+                [
+                    self.type_name_string(self.glsl_source_expression_type(arg))
+                    for arg in args
+                ],
+                GLSL_FAMILY,
+            )
         packed_type = packed_byte_result_type(self, func_name)
         if packed_type is not None:
             return packed_type
