@@ -12,6 +12,7 @@ from typing import (
 )
 
 from ..pattern_cache import pattern as _cached_pattern
+from ..qualified_alias_rules import QualifiedAliasRules
 from ..source_analysis_cache import memoized
 from ..struct_head_specifiers import (
     alignment_is_natural,
@@ -483,101 +484,26 @@ class MetalStructScopedAliasMixin:
         self,
         source: str,
         structs: List[_MetalStructDefinition],
+        rules: Optional[QualifiedAliasRules] = None,
     ) -> str:
-        aliased_structs = [struct for struct in structs if struct.type_aliases]
-        if not aliased_structs:
+        """Rewrite ``Owner::alias`` to the type it names. ``rules`` keeps the rules of ``structs`` between calls."""
+        if "::" not in source:
+            # Every rule below rewrites ``Owner::alias``.
             return source
-
-        structs_by_name = {struct.name: struct for struct in structs}
-        owner_name_counts: Dict[str, int] = {}
-        for struct in structs:
-            owner_name_counts[struct.name] = owner_name_counts.get(struct.name, 0) + 1
-
-        def type_pattern(type_text: str) -> str:
-            parts = re.split(r"(\s+|::|[<>,*&])", type_text)
-            return "".join(
-                (
-                    r"\s*"
-                    if not part or part.isspace()
-                    else (
-                        rf"\s*{re.escape(part)}\s*"
-                        if part in {"::", "<", ">", ",", "*", "&"}
-                        else re.escape(part)
-                    )
-                )
-                for part in parts
-            )
-
-        # Every rule rewrites ``Owner::alias``, so a rule can match only text that spells its alias. Rules are built
-        # in a fixed order as their aliases appear in the text; each owner's patterns and each alias's target are
-        # resolved at most once per call.
-        candidates: List[Tuple[_MetalStructDefinition, str]] = [
-            (struct, alias)
-            for struct in aliased_structs
-            for alias in struct.type_aliases
-            if alias not in struct.type_alias_templates
-        ]
-        if not candidates:
+        if rules is None:
+            rules = QualifiedAliasRules(self, structs)
+        if not rules.candidates:
             return source
-        owners_by_struct: Dict[int, List[str]] = {}
-        targets: Dict[int, Optional[str]] = {}
-
-        def owner_patterns_of(struct: _MetalStructDefinition) -> List[str]:
-            owners = owners_by_struct.get(id(struct))
-            if owners is not None:
-                return owners
-            owner_patterns = (
-                {type_pattern(struct.qualified_name)}
-                if struct.qualified_name
-                else set()
-            )
-            if owner_name_counts[struct.name] == 1:
-                owner_patterns.add(type_pattern(struct.name))
-            specialization = self._materialized_struct_specializations.get(struct.name)
-            if specialization is not None:
-                source_name, source_arguments = specialization
-                owner_patterns.add(
-                    type_pattern(f"{source_name}<{', '.join(source_arguments)}>")
-                )
-            owners = owners_by_struct[id(struct)] = sorted(owner_patterns)
-            return owners
-
-        def rules_for(text: str) -> List[Tuple[re.Pattern[str], str]]:
-            rules: List[Tuple[re.Pattern[str], str]] = []
-            for index, (struct, alias) in enumerate(candidates):
-                if alias not in text:
-                    continue
-                if index not in targets:
-                    targets[index] = self._canonicalize_struct_scoped_type(
-                        alias,
-                        struct,
-                        structs_by_name,
-                    )
-                target = targets[index]
-                if not target or target == alias:
-                    continue
-                for owner_pattern in owner_patterns_of(struct):
-                    rules.append(
-                        (
-                            _cached_pattern(
-                                rf"(?<![A-Za-z0-9_:])(?:typename\s+)?"
-                                rf"(?:::)?{owner_pattern}\s*::\s*"
-                                rf"{re.escape(alias)}\b"
-                            ),
-                            target,
-                        )
-                    )
-            return rules
 
         rewritten = source
         # A struct has at most three owner spellings, so this bounds the rule count.
-        for _ in range(3 * len(candidates) + 1):
-            rules = rules_for(rewritten)
-            if not rules:
+        for _ in range(3 * len(rules.candidates) + 1):
+            matching = rules.matching(rewritten)
+            if not matching:
                 break
             ignored_spans = self._find_comment_and_literal_spans(rewritten)
             replacements: List[Tuple[int, int, str]] = []
-            for pattern, target in rules:
+            for pattern, target in matching:
                 for match in pattern.finditer(rewritten):
                     if self._containing_span(match.start(), ignored_spans) is not None:
                         continue

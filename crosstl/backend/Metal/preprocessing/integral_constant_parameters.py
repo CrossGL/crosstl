@@ -10,6 +10,7 @@ from typing import (
     Tuple,
 )
 
+from ..identifier_scan import named_identifiers
 from ..integral_constant_locals import (
     is_integral_constant_operand,
     resolve_const_for_loop_bound_constants,
@@ -20,6 +21,9 @@ from .support import (
     _MetalStructDefinition,
     _MetalStructMethod,
 )
+
+# Where the scan for the end of ``const_for_loop<...>`` can act: a literal, a comment, a bracket or ``>``.
+_TEMPLATE_ARGUMENT_STOP_RE = re.compile(r"[\"'/()\[\]{}>]")
 
 
 class MetalIntegralConstantParameterMixin:
@@ -422,53 +426,27 @@ class MetalIntegralConstantParameterMixin:
         if depth == 0:
             source = resolve_const_for_loop_bound_constants(self, source)
         result: List[str] = []
-        i = 0
-        while i < len(source):
-            if source[i] in "\"'":
-                literal, consumed = self._read_string(source, i)
-                result.append(literal)
-                i += consumed
+        copied = 0
+        for match in named_identifiers(source, ("const_for_loop",)):
+            start, name_end = match.span()
+            if start < copied:
                 continue
-            if source.startswith("//", i):
-                end = source.find("\n", i)
-                if end == -1:
-                    result.append(source[i:])
-                    break
-                result.append(source[i:end])
-                i = end
+            lowered = None
+            if not self._const_for_loop_is_qualified_call(source, start):
+                lowered = self._concrete_const_for_loop_replacement(
+                    source, start, name_end, depth=depth
+                )
+            if lowered is not None:
+                end, replacement = lowered
+                result += (source[copied:start], replacement)
+                copied = end
                 continue
-            if source.startswith("/*", i):
-                end = source.find("*/", i + 2)
-                if end == -1:
-                    result.append(source[i:])
-                    break
-                result.append(source[i : end + 2])
-                i = end + 2
-                continue
-            if source[i].isalpha() or source[i] == "_":
-                identifier, consumed = self._read_identifier(source, i)
-                identifier_end = i + consumed
-                if identifier == "const_for_loop":
-                    lowered = None
-                    if not self._const_for_loop_is_qualified_call(source, i):
-                        lowered = self._concrete_const_for_loop_replacement(
-                            source, i, identifier_end, depth=depth
-                        )
-                    if lowered is not None:
-                        end, replacement = lowered
-                        result.append(replacement)
-                        i = end
-                        continue
-                    call_end = self._const_for_loop_call_end(source, identifier_end)
-                    if call_end is not None:
-                        result.append(source[i:call_end])
-                        i = call_end
-                        continue
-                result.append(identifier)
-                i = identifier_end
-                continue
-            result.append(source[i])
-            i += 1
+            call_end = self._const_for_loop_call_end(source, name_end)
+            if call_end is not None:
+                # The callback of a call that stays is left as it is.
+                result.append(source[copied:call_end])
+                copied = call_end
+        result.append(source[copied:])
         return "".join(result)
 
     def _const_for_loop_is_qualified_call(self, source: str, name_start: int) -> bool:
@@ -567,7 +545,8 @@ class MetalIntegralConstantParameterMixin:
                         break
                     if callback_start < len(source) and source[callback_start] == "[":
                         return i
-            i += 1
+            following = _TEMPLATE_ARGUMENT_STOP_RE.search(source, i + 1)
+            i = len(source) if following is None else following.start()
         return None
 
     def _concrete_const_for_loop_replacement(
