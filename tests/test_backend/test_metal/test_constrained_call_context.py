@@ -29,9 +29,9 @@ def _materialize_counting_contexts(monkeypatch):
     builds = []
     original = MetalPreprocessor._reachability_type_context
 
-    def counting(self, code, excluded_spans, structs):
+    def counting(self, code, excluded_spans, structs, *template_structs):
         builds.append(len(code))
-        return original(self, code, excluded_spans, structs)
+        return original(self, code, excluded_spans, structs, *template_structs)
 
     monkeypatch.setattr(MetalPreprocessor, "_reachability_type_context", counting)
     output = (

@@ -21,6 +21,7 @@ from typing import (
 from ..member_address_types import merge_receiver_variable_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
+from ..template_struct_receivers import add_template_struct_receivers
 from .support import (
     CONTAINING_SPAN_CACHE_LIMIT,
     SCAN_STOP_RE,
@@ -34,6 +35,7 @@ from .support import (
     _MetalReceiverContract,
     _MetalStructDefinition,
     _MetalStructMethod,
+    _MetalTemplateStruct,
 )
 
 
@@ -109,6 +111,7 @@ class MetalFunctionDefinitionMixin:
         code: str,
         excluded_spans: List[Tuple[int, int]],
         structs: Sequence[_MetalStructDefinition],
+        template_structs: Optional[Sequence[_MetalTemplateStruct]] = None,
     ) -> _MetalReachabilityTypeContext:
         structs_by_name = {struct.name: struct for struct in structs}
         struct_names = set(structs_by_name)
@@ -141,6 +144,15 @@ class MetalFunctionDefinitionMixin:
             existing = receiver_variable_types.setdefault(name, [])
             existing.extend(entry for entry in entries if entry not in existing)
             existing.sort(key=lambda item: item[0])
+        if template_structs:
+            add_template_struct_receivers(
+                self,
+                code,
+                scan_skip_spans,
+                template_structs,
+                receiver_variable_types,
+                structs_by_name,
+            )
 
         buffer_element_types = self._collect_buffer_element_types(
             code,

@@ -271,6 +271,9 @@ OTHER_NAMES = {
     # The probe passes memory_barrier subgroup scope and acquire-release semantics on uniform memory
     # (features/rust.py), the OpMemoryBarrier that GL_KHR_shader_subgroup's subgroupMemoryBarrierBuffer is.
     "memory_barrier": "subgroupMemoryBarrierBuffer",
+    # The probe passes control_barrier subgroup execution and memory scopes and no memory semantics, the
+    # OpControlBarrier that CrossGL's subgroupExecutionBarrier is.
+    "control_barrier": "subgroupExecutionBarrier",
     # OpKill, and the ray tracing and mesh shading instructions GL_EXT_ray_tracing and GL_EXT_mesh_shader name.
     "kill": "discard",
     "report_intersection": "reportIntersectionEXT",
@@ -293,6 +296,11 @@ OTHER_NAMES = {
     # spirv-std passes the new value before the comparator; CrossGL's atomicCompSwap, like GLSL's, takes the
     # comparator first. Both return the original value.
     "atomic_compare_exchange": "atomicCompSwap({0}, {2}, {1})",
+    # OpAtomicIIncrement, OpAtomicIDecrement and OpAtomicISub, which return the original value as OpAtomicIAdd
+    # does, add 1, -1 and the negated value; the probe's location is a uint, where -1 is 0xFFFFFFFF.
+    "atomic_i_increment": "atomicAdd({0}, 1u)",
+    "atomic_i_decrement": "atomicAdd({0}, 4294967295u)",
+    "atomic_i_sub": "atomicAdd({0}, -{1})",
     # glam's x.smoothstep(edge0, edge1) interpolates its receiver (glam 0.34, src/f32/vec3.rs); CrossGL's
     # smoothstep, like GLSL's, takes the edges first.
     "Vec3::smoothstep": "smoothstep({1}, {2}, {0})",

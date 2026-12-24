@@ -21,6 +21,7 @@ from .call_result_types import CallResultScope, infer_call_result_type
 from .class_argument_precedence import class_identity_template_outranks
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constrained_call_carriers import constrained_call_carriers
+from .constrained_call_references import constrained_call_references
 from .constrained_template_retention import (
     DeferredConstrainedCall as _DeferredConstrainedCall,
 )
@@ -59,7 +60,7 @@ from .pending_receiver_structs import (
     final_member_lowering,
     reset_deferred_receiver_structs,
 )
-from .pointer_conversions import pointer_conversion_type
+from .pointer_conversions import explicit_conversion_type
 from .preprocessing.access_type_inference import MetalAccessTypeInferenceMixin
 from .preprocessing.call_rewriting import MetalCallRewriteMixin
 from .preprocessing.declared_types import MetalDeclaredTypeMixin
@@ -623,7 +624,7 @@ class MetalPreprocessor(
         if not body_spans:
             return code
 
-        references = self._find_static_constexpr_calls(code, set(by_name))
+        references = constrained_call_references(self, code, set(by_name))
         calls = [
             call
             for call in references
@@ -635,7 +636,9 @@ class MetalPreprocessor(
 
         structs = self._find_concrete_struct_definitions(code)
         template_structs = self._find_template_structs(code)
-        context = self._reachability_type_context(code, template_spans, structs)
+        context = self._reachability_type_context(
+            code, template_spans, structs, template_structs
+        )
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
         # before its end; it is rebuilt only when a call in a newer body needs it.
@@ -734,7 +737,9 @@ class MetalPreprocessor(
                 continue
 
             if call.argument_open >= context_end:
-                context = self._reachability_type_context(code, template_spans, structs)
+                context = self._reachability_type_context(
+                    code, template_spans, structs, template_structs
+                )
                 context_end = len(code)
             buffer_view = self._flatten_types_at(
                 context.buffer_element_types, call.argument_open
@@ -2335,7 +2340,7 @@ class MetalPreprocessor(
         # are `device T*`, so a call or an `auto` local built from one deduces
         # template arguments like an explicitly typed pointer. Only pointer
         # targets naming exactly one Metal address space are admitted.
-        pointer_cast = pointer_conversion_type(self, expr)
+        pointer_cast = explicit_conversion_type(self, expr)
         if pointer_cast is not None:
             return pointer_cast
 
@@ -2507,7 +2512,12 @@ class MetalPreprocessor(
 
         # A call to a source function whose declarations agree on one return type.
         call_result = infer_call_result_type(
-            self, expr, self._call_result_scope, local_variable_types, structs_by_name
+            self,
+            expr,
+            self._call_result_scope,
+            local_variable_types,
+            structs_by_name,
+            infer_operand,
         )
         if call_result is not None:
             return call_result
@@ -2557,17 +2567,7 @@ class MetalPreprocessor(
         )
         if vector_member_type is not None:
             return vector_member_type
-        swizzle_type = infer_swizzle_type(
-            self,
-            expr,
-            lambda base: self._infer_argument_type(
-                base,
-                buffer_element_types,
-                local_variable_types,
-                struct_field_types,
-                structs_by_name,
-            ),
-        )
+        swizzle_type = infer_swizzle_type(self, expr, infer_operand)
         if swizzle_type is not None:
             return swizzle_type
 

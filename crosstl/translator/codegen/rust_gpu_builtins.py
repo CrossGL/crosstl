@@ -125,10 +125,20 @@ BARRIERS = {
     "groupMemoryBarrier": "spirv_std::arch::workgroup_memory_barrier()",
     "allMemoryBarrier": "spirv_std::arch::all_memory_barrier()",
     "deviceMemoryBarrier": "spirv_std::arch::device_memory_barrier()",
-    # An execution barrier that orders no memory: OpControlBarrier(Workgroup, Workgroup, None).
+    # spirv-std has no named function for these two, so they are its OpControlBarrier and OpMemoryBarrier with the
+    # operands the SPIR-V output gives them: a workgroup control barrier without memory semantics, and a device-scope
+    # acquire-release fence over image memory (GLSL 4.60 section 8.16).
     "workgroupExecutionBarrier": (
-        "spirv_std::arch::control_barrier::<{ spirv_std::memory::Scope::Workgroup as u32 }, "
-        "{ spirv_std::memory::Scope::Workgroup as u32 }, { spirv_std::memory::Semantics::NONE.bits() }>()"
+        "spirv_std::arch::control_barrier::<"
+        "{ spirv_std::memory::Scope::Workgroup as u32 }, "
+        "{ spirv_std::memory::Scope::Workgroup as u32 }, "
+        "{ spirv_std::memory::Semantics::NONE.bits() }>()"
+    ),
+    "memoryBarrierImage": (
+        "spirv_std::arch::memory_barrier::<"
+        "{ spirv_std::memory::Scope::Device as u32 }, "
+        "{ spirv_std::memory::Semantics::ACQUIRE_RELEASE.bits() "
+        "| spirv_std::memory::Semantics::IMAGE_MEMORY.bits() }>()"
     ),
 }
 
