@@ -186,6 +186,8 @@ def test_a_bitwise_atomic_on_a_float_is_refused(tmp_path):
     [
         "atomicAdd(shared_count, 1u)",
         "atomicAdd(counts[0], 1u)",
+        "atomicLoad(counts[0])",
+        "atomicLoad(shared_count)",
         "atomicCompSwap(counts[0], 1u, 2u)",
         "imageAtomicAdd(image, ivec2(0), 1u)",
     ],
