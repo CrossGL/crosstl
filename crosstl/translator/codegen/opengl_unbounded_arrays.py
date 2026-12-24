@@ -99,25 +99,22 @@ class UnboundedResourceArrays:
     def sizes(self):
         return {name: self.placeholder(name) for name in self.names}
 
-    def finish(self, codegen, ast, target_stage, code):
-        """``code`` with the length of each array."""
+    def finish(self, codegen, ast, target_stage, code, index):
+        """``code`` with the length of each array, and ``index``, the end of its ``#extension`` lines, after it."""
         if not self.names:
-            return code
+            return code, index
         vulkan_only = bool(_VULKAN_ONLY.search(code))
         for name in self.names:
             size = "" if vulkan_only else self._units(codegen, ast, target_stage, name)
             code = re.sub(rf"\b{re.escape(self.placeholder(name))}\b", size, code)
-        return _SAME_BRANCHES.sub(r"\1", code) if vulkan_only else code
-
-    def extension_line(self, code):
-        """The extension that unsized arrays outside a ``VULKAN`` branch need."""
-        if (
-            not self.names
-            or not _VULKAN_ONLY.search(code)
-            or re.search(rf"^\s*#\s*extension\s+{NONUNIFORM_EXTENSION}\b", code, re.M)
-        ):
-            return ""
-        return f"#extension {NONUNIFORM_EXTENSION} : require\n"
+        if not vulkan_only:
+            return code, index
+        code = _SAME_BRANCHES.sub(r"\1", code)
+        if re.search(rf"^\s*#\s*extension\s+{NONUNIFORM_EXTENSION}\b", code, re.M):
+            return code, index
+        # Outside a ``VULKAN`` branch, unsized arrays need the extension unconditionally.
+        extension = f"#extension {NONUNIFORM_EXTENSION} : require\n"
+        return code[:index] + extension + code[index:], index + len(extension)
 
     def _units(self, codegen, ast, target_stage, name):
         records = codegen.glsl_resource_binding_records

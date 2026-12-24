@@ -4611,17 +4611,14 @@ class GLSLCodeGen(
                 + cooperative_matrix_support
                 + code[cooperative_matrix_support_insertion_index:]
             )
-        code = self.unbounded_resource_arrays.finish(self, ast, target_stage, code)
-        extension = self.unbounded_resource_arrays.extension_line(code)
-        code = (
-            code[:cooperative_matrix_support_insertion_index]
-            + extension
-            + code[cooperative_matrix_support_insertion_index:]
-        )
-        cooperative_matrix_support_insertion_index += len(extension)
         code = self.glsl_vulkan_resources.with_prelude(
-            code,
-            cooperative_matrix_support_insertion_index,
+            *self.unbounded_resource_arrays.finish(
+                self,
+                ast,
+                target_stage,
+                code,
+                cooperative_matrix_support_insertion_index,
+            ),
             self.glsl_descriptor_binding_macro_used,
             self.glsl_spirv_location_macro_used,
         )
