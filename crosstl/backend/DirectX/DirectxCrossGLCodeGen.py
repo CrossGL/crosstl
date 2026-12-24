@@ -415,6 +415,8 @@ class HLSLToCrossGLConverter(
         self.structs_by_name = {}
         self.flattened_stage_struct_names = set()
         self.integer_constant_values = {}
+        self.enumerator_values = {}
+        self.specialization_constant_names = set()
         self.suppress_storage_image_index_lowering = False
         self.read_raw_texel_method_result = False
         self.storage_image_texel_temp_count = 0
@@ -798,6 +800,7 @@ class HLSLToCrossGLConverter(
         self.current_variable_types = {}
         self.current_resource_array_dims = {}
         self.integer_constant_values = self.collect_integer_constant_values(ast)
+        self.collect_named_constants(ast)
         self.revolution_reduction_types = set()
         self.warp_trigonometric_uses = set()
         self.reset_precise_arithmetic()
