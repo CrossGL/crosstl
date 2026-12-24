@@ -65,6 +65,7 @@ from .memory_places import (
     pointee_type,
     storage_buffer,
 )
+from .memory_pointer_arrays import index_pointer_arrays
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_views import (
     ViewWords,
@@ -1043,6 +1044,7 @@ def _lowered(work, target, source):
     separate_pointer_names(work)
     _point_references(work)
     _point_moved_buffers(work)
+    index_pointer_arrays(work)
     pass_buffers = target in _PASSES_BUFFERS
     viewed, words = set(), set()
     views = layout_rules(source), packs_vectors(source)
