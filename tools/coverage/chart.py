@@ -28,7 +28,8 @@ NAMES = {
     ir.LANGUAGE: "CrossGL IR",
 }
 
-WIDTH = 880
+# Wide enough for the longest execution text ("491 executed, 74 linked") and legend line.
+WIDTH = 940
 ROW = 24
 TOP = 58
 BAR_X = 190
@@ -36,11 +37,12 @@ BAR_WIDTH = 340
 BAR_HEIGHT = 12
 # Where a row says how many of its probes ran, past the longest count ("1333 of 1497, 24 untested").
 EXECUTION_X = 770
-# The two lines of the legend under the rows.
+# The lines of the legend under the rows.
 LEGEND = (
     "Score = supported / (supported + refused + wrong), per generated probe validated by the reference tool.",
-    "Executed compute probes also ran on the GPU or Mesa's software drivers, linked ones linked in Mesa's OpenGL; "
-    "a compile-only language has neither.",
+    "Executed compute probes also ran on a GPU, Mesa's software drivers or Direct3D 12 WARP; linked ones linked in "
+    "Mesa's OpenGL or OpenGL ES.",
+    "A compile-only language has neither.",
 )
 
 STYLE = """\
@@ -63,7 +65,7 @@ def measured(row: dict) -> int:
 def percent(row: dict) -> str:
     """The score as printed everywhere: one decimal, or ``n/a`` when nothing was measured."""
     if not row.get("offered"):
-        return "not offered"
+        return "not measured"
     return "n/a" if row["score"] is None else f"{row['score']:.1f} %"
 
 
@@ -96,7 +98,7 @@ def _bar(row: dict, y: float) -> list[str]:
         f'<rect x="{BAR_X}" y="{top:g}" width="{BAR_WIDTH}" height="{BAR_HEIGHT}" rx="2" class="track"/>'
     ]
     if not row.get("offered"):
-        return [svg_text(BAR_X, y, "not offered: " + row.get("reason", ""), "m")]
+        return [svg_text(BAR_X, y, "not measured: " + row.get("reason", ""), "m")]
     if row["score"]:
         width = round(BAR_WIDTH * row["score"] / 100, 1)
         css = "ir" if row["language"] == ir.LANGUAGE else row["direction"]
