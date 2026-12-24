@@ -151,7 +151,8 @@ __global__ void run(float* data, Item* items, int k) {
   moved += 5.0f;
   Item& item = items[0];
   item.weight = moved * 2;
-  item.count++;
+  Item&& cast = static_cast<Item&&>(item);
+  cast.count++;
   float local[3] = {1, 2, 3};
   auto& element = local[1];
   element = item.weight;

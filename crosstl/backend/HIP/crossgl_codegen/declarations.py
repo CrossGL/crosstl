@@ -10,7 +10,7 @@ from ...CUDA.array_extents import (
 )
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.local_memory_spaces import crossgl_zero_value
-from ...CUDA.local_reference_import import local_variable_type
+from ...CUDA.local_reference_import import local_variable_type, referenced_object
 from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
 from ..HipAst import (
@@ -174,13 +174,14 @@ class HipDeclarationMixin:
                 self.emit(f"var {output_name}: {var_type} = {value};")
                 return
 
-            value = self.format_variable_initializer_value(node.value)
+            bound = referenced_object(raw_type, self.resolve_type_alias, node.value)
+            value = self.format_variable_initializer_value(bound)
             if self.is_namespace_scope_constant(node):
                 self.namespace_constant_names.add(raw_name)
                 self.emit(f"const {var_type} {output_name} = {value};")
                 return
             var_type = local_variable_type(
-                raw_type, self.resolve_type_alias, var_type, node.value
+                raw_type, self.resolve_type_alias, var_type, bound
             )
             self.emit(f"var {output_name}: {var_type} = {value};")
         else:

@@ -10,10 +10,40 @@ reference, so it imports as a variable that holds the value.
 
 from __future__ import annotations
 
-from ..common_ast import ArrayAccessNode, MemberAccessNode, UnaryOpNode, VariableNode
+from ..common_ast import (
+    ArrayAccessNode,
+    CastNode,
+    MemberAccessNode,
+    UnaryOpNode,
+    VariableNode,
+)
 from .reference_parameters import reference_kind
 
-__all__ = ["local_variable_type"]
+__all__ = ["local_variable_type", "referenced_object"]
+
+
+def referenced_object(declared_type, resolve_alias, value):
+    """``value`` without the casts to a reference of its own type that a local reference may be bound through.
+
+    ``T&& r = static_cast<T&&>(x);`` binds ``r`` to ``x`` itself ([expr.static.cast]).
+    """
+    record = _referenced_type(declared_type, resolve_alias)
+    while (
+        record is not None
+        and isinstance(value, CastNode)
+        and _referenced_type(value.target_type, resolve_alias) == record
+    ):
+        value = value.expression
+    return value
+
+
+def _referenced_type(type_text, resolve_alias):
+    for text in (str(type_text), str(resolve_alias(type_text))):
+        if reference_kind(text) is not None:
+            words = text.replace("&", " ").split()
+            name = " ".join(word for word in words if word not in ("const", "struct"))
+            return str(resolve_alias(name))
+    return None
 
 
 def _names_an_object(value):
