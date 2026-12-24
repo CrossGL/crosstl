@@ -195,6 +195,9 @@ class RustExpressionMixin:
             )
             if rust_gpu_call is not None:
                 return rust_gpu_call
+            matrix_product = self.generate_componentwise_matrix_product(func_name, args)
+            if matrix_product is not None:
+                return matrix_product
             word_count = self.generate_rust_gpu_buffer_word_count(func_name, args)
             if word_count is not None:
                 return word_count
@@ -489,10 +492,17 @@ class RustExpressionMixin:
         return f"{{ {update}; {place} }}"
 
     def rust_increment_literal(self, operand_type):
-        scalar_type = self.normalize_scalar_type(operand_type)
-        if scalar_type in {"f16", "f32", "f64"}:
+        """The Rust value that ``++`` adds to an operand of ``operand_type``."""
+        scalar_type = self.normalize_scalar_type(
+            self.composite_component_type(operand_type) or operand_type
+        )
+        if scalar_type not in {"f16", "f32", "f64"}:
+            return "1"
+        matrix = self.square_matrix_type_info(operand_type)
+        if matrix is None:
             return "1.0"
-        return "1"
+        count = matrix["columns"] * matrix["rows"]
+        return f"{self.map_type(operand_type)}::from_cols_array(&[1.0; {count}])"
 
     def generate_inline_dot_call(self, func_name, args):
         if func_name != "dot" or len(args or []) != 2:
