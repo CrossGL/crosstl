@@ -15,7 +15,7 @@ shader main {
 
     // Vertex Shader
     vertex main_vs {
-        void main(vec2 pos, out vec4 builtin_pos @ gl_Position) {
+        void main(vec2 pos @ location(0), out vec4 builtin_pos @ gl_Position) {
             builtin_pos = vec4(vec3(pos, 0.0), 1.0);
         }
     }

@@ -113,7 +113,7 @@ def test_function_conversion():
     try:
         result = parse_and_generate(code)
         assert "vertex vertex_main {" in result
-        assert "vec4 main(vec3 vertex_)" in result
+        assert "vec4 main(vec3 vertex_ @ location(0))" in result
         assert "vec4(vertex_.x, vertex_.y, vertex_.z, 1.0)" in result
         assert "pos = vec4(" in result
         assert "return pos;" in result
@@ -637,7 +637,7 @@ def test_translate_api_accepts_rust_source_preserves_stage_entry(tmp_path):
 
     cgl_result = crosstl.translate(str(rust_file), backend="cgl", format_output=False)
     assert "vertex vertex_main {" in cgl_result
-    assert "vec4 main(vec3 vertex_)" in cgl_result
+    assert "vec4 main(vec3 vertex_ @ location(0))" in cgl_result
     assert "vec4(vertex_.x, vertex_.y, vertex_.z, 1.0)" in cgl_result
 
     rust_result = crosstl.translate(str(rust_file), backend="rust", format_output=False)
@@ -2606,7 +2606,10 @@ def test_rust_shader_stage_local_aliases_shadow_parameter_after_initializer(tmp_
     rust_file.write_text(code, encoding="utf-8")
 
     cgl_result = crosstl.translate(str(rust_file), backend="cgl", format_output=False)
-    assert "vec4 main(vec3 vertex_, bool condition)" in cgl_result
+    assert (
+        "vec4 main(vec3 vertex_ @ location(0), bool condition @ location(1))"
+        in cgl_result
+    )
     assert "let vertex_1 = vec4(vertex_.x, vertex_.y, vertex_.z, 1.0);" in cgl_result
     assert "let vertex_2 = vec4(0.0, 0.0, 0.0, 1.0);" in cgl_result
     assert "vec4 fragment_ = vertex_1;" in cgl_result
@@ -2653,7 +2656,7 @@ def test_fragment_shader_conversion():
     try:
         result = parse_and_generate(code)
         assert "fragment fragment_main {" in result
-        assert "vec4 main(vec2 input)" in result
+        assert "vec4 main(vec2 input @ location(0))" in result
         assert "return vec4(input.x, input.y, 0.0, 1.0);" in result
     except Exception as e:
         pytest.fail(f"Fragment shader conversion failed: {e}")
