@@ -143,6 +143,17 @@ def test_colour_inputs_keep_their_raster_order_group(tmp_path):
     )
 
 
+def test_colour_index_from_an_enumerator_expression(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    typedef enum Slots { Light = 0, First, Albedo = First, Normals, Last = Normals + 1 } Slots;
+    fragment half4 shade(half4 a [[color(Albedo)]], half4 b [[color(Last)]]) { return a + b; }
+    """
+    output = translate(tmp_path, source, "metal")
+    assert "half4 a [[color(1)]], half4 b [[color(3)]]" in output
+
+
 def test_pixel_data_type_of_a_buffer_member_keeps_its_storage(tmp_path):
     output = translate(tmp_path, BUFFER_FORMAT, "metal")
     assert "rgba8unorm<half4> color;" in output
