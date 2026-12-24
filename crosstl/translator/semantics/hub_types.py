@@ -204,7 +204,22 @@ _SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent) and frexp(x, out exponent).
-_SAME_AS_FIRST = frozenset({"ldexp", "frexp"})
+_SAME_AS_FIRST = frozenset(
+    {
+        "ldexp",
+        "frexp",
+        *(
+            f"{name}{detail}"
+            for name in ("dFdx", "dFdy", "fwidth")
+            for detail in ("", "Fine", "Coarse")
+        ),
+        *(
+            f"{name}{detail}"
+            for name in ("ddx", "ddy")
+            for detail in ("", "_fine", "_coarse")
+        ),
+    }
+)
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [

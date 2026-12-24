@@ -13,13 +13,17 @@ The generator writes the GLSL that desktop output writes, with the language rule
 The ``#version`` line starts at ``#version 300 es`` and rises per construct (:mod:`.glsl_version_requirements`).
 """
 
+import re
+
 from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
 from .glsl_refusals import OpenGLLoweringRefused
 from .glsl_target_builtins import ES_STENCIL_EXPORT, OPENGL_UNAVAILABLE_BUILTINS
+from .glsl_unused_resources import without_unused_resources
 from .hlsl_image_formats import CROSSGL_TEXEL_TYPES, texel_attribute
 from .image_access_contracts import is_glsl_storage_image_type
+from .sampler_pairs import combined_texture_type
 from .stage_refusals import StageUnsupportedError
 from .stage_utils import normalize_stage_name, requested_stage_name
 from .wgsl_storage_texel_formats import image_component_kind
@@ -33,6 +37,11 @@ _IMAGE_FORMATS = frozenset(
         *("rgba32i", "rgba16i", "rgba8i", "r32i"),
         *("rgba32ui", "rgba16ui", "rgba8ui", "r32ui"),
     }
+)
+
+# Texture and image types of desktop GLSL that ESSL 3.20 section 4.1.7 lacks.
+_MISSING_RESOURCE_TYPE = re.compile(
+    r"[iu]?(?:sampler|image)(?:1D|1DArray|2DRect)(?:Shadow)?|[iu]?image2DMS(?:Array)?"
 )
 
 
@@ -71,7 +80,18 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
     def generate_program(self, ast, target_stage=None):
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_glsl_es_stages(ast, target_stage)
+        ast = without_unused_resources(ast, self.lacks_glsl_es_type)
         return super().generate_program(ast, target_stage=target_stage)
+
+    def lacks_glsl_es_type(self, node):
+        """Whether ``node`` is a texture or an image whose type or format GLSL ES cannot declare."""
+        name = combined_texture_type(
+            self.map_type(self.resource_base_type(self.resource_node_type(node)))
+        )
+        if _MISSING_RESOURCE_TYPE.fullmatch(str(name or "")):
+            return True
+        texel = texel_attribute(node)
+        return texel is not None and len(getattr(texel, "arguments", None) or []) > 1
 
     def validate_glsl_es_stages(self, ast, target_stage):
         """Refuse a ray tracing, mesh or task stage, which GLSL ES output cannot write."""

@@ -23,6 +23,7 @@ from ..MetalParser import (
     VariableNode,
 )
 from ..portable_builtins import generate_portable_builtin_support_code
+from ..struct_packing import lower_struct_packing
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
@@ -235,6 +236,7 @@ class MetalProgramRenderingMixin:
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
         }
+        lower_struct_packing(self, ast, structs)
         self.anonymous_member_paths = {
             name: paths
             for name, struct_node in self.struct_declarations.items()
