@@ -87,6 +87,11 @@ def test_semantics_without_an_overlap_stay(tmp_path):
     assert "vec3 view @ TexCoord4;" in crossgl
 
 
+def test_metal_zeroes_every_element_of_an_array_member(tmp_path):
+    metal = translate(tmp_path, program("vertex", COUNTED), "metal")
+    assert "V{float4(0), float3(0), 0, 0, float3(0)}" in metal
+
+
 @pytest.mark.parametrize("backend", list(CHECKS))
 @pytest.mark.parametrize("structure", [COUNTED, NUMBERED], ids=["counted", "numbered"])
 @pytest.mark.parametrize("stage", list(MAIN))

@@ -5592,7 +5592,7 @@ def test_codegen_tiled_resource_status_loads_import_as_residency_queries(tmp_pat
         "crosstl_status_texel_1)), crosstl_status_texel_1);"
     ) in crossgl
     assert (
-        "vec4 ms = (status = uint(textureResidency(texelFetchOffset(msMap, pixel, sampleIndex, offset), "
+        "vec4 ms = (status = uint(textureResidency(texelFetch(msMap, ((pixel) + offset), sampleIndex), "
         "crosstl_status_texel_2)), crosstl_status_texel_2);"
     ) in crossgl
     assert "bool mapped = textureResident(int(status));" in crossgl
@@ -5689,9 +5689,9 @@ def test_codegen_sampled_texture_load_reads_a_uint_operand_as_its_offset():
     assert "texelFetchOffset(colorMap, pixel, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(layers, pixelLayer, lod, ivec2(status))" in crossgl
     assert "texelFetchOffset(volume, voxel, lod, ivec3(status))" in crossgl
-    assert "texelFetchOffset(msMap, pixel, sampleIndex, ivec2(status))" in crossgl
+    assert "texelFetch(msMap, ((pixel) + ivec2(status)), sampleIndex)" in crossgl
     assert (
-        "texelFetchOffset(msLayers, pixelLayer, sampleIndex, ivec2(status))" in crossgl
+        "texelFetch(msLayers, ((pixelLayer) + ivec3(ivec2(status), 0)), sampleIndex)" in crossgl
     )
     assert "textureResidency" not in crossgl
     assert ".Load(" not in crossgl

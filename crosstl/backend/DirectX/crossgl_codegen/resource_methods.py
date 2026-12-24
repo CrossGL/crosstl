@@ -64,7 +64,9 @@ class ResourceMethodMixin:
             member, arg_count, resource_type
         )
         if texture_descriptor:
-            descriptor = {**texture_descriptor, "sampled_type": resource_type}
+            descriptor = dict(texture_descriptor)
+            if member in _SAMPLE_OFFSET_INDEX and "Offset" in descriptor["function"]:
+                descriptor["sampled_type"] = resource_type
             uses_buffer = (
                 descriptor["buffer_function"] is not None
                 and descriptor["function"] == descriptor["buffer_function"]
