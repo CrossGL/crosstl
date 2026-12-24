@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from crosstl.translator.resource_storage import encoded_storage_dtype
 
+from . import vulkan_versions
 from .runtime_value_encoding import validate_value_encoding
 from .runtime_values import exact_types_within, flatten_values, scalars_fit
 from .runtime_verification import (
