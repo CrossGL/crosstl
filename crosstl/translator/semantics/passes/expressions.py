@@ -13,6 +13,7 @@ from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
+from ..match_statements import lower_match_statements
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..portable_math import lower_portable_math
@@ -31,6 +32,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_match_statements(program, report.target)
     return_tail_values(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)

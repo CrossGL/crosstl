@@ -1,0 +1,159 @@
+"""WGSL output of ``match`` statements and of enumerations whose variants carry data."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+
+import pytest
+
+import crosstl
+
+DECLARATIONS = """
+    enum Op { Add, Mul }
+    enum Shape { Circle(float), Rect { w: float, h: float }, Tagged(vec2, Op), Empty }
+    generic<T, E> struct Result { enum ResultType { Ok(T), Err(E) } ResultType variant; }
+    RWStructuredBuffer<float> results;
+"""
+SHADER = """shader Probe {{
+{declarations}
+{functions}
+    compute {{ layout(local_size_x = 1) in; void main() {{ {body} }} }}
+}}
+"""
+
+
+def _wgsl(tmp_path, functions="", body="", declarations=DECLARATIONS):
+    path = tmp_path / "probe.cgl"
+    path.write_text(
+        SHADER.format(declarations=declarations, functions=functions, body=body),
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    if shutil.which("naga"):
+        output = tmp_path / "probe.wgsl"
+        output.write_text(code, encoding="utf-8")
+        checked = subprocess.run(
+            ["naga", str(output)], capture_output=True, text=True, check=False
+        )
+        assert checked.returncode == 0, checked.stdout + checked.stderr + code
+    return re.sub(r"\s+", " ", code)
+
+
+def test_enumeration_with_data_is_a_structure(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        body="let s = Shape::Rect { h: 2.0, w: 3.0 }; let e = Shape::Empty; "
+        "if (s == Shape::Empty) { results[0] = 1.0; }",
+    )
+    assert (
+        "struct Shape { variant: i32, Circle_0: f32, Rect_w: f32, Rect_h: f32, "
+        "Tagged_0: vec2<f32>, Tagged_1: i32, };" in code
+    )
+    assert "Shape(Shape_Rect, f32(), 3.0, 2.0, vec2<f32>(), i32())" in code
+    assert "if ((s.variant == Shape_Empty))" in code
+
+
+def test_match_on_variants_binds_their_data(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        """
+        fn area(s: Shape) -> f32 {
+            match s {
+                Shape::Circle(r) if r > 1.0 => r * 3.0,
+                Shape::Circle(r) => r,
+                Shape::Rect { w, h } => { let q = w * h; q + 1.0 },
+                Shape::Tagged(v, Op::Mul) => v.x * v.y,
+                _ => 0.0
+            }
+        }
+        """,
+        "results[0] = area(Shape::Tagged(vec2(1.0), Op::Add));",
+    )
+    # The guard is part of the condition, so a circle it rejects reaches the next arm.
+    assert "if (((s.variant == Shape_Circle) && (s.Circle_0 > 1.0)))" in code
+    assert (
+        "else if ((s.variant == Shape_Circle)) { let r: f32 = s.Circle_0; return r; }"
+        in code
+    )
+    assert "let w: f32 = s.Rect_w; let h: f32 = s.Rect_h;" in code
+    assert "((s.variant == Shape_Tagged) && (s.Tagged_1 == Op_Mul))" in code
+
+
+def test_last_arm_of_a_match_on_every_variant_has_no_condition(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn pick(o: Op) -> f32 { match o { Op::Add => 1.0, Op::Mul => 2.0 } }",
+        "results[0] = pick(Op::Mul);",
+    )
+    assert "if ((o == Op_Add)) { return 1.0; } else { return 2.0; }" in code
+
+
+def test_match_on_numbers_as_a_value(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn f(uint a) -> f32 { return match a { 0u => 1.0, n => float(n) }; }",
+        "let k = match true { true => 1.5, false => 2.5 }; float j; "
+        "j = match 3 { 3 => k, _ => 0.0 }; results[0] = f(7u) + j;",
+    )
+    assert "else { let n: u32 = a; return f32(n); }" in code
+    assert "var k: f32;" in code and "k = 1.5;" in code
+    assert "j = k;" in code
+
+
+def test_subject_is_evaluated_once_and_kept_from_the_names_of_the_pattern(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn f(s: Shape) -> f32 { match s { Shape::Rect { w: s, h } => s - h, _ => 0.0 } } "
+        "fn g() -> Shape { return Shape::Circle(2.0); }",
+        "match g() { Shape::Circle(r) => { results[0] = r; }, _ => { results[1] = f(g()); } }",
+    )
+    assert (
+        "let s: f32 = _crosstl_match_subject_0.Rect_w; "
+        "let h: f32 = _crosstl_match_subject_0.Rect_h;" in code
+    )
+    assert code.count("= g();") == 1
+
+
+def test_generic_enumeration_takes_its_types_from_where_the_value_goes(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        """
+        fn safe(a: f32, b: f32) -> Result<f32, i32> {
+            if (b == 0.0) { return Result::Err(3); }
+            return Result::Ok(a / b);
+        }
+        generic<T> fn wrap(a: T) -> Result<T, uint> { Result::Ok(a) }
+        """,
+        "match safe(1.0, 2.0) { Result::Ok(v) => { results[0] = v; }, Result::Err(e) => { results[0] = float(e); } } "
+        "let w = wrap<vec2>(vec2(1.0)); match w { Result::Ok(v) => { results[1] = v.y; }, _ => {} }",
+    )
+    assert "return Result_f32_i32(Result_Err, f32(), 3);" in code
+    # Only the specialized function names this structure.
+    assert (
+        "struct Result_vec2_f32_u32 { variant: i32, Ok_0: vec2<f32>, Err_0: u32, };"
+        in code
+    )
+
+
+def test_value_whose_type_arguments_are_unknown_is_refused(tmp_path):
+    with pytest.raises(
+        ValueError, match="type argument E cannot be told from its use"
+    ) as refused:
+        _wgsl(tmp_path, body="let r = Result::Ok(1.0);")
+    assert refused.value.code == "project.translate.wgsl-match-unsupported"
+
+
+def test_match_inside_an_expression_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="a match inside a larger expression"):
+        _wgsl(tmp_path, body="results[0] = 1.0 + (match 3 { 3 => 1.0, _ => 0.0 });")
+
+
+def test_trait_declares_nothing(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        body="results[0] = 1.0;",
+        declarations=DECLARATIONS + "    trait Numeric { fn zero() -> Self; }\n",
+    )
+    assert "Numeric" not in code
