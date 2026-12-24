@@ -1222,7 +1222,12 @@ class MetalTemporaryFunctorMixin:
         instantiated_return = self._replace_identifiers(method.return_type, bindings)
         instantiated_return = re.sub(r"\s+", " ", instantiated_return).strip()
         instantiated_parameters = self._replace_identifiers(method.parameters, bindings)
-        instantiated_body = self._replace_identifiers(method.body, bindings)
+        # `return ret_type<T>(a, b);` with an alias template of the struct.
+        instantiated_body = self._canonicalize_struct_scoped_alias_templates(
+            self._replace_identifiers(method.body, bindings),
+            struct,
+            preserve_formatting=True,
+        )
         if self._instantiated_aliases is not None:
             expand = self._instantiated_aliases.expand
             instantiated_return = expand(instantiated_return)

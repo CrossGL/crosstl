@@ -505,3 +505,27 @@ kernel void k(device float* a [[buffer(0)]], uint i [[thread_position_in_grid]])
         backend,
     )
     assert "ratio_float(" in output and "unused" not in output
+
+
+@pytest.mark.parametrize("backend", ["metal", "directx", "opengl"])
+def test_a_method_constructs_a_type_its_struct_names_with_an_alias_template(
+    tmp_path, backend
+):
+    output = translate(
+        tmp_path,
+        """
+template <typename T> struct Pairs {};
+template <> struct Pairs<float> { using type = float2; };
+struct Polar {
+  template <typename U> using result = typename Pairs<U>::type;
+  template <typename T> result<T> operator()(const T a, const T b) { return result<T>(a * cos(b), a * sin(b)); }
+};
+kernel void k(device float2* a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  Polar polar;
+  a[i] = polar(a[i].x, a[i].y);
+}
+""",
+        backend,
+    )
+    pair = "vec2" if backend == "opengl" else "float2"
+    assert re.search(rf"return {pair}\(+a \* cos\(b\)", output)
