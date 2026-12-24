@@ -317,7 +317,7 @@ def test_buffer_pointers_name_the_generated_element_types(tmp_path, backend):
         "__device__ double2x4* dmats;",
         "__device__ uchar2* flags;",
         "__device__ uchar4* bytes;",
-        "__device__ half2* halves;",
+        f"__device__ {'cgl_' if backend == 'hip' else ''}half2* halves;",
     ):
         assert declaration in code
     assert "(mats[0][3].z + float(dmats[0][1].w))" in code

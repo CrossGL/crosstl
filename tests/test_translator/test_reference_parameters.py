@@ -151,13 +151,16 @@ def test_issue_example_passes_references(backend):
 @pytest.mark.parametrize("backend", sorted(GENERATORS))
 def test_value_types_are_references(backend):
     code = _generate(VALUES, backend)
-    assert _signature(code, "setv") == "float4& v, P& p, float k, float j, float arr[2]"
+    assert (
+        _signature(code, "setv")
+        == "float4& v, P& p, float k, float j, float arr_crosstl_input[2]"
+    )
     if backend == "hip":
         # HIP spells uint as unsigned int and declares enumerations as int.
         assert _signature(code, "setm") == (
             "float4x4& m, int3& i, unsigned int& u, bool& flag"
         )
-        assert _signature(code, "seth") == "half& h, half2& hv, int& mode"
+        assert _signature(code, "seth") == "half& h, cgl_half2& hv, int& mode"
     else:
         assert _signature(code, "setm") == "float4x4& m, int3& i, uint& u, bool& flag"
         assert _signature(code, "seth") == "half& h, half2& hv, Mode& mode"
