@@ -100,6 +100,26 @@ def test_public_metal_half_cast_rounds_before_widening(tmp_path, expression):
     _compile(generated, tmp_path)
 
 
+@pytest.mark.parametrize("operator", ["+", "*"])
+def test_half_element_at_an_index_from_a_buffer_is_updated(tmp_path, operator):
+    source = tmp_path / "kernel.metal"
+    source.write_text(
+        """
+#include <metal_stdlib>
+using namespace metal;
+kernel void update(device half* out [[buffer(0)]], constant uint* at [[buffer(1)]],
+                   device const half* in [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    out[at[0] * i + at[1]] OP= in[at[i] & 3];
+}
+""".replace("OP", operator),
+        encoding="utf-8",
+    )
+    generated = translate(str(source), backend="opengl", format_output=False)
+    target = "out_[((at[0] * i) + at[1])]"
+    assert f"{target} = crossgl_round_half1(({target} {operator} " in generated
+    _compile(generated, tmp_path)
+
+
 @pytest.mark.parametrize(
     "dtype", ["half", "float16_t", "f16", "half2", "half3", "half4", "f16vec2"]
 )

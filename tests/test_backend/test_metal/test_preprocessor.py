@@ -13838,6 +13838,30 @@ def test_preprocessor_selects_unique_free_function_sfinae_overload_and_fails_amb
         "int select_value(int value);",
         "int select_value(int value, int other = 0);",
         "int select_value(int value, ...);",
+    ],
+)
+def test_preprocessor_keeps_calls_of_exact_non_template_overloads(competitor):
+    code = f"""
+    template <typename T,
+              metal::enable_if_t<metal::is_integral_v<T>, bool> = true>
+    int select_value(T value) {{ return 1; }}
+    {competitor}
+    [[kernel]] void k(device int* out [[buffer(0)]]) {{
+      int value = 1;
+      out[0] = select_value(value);
+    }}
+    """
+
+    output = MetalPreprocessor().preprocess(code)
+
+    assert "out[0] = select_value(value);" in output
+    assert "select_value_int" not in output
+
+
+@pytest.mark.parametrize(
+    "competitor",
+    [
+        "int select_value(thread const int& value);",
         "template <typename T> int select_value(T value) { return 2; }",
         "template <typename T> int select_value(T value);",
         "namespace other { int select_value(int value); } using namespace other;",
