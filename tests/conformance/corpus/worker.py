@@ -45,6 +45,7 @@ def _translate_job(job, translate_artifacts, started, cpu_started):
     options = {
         "include_paths": job.get("includeDirs") or None,
         "defines": job.get("defines") or None,
+        "source_options": job.get("sourceOptions") or None,
     }
     options = {name: value for name, value in options.items() if value}
     try:

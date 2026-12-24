@@ -8,6 +8,7 @@ from crosstl.translator.codegen.hlsl_buffer_layout import (
 )
 
 from ...common_ast import ArrayAccessNode
+from ..aggregate_casts import ArrayRank
 from ..compute_quad_groups import thread_group_size_arguments
 from ..DirectxAst import (
     EnumNode,
@@ -146,6 +147,15 @@ class IdentifierAttributeMixin:
                     extent = self.generate_expression(size, is_main)
                 parts.append(f"[{extent}]")
         return "".join(parts)
+
+    def declare_local_type_alias(self, alias):
+        """Resolve a function's own alias until the end of the function."""
+        alias_type = getattr(alias, "alias_type", None) or alias.original_type
+        self.source_type_aliases = {**self.source_type_aliases, alias.name: alias_type}
+        self.type_alias_array_sizes = {
+            **self.type_alias_array_sizes,
+            alias.name: getattr(alias, "array_sizes", None) or (),
+        }
 
     def generate_type_alias_declaration(self, alias):
         """Write an HLSL ``typedef`` or ``using`` alias as a CrossGL ``typedef``.
@@ -559,7 +569,7 @@ class IdentifierAttributeMixin:
         if array_dim_map is None:
             array_dim_map = self.current_resource_array_dims
         type_map[name] = getattr(node, "vtype", None)
-        array_dim_map[name] = len(getattr(node, "array_sizes", None) or [])
+        array_dim_map[name] = ArrayRank(getattr(node, "array_sizes", None))
 
     def expression_base_name(self, expr):
         if isinstance(expr, str):
@@ -593,7 +603,7 @@ class IdentifierAttributeMixin:
             if getattr(struct, "is_forward_declaration", False):
                 continue
             member_array_dims[struct.name] = {
-                member.name: len(getattr(member, "array_sizes", None) or [])
+                member.name: ArrayRank(getattr(member, "array_sizes", None))
                 for member in getattr(struct, "members", []) or []
             }
         return member_array_dims

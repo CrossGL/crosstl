@@ -19,10 +19,11 @@ from __future__ import annotations
 import re
 
 from .import_tables import RUST_INTERPOLATION_SEMANTICS
+from .primitive_stages import PRIMITIVE_STAGES, TASK_PAYLOAD
 
 __all__ = ["RustStageInterfaceMixin"]
 
-_STAGES = frozenset({"vertex", "fragment"})
+_STAGES = frozenset({"vertex", "fragment"}) | PRIMITIVE_STAGES
 _INTERPOLATION = frozenset(RUST_INTERPOLATION_SEMANTICS.values())
 _LOCATION = re.compile(r"location\((\d+)\)")
 _MATRIX = re.compile(r"d?mat([234])(?:x[234])?")
@@ -44,6 +45,8 @@ class RustStageInterfaceMixin:
         structured = set()
         for param in params:
             attributes = getattr(param, "attributes", [])
+            if TASK_PAYLOAD in self.spirv_attribute_args(param):
+                continue
             if self.get_parameter_qualifier_from_attributes(attributes):
                 continue
             raw_type = str(getattr(param, "vtype", "")).strip()

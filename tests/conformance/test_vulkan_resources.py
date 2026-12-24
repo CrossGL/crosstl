@@ -149,8 +149,7 @@ def test_separate_images_and_samplers_take_their_own_bindings(tmp_path):
 @pytest.mark.parametrize(
     "image, message",
     [
-        ("%float 2D 1 0 0 1 Unknown", "depth-comparison"),
-        ("%float 2D 0 0 1 1 Unknown", "multisampled"),
+        ("%float 2D 0 0 1 2 Rgba32f", "multisampled storage image"),
         ("%float Rect 0 0 0 1 Unknown", "no Rect image"),
         ("%float 3D 0 1 0 1 Unknown", "no 3DArray image"),
         ("%float 2D 0 0 0 2 R11fG11fB10f", "no R11fG11fB10f image"),
@@ -165,6 +164,45 @@ def test_declarations_refuse_images_the_harness_cannot_create(image, message):
     )
     with pytest.raises(InterfaceChanged, match=message):
         vulkan_resources.declarations(text)
+
+
+_DREF = """%f = OpFunction %void None %fn
+%l = OpLabel
+%i = OpLoad %img %texa
+%c = OpLoad %s %smp
+%pair = OpSampledImage %simg %i %c
+%d = OpImageSampleDrefExplicitLod %float %pair %zero2 %zero Lod %zero
+OpFunctionEnd
+"""
+
+
+def test_images_and_samplers_a_dref_instruction_reads_compare():
+    # The other texture is sampled without a comparison, and the image type cannot tell them apart.
+    records = vulkan_resources.declarations(_SEPARATE + _DREF)
+    assert [
+        (r["name"], r.get("compares", False), r.get("format")) for r in records
+    ] == [
+        ("%texa", True, glsl_resources.DEPTH),
+        ("%texb", False, "rgba32f"),
+        ("%smp", True, None),
+    ]
+    with pytest.raises(InterfaceChanged, match="cannot tell which sampler %pair"):
+        vulkan_resources.declarations(
+            _SEPARATE
+            + _DREF.replace("OpSampledImage %simg", "OpFunctionParameter %simg")
+        )
+
+
+def test_multisampled_images_are_cleared_and_have_one_level(tmp_path):
+    text = _module(
+        _bound("t", 2),
+        "%img = OpTypeImage %uint 2D 0 1 1 1 Unknown\n%p = OpTypePointer UniformConstant %img\n"
+        "%t = OpVariable %p UniformConstant\n",
+    )
+    [record] = vulkan_resources.declarations(text)
+    assert record["dimension"] == "2DMSArray"
+    manifest = vulkan_resources.manifest([record], tmp_path)
+    assert manifest.read_text() == "0 2 2 1 107 1 5 4 4 1 2 1 4 0 -\n"
 
 
 def test_declarations_refuse_unbound_and_unknown_resources():
@@ -194,7 +232,9 @@ def test_element_bytes_store_the_texels_of_glsl_resources_in_the_vulkan_format()
     }
     assert vulkan_resources.element_bytes(sampled, 1) == glsl_resources.texels(
         sampled, 1
-    )
+    ) + glsl_resources.texels(sampled, 1, 1)
+    depth = dict(sampled, format=glsl_resources.DEPTH)
+    assert len(vulkan_resources.element_bytes(depth, 0)) == (16 + 4) * 4
     narrow = dict(sampled, type=vulkan_resources.STORAGE_IMAGE, format="r32f")
     values = struct.unpack("<64f", glsl_resources.texels(narrow, 0))
     assert vulkan_resources.element_bytes(narrow, 0) == struct.pack(
@@ -224,13 +264,13 @@ def test_manifest_lists_every_descriptor_with_its_texels(tmp_path):
     records = vulkan_resources.declarations(_SEPARATE)
     manifest = vulkan_resources.manifest(records, tmp_path)
     lines = manifest.read_text().splitlines()
-    assert lines[0] == "0 3 2 1 109 1 1 4 4 1 1 resource0.bin"
-    assert lines[1] == "0 4 2 1 109 1 1 4 4 1 1 resource1.bin"
-    assert lines[2] == "0 5 0 1 0 0 0 1 1 1 1 -"
+    assert lines[0] == "0 3 2 1 109 1 1 4 4 1 1 2 1 0 resource0.bin"
+    assert lines[1] == "0 4 2 1 109 1 1 4 4 1 1 2 1 0 resource1.bin"
+    assert lines[2] == "0 5 0 1 0 0 0 1 1 1 1 1 1 0 -"
     assert (tmp_path / "resource0.bin").read_bytes() != (
         tmp_path / "resource1.bin"
     ).read_bytes()
-    assert len((tmp_path / "resource1.bin").read_bytes()) == 16 * 16
+    assert len((tmp_path / "resource1.bin").read_bytes()) == (16 + 4) * 16
 
 
 def test_interface_takes_constants_from_another_set_and_refuses_storage_there(tmp_path):
@@ -308,6 +348,16 @@ _CUBE = "layout(set = 1, binding = 0) uniform usamplerCube c;"
 _CUBE_READ = (
     "outp[i] = textureLod(c, vec3(1.0, float(uin[i] % 3u) - 1.0, 0.5), 0.0).w + uin[i];"
 )
+
+
+_LEVELS = "layout(binding = 3) uniform sampler3D t;"
+_LEVELS_READ = "outp[i] = textureLod(t, vec3(fin[i], 0.5, 0.25), float(i % 2u)).x + float(textureQueryLevels(t));"
+_SHADOW = "layout(binding = 3) uniform textureCube t;\nlayout(binding = 4) uniform samplerShadow s;"
+_SHADOW_READ = (
+    "outp[i] = textureLod(samplerCubeShadow(t, s), vec4(1.0, fin[i], 0.5, 0.4), 0.0);"
+)
+_SAMPLES = "layout(binding = 3) uniform sampler2DMSArray t;"
+_SAMPLES_READ = "outp[i] = float(textureSamples(t)) + texelFetch(t, ivec3(i % 4u, 0, 1), 1).x + fin[i];"
 
 
 def _glsl(declarations, body, element="float", input="fin"):
@@ -395,6 +445,24 @@ def _run(native, translated):
             ),
             "wrong",
         ),
+        (_glsl(_LEVELS, _LEVELS_READ), _glsl(_LEVELS, _LEVELS_READ), "supported"),
+        (
+            _glsl(_LEVELS, _LEVELS_READ),
+            _glsl(_LEVELS, _LEVELS_READ.replace("float(i % 2u)", "0.0")),
+            "wrong",
+        ),
+        (_glsl(_SHADOW, _SHADOW_READ), _glsl(_SHADOW, _SHADOW_READ), "supported"),
+        (
+            _glsl(_SHADOW, _SHADOW_READ),
+            _glsl(_SHADOW, _SHADOW_READ.replace("0.4", "0.9")),
+            "wrong",
+        ),
+        (_glsl(_SAMPLES, _SAMPLES_READ), _glsl(_SAMPLES, _SAMPLES_READ), "supported"),
+        (
+            _glsl(_SAMPLES, _SAMPLES_READ),
+            _glsl(_SAMPLES, _SAMPLES_READ.replace("textureSamples(t)", "1")),
+            "wrong",
+        ),
     ],
     ids=[
         "separate-rebound",
@@ -407,6 +475,12 @@ def _run(native, translated):
         "texel-buffer-other-component",
         "cube-set-1",
         "cube-other-face",
+        "levels",
+        "levels-first-only",
+        "cube-shadow",
+        "cube-shadow-other-reference",
+        "multisampled",
+        "multisampled-other-count",
     ],
 )
 def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):

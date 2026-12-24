@@ -48,6 +48,17 @@ __all__ = [
     "register_native_partitioned_wave_operations",
 ]
 
+# Shader Model 6.5's exclusive scans. Every generator but WGSL's writes them itself.
+_EXCLUSIVE_SCANS = {
+    "WaveMultiPrefixSum": ("sum", "exclusive"),
+    "WaveMultiPrefixProduct": ("product", "exclusive"),
+    "WaveMultiPrefixBitAnd": ("and", "exclusive"),
+    "WaveMultiPrefixBitOr": ("or", "exclusive"),
+    "WaveMultiPrefixBitXor": ("xor", "exclusive"),
+}
+_OPERATIONS = {**_EXCLUSIVE_SCANS, **WAVE_PARTITIONED_OPERATIONS}
+_TARGETS_WITHOUT_EXCLUSIVE_SCANS = frozenset({"wgsl"})
+
 _NATIVE: dict[str, frozenset[str]] = {"cgl": frozenset(WAVE_PARTITIONED_OPERATIONS)}
 
 _INFINITY = "uintBitsToFloat(0x7f800000u)"
@@ -122,6 +133,13 @@ def native_partitioned_wave_operations(target) -> frozenset[str]:
     return _NATIVE.get(str(target or ""), frozenset())
 
 
+def _lowered_operations(target) -> frozenset[str]:
+    lowered = frozenset(WAVE_PARTITIONED_OPERATIONS)
+    if str(target or "") in _TARGETS_WITHOUT_EXCLUSIVE_SCANS:
+        lowered |= frozenset(_EXCLUSIVE_SCANS)
+    return lowered - native_partitioned_wave_operations(target)
+
+
 def _helper_source(name, operator, scope, value: HubType, spelling):
     scalar = type_spelling(value.with_lanes(1)) if value.lanes > 1 else spelling
     identity = _IDENTITIES[(operator, value.kind)]
@@ -151,10 +169,12 @@ def _helper_source(name, operator, scope, value: HubType, spelling):
 
 
 class _PartitionedWaveLowering(ScopedWalker):
+    infers_locals = True
+
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
-        self.native = native_partitioned_wave_operations(target)
+        self.operations = _lowered_operations(target)
         self.replacements: dict[int, A.FunctionCallNode] = {}
         # The replaced calls, kept alive so that their ids are not reused before :meth:`finish`.
         self.originals: list[A.WaveOpNode] = []
@@ -167,11 +187,7 @@ class _PartitionedWaveLowering(ScopedWalker):
         }
 
     def lowered(self, node) -> bool:
-        return (
-            isinstance(node, A.WaveOpNode)
-            and node.operation in WAVE_PARTITIONED_OPERATIONS
-            and node.operation not in self.native
-        )
+        return isinstance(node, A.WaveOpNode) and node.operation in self.operations
 
     def refuse(self, node, what, reason_code):
         raise PartitionedWaveUnsupportedError(
@@ -192,7 +208,7 @@ class _PartitionedWaveLowering(ScopedWalker):
         value = self.operand_type(node.arguments[0])
         if value is None:
             self.refuse(node, "the operand type cannot be inferred", "operand-type")
-        operator, scope = WAVE_PARTITIONED_OPERATIONS[node.operation]
+        operator, scope = _OPERATIONS[node.operation]
         spelling = type_spelling(value)
         if (
             spelling is None
@@ -253,11 +269,9 @@ def lower_partitioned_wave_operations(program, target) -> int:
     """Lower ``program``'s partitioned wave operations for ``target``; return the number of calls lowered."""
     if not isinstance(program, A.ShaderNode):
         return 0
-    native = native_partitioned_wave_operations(target)
+    lowered = _lowered_operations(target)
     if not any(
-        isinstance(node, A.WaveOpNode)
-        and node.operation in WAVE_PARTITIONED_OPERATIONS
-        and node.operation not in native
+        isinstance(node, A.WaveOpNode) and node.operation in lowered
         for node in program.walk()
     ):
         return 0
