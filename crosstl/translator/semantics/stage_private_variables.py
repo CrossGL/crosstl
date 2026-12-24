@@ -249,6 +249,10 @@ def assign_global_values_in_entry_points(program, target) -> int:
         constant_only or target in _DECLARED_FIRST_TARGETS
     ):
         return 0
+    first = _first_functions(program)
+    if not first:
+        # Nothing in a library would set the values, so the generators answer for its initializers.
+        return 0
     structs = {
         getattr(struct, "name", None): struct
         for struct in getattr(program, "structs", None) or []
@@ -284,7 +288,7 @@ def assign_global_values_in_entry_points(program, target) -> int:
     if assignments:
         # A function of its own, because a parameter of an entry point may have a variable's name.
         name = _fresh_name("set_global_values", _declared_names(program))
-        for function in _first_functions(program):
+        for function in first:
             call = A.FunctionCallNode(A.IdentifierNode(name), [])
             _prepend(function, [A.ExpressionStatementNode(call)])
         program.functions = list(program.functions or [])

@@ -82,3 +82,11 @@ def test_a_constant_initializer_stays(tmp_path):
     source = COMPUTE.replace("start(1)", "2.0")
     code = _translate(tmp_path, source, "directx")
     assert "set_global_values" not in code
+
+
+@pytest.mark.parametrize("target", ["directx", "opengl", "wgsl"])
+def test_a_library_without_an_entry_point_keeps_the_initializer(tmp_path, target):
+    # No function of the output would set the value.
+    code = _translate(tmp_path, COMPUTE.split("[numthreads", 1)[0], target)
+    assert "set_global_values" not in code
+    assert re.search(r"\bfirst(?:: f32)? = start\(1\);", code), code
