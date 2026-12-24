@@ -698,6 +698,7 @@ class MetalCodeGen(
         self.metal_binding_tables = None
         self.current_metal_argument_table = None
         self.metal_program_scope_value_globals = set()
+        self.metal_program_scope_constant_types = {}
         self.metal_program_scope_groupshared_globals = set()
         self.metal_native_width_globals = set()
         self.metal_pointer_used_globals = (frozenset(), frozenset())
