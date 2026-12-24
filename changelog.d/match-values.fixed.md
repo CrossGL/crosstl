@@ -1,0 +1,1 @@
+A `match` can stand anywhere in an expression on every target. HLSL, GLSL, Metal and SPIR-V output refused `s = 1.0 + (match k { ... })`, and CUDA and HIP output wrote `None` for it. A `break` in an arm now leaves the loop around the match, not the generated `switch`, and WGSL and OpenCL C output accepts `match`.

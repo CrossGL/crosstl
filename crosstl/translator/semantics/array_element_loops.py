@@ -21,9 +21,9 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import ScopedRenamer, declared_names, read_names
+from .declaration_scopes import FreshNames, read_names
 from .hub_types import call_name, iter_functions, type_from_node
-from .rewrite import child_slot_list, clone, get_child, set_child
+from .rewrite import child_slot_list, clone, get_child, replace_identifier, set_child
 from .scoped_walk import ScopedWalker
 
 __all__ = ["ArrayElementLoopError", "index_array_element_loops"]
@@ -59,35 +59,12 @@ class ArrayElementLoopError(TranslationDiagnostic):
         )
 
 
-class _LoopRenamer(ScopedRenamer):
-    """Renames the bindings of ``for ... in`` loops as well as variables."""
-
-    def visit(self, node, renames):
-        if not isinstance(node, A.ForInNode):
-            super().visit(node, renames)
-            return
-        self.visit(node.iterable, renames)
-        scope = dict(renames)
-        if self.is_renamed(A.VariableNode(node.pattern, node.binding_type)):
-            scope[node.pattern] = node.pattern = self.fresh(node.pattern)
-        else:
-            scope.pop(node.pattern, None)
-        self.visit(node.body, scope)
-
-
 class _Loops(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
         self.target = target
-        self.taken = read_names(program) | declared_names(program)
+        self.names = FreshNames(program)
         self.indices = set()
-
-    def fresh(self, stem):
-        name, index = stem, 1
-        while name in self.taken:
-            name, index = f"{stem}_{index}", index + 1
-        self.taken.add(name)
-        return name
 
     def _walk(self, node):
         if isinstance(node, A.ForInNode):
@@ -156,10 +133,10 @@ class _Loops(ScopedWalker):
         if not isinstance(end, A.LiteralNode):
             # The start is evaluated first, and neither may see the binding or a change made in the body.
             if not isinstance(start, A.LiteralNode):
-                first = self.fresh(f"{loop.pattern}_start")
+                first = self.names.fresh(f"{loop.pattern}_start")
                 before.append(A.VariableNode(first, _INT, start))
                 start = A.IdentifierNode(first)
-            last = self.fresh(f"{loop.pattern}_end")
+            last = self.names.fresh(f"{loop.pattern}_end")
             before.append(A.VariableNode(last, _INT, end))
             end = A.IdentifierNode(last)
         counted = A.ForNode(
@@ -179,11 +156,9 @@ class _Loops(ScopedWalker):
         if not isinstance(body, A.BlockNode):
             body = A.BlockNode([body])
         # A local of the body must not hide the array, and one named like the binding hides it from there on.
-        names = roots | {pattern}
-        renamer = _LoopRenamer(self.taken, lambda node: node.name in names)
-        renamer.statements(body.statements, {})
+        self.names.hide(body, *roots, pattern)
 
-        index = self.fresh(f"{pattern}_index")
+        index = self.names.fresh(f"{pattern}_index")
         self.indices.add(index)
         element = A.ArrayAccessNode(array, A.IdentifierNode(index))
         binding = loop.binding_type
@@ -200,11 +175,11 @@ class _Loops(ScopedWalker):
                 self.target, pattern, "binds a reference to elements of another type"
             )
         if reference and not converted:
-            self.replace(body, pattern, element)
+            replace_identifier(body, pattern, element)
         else:
-            name = self.fresh(f"{pattern}_value") if pattern in roots else pattern
+            name = self.names.fresh(f"{pattern}_value") if pattern in roots else pattern
             if name != pattern:
-                self.replace(body, pattern, A.IdentifierNode(name))
+                replace_identifier(body, pattern, A.IdentifierNode(name))
             body.statements.insert(0, A.VariableNode(name, value_type, element))
 
         size = array_type.size
@@ -237,7 +212,7 @@ class _Loops(ScopedWalker):
                 value = self.scope.infer(index)
                 unsigned = value is not None and value.kind == "u"
                 index_type = A.PrimitiveType("uint") if unsigned else _INT
-                name = self.fresh(f"{pattern}_selector")
+                name = self.names.fresh(f"{pattern}_selector")
                 before.append(A.VariableNode(name, index_type, index))
                 index = A.IdentifierNode(name)
             return A.ArrayAccessNode(owner, index)
@@ -245,19 +220,9 @@ class _Loops(ScopedWalker):
             raise ArrayElementLoopError(
                 self.target, pattern, "goes over a part of a computed value"
             )
-        name = self.fresh(f"{pattern}_array")
+        name = self.names.fresh(f"{pattern}_array")
         before.append(A.VariableNode(name, declared, expression))
         return A.IdentifierNode(name)
-
-    def replace(self, node, name, value):
-        for field, key in child_slot_list(node):
-            child = get_child(node, field, key)
-            if isinstance(child, A.IdentifierNode):
-                callee = isinstance(node, A.FunctionCallNode) and field == "function"
-                if child.name == name and not callee:
-                    set_child(node, field, key, clone(value))
-            else:
-                self.replace(child, name, value)
 
 
 def index_array_element_loops(program, target) -> None:
