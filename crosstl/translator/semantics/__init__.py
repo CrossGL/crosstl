@@ -29,7 +29,7 @@ from .declared_identifiers import (
     UndeclaredIdentifierError,
     generate_refusing_undeclared_identifiers,
 )
-from .declared_types import UndeclaredTypeError
+from .declared_types import UndeclaredTypeError, VectorElementTypeError
 from .descriptor_arrays import DescriptorArrayUnsupportedError
 from .device_private_globals import DevicePrivateGlobalUnsupportedError
 from .device_references import DeviceReferenceUnsupportedError
@@ -218,6 +218,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",
     "apply_rule_carrying",
