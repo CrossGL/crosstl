@@ -3727,6 +3727,40 @@ not available. Their supported resource shapes are intentionally narrower than
 the translated shader languages; a successful translation does not imply that
 one of these reference drivers can execute the complete host workload.
 
+Native Runtime Deadlines
+------------------------
+
+A call into a graphics driver can block for ever, and Python cannot interrupt
+it. The built-in native adapters therefore run the Direct3D, OpenGL, Vulkan and
+WebGPU drivers in a Python process of their own. Each operation (the
+availability check, one dispatch, or a sequence of dispatches) has a deadline of
+120 seconds. Set another one with ``--native-runtime-timeout SECONDS`` or with
+``native_runtime_parity_adapter(target, timeout_seconds=...)``. The Metal driver
+applies the same deadline to each of its commands.
+
+When an operation misses its deadline, CrossTL ends that process and the ones it
+started, so the driver releases its resources. The fixture reports
+``runtime-failed`` with ``reasonKind`` ``operation-timeout``. Its details name
+the target, the operation, and the artifact and entry point of every dispatch.
+They keep the execution plan with inputs and bindings, the steps of the adapter,
+the output of the driver, and in ``stack`` the Python stack of the process at
+the deadline, which shows whether setup, a dispatch or a readback was waiting.
+The translated artifact stays where it was. A driver that crashes reports
+``worker-exited`` with its return code, and later fixtures run in a new process.
+
+A driver that you pass yourself runs in the calling process. To give it a
+deadline, wrap it:
+
+.. code-block:: python
+
+   from crosstl.project import IsolatedComputeRuntime, native_runtime_parity_adapter
+
+   runtime = IsolatedComputeRuntime(MyOpenGLRuntime(), timeout_seconds=30)
+   adapter = native_runtime_parity_adapter("opengl", runtime)
+
+The driver object is sent to the process with ``pickle``, so its class must be
+importable there. One that cannot be sent reports ``runtime-not-transferable``.
+
 Native Dispatch Limits
 ----------------------
 
@@ -4491,11 +4525,11 @@ definitions and implicit template instantiations retain repeatable linkage, and
 generated constructors and lowered member helpers remain artifact-private.
 Required native tests also link unrelated modules with identical private helper
 names, verify their distinct results and exercise exported visible callables.
-Declaration-only external functions remain a separate limitation: the Metal
-frontend currently drops those declarations, so a translated caller cannot link
-against a definition in another source file. This is tracked in
-`issue #1978 <https://github.com/CrossGL/crosstl/issues/1978>`_; the selected MLX
-library proof does not exercise or establish that capability.
+A function that one Metal file declares and another defines keeps its declaration
+in Metal output, so the translated files link like the originals. Other targets
+refuse a call to such a function, as do declarations in a namespace, of a
+template or with internal linkage; the selected MLX library proof does not
+exercise this capability.
 Eight array layouts execute three datasets with 402 retained complex readbacks,
 including both signed-zero branch cuts. Per-dataset traces must account for each
 selected entry exactly once, and the verifier recomputes references independently

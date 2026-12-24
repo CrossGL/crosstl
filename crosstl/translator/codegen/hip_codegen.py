@@ -957,7 +957,7 @@ class HipCodeGen(
             if func_name in self.HIP_SHADER_CLOCK_RESULT_TYPES:
                 return self.HIP_SHADER_CLOCK_RESULT_TYPES[func_name]
             if (
-                func_name in {"inverseSqrt", "rsqrt"}
+                func_name in {"inverseSqrt", "rsqrt", "modf", "frexp", "ldexp"}
                 and raw_args
                 and not self.is_user_defined_function(func_name)
             ):

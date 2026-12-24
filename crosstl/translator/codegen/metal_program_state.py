@@ -48,6 +48,7 @@ from .metal_buffer_component_stores import (
 )
 from .metal_buffer_resource_types import metal_generic_buffer_resource_types
 from .metal_grid_quads import collect_metal_grid_quad_widths
+from .metal_imageblocks import metal_imageblock_layout_struct_names
 from .metal_matrix_builtins import (
     MetalMatrixBuiltins,
 )
@@ -359,6 +360,10 @@ class MetalProgramStateMixin:
             | set(self.metal_fragment_entry_input_struct_names)
             | set(self.metal_fragment_entry_output_struct_names)
         )
+        # A structure with explicit imageblock layout is storage, not an interface (:mod:`.metal_imageblocks`).
+        imageblock_layouts = metal_imageblock_layout_struct_names(self, ast, structs)
+        self.metal_fragment_entry_input_struct_names -= imageblock_layouts
+        self.metal_stage_io_struct_names -= imageblock_layouts
         self.metal_ray_payload_parameter_types = (
             self.collect_metal_ray_payload_parameter_types(getattr(ast, "stages", {}))
         )

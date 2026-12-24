@@ -52,6 +52,9 @@ _TARGET_SCALAR_TYPE_ALIASES = {
     "i64": "int64_t",
     "u64": "uint64_t",
 }
+_SCALAR_TYPE_NAMES = frozenset(
+    {*_TARGET_SCALAR_TYPE_ALIASES, *_TARGET_SCALAR_TYPE_ALIASES.values()}
+)
 _STAGE_CONTROL_ATTRIBUTES = {"compute", "workgroup_size", "local_size"}
 _EVENT_LOCAL_MEMORY_BUILTINS = {
     "async_work_group_copy",
@@ -507,6 +510,19 @@ def _stage_local_variable(parameter):
     return variable
 
 
+def _placed_as_in_std140(value_type):
+    """Whether std140 gives a kernel argument of ``value_type``, and what follows it, the offsets OpenCL C does.
+
+    It does for a scalar and a vector of two or four components. OpenCL C pads a three-component vector to four
+    (6.3.5, "Alignment of Types"), packs the members of a structure by C's rules and has no 16-byte array stride.
+    """
+    if isinstance(value_type, VectorType):
+        return value_type.size != 3
+    if isinstance(value_type, PrimitiveType):
+        return True
+    return str(getattr(value_type, "name", "")) in _SCALAR_TYPE_NAMES
+
+
 def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
     members = [
         StructMemberNode(
@@ -515,11 +531,11 @@ def _target_kernel_cbuffer(function_name, scalar_parameters, binding):
         )
         for parameter in scalar_parameters
     ]
-    cbuffer = StructNode(
-        f"{function_name}_Args",
-        members,
-        attributes=[_binding_attribute(binding)],
-    )
+    attributes = [_binding_attribute(binding)]
+    if not all(_placed_as_in_std140(member.member_type) for member in members):
+        # Metal's rules place the members of a structure as OpenCL C does.
+        attributes.append(AttributeNode("buffer_layout", [IdentifierNode("metal")]))
+    cbuffer = StructNode(f"{function_name}_Args", members, attributes=attributes)
     cbuffer.is_cbuffer = True
     return _mark_directx_relocatable_binding(
         cbuffer,
