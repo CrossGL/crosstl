@@ -114,7 +114,7 @@ class _Projections(ScopedWalker):
 
 def divide_projective_coordinates(program) -> None:
     """Write the projective texture lookups of ``program`` as plain ones, in place."""
-    if not any(
+    if not isinstance(program, A.ShaderNode) or not any(
         isinstance(node, A.FunctionCallNode) and call_name(node) in _FORMS
         for node in program.walk()
     ):

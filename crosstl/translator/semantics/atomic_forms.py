@@ -12,7 +12,7 @@ HLSL's argument list for any other destination (a group-shared variable, a membe
 generator printed those calls as they were, which glslang rejects, the Metal and SPIR-V generators refused them, and
 the CUDA and HIP generators replaced them with a comment and ``0``, so the operation never ran.
 
-:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP, Rust and WGSL targets:
+:func:`canonicalize_atomic_calls` rewrites, for the OpenGL, SPIR-V, Metal, CUDA, HIP, Rust, WGSL and Slang targets:
 
 * the statement ``atomicOp(dest, value, original)`` into ``original = atomicOp(dest, value)`` for ``atomicAdd``,
   ``atomicMin``, ``atomicMax``, ``atomicAnd``, ``atomicOr``, ``atomicXor`` and ``atomicExchange``;
@@ -77,7 +77,22 @@ _COMPARE_EXCHANGES = frozenset(
 )
 _COMPARE_STORES = frozenset({_COMPARE_STORE, _FLOAT_BITWISE_COMPARE_STORE})
 TARGETS = frozenset(
-    {"opengl", "glsl", "vulkan", "spirv", "metal", "cuda", "hip", "rust", "wgsl"}
+    {
+        "opengl",
+        "glsl",
+        "vulkan",
+        "spirv",
+        "metal",
+        "cuda",
+        "hip",
+        "rust",
+        "wgsl",
+        "slang",
+    }
+)
+# Slang declares these itself, for ``float`` memory.
+_SLANG_FUNCTIONS = frozenset(
+    {_FLOAT_BITWISE_COMPARE_EXCHANGE, _FLOAT_BITWISE_COMPARE_STORE}
 )
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 
@@ -148,6 +163,8 @@ def canonicalize_atomic_calls(program, target) -> int:
         for function in iter_functions(program)
         if isinstance(getattr(function, "name", None), str)
     }
+    if target == "slang":
+        defined |= _SLANG_FUNCTIONS
     walker = _AtomicWalker(program, defined)
     walker.run_program()
     return walker.rewritten

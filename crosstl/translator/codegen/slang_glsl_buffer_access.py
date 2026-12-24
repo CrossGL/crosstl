@@ -27,6 +27,7 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_typed_load,
     hlsl_byteaddress_typed_store,
 )
+from .slang_byte_address_words import signed_byte_address_atomic_helper
 
 
 class SlangGlslBufferAccessMixin:
@@ -756,6 +757,11 @@ class SlangGlslBufferAccessMixin:
                     f"    buffer.{intrinsic}(offset, {compare_value_expr}, {value_expr}, original);\n"
                     f"    return {return_value};\n"
                     "}\n\n"
+                )
+                continue
+            if component_type == "int" and operation in {"min", "max"}:
+                helpers.append(
+                    signed_byte_address_atomic_helper(helper_name, operation)
                 )
                 continue
             helpers.append(

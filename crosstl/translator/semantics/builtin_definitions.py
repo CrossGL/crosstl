@@ -15,7 +15,8 @@ and adds the helper to the program once, ahead of the program's functions.
 - Common functions: ``degrees``, ``radians``, ``smoothstep``, ``sign``, ``faceforward``, ``distance``, ``modf``,
   ``frexp``, ``ldexp``, ``mix`` with a ``bool`` selector, and MSL's and HLSL's ``rcp``, ``mad``, ``sincos``,
   ``fmin``, ``fmax`` and ``rint``. ``fmin`` and ``fmax`` return the other operand where one is NaN. ``ldexp`` scales
-  in steps that do not round before the last one.
+  in steps that do not round before the last one. Metal's and Slang's ``min3``, ``max3``, ``median3``, their ``fmin3``
+  forms and ``divide`` are defined as MSL 4.1 sections 6.4 and 6.5 do.
 - Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
 
@@ -43,6 +44,7 @@ from .hub_types import (
     iter_functions,
 )
 from .integer_types import replace_call
+from .metal_packed_colors import METAL_PACKS, metal_pack_definition
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 
@@ -61,7 +63,10 @@ _PACKS = (
     "unpackSnorm2x16 unpackUnorm2x16 unpackSnorm4x8 unpackUnorm4x8"
 )
 _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual"
-_CUDA = f"degrees radians rcp smoothstep.v {_FIELDS} {_EXTENDED} {_PACKS}"
+# Metal has these alone, and Metal and Slang the three-operand functions.
+_METAL = f"distance_squared length_squared signbit {' '.join(METAL_PACKS)}"
+_THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
+_CUDA = f"{_THREE} degrees radians rcp smoothstep.v {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
@@ -73,22 +78,27 @@ MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
     "opencl": _names(
-        f"rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} modf frexp sincos"
+        f"{_THREE} rcp findLSB findMSB bitfieldReverse {_FIELDS} {_EXTENDED} {_PACKS} modf frexp sincos"
     ),
     "rust": _names(
-        f"roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
+        f"{_THREE} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
         "fmin fmax"
     ),
     "slang": _names(_EXTENDED),
-    "wgsl": _names(f"rcp rint mad sincos {_EXTENDED}"),
-    "vulkan": _names("rcp rint mad sincos"),
-    "opengl": _names("sincos"),
+    "wgsl": _names(f"{_THREE} rcp rint mad sincos {_EXTENDED}"),
+    "vulkan": _names(f"{_THREE} rcp rint mad sincos"),
+    "opengl": _names(f"{_THREE} sincos"),
+    "directx": _names(_THREE),
     "metal": _names("rcp mad"),
     "mojo": _names(
-        f"sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
+        f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
         "sincos smoothstep.v mix.b"
     ),
 }
+
+for _target in MISSING:
+    if _target != "metal":
+        MISSING[_target] |= _names(_METAL)
 
 # The definitions of one component: (the kinds of ``T``, the result type, the parameters, the body). ``T`` is the
 # type of the operands, ``I`` and ``U`` are the 32-bit integers and ``B`` is ``bool``. A parameter of a lower-case
@@ -101,6 +111,10 @@ _ROUND_EVEN = """
         whole = whole + T(1.0);
     }
     return $SIGNED(whole);"""
+# The least or greatest of three operands, without the NaNs among them.
+_NUMBER = """
+    T rest = y != y ? z : (z != z ? y : {0}(y, z));
+    return x != x ? rest : (rest != rest ? x : {0}(x, rest));"""
 _COMPONENTS = {
     "degrees": (_F, "T", "T x", "return x * T(57.29577951308232);"),
     "radians": (_F, "T", "T x", "return x * T(0.017453292519943295);"),
@@ -133,6 +147,32 @@ _COMPONENTS = {
         "return x != x ? y : (y != y ? x : (x < y ? y : x));",
     ),
     "isfinite": (_F, "B", "T x", "return !isnan(x) && !isinf(x);"),
+    "min3": ("fiu", "T", "T x, T y, T z", "return min(x, min(y, z));"),
+    "max3": ("fiu", "T", "T x, T y, T z", "return max(x, max(y, z));"),
+    "median3": (
+        "fiu",
+        "T",
+        "T x, T y, T z",
+        "return max(min(x, y), min(max(x, y), z));",
+    ),
+    # ``fmedian3`` is ``fmax(fmin(x, y), fmin(fmax(x, y), z))`` with a NaN too.
+    "fmin3": (_F, "T", "T x, T y, T z", _NUMBER.format("min")),
+    "fmax3": (_F, "T", "T x, T y, T z", _NUMBER.format("max")),
+    "fmedian3": (
+        _F,
+        "T",
+        "T x, T y, T z",
+        """
+    if (x != x) {
+        return y != y ? z : y;
+    }
+    if (y != y) {
+        return x;
+    }
+    return z != z ? max(x, y) : max(min(x, y), min(max(x, y), z));""",
+    ),
+    "divide": (_F, "T", "T x, T y", "return x / y;"),
+    "signbit": ("f32", "B", "T x", "return (floatBitsToUint(x) >> 31u) != 0u;"),
     "sincos": (_F, "void", "T x, out T s, out T c", "s = sin(x);\n    c = cos(x);"),
     "modf": (
         _F,
@@ -477,10 +517,28 @@ def _component_definitions(name, value):
     return lift, definitions
 
 
+# Function -> its number of operands.
+_GEOMETRIC = {
+    "distance": 2,
+    "faceforward": 3,
+    "distance_squared": 2,
+    "length_squared": 1,
+}
+
+
 def _geometric(name, value):
-    """``distance`` and ``faceforward``, which take whole vectors."""
+    """``distance``, ``faceforward`` and MSL's squared lengths, which take whole vectors."""
     helper = f"{PREFIX}{name}_{value.kind}{value.bits}_v{value.lanes}"
     vector, scalar = _spelling(value), _spelling(value.scalar)
+    if name.endswith("_squared"):
+        two = name == "distance_squared"
+        parameters = f"{vector} a, {vector} b" if two else f"{vector} a"
+        product = "d * d" if value.lanes == 1 else "dot(d, d)"
+        text = (
+            f"{scalar} {helper}({parameters}) {{\n"
+            f"    {vector} d = {'a - b' if two else 'a'};\n    return {product};\n}}"
+        )
+        return helper, {helper: text}
     if name == "distance":
         text = f"{scalar} {helper}({vector} a, {vector} b) {{\n    return length(a - b);\n}}"
         return helper, {helper: text}
@@ -560,7 +618,9 @@ class _Calls(ScopedWalker):
             return
         if name in _PACK_NAMES:
             self._write_pack(node, name, arguments, types)
-        elif name in ("distance", "faceforward"):
+        elif name in METAL_PACKS:
+            self._write_metal_pack(node, name, arguments, types)
+        elif name in _GEOMETRIC:
             self._write_geometric(node, name, arguments, types)
         elif name == "outerProduct":
             if len(types) == 2 and all(
@@ -588,15 +648,34 @@ class _Calls(ScopedWalker):
         if types == [operand]:
             self._write(node, (PREFIX + name, _pack(name)), arguments, result)
 
+    def _write_metal_pack(self, node, name, arguments, types):
+        packs, scalar, _form, _layout = METAL_PACKS[name]
+        helper, sources, lanes = metal_pack_definition(name)
+        vector = HubType("f", 16 if scalar == "half" else 32, lanes)
+        if types != [vector if packs else UINT32]:
+            return
+        wide = vector.scalar == HubType("f", 32)
+        if packs and not wide:
+            arguments = [call(f"vec{lanes}", arguments)]
+        self._write(
+            node, (helper, sources), arguments, UINT32 if packs or not wide else vector
+        )
+        if not packs and not wide:
+            inner = clone(node)
+            inner.annotations["cgl_rule_type"] = HubType("f", 32, lanes)
+            outer = call(f"f16vec{lanes}", [inner])
+            outer.annotations["cgl_rule_type"] = vector
+            replace_call(node, outer)
+
     def _write_geometric(self, node, name, arguments, types):
         value = types[0]
         if (
-            len(types) != (2 if name == "distance" else 3)
+            len(types) != _GEOMETRIC[name]
             or len(set(types)) != 1
             or not _takes("f", value)
         ):
             return
-        result = value.scalar if name == "distance" else value
+        result = value if name == "faceforward" else value.scalar
         self._write(node, _geometric(name, value), arguments, result)
 
     def _write_components(self, node, name, arguments, types):

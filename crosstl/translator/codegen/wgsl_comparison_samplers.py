@@ -55,6 +55,8 @@ def _is_plain_sampler(node, field):
 
 def declare_comparison_samplers(program) -> None:
     """Declare each ``sampler`` of ``program`` that only comparisons use as a ``comparison_sampler``, in place."""
+    if not isinstance(program, A.ShaderNode):
+        return
     functions = list(iter_functions(program))
     by_name = {}
     for function in functions:

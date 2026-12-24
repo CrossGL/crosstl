@@ -8,9 +8,11 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..comma_statements import split_comma_statements
+from ..composed_functions import lower_composed_functions
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
+from ..float_bit_atomics import lower_float_bit_atomics
 from ..float_relations import lower_float_relations
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
@@ -54,6 +56,7 @@ def run(program, report, entry_point=None) -> None:
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
     lower_packed_functions(program, report.target)
+    lower_composed_functions(program, report.target)
     lower_hlsl_intrinsics(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     lower_metal_math_spellings(program, report.target)
@@ -77,5 +80,6 @@ def run(program, report, entry_point=None) -> None:
     convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
+    lower_float_bit_atomics(program, report.target)
     canonicalize_atomic_calls(program, report.target)
     hlsl_out_argument_atomics(program, report.target)

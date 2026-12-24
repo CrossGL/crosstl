@@ -80,6 +80,8 @@ def _count_assignment(node):
 
 def assign_buffer_dimensions(program) -> None:
     """Write each statement that stores the element count of a buffer as an assignment, in place."""
+    if not isinstance(program, A.ShaderNode):
+        return
     _rewrite(program, _count_assignment)
 
 

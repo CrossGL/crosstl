@@ -15,13 +15,24 @@ separately. A helper takes the offset and value once, so the access evaluates th
 :func:`slang_byte_address_vector_call` also lowers CrossGL's ``buffer_load2``..``buffer_load4`` and
 ``buffer_store2``..``buffer_store4``, which the HLSL importer makes of ``LoadN`` and ``StoreN``; Slang output used to
 print them unchanged, and slangc refused the undefined names.
+
+:func:`slang_byte_address_atomic_call` lowers ``atomicAdd(buffer, address, value)`` and the other atomics on a
+``RWByteAddressBuffer`` the same way, through a helper that returns the previous value of the word. The word is a
+``uint``, and an ``int`` where ``InterlockedMin`` and ``InterlockedMax`` compare one. slangc compares unsigned words
+there (``OpAtomicUMin`` in SPIR-V), so :func:`signed_byte_address_atomic_helper` exchanges the word until no other
+invocation has changed it in between.
 """
 
 from __future__ import annotations
 
 from ..refusals import SlangRefusal
 
-__all__ = ["SlangThreeComponentAccess", "slang_byte_address_vector_call"]
+__all__ = [
+    "SlangThreeComponentAccess",
+    "signed_byte_address_atomic_helper",
+    "slang_byte_address_atomic_call",
+    "slang_byte_address_vector_call",
+]
 
 _VECTOR_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
 _VECTOR_STORES = {"buffer_store2": 2, "buffer_store3": 3, "buffer_store4": 4}
@@ -172,3 +183,48 @@ def _vector_store(codegen, func_name, components, args, statement_context):
     offset = codegen.generate_expression(args[1])
     value = codegen.generate_expression(args[2])
     return codegen.slang_byteaddress_word_store(buffer, components, offset, value)
+
+
+def slang_byte_address_atomic_call(codegen, name, arguments):
+    """The Slang text of the atomic ``name`` on a byte-address buffer, or None for another call."""
+    operation = codegen.slang_byteaddress_atomic_operations().get(name)
+    if operation is None or not arguments:
+        return None
+    buffer_type = codegen.type_name_string(codegen.expression_result_type(arguments[0]))
+    if buffer_type != "RWByteAddressBuffer":
+        return None
+    helper, intrinsic, count = operation
+    if len(arguments) != 1 + count:
+        return codegen.refuse_lowering(
+            f"Slang byte-address atomic: {name} takes an address and {count - 1} value(s)",
+            "0u",
+        )
+    value_type = codegen.type_name_string(codegen.expression_result_type(arguments[-1]))
+    ordered = helper in {"min", "max"}
+    kind = "int" if ordered and value_type == "int" else "uint"
+    codegen.required_byteaddress_atomic_helpers.add((helper, intrinsic, kind))
+    values = [codegen.generate_expression(arguments[0])]
+    values.append(codegen.generate_expression_with_expected(arguments[1], "uint"))
+    values += [
+        codegen.generate_expression_with_expected(value, kind)
+        for value in arguments[2:]
+    ]
+    return f"{codegen.slang_byteaddress_atomic_helper_name(helper, kind)}({', '.join(values)})"
+
+
+def signed_byte_address_atomic_helper(name, operation):
+    """The Slang helper ``name`` of a signed ``min`` or ``max`` on a word of a byte-address buffer."""
+    return (
+        f"int {name}(RWByteAddressBuffer buffer, uint offset, int value) {{\n"
+        "    uint original = buffer.Load(offset);\n"
+        "    while (true) {\n"
+        f"        uint next = asuint({operation}(asint(original), value));\n"
+        "        uint seen;\n"
+        "        buffer.InterlockedCompareExchange(offset, original, next, seen);\n"
+        "        if (seen == original) {\n"
+        "            return asint(original);\n"
+        "        }\n"
+        "        original = seen;\n"
+        "    }\n"
+        "}\n\n"
+    )

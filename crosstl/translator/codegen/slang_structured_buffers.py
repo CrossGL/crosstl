@@ -185,7 +185,9 @@ class SlangStructuredBuffersMixin:
                 "requires RWStructuredBuffer resource",
                 result_type,
             )
-        if element_type not in {"int", "uint"}:
+        if element_type == "float" and func_name == "atomicExchange":
+            result_type = element_type
+        elif element_type not in {"int", "uint"}:
             return diagnostic(
                 func_name,
                 "requires scalar int or uint RWStructuredBuffer element",
@@ -518,6 +520,14 @@ class SlangStructuredBuffersMixin:
 
             helper_name = self.buffer_dimensions_helper_name(buffer_type)
             return f"{helper_name}({buffer})"
+
+        kind = str(buffer_type or "").split("<", 1)[0]
+        if len(args) == 3 and kind in {
+            "AppendStructuredBuffer",
+            "ConsumeStructuredBuffer",
+        }:
+            outputs = ", ".join(map(self.generate_expression, args[1:]))
+            return f"{self.generate_expression(args[0])}.GetDimensions({outputs})"
 
         if not self.is_structured_buffer_resource_type(buffer_type):
             return self.unsupported_structured_buffer_call(

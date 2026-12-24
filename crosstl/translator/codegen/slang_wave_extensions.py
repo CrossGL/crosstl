@@ -204,6 +204,18 @@ def _multi_prefix_count_bits(codegen, arguments):
     return f"{conversion}({call})"
 
 
+def _all_equal_helper(codegen, value_type):
+    name = codegen.helper_function_name(f"cgl_WaveActiveAllEqual_{value_type}")
+    lanes = ", ".join(
+        f"WaveActiveAllEqual(value.{lane})" for lane in "xyzw"[: int(value_type[-1])]
+    )
+    codegen.register_helper_function(
+        name,
+        f"bool{value_type[-1]} {name}({value_type} value) {{\n    return bool{value_type[-1]}({lanes});\n}}\n",
+    )
+    return name
+
+
 def generate_slang_extended_wave_operation(codegen, node):
     """Slang source of a CrossGL wave operation of :data:`SLANG_EXTENDED_WAVE_OPERATIONS`, or ``None``."""
     operation = node.operation
@@ -266,6 +278,10 @@ def generate_slang_extended_wave_operation(codegen, node):
             operands.append(f"{size}u")
         call = result_form.format(call=f"{function}({', '.join(operands)})")
         result_type = value_type if result == "value" else result
+        if operation == "WaveActiveAllEqual" and value_type[-1:] in "234":
+            # HLSL compares each component, and Slang's function the whole vector.
+            result_type = f"bool{value_type[-1]}"
+            call = f"{_all_equal_helper(codegen, value_type)}({rendered})"
     conversion = codegen.slang_wave_result_conversion(result_type)
     if conversion is None:
         reason = codegen.slang_wave_target_type_rejection_reason(result_type)
