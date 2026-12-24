@@ -9,6 +9,7 @@ from ..device_private_globals import lower_device_private_globals
 from ..function_name_collisions import rename_colliding_functions
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
+from ..predefined_constants import lower_predefined_constants
 from ..stage_private_variables import hoist_stage_private_variables
 from ..static_locals import hoist_static_locals
 from ..vulkan_slots import bind_vulkan_slots
@@ -18,6 +19,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_predefined_constants(program, report.target)
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
     bind_vulkan_slots(program, report.target)
