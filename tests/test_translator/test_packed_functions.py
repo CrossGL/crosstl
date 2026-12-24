@@ -6,7 +6,7 @@ import struct
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import packed_functions
+from crosstl.translator.semantics import hlsl_intrinsic_helpers
 from tests.test_translator.test_memory_views import _results
 
 TARGETS = ["vulkan", "wgsl", "slang", "opengl", "directx", "metal"]
@@ -113,7 +113,7 @@ def test_half_values(tmp_path, x, y):
 @pytest.mark.parametrize("x, y", list(zip(FLOATS, FLOATS[1:])))
 def test_half_values_from_integer_operations(tmp_path, monkeypatch, x, y):
     # What CUDA, HIP, OpenCL C and Mojo run, on a target that can be run here.
-    monkeypatch.setattr(packed_functions, "_PACKS_HALF", frozenset())
+    monkeypatch.setattr(hlsl_intrinsic_helpers, "_CONVERTS_HALF_BITS", {"vulkan"})
     _check_halves(tmp_path, "vulkan", x, y, _half(y) | _half(x) << 16)
 
 
@@ -148,11 +148,11 @@ def test_the_operands_of_dp4a_choose_its_signedness(tmp_path, target):
         return
     assert "__dp4a" not in code
     if target in {"hip", "opencl", "rust", "mojo"}:
-        assert len(re.findall(r"cgl_packed_dot4add_[iu]8packed\(.*\+ ?1", code)) == 2
+        assert len(re.findall(r"cgl_rule_hlsl_dot4add_[iu]8packed\(.*\+ ?1", code)) == 2
 
 
 def test_a_function_of_the_program_keeps_its_name(tmp_path):
     source = (CROSSGL % "outp[0] = f32tof16(x);").replace(
         "shader S {", "shader S {\n    uint f32tof16(float v) { return uint(v); }"
     )
-    assert "cgl_packed_" not in _translate(tmp_path, source, "hip")
+    assert "cgl_rule_hlsl_" not in _translate(tmp_path, source, "hip")

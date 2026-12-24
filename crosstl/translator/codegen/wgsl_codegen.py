@@ -2120,6 +2120,10 @@ class WGSLCodeGen(
                 function_name
             ):
                 return packed_8bit[2]
+            if function_name in self.PACKED_DOT4ADD_FUNCTIONS and not (
+                self.is_user_function_name(function_name)
+            ):
+                return "int" if function_name == "dot4add_i8packed" else "uint"
             if (
                 function_name in {"bitCount", "findLSB", "findMSB"}
                 and len(expr.arguments) == 1

@@ -1,1 +1,1 @@
-`f32tof16`, `f16tof32` and `infinity()` translate to every language, and `dot4add_i8packed` and `dot4add_u8packed` to CUDA, HIP, OpenCL C, Rust, Mojo and SPIR-V too. CUDA's `__dp4a` keeps the signedness of its operands and reaches every target.
+`infinity()` translates to every language, and CUDA's `__dp4a` reaches every target and keeps the signedness of its operands. `f16tof32(f32tof16(x))` rounds on Vulkan drivers that remove the pair of conversions, and a `dot4add_i8packed` result stored in an unsigned variable is converted in WGSL.
