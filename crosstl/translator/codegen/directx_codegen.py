@@ -61,7 +61,7 @@ from .bitfield_builtins import (
 )
 from .buffer_length import HlslBufferLength
 from .buffer_member_layout import MEMBER_LAYOUT_QUALIFIERS
-from .builtin_result_types import C_FAMILY, component_access_type
+from .builtin_result_types import C_FAMILY, component_access_type, hlsl_typed_result
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
     c_family_comma_expression,
@@ -6458,6 +6458,8 @@ class HLSLCodeGen(
                     return self.hlsl_boolean_expression_result_type(argument_type)
             if func_name in {"any", "all"} and len(args) == 1:
                 return "bool"
+            if (typed_result := hlsl_typed_result(self, func_name, args)) is not None:
+                return typed_result
             if (
                 len(args) == 1
                 and func_name in self.hlsl_componentwise_float_unary_calls
