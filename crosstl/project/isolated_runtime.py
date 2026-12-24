@@ -286,7 +286,10 @@ class _Worker:
             raise _WorkerFailure("operation-timeout", diagnostics)
         if sys.platform != "win32":
             # Look at the end of the process without giving its number free: its children still have to be ended.
-            os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOWAIT)
+            if hasattr(os, "waitid"):
+                os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOWAIT)
+            else:  # macOS before Python 3.13
+                self.process.wait()
             _end_group(self.process)
         raise _WorkerFailure(
             "worker-exited", {"returnCode": self.process.wait(), **diagnostics}
@@ -371,7 +374,8 @@ def _end_group(process: subprocess.Popen) -> None:
         return
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS refuses the signal, instead of ignoring it, when every process of the group has ended.
         pass
 
 
