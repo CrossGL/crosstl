@@ -905,6 +905,8 @@ class _MetalStructDefinition:
     base_clause: str = ""
     aggregate_kind: str = "struct"
     layout_supported: bool = True
+    # The body, where ``data_members`` do not describe the layout but the declarations in the body may.
+    layout_text: str = ""
     member_prototype_names: Set[str] = field(default_factory=set)
     # Struct-scoped `using` / `typedef` aliases. These remain in the data-only
     # struct, but lowered method bodies need the same lexical type context when

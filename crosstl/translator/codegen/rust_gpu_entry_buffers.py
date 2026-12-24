@@ -45,8 +45,9 @@ from ..ast import (
 )
 from ..semantics.opaque_structs import _is_opaque
 from ..semantics.rewrite import child_slots, get_child, set_child
+from .entry_resources import entry_pipelines
 from .rust_gpu_buffer_blocks import lower_rust_gpu_buffer_blocks
-from .rust_gpu_entry_resources import RustEntryResources, pipeline_of
+from .rust_gpu_entry_resources import RustEntryResources
 from .stage_utils import normalize_stage_name
 
 __all__ = [
@@ -183,16 +184,15 @@ def _is_compute_function(function) -> bool:
 
 
 def _entries(ast):
-    """``(function, pipeline)`` for every entry point of a stage, and every ``@ compute fn``."""
+    """``(stage name, function)`` for every entry point of a stage, and every ``@ compute fn``."""
     for stage_type, stage in (getattr(ast, "stages", None) or {}).items():
         entry = getattr(stage, "entry_point", None)
         if entry is not None:
-            stage_name = normalize_stage_name(str(stage_type).split(".")[-1].lower())
-            yield entry, pipeline_of(stage_name, entry)
+            yield normalize_stage_name(str(stage_type).split(".")[-1].lower()), entry
     for function in getattr(ast, "functions", None) or []:
         if _is_compute_function(function):
             _qualify_compute_function(function)
-            yield function, pipeline_of("compute", function)
+            yield "compute", function
 
 
 def _qualify_compute_function(function) -> None:
@@ -245,10 +245,10 @@ def normalize_rust_gpu_buffers(generator, ast) -> None:
     if getattr(ast, "global_variables", None) is None:
         ast.global_variables = []
     resources = generator.rust_entry_resources = RustEntryResources(generator, ast)
-    resources.add_marked()
+    resources.add_marked(generator.get_cbuffer_nodes(ast))
     declared = _declared_names(ast)
-    for function, pipeline in list(_entries(ast)):
-        resources.entry_pipelines[function.name] = pipeline
+    for function, pipeline in entry_pipelines(list(_entries(ast))):
+        resources.place_entry(function, pipeline)
         kept = []
         for parameter in getattr(function, "parameters", None) or []:
             declaration = _hoisted_declaration(parameter)

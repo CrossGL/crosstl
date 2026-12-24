@@ -1,6 +1,8 @@
 """Identifier scopes and program collection in the WGSL generator: structs, constant buffers, globals, stage resources, helpers, stages and deduplication."""
 
 from ..host_workgroup_size import function_entry_execution_config
+from ..semantics.opaque_structs import _is_opaque
+from .entry_resources import separate_entry_resources
 from .global_specialization_constants import split_global_specialization_constants
 from .stage_utils import (
     STAGE_QUALIFIER_NAMES,
@@ -85,6 +87,28 @@ class WGSLProgramCollectionMixin:
                 if getattr(variable, "name", None) != lowered_output_name
             )
         return self._dedupe_by_name(variables)
+
+    def separate_stage_resources(self, ast, target_stage):
+        """Name the resources of every entry point apart and record which of them a pipeline binds together."""
+        separated, _resources = separate_entry_resources(
+            ast,
+            lambda program: [
+                (normalize_stage_name(stage_node.stage), stage_node)
+                for stage_node in self._stage_nodes(program, target_stage)
+            ],
+            self.is_bound_declaration,
+        )
+        return separated
+
+    def is_bound_declaration(self, node):
+        """Whether an entry point's parameter or a stage's variable takes a binding."""
+        resource_type = self.declared_resource_type(node)
+        return (
+            self.has_binding_attribute(node)
+            or self.structured_buffer_element_type(resource_type) is not None
+            or self.constant_buffer_element_type(resource_type) is not None
+            or _is_opaque(resource_type)
+        )
 
     def _collect_stage_resource_parameters(self, ast, target_stage):
         parameters = []

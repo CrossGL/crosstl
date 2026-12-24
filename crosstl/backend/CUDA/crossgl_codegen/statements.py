@@ -3,7 +3,13 @@
 import re
 
 from ...assignment_operands import grouped_operand
-from ..CudaAst import InitializerListNode, MemberAccessNode, UnaryOpNode, VariableNode
+from ...pointer_elements import pointed_element
+from ..CudaAst import (
+    CastNode,
+    InitializerListNode,
+    MemberAccessNode,
+    VariableNode,
+)
 
 
 class CudaImportStatementMixin:
@@ -140,9 +146,22 @@ class CudaImportStatementMixin:
         self.emit(f"typedef {alias_type} {alias_name};")
 
     def format_atomic_argument(self, arg, index):
-        if index == 0 and isinstance(arg, UnaryOpNode) and arg.op == "&":
-            return self.visit(arg.operand)
+        if index == 0:
+            return self.visit(pointed_element(arg, self.cuda_pointee_type))
         return self.visit(arg)
+
+    def cuda_pointee_type(self, expression):
+        """The unqualified type a variable or a cast points at, ``None`` when it is no pointer or array."""
+        if isinstance(expression, CastNode):
+            declared = expression.target_type
+        elif isinstance(expression, str):
+            declared = self.lookup_variable_type(expression)
+        else:
+            return None
+        text = self.resolve_type_alias(str(declared or "")).replace(" ", "")
+        if "[" in text:
+            return re.sub(r"\[[^\]]*\]", "", text, count=1)
+        return text[:-1] if text.endswith("*") else None
 
     def visit_AtomicOperationNode(self, node):
         args = [self.format_atomic_argument(arg, i) for i, arg in enumerate(node.args)]

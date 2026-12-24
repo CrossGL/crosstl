@@ -8,6 +8,21 @@ from pathlib import Path
 from .refusals import CrossGLSyntaxError
 from .token_dispatch import alternation_dispatch
 
+# Decimal digits, which ``_`` may group between two digits.
+_DIGITS = r"\d+(?:_\d+)*"
+# A floating-point literal's type: ``f`` for float, ``h`` for half and ``lf`` for double.
+_FLOAT_SUFFIX = r"(?:[fFhH]|lf|LF)?"
+_FLOAT_NUMBER = (
+    r"0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+"
+    rf"{_FLOAT_SUFFIX}"
+    rf"|(?:{_DIGITS}\.(?:{_DIGITS})?|\.{_DIGITS}|{_DIGITS})[eE][+-]?{_DIGITS}{_FLOAT_SUFFIX}"
+    rf"|(?:{_DIGITS})?\.{_DIGITS}{_FLOAT_SUFFIX}|{_DIGITS}\.(?!\.){_FLOAT_SUFFIX}"
+    rf"|{_DIGITS}[fFhH]"
+)
+_NUMBER_TOKENS = frozenset(
+    {"FLOAT_NUMBER", "HEX_NUMBER", "BIN_NUMBER", "OCT_NUMBER", "NUMBER"}
+)
+
 TOKENS = OrderedDict(
     [
         ("COMMENT_SINGLE", r"//.*"),
@@ -205,16 +220,11 @@ TOKENS = OrderedDict(
         ("ATTRIBUTE", r"@[a-zA-Z_][a-zA-Z_0-9]*"),
         ("HASH", r"#"),
         ("DOLLAR", r"\$"),
-        (
-            "FLOAT_NUMBER",
-            r"0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+[fF]?"
-            r"|(?:\d+\.\d*|\.\d+|\d+)[eE][+-]?\d+[fF]?"
-            r"|\d*\.\d+[fF]?|\d+\.(?!\.)\d*[fF]?|\d+[fF]",
-        ),
-        ("HEX_NUMBER", r"0[xX][0-9a-fA-F]+[uUlL]*"),
-        ("BIN_NUMBER", r"0[bB][01]+[uUlL]*"),
-        ("OCT_NUMBER", r"0[oO][0-7]+[uUlL]*"),
-        ("NUMBER", r"\d+[uUlL]*"),
+        ("FLOAT_NUMBER", _FLOAT_NUMBER),
+        ("HEX_NUMBER", r"0[xX]_?[0-9a-fA-F]+(?:_[0-9a-fA-F]+)*[uUlL]*"),
+        ("BIN_NUMBER", r"0[bB]_?[01]+(?:_[01]+)*[uUlL]*"),
+        ("OCT_NUMBER", r"0[oO]_?[0-7]+(?:_[0-7]+)*[uUlL]*"),
+        ("NUMBER", rf"{_DIGITS}[uUlL]*"),
         ("STRING_LITERAL", r'"(?:[^"\\]|\\.)*"'),
         ("CHAR_LITERAL", r"'(?:[^'\\]|\\.)'"),
         ("ASSIGN_ADD", r"\+="),
@@ -240,6 +250,7 @@ TOKENS = OrderedDict(
         ("BITWISE_SHIFT_RIGHT", r">>"),
         ("BITWISE_AND", r"&"),
         ("BITWISE_OR", r"\|"),
+        ("LOGICAL_XOR", r"\^\^"),
         ("BITWISE_XOR", r"\^"),
         ("BITWISE_NOT", r"~"),
         ("INCREMENT", r"\+\+"),
@@ -907,6 +918,10 @@ class Lexer:
 
                 if token_type == "IDENTIFIER" and text in KEYWORDS:
                     token_type = KEYWORDS[text]
+
+                if token_type in _NUMBER_TOKENS:
+                    # Digit separators, as in ``1_000_000``, only group the digits.
+                    text = text.replace("_", "")
 
                 if token_type not in SKIP_TOKENS:
                     token = self._get_cached_token(text, token_type)
