@@ -10408,7 +10408,10 @@ class GLSLCodeGen(
                 and args
                 and func_name not in self.function_return_types
             ):
-                return self.expression_result_type(args[0])
+                result = self.expression_result_type(args[0])
+                if func_name in {"fmin", "fmax"} and result in {"int", "uint", "bool"}:
+                    return self.expression_result_type(args[-1])
+                return result
             if func_name == "dot" and args:
                 integer_dot = self.glsl_integer_dot_plan(list(args))
                 if integer_dot is not None:
@@ -10725,6 +10728,16 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
+        rendered = [self.generate_expression(arg) for arg in args]
+        if func_name in {"fmin", "fmax"} and infos[0]["width"] == infos[1]["width"]:
+            # These take floating values only, so an integer operand converts to the other one's type.
+            floating = [info for info in infos if info["family"] == "float"]
+            if len(floating) == 1:
+                rendered = [
+                    text if info is floating[0] else f"{floating[0]['mapped']}({text})"
+                    for info, text in zip(infos, rendered)
+                ]
+                infos = floating * 2
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
         # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit
@@ -10759,7 +10772,6 @@ class GLSLCodeGen(
             or builtin in self.local_variable_types
         ):
             reject("target-builtin-shadowed")
-        rendered = [self.generate_expression(arg) for arg in args]
         if func_name == "fabs":
             return f"abs({rendered[0]})"
 
