@@ -114,8 +114,6 @@ def test_half_values(tmp_path, x, y):
 def test_half_values_from_integer_operations(tmp_path, monkeypatch, x, y):
     # What CUDA, HIP, OpenCL C and Mojo run, on a target that can be run here.
     monkeypatch.setattr(packed_functions, "_PACKS_HALF", frozenset())
-    for name in ("packHalf2x16", "unpackHalf2x16"):
-        monkeypatch.setitem(packed_functions._WITHOUT, name, {"vulkan"})
     _check_halves(tmp_path, "vulkan", x, y, _half(y) | _half(x) << 16)
 
 

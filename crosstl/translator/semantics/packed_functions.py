@@ -1,10 +1,10 @@
 """Half conversions, packed dot products and ``infinity()`` for the targets whose language lacks them.
 
-HLSL's ``f32tof16`` and ``f16tof32``, GLSL's ``packHalf2x16`` and ``unpackHalf2x16``, HLSL's ``dot4add_i8packed`` and
-``dot4add_u8packed`` and CUDA's ``__dp4a`` are functions of a few languages only, and the other outputs refused them.
-:func:`lower_packed_functions` makes such a call one of a CrossGL helper that computes the same from bit operations,
-or from ``packHalf2x16`` where the target has it. ``__dp4a`` is overloaded: with unsigned operands the bytes are
-unsigned too, so it becomes the HLSL function of its operand type. Slang's ``f32tof16_`` is the conversion to half. ``infinity()`` becomes the constant ``INFINITY``.
+HLSL's ``f32tof16``, ``f16tof32``, ``dot4add_i8packed`` and ``dot4add_u8packed`` and CUDA's ``__dp4a`` are functions of
+a few languages only, and the other outputs refused them. :func:`lower_packed_functions` makes such a call one of a
+CrossGL helper that computes the same from bit operations, or from ``packHalf2x16`` where the target has it.
+``__dp4a`` is overloaded: with unsigned operands the bytes are unsigned too, so it becomes the HLSL function of its
+operand type. ``infinity()`` becomes the constant ``INFINITY`` and Slang's ``f32tof16_`` the conversion to half.
 
 A call whose operand types are not known stays as it is, and so does a function the program defines itself.
 """
@@ -30,8 +30,6 @@ _PACKS_HALF = frozenset({"vulkan", "spirv", "metal", "rust"})
 _WITHOUT = {
     "f32tof16": _C_TARGETS | _PACKS_HALF,
     "f16tof32": _C_TARGETS | _PACKS_HALF,
-    "packHalf2x16": _C_TARGETS,
-    "unpackHalf2x16": _C_TARGETS,
     "dot4add_i8packed": (_C_TARGETS | _PACKS_HALF) - {"metal"},
     "dot4add_u8packed": (_C_TARGETS | _PACKS_HALF) - {"metal"},
 }
@@ -48,18 +46,6 @@ _DEFINITIONS = {
         "float",
         _HALF_VALUE,
         "return cgl_half_from_bits(a & 0xffffu);",
-    ),
-    "packHalf2x16": (
-        ("vec2",),
-        "uint",
-        _HALF_BITS,
-        f"return {_TO_BITS.format('a.x')} | ({_TO_BITS.format('a.y')} << 16u);",
-    ),
-    "unpackHalf2x16": (
-        ("uint",),
-        "vec2",
-        _HALF_VALUE,
-        "return vec2(cgl_half_from_bits(a & 0xffffu), cgl_half_from_bits(a >> 16u));",
     ),
     "dot4add_i8packed": (
         ("uint", "uint", "int"),
@@ -92,7 +78,6 @@ _TYPES = {
     "float": FLOAT32,
     "int": INT32,
     "uint": UINT32,
-    "vec2": FLOAT32.with_lanes(2),
 }
 
 
@@ -178,7 +163,7 @@ class _PackedFunctions(ScopedWalker):
         if len(arguments) != len(operands):
             return node
         lanes = 1
-        if operands in (("float",), ("uint",)) and name != "unpackHalf2x16":
+        if operands in (("float",), ("uint",)):
             value = self.scope.infer(arguments[0])
             if value is None:
                 return node

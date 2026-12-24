@@ -1,1 +1,1 @@
-`f32tof16`, `f16tof32` and `infinity()` translate to every language, and `packHalf2x16`, `unpackHalf2x16`, `dot4add_i8packed` and `dot4add_u8packed` to CUDA, HIP, OpenCL C, Rust and Mojo too. CUDA's `__dp4a` keeps the signedness of its operands and reaches every target.
+`f32tof16`, `f16tof32` and `infinity()` translate to every language, and `dot4add_i8packed` and `dot4add_u8packed` to CUDA, HIP, OpenCL C, Rust, Mojo and SPIR-V too. CUDA's `__dp4a` keeps the signedness of its operands and reaches every target.
