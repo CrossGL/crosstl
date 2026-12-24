@@ -9,6 +9,7 @@ from __future__ import annotations
 from ..annotate import Annotator
 from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
+from ..bool_storage import legalize_bool_storage
 from ..half import legalize_half_floats
 from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
@@ -47,3 +48,4 @@ def run(program, report, entry_point=None) -> None:
         program, source_families(report.source) | report.declared_families, report
     )
     legalize_wide_integers(program, report.target)
+    legalize_bool_storage(program, report.source, report.target)

@@ -880,6 +880,10 @@ class HalfLegalizer(MatrixRules):
 
     def coerce(self, expr, half):
         """``expr`` as a value of ``half``: unchanged when it is a binary16 value already, rounded otherwise."""
+        if isinstance(expr, A.ArrayLiteralNode) and half.lanes > 1:
+            # A brace list gives the components of a vector, so each of them is rounded.
+            expr.elements = [self.coerce(item, half.scalar) for item in expr.elements]
+            return expr
         current = self.half_value(expr)
         if current is not None and current.lanes in (1, half.lanes):
             return expr

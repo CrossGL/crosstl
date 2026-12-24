@@ -268,7 +268,29 @@ def _compare(operator, left, right):
     return _Value(BOOL, _COMPARISONS[operator](a, b))
 
 
+def _apply_narrow(operator, left, right):
+    """``left operator right`` with an 8- or 16-bit operand, which C promotes to ``int`` and HLSL does not.
+
+    The two agree on every result that the operands' own types hold. Any other result is unresolved.
+    """
+    narrow = [value.type for value in (left, right) if _is_narrow(value.type)]
+    wide = (
+        _convert(value, INT32) if _is_narrow(value.type) else value
+        for value in (left, right)
+    )
+    result = _apply(operator, *wide)
+    if result.type.kind == "b" or len(narrow) == 1:
+        return result
+    for hub in narrow:
+        low, high = _bounds(hub)
+        if not low <= result.value <= high:
+            raise _Unresolved(f"the result does not fit {hub}")
+    return _Value(narrow[0], result.value) if narrow[0] == narrow[1] else result
+
+
 def _apply(operator, left, right):
+    if _is_narrow(left.type) or _is_narrow(right.type):
+        return _apply_narrow(operator, left, right)
     if operator in _COMPARISONS:
         return _compare(operator, left, right)
     if operator in ("<<", ">>"):

@@ -20,6 +20,7 @@ class WGSLProgramCollectionMixin:
         self._value_type_scopes.append({})
         self._resource_alias_scopes.append({})
         self._local_mutability_scopes.append({})
+        self._local_constant_scopes.append({})
 
     def pop_identifier_scope(self):
         self._identifier_scopes.pop()
@@ -27,6 +28,7 @@ class WGSLProgramCollectionMixin:
         self._value_type_scopes.pop()
         self._resource_alias_scopes.pop()
         self._local_mutability_scopes.pop()
+        self._local_constant_scopes.pop()
 
     def register_local_identifier(self, name):
         if not self._identifier_scopes:
@@ -38,6 +40,22 @@ class WGSLProgramCollectionMixin:
         """Record whether the local ``name`` of the innermost scope is a WGSL ``var`` (``True``) or ``let``."""
         if self._local_mutability_scopes and name:
             self._local_mutability_scopes[-1][name] = bool(mutable)
+
+    def register_local_constant(self, name, value):
+        """Record the integer ``value`` of the WGSL ``const`` local ``name`` of the innermost scope."""
+        if self._local_constant_scopes and name:
+            self._local_constant_scopes[-1][name] = value
+
+    def named_integer_value(self, name, constant_values):
+        """The integer a constant ``name`` has here: a local hides a module constant of the same name."""
+        for scope, constants in zip(
+            reversed(self._identifier_scopes), reversed(self._local_constant_scopes)
+        ):
+            if name in constants:
+                return constants[name]
+            if name in scope:
+                return None
+        return constant_values.get(name)
 
     def local_mutability(self, name):
         """Whether the innermost declaration of ``name`` is a ``var`` local; ``None`` when it is no declared local."""

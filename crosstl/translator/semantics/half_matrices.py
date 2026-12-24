@@ -10,7 +10,7 @@ same shape, and keeps the invariant that every element holds a binary16 value:
   product and of a matrix-vector product are dot products, which the pass computes in binary32 and rounds once (as it
   does ``dot``);
 - ``m[i]`` is a half column and ``m[i][j]`` a half scalar; ``transpose`` is exact, and ``determinant`` and ``inverse``
-  round their binary32 result.
+  round their binary32 result, as ``matrixCompMult`` and the ``outerProduct`` of two half vectors do.
 
 An operation of a half matrix and a ``float`` value is a ``float`` operation, as for scalars and vectors. Refused with
 :class:`.half.HalfFloatUnsupportedError`: division, remainder and increments of a half matrix, other built-ins on half
@@ -281,7 +281,7 @@ class MatrixRules:
         arguments = list(node.arguments or [])
         shapes = [self.matrix_value(argument) for argument in arguments]
         if not any(shapes):
-            return None
+            return self.rewrite_outer_product(name, arguments, node)
         if _FLOAT_MATRIX.fullmatch(name):
             # A float or double matrix holds every binary16 value exactly.
             return node
@@ -293,4 +293,16 @@ class MatrixRules:
                 return self.helper("cgl_half_round", 1, [node], node)
             if name == "inverse" and columns == rows:
                 return self.helper("cgl_half_round", shapes[0], [node], node)
+        if name == "matrixCompMult" and len(arguments) == 2 and shapes[0] == shapes[1]:
+            return self.helper("cgl_half_round", shapes[0], [node], node)
         self.refuse(f"'{name}' on a half matrix", "matrix-builtin", node)
+
+    def rewrite_outer_product(self, name, arguments, node):
+        """``outerProduct(c, r)`` of two half vectors: each element is one product, rounded once."""
+        if name != "outerProduct" or len(arguments) != 2:
+            return None
+        column, row = (self.half_value(argument) for argument in arguments)
+        if column is None or row is None or 1 in (column.lanes, row.lanes):
+            return None
+        shape = (row.lanes, column.lanes)
+        return self.helper("cgl_half_round", shape, [node], node)

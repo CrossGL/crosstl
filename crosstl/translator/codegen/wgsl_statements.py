@@ -64,6 +64,11 @@ class WGSLStatementMixin:
         pad = "    " * indent
         if isinstance(stmt, WGSLCompareExchangeLoop):
             return self.generate_compare_exchange_loop(stmt, indent)
+        lowered = self.lower_branching_conditionals(stmt)
+        if lowered is not None:
+            return "\n".join(
+                self.generate_statement(statement, indent) for statement in lowered
+            )
         lowered = self.lower_value_side_effects(stmt)
         if lowered is not None:
             return "\n".join(
@@ -94,6 +99,9 @@ class WGSLStatementMixin:
                 initializer = " = " + self.generate_expression_for_target(
                     stmt.initial_value, var_type
                 )
+            constant = self.local_integer_constant(stmt, var_type)
+            if constant is not None:
+                mutable_keyword = "const"
             self.refuse_atomic_local(stmt)
             variable_name = self.declare_local_identifier(stmt.name)
             line = (
@@ -102,6 +110,8 @@ class WGSLStatementMixin:
             )
             self.register_local_identifier(stmt.name)
             self.register_local_mutability(stmt.name, mutable_keyword == "var")
+            if constant is not None:
+                self.register_local_constant(stmt.name, constant)
             self.register_value_type(stmt.name, var_type)
             self.register_resource_aliases(
                 stmt.name, var_type, initializer=stmt.initial_value

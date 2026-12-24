@@ -13,6 +13,9 @@ from .slang_resource_memory import (
     slang_resource_parameter_memory_prefix,
 )
 from .slang_scalar_buffers import slang_scalar_buffer_type
+from .slang_value_calls import (
+    slang_array_constructor_type,
+)
 from .slang_varying_locations import (
     entry_parameter_location_prefix,
 )
@@ -345,9 +348,7 @@ class SlangFunctionPartsMixin:
             result += f'[shader("{shader_stage}")]\n'
         function_name = entry_name or node.name
         precise_prefix = "precise " if self.slang_function_is_precise(node) else ""
-        signature = (
-            f"{precise_prefix}{ret_type} {function_name}({params_str}){semantic_str}"
-        )
+        signature = f"{precise_prefix}{slang_array_constructor_type(ret_type)} {function_name}({params_str}){semantic_str}"
         if getattr(node, "body", None) is None and not shader_type:
             # A prototype stays a forward declaration: an empty body would define the function a second time,
             # which slangc rejects once the definition follows.

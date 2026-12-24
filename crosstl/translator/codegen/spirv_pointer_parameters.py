@@ -6,6 +6,7 @@ from typing import (
 )
 
 from ..ast import (
+    ArrayAccessNode,
     ArrayLiteralNode,
     ConstantNode,
     ConstructorNode,
@@ -1343,7 +1344,9 @@ class SpirvPointerParameterMixin:
             isinstance(callee, MemberAccessNode)
             and callee.member == "length"
             and not (getattr(expr, "args", None) or [])
-            and isinstance(callee.object_expr, (IdentifierNode, VariableNode))
+            and isinstance(
+                callee.object_expr, (ArrayAccessNode, IdentifierNode, VariableNode)
+            )
         ):
             handled = self.process_runtime_view_length_call(callee.object_expr)
             if handled is not None:
