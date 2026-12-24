@@ -170,6 +170,7 @@ class _Matrices:
         self.members = {
             struct.name: {m.name: m.member_type for m in struct.members}
             for struct in program.structs or []
+            if hasattr(struct, "members")
         }
         self.globals = {
             variable.name: variable.var_type
