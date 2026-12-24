@@ -381,7 +381,8 @@ class SpirvTextureCallMixin:
             metadata.get("component_type", "float")
         )
         gathered_components = []
-        for index, offset_id in enumerate(offsets):
+        # Each offset selects texel i0_j0 of its own footprint (GLSL 4.60 section 8.9.4), a gather's fourth component.
+        for offset_id in offsets:
             gathered = self.emit_image_gather(
                 sampled_image_id,
                 coord_id,
@@ -390,7 +391,7 @@ class SpirvTextureCallMixin:
                 offset_id,
             )
             gathered_components.append(
-                self.composite_extract(gathered, component_type, index)
+                self.composite_extract(gathered, component_type, 3)
             )
 
         id_value = self.get_id()

@@ -53,6 +53,9 @@ from .spirv_values import (
 from .stage_utils import requests_early_fragment_tests
 from .workgroup_size_extents import fold_workgroup_size_extents
 
+# ``min`` and ``max`` of these languages return the operand that is not a NaN; GLSL leaves the choice open.
+_NAN_AVOIDING_SOURCES = frozenset({"directx", "metal", "slang"})
+
 
 class SpirvModuleAssemblyMixin:
     """Module assembly members of ``VulkanSPIRVCodeGen``."""
@@ -457,6 +460,8 @@ class SpirvModuleAssemblyMixin:
                 f"SPIR-V generation needs a ShaderNode, got {type(ast).__name__}"
             )
 
+        rules = ast.annotations.get("rule_carrying") or {}
+        self.min_max_avoid_nan = rules.get("source") in _NAN_AVOIDING_SOURCES
         ast = lower_union_storage(ast, "vulkan")
         source_ast, fixed_samplers = ast, fixed_sampler_records(ast)
         validate_recursion_free(ast, "vulkan")
