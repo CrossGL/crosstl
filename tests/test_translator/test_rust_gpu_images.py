@@ -223,6 +223,18 @@ LOWERINGS = [
         ],
         id="image-array-element-argument",
     ),
+    pytest.param(
+        "uniform image2D img; uniform uimage3D counts;",
+        "put(img); imageStore(counts, ivec3(0, 0, 0), uvec4(1u)); outp[i] = imageLoad(img, ivec2(0, 0)).x;",
+        "void put(image2D dst) { imageStore(dst, ivec2(0, 0), vec4(1.0)); }",
+        [
+            "img: &Image!(2D, type=f32, sampled=false)",
+            "counts: &Image!(3D, type=u32, sampled=false)",
+            "pub fn put(dst: &Image!(2D, type=f32, sampled=false)) -> ()",
+            "outp[i as usize] = img.read(IVec2::new(0, 0)).x;",
+        ],
+        id="images-without-a-format",
+    ),
 ]
 
 
@@ -280,25 +292,18 @@ shader Probe {
             id="texel-offset",
         ),
         pytest.param(
-            "uniform image2D img;",
-            "imageStore(img, ivec2(0, 0), vec4(1.0)); outp[i] = 0.0;",
-            "",
-            r"storage image 'img' \(image2D\) has no format layout qualifier",
-            id="storage-image-without-format",
-        ),
-        pytest.param(
-            "",
-            "outp[i] = 0.0;",
-            "void put(image2D dst) { imageStore(dst, ivec2(0, 0), vec4(1.0)); }",
-            "storage image parameter 'dst' of 'put' receives no image with a format layout qualifier",
-            id="helper-parameter-without-format",
-        ),
-        pytest.param(
             "layout(r32f) uniform image2D a; layout(rgba32f) uniform image2D b;",
             "put(a); put(b); outp[i] = 0.0;",
             "void put(image2D dst) { imageStore(dst, ivec2(0, 0), vec4(1.0)); }",
-            "storage image parameter 'dst' of 'put' receives images of the formats r32f, rgba32f",
+            "storage image parameter 'dst' of 'put' receives images of the formats r32f, rgba32f, and a rust-gpu",
             id="helper-parameter-with-two-formats",
+        ),
+        pytest.param(
+            "layout(r32f) uniform image2D a; uniform image2D b;",
+            "put(a); put(b); outp[i] = 0.0;",
+            "void put(image2D dst) { imageStore(dst, ivec2(0, 0), vec4(1.0)); }",
+            "storage image parameter 'dst' of 'put' receives images of the formats r32f, and one without a format",
+            id="helper-parameter-with-and-without-a-format",
         ),
         pytest.param(
             "uniform sampler2D texs[2][2];",

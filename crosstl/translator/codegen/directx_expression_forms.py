@@ -20,6 +20,7 @@ from .enum_utils import (
 from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
+from .hlsl_buffer_block_increments import hlsl_buffer_block_increment
 from .hlsl_builtin_name_reads import refuse_unbound_hlsl_builtin_read
 from .hlsl_matrix_column_writes import (
     constant_column_components,
@@ -356,6 +357,11 @@ class DirectXExpressionFormMixin:
             )
             if column_increment is not None:
                 return column_increment
+            block_increment = hlsl_buffer_block_increment(
+                self, expr, getattr(expr, "operand", None), mapped_op
+            )
+            if block_increment is not None:
+                return block_increment
         if mapped_op == "*" and not getattr(expr, "is_postfix", False):
             postincrement_load = self.hlsl_resource_pointer_postincrement_load(expr)
             if postincrement_load is not None:

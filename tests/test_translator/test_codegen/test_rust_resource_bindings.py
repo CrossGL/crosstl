@@ -53,7 +53,7 @@ def test_textures_used_by_helpers_are_passed_to_them(tmp_path):
     assert_generated_rust_smoke_compiles(code, tmp_path)
 
 
-def test_stage_local_buffer_object_and_image_are_refused_by_name():
+def test_plain_value_parameters_of_a_compute_stage_are_refused_by_name():
     with pytest.raises(RustLoweringRefused) as refused:
         rust("""
     shader StageLocal {
@@ -68,11 +68,8 @@ def test_stage_local_buffer_object_and_image_are_refused_by_name():
         }
     }
     """)
-    # The structured buffer binds as a storage slice; the formatless image and the plain-value parameters are
-    # refused.
+    # The structured buffer binds as a storage slice and the image as an Image!; the plain-value parameters are refused.
     assert refused.value.reasons == (
-        "resource: storage image 'target' (image2D) has no format layout qualifier, and rust-gpu storage images "
-        "without a format need the StorageImage*WithoutFormat capabilities",
         "stage: compute entry parameter 'index' is not a compute built-in input",
         "stage: compute entry parameter 'pixel' is not a compute built-in input",
     )
