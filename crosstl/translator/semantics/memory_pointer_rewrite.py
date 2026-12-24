@@ -69,12 +69,17 @@ class InstanceWriter(ViewWriter):
             binding.kind in ("array", "buffer") or binding.root == name
         )
         for slot in slots:
-            if self.lowering.is_zero(slot):
+            if self.lowering.is_zero(slot) or slot in self.slot_names:
                 continue
             if slot is not slots[-1]:
                 part = "byte" if place.viewed else f"index{slot.position}"
                 self.slot_names[slot] = self._unique(f"{name}_{part}", used)
-            elif keeps_name or name in roots or name not in self.info.pointers:
+            elif (
+                keeps_name
+                or name in roots
+                or name in self.lowering.globals
+                or name not in self.info.pointers
+            ):
                 self.slot_names[slot] = self._unique(f"{name}_offset", used)
             else:
                 self.slot_names[slot] = name
@@ -121,10 +126,14 @@ class InstanceWriter(ViewWriter):
         elif binding.kind != "global" and binding.root in ("", name):
             qualifiers = [] if binding.constant else ["inout"]
             declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))
-        for terms in self.instance.places[name].indices:
+        qualifiers = ["inout"] if binding.moved else []
+        for terms in [] if binding.indices else self.instance.places[name].indices:
             slot = terms[0][1]
             if slot in self.slot_names:
-                declared.append(A.ParameterNode(self.slot_names[slot], _int_type()))
+                index = self.slot_names[slot]
+                declared.append(
+                    A.ParameterNode(index, _int_type(), qualifiers=qualifiers)
+                )
         return declared
 
     # Indices ------------------------------------------------------------------------------------------------------

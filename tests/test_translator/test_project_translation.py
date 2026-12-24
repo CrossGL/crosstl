@@ -9454,11 +9454,12 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
 
             void select_row(
                 const device float* input,
+                const device float* other,
                 device float* output,
                 int selected) {
               const device float* rows[2];
               for (int i = 0; i < 2; ++i) {
-                rows[i] = input + i * 4;
+                rows[i] = i == 0 ? input : other;
               }
               output[0] = rows[selected][0];
             }
@@ -9466,8 +9467,9 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
             kernel void pointer_array(
                 const device float* input [[buffer(0)]],
                 device float* output [[buffer(1)]],
-                constant int& selected [[buffer(2)]]) {
-              select_row(input, output, selected);
+                constant int& selected [[buffer(2)]],
+                const device float* other [[buffer(3)]]) {
+              select_row(input, other, output, selected);
             }
             """).strip(),
         encoding="utf-8",
@@ -9502,9 +9504,8 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
         "resourcePointerArray": {
             "addressSpace": "device",
             "array": "rows",
-            "backingRoot": "input",
             "function": "select_row",
-            "reason": "index-unproven",
+            "reason": "backing-contract-unproven",
         },
         "sourcePath": "pointer_array.metal",
         "targetArtifact": "translated/directx/pointer_array.hlsl",

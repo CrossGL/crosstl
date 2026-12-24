@@ -399,6 +399,7 @@ class FunctionMemory:
         self.arrays = {}  # The pointer variables that are arrays -> the array types.
         self.definitions = {}  # Pointer variable -> the expressions assigned to it.
         self.stepped = set()
+        self.references = set()  # The pointer parameters passed by reference.
         self._mixed = set()
         for index, parameter in enumerate(self.parameters):
             self._declare_parameter(index, parameter, structured_parameters)
@@ -470,6 +471,8 @@ class FunctionMemory:
             self.kinds[index] = kind
         if kind == "pointer":
             self.pointers[name] = pointee_type(parameter, "param_type")
+            if _names(parameter.qualifiers) & {"inout", "out"}:
+                self.references.add(name)
         elif buffer is not None:
             self.storage[name] = ("entry", buffer)
         else:

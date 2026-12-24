@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 
+from ..codegen.directx_pointer_alias_errors import DirectXResourcePointerAliasError
 from ..codegen.directx_values import (
     DirectXContextualConversionError,
     DirectXPrivatePointerParameterError,
@@ -39,6 +40,7 @@ _POINTER_REFUSALS = (
     PointerReinterpretationError,
     DirectXContextualConversionError,
     DirectXPrivatePointerParameterError,
+    DirectXResourcePointerAliasError,
     DirectXResourcePointerArrayError,
     DirectXResourcePointerParameterError,
     DirectXWorkgroupPointerError,

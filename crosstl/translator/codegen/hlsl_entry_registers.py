@@ -7,13 +7,14 @@ points into one file and refused such a program.
 
 :class:`HlslEntryResources` follows every entry point through the functions it calls. Two declarations may share a
 register when some entry point uses each of them and none uses both. A declaration no entry point uses keeps the
-refusal, since nothing shows which pipeline it belongs to. The ray tracing entry points form one library that DXC
+refusal, since nothing shows which pipeline it belongs to, unless it was a parameter of an entry point. The ray tracing entry points form one library that DXC
 compiles as a whole, so they count as one.
 """
 
 from __future__ import annotations
 
 from ..ast import FunctionNode, IdentifierNode
+from .hlsl_entry_arguments import entry_argument_owner
 from .stage_utils import collect_stage_entry_records
 
 __all__ = ["HlslEntryResources"]
@@ -32,6 +33,12 @@ class HlslEntryResources:
         self.sharing = set()
         self._uses = {}
         self._names = None
+        self._owners = {
+            declaration.name: owner
+            for field in ("global_variables", "cbuffers")
+            for declaration in getattr(ast, field, None) or []
+            if (owner := entry_argument_owner(declaration)) is not None
+        }
 
     def uses(self, entry):
         """The names that ``entry``, the functions it calls and its patch-constant function refer to."""
@@ -119,9 +126,12 @@ class HlslEntryResources:
     def may_share_register(self, first, second):
         """Whether each of two declarations is used by some entry point, and no compilation uses both."""
         used = [
-            (
-                any(self.reads(entry, first) for entry in group),
-                any(self.reads(entry, second) for entry in group),
+            tuple(
+                any(
+                    self.reads(entry, name) or self._owners.get(name) == entry.name
+                    for entry in group
+                )
+                for name in (first, second)
             )
             for group in self._separately_bound()
         ]

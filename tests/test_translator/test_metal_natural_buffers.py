@@ -160,7 +160,7 @@ def test_spirv_lays_out_matrix_buffers_and_lowers_the_others(tmp_path):
     ("source", "reason"),
     (
         # Three 8-byte columns of 16-bit values, against HLSL's 18 bytes: a matrix with gaps between its columns.
-        (_kernel("half3x3"), "has no word layout"),
+        (_kernel("half3x3"), "a half or double matrix"),
         # The buffer escapes into a local pointer, which the rewrite cannot follow.
         (
             PRELUDE

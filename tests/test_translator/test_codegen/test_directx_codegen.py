@@ -10210,7 +10210,7 @@ def test_hlsl_metal_mutable_device_pointer_array_preserves_stores(tmp_path):
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
 
 
-def test_hlsl_metal_device_pointer_array_rejects_unbounded_selection(tmp_path):
+def test_hlsl_metal_device_pointer_array_selects_at_run_time(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -10236,18 +10236,15 @@ def test_hlsl_metal_device_pointer_array_rejects_unbounded_selection(tmp_path):
     shader_path = tmp_path / "pointer_array_unbounded.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    diagnostic = excinfo.value
-    assert diagnostic.array_name == "rows"
-    assert diagnostic.address_space == "device"
-    assert diagnostic.reason == "index-unproven"
+    assert "int rows_at[2];" in hlsl
+    assert "output[0] = input[rows_at[selected]];" in hlsl
 
 
 def test_hlsl_metal_device_pointer_array_rejects_dynamic_backing_root(tmp_path):
@@ -10464,16 +10461,24 @@ def test_hlsl_metal_device_pointer_array_element_reassigns_alias(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "offset,helper",
+    "offset,helper,written",
     [
-        ("pick(i, 1) * 4", "int pick(int a, int b) { return a > b ? a : b; }"),
-        ("min(counter++, 1) * 4", ""),
-        ("max(i, 0) * 4", "int max(int a, int b) { return a > b ? a : b; }"),
+        (
+            "pick(i, 1) * 4",
+            "int pick(int a, int b) { return a > b ? a : b; }",
+            "pick(i, 1)",
+        ),
+        ("min(counter++, 1) * 4", "", "min(counter++, 1)"),
+        (
+            "max(i, 0) * 4",
+            "int max(int a, int b) { return a > b ? a : b; }",
+            "max_fn(i, 0)",
+        ),
     ],
     ids=["user-call", "pure-call-side-effecting-argument", "shadowed-builtin"],
 )
-def test_hlsl_metal_device_pointer_array_rejects_side_effecting_offsets(
-    tmp_path, offset, helper
+def test_hlsl_metal_device_pointer_array_offsets_run_once(
+    tmp_path, offset, helper, written
 ):
     namespace = "" if helper.startswith("int max") else "using namespace metal;"
     shader = f"""
@@ -10502,16 +10507,16 @@ def test_hlsl_metal_device_pointer_array_rejects_side_effecting_offsets(
     shader_path = tmp_path / "pointer_array_side_effects.metal"
     shader_path.write_text(shader)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.reason == "side-effecting-offset"
+    [row] = re.findall(r"rows_at\[i\] = int\((.*)\);", hlsl)
+    assert row == f"({written} * 4)"
+    assert "output[i] = (input[rows_at[i]] + float(counter));" in hlsl
 
 
 def test_hlsl_metal_device_pointer_array_parameter_rejects_element_escape(
@@ -11567,7 +11572,7 @@ def test_hlsl_metal_multidimensional_pointer_array_local_fails_closed(tmp_path):
     assert excinfo.value.reason == "multidimensional-pointer-array-unsupported"
 
 
-def test_hlsl_opencl_global_pointer_array_without_address_contract_fails_closed(
+def test_hlsl_opencl_global_pointer_array_is_an_array_of_indices(
     tmp_path,
 ):
     shader = """
@@ -11585,18 +11590,15 @@ def test_hlsl_opencl_global_pointer_array_without_address_contract_fails_closed(
     shader_path.write_text(shader)
     assert_opencl_warnings_clean_if_available(shader_path)
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="opencl",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="opencl",
+    )
 
-    assert excinfo.value.function_name == "global_pointer_array"
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.address_space == "unresolved"
-    assert excinfo.value.reason == "pointer-array-address-space-unresolved"
+    assert "int rows[2];" in hlsl
+    assert "output[0] = input[uint(rows[1])];" in hlsl
 
 
 def test_hlsl_metal_constant_pointer_array_lowers_to_readonly_offsets(tmp_path):
@@ -11641,7 +11643,7 @@ def test_hlsl_metal_constant_pointer_array_lowers_to_readonly_offsets(tmp_path):
     assert_directx_warnings_clean_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_constant_pointer_array_unplanned_initialization_fails_closed(
+def test_hlsl_metal_constant_pointer_array_takes_single_assignments(
     tmp_path,
 ):
     shader = """
@@ -11663,22 +11665,19 @@ def test_hlsl_metal_constant_pointer_array_unplanned_initialization_fails_closed
         shader_path, tmp_path / "constant_pointer_array_unplanned.air"
     )
 
-    with pytest.raises(DirectXResourcePointerArrayError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.function_name == "constant_pointer_array_unplanned"
-    assert excinfo.value.array_name == "rows"
-    assert excinfo.value.address_space == "constant"
-    assert excinfo.value.reason == "initialization-unproven"
+    assert "rows_at[1] = int(1);" in hlsl
+    assert "output[0] = input[uint(rows_at[1])];" in hlsl
 
 
 @pytest.mark.parametrize(
-    ("case_name", "shader", "function_name", "address_space"),
+    ("case_name", "shader", "read"),
     [
         (
             "thread-local",
@@ -11693,9 +11692,51 @@ def test_hlsl_metal_constant_pointer_array_unplanned_initialization_fails_closed
               output[0] = rows[1][0];
             }
             """,
-            "thread_pointer_array",
-            "thread",
+            "values[uint(rows[1])]",
         ),
+        (
+            "threadgroup-local",
+            """
+            #include <metal_stdlib>
+            using namespace metal;
+            kernel void threadgroup_pointer_array(
+                device float* output [[buffer(0)]],
+                uint lid [[thread_index_in_threadgroup]]) {
+              threadgroup float values[2];
+              threadgroup float* rows[2];
+              rows[0] = &values[0];
+              rows[1] = &values[1];
+              if (lid == 0) {
+                output[0] = rows[1][0];
+              }
+            }
+            """,
+            "threadgroup_pointer_array_values[uint(rows[1])]",
+        ),
+    ],
+)
+def test_hlsl_metal_pointer_arrays_in_local_memory_are_indices(
+    tmp_path, case_name, shader, read
+):
+    shader_path = tmp_path / f"{case_name}.metal"
+    shader_path.write_text(shader)
+    assert_metal_warnings_clean_if_available(shader_path, tmp_path / f"{case_name}.air")
+
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+        source_options={"threadgroup_size": 32},
+    )
+
+    assert "int rows[2];" in hlsl
+    assert f"output[0] = {read};" in hlsl
+
+
+@pytest.mark.parametrize(
+    ("case_name", "shader", "function_name", "address_space"),
+    [
         (
             "thread-parameter",
             """
@@ -11715,26 +11756,6 @@ def test_hlsl_metal_constant_pointer_array_unplanned_initialization_fails_closed
             """,
             "read_rows",
             "thread",
-        ),
-        (
-            "threadgroup-local",
-            """
-            #include <metal_stdlib>
-            using namespace metal;
-            kernel void threadgroup_pointer_array(
-                device float* output [[buffer(0)]],
-                uint lid [[thread_index_in_threadgroup]]) {
-              threadgroup float values[2];
-              threadgroup float* rows[2];
-              rows[0] = &values[0];
-              rows[1] = &values[1];
-              if (lid == 0) {
-                output[0] = rows[1][0];
-              }
-            }
-            """,
-            "threadgroup_pointer_array",
-            "threadgroup",
         ),
     ],
 )
@@ -12892,7 +12913,7 @@ def test_hlsl_metal_pointer_array_rejects_pointer_reference_object_alias(tmp_pat
     assert excinfo.value.reason == "cross-parameter-alias-unsupported"
 
 
-def test_hlsl_metal_pointer_references_reject_cross_parameter_object_alias(tmp_path):
+def test_hlsl_metal_pointer_references_to_one_pointer_share_its_index(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -12919,18 +12940,17 @@ def test_hlsl_metal_pointer_references_reject_cross_parameter_object_alias(tmp_p
         shader_path, tmp_path / "pointer_reference_alias.air"
     )
 
-    with pytest.raises(DirectXResourcePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.function_name == "consume_two_references"
-    assert excinfo.value.parameter_name == "read_row"
-    assert excinfo.value.address_space == "device"
-    assert excinfo.value.reason == "cross-parameter-alias-unsupported"
+    assert "void consume_two_references(inout int read_row)" in hlsl
+    assert "read_row += 1;" in hlsl
+    assert "output[0] = input[uint(read_row)];" in hlsl
+    assert "consume_two_references(row);" in hlsl
 
 
 def test_hlsl_metal_pointer_array_allows_distinct_equal_pointer_objects(tmp_path):
@@ -13275,44 +13295,37 @@ def test_hlsl_metal_private_reference_local_alias_names_its_variable(tmp_path):
         "alias_definition",
         "alias_declaration",
         "mutation",
-        "expected_reason",
     ),
     [
         (
             "",
             "thread auto& alias = value;",
             "alias += 1.0f;",
-            None,
         ),
         (
             "",
             "thread decltype((value)) alias = value;",
             "alias += 1.0f;",
-            None,
         ),
         (
             "typedef thread float* FloatAlias;",
             "FloatAlias alias = &value;",
             "*alias += 1.0f;",
-            "local-pointer-declaration-unsupported",
         ),
         (
             "using FloatAlias = thread float*;",
             "FloatAlias alias = &value;",
             "*alias += 1.0f;",
-            "local-pointer-declaration-unsupported",
         ),
         (
             "typedef thread float& FloatAlias;",
             "FloatAlias alias = value;",
             "alias += 1.0f;",
-            None,
         ),
         (
             "using FloatAlias = thread float&;",
             "FloatAlias alias = value;",
             "alias += 1.0f;",
-            None,
         ),
     ],
     ids=(
@@ -13329,7 +13342,6 @@ def test_hlsl_metal_inferred_or_aliased_private_locals(
     alias_definition,
     alias_declaration,
     mutation,
-    expected_reason,
 ):
     shader = f"""
     #include <metal_stdlib>
@@ -13369,29 +13381,15 @@ def test_hlsl_metal_inferred_or_aliased_private_locals(
         assert result.returncode == 0, result.stdout + result.stderr
         assert air_path.stat().st_size > 0
 
-    if expected_reason is None:
-        # A reference is another name of its variable.
-        hlsl = crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-        assert "value += 1.0;" in hlsl
-        assert not re.search(r"\balias\b", hlsl)
-        return
-
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert excinfo.value.function_name == "hidden_local_alias"
-    assert excinfo.value.parameter_name == "alias"
-    assert excinfo.value.reason == expected_reason
+    # A reference, or a pointer that never moves, is another name of its variable.
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
+    assert "value += 1.0;" in hlsl
+    assert not re.search(r"\balias\b", hlsl)
 
 
 @pytest.mark.parametrize(
@@ -13739,23 +13737,6 @@ def test_hlsl_metal_multi_element_thread_array_direct_decay_escapes_fail_closed(
             """,
             "compare",
             "left",
-        ),
-        (
-            "local_alias",
-            """
-            float read_alias(thread float values[4]) {
-              values[0] += 0.0f;
-              thread float* alias = values;
-              return alias[0];
-            }
-
-            kernel void probe(device float* output [[buffer(0)]]) {
-              float values[4] = {0};
-              output[0] = read_alias(values);
-            }
-            """,
-            "read_alias",
-            "values",
         ),
         (
             "pointer_return",
