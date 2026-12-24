@@ -108,7 +108,10 @@ from .slang_call_expressions import SlangCallExpressionMixin
 from .slang_compute_derivative_groups import validate_slang_compute_derivative_group
 from .slang_conservative_depth import slang_conservative_depth_semantic
 from .slang_control_flow import SlangControlFlowMixin
-from .slang_cull_distance import slang_cull_distance_member_type
+from .slang_cull_distance import (
+    slang_cull_distance_member_type,
+    slang_distance_vector_member,
+)
 from .slang_declaration_modifiers import (
     is_slang_declaration_metadata_attribute,
     slang_member_modifier_prefix,
@@ -502,7 +505,7 @@ class SlangCodeGen(
         ast = lower_metal_fragment_interlocks(ast)
         ast = lower_slang_builtin_input_members(ast)
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
-        ast = canonicalize_separate_textures(ast)
+        ast = canonicalize_separate_textures(ast, plain_for_reads=True)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)
         try:
@@ -1198,7 +1201,7 @@ class SlangCodeGen(
             )
             semantic_str = self.semantic_suffix(semantic)
             member_type = slang_cull_distance_member_type(self, member, member_type)
-            declaration = (
+            prefix = (
                 slang_member_offset_prefix(self, node.name, member)
                 + struct_member_location_prefix(
                     self, node, member, default_member_semantics
@@ -1210,8 +1213,12 @@ class SlangCodeGen(
                     member_type,
                     f"struct member '{node.name}.{member.name}'",
                 )
-                + self.format_declaration(member_type, member.name)
             )
+            distances = slang_distance_vector_member(self, member, prefix, semantic_str)
+            if distances is not None:
+                result += distances
+                continue
+            declaration = prefix + self.format_declaration(member_type, member.name)
             result += f"{self.indent()}{declaration}{semantic_str};\n"
 
         self.indent_level -= 1

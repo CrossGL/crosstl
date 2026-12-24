@@ -14,6 +14,7 @@ from ..compute_entry_resources import (
 )
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
+from ..distance_parameters import pass_distance_arrays
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..fragment_colour_outputs import name_fragment_colour_outputs
 from ..fragment_rate_barycentrics import (
@@ -25,6 +26,7 @@ from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..inout_sample_masks import separate_inout_sample_masks
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
@@ -46,6 +48,8 @@ def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     lower_shading_rate_flags(program, report.target)
     refuse_mixed_metal_barycentrics(program, report.target)
+    separate_inout_sample_masks(program, report.target)
+    pass_distance_arrays(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
     lower_compute_input_parameters(program, report.target)

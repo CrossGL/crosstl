@@ -1390,13 +1390,33 @@ def test_wgsl_codegen_gives_unformatted_storage_image_its_texel_format():
     assert "var dstTexture: texture_storage_2d<rgba32uint, write>;" in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+def test_wgsl_codegen_declares_unused_storage_images_with_write_access():
     shader = """
-    shader WGSLStorageImageMissingAccess {
+    shader WGSLStorageImageUnused {
         image2D outputImage @binding(2) @rgba8;
         compute {
             void main() {
                 return;
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
+
+
+def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+    shader = """
+    shader WGSLStorageImageMissingAccess {
+        image2D outputImage @binding(2) @rgba8;
+        void keep(image2D passed) {
+            return;
+        }
+        compute {
+            void main() {
+                keep(outputImage);
             }
         }
     }
@@ -3231,20 +3251,6 @@ def test_wgsl_codegen_lowers_do_while_statement_to_loop_with_break_if():
 @pytest.mark.parametrize(
     ("shader", "message"),
     (
-        (
-            """
-            shader WGSLImageResource {
-                image2D colorImage;
-                fragment {
-                    vec4 main() @ gl_FragColor {
-                        return vec4(1.0);
-                    }
-                }
-            }
-            """,
-            "WGSL target requires storage image resource colorImage to declare "
-            "an access mode",
-        ),
         (
             """
             shader WGSLUnsupportedTextureCall {

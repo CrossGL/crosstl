@@ -18,6 +18,7 @@ from .generic_function_utils import (
     generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
+from .image_access_contracts import TEXTURE_COMPARE_INTRINSIC_NAMES
 from .slang_binary64_math import slang_binary64_math_refusal
 from .slang_buffer_lengths import (
     slang_glsl_buffer_block_length,
@@ -25,6 +26,7 @@ from .slang_buffer_lengths import (
 )
 from .slang_buffer_out_arguments import slang_buffer_out_argument_refusal
 from .slang_core_functions import generate_slang_core_function_call
+from .slang_frexp_modf import generate_slang_frexp_modf_call
 from .slang_shader_clocks import generate_slang_shader_clock_call
 from .slang_value_calls import (
     generate_slang_double_word_call,
@@ -167,6 +169,13 @@ class SlangCallExpressionMixin:
             )
             if glsl_block_atomic_call is not None:
                 return glsl_block_atomic_call
+            if (
+                callee in TEXTURE_COMPARE_INTRINSIC_NAMES
+                and self.current_expression_expected_type is not None
+                and node is not self.slang_expected_value_node
+            ):
+                # An operand of a larger expression is one number, whatever the expression's type is.
+                return self.generate_expression_without_expected(node)
             resource_call = self.generate_resource_call(
                 callee,
                 node.args,
@@ -311,6 +320,9 @@ class SlangCallExpressionMixin:
             core_call = generate_slang_core_function_call(self, callee, node.args)
             if core_call is not None:
                 return core_call
+            converted = generate_slang_frexp_modf_call(self, callee, node.args)
+            if converted is not None:
+                return converted
             callee = self.slang_callee_name(callee)
             if not node.args:
                 zero_value = slang_empty_value_constructor(callee)

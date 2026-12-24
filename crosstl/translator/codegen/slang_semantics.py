@@ -424,6 +424,9 @@ class SlangSemanticsMixin:
             target_index = semantic_name[len("gl_FragColor") :]
             if target_index.isdigit():
                 return f"SV_Target{target_index}"
+        distance = re.fullmatch(r"gl_(Clip|Cull)Distance(\d+)", semantic_name)
+        if distance:
+            return f"SV_{distance[1]}Distance{distance[2]}"
         frag_data = re.fullmatch(r"gl_FragData\[(\d+)\]", semantic_name)
         if frag_data:
             return f"SV_Target{frag_data.group(1)}"
