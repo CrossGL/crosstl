@@ -27,6 +27,8 @@ from .alias_template_types import (
     fold_expression_decltypes,
 )
 from .array_element_receivers import array_element_receiver_end, array_rank_at
+from .atomic_handle_parameters import atomic_handle_template_names
+from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
@@ -38,6 +40,7 @@ from .constrained_template_retention import (
 )
 from .constrained_template_retention import (
     defines_function,
+    orphaned_specializations,
     removable_constrained_templates,
 )
 from .defaulted_template_arguments import canonical_struct_template_arguments
@@ -58,6 +61,11 @@ from .integral_constant_arithmetic import fold_integral_constant_function_arithm
 from .integral_constant_tags import (
     concretize_integral_constant_tags,
     library_tag_value_type,
+)
+from .library_alias_templates import expand_library_alias_templates
+from .local_aggregate_carriers import (
+    dependent_vector_template_names,
+    local_aggregate_template_names,
 )
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
@@ -317,6 +325,7 @@ class MetalPreprocessor(
         self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
         self._sole_specialized_primaries: Set[Tuple[str, str]] = set()
         self._call_result_scope = CallResultScope()
+        self._constraint_variables = None
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
         # rewritten in place.
@@ -389,12 +398,6 @@ class MetalPreprocessor(
         for name in sorted(CLANG_FEATURE_TEST_MACROS - set(HAS_INCLUDE_MACROS)):
             self.macros.setdefault(name, Macro(name=name, replacement="0"))
 
-    def name_function_specializations(self, code: str) -> str:
-        """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
-        code = spell_specialization_arguments(self, code)
-        record_namespaced_specializations(self, code)
-        return code
-
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
         code = self._canonicalize_metal_library_matrix_typedefs(code)
@@ -404,6 +407,12 @@ class MetalPreprocessor(
         code = mark_pragma_packed_structs(self, code)
         code = normalize_typedef_declarators(code)
         return distinct_struct_homonyms(code)
+
+    def name_function_specializations(self, code: str) -> str:
+        """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
+        code = spell_specialization_arguments(self, code)
+        record_namespaced_specializations(self, code)
+        return code
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._source_analysis_cache.clear()
@@ -438,6 +447,8 @@ class MetalPreprocessor(
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
         processed = self.lower_library_spellings(processed)
+        # `lib::array<T, N>` declared as `using array = ::metal::array<T, N>` (library_alias_templates.py).
+        processed = expand_library_alias_templates(self, processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
@@ -514,8 +525,17 @@ class MetalPreprocessor(
             # A body instantiated since member lowering that names a functor struct template (`Less<T> op; op(a, b)`,
             # `Decode<4>{}(x)`) spells it concretely only now, and a struct a pending template call needed has kept its
             # members until now (pending_receiver_structs.py); member lowering lowers both.
+            before_members = processed
             with final_member_lowering(self):
                 processed = lower_late_member_functions(self, processed)
+            if processed != before_members:
+                # A member lowered only now is a concrete caller the constrained pass has not seen: `add_helper(data,
+                # offset, value)` in `Atomic<half>::add` binds a carrier whose union needs `T`.
+                processed = (
+                    self._materialize_inferred_constrained_template_function_calls(
+                        processed, simd_group_overloads=True
+                    )
+                )
         processed = self._prune_unreferenced_materialized_function_templates(processed)
         # A constrained overload nothing calls would reach CrossGL without its constraint.
         processed = prune_unreferenced_constrained_templates(self, processed)
@@ -541,6 +561,7 @@ class MetalPreprocessor(
                 self, fold_concrete_enablers(self, processed)
             ),
         )
+        processed = resolve_concrete_qualified_type_aliases(self, processed)
         processed = concretize_integral_constant_tags(self, processed)
         return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
@@ -592,6 +613,8 @@ class MetalPreprocessor(
         # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
         # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
         # or a struct template with member functions at their own arguments (method_struct_carriers.py).
+        # So are templates that deduce the pointer of an atomic operation (atomic_handle_parameters.py) or that
+        # define a local aggregate or a vector over their parameters (local_aggregate_carriers.py).
         # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
         # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
         dependent_results = (
@@ -599,6 +622,9 @@ class MetalPreprocessor(
             | dependent_static_member_template_names(self, code, templates)
             | specialized_member_type_template_names(self, code, templates)
             | method_struct_template_names(self, code, templates)
+            | atomic_handle_template_names(self, code, templates)
+            | local_aggregate_template_names(self, code, templates)
+            | dependent_vector_template_names(self, code, templates)
             | (
                 struct_instance_parameter_template_names(self, code, templates)
                 if simd_group_overloads
@@ -637,6 +663,7 @@ class MetalPreprocessor(
             if self._containing_span(template.span[0], aggregate_spans) is None
         ]
         carriers = constrained_call_carriers(
+            self,
             free_templates,
             set(by_name),
             {function.name for function in functions},
@@ -653,7 +680,7 @@ class MetalPreprocessor(
         )
         carrier_names = {template.name for template in carriers}
         for template in carriers:
-            by_name[template.name] = [template]
+            by_name.setdefault(template.name, []).append(template)
         masked_code = self._mask_comments_and_literals(code)
         # Unreachable bodies join while unreachable_constrained_callers.py resolves them softly.
         reachable_spans = unreachable_caller_scope(self).extend(
@@ -736,6 +763,18 @@ class MetalPreprocessor(
         native_fallback_names: Set[str] = set()
         deferred_call_ids: Set[int] = set()
         deferred_carrier_calls: List[_DeferredConstrainedCall] = []
+
+        def keep_carrier(call, owner_key, lookup_position):
+            """Keep the template of a call this pass leaves unbound while it binds other calls of the carrier."""
+            if owner_key is None:
+                deferred_call_ids.add(id(call))
+            else:
+                deferred_carrier_calls.append(
+                    _DeferredConstrainedCall(
+                        call.name, call.qualified_name, lookup_position
+                    )
+                )
+
         carrier_spans = {template.span for template in carriers}
         unconstrained_template_names = {
             template.name
@@ -815,7 +854,8 @@ class MetalPreprocessor(
             )
             if any(argument_type is None for argument_type in argument_types):
                 if call.name in carrier_names:
-                    # The generic path instantiates it; templates it needs stay.
+                    # The generic path instantiates it; it and the templates it needs stay.
+                    keep_carrier(call, owner_key, lookup_position)
                     continue
                 if owner_key is None and only_simd_group_overloads(visible_candidates):
                     # Unconstrained templates keep this call for a later binder,
@@ -952,6 +992,7 @@ class MetalPreprocessor(
                 )
             if not enabled and call.name in carrier_names:
                 # Deduction failed; the generic path instantiates the carrier.
+                keep_carrier(call, owner_key, lookup_position)
                 continue
             if not enabled:
                 # Every recognized constrained candidate is disabled. Preserve
@@ -1208,6 +1249,9 @@ class MetalPreprocessor(
             ),
             self._containing_span,
             deferred_carrier_calls,
+        )
+        removable += orphaned_specializations(
+            removable, free_templates, explicit_specializations.values()
         )
         replacements.extend((start, end, "") for start, end in removable)
         resolved = self._apply_text_replacements(code, replacements)
@@ -2584,6 +2628,11 @@ class MetalPreprocessor(
         if swizzle_type is not None:
             return swizzle_type
 
+        # `a & b`, `a << b`, `a < b`, `a && b` bind looser than arithmetic (bitwise_argument_types.py).
+        bitwise = infer_bitwise_type(self, expr, infer_operand)
+        if bitwise is not None:
+            return bitwise
+
         # Pointer offset `base + integer`, `integer + base`, or `base - integer`
         # preserves the pointer's complete qualified type for template deduction.
         pointer_arithmetic = self._infer_pointer_arithmetic_type(
@@ -2612,7 +2661,9 @@ class MetalPreprocessor(
         if binary is not None:
             return binary
 
-        return infer_unary_sign_type(self, expr, infer_operand)
+        return infer_unary_sign_type(
+            self, expr, infer_operand
+        ) or infer_complement_type(self, expr, infer_operand)
 
     def _find_project_template_instantiations(
         self, code: str

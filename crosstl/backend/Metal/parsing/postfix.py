@@ -187,10 +187,25 @@ class MetalPostfixParsingMixin:
         if not isinstance(node, (VariableNode, MemberAccessNode)):
             return False
         name = node.name if isinstance(node, VariableNode) else node.member
+        if isinstance(node, VariableNode) and self.is_known_local_variable_name(name):
+            # A variable hides a function template of its name.
+            return False
         if name in self.known_function_templates:
             return self.template_argument_list_followed_by_call(
                 follow_token_types=TEMPLATE_IDENTIFIER_SUFFIX_FOLLOW_TOKENS,
                 require_type_like_argument=False,
+            )
+        if self.template_argument_list_joins_conditions():
+            # The scan for the closing ``>`` also finds the second comparison of ``i < n && j > (k)``.
+            return False
+        if isinstance(node, MemberAccessNode):
+            # A member that is a template is a member function, so its template-id is called.
+            return self.template_argument_list_followed_by_call(
+                require_type_like_argument=(
+                    not self.template_argument_list_has_numeric_value_expression(
+                        self.pos
+                    )
+                ),
             )
         if self.template_argument_list_has_numeric_value_expression(self.pos):
             return self.template_argument_list_followed_by_call(
@@ -201,6 +216,27 @@ class MetalPostfixParsingMixin:
             follow_token_types=TEMPLATE_IDENTIFIER_SUFFIX_FOLLOW_TOKENS,
             require_type_like_argument=True,
         )
+
+    def template_argument_list_joins_conditions(self):
+        """Whether ``&&`` or ``||`` stands, outside parentheses, between the ``<`` here and its ``>``."""
+        depth = grouped_depth = 0
+        for token_type, _ in self.tokens[self.pos :]:
+            grouping = self.template_argument_grouping(token_type, depth, grouped_depth)
+            if grouping is None or token_type in {"SEMICOLON", "LBRACE", "EOF"}:
+                return False
+            nested = grouping or grouped_depth
+            grouped_depth = grouping
+            if nested:
+                continue
+            if token_type in {"AND", "OR"}:
+                return True
+            if token_type == "LESS_THAN":
+                depth += 1
+            elif token_type in {"GREATER_THAN", "SHIFT_RIGHT"}:
+                depth -= 2 if token_type == "SHIFT_RIGHT" else 1
+                if depth <= 0:
+                    return False
+        return False
 
     def is_template_variable_suffix(self, node):
         if self.current_token[0] != "LESS_THAN":

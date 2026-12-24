@@ -110,7 +110,7 @@ class MetalSourceOverloadMixin:
         if args:
             return None
         match = re.fullmatch(
-            r"(?:metal::)?numeric_limits<(.+)>::"
+            r"(?:::)?(?:metal::)?numeric_limits<(.+)>::"
             r"(max|min|lowest|infinity|quiet_NaN|signaling_NaN|epsilon|denorm_min)",
             str(name),
         )
