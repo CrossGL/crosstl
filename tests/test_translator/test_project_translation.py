@@ -15495,7 +15495,11 @@ workgroup_size = [1, 1, 1]
     generated = (project_root / artifact["path"]).read_text(encoding="utf-8")
     assert "StructuredBuffer<int> ndim : register(t0);" in generated
     assert "RWStructuredBuffer<int> output : register(u1);" in generated
-    assert "output[cursor++] = ndim[0];" in generated
+    # DXC may read the right side before the index, so the index is stored first, as for a read through a pointer.
+    assert (
+        "(__crossgl_argument0 = cursor++, output[__crossgl_argument0] = ndim[0]);"
+        in generated
+    )
     assert "output[++cursor]" not in generated
     assert "const int ndim" not in generated
     assert "void CSMain(uint3 gid_dispatchThreadID : SV_DispatchThreadID)" in generated
@@ -19021,8 +19025,10 @@ def test_metal_project_materialization_deduces_tile_helper_from_struct_fields(
         materialized.text,
     )
     assert "D.value = A.value + B.value + C.value;" in materialized.text
-    assert "struct Tile_float_2_3 {" not in materialized.text
-    assert "thread Tile_float_2_3_BaseFragment_float_8_8& D" in materialized.text
+    # Both spellings of the tile denote one type, named by the arguments that differ from the defaults.
+    assert materialized.text.count("struct Tile_float_2_3 {") == 1
+    assert "Tile_float_2_3_BaseFragment" not in materialized.text
+    assert "thread Tile_float_2_3& D" in materialized.text
     assert not re.search(r"\btile_matmad\s*\(", materialized.text)
 
     payload = translate_project(
@@ -22678,6 +22684,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary32DivisionProfile",
             "binary16RemainderProfile",
             "binary16WideningProfile",
+            "narrowBufferLayout",
             "binary32ComparisonProfile",
             "binary32RemainderProfile",
             "binary32AdditiveProfile",
@@ -60540,7 +60547,11 @@ def test_metal_project_default_overload_does_not_duplicate_inferred_definition(
         for record in artifact["templateMaterialization"]["specializations"]
         if record["name"] == "elem_to_loc"
     ]
-    assert len(elem_specializations) == 2
+    # Both calls pass an int64_t, so the uint3 overload has no caller.
+    assert [record["parameters"] for record in elem_specializations] == [
+        {"IdxT": "int64_t"}
+    ]
+    assert "uint3 elem" not in generated
     assert_metal_validates_if_available(
         generated,
         tmp_path,

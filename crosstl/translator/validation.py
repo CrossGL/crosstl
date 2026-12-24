@@ -1938,7 +1938,7 @@ def _node_allows_resource_access_metadata(node):
         or _is_resource_buffer_type(node_type)
         or _type_has_access_qualifier(node_type)
         or "buffer" in names
-        or "glsl_buffer_block" in names
+        or names & {"glsl_buffer_block", "buffer_reference"}
         or bool(_normalized_metadata_names(names, ADDRESS_SPACE_METADATA_NAMES))
         or any(name in {"buffer", "texture", "sampler", "uav"} for name in names)
     )

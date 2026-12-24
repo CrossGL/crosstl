@@ -74,7 +74,10 @@ class DirectXResourceGlobalMixin:
             return None
 
         method_name = str(getattr(func_expr, "member", ""))
-        if method_name not in self.hlsl_byteaddress_interlocked_operations():
+        if (
+            method_name not in self.hlsl_byteaddress_interlocked_operations()
+            and method_name not in self.hlsl_wide_byte_atomic_operations()
+        ):
             return None
 
         object_expr = getattr(

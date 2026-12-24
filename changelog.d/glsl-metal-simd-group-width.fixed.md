@@ -1,0 +1,1 @@
+GLSL output of a Metal kernel that sizes a threadgroup array by its SIMD-groups, such as `threadgroup float partial[32]` indexed by `simdgroup_index_in_threadgroup`, now requires 32-lane subgroups instead of writing out of bounds on devices with another width.
