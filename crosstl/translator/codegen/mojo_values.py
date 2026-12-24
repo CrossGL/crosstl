@@ -304,7 +304,8 @@ class MojoValueMixin:
         return name
 
     def mojo_reserved_identifiers(self):
-        # A lone '_' is Mojo's discard pattern, so it cannot name an argument or a value.
+        # A lone '_' is Mojo's discard pattern, so it cannot name an argument or a value, and an argument convention
+        # (read, mut, out, ref, var, deinit) cannot name an argument.
         return {
             "_",
             "False",
@@ -325,6 +326,8 @@ class MojoValueMixin:
             "constrained",
             "continue",
             "def",
+            "deinit",
+            "del",
             "elif",
             "else",
             "except",
@@ -345,10 +348,12 @@ class MojoValueMixin:
             "nonlocal",
             "not",
             "or",
+            "out",
             "owned",
             "pass",
             "raise",
             "raises",
+            "read",
             "ref",
             "return",
             "self",
