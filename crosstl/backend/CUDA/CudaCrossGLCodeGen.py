@@ -69,6 +69,7 @@ from .texture_elements import (
 )
 from .texture_elements import TextureElementMixin, typed_texture_sampler
 from .union_layout_import import UnionLayoutContracts
+from .template_instances import instantiate_templates
 from .unreferenced_functions import drop_unreferenced_functions
 
 # Warp intrinsics CrossGL keeps as CUDA calls; __syncwarp is a statement (visit_SyncNode).
@@ -318,6 +319,7 @@ class CudaToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
         self.host_functions = host_functions(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)

@@ -12,8 +12,9 @@ A call keeps its form when a parameter stays unknown, when two arguments disagre
 from __future__ import annotations
 
 from .. import ast as A
+from .concrete_generics import _callee_name
 from .hub_types import iter_functions
-from .match_statements import _type_of_value, spelling
+from .match_statements import _type_of_value
 from .scoped_walk import ScopedWalker
 
 __all__ = ["TARGETS", "write_generic_arguments"]
@@ -37,7 +38,7 @@ def write_generic_arguments(program, target) -> int:
     }
     if not generic:
         return 0
-    walker = _Deduction(program, generic)
+    walker = _Deduction(program, generic, declared)
     walker.run_program()
     return walker.changed
 
@@ -45,9 +46,9 @@ def write_generic_arguments(program, target) -> int:
 class _Deduction(ScopedWalker):
     infers_locals = True
 
-    def __init__(self, program, generic):
+    def __init__(self, program, generic, declared):
         super().__init__(program)
-        self.generic = generic
+        self.generic, self.declared = generic, declared
         self.changed = 0
 
     def run(self, function, stage):
@@ -63,7 +64,9 @@ class _Deduction(ScopedWalker):
             return
         names = [item.name for item in function.generic_params]
         arguments = node.arguments or []
-        if len(arguments) != len(function.parameters or []):
+        if len(arguments) != len(function.parameters or []) or not any(
+            map(self.is_opaque, arguments)
+        ):
             return
         bound = {}
         for parameter, argument in zip(function.parameters, arguments):
@@ -71,11 +74,23 @@ class _Deduction(ScopedWalker):
             if name not in names or getattr(parameter.param_type, "generic_args", None):
                 continue
             given = _type_of_value(self.scope.infer_certain(argument))
-            if given is None or bound.setdefault(name, spelling(given)) != spelling(
-                given
-            ):
+            spelled = None if given is None else _callee_name(given)
+            if spelled is None or "<" in spelled:
+                return
+            if bound.setdefault(name, spelled) != spelled:
                 return
         if len(bound) == len(names):
             spelled = ", ".join(bound[name] for name in names)
             node.function = node.name = A.IdentifierNode(f"{callee.name}<{spelled}>")
             self.changed += 1
+
+    def is_opaque(self, argument):
+        """Whether ``argument`` is an element or the result of a built-in function, whose type the generators miss."""
+        if isinstance(argument, A.ArrayAccessNode):
+            return True
+        callee = getattr(getattr(argument, "function", None), "name", None)
+        return (
+            isinstance(argument, A.FunctionCallNode)
+            and isinstance(callee, str)
+            and callee.partition("<")[0] not in self.declared
+        )

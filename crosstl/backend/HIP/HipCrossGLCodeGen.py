@@ -30,6 +30,7 @@ from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
 from ..CUDA.surface_formats import SurfaceElementKey, declared_variable_types
+from ..CUDA.template_instances import instantiate_templates
 from ..CUDA.unreferenced_functions import drop_unreferenced_functions
 from ..import_refusals import HipImportRefused, ImportRefusalMixin
 from ..no_contraction import (
@@ -667,6 +668,7 @@ class HipToCrossGLConverter(
     def render_program(self, ast_node):
         self.output = []
         self.indent_level = 0
+        instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
         self.host_functions = host_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)

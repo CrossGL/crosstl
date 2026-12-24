@@ -14,6 +14,7 @@ from ..CudaAst import (
     TernaryOpNode,
     UnaryOpNode,
 )
+from ..template_instances import explicit_instantiation_name
 
 
 class CudaExpressionMixin:
@@ -433,7 +434,12 @@ class CudaExpressionMixin:
             self.pending_template_header = (header, self.current_index)
             return
 
-        self.collect_balanced_tokens_until("SEMICOLON")
+        # An explicit instantiation, ``template __global__ void scale<float>(float*);``.
+        name = explicit_instantiation_name(
+            self.collect_balanced_tokens_until("SEMICOLON")
+        )
+        if name is not None:
+            self.explicit_instantiations.append(name)
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
 

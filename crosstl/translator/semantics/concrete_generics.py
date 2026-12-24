@@ -171,7 +171,7 @@ class ConcreteLowering(Lowering):
                 self.refuse(f"'{function.name}', which needs over {_MAX_COPIES} copies")
             name = self.unused_name("_".join([function.name, *key[1]]))
             self.copies[key] = name
-            clone = self.instance(function, name, bound)
+            clone = self.concrete_copy(function, name, bound)
             self.functions[name] = [clone]
             self.pending.append(clone)
         return self.copies[key]
@@ -187,16 +187,16 @@ class ConcreteLowering(Lowering):
             argument = A.IdentifierNode(name)
         if not isinstance(argument, A.ExpressionNode):
             return argument
-        return self.number(argument)
+        return self.constant(argument)
 
-    def number(self, expression):
+    def constant(self, expression):
         try:
             value = self.constants.evaluate(expression)
         except _Unresolved:
             return None
         return A.LiteralNode(value, A.PrimitiveType("int"))
 
-    def instance(self, node, name, bound):
+    def concrete_copy(self, node, name, bound):
         """:func:`_instance`, with the array sizes that its parameters decide as numbers."""
         sized = [
             index
@@ -209,7 +209,7 @@ class ConcreteLowering(Lowering):
         clone = _instance(node, name, bound)
         arrays = _array_types(clone) if sized else []
         for index in sized:
-            size = self.number(arrays[index].size)
+            size = self.constant(arrays[index].size)
             if size is not None:
                 arrays[index].size = size
         return clone
@@ -273,7 +273,7 @@ class ConcreteLowering(Lowering):
             if key not in made:
                 made[key] = self.unused_name(key)
                 names = [item.name for item in struct.generic_params]
-                instance = self.instance(
+                instance = self.concrete_copy(
                     struct, made[key], dict(zip(names, node.generic_args))
                 )
                 self.structs[made[key]] = instance

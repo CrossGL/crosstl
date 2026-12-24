@@ -30,7 +30,8 @@ when the call cannot tell a copy from a reference:
   object and the copies would then miss each other's writes;
 * the argument's indices have no side effects, so the write-back names the element the call read.
 
-Any other argument in such memory raises :class:`ReferenceParameterError`.
+A call that breaks these rules is written as the body of the function it calls when :mod:`.reference_inlining` can;
+any other raises :class:`ReferenceParameterError`.
 """
 
 from __future__ import annotations
@@ -54,6 +55,8 @@ from ..common_ast import (
     VariableNode,
 )
 
+from .reference_inlining import inline_reference_call
+
 __all__ = ["ReferenceParameterError", "ReferenceParameters", "reference_kind"]
 
 _OPEN = {"<": ">", "(": ")", "[": "]"}
@@ -75,6 +78,8 @@ _SHARED_STATE_CALL = re.compile(
 _SHARED_STATE_NODE = re.compile(
     r"Sync|Asm|MethodCall|^CallNode$|Launch|^NewNode$|^DeleteNode$|SharedMemory"
 )
+# How many calls of one function are inlined, which ends a chain of functions that call each other.
+_MAX_INLINED_CALLS = 256
 _SIDE_EFFECT_OPS = ("++", "--")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 
@@ -646,6 +651,34 @@ class ReferenceParameters:
         return names
 
     def _check_calls(self, function):
+        """Refuse the calls in ``function`` whose reference arguments a copy cannot stand for and no inlining can."""
+        for _count in range(_MAX_INLINED_CALLS):
+            refused = self._refused_call(function)
+            if refused is None:
+                return
+            node, reason = refused
+            count = len(node.args)
+            callees = [
+                callee
+                for callee in self.by_name.get(_short_name(node.name), ())
+                if len(_parameters(callee)) == count
+            ]
+            if (
+                len(callees) != 1
+                or callees[0] is function
+                or not inline_reference_call(
+                    function,
+                    node,
+                    callees[0],
+                    self._inout_indices(node.name, count),
+                    self._local_storage(function),
+                )
+            ):
+                break
+        raise ReferenceParameterError(reason, target=self.target)
+
+    def _refused_call(self, function):
+        """The first call in ``function`` that a copy in and out cannot express, and why; ``None`` without one."""
         local = reference_locals = None
         for node in _walk(getattr(function, "body", None)):
             if not isinstance(node, FunctionCallNode):
@@ -676,18 +709,17 @@ class ReferenceParameters:
                         )
                     )
                 ):
-                    raise ReferenceParameterError(
+                    return node, (
                         f"argument {index + 1} of '{name}' binds a reference parameter to storage that other "
-                        "threads or other arguments can reach; CrossGL passes it in and out by copy",
-                        target=self.target,
+                        "threads or other arguments can reach; CrossGL passes it in and out by copy"
                     )
                 if path is None:
                     continue
                 for other in reached:
                     if other[0] == path[0] and _overlap(other[1], path[1]):
-                        raise ReferenceParameterError(
+                        return node, (
                             f"arguments of '{name}' pass overlapping parts of '{path[0]}' by reference; CrossGL "
-                            "passes each in and out by copy",
-                            target=self.target,
+                            "passes each in and out by copy"
                         )
                 reached.append(path)
+        return None

@@ -64,7 +64,7 @@ class CudaFunctionMixin:
             self.eat("LBRACE")
 
         if "__global__" in qualifiers or "__tile_global__" in qualifiers:
-            return KernelNode(
+            kernel = KernelNode(
                 return_type,
                 name,
                 params,
@@ -73,6 +73,8 @@ class CudaFunctionMixin:
                 qualifiers=qualifiers,
                 linkage=linkage,
             )
+            kernel.template_parameters = template_parameters
+            return kernel
 
         function = FunctionNode(return_type, name, params, body, qualifiers, attributes)
         function.linkage = linkage
