@@ -987,6 +987,9 @@ class RustCallMixin:
         arch_call = self.format_spirv_arch_call(function_name, args, arg_nodes)
         if arch_call is not None:
             return arch_call
+        packing_call = self.format_packing_call(function_name, args)
+        if packing_call is not None:
+            return packing_call
         if "::" not in function_name:
             return None
         ray_flags = self.ray_flags_from_bits(function_name, args)

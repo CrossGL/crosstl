@@ -7,6 +7,7 @@ from ..import_refusals import ImportRefusalMixin, RustImportRefused
 from .calls import RustCallMixin
 from .closures import RustClosureMixin
 from .control_flow import RustControlFlowMixin
+from .core_functions import RustCoreFunctionMixin
 from .declarations import RustDeclarationMixin
 from .default_values import RustDefaultValueMixin
 from .entry_resources import RustEntryResourceMixin
@@ -66,6 +67,7 @@ class RustToCrossGLConverter(
     RustTryOperatorMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
+    RustCoreFunctionMixin,
     RustGlamLibraryMixin,
     RustReferenceLocalMixin,
     RustCallMixin,
@@ -140,6 +142,7 @@ class RustToCrossGLConverter(
         "exp2": "exp2",
         "ln": "log",
         "log2": "log2",
+        "log10": "log10",
         "sin": "sin",
         "cos": "cos",
         "tan": "tan",
@@ -162,7 +165,7 @@ class RustToCrossGLConverter(
         "min": "min",
         "max": "max",
         "powf": "pow",
-        "powi": "pow",
+        "powi": "powi",
         "atan2": "atan2",
         "rem_euclid": "mod",
         "step": "step",

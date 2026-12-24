@@ -3316,7 +3316,7 @@ def test_scalar_math_method_conversion():
         assert "d = log(y);" in result
         assert "e = degrees(angle);" in result
         assert "f = pow(x, y);" in result
-        assert "g = pow(x, n);" in result
+        assert "g = powi(x, n);" in result
         # Rust's fract truncates: x - x.trunc().
         assert "h = (x - trunc(x));" in result
         assert "i = clamp(x, 0.0, 1.0);" in result

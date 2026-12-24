@@ -753,6 +753,9 @@ class RustValueTypeMixin:
         )
         if primitive_bitcast_return_type is not None:
             return primitive_bitcast_return_type
+        packing = self.packing_function(function_name)
+        if packing is not None:
+            return packing[1]
 
         if "::" in function_name:
             library_type = self.infer_glam_library_associated_type(function_name, args)

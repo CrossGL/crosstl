@@ -327,6 +327,9 @@ class RustExpressionMixin:
             vector_constant = self.format_vector_associated_constant(value)
             if vector_constant is not None:
                 return vector_constant
+            category = self.format_float_category(value)
+            if category is not None:
+                return category
             glam_constant = self.format_glam_library_constant(value)
             if glam_constant is not None:
                 return glam_constant

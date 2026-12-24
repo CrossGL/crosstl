@@ -23,12 +23,15 @@ import functools
 import re
 from typing import NamedTuple
 
+from .core_functions import FLOAT_TEMPLATES
+
 __all__ = ["GlamFunction", "euler_function", "glam_functions"]
 
 _VECTORS = "vec2 vec3 vec4 dvec2 dvec3 dvec4"
 _MATRICES = "mat2 mat3 mat4 dmat2 dmat3 dmat4"
 
 TEMPLATES = (
+    ("float", FLOAT_TEMPLATES),
     (
         _VECTORS,
         """
