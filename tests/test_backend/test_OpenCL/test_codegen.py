@@ -4,11 +4,13 @@ import crosstl
 from crosstl.backend.common_ast import UnaryOpNode
 from crosstl.backend.DirectX.DirectxLexer import HLSLLexer
 from crosstl.backend.DirectX.DirectxParser import HLSLParser
+from crosstl.backend.OpenCL.images import (
+    OpenCLImageReadUnsupportedError,
+    OpenCLImageWriteUnsupportedError,
+)
 from crosstl.backend.OpenCL.OpenCLCrossGLCodeGen import (
     OpenCLAtomicOrderUnsupportedError,
     OpenCLFenceScopeUnsupportedError,
-    OpenCLImageReadUnsupportedError,
-    OpenCLImageWriteUnsupportedError,
     OpenCLRecordSemanticError,
     OpenCLToCrossGLConverter,
     OpenCLVectorComponentUnsupportedError,
@@ -20,7 +22,6 @@ from crosstl.backend.OpenCL.target_lowering import (
     validate_opencl_intermediate_for_target,
 )
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
-from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
 from crosstl.translator.semantics import DeviceVariableUnsupportedError
@@ -1230,20 +1231,25 @@ def test_opencl_unnormalized_sampler_keeps_pixel_coordinates_for_metal(tmp_path)
     assert "tex.sample(smp, float2(fin[i], 0.5), level(0.0))" in metal
 
 
-@pytest.mark.parametrize("backend", ["directx", "vulkan", "opengl", "wgsl"])
-def test_opencl_unnormalized_sampler_is_refused_where_targets_cannot_fix_it(
-    tmp_path, backend
-):
+@pytest.mark.parametrize(
+    ("backend", "fetch"),
+    [
+        ("directx", "tex.Load("),
+        ("opengl", "texelFetch(tex,"),
+        ("wgsl", "textureLoad(tex,"),
+        ("cuda", "tex2D"),
+    ],
+)
+def test_opencl_unnormalized_sampler_becomes_a_texel_fetch(tmp_path, backend, fetch):
     opencl_path = tmp_path / "pixel.cl"
     opencl_path.write_text(PIXEL_SAMPLER_SOURCE, encoding="utf-8")
 
-    with pytest.raises(TranslationDiagnostic) as raised:
-        crosstl.translate(str(opencl_path), backend=backend)
+    generated = crosstl.translate(
+        str(opencl_path), backend=backend, format_output=False
+    )
 
-    # The target refuses pixel coordinates, or fixed sampler state at all.
-    code = raised.value.project_diagnostic_code
-    assert code.startswith(f"project.translate.{backend}-")
-    assert "sampler" in code
+    assert "cgl_rule_sampler_pixel_2d_nearest_clamp_clamp(" in generated
+    assert fetch in generated
 
 
 @pytest.mark.parametrize(
@@ -1252,10 +1258,6 @@ def test_opencl_unnormalized_sampler_is_refused_where_targets_cannot_fix_it(
         ("read_imagef(tex, (float2)(0.5f))", "without a sampler takes integer"),
         ("read_imagef(rw, pix, (int2)(0))", "read_write image is read without"),
         ("read_imagef(tex, pix, (float2)(0.5f), 1.0f)", "4-argument form"),
-        ("read_imagef(dep, pix, (float2)(0.5f))", "image2d_depth_t has no"),
-        ("read_imagef(buf, 0)", "image1d_buffer_t has no"),
-        ("read_imagef(vol, pix, (float4)(0.5f))", "pixel coordinates on a 3D"),
-        ("read_imagef(arr, smp, (int4)(0))", "pixel coordinates on a 2DArray"),
         ("read_imagef(tex, pix, floor((float2)(0.5f)))", "element type of"),
         (
             "read_imagef(tex, CLK_ADDRESS_REPEAT | CLK_FILTER_LINEAR, (float2)(0.5f))",
@@ -1267,10 +1269,8 @@ def test_opencl_unnormalized_sampler_is_refused_where_targets_cannot_fix_it(
             "two filter",
         ),
         ("read_imagef(tex, 18, (int2)(0))", "only CLK_* sampler flags"),
-        (
-            "read_imagef(rw, (int2)(0)); write_imagei(rw, (int2)(0), (int4)(0))",
-            "makes it an integer image",
-        ),
+        ("read_imagef(tex, (int2)(0)); read_imagei(tex, (int2)(0))", "more than one"),
+        ("(float4)(get_image_channel_order(tex))", "host state"),
     ],
 )
 def test_opencl_read_imagef_refuses_reads_crossgl_cannot_carry(read, reason):

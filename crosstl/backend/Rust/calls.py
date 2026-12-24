@@ -677,7 +677,9 @@ class RustCallMixin:
         bitcast_info = self.primitive_float_bitcast_info(receiver_type)
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['to_bits']}({obj})"
+        bits = f"{bitcast_info['to_bits']}({obj})"
+        # CrossGL's binary64 bit casts are signed, as CUDA's are.
+        return f"uint64_t({bits})" if bitcast_info["bits_type"] == "uint64_t" else bits
 
     def format_primitive_float_bitcast_associated_call(self, function_name, args):
         bitcast_info = self.primitive_float_bitcast_associated_info(
@@ -686,7 +688,10 @@ class RustCallMixin:
         )
         if bitcast_info is None:
             return None
-        return f"{bitcast_info['from_bits']}({args[0]})"
+        bits = args[0]
+        if bitcast_info["bits_type"] == "uint64_t":
+            bits = f"int64_t({bits})"
+        return f"{bitcast_info['from_bits']}({bits})"
 
     def format_unresolved_associated_call(self, function_name, args):
         parsed = self.parse_top_level_associated_function_path(function_name)
