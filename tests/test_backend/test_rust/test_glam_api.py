@@ -31,9 +31,9 @@ def test_matrix_constructors_read_columns(tmp_path):
         "mat4(vec4(a), vec4(0.0, a, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0))"
         in crossgl
     )
-    assert "let n = mat3(m);" in crossgl
+    assert "mat3 n = mat3(m);" in crossgl
     assert "mat2(vec2(a, 2.0).x, 0.0, 0.0, vec2(a, 2.0).y)" in crossgl
-    assert "let c = mat2(a, 1.0, 2.0, 3.0);" in crossgl
+    assert "mat2 c = mat2(a, 1.0, 2.0, 3.0);" in crossgl
     assert "mat2(e[0], e[1], e[2], e[3])" in crossgl
     assert "m[3].w" in crossgl and "f[1].x" in crossgl
     assert "from_cols" not in crossgl and "_axis" not in crossgl

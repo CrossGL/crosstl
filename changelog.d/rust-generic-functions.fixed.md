@@ -1,0 +1,1 @@
+Rust shaders with generic functions now translate: each call uses an instance of the function for its type and constant arguments, named explicitly (`total::<3>(x)`) or taken from the values. Before, the type parameters were lost and every target refused the shader.
