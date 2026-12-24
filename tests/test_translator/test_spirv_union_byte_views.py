@@ -19,7 +19,8 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.spirv_union_storage import UnionLayoutError
-from tests.test_translator.test_memory_views import _results
+from tests.test_translator.test_memory_views import _results, _run, _vulkan_runtime
+from tools.coverage import execution
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_UNION_BYTE_EXECUTION"
 TARGETS = ("vulkan", "wgsl", "slang")
@@ -277,9 +278,6 @@ REFUSALS = {
     "interpreted-assignment-value-unsupported": (
         "uint8 r = (b.bytes[1].y = uint8(3)); outp[idx + 1u] = uint(r);"
     ),
-    "interpreted-update-unsupported": (
-        "uint8 r = b.bytes[1].x++; outp[idx + 1u] = uint(r);"
-    ),
 }
 
 
@@ -294,3 +292,32 @@ def test_byte_views_without_an_exact_lowering_are_refused(backend, reason, tmp_p
     assert error.project_diagnostic_code == (
         f"project.translate.{backend}-union-layout-unsupported"
     )
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_the_value_of_a_lane_update_is_refused(tmp_path, backend):
+    body = "uint8 r = b.bytes[1].x++; outp[idx + 1u] = uint(r);"
+    with pytest.raises(UnionLayoutError):
+        translate(tmp_path, crossgl(body), backend, ".cgl")
+
+
+UPDATES = """
+    b.words = uvec2(0u, 0xFFF0FEFFu);
+    b.bytes[1].x++;
+    b.bytes[1].y += uint8(5);
+    b.bytes[1][idx + 2u] *= uint8(3);
+    b.bytes[1].x--;
+"""
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+def test_updates_of_a_lane_wrap_and_keep_the_other_bytes(backend, tmp_path):
+    runtime = _vulkan_runtime()
+    if runtime is None:
+        pytest.skip("requires a Vulkan driver")
+    code = translate(tmp_path, crossgl(UPDATES), backend, ".cgl")
+    module = code if backend == "vulkan" else execution.as_spirv(backend, code)
+    if module is None:
+        pytest.skip(f"requires a {backend} compiler")
+    (output,) = _run(tmp_path, runtime, module, [bytes(4)])
+    assert struct.unpack("<I", output) == (0xFFD003FF,)

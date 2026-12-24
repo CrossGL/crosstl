@@ -105,6 +105,8 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"}) | _GLSL_TARGETS
 _VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _GLSL_TARGETS
+# A Slang pointer has no address space, so the generators that write other pointers cannot tell what one points into.
+_INDEXED_FROM_SLANG = _GLSL_TARGETS | {"directx", "hlsl", "metal"}
 _MAX_INSTANCES = 512
 
 
@@ -424,10 +426,17 @@ class PointerLowering:
         elif not known.same_memory(place):
             if name in instance.bindings:
                 raise _NeedsLocal(instance.info.function, name)
-            self._point_at_several(instance, name, [*_members(known), *_members(place)])
+            self._point_at_several(instance, name, (known, place))
 
-    def _point_at_several(self, instance, name, members):
-        """Start over with the pointer ``name`` pointing into any of ``members``."""
+    def _point_at_several(self, instance, name, places, null=False):
+        """Start over with the pointer ``name`` pointing into any memory of ``places``, or nowhere with ``null``."""
+        for place in places:
+            if place.space == "entry":
+                # Kernels may name their buffers alike; a memory has a name of its own once it is a global.
+                raise _NeedsGlobal(instance.info, place.root)
+        members = [member for place in places for member in _members(place)]
+        if null:
+            members.append(None)
         key = (id(instance.info.function), name)
         known = self.several.get(key, ())
         if self.target not in _VIEW_TARGETS or set(members) <= set(known):
@@ -443,7 +452,7 @@ class PointerLowering:
             if known.space == NULL:
                 return known
             if None not in known.members:
-                self._point_at_several(instance, name, [*_members(known), None])
+                self._point_at_several(instance, name, (known,), null=True)
             return self._null(known)
         place = self.pointer(instance, value)
         members = self.several.get((id(instance.info.function), name))
@@ -1588,6 +1597,9 @@ def lower_memory_pointers(program, target, source="") -> None:
 
     ``source`` is the language whose rules lay out the types of reinterpreted pointers.
     """
+    if source == "slang" and target in _INDEXED_FROM_SLANG:
+        index_struct_pointers(program, target, source)
+        return
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return

@@ -381,8 +381,8 @@ class SpirvTextureCallMixin:
         component_type = self.register_primitive_type(
             metadata.get("component_type", "float")
         )
+        # Component i is texel i0 j0 of the footprint at offset i, as with ConstOffsets; a gather returns it last.
         gathered_components = []
-        # Each offset selects texel i0_j0 of its own footprint (GLSL 4.60 section 8.9.4), a gather's fourth component.
         for offset_id in offsets:
             gathered = self.emit_image_gather(
                 sampled_image_id,

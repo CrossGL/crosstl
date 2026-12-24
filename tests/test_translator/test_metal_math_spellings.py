@@ -102,7 +102,7 @@ def test_metal_keeps_powr_and_exp10(tmp_path):
 
 def test_a_user_function_named_powr_is_kept(tmp_path):
     code = _translate(tmp_path, USER_POWR, "directx")
-    assert "powr(" in code
+    assert "= powr__metal_overload_1(values.Load(tid), 2.0);" in code
     assert "pow(" not in code
 
 
