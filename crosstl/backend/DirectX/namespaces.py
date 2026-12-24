@@ -31,6 +31,7 @@ from ..common_ast import (
 )
 
 __all__ = [
+    "TYPE_FIELDS",
     "qualify_namespace_declarations",
     "resolve_namespaces",
     "source_name",
@@ -70,7 +71,7 @@ _SKIPPED_FIELDS = frozenset(
     }
 )
 # Fields that hold a type spelling.
-_TYPE_FIELDS = frozenset(
+TYPE_FIELDS = frozenset(
     {"vtype", "return_type", "target_type", "alias_type", "type_name", "vector_type"}
 )
 
@@ -338,7 +339,7 @@ class _Namespaces:
                 if isinstance(item, str):
                     continue
             if isinstance(item, str):
-                if field in _TYPE_FIELDS or _QUALIFIED_NAME.fullmatch(item.strip()):
+                if field in TYPE_FIELDS or _QUALIFIED_NAME.fullmatch(item.strip()):
                     setattr(
                         node, field, self.resolve_text(item, context, _names(scopes))
                     )

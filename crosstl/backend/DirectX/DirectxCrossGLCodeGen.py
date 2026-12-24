@@ -61,6 +61,7 @@ from .namespaces import resolve_namespaces
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
 from .raw_gather_textures import collect_raw_gather_texture_declaration_ids
+from .resource_element_types import HLSLResourceElementTypeMixin
 from .shader_record_import import is_hlsl_shader_record, shader_record_layout
 from .struct_method_calls import HLSLStructMethodCallMixin
 from .struct_methods import analyze_receiver_mutations, collect_struct_methods
@@ -125,6 +126,7 @@ class HLSLToCrossGLConverter(
     HLSLValueShapeMixin,
     HLSLImplicitVectorTruncationMixin,
     HLSLAggregateCastMixin,
+    HLSLResourceElementTypeMixin,
     CallExpressionMixin,
     TextureMethodDescriptorMixin,
 ):
@@ -668,6 +670,7 @@ class HLSLToCrossGLConverter(
 
     def render_program(self, ast):
         resolve_namespaces(ast, self.refuse_import)
+        self.name_resource_element_types(ast)
         structs = [
             struct
             for struct in getattr(ast, "structs", []) or []
