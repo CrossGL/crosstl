@@ -74,6 +74,8 @@ MLX_HOST_NAME_DECL_RE = re.compile(
     re.DOTALL,
 )
 DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT = 512
+# Helper specializations each explicitly instantiated kernel adds to the default limit.
+SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION = 16
 SOURCE_ANALYSIS_CACHE_LIMIT = 8
 LOCAL_DATA_MEMBER_MEMO_LIMIT = 65536
 _UNPARSED = object()

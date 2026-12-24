@@ -66,7 +66,7 @@ _RESOURCE_ATTRIBUTES = frozenset(
     }
 )
 # Built-in functions whose argument at these positions is an output.
-_INTRINSIC_OUTPUT_ARGUMENTS = {
+INTRINSIC_OUTPUT_ARGUMENTS = {
     "modf": (1,),
     "frexp": (1,),
     "sincos": (1, 2),
@@ -172,7 +172,7 @@ def _callee_name(call):
 
 
 def _output_positions(name, functions_by_name) -> set:
-    positions = set(_INTRINSIC_OUTPUT_ARGUMENTS.get(name, ()))
+    positions = set(INTRINSIC_OUTPUT_ARGUMENTS.get(name, ()))
     for function in functions_by_name.get(name, ()):
         for index, parameter in enumerate(getattr(function, "parameters", None) or []):
             if _lower_names(getattr(parameter, "qualifiers", None)) & (

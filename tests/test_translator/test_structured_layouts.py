@@ -137,8 +137,8 @@ def test_elements_with_the_same_layout_are_unchanged(tmp_path, element):
 @pytest.mark.parametrize(
     ("element", "prelude", "body", "reason"),
     (
-        ("float3x3", "", "b[1] = b[0];", "matrix, boolean, 16-bit or 64-bit"),
-        ("M", "struct M { float a; float3x3 m; };", "b[1] = b[0];", "matrix"),
+        ("double3x3", "", "b[1] = b[0];", "matrix, boolean, 16-bit or 64-bit"),
+        ("M", "struct M { float a; double3x3 m; };", "b[1] = b[0];", "matrix"),
         (
             "int3",
             "",
@@ -159,8 +159,8 @@ def test_elements_with_the_same_layout_are_unchanged(tmp_path, element):
         ),
         (
             "float3",
-            "void bump(inout float x) { x += 1.0; }",
-            "bump(b[id.x].y);",
+            "bool bump(inout float x) { x += 1.0; return x < 4.0; }",
+            "while (bump(b[id.x].y)) {}",
             "out parameter of bump",
         ),
     ),

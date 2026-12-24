@@ -137,7 +137,17 @@ _VALIDATORS = {
     ),
     "directx": (
         "enablers.hlsl",
-        [["dxc", "-T", "cs_6_2", "-enable-16bit-types", "-E", "k", "enablers.hlsl"]],
+        [
+            [
+                "dxc",
+                "-T",
+                "cs_6_2",
+                "-enable-16bit-types",
+                "-E",
+                "CSMain",
+                "enablers.hlsl",
+            ]
+        ],
     ),
 }
 

@@ -15,6 +15,7 @@ from ..ast import (
     VariableNode,
 )
 from ..resource_storage import BINARY16_STORAGE, resource_storage_header
+from .union_layout import UnionLayoutCollector
 
 
 class DirectXHalfStorageError(ValueError):
@@ -91,13 +92,13 @@ class HLSLHalfStorage:
         if "[" in str(mapped):
             base, suffix = str(mapped).split("[", 1)
             return self.physical_type(base) + "[" + suffix
-        if mapped in g.hlsl_union_layouts:
-            return mapped
         if mapped in self.structures:
             return self.structures[mapped]["physical"]
         declaration = getattr(g, "structs_by_name", {}).get(mapped)
         if (
             declaration is None
+            # A union is stored as its words, whatever its members are.
+            or UnionLayoutCollector.attribute(declaration, "union_layout") is not None
             or (mapped, id(declaration)) in self.unchanged_structures
         ):
             return mapped

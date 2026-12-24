@@ -27,6 +27,7 @@ from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
 from ..unused_generic_definitions import (
+    STAGE_QUALIFIERS,
     raise_referenced_deferred_definitions,
     render_generic_definition,
 )
@@ -169,6 +170,10 @@ class MetalProgramRenderingMixin:
         # Only fragment functions have helper threads (..portable_builtins).
         self.metal_program_has_fragment_entry = any(
             getattr(function, "qualifier", None) == "fragment" for function in functions
+        )
+        self.metal_program_has_entry_point = any(
+            getattr(function, "qualifier", None) in STAGE_QUALIFIERS
+            for function in functions
         )
         return typedefs, functions
 
@@ -696,5 +701,7 @@ class MetalProgramRenderingMixin:
             1,
         )
         code = self.propagate_cooperative_matrix_fragment_type_contracts(code)
-        raise_referenced_deferred_definitions(self, code)
+        raise_referenced_deferred_definitions(
+            self, code, self.metal_program_has_entry_point
+        )
         return code
