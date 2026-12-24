@@ -1,0 +1,1 @@
+- WGSL output writes conditionals that choose a structure, array or matrix, or whose branch has a side effect, anywhere in an expression, and side effects in the right operand of `&&` and `||`.

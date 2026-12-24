@@ -12,6 +12,7 @@ from typing import (
     Tuple,
 )
 
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_TYPES
 from ..overload_ranking import shared_template_parameter_positions
 from ..reference_binding import argument_binds_parameter
 from .member_typedef_receivers import member_typedef_target, names_library_template
@@ -172,6 +173,8 @@ class MetalReceiverMethodMixin:
         if receiver_declaration is None:
             return False
         alias = (receiver_declaration.declared_type or "").strip()
+        if alias.removeprefix("metal::") in METAL_RUNTIME_TYPES:
+            return True
         if IDENTIFIER_RE.fullmatch(alias) is None:
             return False
         escaped = re.escape(alias)

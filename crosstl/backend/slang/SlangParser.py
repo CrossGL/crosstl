@@ -169,6 +169,7 @@ class SlangParser:
         self.pos = 0
         self.current_token = self.tokens[self.pos]
         self.anonymous_struct_counter = 0
+        self._declared_struct_names = None
         self.skip_comments()
 
     def skip_comments(self):
@@ -3628,6 +3629,9 @@ class SlangParser:
             if not is_builtin_identifier_type and not is_generic_identifier_type:
                 try:
                     close_pos = self.skip_qualified_type_suffix_tokens(type_pos + 1)
+                    if token_value in self.declared_struct_names():
+                        # `(S[2])0` zero-fills an array of the structure `S`.
+                        close_pos = self.skip_type_array_suffix_tokens(close_pos)
                 except SyntaxError:
                     return False
                 close_pos = self.skip_pointer_declarator_tokens(close_pos)
@@ -3662,6 +3666,16 @@ class SlangParser:
             return False
 
         return self.is_cast_operand_start_token(self.tokens[operand_pos][0])
+
+    def declared_struct_names(self):
+        """The names every ``struct`` in the source declares."""
+        if self._declared_struct_names is None:
+            self._declared_struct_names = {
+                following[1]
+                for token, following in zip(self.tokens, self.tokens[1:])
+                if token[0] == "STRUCT" and following[0] == "IDENTIFIER"
+            }
+        return self._declared_struct_names
 
     def is_cast_operand_start_token(self, token_type):
         return token_type in {
