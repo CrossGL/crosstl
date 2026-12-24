@@ -1,0 +1,1 @@
+WGSL compute artifacts run on a WebGPU device in runtime test manifests, with `WebGPURuntimeParityAdapter` and `WebGPUComputeRuntime`. They use the optional `wgpu` package: `pip install "crosstl[webgpu-runtime]"`.
