@@ -53307,9 +53307,10 @@ def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_pa
 
 
 # WebGL refuses this compute kernel for its stage before the pointer is reached
-# (tests/test_translator/test_webgl_stage_precheck.py). SPIR-V, Slang and WGSL read
-# the buffer's words (tests/test_translator/test_memory_views.py).
-@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "rust"])
+# (tests/test_translator/test_webgl_stage_precheck.py). CUDA and HIP cast the pointer, and
+# the other targets read the words of a view of one buffer
+# (tests/test_translator/test_memory_views.py), but this view may be of either of two.
+@pytest.mark.parametrize("target", ["mojo", "rust"])
 def test_translate_project_rejects_pointer_reinterpretation_without_target_lowering(
     tmp_path, target
 ):
@@ -53325,6 +53326,7 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
                 device uint8_t* out_values [[buffer(1)]],
                 uint gid [[thread_position_in_grid]]) {
                 const device uint8_t* bytes = (const device uint8_t*)words;
+                if (gid > 2) bytes = (const device uint8_t*)out_values;
                 out_values[gid] = bytes[gid];
             }
             """).strip(),

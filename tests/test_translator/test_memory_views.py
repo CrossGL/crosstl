@@ -281,7 +281,7 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
         "uint16_t* p = (uint16_t*)words; p = (uint16_t*)other; outp[0] = uint(p[1]);",
         "outp[0] = second(outp[1] > 1u ? (uint16_t*)words : (uint16_t*)other);",
         # Parts of the words of a local array.
-        "uint local[4]; uint16_t* p = (uint16_t*)local; outp[0] = uint(p[1]);",
+        "uint local[4]; uint16_t* p = (uint16_t*)local; p++; outp[0] = uint(p[1]);",
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):

@@ -188,3 +188,81 @@ def test_the_values_are_those_of_c(
         tmp_path, env, assembly, [("f", [0.0] * len(expected)), ("f", given)]
     )
     assert outp == pytest.approx(expected, rel=1e-5)
+
+
+# OpenCL C output does not take the entry parameters of Metal yet.
+METAL_TARGETS = [target for target in TARGETS if target != "opencl"]
+METAL_HEADER = "#include <metal_stdlib>\nusing namespace metal;\n"
+
+
+@pytest.mark.parametrize("target", METAL_TARGETS)
+@pytest.mark.parametrize(
+    "source_type, member, statement",
+    [
+        ("uint8_t", "uint8_t bits[1];", "value = *(thread View*)(&source);"),
+        ("uint16_t", "uint8_t bits;", "value = *(thread View*)(&source);"),
+        ("uint8_t", "uint8_t bits;", "*(thread View*)(&source) = value;"),
+    ],
+    ids=["array-member", "part-of-the-scalar", "write"],
+)
+def test_a_metal_scalar_is_viewed_as_a_structure(
+    tmp_path, target, source_type, member, statement
+):
+    path = tmp_path / "view.metal"
+    path.write_text(f"""{METAL_HEADER}
+struct View {{ {member} }};
+kernel void view(device uint* output [[buffer(0)]]) {{
+    {source_type} source = 1;
+    View value;
+    {statement}
+    output[0] = uint(source);
+}}
+""")
+    check(target, crosstl.translate(str(path), backend=target, format_output=False))
+
+
+@pytest.mark.parametrize("target", METAL_TARGETS)
+def test_a_metal_buffer_is_viewed_as_bytes(tmp_path, target):
+    path = tmp_path / "bytes.metal"
+    path.write_text(f"""{METAL_HEADER}
+kernel void read_byte(const device uint32_t* words [[buffer(0)]],
+                      device uint* out_values [[buffer(1)]],
+                      uint gid [[thread_position_in_grid]]) {{
+    const device uint8_t* bytes = (const device uint8_t*)words;
+    out_values[gid] = bytes[gid];
+}}
+""")
+    check(target, crosstl.translate(str(path), backend=target, format_output=False))
+
+
+@pytest.mark.parametrize("target", ["glsl", "slang", "spirv", "wgsl", "rust"])
+def test_an_opencl_helper_takes_a_buffer_of_another_type(tmp_path, target):
+    path = tmp_path / "helper.cl"
+    path.write_text("""
+void f(__global int* p) { *p = 1; }
+__kernel __attribute__((reqd_work_group_size(1, 1, 1)))
+void k(__global float* a) { f((__global int*)a); }
+""")
+    check(target, crosstl.translate(str(path), backend=target, format_output=False))
+
+
+@pytest.mark.parametrize("target", ["glsl", "hlsl", "slang", "spirv"])
+def test_a_pointer_with_one_unwritten_access_keeps_its_declaration(translate, target):
+    source = """
+extern "C" __global__ void k(float* outp) {
+    float2 v[2];
+    v[0] = make_float2(1.0f, 2.0f);
+    v[1] = make_float2(3.0f, 4.0f);
+    float* values = (float*)v;
+    values[1] = 5.0f;
+    for (int i = 0; i < 4; i++) { outp[i] = values[i]; }
+}
+"""
+    try:
+        code = translate(source, target)
+    except Exception as refused:
+        assert getattr(refused, "project_diagnostic_code", None) or getattr(
+            refused, "code", None
+        )
+    else:
+        check(target, code)

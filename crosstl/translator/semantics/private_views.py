@@ -50,6 +50,9 @@ _SHARED = frozenset(
 )
 
 
+# CUDA and HIP output cast the pointer itself, and CrossGL keeps the cast. So does Metal output for a Metal program,
+# whose casts name the address space.
+_NATIVE_POINTERS = frozenset({"", "cgl", "crossgl", "cuda", "hip"})
 # These targets take the two words of a ``double``.
 _DOUBLE_WORDS = frozenset(
     {"directx", "hlsl", "opengl", "glsl", "slang", "spirv", "vulkan"}
@@ -311,10 +314,24 @@ class _Views(ScopedWalker):
     def run(self, function, stage):
         self.locals = _private_names(function)
         self.pointers = {}
-        self.moved = None
         self.function = function
-        if self.locals and _has_casts(function):
+        if not self.locals or not _has_casts(function):
+            return
+        self.kept = set()
+        original = copy.deepcopy(function.body)
+        while True:
             super().run(function, stage)
+            left = {
+                node.name
+                for node in _nodes(function.body)
+                if isinstance(node, A.IdentifierNode) and node.name in self.pointers
+            }
+            if not left:
+                return
+            # An access through these pointers has no form on the variable, so none of theirs is rewritten.
+            self.kept |= left
+            self.pointers = {}
+            function.body = copy.deepcopy(original)
 
     def _walk(self, node):
         if node is None or isinstance(node, (A.FunctionNode, A.StructNode)):
@@ -355,6 +372,7 @@ class _Views(ScopedWalker):
             return
         if (
             pointer is None
+            or node.name in self.kept
             or not pointer.cast
             or pointer.memory.index
             or not _only_dereferenced(self.function, node.name)
@@ -650,7 +668,8 @@ def _only_dereferenced(function, name):
 
 def lower_private_views(program, target, source="") -> None:
     """Write the accesses to local variables through pointers of another type in ``program`` on their own scalars."""
-    if str(target or "").lower() in ("cgl", "crossgl", ""):
+    target = str(target or "").lower()
+    if target in _NATIVE_POINTERS or target == str(source or "").lower() == "metal":
         return
     if not any(_has_casts(f) for f in iter_functions(program) if f.body is not None):
         return
@@ -658,7 +677,7 @@ def lower_private_views(program, target, source="") -> None:
         program,
         layout_rules(source),
         packs_vectors(source),
-        str(target).lower() in _DOUBLE_WORDS,
+        target in _DOUBLE_WORDS,
     )
     _Views(program, layouts).run_program()
     helpers = [_parse_helpers([text])[0] for _name, text in layouts.helpers.values()]

@@ -128,3 +128,22 @@ def test_a_declaration_without_one_storage_is_refused(translate, source, message
     with pytest.raises(Exception, match=message) as refused:
         translate(source)
     assert getattr(refused.value, "code", None)
+
+
+HOST_FILLED_TABLE = """
+#include <cuda_runtime.h>
+__device__ float lut[4];
+__global__ void k(float* values) {
+    int i = threadIdx.x;
+    values[i] = lut[i % 4];
+}
+"""
+
+
+def test_the_host_can_fill_a_device_array_of_the_program(translate):
+    assert "var<storage, read_write> lut: array<f32, 4>;" in translate(
+        HOST_FILLED_TABLE
+    )
+    code = translate(HOST_FILLED_TABLE, "metal")
+    assert "device float" in code and "lut [[buffer(" in code.replace("(&lut)", "lut")
+    assert "constant float lut" not in code
