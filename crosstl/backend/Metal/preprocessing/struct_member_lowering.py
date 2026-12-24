@@ -108,7 +108,10 @@ class MetalStructMemberLoweringMixin:
         previous_sizeof_source = self._enter_sizeof_source(evaluated)
         try:
             try:
-                return self._lower_struct_member_functions_impl(evaluated)
+                with self._call_result_scope.active(
+                    evaluated, explicit_templates_only=True
+                ):
+                    return self._lower_struct_member_functions_impl(evaluated)
             except (MetalStructMethodError, MetalTemplateSpecializationError):
                 raise
             except Exception:

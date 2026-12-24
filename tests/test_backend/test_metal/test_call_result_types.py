@@ -184,3 +184,122 @@ def test_constrained_call_with_helper_call_argument_reaches_spirv(tmp_path):
     path.write_text(CONSTRAINED)
     output = crosstl.translate(str(path), backend="vulkan", format_output=False)
     assert output.count("OpEntryPoint GLCompute") == 2
+
+
+@pytest.mark.parametrize(
+    "source,expression,expected",
+    [
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }",
+            "convert<half>(i)",
+            "half",
+        ),
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }",
+            "convert<half, int>(i)",
+            "half",
+        ),
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }",
+            "convert<half>(convert<float>(i))",
+            "half",
+        ),
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }\n"
+            "template <> bool convert<bool, int>(int v) { return v != 0; }",
+            "convert<bool>(i)",
+            "bool",
+        ),
+        (
+            "namespace detail { template <typename R, typename T> R convert(T v) { return R(v); } }",
+            "::detail::convert<float>(i)",
+            "float",
+        ),
+        # Every overload must give the same concrete return type after substitution.
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }\n"
+            "template <typename R, typename T> R convert(T v, T w) { return R(v+w); }",
+            "convert<float>(i)",
+            "float",
+        ),
+        (
+            "template <typename R, typename T> T convert(T v) { return v; }",
+            "convert<half>(i)",
+            None,
+        ),
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }\n"
+            "template <typename R, typename T> int convert(T v, T w) { return 0; }",
+            "convert<float>(i)",
+            None,
+        ),
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }\n"
+            "template <typename R, typename T> R convert(T v, T w);",
+            "convert<float>(i)",
+            None,
+        ),
+        (
+            "template <typename R, typename T> R convert(T v) { return R(v); }",
+            "Owner::convert<float>(i)",
+            None,
+        ),
+    ],
+)
+def test_explicit_arguments_bind_the_declared_call_result(source, expression, expected):
+    assert _infer(source, expression) == expected
+
+
+def test_explicit_call_result_respects_local_shadowing():
+    source = "template <typename R, typename T> R convert(T v) { return R(v); }"
+    assert (
+        _infer(source, "convert<float>(i)", {"i": "int", "convert": "Functor"}) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "return_type", ["void", "thread R*", "thread R&", "auto", "decltype(v)"]
+)
+def test_explicit_arguments_do_not_guess_unsupported_return_types(return_type):
+    source = (
+        f"template <typename R, typename T> {return_type} convert(T v) {{ return v; }}"
+    )
+    assert _infer(source, "convert<float>(i)") is None
+
+
+def test_member_template_name_stays_ambiguous_for_explicit_call_inference():
+    source = """
+template <typename R, typename T> R convert(T v) { return R(v); }
+struct Owner {
+    template <typename R, typename T> half convert(T v) { return half(v); }
+};
+"""
+    assert _infer(source, "convert<float>(i)") is None
+
+
+def test_member_call_result_scope_only_types_explicit_template_calls_and_restores():
+    preprocessor = MetalPreprocessor()
+    scope = preprocessor._call_result_scope
+    source = "float ordinary(int i) { return float(i); }\n" + (
+        "template <typename R, typename T> R convert(T v) { return R(v); }"
+    )
+    with scope.active(source):
+        assert (
+            preprocessor._infer_argument_type("ordinary(i)", {}, {"i": "int"})
+            == "float"
+        )
+        with scope.active(source, explicit_templates_only=True):
+            assert (
+                preprocessor._infer_argument_type("ordinary(i)", {}, {"i": "int"})
+                is None
+            )
+            assert (
+                preprocessor._infer_argument_type("convert<half>(i)", {}, {"i": "int"})
+                == "half"
+            )
+        assert (
+            preprocessor._infer_argument_type("ordinary(i)", {}, {"i": "int"})
+            == "float"
+        )
+    assert scope.source is None
+    assert not scope.explicit_templates_only

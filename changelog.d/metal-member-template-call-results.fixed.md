@@ -1,0 +1,1 @@
+Metal member-template calls now accept arguments produced by free-function templates whose return type is fixed by explicit template arguments. This fixes the refusal of partially specified conversion calls passed to reduction functors, such as those in MLX's reduction kernels (#5493).
