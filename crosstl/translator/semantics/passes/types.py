@@ -5,8 +5,10 @@ Type aliases are resolved here, so the passes after :func:`~..type_aliases.resol
 
 from __future__ import annotations
 
+from ..array_element_loops import index_array_element_loops
 from ..bit_fields import lower_bit_fields
 from ..intersection_results import lower_intersection_results
+from ..match_values import lower_match_values
 from ..memory_dereferences import index_memory_dereferences
 from ..returned_pointers import inline_pointer_functions
 from ..row_major_constant_members import store_row_major_constant_members_transposed
@@ -37,6 +39,8 @@ def run(program, report, entry_point=None) -> None:
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
     inline_pointer_functions(program, report.target)
+    index_array_element_loops(program, report.target)
+    lower_match_values(program, report.target)
     index_memory_dereferences(program, report.target)
     lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)

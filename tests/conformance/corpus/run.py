@@ -311,6 +311,7 @@ def measure(units, targets, output, workers, timeout, progress=None, resume=Fals
                     "artifact": str(artifact),
                     "includeDirs": list(unit.include_dirs),
                     "defines": unit.defines,
+                    "sourceOptions": unit.source_options,
                 }
             )
     translations = translate_all(jobs, workers, timeout, progress, journal)

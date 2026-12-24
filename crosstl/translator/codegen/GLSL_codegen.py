@@ -1484,6 +1484,7 @@ class GLSLCodeGen(
             self.structs_by_name,
             storage_loads,
             constants=constant_source_types,
+            reachable=self.glsl_software_subgroup_reachable_nodes,
         )
         self.glsl_software_subgroup_uniform_returns = analysis
         for function in functions:

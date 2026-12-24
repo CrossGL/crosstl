@@ -1,0 +1,1 @@
+- A gather with four offsets reads the same texels after a translation between HLSL or Slang and the other languages: GLSL reads the first texel of the footprint at each offset, HLSL and Slang a different one at each. WGSL output writes these gathers, which it refused, and every target writes the comparing ones of shadow textures.
