@@ -437,7 +437,10 @@ class InstanceWriter(ViewWriter):
             unary = isinstance(node, A.UnaryOpNode)
             if (unary, place.space, self.lowering.target) == (True, "global", "wgsl"):
                 return None  # The generator writes these as elements itself.
-        return self.memory(self.lowering.place(self.instance, node))
+        accessed = self.lowering.place(self.instance, node)
+        if accessed is None:
+            raise _PointerFormError("an index into a pointer to one value")
+        return self.memory(accessed)
 
     def _check_offset(self, terms):
         """Raise for an offset into a buffer that is no integer, or a constant that points before its start."""

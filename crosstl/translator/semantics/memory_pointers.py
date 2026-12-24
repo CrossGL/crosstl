@@ -586,7 +586,10 @@ class PointerLowering:
             return Binding("inout", type_key=self.types.key(pointee)), pointee, place
         array = self._local_array(instance, place)
         if array is None:
-            raise _Unlowerable(name)
+            if place.path and place.path[-1][0] == INDEX:
+                raise _Unlowerable(name)
+            pointee = callee.pointers[name]
+            return Binding("inout", type_key=self.types.key(pointee)), pointee, place
         return Binding("array", type_key=self.types.key(array)), array, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
@@ -689,6 +692,8 @@ class PointerLowering:
                 return None
             pointer = self.pointer(instance, node.array_expr)
             if pointer is not None:
+                if self._only_element(instance, node, pointer):
+                    return pointer
                 return pointer.advanced((("+", node.index_expr),))
             holder = self.place(instance, node.array_expr)
             if holder is None:
@@ -710,6 +715,15 @@ class PointerLowering:
             return None
         member = self.types.member(holder.type, node.member)
         return holder.extended(MEMBER, node.member, member)
+
+    @staticmethod
+    def _only_element(instance, node, pointer):
+        """Whether ``p[i]`` is the one object ``p`` points at. C reads no other through it, whatever ``i`` is."""
+        if pointer.path and pointer.path[-1][0] == INDEX:
+            return False
+        parent = instance.info.parents.get(id(node))
+        addressed = isinstance(parent, A.UnaryOpNode) and parent.operator == "&"
+        return not addressed and is_pure(node.index_expr)
 
     def _variable(self, instance, name):
         info = instance.info
@@ -905,6 +919,35 @@ def _reads_a_sum(node):
         isinstance(node, A.UnaryOpNode)
         and node.operator == "*"
         and isinstance(node.operand, A.BinaryOpNode)
+    )
+
+
+def _indexes_one_object(program):
+    """Whether a call passes ``&object`` to a function that reads or writes ``p[i]`` through that parameter."""
+    functions = list(program_function_nodes(program))
+    indexed = {}
+    for function in functions:
+        names = {
+            node.array_expr.name
+            for node in function_body_nodes(function)
+            if isinstance(node, A.ArrayAccessNode)
+            and isinstance(node.array_expr, A.IdentifierNode)
+            and not is_zero_literal(node.index_expr)
+        }
+        indexed[function.name] = [
+            index
+            for index, parameter in enumerate(function.parameters or [])
+            if parameter.name in names and pointee_type(parameter, "param_type")
+        ]
+    return any(
+        index < len(node.arguments)
+        and isinstance(node.arguments[index], A.UnaryOpNode)
+        and node.arguments[index].operator == "&"
+        and not isinstance(node.arguments[index].operand, A.ArrayAccessNode)
+        for function in functions
+        for node in function_body_nodes(function)
+        if isinstance(node, A.FunctionCallNode)
+        for index in indexed.get(call_name(node), ())
     )
 
 
@@ -1420,6 +1463,7 @@ def lower_memory_pointers(program, target, source="") -> None:
         or any(_reads_a_sum(node) for node in program.walk())
         or any(pointer_array(node) for node in program.walk())
         or _opened_unions(program)
+        or (views_only and _indexes_one_object(program))
         or (
             not views_only
             and _mentions_pointers(program, target not in _PASSES_BUFFERS)
