@@ -7,6 +7,7 @@ from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..device_private_globals import lower_device_private_globals
 from ..function_name_collisions import rename_colliding_functions
+from ..host_constants import lower_host_constants
 from ..integer_math import lower_integer_math
 from ..intrinsic_named_functions import resolve_intrinsic_named_functions
 from ..local_extents import fold_local_extents
@@ -32,6 +33,7 @@ def run(program, report, entry_point=None) -> None:
     fold_constant_calls(program, report.target)
     fold_binding_constants(program, report.target)
     bind_vulkan_slots(program, report.target)
+    lower_host_constants(program, report.target)
     fold_constant_extents(program, report.target)
     fold_local_extents(program, report.target)
     fold_stage_layout_counts(program, report.target)
