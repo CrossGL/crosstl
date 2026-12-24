@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 import crosstl
+from tests.test_backend.test_rust.test_codegen import parse_and_generate
 
 
 def _function(tmp_path, source, target="cgl"):
@@ -49,7 +50,7 @@ def test_a_value_reads_the_local_its_name_hides(tmp_path):
     assert parameter != "x"
     assert "float x;" in lines
     assert f"if (({parameter} > 1.0)) {{" in lines
-    assert f"let y = {parameter};" in lines
+    assert f"float y = {parameter};" in lines
     assert f"x = {parameter};" in lines
 
 
@@ -128,3 +129,31 @@ def test_inferred_locals_reach_every_target(tmp_path, target):
     }
     """
     assert _function(tmp_path, source, target)
+
+
+def test_a_local_is_declared_with_the_type_of_its_value():
+    result = parse_and_generate("""
+        fn f(v: Vec3, n: u32, data: &[f32]) -> f32 {
+            let a = v * 2.0;
+            let b = n & 3;
+            let c = b > 1;
+            let d = data[0];
+            let e = b << 4;
+            let mut g = b;
+            let h = 1 + 2;
+            let k = unknown + 1;
+            g -= 1;
+            a.x + d
+        }
+    """)
+    for line in (
+        "vec3 a = (v * 2.0);",
+        "uint b = (n & 3);",
+        "bool c = (b > 1);",
+        "float d = data[0];",
+        "uint e = (b << 4);",
+        "uint g = b;",
+        "let h = (1 + 2);",
+        "let k = (unknown + 1);",
+    ):
+        assert line in result

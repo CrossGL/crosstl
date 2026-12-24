@@ -37,6 +37,13 @@ from .RustAst import (
 # The element type of the structured buffer a storage-buffer slice parameter imports as.
 STRUCTURED_BUFFER_ELEMENT_RE = re.compile(r"^(?:RW)?StructuredBuffer<(.+)>$")
 
+# The CrossGL scalar, vector and matrix types that a ``let`` is declared with.
+_VALUE_TYPE_RE = re.compile(
+    r"float|double|int|uint|bool|[biud]?vec[234]|d?mat[234](?:x[234])?"
+)
+
+_BOOLEAN_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+
 
 def _walk_nodes(value, inside_loop=False):
     """``(node, inside_loop)`` of every node below ``value``, in source order; the flag tells of an inner loop."""
@@ -463,23 +470,47 @@ class RustValueTypeMixin:
             return first_type
         return None
 
-    def inferred_array_declarator(self, type_name, target_name):
-        """A typed declarator for a ``let`` whose inferred type is an array or a non-generic struct.
+    def inferred_array_declarator(self, type_name, target_name, value=None):
+        """A typed declarator for a ``let`` whose inferred type is an array, a non-generic struct, or the scalar,
+        vector or matrix type of ``value``.
 
-        CrossGL's untyped ``let`` leaves the type to each generator, which cannot see through an initializer list,
-        and the shared aggregate passes (equality, copies) need a struct operand's type.
+        CrossGL's untyped ``let`` leaves the type to each generator, which cannot see through an initializer list or
+        every built-in function, and the shared aggregate passes (equality, copies) need a struct operand's type.
+        A ``value`` whose type only its unsuffixed literals tell takes it from later uses, so it keeps the ``let``.
         """
         if not type_name:
             return None
 
-        if self.split_array_type(self.map_type(type_name)) is None:
+        mapped = self.map_type(type_name)
+        if (
+            _VALUE_TYPE_RE.fullmatch(mapped) is not None
+            and value is not None
+            and not self.is_typed_by_literals(value)
+        ):
+            return self.format_typed_declarator(type_name, target_name)
+        if self.split_array_type(mapped) is None:
             resolved = self.resolve_struct_type(self.normalize_receiver_type(type_name))
             if resolved is None or resolved[1]:
                 return None
         return self.format_typed_declarator(type_name, target_name)
 
+    def is_typed_by_literals(self, value):
+        """Whether unsuffixed literals are all that tells the type of the arithmetic ``value``."""
+        if isinstance(value, BinaryOpNode) and value.op not in _BOOLEAN_OPERATORS:
+            operands = (
+                [value.left] if value.op in {"<<", ">>"} else [value.left, value.right]
+            )
+            return all(
+                self.is_typed_by_literals(operand)
+                or self.infer_value_type(operand) is None
+                for operand in operands
+            )
+        if isinstance(value, UnaryOpNode):
+            return self.is_typed_by_literals(value.operand)
+        return _is_unsuffixed_numeric_literal(value)
+
     def infer_binary_expression_value_type(self, expression):
-        if expression.op in {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}:
+        if expression.op in _BOOLEAN_OPERATORS:
             return "bool"
 
         quaternion_type = self.infer_quaternion_binary_type(expression)

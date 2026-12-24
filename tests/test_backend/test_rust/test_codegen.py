@@ -148,7 +148,7 @@ def test_value_returning_function_uses_final_expression_as_return():
     result = parse_and_generate(code)
 
     assert "uint finish(uint value)" in result
-    assert "let next = (value + 1);" in result
+    assert "uint next = (value + 1);" in result
     assert "return next;" in result
     assert "uint call_finish(uint value)" in result
     assert "return finish(value);" in result
@@ -878,9 +878,9 @@ def test_vulkan_shader_examples_emboss_2d_compute_image_macro_codegen():
     assert "image2D input_image @ rgba8 @ set(0) @ binding(0);" in result
     assert "image2D result_image @ rgba8 @ set(0) @ binding(1);" in result
     assert "@numthreads(16, 16, 1)" in result
-    assert "let coord = ivec2(int(global_id.x), int(global_id.y));" in result
+    assert "ivec2 coord = ivec2(int(global_id.x), int(global_id.y));" in result
     assert "vec4 rgb = imageLoad(input_image, coord);" in result
-    assert "let gray = (((rgb.x + rgb.y) + rgb.z) / 3.0);" in result
+    assert "float gray = (((rgb.x + rgb.y) + rgb.z) / 3.0);" in result
     assert "imageStore(result_image, coord, res);" in result
 
 
@@ -917,7 +917,7 @@ def test_vulkan_shader_examples_helper_parameter_keyword_codegen_reparse():
         "0.0, 2.0};" in result
     )
     assert "float avg[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, " "0.0, 0.0};" in result
-    assert "let gray = conv(kernel_, avg, 1.0, 0.50);" in result
+    assert "float gray = conv(kernel_, avg, 1.0, 0.50);" in result
     assert "float kernel[9]" not in result
     crosstl.translator.parse(result)
 
@@ -1331,8 +1331,8 @@ def test_rust_gpu_vector_truncate_codegen_from_upstream_difftest():
 
     result = parse_and_generate(code)
 
-    assert "let v2_from_v3 = v3a.xy;" in result
-    assert "let v3_from_v4 = v4a.xyz;" in result
+    assert "vec2 v2_from_v3 = v3a.xy;" in result
+    assert "vec3 v3_from_v4 = v4a.xyz;" in result
     assert "return (v3_from_v4 + vec3(v2_from_v3, 0.0));" in result
     assert ".truncate(" not in result
     crosstl.translator.parse(result)
@@ -1870,7 +1870,7 @@ def test_rust_gpu_glam_vec3a_constructor_codegen_from_depth_sample_compiletest()
     result = parse_and_generate(code)
 
     assert "sampler2DArray image_array @ set(0) @ binding(0)" in result
-    assert "let v3 = vec3(0.0, 0.0, 1.0);" in result
+    assert "vec3 v3 = vec3(0.0, 0.0, 1.0);" in result
     assert "output = textureCompare(image_array, sampler_, v3, 1.0);" in result
     assert "glam_Vec3A" not in result
     crosstl.translator.parse(result)
@@ -2262,7 +2262,7 @@ def test_rust_gpu_subgroup_composite_primitive_name_binding_codegen_reparse():
     assert "uint inv_id @ gl_LocalInvocationIndex" in result
     assert "uvec3 inv_id_3d @ gl_LocalInvocationID" in result
     assert "uint output @ set(0) @ binding(0)" in result
-    assert "let bool_ = disassembly(my_struct);" in result
+    assert "bool bool_ = disassembly(my_struct);" in result
     assert "output = u32::from(bool_);" in result
     assert "AssignmentNode" not in result
     assert "let bool = " not in result
@@ -2293,13 +2293,13 @@ def test_rust_gpu_vector_associated_constants_codegen_from_upstream_compiletests
     result = parse_and_generate(code)
 
     assert "uvec3 uv = uvec3(0, 0, 0);" in result
-    assert "let zero = vec2(0.0, 0.0).x;" in result
-    assert "let one = vec3(1.0, 1.0, 1.0).x;" in result
+    assert "float zero = vec2(0.0, 0.0).x;" in result
+    assert "float one = vec3(1.0, 1.0, 1.0).x;" in result
     assert (
-        "let axes = (vec4(1.0, 0.0, 0.0, 0.0) + " "vec4(0.0, 1.0, 0.0, 0.0));"
+        "vec4 axes = (vec4(1.0, 0.0, 0.0, 0.0) + " "vec4(0.0, 1.0, 0.0, 0.0));"
     ) in result
-    assert "let down = vec3(0.0, -1.0, 0.0);" in result
-    assert "let neg_one = ivec4(-1, -1, -1, -1);" in result
+    assert "vec3 down = vec3(0.0, -1.0, 0.0);" in result
+    assert "ivec4 neg_one = ivec4(-1, -1, -1, -1);" in result
     assert (
         "return vec4((zero + one), (axes.x + down.y), axes.y, "
         "(float(uv.x) + float(neg_one.w)));"
@@ -2580,7 +2580,7 @@ def test_rust_gpu_compute_collatz_option_chain_codegen_from_upstream_example():
     assert "void main(uvec3 id @ gl_GlobalInvocationID" in result
     assert "RWStructuredBuffer<uint> prime_indices @ set(0) @ binding(0)" in result
     assert "@numthreads(64, 1, 1)" in result
-    assert "let index = uint(id.x);" in result
+    assert "uint index = uint(id.x);" in result
     assert (
         "prime_indices[index] = collatz_unwrap_or(prime_indices[index], 4294967295u);"
         in result
@@ -2611,8 +2611,8 @@ def test_rust_shader_stage_local_aliases_shadow_parameter_after_initializer(tmp_
         "vec4 main(vec3 vertex_ @ location(0), bool condition @ location(1))"
         in cgl_result
     )
-    assert "let vertex_1 = vec4(vertex_.x, vertex_.y, vertex_.z, 1.0);" in cgl_result
-    assert "let vertex_2 = vec4(0.0, 0.0, 0.0, 1.0);" in cgl_result
+    assert "vec4 vertex_1 = vec4(vertex_.x, vertex_.y, vertex_.z, 1.0);" in cgl_result
+    assert "vec4 vertex_2 = vec4(0.0, 0.0, 0.0, 1.0);" in cgl_result
     assert "vec4 fragment_ = vertex_1;" in cgl_result
     assert "return fragment_;" in cgl_result
 
@@ -4159,7 +4159,7 @@ def test_user_defined_lerp_call_does_not_convert_to_mix():
     result = parse_and_generate(code)
 
     assert "float lerp(float x)" in result
-    assert "let y = lerp(x);" in result
+    assert "float y = lerp(x);" in result
     assert "let y = mix(x);" not in result
 
 
@@ -4178,8 +4178,8 @@ def test_current_module_qualified_user_defined_lerp_call_does_not_convert_to_mix
     result = parse_and_generate(code)
 
     assert "float lerp(float x)" in result
-    assert "let a = lerp(x);" in result
-    assert "let b = lerp(x);" in result
+    assert "float a = lerp(x);" in result
+    assert "float b = lerp(x);" in result
     assert "mix(x)" not in result
     assert "self::lerp" not in result
     assert "crate::lerp" not in result
@@ -4801,7 +4801,7 @@ def test_rust_gpu_mouse_shader_untyped_block_expression_let_codegen():
     result = parse_and_generate(code)
 
     assert "vec3 background;" in result
-    assert "let v = (frag_coord - vec2(400.0, 300.0));" in result
+    assert "vec2 v = (frag_coord - vec2(400.0, 300.0));" in result
     assert "background = (color * vignette);" in result
     assert "\n        background;\n" not in result
     assert "output = vec4(background, 1.0);" in result
@@ -5544,7 +5544,7 @@ def test_if_expression_operand_conversion():
 
     result = parse_and_generate(code)
 
-    assert "let x = (a || (b ? c : d));" in result
+    assert "bool x = (a || (b ? c : d));" in result
 
 
 def test_match_and_loop_expression_operand_conversion():
@@ -5570,7 +5570,7 @@ def test_match_and_loop_expression_operand_conversion():
     assert "switch (v)" in result
     assert "_rust_expr_value_1 = false;" in result
     assert "_rust_expr_value_1 = true;" in result
-    assert "let matched = _rust_expr_value_0;" in result
+    assert "bool matched = _rust_expr_value_0;" in result
     assert "while (true)" in result
     assert "let looped = check(_rust_expr_value_2);" in result
     crosstl.translator.parse(result)
@@ -5606,7 +5606,7 @@ def test_simple_block_expression_operand_stays_inline():
 
     result = parse_and_generate(code)
 
-    assert "let x = (a || b);" in result
+    assert "bool x = (a || b);" in result
     assert "lambda({" not in result
 
 
@@ -11284,7 +11284,7 @@ def test_rust_gpu_mouse_shader_tuple_struct_destructure_codegen():
     assert "if (is_Line(_rust_match_subject_0))" in result
     assert "a = unwrap_Line_0(_rust_match_subject_0);" in result
     assert "b = unwrap_Line_1(_rust_match_subject_0);" in result
-    assert "let ap = (p - a);" in result
+    assert "vec2 ap = (p - a);" in result
     assert "return ap.x;" in result
     crosstl.translator.parse(result)
 

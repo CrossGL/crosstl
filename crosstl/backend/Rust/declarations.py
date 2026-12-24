@@ -628,6 +628,7 @@ class RustDeclarationMixin:
                 inferred_declarator = self.inferred_array_declarator(
                     inferred_type,
                     target_name,
+                    stmt.value,
                 )
                 if inferred_declarator is not None:
                     return (
@@ -667,6 +668,7 @@ class RustDeclarationMixin:
                 inferred_declarator = self.inferred_array_declarator(
                     inferred_type,
                     target_name,
+                    stmt.value,
                 )
                 if inferred_declarator is not None:
                     return f"{indent_str}{inferred_declarator} = {value_str};\n"

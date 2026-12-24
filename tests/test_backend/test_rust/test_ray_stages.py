@@ -130,7 +130,7 @@ def test_trace_ray_becomes_a_ray_description_and_a_trace_call(tmp_path):
         "_rust_ray_1.TMax = 100.0;",
         "TraceRay(scene, flags, 255, 0, 1, 2, _rust_ray_1, payload);",
     ]
-    assert "let flags = (1u | 16u);" in lines
+    assert "uint flags = (1u | 16u);" in lines
     assert "accelerationStructureEXT scene @ set(0) @ binding(0);" in lines
     assert {"Payload payload;", "Data data;", "CallShader(3u, data);"} <= set(lines)
 
@@ -201,7 +201,7 @@ def test_ray_flags_from_bits_are_the_bits(tmp_path):
         "RayFlags::from_bits_retain(id.z)",
     )
     code = _translate(tmp_path, source, "cgl")
-    assert "let flags = DispatchRaysIndex().z;" in code
+    assert "uint flags = DispatchRaysIndex().z;" in code
 
 
 def test_a_type_of_the_crate_named_like_the_flags_keeps_its_constants(tmp_path):
