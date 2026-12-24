@@ -743,6 +743,10 @@ class HLSLMatrixImportMixin:
             return "literal"
         return max(typed, key=_FAMILY_RANK.__getitem__)
 
+    def hlsl_type_is_scalar(self, type_name):
+        """Whether ``type_name`` is a scalar type once aliases are resolved."""
+        return self.resolve_integer_alias(type_name) in _SCALAR_TYPES
+
     def splat_scalar_text(self, shape, value, rendered):
         """``rendered`` converted to the matrix's element type when ``value`` is a scalar of another one.
 
