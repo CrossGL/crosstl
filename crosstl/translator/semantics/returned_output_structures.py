@@ -22,7 +22,7 @@ from .. import ast as A
 from .rewrite import child_slots, get_child
 from .written_stage_inputs import TARGETS, _entries, _lower_names
 
-__all__ = ["return_output_structures"]
+__all__ = ["return_output", "return_output_structures", "returns"]
 
 
 def return_output_structures(program, target) -> None:
@@ -44,13 +44,14 @@ def return_output_structures(program, target) -> None:
             and getattr(returned, "name", None) == "void"
             and isinstance(function.body, A.BlockNode)
         ):
-            _return_output(function, outputs[0])
+            return_output(function, outputs[0])
 
 
-def _return_output(function, output):
+def return_output(function, output):
+    """Return the ``out`` parameter ``output`` of ``function``, which returns nothing."""
     function.parameters = [p for p in function.parameters if p is not output]
     function.return_type = output.param_type
-    for node in _returns(function.body):
+    for node in returns(function.body):
         node.value = A.IdentifierNode(output.name)
     statements = function.body.statements
     if not statements or not isinstance(statements[-1], A.ReturnNode):
@@ -59,10 +60,11 @@ def _return_output(function, output):
     function.body.statements = [local, *statements]
 
 
-def _returns(node):
+def returns(node):
+    """The ``return`` statements under ``node``."""
     if isinstance(node, A.ReturnNode):
         yield node
     for field, key in child_slots(node):
         child = get_child(node, field, key)
         if isinstance(child, A.ASTNode):
-            yield from _returns(child)
+            yield from returns(child)

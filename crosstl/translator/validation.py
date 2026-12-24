@@ -1580,6 +1580,28 @@ def _stage_interface_entries(shader, stage, stage_name, direction):
     return [entry for entry in entries if entry["keys"]]
 
 
+def _interface_members(struct, struct_map, outer=()):
+    """The members of an interface structure, with those of a nested structure in its place.
+
+    A member with a semantic or location of its own stays one entry, and so does an array of structures.
+    """
+    members = []
+    for member in getattr(struct, "members", []) or []:
+        type_node = getattr(member, "member_type", None)
+        nested = (
+            None
+            if hasattr(type_node, "element_type")
+            else _resolve_stage_interface_struct(type_node, struct_map)
+        )
+        if nested is None or nested.name in outer or _stage_interface_keys(member):
+            members.append(member)
+        else:
+            members.extend(
+                _interface_members(nested, struct_map, (*outer, struct.name))
+            )
+    return members
+
+
 def _function_return_stage_interface_entries(function, struct_map, stage_name):
     return_type = getattr(function, "return_type", None)
     return_struct = _resolve_stage_interface_struct(return_type, struct_map)
@@ -1591,7 +1613,7 @@ def _function_return_stage_interface_entries(function, struct_map, stage_name):
                 f"{stage_name} stage return member "
                 f"'{return_struct.name}.{getattr(member, 'name', '<anonymous>')}'",
             )
-            for member in getattr(return_struct, "members", []) or []
+            for member in _interface_members(return_struct, struct_map)
         ]
 
     return [
@@ -1633,7 +1655,7 @@ def _stream_parameter_stage_interface_entries(function, struct_map, stage_name):
                     f"{stage_name} stage stream vertex member "
                     f"'{element_struct.name}.{getattr(member, 'name', '<anonymous>')}'",
                 )
-                for member in getattr(element_struct, "members", []) or []
+                for member in _interface_members(element_struct, struct_map)
             )
     return entries
 
@@ -1678,7 +1700,7 @@ def _function_parameter_stage_interface_entries(
                     f"'{getattr(parameter, 'name', '<anonymous>')}."
                     f"{getattr(member, 'name', '<anonymous>')}'",
                 )
-                for member in getattr(parameter_struct, "members", []) or []
+                for member in _interface_members(parameter_struct, struct_map)
             )
         else:
             entries.append(
