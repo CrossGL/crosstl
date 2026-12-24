@@ -44,6 +44,10 @@ from .task_payload_variables import dispatch_mesh_payload_names
 class OpenGLWorkgroupPointerMixin:
     """Workgroup pointer members of ``GLSLCodeGen``."""
 
+    def reset_stage_entry_workgroup_pointer_state(self):
+        self.glsl_stage_entry_workgroup_pointer_declarations = []
+        self.stage_entry_workgroup_pointer_bindings = {}
+
     def glsl_storage_pointer_element_expression(self, expression, index=0):
         pointer_update = None
         pointer_expression = expression
