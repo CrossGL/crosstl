@@ -602,6 +602,11 @@ class WGSLMathCallMixin:
         """Return the result type of a GLSL math built-in call, or None if unknown."""
         if not arguments or self.is_user_function_name(function_name):
             return None
+        if function_name == "ldexp":
+            # The exponent's type does not take part; an integer value is left untyped (wgsl_ldexp).
+            value_type = self.expression_type(arguments[0])
+            component = self.call_argument_component(arguments[0], value_type)
+            return value_type if component in {"f32", "f16"} else None
         float_component = self.float_call_component(function_name, arguments)
         if float_component is not None:
             # The int and uint arguments are converted (convert_integer_call_arguments).

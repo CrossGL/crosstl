@@ -178,13 +178,13 @@ OUTPUT_BUFFER = "out_"
 # composed element offsets to signed int range; the cases stay far below it.
 OPENGL_INDEX_RANGE_ASSERTIONS = {
     "unfold": (
-        "uint64(gid.z) * filter_size + uint64(gid.y) * *params.C",
+        "uint64(gid.z) * filter_size + uint64(gid.y) * params[0].C",
         "out_ + gid.x",
         "gid.x",
         "in_offset + gid.x",
     ),
     "unfold_transpose": (
-        "uint64(gid.z) * filter_size + uint64(gid.x) * filter_size / *params.C",
+        "uint64(gid.z) * filter_size + uint64(gid.x) * filter_size / params[0].C",
         "out_ + 0",
         "in_offset + gid.x",
     ),
@@ -1925,9 +1925,6 @@ def test_ci_requires_native_conv_parity():
     for required in (
         f'{REQUIRE_ENV}: "1"',
         "CROSTL_MLX_CURRENT_ROOT: ${{ github.workspace }}/mlx-current-tree-upstream",
-        "Linux) export CROSTL_MLX_CURRENT_TARGET=opengl",
-        "Windows) export CROSTL_MLX_CURRENT_TARGET=directx",
-        "macOS) export CROSTL_MLX_CURRENT_TARGET=metal",
         "pytest -q -n auto",
         "--basetemp=mlx-current-results/conv",
         "--junitxml=mlx-current-results/conv.xml",

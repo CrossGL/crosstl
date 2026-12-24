@@ -177,6 +177,48 @@ def test_report_mode_still_requires_a_consistent_materialization_record(
         )
 
 
+ACCOUNTING = {
+    "reachableSpecializationCount": 5,
+    "dependencyDiscoveryWorkCount": 10,
+    "prunedCandidateCount": 131,
+}
+
+
+def _accounted(**changes):
+    return {
+        "path": "out/k.metal",
+        "templateMaterialization": {"accounting": {**ACCOUNTING, **changes}},
+    }
+
+
+def test_template_accounting_is_pinned(monkeypatch, tmp_path):
+    more_work = _accounted(dependencyDiscoveryWorkCount=12)
+    assert pins.check_template_accounting(_accounted(), ACCOUNTING)
+    with pytest.raises(AssertionError, match="dependencyDiscoveryWorkCount changed"):
+        pins.check_template_accounting(more_work, ACCOUNTING)
+
+    monkeypatch.setenv(pins.PIN_MODE_ENV, pins.REPORT_PIN_MODE)
+    monkeypatch.setenv(pins.PIN_DRIFT_DIR_ENV, str(tmp_path))
+    with pytest.warns(pins.PinDriftWarning) as recorded:
+        assert not pins.check_template_accounting(more_work, ACCOUNTING)
+    assert len(recorded) == 1
+    [record] = pins.drift_records(tmp_path)
+    assert (record["field"], record["expected"], record["actual"]) == (
+        "dependencyDiscoveryWorkCount",
+        10,
+        12,
+    )
+
+
+@pytest.mark.parametrize("changes", [{"other": 1}, {"prunedCandidateCount": -1}])
+def test_report_mode_still_requires_consistent_template_accounting(
+    monkeypatch, changes
+):
+    monkeypatch.setenv(pins.PIN_MODE_ENV, pins.REPORT_PIN_MODE)
+    with pytest.raises(AssertionError):
+        pins.check_template_accounting(_accounted(**changes), ACCOUNTING)
+
+
 def test_drift_records_merge_worker_files_once_in_a_stable_order(tmp_path):
     first = {"subject": "b", "field": "generatedHash", "expected": "1", "actual": "2"}
     second = {"subject": "a", "field": "generatedHash", "expected": "3", "actual": "4"}

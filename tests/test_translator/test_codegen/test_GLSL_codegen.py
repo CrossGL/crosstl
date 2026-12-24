@@ -28204,14 +28204,14 @@ def test_glsl_software_subgroup_accepts_helper_calls_in_uniform_halving_loop(
             "width / 2u",
             "offset > 0u",
             "offset /= 2u",
-            "float neighbor = shuffleValue(value, offset); break;",
+            "float neighbor = shuffleValue(value, offset); if (neighbor > 3.0) { break; }",
             "potentially-divergent-control-flow",
         ),
         (
             "width / 2u",
             "offset > 0u",
             "offset /= 2u",
-            "float neighbor = shuffleValue(value, offset); return;",
+            "float neighbor = shuffleValue(value, offset); if (neighbor > 3.0) { return; }",
             "potentially-divergent-control-flow",
         ),
         (
@@ -29781,9 +29781,25 @@ def test_glsl_software_subgroup_accepts_workgroup_uniform_runtime_loop(
             "gl_LocalInvocationID.x",
             "",
         ),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "break;"),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "continue;"),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "return;"),
+        # Exits every invocation takes together are proven; these are not.
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { break; }",
+        ),
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { continue; }",
+        ),
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { return; }",
+        ),
     ],
 )
 def test_glsl_software_subgroup_runtime_loop_proof_fails_closed(
@@ -49669,10 +49685,10 @@ def test_glsl_isfinite_uses_exact_exponent_mask_and_evaluates_once(tmp_path):
     )
 
 
-def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
+def test_glsl_isfinite_rejects_non_float_operand_with_metadata():
     source = """
     shader InvalidIsFinite {
-        bool invalid(double value) {
+        bool invalid(int value) {
             return isfinite(value);
         }
     }
@@ -49691,7 +49707,7 @@ def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
     )
     assert diagnostic.missing_capabilities == ("opengl.isfinite-lowering",)
     assert diagnostic.operation == "isfinite"
-    assert diagnostic.operand_type == "double"
+    assert diagnostic.operand_type == "int"
     assert diagnostic.target_profile == "glsl-460"
     assert diagnostic.reason == "unsupported-operand-type"
     assert diagnostic.source_location == source_location
