@@ -5,9 +5,11 @@ import re
 from ..ast import (
     ArrayAccessNode,
     ArrayType,
+    BinaryOpNode,
     IdentifierNode,
     MemberAccessNode,
     NamedType,
+    UnaryOpNode,
     VectorType,
 )
 from ..refusals import WGSLRefusal
@@ -86,9 +88,16 @@ class WGSLValueTypeMixin:
         values = {}
         for constant in constants:
             name = getattr(constant, "name", "")
-            value = getattr(getattr(constant, "value", None), "value", None)
+            expression = getattr(constant, "value", None)
+            value = getattr(expression, "value", None)
             if not name:
                 continue
+            if isinstance(expression, (BinaryOpNode, UnaryOpNode, IdentifierNode)):
+                value = (
+                    self.resolve_integer_expression(expression, values)
+                    if self.scalar_type_name(constant.const_type) in {"i32", "u32"}
+                    else None
+                )
             try:
                 values[name] = int(value)
             except (TypeError, ValueError):

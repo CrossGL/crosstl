@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 
 from . import WgslAst as A
+from .wgsl_struct_layout import pad_structs
 from .wgsl_types import (
     ABSTRACT_FLOAT,
     ABSTRACT_INT,
@@ -119,6 +120,7 @@ class ModuleContext:
         self.const_values = {}
         for name in self._ordered_names(self.consts, lambda n: n.init):
             self.const_values[name] = self.eval_const(self.consts[name].init)
+        self.padding = {}
 
     def _collect(self, node):
         table = {
@@ -146,6 +148,15 @@ class ModuleContext:
             *self.globals,
             *self.functions,
         }
+
+    def keep_member_layouts(self, fresh):
+        """Write the ``@align`` and ``@size`` of structure members as padding members, named by ``fresh``."""
+        self.padding = pad_structs(
+            [node.name for node in self.ordered_structs()],
+            self.struct_types,
+            self.eval_const,
+            fresh,
+        )
 
     # Ordering.
 
