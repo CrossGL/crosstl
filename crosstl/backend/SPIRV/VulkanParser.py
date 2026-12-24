@@ -1470,17 +1470,9 @@ class VulkanParser(
                 member_index = self.spirv_integer_constant_operand(index_operand, {})
                 member_types = type_info.get("member_types", [])
                 if member_index is not None and 0 <= member_index < len(member_types):
-                    sparse_extract = spirv_struct_result_member(
-                        expression, member_index
-                    )
-                    if sparse_extract is None:
-                        sparse_extract = (
-                            self.spirv_sparse_image_result_extract_expression(
-                                expression, member_index
-                            )
-                        )
-                    if sparse_extract is not None:
-                        expression = sparse_extract
+                    member = spirv_struct_result_member(expression, member_index)
+                    if member is not None:
+                        expression = member
                         current_type_id = member_types[member_index]
                         continue
 

@@ -201,27 +201,6 @@ class VulkanAccessChainMixin:
             return InitializerListNode(args)
         return FunctionCallNode(self.spirv_type_name(type_id, types) or type_id, args)
 
-    def spirv_sparse_image_result_extract_expression(self, expression, member_index):
-        if not (
-            isinstance(expression, FunctionCallNode)
-            and expression.name.startswith(
-                (
-                    "spirvImageSparseSample",
-                    "spirvImageSparseRead",
-                    "spirvImageSparseFetch",
-                    "spirvImageSparseGather",
-                    "spirvImageSparseDrefGather",
-                )
-            )
-        ):
-            return None
-
-        if member_index == 0:
-            return FunctionCallNode("spirvSparseResidencyCode", [expression])
-        if member_index == 1:
-            return FunctionCallNode("spirvSparseTexel", [expression])
-        return None
-
     def spirv_composite_index_type_id(self, type_id, index_operand, types):
         type_info = types.get(type_id, {})
         kind = type_info.get("kind")
