@@ -201,7 +201,10 @@ class RustMatchMixin:
 
         if self.match_subject_needs_statement_result(expression):
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name};\n"
+            declarator = self.result_declarator(
+                self.infer_value_type(expression), subject_name
+            )
+            code += f"{indent_str}{declarator};\n"
             code += self.generate_expression_result(
                 expression,
                 indent,
@@ -220,14 +223,20 @@ class RustMatchMixin:
                 expression
             ):
                 subject_name = self.next_match_subject_name()
-                try_code += f"{indent_str}auto {subject_name} = {subject};\n"
+                declarator = self.result_declarator(
+                    self.infer_value_type(expression), subject_name
+                )
+                try_code += f"{indent_str}{declarator} = {subject};\n"
                 subject = subject_name
             return subject, try_code
 
         subject = self.generate_expression(expression)
         if self.expression_has_side_effects(expression):
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name} = {subject};\n"
+            declarator = self.result_declarator(
+                self.infer_value_type(expression), subject_name
+            )
+            code += f"{indent_str}{declarator} = {subject};\n"
             subject = subject_name
 
         return subject, code

@@ -393,7 +393,7 @@ class RustProgramAnalysisMixin:
         ):
             return False
         if not self.is_promoted_rust_entry_resource(node) and (
-            node.name in self.rust_referenced_names
+            node.name in self.rust_free_names
         ):
             self.refuse_lowering(
                 f"resource: '{node.name}' is referenced where no rust-gpu entry-point parameter reaches"

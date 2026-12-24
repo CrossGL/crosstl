@@ -8,7 +8,7 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..comma_statements import split_comma_statements
-from ..declaration_scopes import separate_initializer_scopes
+from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
@@ -18,9 +18,11 @@ from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
+from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
+from ..numeric_traits import lower_numeric_traits
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..runtime_global_initializers import lower_runtime_global_initializers
@@ -28,6 +30,7 @@ from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
 from ..scalar_vector_stores import repeat_scalar_stores
 from ..subpass_inputs import lower_subpass_inputs
+from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
@@ -39,7 +42,10 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
+    lower_match_statements(program, report.target)
+    return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
@@ -57,7 +63,7 @@ def run(program, report, entry_point=None) -> None:
     lower_device_references(program, report.target)
     place_threadgroup_memory(program, report.target)
     split_comma_statements(program, report.target)
-    separate_initializer_scopes(program, report.source, report.target)
+    separate_local_names(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     repeat_scalar_stores(program, report.target)

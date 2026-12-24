@@ -15,13 +15,11 @@ from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
 from ..narrow_storage import legalize_narrow_storage
 from ..packed_members import refuse_unplaced_packed_members
+from ..padded_layouts import legalize_buffer_layouts
 from ..per_vertex_inputs import settle_per_vertex_inputs
 from ..push_constant_layouts import mark_push_constant_layouts
 from ..storage_blocks import normalize_spirv_storage_blocks
-from ..structured_layouts import (
-    StructuredLayoutUnsupportedError,
-    legalize_structured_layouts,
-)
+from ..structured_layouts import StructuredLayoutUnsupportedError
 from ..unsized_arrays import legalize_unsized_arrays
 from ..written_stage_inputs import copy_written_stage_inputs
 
@@ -35,11 +33,11 @@ def _lay_out_structures(program, source, target):
     that has one become the buffer and the element's index first.
     """
     if not has_struct_pointers(program):
-        legalize_structured_layouts(program, target)
+        legalize_buffer_layouts(program, target)
         return
     original = copy.deepcopy(program)
     try:
-        rewritten, refusal = legalize_structured_layouts(program, target), None
+        rewritten, refusal = legalize_buffer_layouts(program, target), None
     except StructuredLayoutUnsupportedError as error:
         rewritten, refusal = 0, error
     if refusal is None and not (
@@ -48,7 +46,7 @@ def _lay_out_structures(program, source, target):
         return
     if index_struct_pointers(original, target, source):
         vars(program).update(vars(original))
-        legalize_structured_layouts(program, target)
+        legalize_buffer_layouts(program, target)
     elif refusal is not None:
         raise refusal
 

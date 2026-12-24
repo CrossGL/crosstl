@@ -23,7 +23,9 @@ had to fill.
 
 The same variable without the address space, ``uniform T x @set(g) @binding(b);``, is what the WGSL and SPIR-V importers
 write. HLSL output lost its binding the same way and packed a structure by HLSL's rules, so for the HLSL targets it
-becomes such a block too. Its layout is std140 unless it carries another, as in GLSL output.
+becomes such a block too. Its layout is std140 unless it carries another, as in GLSL output. GLSL output declares a
+structure as a block itself, but a default-block ``uniform vec4 x`` has no binding (GLSL 4.60 section 4.4.6), so the
+other types become such a block for the GLSL targets.
 
 CUDA and HIP declare the variable natively, as ``__constant__`` memory, and CrossGL and WGSL output keep it as
 written.
@@ -39,6 +41,8 @@ from .written_globals import is_plain_value
 
 __all__ = ["KEEPING_TARGETS", "lower_uniform_variables"]
 
+# WebGL has no ``binding`` qualifier, so its output keeps the plain uniform the host sets by name.
+_GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl"})
 KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "cuda", "hip", "wgsl"})
 
 
@@ -94,11 +98,15 @@ def lower_uniform_variables(program, target) -> None:
     if str(target or "") in KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return
     structs = {struct.name: struct for struct in program.structs or []}
-    bound = str(target).lower() in HLSL_TARGETS
+    in_glsl = str(target).lower() in _GLSL_TARGETS
+    bound = in_glsl or str(target).lower() in HLSL_TARGETS
     variables = [
         v
         for v in getattr(program, "global_variables", None) or []
-        if _is_uniform_variable(v) or bound and _is_bound_uniform(v, structs)
+        if _is_uniform_variable(v)
+        or bound
+        and _is_bound_uniform(v, structs)
+        and not (in_glsl and getattr(v.var_type, "name", None) in structs)
     ]
     if not variables:
         return

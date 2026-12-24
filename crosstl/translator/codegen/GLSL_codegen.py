@@ -4185,7 +4185,7 @@ class GLSLCodeGen(
                 qualifier_parts.append("uniform")
                 if precision_qualifiers:
                     qualifier_parts.append(precision_qualifiers)
-                code += self.glsl_vulkan_resources.declaration(
+                code += self.glsl_opaque_resource_declaration(
                     source_var_name,
                     var_name,
                     " ".join(qualifier_parts),
@@ -10966,7 +10966,7 @@ class GLSLCodeGen(
             return None
 
         if func_name == "imageLoad" and len(args) >= 2:
-            image_name = self.generate_expression(args[0])
+            image_name = self.glsl_loaded_image_name(args[0])
             coord = self.glsl_signed_coordinate_expression(args[1])
             texture_type = self.texture_resource_type(args[0])
             if len(args) >= 3 and self.is_multisample_storage_image_type(texture_type):
