@@ -353,7 +353,14 @@ class SpirvBufferLayoutMixin:
             if pointer_element_type_name is not None:
                 is_pointer_descriptor_array = True
                 pointer_descriptor_array_size = outer_array[1]
-        is_named_block = base_type_name in self.struct_types
+        # ``var<storage> p: array<S>`` is one buffer of structures; GLSL's ``buffer S { ... } p[]`` is an array of blocks.
+        is_buffer_of_elements = outer_array is not None and "storage" in {
+            str(qualifier).lower()
+            for qualifier in getattr(node, "resource_qualifiers", None) or ()
+        }
+        is_named_block = (
+            base_type_name in self.struct_types and not is_buffer_of_elements
+        )
         if is_named_block and outer_array is not None and outer_array[1] is None:
             self.require_capability("RuntimeDescriptorArray")
             self.require_extension("SPV_EXT_descriptor_indexing")
