@@ -4191,6 +4191,7 @@ class HLSLCodeGen(
         param_list = getattr(func, "parameters", getattr(func, "params", []))
         params = []
         parameter_prologue_statements = []
+        narrowed_parameters = 0
         parameter_epilogue_statements = []
         sampler_parameters = set()
         texture_parameters = {}
@@ -4569,7 +4570,8 @@ class HLSLCodeGen(
                 params.append(
                     f"{declaration} {semantic_attr}" if semantic_attr else declaration
                 )
-                parameter_prologue_statements.append(local_alias)
+                parameter_prologue_statements.insert(narrowed_parameters, local_alias)
+                narrowed_parameters += 1
                 continue
 
             if effective_shader_type == "compute":
@@ -4781,7 +4783,7 @@ class HLSLCodeGen(
                 helper_name = self.hlsl_physical_subgroup_id_helper_name()
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
                 parameter_prologue_statements.insert(
-                    0,
+                    narrowed_parameters,
                     f"uint {subgroup_id_local} = "
                     f"{helper_name}({group_index_name});",
                 )

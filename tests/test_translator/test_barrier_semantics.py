@@ -381,6 +381,17 @@ def test_metal_simdgroup_barrier_is_refused_for_hlsl(tmp_path):
         _translate(tmp_path, METAL_DEVICE_BARRIER, "directx", "k.metal")
 
 
+def test_metal_simdgroup_barrier_without_memory_reaches_hlsl(tmp_path):
+    # It orders no memory, so no program can observe the wait HLSL lacks.
+    source = METAL_DEVICE_BARRIER.replace(
+        "simdgroup_barrier(mem_flags::mem_threadgroup)",
+        "simdgroup_barrier(mem_flags::mem_none)",
+    )
+    hlsl = _translate(tmp_path, source, "directx", "k.metal")
+
+    assert "GroupMemoryBarrier();" in _barrier_lines(hlsl)
+
+
 def test_metal_imageblock_barrier_is_refused(tmp_path):
     source = """
 #include <metal_stdlib>

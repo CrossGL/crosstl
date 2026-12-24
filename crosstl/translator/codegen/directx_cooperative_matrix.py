@@ -1014,6 +1014,12 @@ class DirectXCooperativeMatrixMixin:
                     source_location=source_location,
                 )
             if (
+                func_name == "subgroupExecutionBarrier"
+                and self.software_subgroup_width is None
+            ):
+                # It orders no memory, so no program can observe the wait. HLSL has none for a wave.
+                return "GroupMemoryBarrier()"
+            if (
                 self.software_subgroup_width is None
                 or self.hlsl_software_subgroup_workgroup_size is None
                 or self.current_function_name

@@ -1,0 +1,1 @@
+HLSL output accepts a `ushort` thread index beside a SIMD-group index in a Metal kernel, which DXC rejected because the SIMD-group index was computed before the thread index was declared. It also accepts `simdgroup_barrier(mem_flags::mem_none)`, which orders no memory. Most of llama.cpp's matrix multiplication kernels use both.
