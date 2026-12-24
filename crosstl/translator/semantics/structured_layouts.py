@@ -1572,6 +1572,24 @@ def _word_type(var_type):
     return word, var_type.name == "StructuredBuffer"
 
 
+def _mark_scalar_elements(declaration, element_type, shapes):
+    """Mark a Slang buffer whose element layout is an HLSL structured buffer's and not std430's.
+
+    slangc uses the layout of its own target, which is std430 for SPIR-V and GLSL, unless the declaration names the
+    scalar layout (:mod:`..codegen.slang_scalar_buffers`).
+    """
+    try:
+        shape = shapes.of(element_type, f"structured buffer {declaration.name}")
+        marked = _same_layout(shape, "hlsl") and not _same_layout(shape, "std430")
+    except StructuredLayoutUnsupportedError:
+        return
+    if marked:
+        declaration.attributes = [
+            *(getattr(declaration, "attributes", None) or []),
+            A.AttributeNode("scalar_buffer_elements"),
+        ]
+
+
 def _plan_buffer(declaration, shapes, target, inline, passed=False):
     """A :class:`_Buffer` for a declaration whose layout must change, ``False`` when the generator keeps it, or
     ``None`` when the target's buffer rules already have the declared layout.
@@ -1591,6 +1609,8 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
         target_rules = "rust"
     else:
         target_rules = "hlsl" if target in _HLSL_RULE_TARGETS else "std430"
+    if target == "slang":
+        _mark_scalar_elements(declaration, element_type, shapes[source])
     if source == target_rules:
         return None
     kind = "buffer parameter" if inline else "structured buffer"
