@@ -20,6 +20,7 @@ from ..powi_helpers import lower_powi_calls
 from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
 from ..subpass_inputs import lower_subpass_inputs
+from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
@@ -30,6 +31,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    return_tail_values(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
