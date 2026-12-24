@@ -1,0 +1,1 @@
+Metal output keeps the address space of a pointer argument when it specializes a generic helper from that argument. A helper called with `constant` buffers now declares `constant` pointer parameters instead of bare pointers that the Metal compiler rejects (#5490).
