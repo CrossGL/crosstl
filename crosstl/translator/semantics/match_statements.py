@@ -1020,10 +1020,8 @@ def _declare_builtin_option(program, target):
     fields[A.IdentifierNode] = "name"
     for node in nodes:
         field = fields.get(type(node))
-        if field is not None:
-            setattr(
-                node, field, variants.get(getattr(node, field), getattr(node, field))
-            )
+        if field is not None and getattr(node, field) in variants:
+            setattr(node, field, variants[getattr(node, field)])
     kinds = [
         A.EnumVariantNode("Some", fields=[A.NamedType("T")]),
         A.EnumVariantNode("None"),
