@@ -1957,6 +1957,9 @@ class WGSLCodeGen(
 
     def collect_builtin_option_specializations(self, root):
         specializations = {}
+        if "Option" in self._generic_struct_definitions:
+            # The program declares its own.
+            return specializations
         visited = set()
 
         def visit(value):
