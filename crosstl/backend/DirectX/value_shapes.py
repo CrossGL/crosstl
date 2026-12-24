@@ -667,6 +667,16 @@ class HLSLValueShapeMixin:
                     f"DirectX type {type_name} has no CrossGL {base} type",
                     placeholder=self.sanitize_type_name(base),
                 )
+            if base in {"vector", "matrix"} and any(
+                str(dimension).strip()
+                in getattr(self, "program_template_value_names", ())
+                for dimension in self.split_generic_arguments(generic_type)[1:]
+            ):
+                # The generic ``vec4``/``mat4`` fallback would invent a size.
+                return self.refuse_import(
+                    f"DirectX type {type_name} has a size that depends on a template parameter",
+                    placeholder=self.sanitize_type_name(base),
+                )
             texel_buffer_type = self.map_texel_buffer_type(base, generic_type)
             if texel_buffer_type:
                 return texel_buffer_type

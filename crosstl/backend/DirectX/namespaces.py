@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import (
+    ForNode,
     FunctionCallNode,
     FunctionNode,
     MemberAccessNode,
@@ -31,6 +32,7 @@ from ..common_ast import (
 )
 
 __all__ = [
+    "declared_variable_names",
     "qualify_namespace_declarations",
     "resolve_namespaces",
     "source_name",
@@ -115,6 +117,8 @@ class _Namespaces:
         self.namespaces = set()
         # The names of file-scope declarations.
         self.global_names = set()
+        # The new names of the current function's locals that hide a file-scope name it reads as ``::name``.
+        self.local_renames = {}
 
     def _qualify_out_of_line_definitions(self):
         """Give ``float3 A::B::f() { ... }`` the namespace ``A::B`` its prototype was declared in."""
@@ -289,6 +293,8 @@ class _Namespaces:
 
         def replace(match):
             spelling = match.group(0)
+            if spelling in self.local_renames and spelling in locals_:
+                return self.local_renames[spelling]
             found = self.lookup(spelling, context, locals_)
             if found is not None:
                 return found
@@ -313,6 +319,16 @@ class _Namespaces:
             self._resolve_fields(value, context, scopes, skip={"vtype"})
             if isinstance(value.name, str) and scopes:
                 scopes[-1].add(value.name)
+                if value.name in self.local_renames:
+                    value.name = self.local_renames[value.name]
+            return
+        if isinstance(value, ForNode):
+            # The variables of the header are visible in the whole loop.
+            scopes.append(set())
+            for part in _listed(value.init):
+                self.resolve(part, context, scopes)
+            self._resolve_fields(value, context, scopes, skip={"init"})
+            scopes.pop()
             return
         if isinstance(value, FunctionCallNode) and isinstance(value.name, str):
             value.name = self.resolve_text(value.name, context, _names(scopes))
@@ -352,6 +368,7 @@ class _Namespaces:
         params = list(getattr(function, "params", None) or [])
         function.return_type = self.resolve_text(function.return_type, context, set())
         scopes = [set(class_scope)]
+        self.local_renames = self._hiding_locals(function)
         for param in params:
             if isinstance(param, VariableNode):
                 param.vtype = self.resolve_text(param.vtype, context, set())
@@ -359,12 +376,122 @@ class _Namespaces:
                     self.resolve(param.value, context, scopes)
                 if isinstance(param.name, str):
                     scopes[0].add(param.name)
+                    if param.name in self.local_renames:
+                        param.name = self.local_renames[param.name]
         self.resolve(getattr(function, "body", None), context, scopes)
+        self.local_renames = {}
+
+    def rename_hidden_by_members(self, namespaced):
+        """Rename the file-scope functions and static variables that a method reads past a member of the same name.
+
+        A member keeps its name, so ``::area(x)`` in a structure with a method ``area`` needs another name for the
+        file-scope one. A resource, a uniform or an entry point is bound by its name and is refused.
+        """
+        hidden = set()
+        for struct in getattr(self.ast, "structs", None) or []:
+            items = [
+                *(getattr(struct, "members", None) or []),
+                *(getattr(struct, "methods", None) or []),
+            ]
+            names = {getattr(item, "name", None) for item in items}
+            for item in items:
+                if isinstance(item, FunctionNode):
+                    hidden |= _absolute_names(item) & names
+        for name in sorted(hidden & self.global_names):
+            declarations = [
+                (collection, declaration, (), name)
+                for collection in _COLLECTIONS
+                for declaration in getattr(self.ast, collection, None) or []
+                if getattr(declaration, "name", None) == name
+                and not getattr(declaration, "hlsl_namespace", None)
+            ]
+            if not declarations or any(
+                collection not in {"functions", "global_variables"}
+                or getattr(declaration, "qualifier", None)
+                or collection == "global_variables"
+                and _is_interface_variable(declaration)
+                for collection, declaration, _path, _name in declarations
+            ):
+                self.refuse(
+                    f"HLSL name '::{name}' in a method whose structure has a member '{name}'"
+                )
+                continue
+            flat = f"{name}_global"
+            while flat in self.global_names or flat in self.table.values():
+                flat += "_"
+            self.global_names.discard(name)
+            self.table[(name,)] = flat
+            namespaced.extend(declarations)
+
+    def _hiding_locals(self, function):
+        """New names for the parameters and variables of ``function`` that hide a name it reads as ``::name``.
+
+        CrossGL has no ``::name``, so the file-scope declaration keeps the name and the local one gives it up.
+        """
+        absolute = _absolute_names(function)
+        hiding = sorted(absolute & declared_variable_names(function))
+        if not hiding:
+            return {}
+        spelled = {
+            word
+            for node in _walk([getattr(function, "params", None), function.body])
+            if isinstance(node, str)
+            for word in re.findall(r"[A-Za-z_]\w*", node)
+        }
+        renames = {}
+        for name in hiding:
+            new = f"{name}_local"
+            while new in spelled or new in self.global_names:
+                new += "_"
+            renames[name] = new
+        return renames
 
 
 def source_name(declaration):
     """The name ``declaration`` is spelled with in the HLSL source: ``ns::inner::twice`` once flattened."""
     return getattr(declaration, "hlsl_source_name", None) or declaration.name
+
+
+def _listed(value):
+    return value if isinstance(value, list) else [] if value is None else [value]
+
+
+def declared_variable_names(function):
+    """The names of the parameters and variables that ``function`` declares."""
+    parts = [getattr(function, "params", None), getattr(function, "body", None)]
+    return {
+        node.name
+        for node in _walk(parts)
+        if isinstance(node, VariableNode) and isinstance(node.name, str)
+    }
+
+
+def _absolute_names(function):
+    """The names ``function`` reads as ``::name``."""
+    names = set()
+    for node in _walk(getattr(function, "body", None)):
+        if isinstance(node, str) and "::" in node:
+            names.update(re.findall(r"(?<![\w>:])::\s*([A-Za-z_]\w*)", node))
+    return names
+
+
+def _walk(value):
+    """Every node and string under ``value``."""
+    pending, seen = [value], set()
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+        elif hasattr(item, "__dict__") and not isinstance(item, type):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            yield item
+            pending.extend(
+                child for field, child in vars(item).items() if field != "parent"
+            )
 
 
 def _names(scopes):
@@ -381,6 +508,7 @@ def resolve_namespaces(ast, refuse):
     """
     resolver = _Namespaces(ast, refuse)
     namespaced = resolver.collect()
+    resolver.rename_hidden_by_members(namespaced)
     # Walk even without namespaces: ``::g`` is spelled ``g`` in CrossGL.
     for function in getattr(ast, "functions", None) or []:
         if isinstance(function, FunctionNode):

@@ -300,6 +300,12 @@ class DirectXTableMixin:
         "interpolate_at_offset": "EvaluateAttributeSnapped",
         "interpolate_at_centroid": "EvaluateAttributeCentroid",
     }
+    # Functions whose result has the type of their first argument.
+    HLSL_FIRST_ARGUMENT_TYPED_FUNCTIONS = frozenset(
+        {"normalize", "reflect", "GetAttributeAtVertex"}
+        | HLSL_INTERPOLATION_INTRINSICS.keys()
+        | set(HLSL_INTERPOLATION_INTRINSICS.values())
+    )
     HLSL_SYNCHRONIZATION_INTRINSICS = {
         "atomicThreadFence": "GroupMemoryBarrier",
         "barrier": "GroupMemoryBarrierWithGroupSync",
