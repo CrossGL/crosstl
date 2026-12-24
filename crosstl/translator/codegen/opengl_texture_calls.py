@@ -395,6 +395,7 @@ class OpenGLTextureCallMixin:
                     "usampler3D": 3,
                 }.get(texture_type)
 
+        sampled_type = str(texture_type or "").replace("2DRect", "2D")
         offset_dimension = None
         if texture_type and "Cube" not in texture_type:
             offset_dimension = {
@@ -417,7 +418,7 @@ class OpenGLTextureCallMixin:
                 "usampler2D": 2,
                 "usampler2DArray": 2,
                 "usampler3D": 3,
-            }.get(texture_type)
+            }.get(sampled_type)
 
         gradient_dimension = None
         if texture_type and not is_multisample and not is_storage_image:
@@ -444,7 +445,7 @@ class OpenGLTextureCallMixin:
                     "usampler2D": 2,
                     "usampler2DArray": 2,
                     "usampler3D": 3,
-                }.get(texture_type)
+                }.get(sampled_type)
 
         query_lod_coordinate_dimension = None
         if texture_type and not is_multisample and not is_storage_image:
@@ -1044,7 +1045,9 @@ class OpenGLTextureCallMixin:
         return unsupported_texture_gather_call_expression("GLSL", func_name, reason)
 
     def texture_sampling_capabilities(self, texture_type):
-        texture_type = self.resource_base_type(texture_type)
+        declared_type = self.resource_base_type(texture_type)
+        # A rectangle texture has the operations of a 2D one but for those that take a level.
+        texture_type = declared_type.replace("2DRect", "2D")
         gather_types = {
             "sampler2D",
             "sampler2DArray",
@@ -1108,14 +1111,14 @@ class OpenGLTextureCallMixin:
             "samplerCubeShadow",
         }
         return {
-            "texture_type": texture_type,
+            "texture_type": declared_type,
             "gather": texture_type in gather_types,
             "gather_offset": texture_type in gather_offset_types,
             "sample_offset": texture_type in sample_offset_types,
             "compare_offset": texture_type in compare_offset_types,
-            "compare_lod": texture_type in compare_lod_types,
+            "compare_lod": declared_type in compare_lod_types,
             "compare_grad": texture_type in compare_grad_types,
-            "compare_lod_offset": texture_type in compare_lod_types,
+            "compare_lod_offset": declared_type in compare_lod_types,
             "compare_grad_offset": texture_type in compare_offset_types,
             "gather_compare_offset": texture_type in gather_compare_offset_types,
         }

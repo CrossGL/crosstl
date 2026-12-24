@@ -1,1 +1,0 @@
-GLSL output declares a uniform vector, matrix, scalar or array that has a binding, such as WGSL's `@group(1) @binding(3) var<uniform> tint: vec4f`, as a uniform block with that binding, which it lost before.

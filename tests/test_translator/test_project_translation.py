@@ -1470,9 +1470,7 @@ def test_project_config_rejects_invalid_entry_point_lists(
         "wgsl",
     ),
 )
-def test_translate_project_reports_entry_selection_for_unsupported_target(
-    tmp_path, target
-):
+def test_translate_project_selects_an_entry_for_every_target(tmp_path, target):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "multi.cgl").write_text(
@@ -1490,15 +1488,13 @@ def test_translate_project_reports_entry_selection_for_unsupported_target(
     payload = translate_project(config, format_output=False).to_json()
     artifact = payload["artifacts"][0]
 
-    assert artifact["status"] == "failed"
+    assert artifact["status"] == "translated", payload["diagnostics"]
     assert artifact["path"].startswith(f"out/{target}/multi/second")
-    assert artifact["entryPoint"] == {"source": "second", "target": "second"}
-    diagnostic = next(
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.entry-point-target-unsupported"
-    )
-    assert diagnostic["missingCapabilities"] == ["artifact.entry-point-selection"]
+    entry = artifact["entryPoint"]
+    assert entry["source"] == "second"
+    code = (repo / artifact["path"]).read_text(encoding="utf-8")
+    assert re.search(rf"\b{entry['target']}\(", code)
+    assert "unrelated_helper" not in code
 
 
 def test_validate_project_report_requires_configured_entry_point_metadata(tmp_path):
@@ -16832,7 +16828,7 @@ def test_translate_project_reports_unsupported_concrete_metal_sizeof(tmp_path):
     (repo / "aggregate_size.metal").write_text(
         textwrap.dedent("""
             struct Payload {
-                alignas(16) float value;
+                device float* value;
             };
 
             kernel void payload_size(device int* output [[buffer(0)]]) {
@@ -17511,10 +17507,8 @@ def test_metal_project_materialization_propagates_local_constexpr_extents(
     assert "load_vector_float_16(source, values);" in materialized.text
     assert "load_vector_float_values_per_thread" not in materialized.text
     assert not re.search(r"values\s*\[\s*values_per_thread\s*\]", materialized.text)
-    grouped_stride = "i += (128 /(32 /((32*32)/(128))))"
-    ungrouped_stride = "i += 128 / 32 /(32*32)/(128)"
-    assert grouped_stride in materialized.text
-    assert ungrouped_stride not in materialized.text
+    # 128 / (32 / ((32 * 32) / 128)), each argument grouped before it is divided.
+    assert "i += 32)" in materialized.text
 
 
 def test_translate_project_materializes_helper_arguments_from_local_type_aliases(
@@ -21194,10 +21188,10 @@ def test_translate_project_rust_option_helpers_lower_to_opengl_compute(tmp_path)
     )
 
     assert payload["summary"]["translatedCount"] == 1
-    assert "struct Option_u32" in opengl_output
-    assert "Option_u32 collatz(uint n)" in opengl_output
-    assert "uint value = unwrap_Some_u32(item);" in opengl_output
-    assert "(item.variant == Option_None)" in opengl_output
+    assert "struct Option_uint" in opengl_output
+    assert "Option_uint collatz(uint n)" in opengl_output
+    assert "uint value = item.value;" in opengl_output
+    assert "&& item.is_some)" in opengl_output
     assert "Option<" not in opengl_output
     assert "Option::" not in opengl_output
     assert re.search(r"\bSome\s*\(", opengl_output) is None
@@ -21273,7 +21267,7 @@ def test_translate_project_rust_gpu_storage_buffer_declares_opengl_ssbo(tmp_path
     assert "void main()" in opengl_output
     assert (
         "prime_indices[index] = "
-        "collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
     ) in opengl_output
     assert "prime_indices[" in opengl_output
     assert "uint prime_indices[]" not in opengl_output.split("void main()", 1)[1]
@@ -21346,7 +21340,7 @@ def test_translate_project_rust_gpu_storage_buffer_declares_directx_resource(
     assert "void CSMain(uint3 id : SV_DispatchThreadID)" in directx_output
     assert (
         "prime_indices[index] = "
-        "collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
     ) in directx_output
     assert "uint prime_indices[]" not in directx_output
     assert re.search(r"void CSMain\([^)]*prime_indices", directx_output) is None
@@ -21399,17 +21393,14 @@ def test_translate_project_rust_option_helpers_lower_to_directx_compute(tmp_path
 
     assert payload["summary"]["translatedCount"] == 1
     assert payload["diagnostics"] == []
-    assert "struct Option_u32" in directx_output
-    assert "Option_u32 Option_u32_Some_make(uint payload0)" in directx_output
-    assert "Option_u32 Option_u32_Absent_make()" in directx_output
-    assert "bool is_Some_u32(Option_u32 item)" in directx_output
-    assert "uint unwrap_Some_u32(Option_u32 item)" in directx_output
-    assert "Option_u32 collatz(uint n)" in directx_output
-    assert "uint read_option(Option_u32 item)" in directx_output
-    assert "return Option_u32_Absent_make();" in directx_output
-    assert "return Option_u32_Some_make(n);" in directx_output
-    assert "uint value = unwrap_Some_u32(item);" in directx_output
-    assert "(item.variant == Option_Absent)" in directx_output
+    assert "struct Option_uint" in directx_output
+    assert "Option_uint collatz(uint n)" in directx_output
+    assert "uint read_option(Option_uint item)" in directx_output
+    assert ".is_some = false;" in directx_output
+    assert ".is_some = true;" in directx_output
+    assert ".value = n;" in directx_output
+    assert "uint value = item.value;" in directx_output
+    assert "&& item.is_some)" in directx_output
     assert "Option<" not in directx_output
     assert "Option::" not in directx_output
     assert re.search(r"\bSome\s*\(", directx_output) is None
@@ -21468,16 +21459,14 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     if shutil.which("naga"):
         assert validation["validation"]["toolchainRuns"][0]["status"] == "ok"
     assert payload["summary"]["translatedCount"] == 1
-    assert "struct Option_u32" in wgsl_output
-    assert "fn Option_u32_Some_make(payload0: u32) -> Option_u32" in wgsl_output
-    assert "fn Option_u32_None_make() -> Option_u32" in wgsl_output
-    assert "fn collatz(n: u32) -> Option_u32" in wgsl_output
-    assert "fn read_option(item: Option_u32) -> u32" in wgsl_output
-    assert "return Option_u32_None_make();" in wgsl_output
-    assert "return Option_u32_Some_make(n);" in wgsl_output
-    assert "var value: u32 = item.Some_0;" in wgsl_output
-    assert "(item.variant == Option_None)" in wgsl_output
-    assert "return u32(0);" in wgsl_output
+    assert "struct Option_uint" in wgsl_output
+    assert "fn collatz(n: u32) -> Option_uint" in wgsl_output
+    assert "fn read_option(item: Option_uint) -> u32" in wgsl_output
+    assert "return Option_uint(false, 0u);" in wgsl_output
+    assert "return Option_uint(true, n);" in wgsl_output
+    assert "var value: u32 = item.value;" in wgsl_output
+    assert "&& item.is_some)" in wgsl_output
+    assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output
     assert re.search(r"\bSome\s*\(", wgsl_output) is None
@@ -59696,7 +59685,7 @@ def test_metal_project_materialization_selects_deduced_explicit_specialization(
     )
 
 
-def test_metal_namespaced_explicit_specialization_call_fails_closed(
+def test_metal_namespaced_explicit_specialization_call_runs_the_specialization(
     tmp_path,
 ):
     repo = tmp_path / "repo"
@@ -59745,32 +59734,11 @@ def test_metal_namespaced_explicit_specialization_call_fails_closed(
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 1
-    artifact = payload["artifacts"][0]
-    assert artifact["status"] == "failed"
-    assert not (repo / artifact["path"]).exists()
-    unsupported = artifact["templateMaterialization"]["unsupported"]
-    assert len(unsupported) == 1
-    assert unsupported[0]["name"] == "choose"
-    assert unsupported[0]["missingParameters"] == []
-    assert unsupported[0]["reason"] == "unmaterialized-template-function-call"
-    assert unsupported[0]["requiredSignature"] == "choices::choose<uint>"
-
-    diagnostics = [
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"]
-        == "project.translate.template-materialization-unsupported"
-    ]
-    assert len(diagnostics) == 1
-    diagnostic = diagnostics[0]
-    assert diagnostic["missingCapabilities"] == ["template.specialization"]
-    assert (
-        diagnostic["details"]["sourceDeclarations"][0]["reason"]
-        == "unmaterialized-template-function-call"
-    )
-    assert "unmaterialized reachable template function call" in diagnostic["message"]
+    assert payload["summary"]["translatedCount"] == 1
+    assert payload["summary"]["failedCount"] == 0
+    output = (repo / payload["artifacts"][0]["path"]).read_text(encoding="utf-8")
+    assert "return value + 99u;" in output
+    assert "value + uint(1)" not in output
 
 
 def test_post_materialization_template_function_call_scan_ignores_object_members(

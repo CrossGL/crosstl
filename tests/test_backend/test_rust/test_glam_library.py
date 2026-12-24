@@ -199,7 +199,7 @@ def test_arrays_and_slices_are_read_element_by_element(tmp_path):
     let e = m.to_cols_array();
     outp[i] = v.z + w.y + e[2] + m.to_cols_array_2d()[1][0];""")
     crossgl, _ = round_trip(source, tmp_path)
-    assert "let v = vec3(fin[i], fin[(i + 1)], fin[(i + 2)]);" in crossgl
+    assert "vec3 v = vec3(fin[i], fin[(i + 1)], fin[(i + 2)]);" in crossgl
     assert "vec2(fin[i], 2.0)" in crossgl
     assert "mat2(1.0, 2.0, 3.0, fin[i])" in crossgl
     assert "{m[0][0], m[0][1], m[1][0], m[1][1]}" in crossgl

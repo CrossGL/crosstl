@@ -9715,7 +9715,9 @@ def test_preprocessor_reachable_out_of_line_member_overload_fails_closed():
     code = """
     struct complex64_t { float real; float imag; };
 
+    // Overloads with different results leave the argument's type unknown.
     complex64_t opaque(complex64_t value) { return value; }
+    float opaque(float value) { return value; }
 
     struct Log {
       template <typename T>
@@ -11406,12 +11408,13 @@ def test_preprocessor_template_method_instantiations_are_deduplicated():
 
 
 def test_preprocessor_template_method_uninferable_argument_clean_fails():
-    # An un-inferable argument shape (a function-call result) raises a clean
+    # An un-inferable argument shape (a call of overloads whose results differ) raises a clean
     # MetalStructMethodError that PROPAGATES out of preprocess rather than
     # leaving a dangling `op.reduce(...)` / broken output.
     code = """
     struct Sum { template <typename T> T reduce(T val){ return val; } };
     float helper(uint i){ return 1.0; }
+    int helper(float i){ return 1; }
 
     kernel void k(
         device float* out [[buffer(0)]],
@@ -11427,6 +11430,27 @@ def test_preprocessor_template_method_uninferable_argument_clean_fails():
     assert (
         excinfo.value.project_diagnostic_code == "project.translate.metal-struct-method"
     )
+
+
+def test_preprocessor_template_method_takes_the_result_of_a_source_function():
+    code = """
+    struct Sum { template <typename T> T reduce(T val){ return val; } };
+    struct Log { template <typename T> T operator()(T value) thread { return value; } };
+    float helper(uint i){ return 1.0; }
+
+    kernel void k(
+        device float* out [[buffer(0)]],
+        uint i [[thread_position_in_grid]]) {
+        Sum op;
+        out[i] = op.reduce(helper(i)) + Log{}(helper(i));
+    }
+    """
+
+    output = MetalPreprocessor().preprocess(code)
+
+    assert "Sum__reduce__float(op, helper(i)) + " in output
+    assert "Log__operator_call__float__temporary(helper(i))" in output
+    assert "template" not in output
 
 
 def test_preprocessor_skips_unreachable_uninferable_template_method_call():
@@ -11463,6 +11487,7 @@ def test_preprocessor_reachable_uninferable_template_method_call_clean_fails():
     };
 
     float opaque(float value) { return value; }
+    int opaque(int value) { return value; }
 
     kernel void selected(device float* out [[buffer(0)]]) {
       out[0] = Log{}(opaque(1.0));

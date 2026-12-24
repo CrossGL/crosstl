@@ -8,7 +8,6 @@ import re
 from ..ast import (
     ArrayAccessNode,
     ArrayNode,
-    AssignmentNode,
     FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
@@ -18,7 +17,6 @@ from ..ast import (
     VariableNode,
 )
 from ..resource_storage import BINARY16_STORAGE, resource_storage_header
-from ..semantics.hub_types import is_pure_callee
 from .array_utils import split_array_type_suffix
 from .union_layout import UnionLayoutCollector
 
@@ -178,6 +176,12 @@ class HLSLHalfStorage:
             return False
         return self.physical_type(value_type) != self.generator.map_type(value_type)
 
+    def is_bfloat_array(self, value_type):
+        base, suffix = split_array_type_suffix(
+            str(self.generator.type_name_string(value_type))
+        )
+        return bool(suffix) and self.bfloat_lanes(base) == 1
+
     def updatable(self, value_type):
         return bool(self.shape(value_type)) or self.bfloat_lanes(value_type) is not None
 
@@ -259,6 +263,8 @@ class HLSLHalfStorage:
             raw, logical = base
             if g.hlsl_union_layout_for_type(logical) is not None:
                 return None
+            if not self.lowered(logical):
+                return None  # its members are stored as they are
             value_type = g.hlsl_source_expression_type(expression)
             if value_type is None:
                 record = self.structures.get(g.map_type(logical))
@@ -291,7 +297,9 @@ class HLSLHalfStorage:
         elif isinstance(expression, ArrayAccessNode):
             base = self.access(expression.array, write=write)
             if base is not None:
-                raw, _ = base
+                raw, logical = base
+                if not self.lowered(logical) and not self.is_bfloat_array(logical):
+                    return None  # a matrix of halves is stored as it is
                 return (
                     f"{raw}[{g.generate_expression(expression.index)}]",
                     g.hlsl_source_expression_type(expression),
@@ -453,23 +461,12 @@ class HLSLHalfStorage:
         return store if statement_context else self.convert(logical, f"({store})")
 
     def has_side_effects(self, expression):
-        g = self.generator
-        for node in g.walk_ast(expression):
-            if isinstance(node, AssignmentNode) or (
-                isinstance(node, UnaryOpNode) and node.op in {"++", "--"}
-            ):
-                return True
-            if isinstance(node, FunctionCallNode):
-                name = g.expression_name(node.function)
-                if (
-                    name == "buffer_load"
-                    or is_pure_callee(str(name))
-                    or g.hlsl_bfloat16_lanes(name) is not None
-                    or g.value_component_count(name) is not None
-                ) and not g.hlsl_function_name_is_shadowed(name):
-                    continue
-                return True
-        return False
+        return self.generator.hlsl_expression_has_observable_side_effects(
+            expression,
+            allow_bfloat_constructors=True,
+            allow_numeric_constructors=True,
+            allow_buffer_loads=True,
+        )
 
     def register_resource(self, name, logical_resource, *, array=False):
         g = self.generator

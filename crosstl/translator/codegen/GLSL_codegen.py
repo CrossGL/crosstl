@@ -1045,6 +1045,7 @@ class GLSLCodeGen(
             "sampler1DShadow": "sampler1DShadow",
             "sampler1DArrayShadow": "sampler1DArrayShadow",
             "sampler2DShadow": "sampler2DShadow",
+            **self.RECTANGLE_TYPES,
             "sampler2DArrayShadow": "sampler2DArrayShadow",
             "samplerCubeShadow": "samplerCubeShadow",
             "samplerCubeArrayShadow": "samplerCubeArrayShadow",
@@ -1055,7 +1056,6 @@ class GLSLCodeGen(
             "isampler3D": "isampler3D",
             "isamplerCube": "isamplerCube",
             "isamplerCubeArray": "isamplerCubeArray",
-            "isampler2DRect": "isampler2DRect",
             "isamplerBuffer": "isamplerBuffer",
             "isampler2DMS": "isampler2DMS",
             "isampler2DMSArray": "isampler2DMSArray",
@@ -1066,7 +1066,6 @@ class GLSLCodeGen(
             "usampler3D": "usampler3D",
             "usamplerCube": "usamplerCube",
             "usamplerCubeArray": "usamplerCubeArray",
-            "usampler2DRect": "usampler2DRect",
             "usamplerBuffer": "usamplerBuffer",
             "usampler2DMS": "usampler2DMS",
             "usampler2DMSArray": "usampler2DMSArray",
@@ -1484,6 +1483,7 @@ class GLSLCodeGen(
             self.structs_by_name,
             storage_loads,
             constants=constant_source_types,
+            reachable=self.glsl_software_subgroup_reachable_nodes,
         )
         self.glsl_software_subgroup_uniform_returns = analysis
         for function in functions:
@@ -10933,6 +10933,9 @@ class GLSLCodeGen(
                     args[1], args[0], target_signed=True
                 )
             return f"texelFetch({texture_name}, {coordinate})"
+        rectangle_fetch = self.rectangle_fetch_expression(func_name, args, texture_type)
+        if rectangle_fetch is not None:
+            return rectangle_fetch
 
         self.validate_texture_call_arity(func_name, args)
         self.validate_image_resource_argument(func_name, args)
