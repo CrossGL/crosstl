@@ -7,19 +7,26 @@ as. The generators repeat most scalars themselves, but two kinds reached the out
   a sample: ``return shadow.sample_compare(s, uv, ref);`` from a function that returns ``float4``;
 - a scalar stored in several components, ``colour.xyz = 1.0``, which SPIR-V output refused.
 
-:func:`repeat_scalar_stores` writes both as ``vecN(value)``. MSL and HLSL repeat the scalar themselves.
+A texel is four components of the image's type, and HLSL converts what is stored: ``image[p] = 1``,
+``image[p] = id.xyzx`` of an unsigned ``id``. The generators refused an integer stored in a ``float`` image.
+
+:func:`repeat_scalar_stores` writes all three as ``vecN(value)``. MSL and HLSL repeat a scalar themselves, so only
+texels are converted for them.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
 from .hub_types import call_name, iter_functions, type_from_node
+from .memory_places import literal_int
 from .rewrite import call
 from .scoped_walk import ScopedWalker, parameter_type
 
 __all__ = ["repeat_scalar_stores"]
 
-_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "directx", "hlsl", "metal"})
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl"})
+# Targets that repeat the scalars themselves; their generators still need converted texels.
+_REPEATING_TARGETS = frozenset({"directx", "hlsl", "metal"})
 _CONSTRUCTORS = {
     ("f", 32): ("float", "vec"),
     ("i", 32): ("int", "ivec"),
@@ -32,12 +39,13 @@ def repeat_scalar_stores(program, target) -> None:
     """Repeat the scalars of ``program`` that ``target``'s generator would write where a vector belongs."""
     target = str(target or "").lower()
     if target not in _KEEPING_TARGETS and isinstance(program, A.ShaderNode):
-        _ScalarStores(program).run_program()
+        _ScalarStores(program, repeats=target not in _REPEATING_TARGETS).run_program()
 
 
 class _ScalarStores(ScopedWalker):
-    def __init__(self, program):
+    def __init__(self, program, repeats):
         super().__init__(program)
+        self.repeats = repeats
         self.result = None
         self.parameters = {}
         for function in iter_functions(program):
@@ -67,7 +75,9 @@ class _ScalarStores(ScopedWalker):
                 node.value = self._repeated(node.value, self.result)
         elif isinstance(node, A.AssignmentNode):
             if self._is_sampled_scalar(node.value) or (
-                node.operator == "=" and _stores_components(node.target)
+                self.repeats
+                and node.operator == "="
+                and _stores_components(node.target)
             ):
                 node.value = self._repeated(node.value, self.scope.infer(node.target))
                 node.right = node.value
@@ -77,14 +87,34 @@ class _ScalarStores(ScopedWalker):
             if self._is_sampled_scalar(node.right):
                 node.right = self._repeated(node.right, self.scope.infer(node.left))
         elif isinstance(node, A.FunctionCallNode):
+            if call_name(node) == "imageStore" and len(node.arguments or []) == 3:
+                self._convert_texel(node)
+                return
             expected = self.parameters.get(call_name(node), [])
             for index, argument in enumerate(node.arguments or []):
                 if index < len(expected) and self._is_sampled_scalar(argument):
                     # ``arguments`` and its ``args`` alias share one list.
                     node.arguments[index] = self._repeated(argument, expected[index])
 
+    def _convert_texel(self, node):
+        if "imageStore" in self.scope.functions:
+            return
+        texel = self.scope.infer(call("imageLoad", node.arguments[:2]))
+        value = self.scope.infer(node.arguments[2])
+        if texel is None or value is None:
+            return
+        if value.lanes == 1:
+            node.arguments[2] = self._repeated(node.arguments[2], texel)
+        elif value.scalar == texel.scalar:
+            return
+        elif value.lanes == texel.lanes and value.kind in "iub" and value.bits <= 32:
+            _scalar, vector = _CONSTRUCTORS[texel.kind, texel.bits]
+            node.arguments[2] = call(f"{vector}{texel.lanes}", [node.arguments[2]])
+
     def _is_sampled_scalar(self, node):
         """Whether ``node`` is a depth comparison's result, or one component of a sample, as of a depth texture."""
+        if not self.repeats:
+            return False
         prefix = "textureCompare"
         if isinstance(node, (A.MemberAccessNode, A.SwizzleNode)):
             components = _components(node)
@@ -110,7 +140,10 @@ class _ScalarStores(ScopedWalker):
         if names is None:
             return node
         scalar, vector = names
-        if value.scalar != expected.scalar:
+        literal = literal_int(node) if expected.kind == "f" else None
+        if literal is not None:
+            node = A.LiteralNode(float(literal), A.PrimitiveType(scalar))
+        elif value.scalar != expected.scalar:
             node = call(scalar, [node])
         return call(f"{vector}{expected.lanes}", [node])
 
