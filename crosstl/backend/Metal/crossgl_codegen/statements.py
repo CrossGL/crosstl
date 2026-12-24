@@ -4,6 +4,11 @@ import re
 
 from ....translator.integer_literals import integer_literal_parts
 from ...switch_clauses import ordered_switch_clauses
+from ..aggregate_constructors import (
+    aggregate_constructor,
+    aggregate_constructor_arguments,
+    has_every_member,
+)
 from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..atomic_result_conversions import (
     convert_atomic_result,
@@ -667,6 +672,11 @@ class MetalStatementMixin:
             self.metal_constructor_contract(expected_type) if expected_type else None
         )
         if constructor_contract and expected_array:
+            elements = self.generate_aggregate_array_initializer(
+                expr, is_main, expected_type, constructor_contract[1]
+            )
+            if elements is not None:
+                return elements
             raise MetalConstructorContractError(
                 expected_type,
                 (),
@@ -748,6 +758,15 @@ class MetalStatementMixin:
                         allow_explicit=False,
                     )
         if isinstance(expr, InitializerListNode):
+            aggregate = (
+                aggregate_constructor(constructor_contract[1])
+                if constructor_contract
+                else None
+            )
+            if aggregate is not None:
+                return self.generate_aggregate_initializer_list(
+                    aggregate, expr, is_main, expected_type, receiver_address_space
+                )
             if constructor_contract:
                 designated = [
                     element
@@ -786,6 +805,55 @@ class MetalStatementMixin:
                 getattr(expr, "source_location", None),
             )
         return value
+
+    def generate_aggregate_array_initializer(
+        self, expr, is_main, element_type, constructors
+    ):
+        """The list of a global array of structures whose members have default initializers, or None."""
+        aggregate = aggregate_constructor(constructors)
+        sizes = list(
+            getattr(self.current_type_resolution_context, "array_sizes", None) or []
+        )
+        if (
+            aggregate is None
+            or not has_every_member(aggregate)
+            or not isinstance(expr, InitializerListNode)
+            or len(sizes) != 1
+        ):
+            return None
+        elements = list(expr.elements)
+        if sizes[0] is not None:
+            extent = self.evaluate_concrete_array_extent(
+                self.format_array_extent(sizes[0])
+            )
+            if not isinstance(extent, int):
+                return None
+            elements += [InitializerListNode([])] * (extent - len(elements))
+        values = [
+            self.generate_initializer_value(element, is_main, element_type)
+            for element in elements
+        ]
+        return "{" + ", ".join(values) + "}"
+
+    def generate_aggregate_initializer_list(
+        self, constructor, expr, is_main, expected_type, receiver_address_space
+    ):
+        """An initializer list of a structure whose members have default initializers."""
+        location = getattr(expr, "source_location", None)
+        arguments, reason = aggregate_constructor_arguments(constructor, expr.elements)
+        if reason is not None:
+            raise MetalConstructorContractError(
+                expected_type,
+                (),
+                [self.constructor_candidate_signature(constructor)],
+                reason,
+                location,
+            )
+        if arguments is None:
+            return self.generate_initializer_list(expr, is_main, expected_type)
+        return self.generate_explicit_constructor_call(
+            expected_type, arguments, is_main, location, receiver_address_space
+        )
 
     def generate_initializer_list(
         self, node, is_main=False, expected_type=None, expected_array=False

@@ -183,7 +183,8 @@ class MetalStatementMixin:
         return (
             type_name == "RayQuery"
             or type_name == "rayQueryEXT"
-            or type_name.startswith("RayQuery<")
+            or type_name == "rayQuery"
+            or (type_name.startswith("RayQuery<") and type_name.endswith(">"))
         )
 
     def requires_metal_builtin_ray_desc(self, type_name):
