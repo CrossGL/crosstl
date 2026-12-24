@@ -71,6 +71,7 @@ def test_unnamed_member_aggregates_translate_like_named_ones(tmp_path, backend):
             float4 position;
             struct { float mass; half charge; } props;
             union { uint bits; float value; } tag;
+            uint count;
         };""",
         expression="records[i].position.x + records[i].props.mass + records[i].tag.value",
     )

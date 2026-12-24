@@ -373,6 +373,7 @@ class ParserVariableDeclarationMixin:
                 "GREATER_THAN",
                 "LOGICAL_AND",
                 "LOGICAL_OR",
+                "LOGICAL_XOR",
                 "BITWISE_AND",
                 "BITWISE_OR",
                 "ASSIGN_ADD",
