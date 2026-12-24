@@ -16,9 +16,11 @@ it themselves. The generators below used to drop the marker and return arithmeti
   the pragma instead.
 - Arithmetic whose lowering lives in helpers that keep neither guarantee (matrices and ``half`` values) is refused.
 - WGSL lets an implementation reassociate operations and fuse them, and has no qualifier that forbids either (WGSL
-  section 15.7.5 "Reassociation and Fusion"). Rust shaders compile through rust-gpu, whose SPIR-V arithmetic carries
-  no ``NoContraction`` decoration, so Vulkan assumes ``AllowContract`` and ``AllowReassoc`` for it. Mojo documents no
-  control over floating-point contraction. These targets refuse a program that evaluates precisely.
+  section 15.7.5 "Reassociation and Fusion"). Mojo documents no control over floating-point contraction. These targets
+  refuse a program that evaluates precisely.
+- Rust shaders compile through rust-gpu, whose SPIR-V arithmetic carries no ``NoContraction`` decoration, so Vulkan
+  assumes ``AllowContract`` and ``AllowReassoc`` for it. :mod:`.rust_precise_arithmetic` writes the operations of
+  ``float`` and ``double`` scalars and vectors as decorated instructions; other arithmetic is refused.
 
 A function evaluates precisely when it, or any declaration in it, is marked ``precise``. Evaluating a function's
 other arithmetic as written as well only removes contractions the source allowed, which never yields a result the
@@ -42,7 +44,7 @@ __all__ = [
     "refuse_precise_evaluation",
 ]
 
-# Why each target that has no lowering refuses precise evaluation.
+# Why a target refuses the precise evaluation it has no lowering for.
 PRECISE_EVALUATION_REFUSALS = {
     "wgsl": (
         "WGSL lets an implementation reassociate operations and fuse them, and has no qualifier that forbids "
@@ -50,7 +52,8 @@ PRECISE_EVALUATION_REFUSALS = {
     ),
     "rust": (
         "Rust shaders compile through rust-gpu, whose SPIR-V arithmetic carries no NoContraction decoration, so "
-        "Vulkan may contract and reassociate it"
+        "Vulkan may contract and reassociate it; the operations of float and double scalars and vectors are written as "
+        "decorated instructions, those of matrices, half values, % and floating-point ++ and -- are not"
     ),
     "mojo": (
         "Mojo documents no control over floating-point contraction or reassociation"
