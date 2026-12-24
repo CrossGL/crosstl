@@ -19,6 +19,7 @@ from .hub_types import iter_functions
 
 __all__ = [
     "CXX_SCOPED_TARGETS",
+    "ScopedRenamer",
     "separate_initializer_scopes",
     "separate_pointer_names",
 ]
@@ -104,7 +105,7 @@ def _hazard(node) -> bool:
 def _has_hazard(roots) -> bool:
     """Whether any declaration under ``roots`` is a hazard.
 
-    The walk reaches every declaration :class:`_Renamer` visits, so without a hazard the renamer would change
+    The walk reaches every declaration :class:`ScopedRenamer` visits, so without a hazard the renamer would change
     nothing, and the pass can skip its two walks over the whole program and its recursive walk of every body.
     """
     stack = list(roots)
@@ -123,9 +124,13 @@ def _has_hazard(roots) -> bool:
     return False
 
 
-class _Renamer:
-    def __init__(self, taken):
+class ScopedRenamer:
+    """Renames the declarations that ``is_renamed`` picks, with every later use in their scopes, to names not in
+    ``taken``."""
+
+    def __init__(self, taken, is_renamed):
         self.taken = taken
+        self.is_renamed = is_renamed
         self.count = 0
 
     def fresh(self, name):
@@ -145,13 +150,9 @@ class _Renamer:
             else:
                 self.visit(item, renames)
 
-    def must_rename(self, node):
-        """Whether the declaration ``node`` gets a name of its own."""
-        return _hazard(node)
-
     def declaration(self, node, renames):
         """``node`` declares a name in the scope ``renames`` describes, which it updates."""
-        renamed = self.must_rename(node)
+        renamed = self.is_renamed(node)
         self.visit(node.initial_value, renames)
         self.visit(getattr(node, "var_type", None), renames)
         if renamed:
@@ -214,23 +215,22 @@ def separate_initializer_scopes(program, source, target) -> int:
             bodies.append(body)
     if not _has_hazard(bodies):
         return 0
-    renamer = _Renamer(_names(program) | _declared(program))
+    renamer = ScopedRenamer(_names(program) | _declared(program), _hazard)
     for statements in bodies:
         renamer.statements(statements, {})
     return renamer.count
 
 
-class _PointerRenamer(_Renamer):
-    """Renames the declarations of ``names`` other than the first one of each."""
+def _repeats(names, declared):
+    """A predicate for declarations of ``names`` other than the first one of each."""
+    declared = set(declared)
 
-    def __init__(self, taken, names, declared):
-        super().__init__(taken)
-        self.names, self.declared = names, set(declared)
+    def is_repeated(node):
+        first = node.name not in declared
+        declared.add(node.name)
+        return node.name in names and not first
 
-    def must_rename(self, node):
-        first = node.name not in self.declared
-        self.declared.add(node.name)
-        return node.name in self.names and not first
+    return is_repeated
 
 
 def separate_pointer_names(program) -> None:
@@ -257,7 +257,7 @@ def separate_pointer_names(program) -> None:
         if names:
             if taken is None:
                 taken = _names(program) | _declared(program)
-            renamer = _PointerRenamer(taken, names, parameters)
+            renamer = ScopedRenamer(taken, _repeats(names, parameters))
             renamer.statements(function.body.statements or [], {})
 
 
