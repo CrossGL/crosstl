@@ -878,10 +878,34 @@ class HalfLegalizer(MatrixRules):
 
     def coerce(self, expr, half):
         """``expr`` as a value of ``half``: unchanged when it is a binary16 value already, rounded otherwise."""
+        if isinstance(expr, A.ArrayLiteralNode) and half.lanes > 1:
+            return self._coerce_list(expr, half)
         current = self.half_value(expr)
         if current is not None and current.lanes in (1, half.lanes):
             return expr
         return self.convert(expr, half, expr)
+
+    def _coerce_list(self, expr, half):
+        """A vector's brace list as the constructor ``vecN(...)``, rounded: a list is not a value a target can round.
+
+        Components that the list leaves out are zero. A list that does not give one scalar for each component is
+        returned unchanged, for the target to refuse as it does for a ``float`` vector.
+        """
+        kinds = [self.kind(value) for value in expr.elements]
+        if len(kinds) > half.lanes or any(
+            isinstance(value, A.ArrayLiteralNode)
+            or (kind is not None and (kind.lanes != 1 or kind.columns))
+            for value, kind in zip(expr.elements, kinds)
+        ):
+            return expr
+        if any(kind is not None and kind.name == "double" for kind in kinds):
+            self.refuse("a double converted to half", "double-rounding", expr)
+        zeros = [
+            A.LiteralNode(0.0, A.PrimitiveType("float"))
+            for _ in range(half.lanes - len(kinds))
+        ]
+        vector = call(f"vec{half.lanes}", [*expr.elements, *zeros])
+        return self.helper("cgl_half_round", half.lanes, [vector], expr)
 
     def _fold(self, expr):
         number = _number(expr)
