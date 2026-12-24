@@ -30,6 +30,7 @@ from ..inout_sample_masks import separate_inout_sample_masks
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
+from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..ray_queries import adapt_ray_queries
@@ -52,6 +53,7 @@ def run(program, report, entry_point=None) -> None:
     pass_distance_arrays(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
+    require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)

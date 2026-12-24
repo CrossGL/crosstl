@@ -762,6 +762,12 @@ class WGSLTextureCallMixin:
             )
         return f"vec2<i32>({dimensions})"
 
+    def fetched_texel(self, texture_expr, load):
+        """The ``vec4`` of ``texelFetch``: ``textureLoad`` of a depth texture returns its one value (section 17.7.4)."""
+        if self.is_depth_texture_type(self.expression_type(texture_expr)):
+            return f"vec4<f32>({load}, 0.0, 0.0, 1.0)"
+        return load
+
     def generate_texel_fetch_call(self, function_name, args):
         if len(args) != 3:
             raise WGSLRefusal(
@@ -772,14 +778,16 @@ class WGSLTextureCallMixin:
         split = self.split_array_texture_coordinates(texture, coords, function_name)
         if split is not None:
             texel, layer = split
-            return (
+            return self.fetched_texel(
+                texture,
                 f"textureLoad({self.generate_expression(texture)}, {texel}, "
-                f"{layer}, {self.generate_expression(level)})"
+                f"{layer}, {self.generate_expression(level)})",
             )
-        return (
+        return self.fetched_texel(
+            texture,
             f"textureLoad({self.generate_expression(texture)}, "
             f"{self.generate_expression(coords)}, "
-            f"{self.generate_expression(level)})"
+            f"{self.generate_expression(level)})",
         )
 
     def generate_texel_fetch_offset_call(self, function_name, args):
@@ -793,15 +801,17 @@ class WGSLTextureCallMixin:
         split = self.split_array_texture_coordinates(texture, coords, function_name)
         if split is not None:
             texel, layer = split
-            return (
+            return self.fetched_texel(
+                texture,
                 f"textureLoad({self.generate_expression(texture)}, "
                 f"({texel} + {self.generate_expression(offset)}), {layer}, "
-                f"{self.generate_expression(level)})"
+                f"{self.generate_expression(level)})",
             )
-        return (
+        return self.fetched_texel(
+            texture,
             f"textureLoad({self.generate_expression(texture)}, "
             f"({self.generate_expression(coords)} + {self.generate_expression(offset)}), "
-            f"{self.generate_expression(level)})"
+            f"{self.generate_expression(level)})",
         )
 
     def generate_image_load_call(self, node, function_name):

@@ -215,7 +215,7 @@ def test_float_matrices_beside_16_bit_members(tmp_path):
 RWStructuredBuffer<M> p : register(u0); RWStructuredBuffer<float> o : register(u1);
 [numthreads(1, 1, 1)] void main(uint3 i : SV_DispatchThreadID) {
     o[i.x] = mul(p[i.x].m, float3(1, 2, 3)).y + p[i.x].r[1][0];
-    p[i.x].a += 1; p[i.x].b = p[i.x].a * 2; p[i.x].m[1][2] = 5.0;
+    p[i.x].a += 1; p[i.x].b = p[i.x].a * 2; p[i.x].m[1][2] = 5;
 }"""
     layout = np.dtype(
         {
