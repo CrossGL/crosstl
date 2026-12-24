@@ -231,7 +231,7 @@ class _StructMembers:
         }
         origins = self.inherited[struct.name]
         for origin, current in self.inherited[base.name].items():
-            origins[origin] = renames.get(current, current)
+            origins[origin] = _renamed(current, renames)
         for name, current in renames.items():
             origins[(base.name, name)] = current
         methods = list(getattr(struct, "methods", None) or [])
@@ -255,11 +255,16 @@ class _StructMembers:
             if not isinstance(node, FunctionCallNode):
                 continue
             if isinstance(node.name, str):
-                node.name = qualified.get(node.name, renames.get(node.name, node.name))
+                node.name = _renamed(node.name, renames | qualified)
             elif isinstance(node.name, MemberAccessNode) and node.name.object == "this":
                 member = node.name.member
                 if isinstance(member, str):
-                    node.name.member = renames.get(member, member)
+                    node.name.member = _renamed(member, renames)
+
+
+def _renamed(name, renames):
+    """``name`` after ``renames``; the names it does not list stay as they are."""
+    return renames[name] if name in renames else name
 
 
 def _signature(function):
@@ -275,7 +280,7 @@ def _with_static_names(value, struct, children):
         name: qualified for name, (qualified, _type) in struct.static_members.items()
     }
     if isinstance(value, str):
-        return names.get(value, value)
+        return _renamed(value, names)
     for node in walk(value, children):
         for field, item in list(vars(node).items()):
             if field in {"name", "member", "op", "operator"}:
@@ -286,7 +291,7 @@ def _with_static_names(value, struct, children):
                 setattr(
                     node,
                     field,
-                    [names.get(i, i) if isinstance(i, str) else i for i in item],
+                    [_renamed(i, names) if isinstance(i, str) else i for i in item],
                 )
     return value
 
