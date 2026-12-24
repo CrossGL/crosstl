@@ -39,6 +39,7 @@ from typing import List, Tuple
 
 from ..ast import ArrayNode, FunctionNode
 from ..refusals import TranslationRefusal
+from ..semantics.buffer_references import is_buffer_reference
 from ..semantics.hub_types import type_from_name
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -61,6 +62,7 @@ from .glsl_block_layout import (
     member_explicit_alignment,
     packed_layout_type,
 )
+from .glsl_buffer_references import holds_buffer_references
 from .hlsl_buffer_layout import (
     BYTE_BOOL,
     CBUFFER_REGISTER_SIZE,
@@ -423,6 +425,8 @@ class GLSLHlslConstantBuffers:
         return layout_type
 
     def glsl_hlsl_cbuffer_struct_layout_type(self, type_name, struct, stack):
+        if is_buffer_reference(struct):
+            return scalar_type("ulong")  # The value is a 64-bit address.
         name = self.glsl_source_type_identifier_name(type_name)
         if name in stack:
             raise HlslLayoutError(f"recursive struct '{name}' in an HLSL buffer")
@@ -558,6 +562,10 @@ class GLSLHlslConstantBuffers:
                     raise
             if placed is None:
                 return None
+            if holds_buffer_references(self, node):
+                raise HlslLayoutError(
+                    "a buffer reference cannot be rebuilt from the words of a std140 block"
+                )
             placements, size = placed
             return self.glsl_hlsl_cbuffer_register_block(
                 node, layout, block_name, members, placements, size, source_layout
