@@ -1,0 +1,1 @@
+HLSL 2021 templates that CrossGL generics cannot express are instantiated by the HLSL importer: alias templates, `vector<T, N>` and `matrix<T, R, C>` sizes, static members and methods of struct templates, partial specializations, bases, member types, member function templates and specializations of a declared template.

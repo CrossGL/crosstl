@@ -10,8 +10,8 @@ spellings (``Box<vec2>``), and lowers a member function to a generic function ov
 Box_twice(in Box<T> __this)``), whose calls deduce ``T`` from the receiver. An explicit specialization (``template <>
 struct Box<int>``) becomes the concrete ``Box_int_specialization`` that uses with those arguments name. A value
 parameter (``template <typename T, uint N>``) is a generic parameter that each use binds (``Ring<float, 4u>``), with
-defaults spelled out at the use. Partial specializations have no CrossGL form yet: such a template is left
-undeclared, and a program that names it is refused.
+defaults spelled out at the use. Partial specializations have no CrossGL form: a program that uses one is
+instantiated instead (:mod:`.template_instances`), and a template that nothing uses is left undeclared.
 """
 
 from __future__ import annotations

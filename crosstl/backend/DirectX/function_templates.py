@@ -32,6 +32,8 @@ __all__ = [
     "explicit_specialization_annotation",
     "parse_specialization_declarator_arguments",
     "skip_specialization_declarator_arguments_at",
+    "split_template_arguments",
+    "split_templated_name",
     "take_template_parameters",
     "template_call_result_raw_type",
     "template_function_generic_prefix",
@@ -184,7 +186,8 @@ def parse_specialization_declarator_arguments(parser, name):
 # Emission -----------------------------------------------------------------------------------------------------
 
 
-def _split_template_arguments(text):
+def split_template_arguments(text):
+    """The arguments of a template argument list's ``text``, split at its commas outside brackets."""
     arguments, depth, current = [], 0, []
     for character in text:
         if character in "<([":
@@ -201,11 +204,12 @@ def _split_template_arguments(text):
     return arguments
 
 
-def _split_templated_name(name):
+def split_templated_name(name):
+    """``("sum", ["float", "3"])`` for ``sum<float, 3>``, ``(None, None)`` for a name without arguments."""
     match = _TEMPLATED_NAME.match(str(name or "").strip())
     if match is None:
         return None, None
-    return match.group("base").strip(), _split_template_arguments(
+    return match.group("base").strip(), split_template_arguments(
         match.group("arguments")
     )
 
@@ -387,7 +391,7 @@ def _deduced_specialization_arguments(codegen, primary, func):
 
 
 def _specialization_primary_and_arguments(codegen, func):
-    base, arguments = _split_templated_name(func.name)
+    base, arguments = split_templated_name(func.name)
     if base is None:
         base = func.name
     primaries = _primary_templates(codegen, base)
@@ -454,7 +458,7 @@ def specialization_identifier_renames(codegen, functions, used_names):
 
 def templated_call_name(codegen, func_name):
     """``twice<vec2>`` for a call of a function template that spells HLSL template arguments."""
-    base, arguments = _split_templated_name(func_name)
+    base, arguments = split_templated_name(func_name)
     primaries = _primary_templates(codegen, base) if base is not None else []
     if not primaries:
         return func_name
@@ -473,7 +477,7 @@ def template_call_result_raw_type(codegen, expr):
     name = getattr(expr, "name", None)
     if not isinstance(name, str):
         return None
-    base, explicit = _split_templated_name(name)
+    base, explicit = split_templated_name(name)
     if base is None:
         base, explicit = name, []
     primaries = [
