@@ -53,6 +53,7 @@ from .vector_components import (  # noqa: F401 - re-exported diagnostic
     OpenCLVectorComponentUnsupportedError,
 )
 from .vector_memory import OpenCLVectorMemoryMixin
+from .vector_relations import OpenCLVectorRelationMixin
 from .work_items import format_work_item_query
 
 _DYNAMIC_LOCAL_MEMORY_FALLBACK_SIZE = 1024
@@ -195,6 +196,7 @@ class OpenCLPrintfValueUnsupportedError(TranslationDiagnostic):
 
 class OpenCLToCrossGLConverter(
     OpenCLBufferLayoutMixin,
+    OpenCLVectorRelationMixin,
     OpenCLVectorComponentMixin,
     OpenCLEnumerationMixin,
     OpenCLSizeofScopeMixin,
@@ -1150,6 +1152,9 @@ class OpenCLToCrossGLConverter(
                 return format_conversion(
                     func_name, self.visit(raw_args[0]), self.convert_hip_type_to_crossgl
                 )
+            relation = self.opencl_relation_call(node)
+            if relation is not None:
+                return relation
             if func_name == "sizeof":
                 sizeof_value = self.format_opencl_sizeof_call(raw_args)
                 if sizeof_value is not None:
@@ -1213,6 +1218,9 @@ class OpenCLToCrossGLConverter(
 
     def opencl_expression_vector_type(self, expression):
         """The CrossGL type of a scalar or vector ``expression``, or ``None`` when it is not known."""
+        relation = self.opencl_relation_shape(expression)
+        if relation is not None:
+            return self.opencl_vector_type_of(*relation)
         type_name = self.expression_declared_type(expression)
         if type_name is not None:
             return self.convert_hip_type_to_crossgl(str(type_name))
@@ -1782,6 +1790,9 @@ class OpenCLToCrossGLConverter(
         return f"{self.visit(expression)}[{local_index}]"
 
     def visit_BinaryOpNode(self, node):
+        relation = self.opencl_relation_value(node)
+        if relation is not None:
+            return relation
         flattened = self.format_flat_opencl_binary_chain(node)
         if flattened is not None:
             return flattened
