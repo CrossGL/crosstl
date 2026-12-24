@@ -87,3 +87,15 @@ def test_other_literals_keep_the_binary32_value(tmp_path, target):
     )
     assert text.count("0.3f") == text.count("0.3") == 4
     assert text.count("0.7f") == text.count("0.7") == 2
+
+
+@pytest.mark.parametrize("target", ("cuda", "hip"))
+def test_the_empty_initializer_of_an_enum_has_no_members_to_type(tmp_path, target):
+    text = _translate(
+        tmp_path,
+        "Mode mode = {}; wide[2] = 0.3;",
+        target,
+        "enum Mode { First, Second };",
+    )
+    assert "Modemode=" in text
+    assert "0.3f" not in text

@@ -68,7 +68,12 @@ class _DoubleLiterals(ScopedWalker):
         self.functions = {}
         for function in iter_functions(program):
             self.functions.setdefault(function.name, []).append(function)
-        self.structs = {struct.name: struct for struct in iter_structs(program)}
+        # ``iter_structs`` also gives the enumerations, which have variants instead of members.
+        self.structs = {
+            struct.name: struct
+            for struct in iter_structs(program)
+            if isinstance(struct, A.StructNode)
+        }
         self.return_type = None
 
     def run_program(self):
