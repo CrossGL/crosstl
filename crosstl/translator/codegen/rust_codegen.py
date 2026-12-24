@@ -845,10 +845,8 @@ class RustCodeGen(
                 shader_type, param_list
             )
         if fragment_output_info is not None:
-            _param, return_type, return_semantic = fragment_output_info
+            output_param, return_type, return_semantic = fragment_output_info
             self.current_return_type = return_type
-        if fragment_output_info is not None:
-            output_param = fragment_output_info[0]
             param_list = [param for param in param_list if param is not output_param]
         if shader_type == GEOMETRY_STAGE:
             if param_list and not getattr(stage_node, "layout_qualifiers", None):
@@ -1038,11 +1036,9 @@ class RustCodeGen(
             body_statements
         ):
             code += self.rust_output_parameter_copy_back("    " * (indent + 1))
-        if (
-            any(output[-1] for output in self.current_rust_stage_outputs)
-            and fragment_output_info is None
-            and not self.statement_body_terminates(body_statements)
-        ):
+        if any(
+            output[-1] for output in self.current_rust_stage_outputs
+        ) and not self.statement_body_terminates(body_statements):
             code += self.generate_rust_stage_output_return("  " * (indent + 1), None)
         if fragment_output_info is not None and not self.statement_body_terminates(
             body_statements
