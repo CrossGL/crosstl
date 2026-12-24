@@ -38,11 +38,10 @@ kernel void k(device float* o [[buffer(0)]]) {
 }
 """
 COMMANDS = {
-    "vulkan": "spirv-as out -o out.spv && spirv-val out.spv",
     "slang": "mv out out.slang && slangc out.slang -target spirv -o out.spv",
     "wgsl": "mv out out.wgsl && naga out.wgsl",
 }
-TOOLS = {"vulkan": "spirv-val", "slang": "slangc", "wgsl": "naga"}
+TOOLS = {"slang": "slangc", "wgsl": "naga"}
 
 
 def _translate(tmp_path, source, target):

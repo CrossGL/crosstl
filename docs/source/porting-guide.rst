@@ -746,7 +746,9 @@ that memory in the shader and size it by a specialization constant in bytes,
 named after the kernel and the argument: ``sort_scratch_bytes`` for
 ``threadgroup float* scratch [[threadgroup(0)]]`` of ``sort``. The host sets it
 when it creates the pipeline. By default the arguments of a kernel share 16,384
-bytes, which every Vulkan and WebGPU device has.
+bytes, which every Vulkan and WebGPU device has. HLSL output sizes the memory by a
+``static const int`` of that name, whose value the host replaces when it compiles
+the shader, up to the 32,768 bytes of a Direct3D thread group.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its

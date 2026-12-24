@@ -114,6 +114,8 @@ _VIEW_TARGETS = frozenset({"slang", "wgsl"}) | _VIEWS_ONLY
 _LANGUAGES = {"directx": "HLSL", "vulkan": "SPIR-V", "spirv": "SPIR-V"}
 # The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
 WORD_VIEWS = "word_views"
+# A Slang pointer has no address space, so the generators that write other pointers cannot tell what one points into.
+_INDEXED_FROM_SLANG = _GLSL_TARGETS | {"directx", "hlsl", "metal"}
 _MAX_INSTANCES = 512
 _BUFFER_SPACES = frozenset({"device", "constant", "storage", "global"})
 _WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared"})
@@ -435,15 +437,17 @@ class PointerLowering:
                 if name in instance.info.references:
                     raise _Unlowerable(name)
                 raise _NeedsLocal(instance.info.function, name)
-            self._point_at_several(instance, name, known, place)
+            self._point_at_several(instance, name, (known, place))
 
-    def _point_at_several(self, instance, name, *places):
-        """Start over with the pointer ``name`` pointing into any memory of ``places``, where ``None`` is no memory."""
+    def _point_at_several(self, instance, name, places, null=False):
+        """Start over with the pointer ``name`` pointing into any memory of ``places``, or nowhere with ``null``."""
         for place in places:
-            if place is not None and place.space == "entry":
-                # Its name changes where another entry point has a resource of that name.
+            if place.space == "entry":
+                # Kernels may name their buffers alike; a memory has a name of its own once it is a global.
                 raise _NeedsGlobal(instance.info, place.root)
-        members = [m for p in places for m in (_members(p) if p else (None,))]
+        members = [member for place in places for member in _members(place)]
+        if null:
+            members.append(None)
         key = (id(instance.info.function), name)
         known = self.several.get(key, ())
         if self.target not in _VIEW_TARGETS or set(members) <= set(known):
@@ -459,7 +463,7 @@ class PointerLowering:
             if known.space == NULL:
                 return known
             if None not in known.members:
-                self._point_at_several(instance, name, known, None)
+                self._point_at_several(instance, name, (known,), null=True)
             return self._null(known)
         place = self.pointer(instance, value)
         info = instance.info
@@ -1098,35 +1102,6 @@ def _reads_a_sum(node):
         isinstance(node, A.UnaryOpNode)
         and node.operator == "*"
         and isinstance(node.operand, A.BinaryOpNode)
-    )
-
-
-def _indexes_one_object(program):
-    """Whether a call passes ``&object`` to a function that reads or writes ``p[i]`` through that parameter."""
-    functions = list(program_function_nodes(program))
-    indexed = {}
-    for function in functions:
-        names = {
-            node.array_expr.name
-            for node in function_body_nodes(function)
-            if isinstance(node, A.ArrayAccessNode)
-            and isinstance(node.array_expr, A.IdentifierNode)
-            and not is_zero_literal(node.index_expr)
-        }
-        indexed[function.name] = [
-            index
-            for index, parameter in enumerate(function.parameters or [])
-            if parameter.name in names and pointee_type(parameter, "param_type")
-        ]
-    return any(
-        index < len(node.arguments)
-        and isinstance(node.arguments[index], A.UnaryOpNode)
-        and node.arguments[index].operator == "&"
-        and not isinstance(node.arguments[index].operand, A.ArrayAccessNode)
-        for function in functions
-        for node in function_body_nodes(function)
-        if isinstance(node, A.FunctionCallNode)
-        for index in indexed.get(call_name(node), ())
     )
 
 
@@ -1893,6 +1868,9 @@ def lower_memory_pointers(program, target, source="") -> None:
 
     ``source`` is the language whose rules lay out the types of reinterpreted pointers.
     """
+    if source == "slang" and target in _INDEXED_FROM_SLANG:
+        index_struct_pointers(program, target, source)
+        return
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return
@@ -1913,7 +1891,6 @@ def lower_memory_pointers(program, target, source="") -> None:
                 or any(_reads_a_sum(node) for node in program.walk())
                 or any(pointer_array(node) for node in program.walk())
                 or _passes_null_pointers(program)
-                or (views_only and _indexes_one_object(program))
                 or (pointers and not views_only)
             )
         if not needed and lost is None:

@@ -483,6 +483,23 @@ def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
     assert written[0] == words(13, 27, 33, 8)
 
 
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
+def test_an_element_of_a_pointer_in_an_array(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device int* o [[buffer(0)]], device const int* b [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) {
+    device const int* r[4];
+    for (int j = 0; j < 4; j++) r[j] = b + j * 2;
+    o[0] = r[(i + 3) % 4][i + 1];
+    o[1] = r[2][i];
+    for (int j = 0; j < 4; j++) o[2] += r[j][1];
+}
+"""
+    written = _results(tmp_path, target, source, ".metal", [[0] * 3, list(range(8))])
+    assert written[0] == [7, 4, 1 + 3 + 5 + 7]
+
+
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize(
     "body",
@@ -595,6 +612,46 @@ def test_a_pointer_into_one_of_several_buffers(tmp_path, target, flags):
     else:
         assert written[0] == words(30 + 40 + 10, 30 + 20, 20, 20, 0, 7)
         assert written[3] == words(0, 0)
+
+
+def test_two_kernels_with_buffers_of_the_same_names_read_their_own(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void first(device float* out [[buffer(0)]], device const char* a [[buffer(1)]],
+                  device const char* b [[buffer(2)]], device const int* pick [[buffer(3)]]) {
+    device const float* p = (device const float*)a;
+    if (pick[0] > 0) { p = (device const float*)b; }
+    out[0] = p[0];
+}
+kernel void second(device float* out [[buffer(0)]], device const char* a [[buffer(2)]],
+                   device const char* b [[buffer(1)]], device const int* pick [[buffer(3)]]) {
+    device const float* p = (device const float*)a;
+    if (pick[0] > 0) { p = (device const float*)b; }
+    out[0] = p[1];
+}
+"""
+    env = _vulkan_runtime()
+    code = _translate(tmp_path, source, "vulkan", ".metal")
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    # Leave the second entry point alone.
+    names = re.findall(r"OpEntryPoint GLCompute (%\S+)", code)
+    lines = [
+        line
+        for line in code.splitlines()
+        if not re.match(
+            rf"\s*(OpEntryPoint GLCompute|OpExecutionMode) {names[0]}\b", line
+        )
+    ]
+    buffers = [struct.pack("<2f", *pair) for pair in ((0, 0), (1, 2), (3, 4))]
+    for pick, value in ((0, 4.0), (1, 2.0)):
+        written = _run(
+            tmp_path,
+            env,
+            "\n".join(lines),
+            [*buffers, struct.pack("<2i", pick, 0)],
+        )
+        assert struct.unpack("<2f", written[0]) == (value, 0.0)
 
 
 @pytest.mark.parametrize("target", TARGETS)

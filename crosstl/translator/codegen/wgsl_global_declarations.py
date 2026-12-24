@@ -407,11 +407,12 @@ class WGSLGlobalDeclarationMixin:
         attributes = (
             self.explicit_binding_attributes(node) or self.next_binding_attributes()
         )
+        access = self.buffer_pointer_access(node)
+        self.require_atomic_address_space(
+            None, node.name, node.var_type, "storage", access
+        )
         # An atomic built-in on the buffer's elements makes them atomic<T> (wgsl_buffer_atomics).
         storage_type = self.atomic_declaration_type(None, node.name, node.var_type)
-        # WGSL storage buffers are read-only or read-write, never write-only.
-        readonly = self.glsl_buffer_block_access(node) == "read"
-        access = "read" if readonly else "read_write"
         return (
             f"{attributes}\nvar<storage, {access}> "
             f"{self.module_identifier_name(node.name)}: "

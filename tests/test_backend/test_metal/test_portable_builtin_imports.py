@@ -8,6 +8,7 @@ The imported kernels validate as GLSL and SPIR-V, and on an Apple GPU the round 
 computes.
 """
 
+import re
 import shutil
 import struct
 import subprocess
@@ -142,7 +143,8 @@ kernel void k(device float* out [[buffer(0)]], uint tid [[thread_position_in_gri
 }
 """
     crossgl = _translate(tmp_path, source, "cgl")
-    assert "max3(1.0, 2.0, float(tid))" in crossgl
+    called = re.search(r"(max3\w*)\(1\.0, 2\.0, float\(tid\)\)", crossgl)
+    assert f"float {called.group(1)}(float a, float b, float c)" in crossgl
     assert "simd_is_helper_thread()" in crossgl
     assert "max(1.0" not in crossgl and "false" not in crossgl
 

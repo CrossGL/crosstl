@@ -6,7 +6,7 @@ import pytest
 
 from .corpus import checks, manifest, run
 from .corpus.manifest import Unit, load, project_files, rebuild
-from .corpus.worker import markers
+from .corpus.worker import markers, translate_job
 
 COMPUTE_GLSL = """#version 450
 layout(local_size_x = 1) in;
@@ -695,3 +695,44 @@ def test_units_option_measures_only_the_named_programs(tmp_path, monkeypatch):
 def test_unit_identity():
     unit = Unit("s", "glsl", "held-out", "a/b.comp", "0" * 64, ("compute",), Path("/x"))
     assert unit.id == "s:a/b.comp" and run.cell_id(unit, "spirv") == "s:a/b.comp|spirv"
+
+
+def test_mlx_nax_units_declare_the_layout_they_assume(tmp_path):
+    # The MLX neural accelerator kernels index cooperative tensors by the
+    # 16x16 fragment lane layout instead of reading each element coordinate,
+    # so the corpus must pass the source option that names that layout.
+    data = load()
+    units = data["slices"]["mlx"]["units"]
+    declared = {
+        unit["path"]: unit["sourceOptions"] for unit in units if "sourceOptions" in unit
+    }
+    assert declared
+    assert all("nax" in Path(path).name for path in declared)
+    assert all(
+        options == {"cooperative_tensor_layout": "fragments_16x16"}
+        for options in declared.values()
+    )
+    assert len(declared) == 9
+
+    seen = {}
+
+    class Artifact:
+        entry_point = None
+        code = "kernel void k() {}"
+
+    def translate(source, backend, **options):
+        seen.update(options)
+        return (Artifact(),)
+
+    result = translate_job(
+        {
+            "source": "kernel.metal",
+            "sourceBackend": "metal",
+            "backend": "opengl",
+            "artifact": str(tmp_path / "out.glsl"),
+            "sourceOptions": {"cooperative_tensor_layout": "fragments_16x16"},
+        },
+        translate,
+    )
+    assert result["status"] == "translated"
+    assert seen["source_options"] == {"cooperative_tensor_layout": "fragments_16x16"}

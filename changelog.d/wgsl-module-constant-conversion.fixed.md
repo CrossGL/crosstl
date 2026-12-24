@@ -1,0 +1,1 @@
+WGSL output now converts the initializer of a shader-scope constant or private variable to the declared type: `const uint B = A;` with an `int` constant `A` becomes `const B: u32 = u32(A);`. It used to write `= A`, which naga rejected.
