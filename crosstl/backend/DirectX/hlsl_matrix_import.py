@@ -415,9 +415,7 @@ class HLSLMatrixImportMixin:
             dims = self.expression_struct_member_array_dims(base) or 0
         elif isinstance(base, (str, VariableNode)):
             name = base if isinstance(base, str) else base.name
-            dims = self.current_resource_array_dims.get(
-                name, self.global_resource_array_dims.get(name, 0)
-            )
+            dims = self.expression_resource_array_dims(name)
         else:
             return False
         return depth < (dims or 0)
