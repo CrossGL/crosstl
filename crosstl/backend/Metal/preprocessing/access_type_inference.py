@@ -8,6 +8,7 @@ from typing import (
     Tuple,
 )
 
+from ..scalar_literal_types import integer_literal_type
 from .support import (
     IDENTIFIER_RE,
     _MetalBufferTypeView,
@@ -225,13 +226,8 @@ class MetalAccessTypeInferenceMixin:
             return "float"
         if re.fullmatch(r"[0-9]+[eE][+-]?[0-9]+", expr):
             return "float"
-        # unsigned integer literal: `1u`, `42U`.
-        if re.fullmatch(r"[0-9]+[uU]", expr):
-            return "uint"
-        # plain integer literal: `1`, `42` (and hex).
-        if re.fullmatch(r"[0-9]+", expr) or re.fullmatch(r"0[xX][0-9A-Fa-f]+", expr):
-            return "int"
-        return None
+        # Integer literals: `1`, `42u`, `0xFFu`, `1L`, `8UL` ([lex.icon]).
+        return integer_literal_type(expr)
 
     def _remove_spans(self, text: str, spans: List[Tuple[int, int]]) -> str:
         if not spans:
