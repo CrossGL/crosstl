@@ -15,15 +15,18 @@ value parameter one is refused.
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 
 from crosstl.translator.refusals import DirectXSyntaxError
 
+from ..common_ast import FunctionCallNode, FunctionNode, ReturnNode
 from .namespaces import source_name
 
 __all__ = [
     "TemplateParameter",
+    "add_default_argument_overloads",
     "begin_template_declaration",
     "expire_template_declaration",
     "explicit_specialization_annotation",
@@ -300,6 +303,52 @@ def template_function_generic_prefix(codegen, func):
             text += f" = {_crossgl_type_argument(codegen, parameter.default)}"
         rendered.append(text)
     return f"generic<{', '.join(rendered)}> "
+
+
+def add_default_argument_overloads(ast):
+    """Give a function template one overload for each number of trailing arguments a call may omit.
+
+    ``T cl(T v, T a = (T)0)`` gets ``T cl(T v) { return cl(v, (T)0); }``. The default names the template parameter,
+    which only the call binds, so it cannot be written at the call.
+    """
+    functions = list(getattr(ast, "functions", None) or [])
+    seen = set()
+    added = []
+    for func in functions:
+        params = list(getattr(func, "params", None) or [])
+        if not _is_primary_template(func) or (func.name, len(params)) in seen:
+            continue
+        defaults = [getattr(param, "value", None) for param in params]
+        first = len(params)
+        while first and defaults[first - 1] is not None:
+            first -= 1
+        if first == len(params):
+            continue
+        seen.add((func.name, len(params)))
+        for param in params:
+            param.value = None
+        for count in range(first, len(params)):
+            kept = copy.deepcopy(params[:count])
+            call = FunctionCallNode(
+                func.name,
+                [param.name for param in kept] + copy.deepcopy(defaults[count:]),
+            )
+            is_void = str(func.return_type).strip() == "void"
+            overload = FunctionNode(
+                func.return_type,
+                func.name,
+                kept,
+                [call if is_void else ReturnNode(call)],
+            )
+            overload.template_parameters = func.template_parameters
+            overload.array_sizes = list(getattr(func, "array_sizes", None) or [])
+            overload.qualifier = None
+            overload.semantic = None
+            overload.is_prototype = False
+            overload.hlsl_namespace = getattr(func, "hlsl_namespace", ())
+            added.append(overload)
+    if added:
+        ast.functions = functions + added
 
 
 def _type_base(codegen, type_value):

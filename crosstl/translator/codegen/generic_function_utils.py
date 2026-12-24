@@ -1143,6 +1143,8 @@ def _ensure_generic_function_specialization(generator, func, key, substitutions)
     )
     reject_expression_result_type(func, key, clone.return_type)
     for param in getattr(clone, "parameters", getattr(clone, "params", [])) or []:
+        # ``T values[N]``: the size of an array parameter is a value.
+        substitute_value_parameters(param, substitutions, key[0])
         concrete_type = substituted_generic_type(
             generator,
             getattr(param, "param_type", getattr(param, "vtype", None)),
@@ -1180,6 +1182,21 @@ def is_reserved_generic_function_builtin_name(func_name):
     return str(func_name) in RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES
 
 
+_ARRAY_SPELLING = re.compile(r"([^\[\]]+?)\s*((?:\[[^\[\]]*\]\s*)+)")
+_ARRAY_SIZE = re.compile(r"\[([^\[\]]*)\]")
+_UNDERSCORED_ARRAY = re.compile(r"array_(.+)_(\d+)")
+
+
+def _bracketed_array_type(type_name):
+    """``float[2][3]`` for the SPIR-V generator's ``array_array_float_3_2``; other spellings are returned as is."""
+    sizes = []
+    element = type_name.strip()
+    while (match := _UNDERSCORED_ARRAY.fullmatch(element)) is not None:
+        element = match.group(1)
+        sizes.append(f"[{match.group(2)}]")
+    return element + "".join(sizes) if sizes else type_name
+
+
 def _collect_type_parameter_bindings(
     expected_type,
     actual_type,
@@ -1204,6 +1221,26 @@ def _collect_type_parameter_bindings(
 
     if expected_type in generic_params:
         substitutions.setdefault(expected_type, actual_type)
+        return
+
+    expected_array = _ARRAY_SPELLING.fullmatch(expected_type.strip())
+    if expected_array is not None:
+        actual_type = _bracketed_array_type(actual_type)
+    actual_array = _ARRAY_SPELLING.fullmatch(actual_type.strip())
+    if expected_array is not None and actual_array is not None:
+        expected_sizes = _ARRAY_SIZE.findall(expected_array.group(2))
+        actual_sizes = _ARRAY_SIZE.findall(actual_array.group(2))
+        if len(expected_sizes) != len(actual_sizes):
+            return
+        for expected_size, actual_size in zip(expected_sizes, actual_sizes):
+            if expected_size.strip() in generic_params and actual_size.strip():
+                substitutions.setdefault(expected_size.strip(), actual_size.strip())
+        _collect_type_parameter_bindings(
+            expected_array.group(1),
+            actual_array.group(1),
+            substitutions,
+            generic_params,
+        )
         return
 
     expected_pointee = _pointer_pointee_type(expected_type)
