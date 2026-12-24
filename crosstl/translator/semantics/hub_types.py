@@ -388,6 +388,9 @@ class TypeScope:
             members = self.structs.get(_struct_name(self.node_type(expr.object_expr)))
             if members is not None:
                 return members.get(expr.member)
+        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
+            pointer = self.node_type(expr.operand)
+            return element_type_node(pointer) if pointer is not None else None
         return None
 
     def infer(self, expr) -> HubType | None:

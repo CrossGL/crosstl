@@ -258,6 +258,16 @@ def widened(node):
     return None
 
 
+def _widen_uniform(node):
+    """Give a reference to a narrow value in constant memory, a uniform of its own in WGSL, the ``int`` of a member."""
+    if (
+        isinstance(node, A.ReferenceType)
+        and str(node.address_space or "").lower() == "constant"
+        and widened(node.referenced_type) is not None
+    ):
+        node.referenced_type = widened(node.referenced_type)
+
+
 def _parameter_type(parameter):
     declared = getattr(parameter, "param_type", None)
     return declared if declared is not None else getattr(parameter, "var_type", None)
@@ -819,4 +829,7 @@ def legalize_narrow_integers(program, source, target) -> bool:
     if target not in NARROW_TARGETS or not isinstance(program, A.ShaderNode):
         return False
     NarrowLegalizer(program, str(source or ""), target).run()
+    if target == "wgsl":
+        for node in program.walk():
+            _widen_uniform(getattr(node, "param_type", None))
     return True
