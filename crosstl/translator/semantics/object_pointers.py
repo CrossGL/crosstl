@@ -139,9 +139,7 @@ class _Function:
 
 
 class _ObjectPointers:
-    def __init__(self, program, target):
-        # HLSL and GLSL output write a pointer parameter to a number themselves, as ``inout`` or an array and an index.
-        self.passes_numbers = target == "vulkan"
+    def __init__(self, program):
         self.structs = {struct.name for struct in iter_structs(program)}
         self.functions = program_function_nodes(program)
 
@@ -279,10 +277,7 @@ class _ObjectPointers:
             for index, parameter in enumerate(node.parameters or ()):
                 if (
                     _is_thread_pointer(parameter.param_type)
-                    and (
-                        self.passes_numbers
-                        or self._is_struct(parameter.param_type.pointee_type)
-                    )
+                    and self._is_struct(parameter.param_type.pointee_type)
                     and view.stays(parameter.name)
                 ):
                     candidates[(node.name, index)] = (view, parameter)
@@ -425,4 +420,4 @@ def resolve_object_pointers(program, target) -> int:
         return 0
     if not any(_is_thread_pointer(declared) for declared in _declared_types(program)):
         return 0
-    return _ObjectPointers(program, target).run()
+    return _ObjectPointers(program).run()
