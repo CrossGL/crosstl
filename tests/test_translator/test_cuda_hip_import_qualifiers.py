@@ -317,8 +317,7 @@ def test_exp10_keeps_the_math_library_function(tmp_path, suffix, backend):
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_volatile_storage_buffers_point_to_volatile_memory(tmp_path, backend):
     code = _translate(tmp_path, VOLATILE_GLOBAL, ".cl", backend)
-    assert "__device__ volatile float* outp;" in code
-    assert "volatile float* fin" not in code
+    assert re.search(r"void \w+\(float\* fin, volatile float\* outp\)", code)
 
 
 def _compile(tmp_path, tool, args, code, suffix):
