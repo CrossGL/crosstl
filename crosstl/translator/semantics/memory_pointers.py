@@ -23,7 +23,8 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
 
 - A pointer to another element type than the memory's (``(ushort*)words``) is the byte it starts at and an index, and
   its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V output, which writes the other
-  pointers itself, takes this form for the programs that have such a pointer.
+  pointers itself, takes this form for the programs that have such a pointer. GLSL output also writes the views of
+  workgroup memory and those of a buffer of 32-bit scalars, and takes this form for the views of other buffers.
 
 A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
 program is then left as it is, for the generators to refuse.
@@ -90,8 +91,9 @@ _PASSES_BUFFERS = frozenset({"slang"})
 # WGSL declares a pointer that is only dereferenced as ``let p = &place;``.
 _NATIVE_POINTERS = frozenset({"wgsl"})
 # The targets that get reinterpreted pointers. SPIR-V output writes its other pointers itself.
-_VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"})
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"})
+_GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
+_VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"}) | _GLSL_TARGETS
+_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _GLSL_TARGETS
 _MAX_INSTANCES = 512
 
 
@@ -186,6 +188,10 @@ class PointerLowering:
         self.instances, self._by_key, self._region = [], {}, {}
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
+        self.elements = {}  # The key of a viewed buffer -> the type of its elements.
+        self.beyond_words = (
+            False  # Whether GLSL output cannot write one of the views itself.
+        )
 
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
@@ -595,8 +601,9 @@ class PointerLowering:
         else:
             return None
         place = Place(name, space, (), value_type)
-        if self._memory_key(instance, place) in self.viewed:
-            return self._whole_view(place)
+        key = self._memory_key(instance, place)
+        if key in self.viewed:
+            return self._whole_view(key, place)
         return place
 
     # Views --------------------------------------------------------------------------------------------------------
@@ -610,11 +617,13 @@ class PointerLowering:
         owner = None if place.space == "global" else id(instance.info.function)
         return owner, place.root
 
-    def _whole_view(self, place):
+    def _whole_view(self, key, place):
         """The place of a whole variable that views reach, as a view of its own element type."""
         element = place.type
         if self.types.is_array(element):
             element = self.types.element(element)
+        if place.space == "entry" or isinstance(self.globals.get(place.root), Buffer):
+            self.elements[key] = element
         view = View(self.types.key(element), element)
         path = ((VIEW, view), (INDEX, _ZERO))
         if element is place.type:
@@ -639,6 +648,13 @@ class PointerLowering:
             if place.derived and place.space == "local":
                 raise _Unlowerable("a view of an inout parameter")
             raise _NeedsView(self._memory_key(instance, place))
+        element = self.elements.get(self._memory_key(instance, place))
+        if element is not None and (
+            # GLSL output takes a pointer that names no address space as one to private memory.
+            not getattr(node.target_type, "address_space", None)
+            or not self.views.reads_words(element, pointee)
+        ):
+            self.beyond_words = True
         if place.path[-1][0] == INDEX and len(place.path) == 3:
             stride = self.views.stride(self.views.shape(place.path[0][1].type))
             (_, start), (_, index) = place.path[1:]
@@ -1040,6 +1056,8 @@ def _lowered(work, target, source):
         try:
             lowering.build()
             _write(lowering)
+            if target in _GLSL_TARGETS and not lowering.beyond_words:
+                return None
             _declare_words(lowering)
             return work
         except _NeedsView as needed:
@@ -1120,5 +1138,5 @@ def lower_memory_pointers(program, target, source="") -> None:
     lowered = _lowered(copy.deepcopy(program), target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
-    elif views_only:
+    elif target in _VIEWS_ONLY - _GLSL_TARGETS:
         _refuse_moved_views(program, target)

@@ -27,6 +27,7 @@ from ..refusals import OpenGLRefusal
 from ..validation import expression_debug_name
 from .array_utils import evaluate_literal_int_expression
 from .generic_function_utils import generic_function_parameters
+from .glsl_compute_derivative_groups import stage_takes_derivatives
 from .glsl_exact_lookups import glsl_call_names_resolving_to
 from .glsl_host_workgroup_size import glsl_workgroup_proof_local_size
 from .image_access_contracts import collect_function_parameter_names
@@ -93,7 +94,7 @@ class OpenGLFunctionIntervalMixin:
             functions_by_name.pop(name, None)
 
         requirements = {
-            name: self.function_body_uses_fragment_only_call(func)
+            name: self.function_body_fragment_only_requirement(func)
             for name, func in functions_by_name.items()
         }
 
@@ -101,26 +102,34 @@ class OpenGLFunctionIntervalMixin:
         while changed:
             changed = False
             for name, func in functions_by_name.items():
-                if requirements.get(name):
+                if requirements.get(name) == "fragment":
                     continue
                 for node in self.walk_ast(getattr(func, "body", [])):
                     if not isinstance(node, FunctionCallNode):
                         continue
-                    callee_name = self.function_call_name(node)
-                    if requirements.get(callee_name):
-                        requirements[name] = True
+                    needed = requirements.get(self.function_call_name(node))
+                    if needed and needed != requirements[name]:
+                        requirements[name] = needed
                         changed = True
                         break
 
         return requirements
 
-    def function_body_uses_fragment_only_call(self, func):
+    def function_body_fragment_only_requirement(self, func):
+        """``"fragment"``, ``"derivatives"`` for calls a compute derivative group allows too, or ``None``."""
+        requirement = None
         for node in self.walk_ast(getattr(func, "body", [])):
             if not isinstance(node, FunctionCallNode):
                 continue
-            if self.is_fragment_only_call_name(self.function_call_name(node)):
-                return True
-        return False
+            name = self.function_call_name(node)
+            if not self.is_fragment_only_call_name(name):
+                continue
+            if name not in glsl_call_names_resolving_to(
+                self, "derivatives", self.GLSL_DERIVATIVE_FUNCTIONS
+            ):
+                return "fragment"
+            requirement = "derivatives"
+        return requirement
 
     def is_fragment_only_call_name(self, func_name):
         if not func_name:
@@ -139,6 +148,10 @@ class OpenGLFunctionIntervalMixin:
             or not self.function_fragment_only_requirements.get(func_name)
             or self.current_stage_entry_type in (None, "fragment")
         ):
+            return
+        if self.function_fragment_only_requirements[
+            func_name
+        ] == "derivatives" and stage_takes_derivatives(self):
             return
         raise OpenGLRefusal(
             f"OpenGL helper function '{func_name}' uses fragment-only operations "
