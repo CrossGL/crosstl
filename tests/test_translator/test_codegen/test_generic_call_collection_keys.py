@@ -77,7 +77,10 @@ def test_storage_widened_calls_select_their_explicit_specializations(tmp_path, b
 
 
 def _spirv_stored_increments(code):
-    """Map each stored buffer to the constant its called helper adds, following stores through bitcasts."""
+    """Map each stored buffer to the constant its called helper adds.
+
+    Follows stores through bitcasts and the masks that wrap a narrow element.
+    """
     increments, current, results, aliases, chains, stored = {}, None, {}, {}, {}, {}
     constants = {}
     for line in code.splitlines():
@@ -92,7 +95,7 @@ def _spirv_stored_increments(code):
                 increments[current] = operands[-1]
             elif op == "OpFunctionCall":
                 results[result] = operands[1]
-            elif op == "OpBitcast":
+            elif op in {"OpBitcast", "OpBitwiseAnd"}:
                 aliases[result] = operands[1]
             elif op == "OpAccessChain":
                 chains[result] = operands[1]
