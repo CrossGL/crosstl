@@ -13,6 +13,7 @@ from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..member_placements import refuse_unplaced_member_offsets
 from ..memory_pointers import has_struct_pointers, index_struct_pointers
+from ..narrow_storage import legalize_narrow_storage
 from ..packed_members import refuse_unplaced_packed_members
 from ..push_constant_layouts import mark_push_constant_layouts
 from ..stage_io_arrays import refuse_per_vertex_inputs
@@ -41,7 +42,9 @@ def _lay_out_structures(program, source, target):
         rewritten, refusal = legalize_structured_layouts(program, target), None
     except StructuredLayoutUnsupportedError as error:
         rewritten, refusal = 0, error
-    if not rewritten and refusal is None:
+    if refusal is None and not (
+        rewritten and has_struct_pointers(original, placed=False)
+    ):
         return
     if index_struct_pointers(original, target, source):
         vars(program).update(vars(original))
@@ -55,6 +58,7 @@ def run(program, report, entry_point=None) -> None:
     normalize_spirv_storage_blocks(program, report.source, report.target)
     declare_blocks_as_buffers(program, report.target)
     legalize_unsized_arrays(program, report.target)
+    legalize_narrow_storage(program, report.source, report.target)
     mark_default_buffer_layouts(program, report.target)
     _lay_out_structures(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)

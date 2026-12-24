@@ -75,7 +75,7 @@ from .memory_views import (
     word_kind,
 )
 from .rewrite import child_slots, get_child, set_child
-from .structured_layouts import _substitute
+from .structured_layouts import _substitute, declared_layout
 
 __all__ = [
     "TARGETS",
@@ -1064,13 +1064,18 @@ def _lowered(work, target, source):
             return None
 
 
-def has_struct_pointers(program) -> bool:
-    """Whether a function of ``program`` has a pointer to a structure as a parameter or a local."""
+def has_struct_pointers(program, placed=True) -> bool:
+    """Whether a function of ``program`` has a pointer to a structure as a parameter or a local.
+
+    Without ``placed``, a parameter whose ``@buffer_layout`` names the layout of its elements does not count: such a
+    buffer is passed as words already.
+    """
     structs = {struct.name for struct in iter_structs(program)}
     for function in program_function_nodes(program):
         pointees = [
             pointee_type(parameter, "param_type")
             for parameter in function.parameters or []
+            if placed or declared_layout(parameter) is None
         ]
         if isinstance(getattr(function, "body", None), A.BlockNode):
             pointees += [

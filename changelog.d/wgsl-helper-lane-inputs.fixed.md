@@ -1,0 +1,1 @@
+WGSL helper functions can call ``WaveGetLaneIndex()``, ``WaveGetLaneCount()``, ``WaveIsFirstLane()`` and ``QuadReadLaneAt`` with a computed lane, which were refused outside the entry point. A CUDA or HIP helper that reads ``blockDim`` no longer leaves the entry point with a parameter that has no built-in, which WebGPU rejects.
