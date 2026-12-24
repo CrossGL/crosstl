@@ -19025,8 +19025,10 @@ def test_metal_project_materialization_deduces_tile_helper_from_struct_fields(
         materialized.text,
     )
     assert "D.value = A.value + B.value + C.value;" in materialized.text
-    assert "struct Tile_float_2_3 {" not in materialized.text
-    assert "thread Tile_float_2_3_BaseFragment_float_8_8& D" in materialized.text
+    # Both spellings of the tile denote one type, named by the arguments that differ from the defaults.
+    assert materialized.text.count("struct Tile_float_2_3 {") == 1
+    assert "Tile_float_2_3_BaseFragment" not in materialized.text
+    assert "thread Tile_float_2_3& D" in materialized.text
     assert not re.search(r"\btile_matmad\s*\(", materialized.text)
 
     payload = translate_project(

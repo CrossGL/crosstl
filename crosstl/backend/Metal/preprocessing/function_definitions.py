@@ -513,13 +513,8 @@ class MetalFunctionDefinitionMixin:
             for argument in self._split_top_level_commas(code[arg_open + 1 : arg_close])
             if argument.strip()
         ]
-        buffer_view = self._lazy_flattened_types_at(
-            context.buffer_element_types,
-            arg_open,
-        )
-        local_view = self._lazy_flattened_types_at(
-            context.local_variable_types,
-            arg_open,
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, context.buffer_element_types, context.local_variable_types, arg_open
         )
         field_types = self._lazy_struct_field_types_at(
             context.receiver_variable_types,
