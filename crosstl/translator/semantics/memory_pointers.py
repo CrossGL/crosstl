@@ -67,6 +67,7 @@ from .memory_places import (
 )
 from .memory_pointer_arrays import index_pointer_arrays
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_view_constants import constant_words
 from .memory_views import (
     ViewWords,
     _ViewError,
@@ -193,6 +194,12 @@ class PointerLowering:
         self.beyond_words = (
             False  # Whether GLSL output cannot write one of the views itself.
         )
+
+        self.tables = {  # The constant tables of the module.
+            declaration.name
+            for declaration in getattr(program, "global_variables", None) or []
+            if getattr(declaration, "initial_value", None) is not None
+        }
 
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
@@ -650,6 +657,8 @@ class PointerLowering:
                 raise _Unlowerable("a view of an inout parameter")
             raise _NeedsView(self._memory_key(instance, place))
         element = self.elements.get(self._memory_key(instance, place))
+        if place.space == "global" and place.root in self.tables:
+            self.beyond_words = True
         if element is not None and (
             # GLSL output takes a pointer that names no address space as one to private memory.
             not getattr(node.target_type, "address_space", None)
@@ -943,8 +952,18 @@ def _declare_words(lowering):
             element = lowering.types.element(memory)
             if element is None:
                 raise _ViewError(declaration.name)
-            stride = lowering.views.stride(lowering.views.shape(element))
-            declare_words(declaration, stride)
+            shape = lowering.views.shape(element)
+            value = getattr(declaration, "initial_value", None)
+            if value is not None:
+                count = literal_int(getattr(declaration.var_type, "size", None))
+                if count is None:
+                    raise _ViewError(declaration.name)
+                uint = A.PrimitiveType("uint")
+                words = constant_words(lowering.views, shape, count, value)
+                declaration.initial_value = A.ArrayLiteralNode(
+                    [A.LiteralNode(word, uint) for word in words]
+                )
+            declare_words(declaration, lowering.views.stride(shape))
     for root, function in reversed(lowering.views.functions()):
         owner = holders.get(root, program)
         if owner is program:
