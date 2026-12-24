@@ -204,10 +204,15 @@ class DirectXStatementMixin:
                     return self.hlsl_record_generated_statement_int_constants(
                         stmt, aggregate_code
                     )
+                # The statements after the declaration write the variable.
+                assigned_declaration = (
+                    f"{self.local_variable_qualifier(stmt, omit_const=True)}"
+                    f"{base_declaration}"
+                )
                 ternary_init = (
                     self.generate_hlsl_typed_buffer_atomic_ternary_initialization(
                         initial_value,
-                        declaration,
+                        assigned_declaration,
                         stmt_name,
                         vtype,
                         indent,
@@ -223,7 +228,7 @@ class DirectXStatementMixin:
                 if atomic_init is not None:
                     return self.hlsl_record_generated_statement_int_constants(
                         stmt,
-                        f"{indent_str}{declaration};\n"
+                        f"{indent_str}{assigned_declaration};\n"
                         f"{self.generate_statement_code(atomic_init, indent)}",
                     )
                 if self.hlsl_expression_contains_typed_buffer_atomic(initial_value):
