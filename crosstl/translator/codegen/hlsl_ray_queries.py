@@ -87,6 +87,25 @@ def _is_ray_query(codegen, query) -> bool:
     )
 
 
+def _refuse_vertex_positions(codegen, expr):
+    """DXR has no ray query method that fetches the vertices of the hit triangle."""
+    if isinstance(expr, RayQueryOpNode):
+        operation, query = expr.operation, expr.query_expr
+    elif isinstance(expr, FunctionCallNode) and isinstance(
+        expr.function, MemberAccessNode
+    ):
+        operation, query = expr.function.member, expr.function.object
+    else:
+        return
+    if str(operation).endswith("TriangleVertexPositions") and _is_ray_query(
+        codegen, query
+    ):
+        raise DirectXRefusal(
+            f"DirectX RayQuery has no {operation}: HLSL cannot read the vertex positions of the triangle a ray "
+            "query hit; read them from the vertex buffer with the primitive index"
+        )
+
+
 def hlsl_ray_query_expression(codegen, expr) -> str | None:
     """HLSL text for a GLSL-shaped ray query construct, or ``None`` for other expressions."""
     name = _constant_name(expr)
@@ -94,6 +113,7 @@ def hlsl_ray_query_expression(codegen, expr) -> str | None:
         spelled = hlsl_ray_query_constant(name)
         return spelled if spelled is not None and spelled != name else None
 
+    _refuse_vertex_positions(codegen, expr)
     initialize = _initialize_call(expr)
     if initialize is None:
         return None

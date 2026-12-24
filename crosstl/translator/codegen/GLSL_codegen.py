@@ -143,6 +143,7 @@ from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
 from .glsl_ray_queries import (
+    RAY_DESC_MEMBER_TYPES,
     glsl_ray_desc_declaration,
     glsl_ray_query_constant_expression,
 )
@@ -3210,6 +3211,7 @@ class GLSLCodeGen(
         self.struct_member_types = collect_struct_member_types(
             structs, self.type_name_string
         )
+        self.struct_member_types.setdefault("RayDesc", dict(RAY_DESC_MEMBER_TYPES))
         self.remove_glsl_static_struct_member_types(structs)
         self.union_storage = UnionStorage(self, structs)
         self.struct_member_name_maps = {}
@@ -10336,6 +10338,9 @@ class GLSLCodeGen(
             return infer_match_expression_result_type(self, expr)
         if isinstance(expr, WaveOpNode):
             return self.glsl_wave_result_type(expr.operation, expr.arguments)
+        ray_query_type = self.glsl_ray_query_result_type(expr)
+        if ray_query_type is not None:
+            return ray_query_type
         if isinstance(expr, FunctionCallNode):
             func_expr = getattr(expr, "function", None) or getattr(expr, "name", None)
             func_name = getattr(func_expr, "name", func_expr)
