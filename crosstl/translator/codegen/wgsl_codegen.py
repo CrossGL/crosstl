@@ -896,6 +896,7 @@ class WGSLCodeGen(
         self._current_workgroup_size = None
         self._workgroup_size_overrides = WorkgroupSizeOverrides(None)
         self._location_counters = {"in": 0, "out": 0, "generic": 0}
+        self._entry_builtin_names = {}
         self._next_implicit_binding_by_group = {}
         self._cbuffer_member_accesses = {}
         self._function_texture_parameters = {}
@@ -1354,9 +1355,11 @@ class WGSLCodeGen(
             refuse_helper_invocation(self, expr.name)
             mapped_builtin = self.BUILTIN_IDENTIFIER_ALIASES.get(expr.name)
             if mapped_builtin:
+                # An entry point takes a built-in once, so a read by name is a read of the parameter it declares.
+                value = self._entry_builtin_names.get(mapped_builtin, mapped_builtin)
                 if expr.name in self.SIGNED_BUILTIN_IDENTIFIERS:
-                    return f"i32({mapped_builtin})"
-                return mapped_builtin
+                    return f"i32({value})"
+                return value
             if self.is_reference_parameter_name(expr.name):
                 return self.reference_parameter_expression(expr.name)
             if not self.is_local_identifier(expr.name):

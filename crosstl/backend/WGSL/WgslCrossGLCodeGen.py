@@ -191,18 +191,18 @@ class WgslToCrossGLConverter(ExpressionMixin):
         functions, entries = [], []
         for function in self.ctx.ordered_functions():
             stage = self._stage(function)
-            if stage and any(stage == other for _f, other in entries):
-                raise WgslImportError(
-                    f"a second {stage} entry point ('{function.name}') is not supported",
-                    function.line,
-                )
             (entries if stage else functions).append((function, stage))
         function_lines = []
         for function, _stage in functions:
             function_lines += self._function(function)
         entry_lines = []
+        stages = [stage for _function, stage in entries]
         for function, stage in entries:
-            entry_lines += self._entry(function, stage)
+            # An entry point alone in its stage is CrossGL's main; several keep their names in blocks of their own.
+            alone = stages.count(stage) == 1
+            entry_lines += self._entry(
+                function, stage, "main" if alone else self.name(function.name)
+            )
         lines = ["shader main {"]
         lines += [
             f"    {line}"
@@ -504,16 +504,16 @@ class WgslToCrossGLConverter(ExpressionMixin):
         self.function = None
         return [f"    {line}" for line in lines]
 
-    def _entry(self, function, stage):
+    def _entry(self, function, stage, name):
         params, symbols = [], {}
         for param in function.params:
             type_ = self._signature_type(param.type)
             semantics = self._io_attributes(
                 param.attributes, stage, param.line, direction="in"
             )
-            name = self.name(param.name)
-            params.append(f"{self.declarator(type_, name, param.line)}{semantics}")
-            symbols[param.name] = Symbol("param", type_, name, stable=True)
+            parameter = self.name(param.name)
+            params.append(f"{self.declarator(type_, parameter, param.line)}{semantics}")
+            symbols[param.name] = Symbol("param", type_, parameter, stable=True)
         return_type = (
             self._signature_type(function.return_type) if function.return_type else None
         )
@@ -542,8 +542,10 @@ class WgslToCrossGLConverter(ExpressionMixin):
         if stage == "compute":
             lines.append(f"    {self._workgroup_size(function)}")
             prologue = self._workgroup_zero_init(function)
-        # CrossGL's entry point is the function named main in its stage block.
-        header = f"{returned} main({', '.join(params)}){return_semantics} {{"
+        # The entry point of a stage block is the function named main, or the one marked @stage_entry.
+        if name != "main":
+            lines.append("    @ stage_entry")
+        header = f"{returned} {name}({', '.join(params)}){return_semantics} {{"
         body = self._function_body(function, symbols, return_type, stage, prologue)
         lines += [f"    {header}", *[f"    {line}" for line in body], "    }", "}", ""]
         return lines
@@ -564,6 +566,11 @@ class WgslToCrossGLConverter(ExpressionMixin):
             if isinstance(value, int):
                 parts.append(f"local_size_{axis} = {value}")
             elif isinstance(arg, A.Ident) and arg.name in self.spec_ids:
+                # The size a pipeline that sets no constant runs with is the override's default.
+                init = self.ctx.overrides[arg.name].init
+                default = self.ctx.eval_const(init) if init is not None else None
+                if isinstance(default, int):
+                    parts.append(f"local_size_{axis} = {default}")
                 parts.append(f"local_size_{axis}_id = {self.spec_ids[arg.name]}")
             else:
                 raise WgslImportError(

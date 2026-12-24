@@ -83,27 +83,13 @@ def workgroup_size_specialization_ids(
 ) -> tuple[int | None, int | None, int | None]:
     """The SpecId of each workgroup dimension the pipeline sets, or ``None`` for a fixed dimension.
 
-    Two dimensions sharing one id would be one specialization constant setting both, which GLSL rejects; the
-    helper refuses it so no target silently ties them together.
+    Dimensions that name one id are set by one constant, as in WGSL's ``@workgroup_size(size, size)``.
     """
     config = execution_config or {}
     ids = tuple(
         _specialization_id(key, config[key], target) if key in config else None
         for key in SPECIALIZED_WORKGROUP_SIZE_KEYS
     )
-    given = [spec_id for spec_id in ids if spec_id is not None]
-    if len(given) != len(set(given)):
-        raise SpecializedWorkgroupSizeError(
-            "Two workgroup dimensions name the same specialization constant id: "
-            + ", ".join(
-                f"{key} = {spec_id}"
-                for key, spec_id in zip(SPECIALIZED_WORKGROUP_SIZE_KEYS, ids)
-                if spec_id is not None
-            ),
-            target=target,
-            specialization_ids=given,
-            reason="duplicate-specialization-id",
-        )
     return ids
 
 
