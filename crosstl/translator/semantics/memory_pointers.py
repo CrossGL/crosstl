@@ -22,8 +22,8 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
   memory passed by reference (``inout threadgroup int c``), which atomics need.
 
 - A pointer to another element type than the memory's (``(ushort*)words``) is the byte it starts at and an index, and
-  its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V output, which writes the other
-  pointers itself, takes this form for the programs that have such a pointer. GLSL output also writes the views of
+  its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V, OpenCL C and Mojo output, which
+  write the other pointers themselves, take this form for the programs that have such a pointer. GLSL output also writes the views of
   workgroup memory and those of a buffer of 32-bit scalars, and takes this form for the views of other buffers.
 
 A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
@@ -94,10 +94,10 @@ TARGETS = frozenset({"rust", "slang", "wgsl"})
 _PASSES_BUFFERS = frozenset({"slang"})
 # WGSL declares a pointer that is only dereferenced as ``let p = &place;``.
 _NATIVE_POINTERS = frozenset({"wgsl"})
-# The targets that get reinterpreted pointers. SPIR-V output writes its other pointers itself.
+# The targets that get reinterpreted pointers. Those of _VIEWS_ONLY write the other pointers themselves.
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
-_VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"}) | _GLSL_TARGETS
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _GLSL_TARGETS
+_VIEWS_ONLY = frozenset({"mojo", "opencl", "vulkan", "spirv"}) | _GLSL_TARGETS
+_VIEW_TARGETS = frozenset({"rust", "slang", "wgsl"}) | _VIEWS_ONLY
 _MAX_INSTANCES = 512
 
 
@@ -1212,7 +1212,7 @@ def lower_memory_pointers(program, target, source="") -> None:
     lowered = _lowered(copy.deepcopy(program), target, source, keeps_views)
     if lowered is not None:
         vars(program).update(vars(lowered))
-    elif target in _VIEWS_ONLY - _GLSL_TARGETS:
+    elif target in ("vulkan", "spirv"):
         _refuse_moved_views(program, target)
     elif target == "slang":
         _refuse_pointer_arrays(program, target)

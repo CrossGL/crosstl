@@ -53,6 +53,7 @@ from .function_templates import (
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .keyword_renames import source_identifier_names
 from .parameter_defaults import parameter_default_suffix
+from .pointer_casts import crossgl_cast, referenced_type
 from .static_local_memory import hoist_static_locals
 from .struct_methods import lower_struct_methods
 from .surface_formats import (
@@ -1389,11 +1390,14 @@ class CudaToCrossGLConverter(
             return False
 
     def visit_CastNode(self, node):
+        referenced = referenced_type(str(node.target_type))
+        if referenced is not None:
+            pointee = self.convert_cuda_type_to_crossgl(referenced)
+            return f"(*{crossgl_cast(f'ptr<{pointee}>', f'&{self.visit(node.expression)}')})"
         target_type = self.convert_cuda_type_to_crossgl(node.target_type)
         if self.is_value_compound_literal(node):
             return self.format_compound_literal(node)
-        expression = self.visit(node.expression)
-        return f"{target_type}({expression})"
+        return crossgl_cast(target_type, self.visit(node.expression))
 
     def compound_literal_crossgl_type(self, type_name):
         return self.convert_cuda_type_to_crossgl(type_name)

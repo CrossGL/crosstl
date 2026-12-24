@@ -24,6 +24,7 @@ from ..CUDA.function_templates import (
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
+from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
 from ..CUDA.static_local_memory import hoist_static_locals_of_statements
@@ -2138,11 +2139,14 @@ class HipToCrossGLConverter(
         self.validate_record_conversion(
             node.expression, node.target_type, "explicit conversion"
         )
+        referenced = referenced_type(str(node.target_type))
+        if referenced is not None:
+            pointee = self.convert_hip_type_to_crossgl(referenced)
+            return f"(*{crossgl_cast(f'ptr<{pointee}>', f'&{self.visit(node.expression)}')})"
         target_type = self.convert_hip_type_to_crossgl(node.target_type)
         if self.is_value_compound_literal(node):
             return self.format_compound_literal(node)
-        expression = self.visit(node.expression)
-        return f"{target_type}({expression})"
+        return crossgl_cast(target_type, self.visit(node.expression))
 
     def compound_literal_crossgl_type(self, type_name):
         return self.convert_hip_type_to_crossgl(type_name)
