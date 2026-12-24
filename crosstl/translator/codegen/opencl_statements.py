@@ -110,6 +110,12 @@ class OpenCLStatementMixin:
 
     def initializer(self, node, t):
         """The initializer of a declaration of type ``t``: a brace list for an array."""
+        if (
+            t.kind in ("array", "struct")
+            and isinstance(node, A.ArrayLiteralNode)
+            and not node.elements
+        ):
+            return "{0}"
         if t.kind != "array":
             return self.typed(node, t)
         if isinstance(node, A.ArrayLiteralNode):

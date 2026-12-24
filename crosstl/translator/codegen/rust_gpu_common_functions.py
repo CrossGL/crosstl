@@ -26,6 +26,7 @@ import re
 
 _FLOATS = frozenset({"f32", "f64"})
 _INTEGERS = frozenset({"i32", "u32"})
+_ORDERED_INTEGERS = frozenset({"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"})
 _GLAM_PREFIX = {
     "f32": "Vec",
     "f64": "DVec",
@@ -133,6 +134,15 @@ def generate_common_function_call(name, shapes, values, operand_types=()):
         return None
     (scalar,) = scalars
     size = next(iter(sizes), 0)
+    if (
+        name == "clamp"
+        and scalar in _ORDERED_INTEGERS
+        and not size
+        and len(values) == 3
+    ):
+        # GLSL's definition: ``Ord::clamp`` panics where the bounds are in the wrong order.
+        x, low, high = values
+        return f"{scalar}::min({scalar}::max({x}, {low}), {high})"
     if scalar in _INTEGERS:
         return _integer_call(name, shapes, values, scalar, size)
     if scalar not in _FLOATS:

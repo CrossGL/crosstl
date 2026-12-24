@@ -28,6 +28,7 @@ import operator
 
 from .. import ast as A
 from .hub_types import HubType, call_name, type_from_node
+from .narrow import _is_union_layout
 from .rewrite import call, child_slot_list, get_child, is_pure, set_child
 from .scoped_walk import ScopedWalker, program_stages
 from .type_aliases import type_constructor_name
@@ -80,6 +81,7 @@ def _plain_structs(program):
             len(same) == 1
             and not getattr(struct, "generic_params", None)
             and not getattr(struct, "is_union", False)
+            and not _is_union_layout(struct)
             and members
             and all(isinstance(member, A.StructMemberNode) for member in members)
         ):

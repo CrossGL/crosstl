@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import FreshNames, _names
+from .declaration_scopes import FreshNames, read_names
 from .hub_types import call_name, iter_functions, type_from_node
 from .rewrite import child_slot_list, clone, get_child, replace_identifier, set_child
 from .scoped_walk import ScopedWalker
@@ -151,7 +151,7 @@ class _Loops(ScopedWalker):
         pattern = loop.pattern
         before = []
         array = self.once(loop.iterable, array_type, pattern, before)
-        roots = _names(array)
+        roots = read_names(array)
         body = loop.body
         if not isinstance(body, A.BlockNode):
             body = A.BlockNode([body])

@@ -1,243 +1,347 @@
-"""``match`` values inside expressions on every target, and every ``match`` in WGSL and OpenCL C output."""
+"""``match`` statements and enumerations whose variants carry data, in WGSL, SPIR-V, Slang and OpenCL C output."""
 
+from __future__ import annotations
+
+import re
 import shutil
 import subprocess
 
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
-from crosstl.translator.semantics.match_statements import MatchLoweringError
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
 
-LANGUAGES = {
-    "vulkan": "spirv",
-    "wgsl": "wgsl",
-    "slang": "slang",
-    "opengl": "glsl",
-    "directx": "hlsl",
-}
-
-# ``k`` runs over 0 to 5; each body sets ``s``.
-CASES = {
-    "return": ("s = float(sign_of(k - 2));", [-1, -1, 0, 1, 1, 1]),
-    "declaration": (
-        "float x = match k { 0 => 1.5, 1 | 2 => 2.5, _ => 3.5 }; s = x;",
-        [1.5, 2.5, 2.5, 3.5, 3.5, 3.5],
-    ),
-    "assignment": ("s = match k { 0 => 1.0, _ => 2.0 };", [1, 2, 2, 2, 2, 2]),
-    "compound assignment": (
-        "s = 1.0; s += match k { 0 => 1.0, _ => 2.0 };",
-        [2, 3, 3, 3, 3, 3],
-    ),
-    "operand": (
-        "s = 10.0 * (match k { 3 => { float q = 2.0; q * 2.0 } _ => 1.0 }) + float(k);",
-        [10, 11, 12, 43, 14, 15],
-    ),
-    "two values": (
-        "s = (match k { 0 => 1.0, _ => 2.0 }) * (match k { 1 => 3.0, _ => 5.0 });",
-        [5, 6, 10, 10, 10, 10],
-    ),
-    "if condition": (
-        "if (k == 1) { s = 9.0; } else if ((match k { 0 => 1, _ => 2 }) > 1) { s = 4.0; } else { s = 5.0; }",
-        [5, 9, 4, 4, 4, 4],
-    ),
-    "loop condition": (
-        "int n = k; while ((match n { 0 => 0, 3 => 0, _ => 1 }) > 0) { n--; if (n == 1) { continue; } s += 1.0; }",
-        [0, 1, 1, 0, 1, 2],
-    ),
-    "for condition": (
-        "for (int i = 0; i < (match k { 0 => 1, 1 => 4, _ => 2 }); i++) { s += 1.0; }",
-        [1, 4, 2, 2, 2, 2],
-    ),
-    "guards": (
-        "match k { n if n > 3 => { s = float(n * 2); } 2 => { s = 7.0; } n if n % 2 == 1 => { s = 8.0; } "
-        "_ => { s = 9.0; } }",
-        [9, 8, 7, 8, 8, 10],
-    ),
-    "guards that call functions": (
-        "int m = k; match m { n if is_even(n) => { s = float(n) + 1.0; } _ if bumps(m) => { s = float(m) + 0.25; } "
-        "1 => { s = 5.0; } _ => { s = 7.0; } }",
-        [1, 5, 3, 4.25, 5, 6.25],
-    ),
-    "a name for a computed value": (
-        "match k + 1 { 1 => { s = 0.5; } n => { s = float(n); } }",
-        [0.5, 2, 3, 4, 5, 6],
-    ),
-    "a binding named like the value": (
-        "match k { 0 => { s = 1.0; } k => { s = float(k) + 0.5; } }",
-        [1, 1.5, 2.5, 3.5, 4.5, 5.5],
-    ),
-    "no arm": ("match k { 1 => { s = 1.0; } 4 => { s = 2.0; } }", [0, 1, 0, 0, 2, 0]),
-    "structure": (
-        "P p; p.x = k; p.y = 2.5; match p { P { x: 1, y } => { s = y; } P { x, .. } if x > 3 => { s = float(x); } "
-        "_ => { s = 3.0; } }",
-        [3, 2.5, 3, 3, 4, 5],
-    ),
-    "boolean": (
-        "bool b = k > 2; s = match b { true => 1.0, false => 2.0 };",
-        [2, 2, 2, 1, 1, 1],
-    ),
-    "break of the loop around it": (
-        "for (int i = 0; i < 6; i++) { match i { 3 => { break; } _ => { s += float(k); } } }",
-        [0, 3, 6, 9, 12, 15],
-    ),
-    "nested": (
-        "s = match k { 0 => 1.0, _ => match k { 1 => 2.0, _ => 3.0 } };",
-        [1, 2, 3, 3, 3, 3],
-    ),
-}
+DECLARATIONS = """
+    enum Op { Add, Mul }
+    enum Shape { Circle(float), Rect { w: float, h: float }, Tagged(vec2, Op), Empty }
+    generic<T, E> struct Result { enum ResultType { Ok(T), Err(E) } ResultType variant; }
+    RWStructuredBuffer<float> results;
+"""
+SHADER = """shader Probe {{
+{declarations}
+{functions}
+    compute {{ layout(local_size_x = 1) in; void main() {{ {body} }} }}
+}}
+"""
 
 
-HELPERS = """int sign_of(int v) { return match v { 0 => 0, n if n > 0 => 1, _ => -1 }; }
-    bool is_even(int v) { return v % 2 == 0; }
-    bool bumps(inout int v) { v += 1; return v > 3; }"""
-
-
-def _source(body):
-    return f"""shader Matches {{
-    struct P {{ int x; float y; }}
-    {HELPERS}
-    compute {{
-        layout(local_size_x = 6) in;
-        RWStructuredBuffer<float> o @binding(0);
-        void main() {{
-            int k = int(gl_GlobalInvocationID.x);
-            float s = 0.0;
-            {body}
-            o[k] = s;
-        }}
-    }}
-}}"""
-
-
-def _translate(tmp_path, source, backend):
-    path = tmp_path / "matches.cgl"
-    path.write_text(source, encoding="utf-8")
-    return crosstl.translate(str(path), backend=backend, format_output=False)
-
-
-@pytest.mark.parametrize("backend", LANGUAGES)
-@pytest.mark.parametrize("case", CASES)
-def test_values_on_vulkan(tmp_path, case, backend):
-    body, expected = CASES[case]
-    code = _translate(tmp_path, _source(body), backend)
-    language = LANGUAGES[backend]
-    if not (validators.available(language) and validators.command("spirv-as")):
-        pytest.skip(f"no {language} compiler is installed")
-    assembly = execution.as_spirv(language, code)
-    assert assembly, code
-    text, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
-    text.write_text(assembly, encoding="utf-8")
-    run_tool(["spirv-as", "--target-env", "spv1.3", str(text), "-o", str(binary)])
-    (results,) = run_compute(tmp_path, binary, [("f", [0.0] * 6)])
-    assert results == expected
-
-
-@pytest.mark.parametrize("backend", ("cuda", "hip"))
-@pytest.mark.parametrize("case", CASES)
-def test_values_in_host_cpp(tmp_path, case, backend):
-    compiler = shutil.which("c++")
-    if compiler is None:
-        pytest.skip("no C++ compiler is installed")
-    body, expected = CASES[case]
-    source = f"""shader Matches {{
-    struct P {{ int x; float y; }}
-    {HELPERS}
-    float probe(int k) {{ float s = 0.0; {body} return s; }}
-    compute {{
-        layout(local_size_x = 1) in;
-        RWStructuredBuffer<float> o @binding(0);
-        void main() {{ o[0] = probe(1); }}
-    }}
-}}"""
-    code = _translate(tmp_path, source, backend)
-    code = code[: code.index("__global__")].replace('extern "C"', "")
-    lines = [line for line in code.splitlines() if not line.startswith("#")]
-    program = tmp_path / "probe.cpp"
-    program.write_text(
-        "#include <cstdio>\n#define __device__\n#define __constant__\n"
-        + "\n".join(lines)
-        + '\nint main() { for (int k = 0; k < 6; k++) std::printf("%g ", probe(k)); }\n',
+def _wgsl(tmp_path, functions="", body="", declarations=DECLARATIONS):
+    path = tmp_path / "probe.cgl"
+    path.write_text(
+        SHADER.format(declarations=declarations, functions=functions, body=body),
         encoding="utf-8",
     )
-    binary = str(tmp_path / "probe")
-    run_tool([compiler, "-std=c++17", "-w", str(program), "-o", binary])
-    ran = subprocess.run([binary], capture_output=True, text=True, check=True)
-    assert [float(value) for value in ran.stdout.split()] == expected
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    if shutil.which("naga"):
+        output = tmp_path / "probe.wgsl"
+        output.write_text(code, encoding="utf-8")
+        checked = subprocess.run(
+            ["naga", str(output)], capture_output=True, text=True, check=False
+        )
+        assert checked.returncode == 0, checked.stdout + checked.stderr + code
+    return re.sub(r"\s+", " ", code)
 
 
-@pytest.mark.parametrize("backend", ("metal", "opencl", "mojo", "rust"))
-@pytest.mark.parametrize("case", sorted(set(CASES) - {"structure"}))
-def test_other_targets_write_no_node(tmp_path, case, backend):
-    source = _source(CASES[case][0])
-    if backend == "opencl":
-        # OpenCL C output refuses a helper structure and function of this kind for reasons of its own.
-        source = source.replace("struct P { int x; float y; }", "")
-    code = _translate(tmp_path, source, backend)
-    assert "MatchNode" not in code
-    assert "None" not in code.replace("-> None", "")
-
-
-@pytest.mark.parametrize("backend", ("wgsl", "vulkan", "opengl", "directx"))
-def test_enumerators(tmp_path, backend):
-    code = _translate(
+def test_enumeration_with_data_is_a_structure(tmp_path):
+    code = _wgsl(
         tmp_path,
-        """shader Enums {
-    enum Mode { Add, Scale, Skip }
-    compute {
-        layout(local_size_x = 1) in;
-        RWStructuredBuffer<float> o @binding(0);
-        void main() {
-            Mode m = Mode::Scale;
-            float x = match m { Mode::Add => 1.0, Mode::Scale => 2.0, Mode::Skip => 3.0 };
-            o[0] = x;
+        body="let s = Shape::Rect { h: 2.0, w: 3.0 }; let e = Shape::Empty; "
+        "if (s == Shape::Empty) { results[0] = 1.0; }",
+    )
+    assert (
+        "struct Shape { variant: i32, Circle_0: f32, Rect_w: f32, Rect_h: f32, "
+        "Tagged_0: vec2<f32>, Tagged_1: i32, };" in code
+    )
+    assert "Shape(Shape_Rect, f32(), 3.0, 2.0, vec2<f32>(), i32())" in code
+    assert "if ((s.variant == Shape_Empty))" in code
+
+
+def test_match_on_variants_binds_their_data(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        """
+        fn area(s: Shape) -> f32 {
+            match s {
+                Shape::Circle(r) if r > 1.0 => r * 3.0,
+                Shape::Circle(r) => r,
+                Shape::Rect { w, h } => { let q = w * h; q + 1.0 },
+                Shape::Tagged(v, Op::Mul) => v.x * v.y,
+                _ => 0.0
+            }
+        }
+        """,
+        "results[0] = area(Shape::Tagged(vec2(1.0), Op::Add));",
+    )
+    # The guard is part of the condition, so a circle it rejects reaches the next arm.
+    assert "if (((s.variant == Shape_Circle) && (s.Circle_0 > 1.0)))" in code
+    assert (
+        "else if ((s.variant == Shape_Circle)) { let r: f32 = s.Circle_0; return r; }"
+        in code
+    )
+    assert "let w: f32 = s.Rect_w; let h: f32 = s.Rect_h;" in code
+    assert "((s.variant == Shape_Tagged) && (s.Tagged_1 == Op_Mul))" in code
+
+
+def test_last_arm_of_a_match_on_every_variant_has_no_condition(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn pick(o: Op) -> f32 { match o { Op::Add => 1.0, Op::Mul => 2.0 } }",
+        "results[0] = pick(Op::Mul);",
+    )
+    assert "if ((o == Op_Add)) { return 1.0; } else { return 2.0; }" in code
+
+
+def test_match_on_numbers_as_a_value(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn f(uint a) -> f32 { return match a { 0u => 1.0, n => float(n) }; }",
+        "let k = match true { true => 1.5, false => 2.5 }; float j; "
+        "j = match 3 { 3 => k, _ => 0.0 }; results[0] = f(7u) + j;",
+    )
+    assert "else { let n: u32 = a; return f32(n); }" in code
+    assert "var k: f32;" in code and "k = 1.5;" in code
+    assert "j = k;" in code
+
+
+def test_subject_is_evaluated_once_and_kept_from_the_names_of_the_pattern(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn f(s: Shape) -> f32 { match s { Shape::Rect { w: s, h } => s - h, _ => 0.0 } } "
+        "fn g() -> Shape { return Shape::Circle(2.0); }",
+        "match g() { Shape::Circle(r) => { results[0] = r; }, _ => { results[1] = f(g()); } }",
+    )
+    assert (
+        "let s: f32 = _crosstl_match_subject_0.Rect_w; "
+        "let h: f32 = _crosstl_match_subject_0.Rect_h;" in code
+    )
+    assert code.count("= g();") == 1
+
+
+def test_generic_enumeration_takes_its_types_from_where_the_value_goes(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        """
+        fn safe(a: f32, b: f32) -> Result<f32, i32> {
+            if (b == 0.0) { return Result::Err(3); }
+            return Result::Ok(a / b);
+        }
+        generic<T> fn wrap(a: T) -> Result<T, uint> { Result::Ok(a) }
+        """,
+        "match safe(1.0, 2.0) { Result::Ok(v) => { results[0] = v; }, Result::Err(e) => { results[0] = float(e); } } "
+        "let w = wrap<vec2>(vec2(1.0)); match w { Result::Ok(v) => { results[1] = v.y; }, _ => {} }",
+    )
+    assert "return Result_f32_i32(Result_Err, f32(), 3);" in code
+    # Only the specialized function names this structure.
+    assert (
+        "struct Result_vec2_f32_u32 { variant: i32, Ok_0: vec2<f32>, Err_0: u32, };"
+        in code
+    )
+
+
+def test_value_whose_type_arguments_are_unknown_is_refused(tmp_path):
+    with pytest.raises(
+        ValueError, match="type argument E cannot be told from its use"
+    ) as refused:
+        _wgsl(tmp_path, body="let r = Result::Ok(1.0);")
+    assert refused.value.code == "project.translate.wgsl-match-unsupported"
+
+
+def test_match_inside_an_expression_moves_into_a_variable(tmp_path):
+    code = _wgsl(tmp_path, body="results[0] = 1.0 + (match 3 { 3 => 1.0, _ => 0.0 });")
+    assert "results[0] = (1.0 + match_value);" in code
+
+
+def test_generic_enumeration_without_a_structure_around_it(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "generic<T> enum Maybe { Just(T), Nothing } "
+        "fn f(a: uint) -> Maybe<uint> { if (a > 1u) { return Maybe::Just(a); } return Maybe::Nothing; }",
+        "match f(3u) { Maybe::Just(v) => { results[0] = float(v); }, Maybe::Nothing => {} }",
+    )
+    assert "struct Maybe_u32 { variant: i32, Just_0: u32, };" in code
+
+
+def test_builtin_option(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "fn find(a: int) -> Option<float> { if (a > 2) { return Some(1.5); } return None; }",
+        "Option<float> o = find(3); if (is_Some(o)) { results[1] = unwrap_Some(o); } "
+        "match o { Some(x) => { results[0] = x; }, None => { results[0] = 2.0; } }",
+    )
+    assert code.count("struct Option_f32 {") == 1
+    assert "let x: f32 = o.Some_0; results[0] = x; } else { results[0] = 2.0; }" in code
+
+
+def test_numeric_trait_methods_are_operators(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        "trait Numeric { fn mul(self, other: Self) -> Self; fn one() -> Self; } "
+        "generic<T: Numeric> struct Pair { T a; T b; } "
+        "generic<T: Numeric> fn swap(p: Pair<T>) -> Pair<T> { Pair { a: p.b.mul(T::one()), b: p.a } }",
+        "let p = swap(Pair { a: 1.0, b: 2.0 }); results[0] = p.a;",
+    )
+    assert "return Pair_f32((p.b * f32(1)), p.a);" in code
+
+
+def test_trait_declares_nothing(tmp_path):
+    code = _wgsl(
+        tmp_path,
+        body="results[0] = 1.0;",
+        declarations=DECLARATIONS + "    trait Numeric { fn zero() -> Self; }\n",
+    )
+    assert "Numeric" not in code
+
+
+PROGRAM = (
+    """
+    enum Item { Pair { from: uvec2, weights: float[2] }, Mix(vec2, Op), None_ }
+    trait Numeric { fn mul(self, other: Self) -> Self; fn one() -> Self; }
+    generic<T: Numeric> struct Two { T a; T b; }
+    generic<T: Numeric> fn swap(p: Two<T>) -> Two<T> { Two { a: p.b.mul(T::one()), b: p.a } }
+    generic<T> fn wrap(a: T, ok: bool) -> Result<T, int> { if (!ok) { return Result::Err(3); } Result::Ok(a) }
+    fn find(a: int) -> Option<float> { if (a > 2) { return Some(1.5); } return None; }
+    fn weigh(i: Item) -> f32 {
+        match i {
+            Item::Pair { from, weights } => float(from.x) + weights[1],
+            Item::Mix(v, Op::Mul) if v.x > 1.0 => v.y,
+            _ => 0.0
         }
     }
-}""",
-        backend,
+    """,
+    """
+    let s = Shape::Empty;
+    if (s == Shape::Empty) { results[0] = 1.0; }
+    let p = swap(Two { a: 1.0, b: 2.0 });
+    let v = swap(Two { a: vec2(1.0), b: vec2(2.0) });
+    results[1] = p.a + v.b.y;
+    match wrap(vec2(1.0), true) { Result::Ok(w) => { results[2] = w.y; }, Result::Err(e) => { results[2] = float(e); } }
+    let o = find(3);
+    let k = match o { Some(x) => x, None => 0.0 };
+    if (is_Some(o)) { results[3] = k + unwrap_Some(o); }
+    results[4] = weigh(Item::Mix(vec2(2.0), Op::Mul)) + weigh(Item::None_);
+    """,
+)
+
+
+def _compiled(tmp_path, target, suffix, commands):
+    path = tmp_path / "program.cgl"
+    path.write_text(
+        SHADER.format(declarations=DECLARATIONS, functions=PROGRAM[0], body=PROGRAM[1]),
+        encoding="utf-8",
     )
-    if not (
-        validators.available(LANGUAGES[backend]) and validators.command("spirv-as")
-    ):
-        pytest.skip("no compiler is installed")
-    text, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
-    text.write_text(execution.as_spirv(LANGUAGES[backend], code), encoding="utf-8")
-    run_tool(["spirv-as", "--target-env", "spv1.3", str(text), "-o", str(binary)])
-    assert run_compute(tmp_path, binary, [("f", [0.0])]) == [[2.0]]
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    output, module = tmp_path / f"program.{suffix}", tmp_path / "program.spv"
+    output.write_text(code, encoding="utf-8")
+    for command in commands:
+        if not shutil.which(command[0]):
+            break
+        checked = subprocess.run(
+            [str({"IN": output, "OUT": module}.get(word, word)) for word in command],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert checked.returncode == 0, checked.stdout + checked.stderr + code
+    return code
+
+
+def test_program_in_spirv(tmp_path):
+    code = _compiled(
+        tmp_path,
+        "vulkan",
+        "spvasm",
+        [["spirv-as", "IN", "-o", "OUT"], ["spirv-val", "OUT"]],
+    )
+    for name in ("Result_vec2_float_int", "Option_float", "Two_float"):
+        assert f'"{name}' in code
+
+
+def test_program_in_slang(tmp_path):
+    code = _compiled(
+        tmp_path,
+        "slang",
+        "slang",
+        [["slangc", "IN", "-target", "spirv", "-o", "OUT"]],
+    )
+    assert "struct Result_vec2_float_int" in code and "struct Option_float" in code
+    assert "if (s.variant == Shape_Empty)" in code
+    # A guard is part of the condition, and the last arm of a match with a value has none.
+    assert "i.Mix_0.x > 1.0" in code
+
+
+def test_program_in_wgsl(tmp_path):
+    code = _compiled(tmp_path, "wgsl", "wgsl", [["naga", "IN"]])
+    assert "struct Result_vec2_f32_i32 {" in code
+
+
+# The value of each item for ``k`` from 0 to 5.
+ENUMERATION_VALUES = [1.5, 6.0, 12.0, 14.0, 19.0, 110.0, 8.0]
+ENUMERATIONS = """shader Shapes {
+    enum Shape { Circle(float), Box { size: vec2, layers: int }, Empty }
+    enum Holder { Full(Shape), None }
+    struct Item { Shape shape; float weight; }
+    float area(Shape s) {
+        return match s {
+            Shape::Circle(r) if r > 3.0 => 100.0,
+            Shape::Circle(r) => r * r,
+            Shape::Box { size, layers } => size.x * size.y * float(layers),
+            Shape::Empty => 0.5
+        };
+    }
+    float inner(Holder h) {
+        return match h {
+            Holder::Full(Shape::Circle(x)) => x,
+            Holder::Full(Shape::Box { size, .. }) => size.y,
+            _ => 7.0
+        };
+    }
+    Shape pick(int k) {
+        if (k == 0) { return Shape::Empty; }
+        if (k < 3) { return Shape::Box { size: vec2(float(k), 2.0), layers: 3 }; }
+        return Shape::Circle(float(k - 1));
+    }
+    compute {
+        layout(local_size_x = 7) in;
+        RWStructuredBuffer<float> o @binding(0);
+        void main() {
+            int k = int(gl_GlobalInvocationID.x);
+            if (k == 6) {
+                o[k] = inner(Holder::Full(Shape::Circle(1.0))) + inner(Holder::None);
+                return;
+            }
+            Item item = {};
+            item.shape = pick(k);
+            if (item.shape == Shape::Empty) { item.weight = 1.0; }
+            match item.shape { Shape::Circle(_) => { item.weight += 10.0; } _ => { } }
+            o[k] = area(item.shape) + item.weight;
+        }
+    }
+}"""
 
 
 @pytest.mark.parametrize(
-    "body, reason",
-    [
-        ("bool b = k > 1 && (match k { 0 => true, _ => false });", "not always"),
-        ("s = k > 1 ? (match k { 0 => 1.0, _ => 2.0 }) : 0.0;", "branch of"),
-        ("int n = k++ + (match k { 0 => 1, _ => 2 });", "order of evaluation"),
-        ("do { k++; } while ((match k { 9 => 0, _ => 1 }) > 0);", "do-while"),
-        ("match k { n if bumps(n) => { s = 1.0; } _ => { s = 2.0; } }", "a guard that"),
-    ],
+    "backend, language", (("wgsl", "wgsl"), ("vulkan", "spirv"), ("slang", "slang"))
 )
-@pytest.mark.parametrize("backend", ("metal", "directx", "wgsl", "cuda"))
-def test_matches_that_would_run_at_another_time_are_refused(
-    tmp_path, backend, body, reason
-):
-    with pytest.raises(MatchLoweringError, match=reason) as refusal:
-        _translate(tmp_path, _source(body), backend)
-    assert refusal.value.code == f"project.translate.{backend}-match-unsupported"
+def test_values_of_enumerations_with_data(tmp_path, backend, language):
+    path = tmp_path / "shapes.cgl"
+    path.write_text(ENUMERATIONS, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    if not (validators.available(language) and validators.command("spirv-as")):
+        pytest.skip(f"no {language} compiler is installed")
+    text, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
+    text.write_text(execution.as_spirv(language, code), encoding="utf-8")
+    run_tool(["spirv-as", "--target-env", "spv1.3", str(text), "-o", str(binary)])
+    (results,) = run_compute(tmp_path, binary, [("f", [0.0] * 7)])
+    assert results == ENUMERATION_VALUES
 
 
-def test_wgsl_refuses_a_value_without_an_arm_for_every_case(tmp_path):
-    with pytest.raises(MatchLoweringError, match="an arm for every value"):
-        _translate(tmp_path, _source("s = match k { 0 => 1.0, 1 => 2.0 };"), "wgsl")
-
-
-@pytest.mark.parametrize("backend", ("wgsl", "opencl"))
-def test_an_enumeration_with_data_is_refused_by_its_own_reason(tmp_path, backend):
-    source = _source(
-        "Shape q = Shape::Circle(2.0); s = match q { Shape::Circle(r) => r, Shape::Square(w) => w * w };"
-    ).replace(
-        "struct P { int x; float y; }", "enum Shape { Circle(float), Square(float) }"
-    )
-    with pytest.raises(TranslationDiagnostic, match="enumeration.*'Shape'"):
-        _translate(tmp_path, source, backend)
+def test_opencl_enumerations_with_data(tmp_path):
+    path = tmp_path / "shapes.cgl"
+    path.write_text(ENUMERATIONS, encoding="utf-8")
+    code = crosstl.translate(str(path), backend="opencl", format_output=False)
+    assert "return (Shape){Shape_Empty, 0.0f, ((float2)(0.0f)), 0};" in code
+    assert "Item item = {0};" in code
+    if validators.available("opencl"):
+        verdict = validators.validate("opencl", code)
+        assert verdict.accepted, verdict.log

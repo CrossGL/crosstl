@@ -1,24 +1,23 @@
-"""``match`` where a target has none: match values inside expressions, and every match in WGSL and OpenCL C output.
+"""``match`` statements and enumerations that carry data, for targets without either.
 
-The generators write a match statement, and ``float x = match k { ... };``, as a ``switch`` or a chain of ``if``. A
-match elsewhere in an expression (``s = 1.0 + (match k { ... })``) reached the output as its Python text or, in CUDA
-output, as ``None``. It moves into a variable declared just before the statement::
+WGSL has integer constants and ``if``, and neither enumerations nor pattern matching. This pass runs before the other
+rules, on the targets in :data:`TARGETS`:
 
-    float match_value = match k { 0 => 1.0, _ => 2.0 };
-    s = 1.0 + match_value;
+- An enumeration with data becomes a structure of the variant's number and the data of every variant::
 
-A loop condition is evaluated on every turn, so ``while (c)`` becomes ``while (true) { if (!(c)) { break; } ... }``
-first. A match is refused where it would be evaluated too early or too often: on the right of ``&&`` or ``||``, in a
-branch of ``?:``, and beside a part of the expression that changes a variable.
+      enum Shape { Circle(float), Rect { w: float, h: float } }
+      struct Shape { int variant; float Circle_0; float Rect_w; float Rect_h; };
 
-WGSL and OpenCL C output refused every match. For them it becomes a chain of ``if``: an arm tests its literal,
-enumerator or structure members, a name in a pattern becomes a variable, and a guard is tested after the names of its
-arm are set. The same is done on every target for a match with a ``break`` of the loop around it, which left the
-generated ``switch`` instead, with names in its patterns, with boolean arms, or with a match at the end of an arm.
-A match value needs an arm for every value, which is a wildcard, a name, both booleans or every
-enumerator. Patterns of enumerations that carry data are refused.
+  and so does the enumeration inside a generic structure (``generic<T, E> struct Result { enum ... variant; }``),
+  which stays generic. ``Shape::Circle(r)`` constructs that structure with zero in the members of other variants, and
+  each variant's number is an ``int`` constant, ``Shape_Circle``.
+- A ``match`` becomes ``if``/``else``. The names a pattern binds are declared in the branch, a guard is tested after
+  them, and the last arm of a ``match`` whose arms cover every value has no condition. A ``match`` that is the value of
+  a declaration, an assignment or a ``return`` assigns or returns the value of the chosen arm.
 
-Rust output keeps every match, and Mojo output writes a match value anywhere in an expression itself.
+``Result::Ok(x)`` does not say what ``E`` is. The type comes from where the value goes: the function's result, the
+declared variable, the assigned member, the parameter or the data of another variant. A construction whose type
+arguments stay unknown is refused with :class:`MatchUnsupportedError`.
 """
 
 from __future__ import annotations
@@ -27,601 +26,1040 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import FreshNames, _names
-from .hub_types import arithmetic_result, iter_functions
-from .lane_reads import type_spelling
+from .hub_types import (
+    HubType,
+    TypeScope,
+    arithmetic_result,
+    iter_functions,
+    type_from_node,
+)
+from .match_values import guard_changes_variable
 from .rewrite import (
     child_slot_list,
-    clone,
     get_child,
     is_pure,
     pure_user_function_names,
-    replace_identifier,
     set_child,
 )
-from .scoped_walk import ScopedWalker
 
-__all__ = ["MatchLoweringError", "lower_match_statements"]
+__all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 
-_NATIVE = frozenset({"rust", "cgl", "crossgl"})
-_NO_MATCH = frozenset({"wgsl", "webgpu", "opencl"})
-# Every generator writes a match that is the initial value of a variable. These write more of them.
-_ASSIGN_MATCHES = frozenset({"vulkan", "spirv", "slang"})
-_RETURN_MATCHES = _ASSIGN_MATCHES | {"cuda", "hip"}
-_WRITES_ALL = frozenset({"mojo"})
-_BODIES = {
-    A.IfNode: ("then_branch", "else_branch"),
-    A.ForNode: ("body",),
-    A.ForInNode: ("body",),
-    A.WhileNode: ("body",),
-    A.DoWhileNode: ("body",),
-    A.LoopNode: ("body",),
-    A.MatchArmNode: ("body",),
-}
+TARGETS = frozenset({"opencl", "wgsl", "slang", "vulkan", "spirv"})
+# The targets whose generator makes the concrete structures and functions of generic ones.
+GENERIC_TARGETS = frozenset({"wgsl"})
+_OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
-class MatchLoweringError(TranslationDiagnostic):
-    """A ``match`` that cannot be written for the target with the same meaning."""
+class MatchUnsupportedError(TranslationDiagnostic):
+    """A ``match`` or an enumeration value this pass cannot lower."""
 
-    def __init__(self, target, reason):
-        self.missing_capabilities = (f"{target}.match",)
+    def __init__(self, target, reason, node=None):
+        self.source_location = getattr(node, "source_location", None)
+        self.missing_capabilities = ()
         super().__init__(
-            f"a match {reason}",
+            f"cannot lower {reason}",
             target=target,
             code=f"{CODE_PREFIX}{target}-match-unsupported",
         )
 
 
-class _LeftToGenerator(MatchLoweringError):
-    """A match over an enumeration with data or a generic value, which WGSL and OpenCL C output refuse themselves.
-
-    They may have a more basic reason to refuse the program, such as its stages.
-    """
+# Types ----------------------------------------------------------------------------------------------------------
 
 
-def type_node(value):
-    """The type node of an inferred scalar or vector type."""
-    if value.lanes > 1:
-        return A.VectorType(type_node(value.scalar), value.lanes)
-    return A.PrimitiveType(type_spelling(value))
+def _payload_type(node):
+    """The type of a variant's data, which the parser may keep as an identifier."""
+    name = getattr(node, "name", node)
+    if isinstance(node, (A.PrimitiveType, A.NamedType, A.IdentifierNode, str)):
+        if name == "str":
+            # A string has no value in a shader; only its variant can be told.
+            return A.PrimitiveType("int")
+        if not getattr(node, "generic_args", None):
+            value = type_from_node(str(name))
+            if value is not None and value.lanes == 1:
+                return A.PrimitiveType(str(name))
+    if isinstance(node, (A.IdentifierNode, str)):
+        return A.NamedType(str(name))
+    return copy.deepcopy(node)
 
 
-def _joined(left, right):
-    """The type that holds the values of two arms."""
-    return left if left == right else arithmetic_result(left, right)
-
-
-def _is_match(node):
-    return isinstance(node, A.MatchNode)
-
-
-def _contains_match(node):
-    if _is_match(node):
-        return True
-    return isinstance(node, A.ASTNode) and any(
-        _contains_match(get_child(node, *slot)) for slot in child_slot_list(node)
-    )
-
-
-def _arm_value(body):
-    """The statements of an arm of a match value, and the expression it ends in (``None`` when there is none)."""
-    statements = body.statements
-    if statements:
-        last = statements[-1]
-        if isinstance(last, A.ExpressionStatementNode) and last.is_tail_expression:
-            return statements[:-1], last.expression
-        if _is_match(last):
-            return statements[:-1], last
-    return statements, None
-
-
-def _enumerations(program):
-    return {
-        node.name: node
-        for node in getattr(program, "structs", None) or []
-        if isinstance(node, A.EnumNode)
-    }
-
-
-class _Matches(ScopedWalker):
-    def __init__(self, program, target):
-        super().__init__(program)
-        self.target = target
-        self.lowers_all = target in _NO_MATCH
-        self.names = FreshNames(program)
-        self.enums = _enumerations(program)
-        self.return_type = None
-        self.pure = pure_user_function_names(iter_functions(program))
-
-    def refuse(self, reason):
-        raise MatchLoweringError(self.target, reason)
-
-    def leave(self, reason):
-        raise _LeftToGenerator(self.target, reason)
-
-    def run(self, function, stage):
-        if isinstance(getattr(function, "body", None), A.BlockNode) and _contains_match(
-            function.body
-        ):
-            self.return_type = function.return_type
-            super().run(function, stage)
-
-    # The walk ------------------------------------------------------------------------------------------------
-    def _walk(self, node):
-        if not isinstance(node, A.ASTNode):
-            return
-        for field in _BODIES.get(type(node), ()):
-            body = getattr(node, field, None)
-            chained = field == "else_branch" and isinstance(body, A.IfNode)
-            if chained and _contains_match(body.condition):
-                chained = False
-            if body is not None and not chained and not isinstance(body, A.BlockNode):
-                set_child(node, field, None, A.BlockNode([body]))
-        if isinstance(node, (A.BlockNode, A.CaseNode)):
-            self.scope.push()
-            self.statements(node.statements or [])
-            self.scope.pop()
-        elif isinstance(node, A.VariableNode):
-            self.scope.declare(node.name, node.var_type)
-            if _is_match(node.initial_value):
-                self._walk(node.initial_value)
-        elif isinstance(node, A.MatchArmNode):
-            self.scope.push()
-            for name in _bound_names(node.pattern):
-                self.scope.declare(name, None)
-            self._walk(node.body)
-            self.scope.pop()
-        else:
-            scoped = isinstance(node, (A.ForNode, A.ForInNode))
-            if scoped:
-                self.scope.push()
-            if isinstance(node, A.ForInNode):
-                self.scope.declare(
-                    node.pattern, node.binding_type or A.PrimitiveType("int")
-                )
-            for slot in child_slot_list(node):
-                self._walk(get_child(node, *slot))
-            if scoped:
-                self.scope.pop()
-
-    def statements(self, items):
-        index = 0
-        while index < len(items):
-            replaced = self.rewritten(items[index])
-            if replaced is None:
-                self._walk(items[index])
-                index += 1
-            else:
-                items[index : index + 1] = replaced
-
-    def rewritten(self, statement):
-        """The statements that replace ``statement``, or ``None`` when it stays as it is."""
-        if isinstance(statement, A.VariableNode) and _is_match(statement.initial_value):
-            match = statement.initial_value
-            if _contains_match(match.expression):
-                return self.moved(match, "expression", statement)
-            if self.becomes_chain(match) and (
-                self.lowers_all or self.covers_all(match)
-            ):
-                return self.value_chain(statement)
-            return None
-        if _is_match(statement):
-            if _contains_match(statement.expression):
-                return self.moved(statement, "expression")
-            return self.chain(statement) if self.becomes_chain(statement) else None
-        if isinstance(statement, (A.WhileNode, A.ForNode)):
-            for field in ("init", "update"):
-                part = getattr(statement, field, None)
-                parts = part if isinstance(part, list) else [part]
-                if any(_contains_match(item) for item in parts):
-                    self.refuse(
-                        "in the header of a for loop is supported only in its condition"
-                    )
-            if self.has_match(statement.condition):
-                leave = A.IfNode(
-                    A.UnaryOpNode("!", statement.condition),
-                    A.BlockNode([A.BreakNode()]),
-                )
-                set_child(
-                    statement,
-                    "condition",
-                    None,
-                    A.LiteralNode(True, A.PrimitiveType("bool")),
-                )
-                body = statement.body
-                if not isinstance(body, A.BlockNode):
-                    body = A.BlockNode([body])
-                set_child(statement, "body", None, A.BlockNode([leave, body]))
-            return None
-        if isinstance(statement, A.DoWhileNode):
-            if _contains_match(statement.condition):
-                self.refuse("in the condition of a do-while loop has no translation")
-            return None
-        if isinstance(statement, A.VariableNode):
-            return self.moved(statement, "initial_value")
-        if isinstance(statement, A.ReturnNode):
-            if (
-                _is_match(statement.value)
-                and self.target in _RETURN_MATCHES
-                and not self.becomes_chain(statement.value)
-            ):
-                return None
-            return self.moved(statement, "value")
-        if isinstance(statement, A.IfNode):
-            return self.moved(statement, "condition")
-        if isinstance(statement, A.SwitchNode):
-            return self.moved(statement, "expression")
-        if isinstance(statement, A.ExpressionStatementNode):
-            inner = statement.expression
-            if isinstance(inner, A.AssignmentNode) and self.writes_assignment(inner):
-                return None
-            return self.moved(statement, "expression")
-        if isinstance(statement, A.AssignmentNode) and _contains_match(statement):
-            return self.rewritten(A.ExpressionStatementNode(statement))
-        return None
-
-    def becomes_chain(self, match):
-        """Whether ``match`` is written as a chain of ``if`` here instead of by the generator.
-
-        Generators other than those without a ``match`` take the ones they write wrongly: where a ``break`` would
-        leave their ``switch`` in place of the loop around it, where a name in a pattern needs a type, and where an
-        arm ends in another match.
-        """
-        if self.lowers_all:
-            return True
-        patterns = [arm.pattern for arm in match.arms]
-        if not all(self.is_tested(pattern) for pattern in patterns):
-            return False
-        return any(
-            _bound_names(arm.pattern)
-            or _leaves_loop(arm.body)
-            or _is_match(_arm_value(self.block(arm.body))[1])
-            or (
-                isinstance(arm.pattern, A.LiteralPatternNode)
-                and isinstance(arm.pattern.literal.value, bool)
-            )
-            for arm in match.arms
+def substitute_type(node, arguments):
+    """A copy of the type ``node`` with the type parameters in ``arguments`` replaced."""
+    if node is None or not arguments:
+        return node
+    if isinstance(node, (A.NamedType, A.PrimitiveType, A.GenericType)):
+        if not getattr(node, "generic_args", None):
+            return copy.deepcopy(arguments.get(node.name, node))
+        return A.NamedType(
+            node.name, [substitute_type(item, arguments) for item in node.generic_args]
         )
-
-    def has_match(self, expression):
-        """Whether ``expression`` has a match that has to move out of it."""
-        if self.target in _WRITES_ALL:
-            return isinstance(expression, A.ASTNode) and any(
-                _is_match(node) and self.becomes_chain(node)
-                for node in expression.walk()
-            )
-        return _contains_match(expression)
-
-    def is_tested(self, pattern):
-        """Whether :meth:`pattern` can write ``pattern``."""
-        if isinstance(pattern, A.ConstructorPatternNode):
-            return False
-        if isinstance(pattern, A.StructPatternNode):
-            return (
-                pattern.type_name in self.scope.structs
-                and pattern.type_name not in self.enums
-                and all(self.is_tested(p) for p in pattern.field_patterns.values())
-            )
-        if isinstance(pattern, A.IdentifierPatternNode) and "::" in pattern.name:
-            enum = self.enums.get(pattern.name.rpartition("::")[0])
-            return enum is not None and not any(v.fields for v in enum.variants)
-        return True
-
-    def writes_assignment(self, assignment):
-        return (
-            self.target in _ASSIGN_MATCHES
-            and assignment.operator == "="
-            and _is_match(assignment.value)
-            and not self.becomes_chain(assignment.value)
-            and not _contains_match(assignment.target)
-        )
-
-    # Match values --------------------------------------------------------------------------------------------
-    def moved(self, holder, field, statement=None):
-        """``statement`` after the declaration of a variable for the first match in its ``field``."""
-        statement = statement or holder
-        root = getattr(holder, field, None)
-        if not self.has_match(root):
-            return None
-        place = (holder, field, None)
-        beside = []
-        while not _is_match(get_child(*place)):
-            node = get_child(*place)
-            slots = [(node, *slot) for slot in child_slot_list(node)]
-            found = next(s for s in slots if _contains_match(get_child(*s)))
-            if isinstance(node, A.TernaryOpNode) and found[1] != "condition":
-                self.refuse(
-                    "in a branch of ?: is evaluated only when the branch is taken"
-                )
-            if (
-                isinstance(node, A.BinaryOpNode)
-                and node.operator in ("&&", "||")
-                and get_child(*found) is node.right
-            ):
-                self.refuse(f"on the right of {node.operator} is not always evaluated")
-            beside += [get_child(*slot) for slot in slots if slot != found]
-            place = found
-        if not all(is_pure(part) or _is_match(part) for part in beside):
-            self.refuse(
-                "beside a call or a change of a variable has no fixed order of evaluation"
-            )
-        match = get_child(*place)
-        name = self.names.fresh("match_value")
-        value_type = self.value_type(match, statement, root)
-        set_child(*place, A.IdentifierNode(name))
-        return [A.VariableNode(name, value_type, match), statement]
-
-    def value_type(self, match, statement=None, root=None):
-        """The type of a match value: that of its arms, or of what the statement gives it to."""
-        found, complete = None, True
-        for arm in match.arms:
-            before, value = _arm_value(self.block(arm.body))
-            self.scope.push()
-            for name in _bound_names(arm.pattern):
-                self.scope.declare(name, None)
-            for item in before:
-                if isinstance(item, A.VariableNode):
-                    self.scope.declare(item.name, item.var_type)
-            inferred = None
-            if isinstance(value, A.IdentifierNode) and self.scope.lookup(value.name):
-                declared = self.scope.lookup(value.name)
-                inferred = self.scope.infer(value)
-                if inferred is None:
-                    self.scope.pop()
-                    return declared
-            elif value is not None and not _is_match(value):
-                inferred = self.scope.infer(value)
-            self.scope.pop()
-            if inferred is None:
-                complete = False
-            else:
-                found = inferred if found is None else _joined(found, inferred)
-        given = None
-        if root is match and isinstance(statement, A.ReturnNode):
-            given = self.return_type
-        elif isinstance(root, A.AssignmentNode) and root.value is match:
-            given = self.scope.node_type(root.target)
-            if given is None and self.scope.infer(root.target) is not None:
-                given = type_node(self.scope.infer(root.target))
-        if given is not None:
-            return given
-        if found is None or not complete and found.kind != "f":
-            self.refuse(
-                "value has arms whose type is not known; declare a variable for it"
-            )
-        return type_node(found)
-
-    @staticmethod
-    def block(body):
-        return body if isinstance(body, A.BlockNode) else A.BlockNode([body])
-
-    # Chains of if --------------------------------------------------------------------------------------------
-    def value_chain(self, variable):
-        """``T x = match ...`` as the declaration of ``x`` and a chain whose arms set it."""
-        match = variable.initial_value
-        variable.initial_value = None
-        if variable.var_type is None or getattr(variable.var_type, "name", "") in (
-            "auto",
-            "void",
-        ):
-            variable.var_type = variable.vtype = self.value_type(match)
-        variable.qualifiers = [q for q in variable.qualifiers or [] if q != "const"]
-        variable.is_mutable = True
-        if not all(self.is_tested(arm.pattern) for arm in match.arms):
-            self.leave("on an enumeration that carries data has no translation")
-        if not self.covers_all(match):
-            self.refuse("value needs an arm for every value, such as a last arm '_'")
-        for arm in match.arms:
-            before, value = _arm_value(self.block(arm.body))
-            if value is None:
-                self.refuse("value has an arm that does not end in a value")
-            target = A.IdentifierNode(variable.name)
-            if any(
-                isinstance(item, A.VariableNode) and item.name == variable.name
-                for item in before
-            ):
-                self.refuse(
-                    f"value sets '{variable.name}', which one of its arms hides"
-                )
-            arm.body = A.BlockNode(
-                [
-                    *before,
-                    A.ExpressionStatementNode(A.AssignmentNode(target, value)),
-                ]
-            )
-        return [variable, *self.chain(match, complete=True)]
-
-    def covers_all(self, match):
-        """Whether an arm runs for every value, so that the last one needs no test."""
-        plain = [arm.pattern for arm in match.arms if arm.guard is None]
-        if any(self.is_open(pattern) for pattern in plain):
-            return True
-        literals = {
-            pattern.literal.value
-            for pattern in plain
-            if isinstance(pattern, A.LiteralPatternNode)
-            and isinstance(pattern.literal.value, bool)
-        }
-        if literals == {True, False}:
-            return match.arms[-1].guard is None
-        names = {
-            pattern.name
-            for pattern in plain
-            if isinstance(pattern, A.IdentifierPatternNode)
-        }
-        return match.arms[-1].guard is None and any(
-            {f"{enum.name}::{variant.name}" for variant in enum.variants} <= names
-            for enum in self.enums.values()
-            if enum.variants
-        )
-
-    def is_open(self, pattern):
-        """Whether ``pattern`` matches every value."""
-        if isinstance(pattern, A.WildcardPatternNode):
-            return True
-        if isinstance(pattern, A.IdentifierPatternNode):
-            return "::" not in pattern.name
-        return isinstance(pattern, A.StructPatternNode) and all(
-            self.is_open(part) for part in pattern.field_patterns.values()
-        )
-
-    def chain(self, match, complete=False):
-        subject, before = match.expression, []
-        # A function that a guard calls can change the variable that the match goes over.
-        held = any(
-            arm.guard and not is_pure(arm.guard, self.pure) for arm in match.arms
-        )
-        if not isinstance(subject, A.LiteralNode) and (
-            held or not isinstance(subject, A.IdentifierNode)
-        ):
-            declared = self.scope.node_type(subject)
-            if declared is None:
-                value = self.scope.infer(subject)
-                if value is None:
-                    self.leave("goes over a value whose type is not known")
-                declared = type_node(value)
-            name = self.names.fresh("match_subject")
-            before.append(A.VariableNode(name, declared, subject))
-            self.scope.declare(name, declared)
-            subject = A.IdentifierNode(name)
-        rest = self.arms(match.arms, subject, complete)
-        if before:
-            return [A.BlockNode([*before, *rest])]
-        return rest
-
-    def arms(self, arms, subject, complete):
-        """The statements that run the first of ``arms`` that matches ``subject``."""
-        if not arms:
-            return []
-        arm, others = arms[0], arms[1:]
-        tests, bindings = [], []
-        self.pattern(arm.pattern, subject, tests, bindings)
-        body = self.block(arm.body)
-        if arm.guard is not None:
-            guard = A.ExpressionStatementNode(arm.guard)
-            if self.changes_variable(arm.guard, {name for name, _ in bindings}):
-                self.refuse("has a guard that changes a variable")
-            for name, value in bindings:
-                replace_identifier(guard, name, value)
-            tests.append(guard.expression)
-        if bindings:
-            for index, (name, value) in enumerate(bindings):
-                if name in _names(value):
-                    # In C, ``int n = n;`` reads the variable it declares.
-                    self.names.hide(body, name)
-                    fresh = self.names.fresh(name)
-                    replace_identifier(body, name, A.IdentifierNode(fresh))
-                    name = fresh
-                bindings[index] = self.binding(name, value)
-            body = A.BlockNode([*bindings, body])
-        if complete and not others:
-            tests = []
-        rest = self.arms(others, subject, complete)
-        if not tests:
-            return [body]
-        later = None
-        if len(rest) == 1 and isinstance(rest[0], (A.IfNode, A.BlockNode)):
-            later = rest[0]
-        elif rest:
-            later = A.BlockNode(rest)
-        return [A.IfNode(_all(tests), body, later)]
-
-    def changes_variable(self, guard, bound):
-        """Whether ``guard`` assigns a variable, or gives a name of its pattern to a call that may write it."""
-        for node in guard.walk():
-            if isinstance(node, A.AssignmentNode):
-                return True
-            if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
-                return True
-            if isinstance(node, A.FunctionCallNode) and any(
-                _names(argument) & bound for argument in node.arguments or []
-            ):
-                if not is_pure(node, self.pure):
-                    return True
-        return False
-
-    def binding(self, name, value):
-        declared = self.scope.node_type(value)
-        if declared is None:
-            inferred = self.scope.infer(value)
-            if inferred is None:
-                self.refuse(f"binds '{name}' to a value whose type is not known")
-            declared = type_node(inferred)
-        return A.VariableNode(name, declared, value)
-
-    def pattern(self, pattern, subject, tests, bindings):
-        """Add the tests and the names of ``pattern`` on ``subject``."""
-        if isinstance(pattern, A.WildcardPatternNode):
-            return
-        if not self.is_tested(pattern):
-            self.leave("on an enumeration that carries data has no translation")
-        if isinstance(pattern, A.LiteralPatternNode):
-            literal = pattern.literal
-            if literal.value is True:
-                tests.append(clone(subject))
-            elif literal.value is False:
-                tests.append(A.UnaryOpNode("!", clone(subject)))
-            else:
-                tests.append(A.BinaryOpNode(clone(subject), "==", literal))
-            return
-        if isinstance(pattern, A.IdentifierPatternNode):
-            if pattern.name == "..":
-                return
-            if "::" not in pattern.name:
-                bindings.append((pattern.name, clone(subject)))
-                return
-            tests.append(
-                A.BinaryOpNode(clone(subject), "==", A.IdentifierNode(pattern.name))
-            )
-            return
-        for member, part in pattern.field_patterns.items():
-            place = A.MemberAccessNode(clone(subject), member)
-            self.pattern(part, place, tests, bindings)
-
-
-def _all(tests):
-    result = tests[0]
-    for test in tests[1:]:
-        result = A.BinaryOpNode(result, "&&", test)
+    result = copy.copy(node)
+    for field in ("element_type", "pointee_type", "referenced_type"):
+        if getattr(result, field, None) is not None:
+            setattr(result, field, substitute_type(getattr(result, field), arguments))
     return result
 
 
-def _leaves_loop(node):
-    """Whether a ``break`` under ``node`` leaves a loop that is around ``node``."""
-    if isinstance(node, A.BreakNode):
-        return True
-    loops = (A.ForNode, A.ForInNode, A.WhileNode, A.DoWhileNode, A.LoopNode)
-    if not isinstance(node, A.ASTNode) or isinstance(node, (*loops, A.SwitchNode)):
-        return False
-    return any(_leaves_loop(get_child(node, *slot)) for slot in child_slot_list(node))
+def bind_type(parameter, argument, names, found):
+    """Record in ``found`` the type parameters of ``names`` that make ``parameter`` the type ``argument``."""
+    if parameter is None or argument is None:
+        return
+    if isinstance(parameter, A.ReferenceType):
+        parameter = parameter.referenced_type
+    arguments = getattr(parameter, "generic_args", None) or []
+    name = getattr(parameter, "name", None)
+    if name in names and not arguments:
+        found.setdefault(name, argument)
+        return
+    if name is not None and name == getattr(argument, "name", None):
+        for inner, given in zip(
+            arguments, getattr(argument, "generic_args", None) or []
+        ):
+            bind_type(inner, given, names, found)
+    elif type(parameter) is type(argument):
+        for field in ("element_type", "pointee_type"):
+            bind_type(
+                getattr(parameter, field, None),
+                getattr(argument, field, None),
+                names,
+                found,
+            )
 
 
-def _bound_names(pattern):
-    if isinstance(pattern, A.IdentifierPatternNode):
-        return [] if "::" in pattern.name or pattern.name == ".." else [pattern.name]
-    parts = []
-    if isinstance(pattern, A.StructPatternNode):
-        parts = pattern.field_patterns.values()
-    elif isinstance(pattern, A.ConstructorPatternNode):
-        parts = pattern.arguments
-    return [name for part in parts for name in _bound_names(part)]
+def spelling(node):
+    """The CrossGL spelling of the type ``node``."""
+    if isinstance(node, A.VectorType):
+        return f"vec{node.size}<{spelling(node.element_type)}>"
+    if isinstance(node, A.ArrayType):
+        size = getattr(node.size, "value", node.size)
+        return f"{spelling(node.element_type)}[{'' if size is None else size}]"
+    arguments = getattr(node, "generic_args", None)
+    if arguments:
+        return f"{node.name}<{', '.join(map(spelling, arguments))}>"
+    return str(getattr(node, "name", node))
+
+
+def _type_of_value(value: HubType | None):
+    if value is None:
+        return None
+    if value.kind == "b":
+        scalar = "bool"
+    else:
+        prefix = {"i": "int", "u": "uint", "f": "float"}[value.kind]
+        wide = {16: {"f": "half"}.get(value.kind, f"{prefix}16_t"), 32: prefix}
+        scalar = wide.get(value.bits, "double" if value.kind == "f" else None)
+    if scalar is None:
+        return None
+    element = A.PrimitiveType(scalar)
+    return element if value.lanes == 1 else A.VectorType(element, value.lanes)
+
+
+# Enumerations ---------------------------------------------------------------------------------------------------
+
+
+class _Variant:
+    def __init__(self, enum, index, node):
+        self.enum, self.index, self.name = enum, index, node.name
+        self.fields = []
+        self.strings = set()
+        for position, item in enumerate(
+            getattr(node, "fields", None) or getattr(node, "data", None) or []
+        ):
+            named = isinstance(item, (tuple, list))
+            source, declared = item if named else (str(position), item)
+            if getattr(declared, "name", declared) == "str":
+                self.strings.add(f"{node.name}_{source}")
+            self.fields.append(
+                (source, f"{node.name}_{source}", _payload_type(declared))
+            )
+        value = getattr(node, "value", None)
+        self.number = value if value is not None else index
+
+
+class _Enum:
+    """An enumeration that becomes a structure; ``parameters`` are the type parameters of the one around it."""
+
+    def __init__(self, name, node, parameters):
+        self.name, self.parameters = name, parameters
+        self.variants = {
+            variant.name: _Variant(self, index, variant)
+            for index, variant in enumerate(node.variants or [])
+        }
+        self.fields = [
+            field for variant in self.variants.values() for field in variant.fields
+        ]
+
+    def structure(self, source):
+        members = [A.StructMemberNode("variant", A.PrimitiveType("int"))]
+        members += [
+            A.StructMemberNode(member, copy.deepcopy(declared))
+            for _name, member, declared in self.fields
+        ]
+        result = A.StructNode(
+            self.name, members, generic_params=getattr(source, "generic_params", None)
+        )
+        result.source_location = getattr(source, "source_location", None)
+        return result
+
+    def constants(self):
+        integer = A.PrimitiveType("int")
+        for variant in self.variants.values():
+            number = variant.number
+            if isinstance(number, int):
+                number = A.LiteralNode(number, integer)
+            yield A.ConstantNode(f"{self.name}_{variant.name}", integer, number)
+
+
+def _has_data(node):
+    return any(
+        getattr(variant, "fields", None) or getattr(variant, "data", None)
+        for variant in node.variants or []
+    )
+
+
+def _data_enum(node):
+    """The enumeration ``node`` stands for when it needs a structure, else None."""
+    parameters = [item.name for item in getattr(node, "generic_params", None) or []]
+    if isinstance(node, A.EnumNode):
+        return _Enum(node.name, node, parameters) if _has_data(node) else None
+    if not isinstance(node, A.StructNode):
+        return None
+    members = list(node.members or [])
+    inner = [member for member in members if isinstance(member, A.EnumNode)]
+    if len(inner) != 1 or len(members) != 2:
+        return None
+    other = members[1 - members.index(inner[0])]
+    if getattr(getattr(other, "member_type", None), "name", None) != inner[0].name:
+        return None
+    return _Enum(node.name, inner[0], parameters)
+
+
+# Lowering -------------------------------------------------------------------------------------------------------
+
+
+class _Return:
+    """The value of a ``match`` is the function's result."""
+
+    def __init__(self, declared):
+        self.declared = declared
+
+    def store(self, value):
+        return A.ReturnNode(value)
+
+
+class _Assign:
+    """The value of a ``match`` is assigned to ``target``."""
+
+    def __init__(self, target, declared):
+        self.target, self.declared = target, declared
+
+    def store(self, value):
+        return A.AssignmentNode(copy.deepcopy(self.target), value)
+
+
+class Lowering:
+    def __init__(self, program, target, declared, enums, plain):
+        self.program, self.target = program, target
+        self.enums, self.plain = enums, plain
+        self.structs = {
+            item.name: item
+            for structs in declared
+            for item in structs
+            if isinstance(item, A.StructNode)
+        }
+        self.functions = {}
+        for function in iter_functions(program):
+            self.functions.setdefault(function.name, []).append(function)
+        self.pure = pure_user_function_names(iter_functions(program))
+        self.scope = TypeScope(program)
+        for item in program.constants or []:
+            self.scope.declare(item.name, item.const_type)
+        self.declare_module(program.global_variables, program.cbuffers)
+        self.result = None
+        self.parameters = frozenset()
+        self.count = 0
+        # The type of each constructed value, by the identity of its node, which is kept.
+        self.built = {}
+
+    def declare_module(self, variables, cbuffers):
+        for item in variables or []:
+            if getattr(item, "name", None) is not None:
+                self.scope.declare(item.name, item.var_type)
+                self.scope.declare_block_members(item)
+        for cbuffer in cbuffers or []:
+            self.scope.declare_cbuffer(cbuffer)
+
+    def run_program(self):
+        for function in self.program.functions or []:
+            self.run(function)
+        for stage in (self.program.stages or {}).values():
+            self.scope.push()
+            self.declare_module(
+                getattr(stage, "local_variables", None),
+                getattr(stage, "local_cbuffers", None),
+            )
+            for function in getattr(stage, "local_functions", None) or []:
+                self.run(function)
+            if getattr(stage, "entry_point", None) is not None:
+                self.run(stage.entry_point)
+            self.scope.pop()
+
+    def refuse(self, reason, node=None):
+        raise MatchUnsupportedError(self.target, reason, node)
+
+    def temporary(self, role):
+        name = f"_crosstl_match_{role}_{self.count}"
+        self.count += 1
+        return name
+
+    def run(self, function):
+        if getattr(function, "body", None) is None:
+            return
+        self.scope.push()
+        for parameter in function.parameters or []:
+            self.scope.declare(parameter.name, parameter.param_type)
+        self.result = function.return_type
+        self.parameters = {
+            item.name for item in getattr(function, "generic_params", None) or []
+        }
+        sink = None
+        if getattr(self.result, "name", self.result) not in (None, "void"):
+            sink = _Return(self.result)
+        body = function.body
+        if isinstance(body, list):
+            function.body = self.statements(body, sink)
+        else:
+            self.statement(body, sink)
+        self.scope.pop()
+
+    # Types of expressions
+
+    def type_of(self, expr):
+        if isinstance(expr, A.IdentifierNode) and "::" in expr.name:
+            enum_name = expr.name.rsplit("::", 1)[0]
+            enum = self.enums.get(enum_name)
+            known = enum_name in self.plain or (
+                enum is not None and not enum.parameters
+            )
+            return A.NamedType(enum_name) if known else None
+        if isinstance(expr, A.MemberAccessNode):
+            declared = self.member_type(self.type_of(expr.object_expr), expr.member)
+            if declared is not None:
+                return declared
+        elif isinstance(expr, A.ConstructorNode):
+            declared = expr.constructor_type
+            if "::" not in str(getattr(declared, "name", "")):
+                return declared
+            return self.type_of(A.IdentifierNode(declared.name))
+        elif isinstance(expr, A.FunctionCallNode):
+            if id(expr) in self.built:
+                return self.built[id(expr)][1]
+            name = str(getattr(expr.function, "name", ""))
+            if "::" in name:
+                return self.type_of(A.IdentifierNode(name))
+            if name in self.structs:
+                return A.NamedType(name)
+            declared = self.call_type(name, expr.arguments)
+            if declared is not None:
+                return declared
+        elif isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode)):
+            declared = self.scope.node_type(expr)
+            if declared is not None:
+                return declared
+        elif isinstance(expr, A.BinaryOpNode) and expr.operator in ("+", "-", "*", "/"):
+            # Arithmetic on members of a generic structure, or on values of a type parameter's type.
+            operands = [self.type_of(expr.left), self.type_of(expr.right)]
+            for declared in operands:
+                if getattr(declared, "name", None) in self.parameters:
+                    return declared
+            inferred = self.scope.infer(expr) or arithmetic_result(
+                *map(type_from_node, operands)
+            )
+            return _type_of_value(inferred)
+        return _type_of_value(self.scope.infer(expr))
+
+    def callee(self, name, arguments):
+        base = name.split("<", 1)[0]
+        found = [
+            function
+            for function in self.functions.get(base, [])
+            if len(function.parameters or []) == len(arguments)
+        ]
+        return found[0] if len(found) == 1 else None
+
+    def call_type(self, name, arguments):
+        function = self.callee(name, arguments)
+        if function is None:
+            return None
+        names = [item.name for item in getattr(function, "generic_params", None) or []]
+        bound = {}
+        for parameter, argument in zip(function.parameters, arguments):
+            if names:
+                bind_type(parameter.param_type, self.type_of(argument), names, bound)
+        if name.endswith(">") and "," not in name and len(names) == 1:
+            bound = {names[0]: _payload_type(name[name.index("<") + 1 : -1])}
+        return substitute_type(function.return_type, bound)
+
+    def member_type(self, declared, member):
+        if isinstance(declared, A.ReferenceType):
+            declared = declared.referenced_type
+        struct = self.structs.get(getattr(declared, "name", None))
+        if struct is None:
+            return None
+        names = [item.name for item in getattr(struct, "generic_params", None) or []]
+        bound = dict(zip(names, getattr(declared, "generic_args", None) or []))
+        for item in struct.members or []:
+            if getattr(item, "name", None) == member:
+                return substitute_type(getattr(item, "member_type", None), bound)
+        return None
+
+    # Values
+
+    def variant(self, path):
+        enum_name, _, name = str(path).rpartition("::")
+        enum = self.enums.get(enum_name)
+        return None if enum is None else enum.variants.get(name)
+
+    def value(self, expr, expected=None):
+        """``expr`` with the enumeration values in it constructed; ``expected`` is the type it is used as."""
+        if expr is None or not isinstance(expr, A.ASTNode):
+            return expr
+        if isinstance(expr, A.MatchNode):
+            self.refuse("a match inside a larger expression", expr)
+        if isinstance(expr, A.IdentifierNode):
+            variant = self.variant(expr.name)
+            return (
+                expr if variant is None else self.construct(variant, [], expected, expr)
+            )
+        if isinstance(expr, A.FunctionCallNode):
+            name = str(getattr(expr.function, "name", ""))
+            variant = self.variant(name)
+            if variant is not None:
+                return self.construct(variant, expr.arguments, expected, expr)
+            if (
+                name in _OPTION_READS
+                and "Option" in self.enums
+                and len(expr.arguments) == 1
+            ):
+                return self.option_read(name, self.value(expr.arguments[0]))
+            function = self.callee(name, expr.arguments)
+            declared = [None] * len(expr.arguments)
+            if function is not None:
+                names = [
+                    item.name
+                    for item in getattr(function, "generic_params", None) or []
+                ]
+                declared = [item.param_type for item in function.parameters]
+                if names:
+                    declared = [None] * len(declared)
+            elif name in self.structs:
+                declared = [
+                    self.member_type(A.NamedType(name), member.name)
+                    for member in self.structs[name].members
+                ]
+                declared += [None] * len(expr.arguments)
+            for index, argument in enumerate(expr.arguments):
+                expr.arguments[index] = self.value(argument, declared[index])
+            expr.args = expr.arguments
+            return expr
+        if isinstance(expr, A.ConstructorNode):
+            return self.constructor(expr, expected)
+        if isinstance(expr, A.BinaryOpNode) and expr.operator in ("==", "!="):
+            for unit, other in ((expr.left, expr.right), (expr.right, expr.left)):
+                variant = self.variant(getattr(unit, "name", ""))
+                if variant is not None:
+                    tag = A.MemberAccessNode(self.value(other), "variant")
+                    return A.BinaryOpNode(tag, expr.operator, self.number(variant))
+        if isinstance(expr, A.AssignmentNode):
+            set_child(expr, "target", None, self.value(expr.target))
+            wanted = self.type_of(expr.target)
+            set_child(expr, "value", None, self.value(expr.value, wanted))
+            return expr
+        for field, key in child_slot_list(expr):
+            child = get_child(expr, field, key)
+            branch = isinstance(expr, A.TernaryOpNode) and field != "condition"
+            replacement = self.value(child, expected if branch else None)
+            if replacement is not child:
+                set_child(expr, field, key, replacement)
+        return expr
+
+    def option_read(self, name, option):
+        """``is_Some(o)``, ``is_None(o)`` or ``unwrap_Some(o)`` of the built-in ``Option``."""
+        if name == "unwrap_Some":
+            return A.MemberAccessNode(option, "Some_0")
+        variant = self.variant("Option::" + name[len("is_") :])
+        return A.BinaryOpNode(
+            A.MemberAccessNode(option, "variant"), "==", self.number(variant)
+        )
+
+    def constructor(self, expr, expected):
+        declared = expr.constructor_type
+        named = getattr(expr, "named_arguments", None) or {}
+        variant = self.variant(getattr(declared, "name", ""))
+        if variant is not None:
+            if not named:
+                return self.construct(variant, expr.arguments, expected, expr)
+            by_name = {**named}
+            sources = [source for source, _member, _type in variant.fields]
+            if set(by_name) != set(sources):
+                self.refuse(
+                    f"'{declared.name}' without exactly its members "
+                    f"{', '.join(sources) or '(none)'}",
+                    expr,
+                )
+            return self.construct(
+                variant, [by_name[source] for source in sources], expected, expr
+            )
+        name = getattr(declared, "name", None)
+        generic = getattr(self.structs.get(name), "generic_params", None)
+        if generic and not getattr(declared, "generic_args", None):
+            declared = expr.constructor_type = (
+                self.instance(name, [item.name for item in generic], named, expected)
+                or declared
+            )
+        for key, value in named.items():
+            named[key] = self.value(value, self.member_type(declared, key))
+        members = getattr(self.structs.get(name), "members", None) or []
+        for index, value in enumerate(expr.arguments or []):
+            wanted = None
+            if index < len(members):
+                wanted = self.member_type(declared, members[index].name)
+            expr.arguments[index] = self.value(value, wanted)
+        return expr
+
+    def instance(self, name, parameters, named, expected):
+        """The type of the generic structure ``name`` with the members ``named``, or None when it is not certain."""
+        if getattr(expected, "name", None) == name and expected.generic_args:
+            return copy.deepcopy(expected)
+        bound = {}
+        for member in self.structs[name].members:
+            if member.name in named:
+                bind_type(
+                    member.member_type,
+                    self.type_of(named[member.name]),
+                    parameters,
+                    bound,
+                )
+        if set(bound) != set(parameters):
+            return None
+        return A.NamedType(name, [copy.deepcopy(bound[item]) for item in parameters])
+
+    def zero(self, declared):
+        """The value of the members that belong to other variants."""
+        return A.ConstructorNode(declared, [])
+
+    def number(self, variant):
+        return A.IdentifierNode(f"{variant.enum.name}_{variant.name}")
+
+    def construct(self, variant, arguments, expected, node):
+        enum = variant.enum
+        if len(arguments) != len(variant.fields):
+            self.refuse(
+                f"'{enum.name}::{variant.name}' with {len(arguments)} values; it "
+                f"carries {len(variant.fields)}",
+                node,
+            )
+        if variant.strings:
+            self.refuse(f"'{enum.name}::{variant.name}', which carries a string", node)
+        bound = {}
+        if getattr(expected, "name", None) == enum.name:
+            bound = dict(zip(enum.parameters, expected.generic_args or []))
+        for (_name, _member, declared), argument in zip(variant.fields, arguments):
+            if len(bound) < len(enum.parameters):
+                bind_type(declared, self.type_of(argument), enum.parameters, bound)
+        missing = [name for name in enum.parameters if name not in bound]
+        if missing:
+            self.refuse(
+                f"'{enum.name}::{variant.name}' where the type "
+                f"argument{'s' if len(missing) > 1 else ''} {', '.join(missing)} cannot be told from its use",
+                node,
+            )
+        given = {
+            member: self.value(argument, substitute_type(declared, bound))
+            for (_name, member, declared), argument in zip(variant.fields, arguments)
+        }
+        values = [self.number(variant)]
+        for _name, member, declared in enum.fields:
+            if member in given:
+                values.append(given[member])
+            else:
+                values.append(
+                    self.zero(substitute_type(copy.deepcopy(declared), bound))
+                )
+        built = A.NamedType(enum.name, [bound[item] for item in enum.parameters])
+        result = A.ConstructorNode(copy.deepcopy(built), values)
+        self.built[id(result)] = result, built
+        result.source_location = getattr(node, "source_location", None)
+        return result
+
+    # Statements
+
+    def statements(self, items, sink):
+        lowered = []
+        for index, item in enumerate(items):
+            last = index == len(items) - 1
+            lowered.extend(self.statement(item, sink if last else None))
+        return lowered
+
+    def block(self, body, sink):
+        """``body``, a statement or a block, as a block."""
+        self.scope.push()
+        items = body.statements if isinstance(body, A.BlockNode) else [body]
+        result = A.BlockNode(self.statements(list(items), sink))
+        self.scope.pop()
+        return result
+
+    def statement(self, node, sink):
+        """The statements that replace ``node``. ``sink`` takes the value of a final expression."""
+        if isinstance(node, A.BlockNode):
+            self.scope.push()
+            node.statements = self.statements(list(node.statements or []), sink)
+            self.scope.pop()
+            return [node]
+        if isinstance(node, A.MatchNode):
+            return self.match(node, sink)
+        if isinstance(node, A.ExpressionStatementNode):
+            if isinstance(node.expression, A.MatchNode):
+                return self.match(node.expression, sink)
+            if isinstance(node.expression, A.AssignmentNode):
+                return self.assignment(node, node.expression)
+            if sink is not None and getattr(node, "is_tail_expression", False):
+                return [sink.store(self.value(node.expression, sink.declared))]
+            node.expression = self.value(node.expression)
+            return [node]
+        if isinstance(node, A.AssignmentNode):
+            return self.assignment(node, node)
+        if isinstance(node, A.VariableNode):
+            return self.declaration(node)
+        if isinstance(node, A.ReturnNode):
+            if isinstance(node.value, A.MatchNode):
+                return self.match(node.value, _Return(self.result))
+            node.value = self.value(node.value, self.result)
+            return [node]
+        if isinstance(node, A.IfNode):
+            set_child(node, "condition", None, self.value(node.condition))
+            node.if_condition = node.condition
+            for field, alias in (
+                ("then_branch", "if_body"),
+                ("else_branch", "else_body"),
+            ):
+                branch = getattr(node, field, None)
+                if branch is not None:
+                    lowered = self.statement(branch, sink)
+                    lowered = lowered[0] if len(lowered) == 1 else A.BlockNode(lowered)
+                    setattr(node, field, lowered)
+                    setattr(node, alias, lowered)
+            return [node]
+        return [self.other(node)]
+
+    def other(self, node):
+        """A loop, ``switch`` or another statement: its expressions and bodies in place."""
+        self.scope.push()
+        for field, key in child_slot_list(node):
+            child = get_child(node, field, key)
+            if isinstance(child, A.VariableNode):
+                lowered = self.declaration(child)
+                if len(lowered) != 1:
+                    self.refuse("a match in the head of a loop", child)
+                replacement = lowered[0]
+            elif isinstance(child, (A.StatementNode, A.BlockNode)):
+                lowered = self.statement(child, None)
+                replacement = lowered[0] if len(lowered) == 1 else A.BlockNode(lowered)
+            elif isinstance(child, (A.CaseNode, list)) or isinstance(node, A.CaseNode):
+                replacement = (
+                    self.other(child) if isinstance(child, A.ASTNode) else child
+                )
+            else:
+                replacement = self.value(child)
+            if replacement is not child:
+                set_child(node, field, key, replacement)
+        self.scope.pop()
+        return node
+
+    def assignment(self, statement, node):
+        if not isinstance(node.value, A.MatchNode):
+            self.value(node)
+            return [statement]
+        if node.operator != "=":
+            self.refuse(f"a match as the value of '{node.operator}'", node)
+        target = self.value(node.target)
+        return self.match(node.value, _Assign(target, self.type_of(target)))
+
+    def declaration(self, node):
+        value = node.initial_value
+        if not isinstance(value, A.MatchNode):
+            if value is not None:
+                declared = (
+                    node.var_type if node.var_type is not None else self.type_of(value)
+                )
+                node.initial_value = self.value(value, declared)
+                if node.var_type is None:
+                    # The value may name its type arguments only now.
+                    declared = self.type_of(node.initial_value) or declared
+                self.scope.declare(node.name, declared)
+            else:
+                self.scope.declare(node.name, node.var_type)
+            return [node]
+        declared = (
+            node.var_type if node.var_type is not None else self.match_type(value)
+        )
+        if declared is None:
+            self.refuse(
+                f"the match that initializes '{node.name}': its type is unknown", node
+            )
+        # The arms may read an outer variable of this name.
+        reads = any(getattr(item, "name", None) == node.name for item in value.walk())
+        name = self.temporary("value") if reads else node.name
+        holder = copy.copy(node)
+        holder.name, holder.initial_value, holder.is_mutable = name, None, True
+        holder.var_type = holder.vtype = copy.deepcopy(declared)
+        lowered = [
+            holder,
+            *self.match(value, _Assign(A.IdentifierNode(name), declared)),
+        ]
+        if reads:
+            node.initial_value = A.IdentifierNode(name)
+            node.var_type = node.vtype = copy.deepcopy(declared)
+            lowered.append(node)
+        self.scope.declare(node.name, declared)
+        return lowered
+
+    def match_type(self, node):
+        """The type of the first arm whose value has a known one."""
+        subject = self.type_of(node.expression)
+        for arm in node.arms or []:
+            self.scope.push()
+            for name, _path, declared in self.pattern(
+                arm.pattern, A.IdentifierNode("_"), subject
+            )[1]:
+                self.scope.declare(name, declared)
+            items = getattr(arm.body, "statements", None) or [arm.body]
+            for item in items[:-1]:
+                if isinstance(item, A.VariableNode):
+                    known = item.var_type
+                    if known is None and item.initial_value is not None:
+                        known = self.type_of(item.initial_value)
+                    self.scope.declare(item.name, known)
+            tail = items[-1]
+            found = None
+            if isinstance(tail, A.MatchNode):
+                found = self.match_type(tail)
+            elif isinstance(tail, A.ExpressionStatementNode):
+                found = self.type_of(tail.expression)
+            self.scope.pop()
+            if found is not None:
+                return found
+        return None
+
+    # Patterns
+
+    def match(self, node, sink):
+        subject_type = self.type_of(node.expression)
+        subject = self.value(node.expression)
+        before = []
+        place = subject
+        while isinstance(place, A.MemberAccessNode):
+            place = place.object_expr
+        # A pattern may bind the name of the subject.
+        bound = {
+            item.name
+            for arm in node.arms or []
+            for item in arm.pattern.walk()
+            if isinstance(item, A.IdentifierPatternNode)
+        }
+        # A function that a guard calls can change the variable that the match goes over.
+        held = any(
+            arm.guard and not is_pure(arm.guard, self.pure) for arm in node.arms or []
+        )
+        if held or not isinstance(place, A.IdentifierNode) or place.name in bound:
+            name = self.temporary("subject")
+            before.append(A.VariableNode(name, copy.deepcopy(subject_type), subject))
+            subject = A.IdentifierNode(name)
+            self.scope.declare(name, subject_type)
+        lowered = self.arms(list(node.arms or []), subject, subject_type, sink)
+        if before:
+            return [A.BlockNode([*before, *lowered])]
+        return lowered
+
+    def arms(self, arms, subject, subject_type, sink, covered=frozenset()):
+        if not arms:
+            return []
+        arm, rest = arms[0], arms[1:]
+        condition, bindings = self.pattern(arm.pattern, subject, subject_type)
+        if arm.guard is None:
+            path = self.whole_variant(arm.pattern)
+            covered = covered if path is None else covered | {path}
+            if self.is_everything(covered, subject_type):
+                # Every other value was taken by the arms before.
+                condition = None
+            elif sink is not None and not rest:
+                if isinstance(arm.pattern, A.LiteralPatternNode):
+                    self.refuse(
+                        "a match value without an arm for every value, such as a last arm '_'",
+                        arm.pattern,
+                    )
+                # A match with a value has one for every value of its subject.
+                condition = None
+        self.scope.push()
+        body = [
+            A.VariableNode(
+                name,
+                copy.deepcopy(declared),
+                path,
+                is_mutable=self.is_written(arm.body, name),
+            )
+            for name, path, declared in bindings
+        ]
+        for name, _path, declared in bindings:
+            self.scope.declare(name, declared)
+        if arm.guard is not None:
+            if guard_changes_variable(
+                arm.guard, {name for name, _path, _type in bindings}, self.pure
+            ):
+                self.refuse("a guard that changes a variable", arm.guard)
+            # The guard decides whether the next arm is tried, so it is part of the condition and reads the members
+            # themselves: the names are only declared in the branch.
+            guard = _replace_names(
+                self.value(arm.guard), {name: path for name, path, _type in bindings}
+            )
+            condition = _both(condition, guard)
+        body += self.block(arm.body, sink).statements
+        self.scope.pop()
+        if condition is None:
+            return [A.BlockNode(body)] if bindings or len(body) != 1 else body
+        others = self.arms(rest, subject, subject_type, sink, covered)
+        return [_choice(condition, A.BlockNode(body), others)]
+
+    @staticmethod
+    def is_written(body, name):
+        def root(target):
+            while not isinstance(target, A.IdentifierNode):
+                target = next(
+                    (
+                        getattr(target, field)
+                        for field in ("object_expr", "array_expr", "vector_expr")
+                        if getattr(target, field, None) is not None
+                    ),
+                    None,
+                )
+                if target is None:
+                    return None
+            return target.name
+
+        return any(
+            (isinstance(node, A.AssignmentNode) and root(node.target) == name)
+            or (
+                isinstance(node, A.UnaryOpNode)
+                and node.operator in ("++", "--")
+                and root(node.operand) == name
+            )
+            for node in body.walk()
+        )
+
+    @staticmethod
+    def whole_variant(pattern):
+        """What ``pattern`` matches in full: a variant's path, a ``bool`` or None."""
+        if isinstance(pattern, A.LiteralPatternNode):
+            value = pattern.literal.value
+            return str(value) if isinstance(value, bool) else None
+        if isinstance(pattern, A.IdentifierPatternNode):
+            return pattern.name if "::" in pattern.name else None
+        if isinstance(pattern, A.ConstructorPatternNode):
+            parts = pattern.arguments or []
+        elif isinstance(pattern, A.StructPatternNode):
+            parts = list((pattern.field_patterns or {}).values())
+        else:
+            return None
+        free = all(
+            isinstance(part, A.WildcardPatternNode)
+            or (isinstance(part, A.IdentifierPatternNode) and "::" not in part.name)
+            for part in parts
+        )
+        return pattern.type_name if free and "::" in pattern.type_name else None
+
+    def is_everything(self, whole, subject_type):
+        if {"True", "False"} <= whole:
+            return True
+        name = getattr(subject_type, "name", None)
+        enum = self.enums.get(name)
+        variants = enum.variants if enum is not None else self.plain.get(name)
+        return bool(variants) and {f"{name}::{item}" for item in variants} <= whole
+
+    def pattern(self, pattern, path, declared):
+        """``(condition or None, [(name, path, type)])`` of ``pattern`` on the value at ``path``."""
+        if isinstance(pattern, A.WildcardPatternNode):
+            return None, []
+        if isinstance(pattern, A.LiteralPatternNode):
+            literal = copy.deepcopy(pattern.literal)
+            return A.BinaryOpNode(copy.deepcopy(path), "==", literal), []
+        if isinstance(pattern, A.IdentifierPatternNode):
+            if "::" in pattern.name:
+                return self.tag(pattern.name, path, pattern), []
+            return None, [(pattern.name, copy.deepcopy(path), declared)]
+        if isinstance(pattern, A.ConstructorPatternNode):
+            variant = self.variant(pattern.type_name)
+            if variant is None or len(pattern.arguments) != len(variant.fields):
+                self.refuse(f"the pattern '{pattern.type_name}(...)'", pattern)
+            parts = [
+                (member, item)
+                for (_name, member, _type), item in zip(
+                    variant.fields, pattern.arguments
+                )
+            ]
+        elif isinstance(pattern, A.StructPatternNode):
+            variant = self.variant(pattern.type_name)
+            members = {}
+            if variant is not None:
+                members = {name: member for name, member, _type in variant.fields}
+            elif pattern.type_name in self.structs:
+                members = {
+                    item.name: item.name
+                    for item in self.structs[pattern.type_name].members
+                }
+            parts = []
+            for name, item in (pattern.field_patterns or {}).items():
+                if name not in members:
+                    self.refuse(
+                        f"the pattern '{pattern.type_name} {{ {name} }}'; the type has "
+                        "no such member",
+                        pattern,
+                    )
+                parts.append((members[name], item))
+        else:
+            self.refuse("a pattern of this form", pattern)
+        condition = None
+        if variant is not None:
+            condition = self.tag(pattern.type_name, path, pattern)
+        bindings = []
+        for member, item in parts:
+            tested, bound = self.pattern(
+                item,
+                A.MemberAccessNode(copy.deepcopy(path), member),
+                self.member_type(declared, member),
+            )
+            condition = _both(condition, tested)
+            bindings += bound
+        return condition, bindings
+
+    def tag(self, name, path, node):
+        variant = self.variant(name)
+        if variant is not None:
+            tag = A.MemberAccessNode(copy.deepcopy(path), "variant")
+            return A.BinaryOpNode(tag, "==", self.number(variant))
+        enum_name, _, plain = name.rpartition("::")
+        if plain not in self.plain.get(enum_name, ()):
+            self.refuse(f"the pattern '{name}'", node)
+        return A.BinaryOpNode(copy.deepcopy(path), "==", A.IdentifierNode(name))
+
+
+def _both(first, second):
+    if first is None or second is None:
+        return second if first is None else first
+    return A.BinaryOpNode(first, "&&", second)
+
+
+def _replace_names(expr, paths):
+    """``expr`` with every name in ``paths`` replaced by a copy of its path."""
+    if isinstance(expr, A.IdentifierNode):
+        return copy.deepcopy(paths.get(expr.name, expr))
+    for field, key in child_slot_list(expr):
+        if not (isinstance(expr, A.FunctionCallNode) and field in ("function", "name")):
+            child = get_child(expr, field, key)
+            if isinstance(child, A.ASTNode):
+                set_child(expr, field, key, _replace_names(child, paths))
+    return expr
+
+
+def _choice(condition, chosen, others):
+    otherwise = None
+    if len(others) == 1 and isinstance(others[0], (A.IfNode, A.BlockNode)):
+        otherwise = others[0]
+    elif others:
+        otherwise = A.BlockNode(others)
+    return A.IfNode(condition, chosen, otherwise)
 
 
 def lower_match_statements(program, target) -> None:
-    """Move match values out of expressions, and write every match as ``if`` where the target has no ``match``."""
-    target = str(target or "").lower()
-    if target in _NATIVE or not isinstance(program, A.ShaderNode):
+    """Write ``match`` as ``if``/``else`` and enumerations with data as structures, for :data:`TARGETS`."""
+    if target not in TARGETS:
         return
-    if any(
-        isinstance(getattr(function, "body", None), A.BlockNode)
-        and _contains_match(function.body)
+    _declare_builtin_option(program, target)
+    enums, plain = {}, {}
+    declared = [program.structs or []]
+    for stage in (program.stages or {}).values():
+        declared.append(getattr(stage, "local_structs", None) or [])
+    for structs in declared:
+        for index, node in enumerate(structs):
+            enum = _data_enum(node)
+            if enum is not None:
+                enums[enum.name] = enum
+                structs[index] = enum.structure(node)
+            elif isinstance(node, A.EnumNode):
+                plain[node.name] = {variant.name for variant in node.variants or []}
+    if not enums and not any(
+        isinstance(node, A.MatchNode)
         for function in iter_functions(program)
+        if getattr(function, "body", None) is not None
+        for node in _walk_body(function.body)
     ):
-        if target not in _NO_MATCH:
-            _Matches(program, target).run_program()
-            return
-        original = copy.deepcopy(program)
-        try:
-            _Matches(program, target).run_program()
-        except _LeftToGenerator:
-            vars(program).update(vars(original))
+        return
+    lowering = Lowering
+    if target not in GENERIC_TARGETS:
+        from .concrete_generics import ConcreteLowering as lowering
+    lowering(program, target, declared, enums, plain).run_program()
+    program.constants = [
+        *(constant for enum in enums.values() for constant in enum.constants()),
+        *(program.constants or []),
+    ]
+
+
+def _declare_builtin_option(program, target):
+    """Declare CrossGL's built-in ``Option<T>`` when a ``match`` reads one, and qualify ``Some`` and ``None``."""
+    names = {item.name for item in program.structs or []}
+    names |= {function.name for function in iter_functions(program)}
+    if names & {"Option", "Some", "None"}:
+        return
+    nodes = [
+        node
+        for function in iter_functions(program)
+        if getattr(function, "body", None) is not None
+        for node in _walk_body(function.body)
+    ]
+    variants = {"Some": "Option::Some", "None": "Option::None"}
+    fields = {
+        A.ConstructorPatternNode: "type_name",
+        A.IdentifierPatternNode: "name",
+    }
+    if target not in GENERIC_TARGETS:
+        # WGSL output declares the type itself for a program that matches none.
+        fields[A.IdentifierNode] = "name"
+    patterns = [node for node in nodes if type(node) in fields]
+    if not any(
+        getattr(node, fields[type(node)]) in {*variants, *variants.values()}
+        for node in patterns
+    ):
+        return
+    fields[A.IdentifierNode] = "name"
+    for node in nodes:
+        field = fields.get(type(node))
+        if field is not None and getattr(node, field) in variants:
+            setattr(node, field, variants[getattr(node, field)])
+    kinds = [
+        A.EnumVariantNode("Some", fields=[A.NamedType("T")]),
+        A.EnumVariantNode("None"),
+    ]
+    program.structs = [
+        A.StructNode(
+            "Option",
+            [
+                A.EnumNode("OptionType", kinds),
+                A.StructMemberNode("variant", A.NamedType("OptionType")),
+            ],
+            generic_params=[A.GenericParameterNode("T")],
+        ),
+        *(program.structs or []),
+    ]
+
+
+def _walk_body(body):
+    for item in body if isinstance(body, list) else [body]:
+        yield from item.walk()
