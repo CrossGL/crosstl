@@ -17,6 +17,7 @@ from .pointer_kernels import unsafe_pointer_arguments
 
 __all__ = [
     "FLOAT_SCALARS",
+    "INDEX_VALUES",
     "SIGNED_SCALARS",
     "UNSIGNED_SCALARS",
     "MojoValueTypes",
@@ -47,7 +48,7 @@ _LOGICAL = {"and", "or", "&&", "||"}
 _SHIFTS = {"<<", ">>"}
 _LITERAL_TYPES = {"int literal": "int", "float literal": "float"}
 # max.gpu's index values, whose x, y and z the importer writes as an unsigned CrossGL built-in's.
-_INDEX_VALUES = {
+INDEX_VALUES = {
     "block_dim",
     "block_idx",
     "global_idx",
@@ -111,11 +112,14 @@ def is_pure_value(node) -> bool:
         return is_pure_value(node.array) and is_pure_value(node.index)
     if kind == "TupleNode":
         return all(is_pure_value(element) for element in node.elements)
+    if kind == "CastNode":
+        return is_pure_value(node.expression)
     if kind == "FunctionCallNode":
         # Float32(x) and the other scalar conversions.
         return node.name in _CONVERSIONS and all(map(is_pure_value, node.args or []))
     if kind == "VectorConstructorNode":
-        return str(node.type_name).startswith("SIMD[") and all(
+        name = str(node.type_name)
+        return (name in _CONVERSIONS or name.startswith("SIMD[")) and all(
             map(is_pure_value, node.args or [])
         )
     return False
@@ -245,7 +249,7 @@ class MojoValueTypes:
         receiver = node.object
         if (
             type(receiver).__name__ == "VariableNode"
-            and receiver.name in _INDEX_VALUES
+            and receiver.name in INDEX_VALUES
             and not self.is_scoped_value_name(receiver.name)
         ):
             return "uint"
@@ -287,6 +291,9 @@ class MojoValueTypes:
             # A scalar operand splats to the other operand's width.
             return left if left_shape[1] > right_shape[1] else right
         return None
+
+    def _type_of_CastNode(self, node):
+        return self.value_type_of(node.target_type)
 
     def _type_of_TernaryOpNode(self, node):
         chosen = self.expression_type(node.true_expr)
