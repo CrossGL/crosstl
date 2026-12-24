@@ -11,6 +11,7 @@ from .slang_atomic_type_import import (
 from .slang_object_nodes import (
     ObjectProblem,
     node_name,
+    nodes_below,
 )
 from .slang_type_names import (
     array_element,
@@ -23,6 +24,8 @@ from .SlangAst import (
     CastNode,
     FunctionCallNode,
     InitializerListNode,
+    MemberAccessNode,
+    MethodCallNode,
     VariableNode,
     VectorConstructorNode,
 )
@@ -213,5 +216,21 @@ class ValueImport:
         if kind is None:
             raise ObjectProblem(
                 f"a value for '{OPTIONAL}<{element}>' whose type could not be found"
+            )
+        if self.is_optional(kind):
+            # ``Optional<float>`` from ``Optional<int>`` converts the value.
+            if any(
+                isinstance(item, (FunctionCallNode, MethodCallNode))
+                for item in nodes_below(node)
+            ):
+                raise ObjectProblem(
+                    f"a converted '{OPTIONAL}<{element}>' of a call's result"
+                )
+            return FunctionCallNode(
+                name,
+                [
+                    MemberAccessNode(copy.deepcopy(node), "hasValue"),
+                    FunctionCallNode(element, [MemberAccessNode(node, "value")]),
+                ],
             )
         return FunctionCallNode(name, ["true", node])

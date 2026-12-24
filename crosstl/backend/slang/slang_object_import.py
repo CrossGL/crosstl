@@ -342,19 +342,24 @@ class _Importer(
         waiting = list(getattr(struct, "conformances", None) or [])
         seen = set()
         while waiting:
-            name = split_generic(waiting.pop())[0]
+            name, arguments = split_generic(waiting.pop())
             interface = self.interfaces.get(name)
             if interface is None or name in seen:
                 continue
             seen.add(name)
             waiting.extend(getattr(interface, "conformances", None) or [])
-            if getattr(interface, "generic_parameters", None):
+            parameters = [item.name for item in generic_parameters_of(interface)]
+            if len(parameters) != len(arguments or []):
                 continue
             for method in interface.methods:
                 if getattr(method, "is_declaration", False) or method.name in own:
                     continue
                 own.add(method.name)
-                named = {"This": struct.name, **member_aliases(struct)}
+                named = {
+                    "This": struct.name,
+                    **member_aliases(struct),
+                    **dict(zip(parameters, arguments or [])),
+                }
                 struct.methods.append(self.substituted(method, named))
 
     def merge_extensions(self):
@@ -747,7 +752,10 @@ class _Importer(
             return node
         if variable is not None:
             struct = self.struct_of(variable)
-            if struct is not None and self.has_method(struct, "operator()"):
+            if struct is not None and (
+                self.has_method(struct, "operator()")
+                or getattr(struct, "call_operator", None)
+            ):
                 return self.method_call(
                     MethodCallNode(reference(name), "operator()", node.args)
                 )

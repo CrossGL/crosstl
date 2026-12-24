@@ -78,6 +78,17 @@ RWStructuredBuffer<int> o;
         [7, 12, 10, 7, 7, 5, 6, 18, 4, 8, 3],
         ("vulkan", "slang", "wgsl"),
     ),
+    "call_operators_and_converted_optionals": (
+        """interface IFoo<T> { T zero(); T twice() { return zero(); } }
+struct S : IFoo<int> { int zero() { return 4; } }
+struct Mul { float base; float operator () () { return base; } float operator()(float x) { return base * x; } float operator()(float x, float y) { return base * x * y; } }
+RWStructuredBuffer<int> o;
+int use<U : IFoo<int>>(U u) { return u.twice(); }
+Optional<float> widen(Optional<int> v) { return v; }
+[shader("compute")][numthreads(1, 1, 1)] void main() { S s; o[0] = use(s); Mul m = { 2.5 }; o[1] = int(m() * 2); o[2] = int(m(3)); o[3] = int(m(3, 4)); Optional<int> v = o[4] + 7; Optional<float> w = widen(v); o[5] = w.hasValue ? int(w.value * 1.5) : -1; Optional<int> n = none; Optional<float> q = n; o[6] = q.hasValue ? 1 : 0; }""",
+        [4, 5, 7, 30, 0, 10, 0],
+        ("vulkan", "slang", "wgsl"),
+    ),
     "number_methods_and_named_case_labels": (
         """RWStructuredBuffer<int> o; static const int LOW = 7; static const int HIGH = LOW * 6;
 struct S { static const int Q = 9; };
