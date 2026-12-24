@@ -467,9 +467,9 @@ class _ByteRewriter(_Rewriter):
             return self.inline_read(place, base)
         return call(self.load_helper(place), self.helper_arguments(place, base))
 
-    def write(self, place, value):
+    def write(self, place, value, value_type=None, operand=False):
         if self.whole_word(place):
-            return super().write(place, value)
+            return super().write(place, value, value_type, operand)
         base = self.place_base(place)
         if place.buffer.inline:
             return self.inline_write(place, base, value)

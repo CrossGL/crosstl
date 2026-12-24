@@ -60,6 +60,9 @@ def test_untyped_global_takes_the_initializer_type(
 ):
     output = translate(tmp_path, f"{binding} scale = {value};", use)
 
+    if binding == "let":
+        # A ``let`` cannot change, so it is a constant.
+        declaration = declaration.replace("var<private>", "const")
     assert declaration in output
     assert ": void" not in output
 
