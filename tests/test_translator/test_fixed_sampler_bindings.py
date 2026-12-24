@@ -245,13 +245,22 @@ def hlsl_function(hlsl, name):
 
 
 @pytest.mark.parametrize("backend", ["directx", "vulkan"])
-def test_pixel_coordinates_are_refused(tmp_path, backend):
+def test_a_gather_at_pixel_coordinates_is_refused(tmp_path, backend):
+    source = PIXEL.replace("tex.sample(", "tex.gather(")
     with pytest.raises(FixedSamplerCoordinatesUnsupportedError) as raised:
-        _translate(tmp_path, PIXEL, backend)
+        _translate(tmp_path, source, backend)
     assert (
         raised.value.project_diagnostic_code
         == f"project.translate.{backend}-unnormalized-sampler-coordinates-unsupported"
     )
+
+
+def test_a_sample_at_pixel_coordinates_is_a_fetch(tmp_path):
+    hlsl = _translate(tmp_path, PIXEL, "directx")
+    assert "tex.Load(" in hlsl
+    assert "SamplerState" not in hlsl
+    _compile_hlsl(tmp_path, hlsl)
+    _assemble(tmp_path, _translate(tmp_path, PIXEL, "vulkan"))
 
 
 def _validate_glsl(tmp_path, glsl):
