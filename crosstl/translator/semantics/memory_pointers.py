@@ -296,7 +296,7 @@ class PointerLowering:
         key = (id(info), tuple(sorted(bindings.items(), key=lambda item: item[0])))
         found = self._by_key.get(key)
         if found is None:
-            if len(self.instances) >= _MAX_INSTANCES:
+            if len(self.instances) >= max(_MAX_INSTANCES, 8 * len(self.functions)):
                 raise _Unlowerable(info.function.name)
             found = Instance(len(self.instances), info, bindings, types)
             self._by_key[key] = found
@@ -1023,11 +1023,17 @@ def _write(lowering):
                     for binding in instance.bindings.values()
                 ]
                 instance.name = _unique("_".join((name, *dict.fromkeys(roots))), taken)
+    needs = []  # As in ``build``: what one instance needs does not stop the others.
     for function, instances in grouped.items():
-        written[function] = [
-            InstanceWriter(lowering, instance, taken).function()
-            for instance in instances
-        ]
+        written[function] = []
+        for instance in instances:
+            try:
+                writer = InstanceWriter(lowering, instance, taken)
+                written[function].append(writer.function())
+            except _NEEDS as needed:
+                needs.append(needed)
+    if needs:
+        raise _Needs(needs)
 
     def replaced(functions):
         result = []
