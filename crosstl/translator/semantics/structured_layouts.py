@@ -607,8 +607,12 @@ class _Buffer:
     shape: _Shape
     readonly: bool
     inline: bool = False  # a parameter, which generated helper functions cannot name
-    queue: str = ""  # AppendStructuredBuffer or ConsumeStructuredBuffer: elements are word structs
-    array: bool = False  # an array of buffers, whose elements are selected before they are indexed
+    queue: str = (
+        ""  # AppendStructuredBuffer or ConsumeStructuredBuffer: elements are word structs
+    )
+    array: bool = (
+        False  # an array of buffers, whose elements are selected before they are indexed
+    )
     stage: object = field(
         default=None, compare=False
     )  # the declaring stage, which receives the helpers
@@ -913,7 +917,9 @@ class _Rewriter:
                 ]
             else:
                 lines = _store_lines(buffer, place.shape, 0, "value")
-            self.helpers[name] = f"void {name}({selector}uint base, {place.shape.type_text()} value) {{ {' '.join(lines)} }}"
+            self.helpers[name] = (
+                f"void {name}({selector}uint base, {place.shape.type_text()} value) {{ {' '.join(lines)} }}"
+            )
         return name
 
     # Traversal ---------------------------------------------------------------------------
@@ -1189,7 +1195,9 @@ class _Rewriter:
                     lines[0:0] = [
                         f"words.w[{word}] = 0u;" for word in range(buffer.shape.words)
                     ]
-                self.helpers[helper] = f"{words} {helper}({type_text} value) {{ {words} words; {' '.join(lines)} return words; }}"
+                self.helpers[helper] = (
+                    f"{words} {helper}({type_text} value) {{ {words} words; {' '.join(lines)} return words; }}"
+                )
             node.arguments[1] = call(helper, [self.expression(arguments[1])])
             return node
         helper = f"__cgl_unpack_{suffix}"
@@ -1467,7 +1475,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if not shape.lowerable:
         raise StructuredLayoutUnsupportedError(
             f"{context}: its element type is laid out differently by {_RULE_NAMES[source]} and "
-            f"{_RULE_NAMES[target_rules]}, and holds a boolean, 16-bit or 64-bit value that cannot be "
+            f"{_RULE_NAMES[target_rules]}, and holds a half or double matrix, boolean, 16-bit or 64-bit value that cannot be "
             "split into 32-bit words",
             target=target,
         )
