@@ -2775,7 +2775,16 @@ class MetalCodeGen(
             literal_type_name = self.type_name_string(
                 getattr(expr, "literal_type", None)
             )
-            if literal_type_name in {"bool", "int", "uint", "float", "half"}:
+            if literal_type_name in {
+                "bool",
+                "int",
+                "uint",
+                "int64_t",
+                "uint64_t",
+                "half",
+                "float",
+                "double",
+            }:
                 return literal_type_name
             value = getattr(expr, "value", None)
             if isinstance(value, float):

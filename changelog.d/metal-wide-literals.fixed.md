@@ -1,0 +1,1 @@
+Metal output declares a local without a written type as `int64_t` or `uint64_t` when a 64-bit literal initializes it. `let big = 5000000000;` became an `int`, which lost the upper bits. A `double` literal there is now refused, like other `double` values.
