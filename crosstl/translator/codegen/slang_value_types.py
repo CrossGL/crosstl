@@ -344,6 +344,20 @@ class SlangValueTypesMixin:
 
         size = matrix_info["rows"]
         component_type = matrix_info["component_type"]
+        if component_type == "half":
+            # Eliminated in float and rounded once, as the other targets do for a half matrix.
+            wide_type = f"float{size}x{size}"
+            wide = self.require_slang_matrix_inverse_helper(
+                {**matrix_info, "type": wide_type, "component_type": "float"}
+            )
+            self.register_helper_function(
+                helper_name,
+                f"{matrix_type} {helper_name}({matrix_type} m)\n"
+                "{\n"
+                f"    return {matrix_type}({wide}({wide_type}(m)));\n"
+                "}",
+            )
+            return helper_name
         vector_type = f"{component_type}{size}"
         identity = ", ".join(
             "1.0" if row == column else "0.0"
