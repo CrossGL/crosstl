@@ -54,10 +54,7 @@ from .glsl_stage_distances import (
     distance_output_name,
     distance_private_output_declaration,
 )
-from .glsl_stage_output_values import (
-    builtin_output_value,
-    splittable_stage_output_locals,
-)
+from .glsl_stage_output_values import builtin_output_value, stage_outputs_used_whole
 from .glsl_vertex_inputs import (
     vertex_input_builtin,
     vertex_input_layouts,
@@ -684,7 +681,9 @@ class OpenGLStageMemberMixin:
                 continue
             if self.type_node_name(getattr(stmt, "var_type", None)) == type_name:
                 maps[stmt.name] = member_map
-        return splittable_stage_output_locals(self, func, maps)
+        for name in stage_outputs_used_whole(self, func, type_name, maps):
+            del maps[name]
+        return maps
 
     def function_return_type(self, func):
         return_type = getattr(func, "return_type", None)
