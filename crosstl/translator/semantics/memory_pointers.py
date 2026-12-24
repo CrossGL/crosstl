@@ -584,11 +584,16 @@ class PointerLowering:
 
     def has_constant_size(self, value_type):
         """Whether every function can spell the size of the array type ``value_type``."""
-        size = value_type.size
-        return literal_int(size) is not None or (
-            isinstance(size, A.IdentifierNode)
-            and size.name in _global_names(self.program)
-        )
+        names = _global_names(self.program)
+
+        def constant(size):
+            if isinstance(size, A.BinaryOpNode):
+                return constant(size.left) and constant(size.right)
+            if isinstance(size, A.IdentifierNode):
+                return size.name in names
+            return literal_int(size) is not None
+
+        return constant(value_type.size)
 
     def _typed(self, instance, root, path):
         binding = instance.bindings.get(root)
