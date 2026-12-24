@@ -13,6 +13,7 @@ from .generic_function_utils import (
     reject_unresolved_generic_function_call,
     reject_unresolved_generic_member_call,
 )
+from .hlsl_matrix_orientation import is_integer_matrix_name
 
 
 class DirectXCallExpressionMixin(DirectXBuiltinCallFormMixin):
@@ -91,7 +92,9 @@ class DirectXCallExpressionMixin(DirectXBuiltinCallFormMixin):
         if constructor_type is not None:
             return self.hlsl_constructor_expression(constructor_type, args)
 
-        if func_name in HLSL_BUILTIN_CONSTRUCTOR_NAMES:
+        if func_name in HLSL_BUILTIN_CONSTRUCTOR_NAMES or is_integer_matrix_name(
+            func_name
+        ):
             return self.hlsl_constructor_expression(func_name, args)
         builtin_call = self.hlsl_builtin_function_call(
             func_name,

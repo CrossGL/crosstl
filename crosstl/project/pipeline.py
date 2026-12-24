@@ -14310,7 +14310,7 @@ def _expand_metal_without_template_materialization(
         source,
         file_path=file_path,
     )
-    processed = preprocessor._canonicalize_metal_library_matrix_typedefs(processed)
+    processed = preprocessor.lower_library_spellings(processed)
     return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
 

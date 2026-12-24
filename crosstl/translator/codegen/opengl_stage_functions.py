@@ -22,6 +22,7 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from ..ray_query_vocabulary import ray_query_result_type
 from ..refusals import OpenGLRefusal
 from .array_utils import format_c_style_array_declaration
 from .glsl_exact_lookups import glsl_ray_tracing_intrinsic_call
@@ -126,6 +127,20 @@ class OpenGLStageFunctionMixin:
         if operation == "CandidateProceduralPrimitiveNonOpaque":
             return f"(!{call})"
         return call
+
+    def glsl_ray_query_result_type(self, expr):
+        """A ray query method's type; ``None`` for an index, which is an ``int`` in GLSL and a ``uint`` in DXR."""
+        if isinstance(expr, RayQueryOpNode):
+            operation = expr.operation
+        else:
+            callee = getattr(expr, "function", None)
+            if not isinstance(callee, MemberAccessNode) or not self.is_ray_query_type(
+                self.expression_result_type(callee.object)
+            ):
+                return None
+            operation = callee.member
+        result = ray_query_result_type(operation)
+        return None if result == "uint" else result
 
     def is_bool_ray_query_call(self, expr):
         if isinstance(expr, RayQueryOpNode):
