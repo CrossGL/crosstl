@@ -229,7 +229,7 @@ shader main {
     ]
     mixed = source.replace("PADDED", "padded")
     with pytest.raises(StructuredLayoutUnsupportedError, match="strides 12, 16"):
-        translate(tmp_path, "rust", mixed, "cgl")
+        translate(tmp_path, "mojo", mixed, "cgl")
 
 
 OVERLOADED_HLSL = """

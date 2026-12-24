@@ -154,6 +154,7 @@ from .matrix_spellings import (
     refuse_ambiguous_matrix_spellings,
 )
 from .member_placements import refuse_unplaced_member_offsets
+from .memory_pointers import lower_memory_pointers
 from .metal_argument_buffers import legalize_metal_resource_types
 from .metal_math_spellings import lower_metal_math_spellings
 from .metal_ray_dispatch import (
@@ -445,6 +446,13 @@ def _lower_math_calls(program, target):
     lower_metal_math_spellings(program, target)
 
 
+def _place_compute_memory(program, target):
+    """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
+    lower_compute_entry_values(program, target)
+    hoist_compute_entry_resources(program, target)
+    lower_memory_pointers(program, target)
+
+
 def _settle_bindings(program, target):
     """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
     fold_binding_constants(program, target)
@@ -507,7 +515,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     target cannot express being refused with :class:`BuiltinValueUnsupportedError` (:mod:`.builtin_values`). So is an
     ``SV_`` semantic Direct3D does not define or an index its kind does not take (:mod:`.system_values`). For HLSL, MSL,
     SPIR-V and Slang, the plain-value parameters of ``@ compute fn`` entries move into one constant block per entry
-    (:mod:`.compute_entry_values`). For MSL and
+    (:mod:`.compute_entry_values`). Slang, WGSL and Rust get functions that name the memory their pointer parameters
+    point into (:mod:`.memory_pointers`). For MSL and
     HLSL, a vertex or fragment stage's stage-level interface variables become the entry point's input and output
     structures (:mod:`.stage_interface_structs`). A structure an
     HLSL or Slang program converts from one scalar, ``(S)0``, is written member by member (:mod:`.struct_scalar_splats`).
@@ -682,8 +691,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     deliver_unsigned_system_values(program, report.target)
-    lower_compute_entry_values(program, report.target)
-    hoist_compute_entry_resources(program, report.target)
+    _place_compute_memory(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)

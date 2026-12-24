@@ -226,9 +226,15 @@ def _buffer_pointer_parameters(ast):
             qualifiers = {
                 str(q).lower() for q in getattr(parameter, "qualifiers", None) or []
             }
-            if isinstance(getattr(parameter, "param_type", None), PointerType) and (
-                qualifiers & {"buffer", "global", "device"}
-                or getattr(parameter.param_type, "address_space", None) is not None
+            declared = getattr(parameter, "param_type", None)
+            if (
+                isinstance(declared, PointerType)
+                and (
+                    qualifiers & {"buffer", "global", "device"}
+                    or getattr(declared, "address_space", None) is not None
+                )
+                # An imported C kernel's pointer, which names no address space.
+                or getattr(declared, "name", None) == "ptr"
             ):
                 yield function.name, parameter.name
 

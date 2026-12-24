@@ -100,7 +100,6 @@ from .match_utils import infer_match_expression_result_type
 from .relational_builtins import lower_relational_builtins
 from .sampler_pairs import canonicalize_separate_textures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
-from .slang_buffer_pointer_offsets import lower_slang_buffer_pointer_offsets
 from .slang_builtin_input_members import lower_slang_builtin_input_members
 from .slang_byte_address_words import SlangThreeComponentAccess
 from .slang_call_expressions import SlangCallExpressionMixin
@@ -497,7 +496,6 @@ class SlangCodeGen(
     def generate_checked_program(self, ast):
         """Generate the program with its generic pointers specialized, refusing any the output still spells."""
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
-        ast = lower_slang_buffer_pointer_offsets(ast)
         refuse_slang_pointer_declarations(ast, self.refuse_lowering)
         # Slang declares RWStructuredBuffer.IncrementCounter for its HLSL target only (hlsl.meta.slang
         # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
