@@ -44,6 +44,7 @@ from .match_utils import (
     is_switch_lowerable_match,
 )
 from .matrix_compound_assignment import matrix_product_assignment
+from .mentioned_words import mentioned_words
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
 from .metal_safe_math import precise_namespace_eligible
@@ -1099,12 +1100,14 @@ class MetalStatementMixin:
 
         code = ""
         previous_unused_declarations = self.current_unused_local_declaration_names
+        mentions = {}
         try:
             for index, stmt in enumerate(statements):
                 self.current_unused_local_declaration_names = (
                     self.unused_local_declaration_names_for_statement(
                         stmt,
                         statements[index + 1 :],
+                        mentions,
                     )
                 )
                 code += self.generate_statement(stmt, indent)
@@ -1112,11 +1115,27 @@ class MetalStatementMixin:
             self.current_unused_local_declaration_names = previous_unused_declarations
         return code
 
-    def unused_local_declaration_names_for_statement(self, stmt, remaining_statements):
+    def unused_local_declaration_names_for_statement(
+        self, stmt, remaining_statements, mentions
+    ):
+        """The local ``stmt`` declares when nothing after it reads the variable.
+
+        ``mentions`` remembers the words in each statement for the other declarations of the same block, so a
+        statement is searched for a name only when it has that word.
+        """
         name = getattr(stmt, "name", None)
         if not name or not isinstance(stmt, (VariableNode, ArrayNode)):
             return set()
-        if self.statement_sequence_uses_identifier(remaining_statements, name):
+        for index, following in enumerate(remaining_statements):
+            words = mentions.get(id(following))
+            if words is None:
+                words = mentions[id(following)] = mentioned_words(following)
+            if name in words:
+                following = remaining_statements[index:]
+                break
+        else:
+            return {name}
+        if self.statement_sequence_uses_identifier(following, name):
             return set()
         return {name}
 
