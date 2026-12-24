@@ -1,0 +1,1 @@
+HLSL and Slang output of GLSL and SPIR-V ray tracing shaders now translates the object-to-world and world-to-object matrices (`gl_ObjectToWorldEXT`, `gl_WorldToObjectEXT` and their 3x4 forms), which were refused.
