@@ -568,6 +568,9 @@ class OpenGLInterfaceBlockMixin:
                 getattr(member, "name", None)
                 for member in getattr(struct, "members", []) or []
             ]
+            union = self.union_storage.layouts.get(struct_name)
+            if union is not None:
+                member_names.append(union["storage_field"])
         else:
             member_names = list(self.struct_member_types.get(struct_name, {}))
             for enum in self.struct_payload_enums:

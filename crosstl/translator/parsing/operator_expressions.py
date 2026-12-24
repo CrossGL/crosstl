@@ -7,6 +7,7 @@ from ..ast import (
     BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
+    LiteralNode,
     PointerReinterpretNode,
     PointerType,
     RangeNode,
@@ -16,28 +17,32 @@ from ..ast import (
 from ..refusals import CrossGLSyntaxError
 from .vocabulary import RESOURCE_ADDRESS_SPACE_NAMES
 
-# Binary operator tokens and their precedence levels, lowest first, as in C (C17 section 6.5).
+# Binary operator tokens and their precedence levels, lowest first, as in C (C17 section 6.5). ``^^``, which C does not
+# have, binds between ``||`` and ``&&``, as in GLSL (GLSL 4.60 section 5.1).
 BINARY_LEVELS = {
     "LOGICAL_OR": 0,
-    "LOGICAL_AND": 1,
-    "BITWISE_OR": 2,
-    "BITWISE_XOR": 3,
-    "BITWISE_AND": 4,
-    "EQUAL": 5,
-    "NOT_EQUAL": 5,
-    "LESS_THAN": 6,
-    "GREATER_THAN": 6,
-    "LESS_EQUAL": 6,
-    "GREATER_EQUAL": 6,
-    "BITWISE_SHIFT_LEFT": 7,
-    "BITWISE_SHIFT_RIGHT": 7,
-    "PLUS": 8,
-    "MINUS": 8,
-    "MULTIPLY": 9,
-    "DIVIDE": 9,
-    "MOD": 9,
+    "LOGICAL_XOR": 1,
+    "LOGICAL_AND": 2,
+    "BITWISE_OR": 3,
+    "BITWISE_XOR": 4,
+    "BITWISE_AND": 5,
+    "EQUAL": 6,
+    "NOT_EQUAL": 6,
+    "LESS_THAN": 7,
+    "GREATER_THAN": 7,
+    "LESS_EQUAL": 7,
+    "GREATER_EQUAL": 7,
+    "BITWISE_SHIFT_LEFT": 8,
+    "BITWISE_SHIFT_RIGHT": 8,
+    "PLUS": 9,
+    "MINUS": 9,
+    "MULTIPLY": 10,
+    "DIVIDE": 10,
+    "MOD": 10,
 }
-_LOGICAL_OPERATORS = {"LOGICAL_OR": "||", "LOGICAL_AND": "&&"}
+_LOGICAL_OPERATORS = {"LOGICAL_OR": "||", "LOGICAL_XOR": "^^", "LOGICAL_AND": "&&"}
+# Operators whose result is a boolean.
+_BOOLEAN_OPERATORS = frozenset({"&&", "||", "==", "!=", "<", ">", "<=", ">="})
 
 # The deepest nesting of expressions (parentheses, call arguments, subscripts, prefix operators, chained
 # assignments) the parser accepts: Clang's default bracket depth (-fbracket-depth=256), four times the 63 levels of
@@ -189,40 +194,40 @@ class ParserOperatorExpressionMixin:
     ):
         """Parse logical AND expressions."""
         return self.parse_binary_expression(
-            1, stop_at_generic_close, reject_logical_at_top_level
+            2, stop_at_generic_close, reject_logical_at_top_level
         )
 
     def parse_bitwise_or_expression(self, stop_at_generic_close=False):
         """Parse bitwise OR expressions."""
-        return self.parse_binary_expression(2, stop_at_generic_close)
+        return self.parse_binary_expression(3, stop_at_generic_close)
 
     def parse_bitwise_xor_expression(self, stop_at_generic_close=False):
         """Parse bitwise XOR expressions."""
-        return self.parse_binary_expression(3, stop_at_generic_close)
+        return self.parse_binary_expression(4, stop_at_generic_close)
 
     def parse_bitwise_and_expression(self, stop_at_generic_close=False):
         """Parse bitwise AND expressions."""
-        return self.parse_binary_expression(4, stop_at_generic_close)
+        return self.parse_binary_expression(5, stop_at_generic_close)
 
     def parse_equality_expression(self, stop_at_generic_close=False):
         """Parse equality and inequality expressions."""
-        return self.parse_binary_expression(5, stop_at_generic_close)
+        return self.parse_binary_expression(6, stop_at_generic_close)
 
     def parse_relational_expression(self, stop_at_generic_close=False):
         """Parse relational comparison expressions."""
-        return self.parse_binary_expression(6, stop_at_generic_close)
+        return self.parse_binary_expression(7, stop_at_generic_close)
 
     def parse_shift_expression(self, stop_at_generic_close=False):
         """Parse bit-shift expressions."""
-        return self.parse_binary_expression(7, stop_at_generic_close)
+        return self.parse_binary_expression(8, stop_at_generic_close)
 
     def parse_additive_expression(self, stop_at_generic_close=False):
         """Parse addition and subtraction expressions."""
-        return self.parse_binary_expression(8, stop_at_generic_close)
+        return self.parse_binary_expression(9, stop_at_generic_close)
 
     def parse_multiplicative_expression(self, stop_at_generic_close=False):
         """Parse multiplication, division, and modulo expressions."""
-        return self.parse_binary_expression(9, stop_at_generic_close)
+        return self.parse_binary_expression(10, stop_at_generic_close)
 
     def parse_binary_expression(
         self, level, stop_at_generic_close=False, reject_logical_at_top_level=False
@@ -269,7 +274,24 @@ class ParserOperatorExpressionMixin:
                 right = self.climb_binary_operators(
                     right, found + 1, stop_at_generic_close, reject_logical_at_top_level
                 )
-            left = BinaryOpNode(left, op, right)
+            if kind == "LOGICAL_XOR":
+                # Two booleans that differ. No target but GLSL has the operator.
+                left = BinaryOpNode(
+                    self.truth_value(left), "!=", self.truth_value(right)
+                )
+            else:
+                left = BinaryOpNode(left, op, right)
+
+    @staticmethod
+    def truth_value(node):
+        """``node`` as a boolean: ``bool(node)`` unless the expression is one by its form."""
+        if (
+            (isinstance(node, BinaryOpNode) and node.op in _BOOLEAN_OPERATORS)
+            or (isinstance(node, UnaryOpNode) and node.op == "!")
+            or (isinstance(node, LiteralNode) and isinstance(node.value, bool))
+        ):
+            return node
+        return FunctionCallNode(IdentifierNode("bool"), [node])
 
     def parse_power_expression(self, stop_at_generic_close=False):
         """Parse exponentiation syntax into the canonical ``pow`` intrinsic."""
