@@ -68,6 +68,7 @@ from .wgsl_clip_distances import (
 )
 from .wgsl_composite_conditionals import WGSLCompositeConditionalMixin
 from .wgsl_conditional_effects import WGSLConditionalEffectsMixin
+from .wgsl_conditional_temporaries import WGSLConditionalTemporariesMixin
 from .wgsl_constructors import WGSLConstructorMixin
 from .wgsl_cube_texel_fetch import TEXEL_FETCHES, WGSLCubeTexelFetchUnsupportedError
 from .wgsl_cube_texture_offsets import (
@@ -213,6 +214,7 @@ class WGSLCodeGen(
     WGSLLoopContinuingMixin,
     WGSLValueSideEffectsMixin,
     WGSLConditionalEffectsMixin,
+    WGSLConditionalTemporariesMixin,
     WGSLReferenceArgumentCopiesMixin,
     WGSLCompositeConditionalMixin,
     WGSLParameterLoweringMixin,

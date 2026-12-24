@@ -97,7 +97,9 @@ class WGSLLoopContinuingMixin:
         """True when a for-loop update is several items, or one item that takes several statements."""
         items = for_header_items(update)
         return len(items) > 1 or any(
-            statement_operand_side_effects(item) or assigns_several_components(item)
+            statement_operand_side_effects(item)
+            or assigns_several_components(item)
+            or self.needs_branching(item)
             for item in items
         )
 
@@ -120,7 +122,8 @@ class WGSLLoopContinuingMixin:
     def lower_do_while_statement(self, stmt):
         """``do body while (c);`` as ``loop { body continuing { break if !(c); } }``."""
         continuing = []
-        condition = self.hoist_value_side_effects(stmt.condition, continuing)
+        condition = self.hoist_branching(stmt.condition, continuing)
+        condition = self.hoist_value_side_effects(condition, continuing)
         body = [] if stmt.body is None else [stmt.body]
         return [
             WGSLContinuingLoopNode(

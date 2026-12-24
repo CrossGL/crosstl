@@ -64,6 +64,11 @@ class WGSLStatementMixin:
         pad = "    " * indent
         if isinstance(stmt, WGSLCompareExchangeLoop):
             return self.generate_compare_exchange_loop(stmt, indent)
+        lowered = self.lower_branching_conditionals(stmt)
+        if lowered is not None:
+            return "\n".join(
+                self.generate_statement(statement, indent) for statement in lowered
+            )
         lowered = self.lower_value_side_effects(stmt)
         if lowered is not None:
             return "\n".join(
