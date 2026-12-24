@@ -5,6 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+import crosstl
+
 from . import native, runner, runtimes, scoreboard, toolchains, validators
 from .cases import BY_ID, CASES, CASES_DIR, compare
 from .heldout import heldout_cases
@@ -313,6 +315,44 @@ def test_staged_jobs_carry_the_constants_block(tmp_path, monkeypatch):
         native._constants(
             dict(job, constants={"slot": None, "kind": "push"}), "uniform"
         )
+
+
+def test_metal_size_buffers_are_filled_by_the_host(tmp_path):
+    record = (
+        '// crosstl-buffer-sizes: {"resources":{"xLength":{"buffer":"x","unit":"elements"},'
+        '"ySize":{"buffer":"y","unit":"bytes"}},"schemaVersion":1}\n'
+    )
+    kernel = (
+        "kernel void k(device const float2* x [[buffer(0)]], device uchar* y [[buffer(1)]], "
+        "constant uint* xLength [[buffer(2)]], constant uint* ySize [[buffer(3)]]) {}"
+    )
+    found = interface(write(tmp_path, "a.metal", record + kernel), "metal", 32)
+    assert found["bindings"] == (0, 1)
+    assert found["sizes"] == [
+        {"slot": 2, "of": 0, "unit": 8},
+        {"slot": 3, "of": 1, "unit": 1},
+    ]
+    with pytest.raises(InterfaceChanged, match="slots"):
+        interface(write(tmp_path, "b.metal", kernel), "metal", 32)
+    renamed = record.replace("ySize", "zSize") + kernel
+    with pytest.raises(InterfaceChanged, match="zSize"):
+        interface(write(tmp_path, "c.metal", renamed), "metal", 32)
+
+
+@pytest.mark.parametrize(
+    ("case", "suffix"),
+    [
+        ("g_buffer_length", "comp"),
+        ("s_buffer_length", "spvasm"),
+        ("g_buffer_count", "comp"),
+    ],
+)
+def test_translated_metal_lengths_have_a_size_buffer(tmp_path, case, suffix):
+    source = CASES_DIR / case / f"src.{suffix}"
+    code = crosstl.translate(str(source), "metal")
+    unit = 4 if case == "g_buffer_count" else 1
+    found = interface(write(tmp_path, "a.metal", code), "metal", 64)
+    assert found["sizes"] == [{"slot": 2, "of": 0, "unit": unit}]
 
 
 def test_metal_slots_come_from_buffer_indices_not_names(tmp_path):
