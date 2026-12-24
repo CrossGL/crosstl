@@ -88,7 +88,7 @@ GLSL_BUFFER_COMPOUND_BINARY_OPERATORS = {
 GLSL_BUFFER_FLOAT_COMPOUND_OPERATORS = {"+=", "-=", "*=", "/="}
 
 
-GLSL_BUFFER_FLOAT_COMPONENT_TYPES = frozenset({"float", "float16_t"})
+GLSL_BUFFER_FLOAT_COMPONENT_TYPES = frozenset({"float", "float16_t", "double"})
 GLSL_BUFFER_INTEGER_COMPONENT_TYPES = frozenset(
     {"int", "uint", "int16_t", "uint16_t", "int64_t", "uint64_t", "int8_t", "uint8_t"}
 )
@@ -130,38 +130,38 @@ def std430_vector_type_info(component_type, components, component_size=4):
     return info
 
 
-def std430_matrix_type_info(columns, rows):
-    column_size = rows * 4
-    column_align = 8 if rows == 2 else 16
-    column_stride = align_to(column_size, column_align)
+def _matrix_type_info(columns, rows, column_stride, component_type, component_size):
     return {
         "size": columns * column_stride,
-        "align": column_align,
+        "align": column_stride,
         "matrix_columns": columns,
         "matrix_rows": rows,
         "column_stride": column_stride,
-        "component_type": "float",
-        "component_size": 4,
+        "component_type": component_type,
+        "component_size": component_size,
     }
 
 
-def std140_matrix_type_info(columns, rows):
-    column_stride = 16
-    return {
-        "size": columns * column_stride,
-        "align": 16,
-        "matrix_columns": columns,
-        "matrix_rows": rows,
-        "column_stride": column_stride,
-        "component_type": "float",
-        "component_size": 4,
-    }
+def std430_matrix_type_info(columns, rows, component_type="float", component_size=4):
+    # A column takes the alignment of its vector type, which is also its stride (GLSL 4.60 section 7.6.2.2 rule 5).
+    column_stride = component_size * (2 if rows == 2 else 4)
+    return _matrix_type_info(
+        columns, rows, column_stride, component_type, component_size
+    )
+
+
+def std140_matrix_type_info(columns, rows, component_type="float", component_size=4):
+    column_stride = align_to(component_size * (2 if rows == 2 else 4), 16)
+    return _matrix_type_info(
+        columns, rows, column_stride, component_type, component_size
+    )
 
 
 def std430_scalar_vector_type_entries():
     entries = {
         "bool": std430_scalar_type_info("bool"),
         "float": std430_scalar_type_info("float"),
+        "double": std430_scalar_type_info("double", 8),
         "int": std430_scalar_type_info("int"),
         "uint": std430_scalar_type_info("uint"),
         "int64_t": std430_scalar_type_info("int64_t", 8),
@@ -177,6 +177,7 @@ def std430_scalar_vector_type_entries():
     vector_prefixes = {
         "bool": (("bvec", "bool"), 4),
         "float": (("vec", "float"), 4),
+        "double": (("dvec", "double"), 8),
         "int": (("ivec", "int"), 4),
         "uint": (("uvec", "uint"), 4),
         "int64_t": (("i64vec", "int64_t"), 8),
@@ -201,30 +202,32 @@ def std140_scalar_vector_type_entries():
     return std430_scalar_vector_type_entries()
 
 
-def std430_matrix_type_entries():
+def _matrix_type_entries(type_info):
     entries = {}
-    for columns in range(2, 5):
-        for rows in range(2, 5):
-            info = std430_matrix_type_info(columns, rows)
-            names = {f"mat{columns}x{rows}", f"float{rows}x{columns}"}
-            if columns == rows:
-                names.add(f"mat{columns}")
-            for name in names:
-                entries[name] = info
+    for prefix, component_type, component_size in (
+        ("mat", "float", 4),
+        ("dmat", "double", 8),
+    ):
+        for columns in range(2, 5):
+            for rows in range(2, 5):
+                info = type_info(columns, rows, component_type, component_size)
+                names = {
+                    f"{prefix}{columns}x{rows}",
+                    f"{component_type}{rows}x{columns}",
+                }
+                if columns == rows:
+                    names.add(f"{prefix}{columns}")
+                for name in names:
+                    entries[name] = info
     return entries
+
+
+def std430_matrix_type_entries():
+    return _matrix_type_entries(std430_matrix_type_info)
 
 
 def std140_matrix_type_entries():
-    entries = {}
-    for columns in range(2, 5):
-        for rows in range(2, 5):
-            info = std140_matrix_type_info(columns, rows)
-            names = {f"mat{columns}x{rows}", f"float{rows}x{columns}"}
-            if columns == rows:
-                names.add(f"mat{columns}")
-            for name in names:
-                entries[name] = info
-    return entries
+    return _matrix_type_entries(std140_matrix_type_info)
 
 
 STD430_SCALAR_TYPE_ALIASES = {
