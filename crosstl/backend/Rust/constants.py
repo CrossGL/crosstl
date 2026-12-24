@@ -71,6 +71,5 @@ class RustFloatConstantMixin:
 
     def format_float_constant(self, path):
         value = self.float_constants.get(path) if isinstance(path, str) else None
-        if self.program_constants.isdisjoint({"INFINITY", "NAN"}):
-            return value
-        return _BITS.get(value, value)
+        hidden = not self.program_constants.isdisjoint({"INFINITY", "NAN"})
+        return _BITS[value] if hidden and value in _BITS else value
