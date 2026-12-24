@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.diagnostics import TranslationDiagnostic
 from crosstl.translator.semantics.match_statements import MatchLoweringError
 from tests.test_translator.test_slang_value_resizes import run_compute, run_tool
 from tools.coverage import execution, validators
@@ -229,3 +230,14 @@ def test_matches_that_would_run_at_another_time_are_refused(
 def test_wgsl_refuses_a_value_without_an_arm_for_every_case(tmp_path):
     with pytest.raises(MatchLoweringError, match="an arm for every value"):
         _translate(tmp_path, _source("s = match k { 0 => 1.0, 1 => 2.0 };"), "wgsl")
+
+
+@pytest.mark.parametrize("backend", ("wgsl", "opencl"))
+def test_an_enumeration_with_data_is_refused_by_its_own_reason(tmp_path, backend):
+    source = _source(
+        "Shape q = Shape::Circle(2.0); s = match q { Shape::Circle(r) => r, Shape::Square(w) => w * w };"
+    ).replace(
+        "struct P { int x; float y; }", "enum Shape { Circle(float), Square(float) }"
+    )
+    with pytest.raises(TranslationDiagnostic, match="enumeration.*'Shape'"):
+        _translate(tmp_path, source, backend)

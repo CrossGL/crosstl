@@ -23,6 +23,8 @@ Rust output keeps every match, and Mojo output writes a match value anywhere in 
 
 from __future__ import annotations
 
+import copy
+
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declaration_scopes import FreshNames, read_names
@@ -68,6 +70,13 @@ class MatchLoweringError(TranslationDiagnostic):
             target=target,
             code=f"{CODE_PREFIX}{target}-match-unsupported",
         )
+
+
+class _LeftToGenerator(MatchLoweringError):
+    """A match over an enumeration with data or a generic value, which WGSL and OpenCL C output refuse themselves.
+
+    They may have a more basic reason to refuse the program, such as its stages.
+    """
 
 
 def type_node(value):
@@ -126,6 +135,9 @@ class _Matches(ScopedWalker):
 
     def refuse(self, reason):
         raise MatchLoweringError(self.target, reason)
+
+    def leave(self, reason):
+        raise _LeftToGenerator(self.target, reason)
 
     def run(self, function, stage):
         if isinstance(getattr(function, "body", None), A.BlockNode) and _contains_match(
@@ -395,6 +407,8 @@ class _Matches(ScopedWalker):
             variable.var_type = variable.vtype = self.value_type(match)
         variable.qualifiers = [q for q in variable.qualifiers or [] if q != "const"]
         variable.is_mutable = True
+        if not all(self.is_tested(arm.pattern) for arm in match.arms):
+            self.leave("on an enumeration that carries data has no translation")
         if not self.covers_all(match):
             self.refuse("value needs an arm for every value, such as a last arm '_'")
         for arm in match.arms:
@@ -464,7 +478,7 @@ class _Matches(ScopedWalker):
             if declared is None:
                 value = self.scope.infer(subject)
                 if value is None:
-                    self.refuse("goes over a value whose type is not known")
+                    self.leave("goes over a value whose type is not known")
                 declared = type_node(value)
             name = self.names.fresh("match_subject")
             before.append(A.VariableNode(name, declared, subject))
@@ -540,7 +554,7 @@ class _Matches(ScopedWalker):
         if isinstance(pattern, A.WildcardPatternNode):
             return
         if not self.is_tested(pattern):
-            self.refuse("on an enumeration that carries data has no translation")
+            self.leave("on an enumeration that carries data has no translation")
         if isinstance(pattern, A.LiteralPatternNode):
             literal = pattern.literal
             if literal.value is True:
@@ -603,4 +617,11 @@ def lower_match_statements(program, target) -> None:
         and _contains_match(function.body)
         for function in iter_functions(program)
     ):
-        _Matches(program, target).run_program()
+        if target not in _NO_MATCH:
+            _Matches(program, target).run_program()
+            return
+        original = copy.deepcopy(program)
+        try:
+            _Matches(program, target).run_program()
+        except _LeftToGenerator:
+            vars(program).update(vars(original))
