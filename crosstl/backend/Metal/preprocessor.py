@@ -18,7 +18,6 @@ from .alias_template_types import (
 from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
-from .class_argument_precedence import class_identity_template_outranks
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constrained_call_carriers import constrained_call_carriers
 from .constrained_call_references import constrained_call_references
@@ -54,10 +53,10 @@ from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
-from .overload_precedence import exact_template_outranks
 from .pending_receiver_structs import (
     deferred_receiver_structs,
     final_member_lowering,
+    keeps_members_for_a_later_pass,
     reset_deferred_receiver_structs,
 )
 from .pointer_conversions import explicit_conversion_type
@@ -458,10 +457,10 @@ class MetalPreprocessor(
             processed = self._materialize_explicit_template_struct_instantiations(
                 processed
             )
-        if processed != constrained_source or deferred_receiver_structs(self):
-            # A carrier body that names a functor struct template (`Less<T> op; op(a, b)`) spells it concretely
-            # only now, and a struct a pending template call needed has kept its members until now
-            # (pending_receiver_structs.py); member lowering lowers both.
+        if processed != lowered_source or deferred_receiver_structs(self):
+            # A body instantiated since member lowering that names a functor struct template (`Less<T> op; op(a, b)`,
+            # `Decode<4>{}(x)`) spells it concretely only now, and a struct a pending template call needed has kept its
+            # members until now (pending_receiver_structs.py); member lowering lowers both.
             with final_member_lowering(self):
                 processed = lower_late_member_functions(self, processed)
         processed = self._prune_unreferenced_materialized_function_templates(processed)
@@ -919,73 +918,22 @@ class MetalPreprocessor(
                 native_fallback_names.add(call.name)
                 continue
 
-            for declaration in competing_declarations.get(call.name, []):
-                if declaration.span[0] > max(lookup_position, instantiation_position):
-                    continue
-                if (
-                    call.template_arguments is not None
-                    and self._containing_span(declaration.span[0], template_spans)
-                    is None
-                ):
-                    continue
-                if not self._callable_accepts_argument_count(
-                    ", ".join(declaration.arguments), len(call.arguments)
-                ):
-                    continue
-                declaration_namespace = self._metal_call_reference_namespace(
-                    declaration.qualified_name
-                )
-                lexical_namespace = self._namespace_at(
-                    list(namespace_visibility.namespace_spans), declaration.span[0]
-                )
-                namespaces = (
-                    self._metal_namespace_reference_candidates(
-                        declaration_namespace,
-                        lexical_namespace,
-                        globally_qualified=declaration_namespace.startswith("::"),
-                    )
-                    if declaration_namespace is not None
-                    else [lexical_namespace]
-                )
-                if any(
-                    (
-                        declaration.span[0] <= lookup_position
-                        and self._metal_namespace_declaration_visible(
-                            namespace,
-                            self._metal_call_reference_namespace(call.qualified_name),
-                            lookup_position,
-                            namespace_visibility,
-                        )
-                    )
-                    or (
-                        declaration.span[0] <= instantiation_position
-                        and namespace in associated_namespaces
-                    )
-                    for namespace in namespaces
-                ) and not (
-                    exact_template_outranks(
-                        self,
-                        self._template_function_parameter_text(enabled[0][0]),
-                        enabled[0][1],
-                        argument_types,
-                        declaration.arguments,
-                    )
-                    or class_identity_template_outranks(
-                        self,
-                        code,
-                        context,
-                        enabled[0][0],
-                        enabled[0][1],
-                        argument_types,
-                        declaration,
-                        call.argument_open,
-                    )
-                ):
-                    self._raise_constrained_free_function_error(
-                        code,
-                        call,
-                        "a competing free-function overload has unproven precedence",
-                    )
+            if self._competing_declaration_selected(
+                code,
+                call,
+                competing_declarations.get(call.name, []),
+                *enabled[0],
+                argument_types,
+                context,
+                template_spans,
+                associated_namespaces,
+                namespace_visibility,
+                lookup_position,
+                instantiation_position,
+            ):
+                # The call stays for the non-template overload.
+                native_fallback_names.add(call.name)
+                continue
 
             template, bindings = enabled[0]
             if self._library_overload_selected(
@@ -1790,6 +1738,10 @@ class MetalPreprocessor(
             code, ident_start, temporary_call
         ):
             struct = structs_by_name.get(ident)
+            if ident not in operator_call_structs and keeps_members_for_a_later_pass(
+                self, ident
+            ):
+                return None
             if struct is None or ident not in operator_call_structs:
                 self._raise_temporary_functor_error(
                     code,
