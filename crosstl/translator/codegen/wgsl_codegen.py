@@ -36,6 +36,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import WGSLRefusal
+from .array_utils import evaluate_literal_int_expression
 from .c_family_operands import prefix_unary_operand
 from .call_graph import validate_recursion_free
 from .comma_expressions import is_comma_expression
@@ -151,6 +152,7 @@ from .wgsl_stage_member_writes import constant_stage_matrix_column
 from .wgsl_statements import WGSLStatementMixin
 from .wgsl_storage_textures import WGSLStorageTextureMixin
 from .wgsl_struct_initializers import (
+    wgsl_same_lanes,
     wgsl_struct_array_initializer,
     wgsl_struct_initializer,
 )
@@ -1306,60 +1308,81 @@ class WGSLCodeGen(
             return f"{target_scalar}({rendered})"
         return rendered
 
-    def generate_padded_array_literal(self, expr, target_type):
-        """``array<T, N>(...)`` for an array literal shorter than its sized array target, else ``None``.
+    def generate_padded_array_literal(self, expr, target_type, typed=False):
+        """``array<T, N>(...)`` for an array literal that needs its declared type, else ``None``.
 
-        A CrossGL aggregate such as ``float[3](0.0)`` or ``{1.0}`` leaves the elements it does not give
-        zero, as GLSL output writes them. WGSL ``array(...)`` would infer a shorter array, which a
-        declared ``array<T, N>`` rejects, so the type is spelled out and each missing element is the
-        zero value ``T()`` (WGSL, "Zero Value Expressions").
+        WGSL ``array(...)`` infers its type from the values. That is not the declared type when the list is short,
+        when a value has another type, or when it nests array lists, so the type is spelled out for those lists
+        and for each list nested in them (``typed``). A CrossGL aggregate such as ``float[3](0.0)`` or ``{1.0}``
+        leaves the elements it does not give zero, as GLSL output writes them, so each is the zero value ``T()``
+        (WGSL, "Zero Value Expressions").
         """
         if not isinstance(expr, ArrayLiteralNode) or not isinstance(
             target_type, ArrayType
         ):
             return None
-        # The size may be a named constant, as in float a[COUNT].
-        declared_size = self.resolve_integer_expression(target_type.size)
-        if declared_size is not None and len(expr.elements) > declared_size:
+        # The size may be a constant expression, as in float a[COUNT - 1].
+        size = (
+            len(expr.elements)
+            if target_type.size is None
+            else evaluate_literal_int_expression(
+                target_type.size, self._constant_values
+            )
+        )
+        if size is None:
+            return None
+        if len(expr.elements) > size:
             array_type = self.type_name_string(target_type)
             raise WGSLAggregateInitializerError(
                 f"WGSL aggregate initializer for '{array_type}' expects at most "
-                f"{declared_size} elements, got {len(expr.elements)}",
+                f"{size} elements, got {len(expr.elements)}",
                 expected_type=array_type,
                 element_count=len(expr.elements),
-                expected_element_count=declared_size,
+                expected_element_count=size,
             )
-        if (
-            not expr.elements
-            and declared_size is not None
-            and self.literal_integer_value(target_type.size) is None
-        ):
+        if not expr.elements and self.literal_integer_value(target_type.size) is None:
             # ``T a[COUNT] = {}`` is the zero value; WGSL cannot infer an empty ``array()``.
             return f"{self.type_name_string(target_type)}()"
-        size = len(expr.elements) if target_type.size is None else declared_size
         element_type = target_type.element_type
-        if size is None or (
-            len(expr.elements) == size
-            and not self.array_elements_need_type(expr.elements, element_type)
+        if not (
+            typed
+            or len(expr.elements) < size
+            or any(
+                self.array_element_needs_type(value, element_type)
+                for value in expr.elements
+            )
         ):
             return None
         element = self.type_name_string(element_type)
         values = [
-            wgsl_array_element(self, value, element_type) for value in expr.elements
+            self.generate_padded_array_literal(value, element_type, typed=True)
+            or wgsl_array_element(self, value, element_type)
+            for value in expr.elements
         ]
         values += [f"{element}()"] * (size - len(values))
         return f"array<{element}, {size}>({', '.join(values)})"
 
-    def array_elements_need_type(self, elements, element_type):
-        """Whether ``array(...)`` would infer another element type than ``element_type`` for ``elements``."""
-        if isinstance(element_type, ArrayType):
-            return any(isinstance(element, ArrayLiteralNode) for element in elements)
-        scalar = self.scalar_type_name(element_type)
-        # An ``i32`` literal has no suffix, so it takes the element type by itself.
-        return scalar is not None and any(
-            self.scalar_type_name(self.expression_type(element))
-            not in {None, scalar, "i32" if isinstance(element, LiteralNode) else None}
-            for element in elements
+    def array_element_needs_type(self, value, element_type):
+        """Whether ``array(...)`` would infer another element type than ``element_type`` from ``value``.
+
+        An integer literal is abstract in WGSL, so it takes the element type unless that is ``u32`` and it is
+        negative.
+        """
+        if isinstance(value, ArrayLiteralNode):
+            return isinstance(element_type, ArrayType)
+        source_type = self.expression_type(value)
+        if not wgsl_same_lanes(self, source_type, element_type):
+            return False
+        element = self.type_name_string(element_type)
+        source = self.type_name_string(source_type)
+        if source == element:
+            return False
+        negated = isinstance(value, UnaryOpNode) and value.operator == "-"
+        literal = value.operand if negated else value
+        return not (
+            isinstance(literal, LiteralNode)
+            and source == "i32"
+            and element in ({"f32"} if negated else {"f32", "u32"})
         )
 
     def generate_expression(self, expr):
