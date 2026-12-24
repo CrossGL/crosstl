@@ -12,6 +12,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import WGSLRefusal
+from .integer_folding import is_literal_arithmetic
 from .wgsl_array_constructors import wgsl_array_element
 
 
@@ -26,6 +27,9 @@ class WGSLExpressionValueMixin:
         ``uint(-1)`` does.
         """
         operand = expr
+        if is_literal_arithmetic(expr):
+            value = self.resolve_integer_expression(expr)
+            return f"i32({rendered})" if value is not None and value < 0 else rendered
         if isinstance(expr, UnaryOpNode) and expr.operator == "-":
             operand = expr.operand
         elif not isinstance(expr, LiteralNode):
@@ -40,6 +44,17 @@ class WGSLExpressionValueMixin:
         ):
             return f"{rendered.strip('()')}i"
         return rendered
+
+    def local_integer_constant(self, declaration, var_type):
+        """The value of an immutable integer local with a constant initializer, else ``None``.
+
+        It is declared ``const``: a WGSL ``let`` is a run-time value, which cannot size an array.
+        """
+        if declaration.is_mutable or declaration.initial_value is None:
+            return None
+        if self.scalar_type_name(var_type) not in {"i32", "u32"}:
+            return None
+        return self.resolve_integer_expression(declaration.initial_value)
 
     def generate_matrix_array_literal(self, expr, target_type):
         """``array(...)`` for an array literal of matrices that gives every element, else ``None``.

@@ -2,7 +2,7 @@
 
 ``(device ushort*)words`` steps by two bytes through a buffer of ``uint``, and ``(device float*)(bytes + n)`` reads
 the ``float`` at byte ``n`` of a buffer of ``char``. ``semantics.memory_views`` writes such accesses on the buffer's
-32-bit words for Slang, WGSL and SPIR-V.
+32-bit words for Slang, WGSL, SPIR-V and GLSL.
 """
 
 from __future__ import annotations
@@ -15,12 +15,16 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.opengl_values import (
+    OpenGLPrivatePointerParameterError,
+    OpenGLStoragePointerError,
+)
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
-TARGETS = ("vulkan", "wgsl", "slang")
+TARGETS = ("vulkan", "wgsl", "slang", "glsl")
 KERNEL = """#include <metal_stdlib>
 using namespace metal;
 
@@ -281,7 +285,9 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):
-    with pytest.raises(PointerReinterpretationError):
+    # GLSL output takes a pointer that names no address space as one to private memory.
+    refusals = (PointerReinterpretationError, OpenGLPrivatePointerParameterError)
+    with pytest.raises(refusals[: 2 if target == "glsl" else 1]):
         _translate(tmp_path, CROSSGL.format(body=body), target, ".cgl")
 
 
@@ -320,7 +326,7 @@ kernel void run(device const Pair* pairs [[buffer(0)]], device uint* dst [[buffe
     assert dst == [4 + 1, 320, 2, 12]
 
 
-@pytest.mark.parametrize("target", ("vulkan", "wgsl"))
+@pytest.mark.parametrize("target", ("vulkan", "wgsl", "glsl"))
 def test_half_matrices_are_columns_of_two_byte_scalars(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
@@ -359,3 +365,134 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     buffers = [[0x00070000, 5, 6], [0, 0]]
     _src, dst = _results(tmp_path, target, source, ".metal", buffers)
     assert dst == [7, 5 + 6 + 100 + 5]
+
+
+POINTER_ARRAY_PLACES = """#include <metal_stdlib>
+using namespace metal;
+kernel void fuse(device float* out [[buffer(0)]], device const char* bytes [[buffer(1)]],
+                 device const float* plain [[buffer(2)]]) {
+    device const float* rows[3];
+    for (short j = 0; j < 3; ++j) {
+        rows[j] = (device const float*)(bytes + 8 * j);
+    }
+    device const float* parts[2] = {plain, plain + 2};
+    float local[4] = {1.0, 2.0, 3.0, 4.0};
+    thread float* moved[2];
+    moved[0] = local;
+    moved[1] = &local[2];
+    moved[1][1] = 7.0;
+    for (short j = 0; j < 3; ++j) {
+        out[j] = rows[j][1] + *parts[j & 1] + parts[j & 1][1];
+    }
+    out[3] = local[3] + *moved[0];
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
+    def words(*values):
+        return list(
+            struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values))
+        )
+
+    buffers = [[0] * 4, words(0, 10, 0, 20, 0, 30), words(1, 2, 3, 4)]
+    written = _results(tmp_path, target, POINTER_ARRAY_PLACES, ".metal", buffers)
+    assert written[0] == words(13, 27, 33, 8)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "body",
+    (
+        "p[0] = a; p[1] = b; out[0] = p[0][0] + p[1][0];",
+        "p[0] = a; p[1] = a; device const float* q = p[0]++; out[0] = *q;",
+    ),
+)
+def test_untraced_arrays_of_pointers_are_refused(tmp_path, target, body):
+    source = (
+        "#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device float* out [[buffer(0)]], "
+        "device const float* a [[buffer(1)]], device const float* b [[buffer(2)]]) {"
+        f" device const float* p[2]; {body} }}\n"
+    )
+    with pytest.raises(ValueError):
+        _translate(tmp_path, source, target)
+
+
+ENTRIES = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device {memory}* dst [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+  {body}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "memory, body, stored",
+    [
+        # Views of 32-bit scalars and of a buffer's own narrow scalars stay on the declared elements.
+        ("uint", "((device float*)dst)[1] = 2.0f;", "dst[int((((1 * 4)) / 4))] = "),
+        ("half", "dst[0] = ((device half4*)dst)[1].y;", "dst[0] = "),
+        # Another view of a narrow buffer needs its words.
+        ("half", "((device float*)dst)[1] = 2.0f;", "dst[1u] = floatBitsToUint("),
+        ("uchar", "((device uint*)dst)[1] = 2u;", "dst[1u] = 2u;"),
+    ],
+)
+def test_glsl_keeps_the_views_its_generator_writes(tmp_path, memory, body, stored):
+    code = _translate(tmp_path, ENTRIES.format(memory=memory, body=body), "glsl")
+    assert stored in code
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_records_of_an_array_and_a_scalar_are_read_from_words(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Block { uint words[2]; float trailing; };
+kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(1)]]) {
+  Block block = *(device const Block*)(src + 1);
+  dst[0] = block.words[1] + uint(block.trailing);
+}
+"""
+    buffers = [[1, 2, 3, 0x40A00000], [0, 9]]
+    _src, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [8, 9]
+
+
+POINTER_ARRAYS = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  device const uint* rows[3];
+  device const ushort* halves[2];
+  for (int j = 0; j < 3; ++j) rows[j] = (device const uint*)(src + 8 * (2 - j) + 4 * i);
+  halves[0] = (device const ushort*)src;
+  halves[1] = (device const ushort*)(src + 12 - 2);
+  const device float* floats[1];
+  floats[0] = (const device float*)(src + 20);
+  for (int j = 0; j < 3; ++j) dst[j] = rows[j][1];
+  dst[3] = *rows[1] + (rows[2] + 1)[0];
+  dst[4] = halves[0][2] + halves[1][0] * 100 + as_type<uint>(floats[0][0]);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_arrays_of_pointers_into_one_buffer(tmp_path, target):
+    buffers = [[10, 11, 12, 13, 14, 15], [0] * 5]
+    buffers[0][2] = 7 << 16
+    _src, dst = _results(tmp_path, target, POINTER_ARRAYS, ".metal", buffers)
+    assert dst == [15, 13, 11, (7 << 16) + 11, 11 + 700 + 15]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_arrays_of_pointers_into_two_buffers_are_refused(tmp_path, target):
+    source = POINTER_ARRAYS.replace(
+        "(device const ushort*)(src + 12 - 2)", "(device const ushort*)dst"
+    )
+    refusals = (
+        PointerReinterpretationError,
+        SpirvLoweringRefused,
+        OpenGLStoragePointerError,
+    )
+    with pytest.raises(refusals):
+        _translate(tmp_path, source, target)

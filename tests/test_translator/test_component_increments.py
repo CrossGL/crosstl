@@ -206,8 +206,11 @@ def test_part_of_a_split_stage_output_is_written_in_its_own_field(
         assert verdict.accepted, verdict.log
 
 
-def test_a_run_time_element_of_a_split_output_is_not_written_in_a_loop_header(tmp_path):
+def test_a_run_time_element_of_a_split_output_in_a_loop_header(tmp_path):
     source = VERTEX % "for (int n = 0; n < 2; q[i].x += 1.0) { n++; }"
-    with pytest.raises(Exception, match="run-time index") as error:
-        translate(tmp_path, source, "wgsl", "vert")
-    assert error.value.project_diagnostic_code
+    code = translate(tmp_path, source, "wgsl", "vert")
+    update = code[code.index("continuing {") :]
+    assert update.index("output_q[i].x += 1.0;") < update.index("output.q_0 =")
+    if validators.available("wgsl"):
+        verdict = validators.validate("wgsl", code, "vertex")
+        assert verdict.accepted, verdict.log

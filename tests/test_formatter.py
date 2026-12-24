@@ -345,7 +345,6 @@ def test_format_shader_code():
         (ShaderLanguage.GLSL, "Google"),
         (ShaderLanguage.METAL, "LLVM"),
         (ShaderLanguage.SLANG, "Microsoft"),
-        (ShaderLanguage.RUST, "LLVM"),
         (ShaderLanguage.CUDA, "Google"),
         (ShaderLanguage.HIP, "Google"),
     ],
@@ -370,10 +369,47 @@ def test_clang_formatter_disables_include_sorting(
         "BasedOnStyle": expected_base_style,
         "SortIncludes": False,
     }
-    if language == ShaderLanguage.RUST:
-        # Rust cannot concatenate adjacent string literals, so a split asm! line would not compile.
-        expected_style["BreakStringLiterals"] = False
     assert style == expected_style
+
+
+LONG_RUST_ATTRIBUTE = (
+    "#[spirv(tessellation_evaluation(triangles, spacing_fraction_even, "
+    "vertex_order_ccw, point_mode))]"
+)
+
+
+def test_rust_is_never_given_to_clang_format(monkeypatch):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return mock.MagicMock(returncode=0, stdout="formatted")
+
+    monkeypatch.setattr("crosstl.formatter.subprocess.run", run)
+    formatter = CodeFormatter(clang_format_path="clang-format")
+    formatter.rustfmt_path = "rustfmt"
+    assert formatter.format_code("fn f() {}", language="rust") == "formatted"
+    assert [command[0] for command in commands] == ["rustfmt"]
+
+    formatter.rustfmt_path = None
+    code = LONG_RUST_ATTRIBUTE + "\npub fn main() {}\n"
+    assert formatter.format_code(code, language="rust") == code
+    assert len(commands) == 1
+
+
+def test_rustfmt_keeps_attributes_and_leaves_invalid_code_alone():
+    if shutil.which("rustfmt") is None:
+        pytest.skip("rustfmt is not installed")
+    formatter = CodeFormatter()
+    code = LONG_RUST_ATTRIBUTE + "\npub fn main() { let x : u32 = 1; }\n"
+    formatted = formatter.format_code(code, language="rust")
+    if formatted == code:
+        pytest.skip("the rustfmt on PATH is a rustup proxy without its component")
+    assert "\\" not in formatted
+    assert "    let x: u32 = 1;\n" in formatted
+
+    broken = "fn f( {\n"
+    assert formatter.format_code(broken, language="rust") == broken
 
 
 @pytest.mark.parametrize("backend", ["hip", "cuda"])

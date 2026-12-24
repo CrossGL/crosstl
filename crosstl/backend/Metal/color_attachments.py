@@ -11,6 +11,7 @@ other than its ``[[stage_in]]`` input (:func:`framebuffer_fetch_struct_names`) a
 
 import re
 
+from ...translator.codegen.array_utils import evaluate_literal_int_expression
 from .MetalAst import EnumNode
 
 _INTEGER_LITERAL = re.compile(r"(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)[uUlL]*")
@@ -27,7 +28,7 @@ class MetalColorAttachmentIndexError(ValueError):
         super().__init__(
             f"Cannot import Metal fragment input [[color({index})]]: a "
             "framebuffer-fetch colour input needs an attachment index that is an "
-            "integer literal or an enumerator with a literal value"
+            "integer literal or an enumerator with a constant value"
         )
 
 
@@ -44,9 +45,10 @@ def _literal_value(text):
 
 
 def enumerator_index_values(enums):
-    """Map each unscoped enumerator with a literal or implicitly incremented value to that value.
+    """Map each unscoped enumerator to its value: an integer, one more than the enumerator before it, or an integer
+    expression of the enumerators declared before it.
 
-    An enumerator declared in several enumerations, or whose value is an expression, is left out.
+    An enumerator declared in several enumerations, or whose value names anything else, is left out.
     """
     values = {}
     ambiguous = set()
@@ -55,7 +57,11 @@ def enumerator_index_values(enums):
             continue
         next_value = 0
         for name, value in getattr(enum, "members", []) or []:
-            current = next_value if value is None else _literal_value(value)
+            current = next_value
+            if value is not None:
+                current = _literal_value(value)
+                if current is None:
+                    current = evaluate_literal_int_expression(value, values)
             name = str(name)
             if name in values or name in ambiguous:
                 ambiguous.add(name)

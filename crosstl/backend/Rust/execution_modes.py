@@ -2,18 +2,23 @@
 
 ``#[spirv(fragment(early_fragment_tests))]`` asks for the depth and stencil tests before the fragment shader runs
 (SPIR-V ``ExecutionMode EarlyFragmentTests``); CrossGL writes it as GLSL does, ``layout(early_fragment_tests) in;``
-in the fragment stage. ``depth_replacing`` is implied by a write of the fragment depth and needs no qualifier.
+in the fragment stage. ``depth_replacing`` is implied by a write of the fragment depth and needs no qualifier, as ``stencil_ref_replacing_ext`` is by a write of the stencil reference.
+``depth_greater``, ``depth_less`` and ``depth_unchanged`` become the attribute of that name on the depth output.
 Any other mode inside the stage's parentheses has no CrossGL spelling here and is refused by name, because
 dropping it would change what the stage does.
 """
 
 from __future__ import annotations
 
+# The modes that promise how the written depth relates to the fragment's, which CrossGL writes on the depth output.
+_DEPTH_MODES = ("depth_greater", "depth_less", "depth_unchanged")
 # CrossGL stage-scope layout lines of each execution mode, per stage.
 _STAGE_MODES = {
     "fragment": {
         "early_fragment_tests": "layout(early_fragment_tests) in;",
         "depth_replacing": None,
+        "stencil_ref_replacing_ext": None,
+        **dict.fromkeys(_DEPTH_MODES),
     },
 }
 
@@ -45,6 +50,9 @@ def _stage_mode_names(tokens):
 class RustExecutionModeMixin:
     """Read the execution modes of an entry's ``#[spirv(stage(...))]`` attribute."""
 
+    #: The modes of the entry point whose parameters are being read.
+    current_stage_modes: tuple | list = ()
+
     def stage_execution_modes(self, attributes, shader_type):
         """The execution-mode names inside ``#[spirv(<shader_type>(...))]``, in source order.
 
@@ -60,6 +68,16 @@ class RustExecutionModeMixin:
                     continue
                 modes.extend(_stage_mode_names(args[index + 2 :]))
         return modes
+
+    def stage_parameter_semantic(self, semantic, qualifier):
+        """The semantic of an entry parameter where it depends on the direction or on the entry's modes."""
+        if qualifier != "out":
+            return semantic.replace("@ gl_SampleMask", "@ gl_SampleMaskIn")
+        if "@ gl_FragDepth" in semantic:
+            for mode in _DEPTH_MODES:
+                if mode in self.current_stage_modes:
+                    semantic += f" @ {mode}"
+        return semantic
 
     def stage_execution_mode_lines(self, func, shader_type):
         """The CrossGL layout lines of ``func``'s execution modes; refuse a mode with no CrossGL spelling."""

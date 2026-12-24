@@ -20,6 +20,11 @@ from __future__ import annotations
 
 import re
 
+from .slang_subgroup_builtins import (
+    COMPUTE_CLASS_STAGES,
+    SLANG_SUBGROUP_WORKGROUP_BUILTINS,
+)
+
 __all__ = [
     "SLANG_WAVE_SHUFFLE_ARITIES",
     "as_type_target",
@@ -34,6 +39,11 @@ __all__ = [
 _SUBGROUP_PARAMETER_INTRINSICS = {
     "gl_subgroupinvocationid": "WaveGetLaneIndex()",
     "gl_subgroupsize": "WaveGetLaneCount()",
+}
+# The workgroup-relative values, which Slang declares for compute-class stages only.
+_WORKGROUP_PARAMETER_INTRINSICS = {
+    name.lower(): intrinsic
+    for name, (_type, intrinsic) in SLANG_SUBGROUP_WORKGROUP_BUILTINS.items()
 }
 _SUBGROUP_PARAMETER_TYPES = frozenset(
     {"uint", "int", "uint16_t", "int16_t", "ushort", "short"}
@@ -98,14 +108,24 @@ def render_slang_wave_shuffle_helper(operation: str, value_type: str) -> str:
     )
 
 
-def slang_subgroup_parameter_alias(codegen, parameter, param_type, semantic):
-    """The local that binds a lane-index or SIMD-group-width entry parameter, or ``None`` for other parameters.
+def slang_subgroup_parameter_alias(
+    codegen, parameter, param_type, semantic, shader_type=None
+):
+    """The local that binds a subgroup built-in's entry parameter, or ``None`` for other parameters.
+
+    The subgroup's index and the subgroup count are bound in the compute-class stages, the only ones with a value.
 
     A parameter of a non-integer scalar type is refused rather than converted.
     """
     if semantic is None:
         return None
-    intrinsic = _SUBGROUP_PARAMETER_INTRINSICS.get(str(semantic).lower())
+    builtin = str(semantic).lower()
+    intrinsic = _SUBGROUP_PARAMETER_INTRINSICS.get(builtin)
+    if (
+        intrinsic is None
+        and codegen.slang_shader_stage_name(shader_type) in COMPUTE_CLASS_STAGES
+    ):
+        intrinsic = _WORKGROUP_PARAMETER_INTRINSICS.get(builtin)
     if intrinsic is None:
         return None
     name = getattr(parameter, "name", None)

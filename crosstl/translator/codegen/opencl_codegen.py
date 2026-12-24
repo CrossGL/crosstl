@@ -23,6 +23,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .. import ast as A
+from ..semantics.double_literals import type_double_literals
+from ..semantics.helpers import is_helper
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
 from .opencl_builtins import convert, helper_definition, needs_subgroups
 from .opencl_expressions import OpenCLExpressionMixin, Symbol, call_name
@@ -157,6 +159,7 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
         Each compute stage is one ``__kernel`` of the program. A program without a compute stage is a library of
         functions, which OpenCL C compiles as it is (``clCompileProgram`` needs no kernel).
         """
+        type_double_literals(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(
@@ -767,10 +770,13 @@ class OpenCLCodeGen(OpenCLExpressionMixin, OpenCLStatementMixin):
     def _compute_captures(self):
         direct, calls = {}, {}
         for name in self.function_order:
-            names = _identifier_names(self.functions[name].body)
-            own = {p[0] for p in self.signatures[name][1]} | _declared_names(
-                self.functions[name].body
-            )
+            # A parameter hides a resource in the whole function, and a helper a semantic pass added reads none.
+            names = _identifier_names(self.functions[name].body) - {
+                parameter[0] for parameter in self.signatures[name][1]
+            }
+            if is_helper(self.functions[name]):
+                names = set()
+            own = _declared_names(self.functions[name].body)
             used = [r for r in self.resource_order if self.resources[r].names & names]
             shadowed = (
                 sorted(set().union(*(self.resources[r].names for r in used)) & own)

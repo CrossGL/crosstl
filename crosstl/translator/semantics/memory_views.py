@@ -134,6 +134,12 @@ def _lanes(shape):
     return None
 
 
+def _only_member(shape):
+    """The member of a struct that has one, or ``shape``."""
+    members = shape.members if shape.form == "struct" else ()
+    return members[0][1] if len(members) == 1 else shape
+
+
 def spelling(shape):
     lanes, scalar = _lanes(shape), _scalar_of(shape) if shape.form != "struct" else None
     if shape.form == "struct":
@@ -204,6 +210,33 @@ class ViewWords:
     def stride(self, shape):
         size, alignment, _leaves = _layout(shape, self.rules)
         return _round(size, alignment)
+
+    def reads_words(self, element, pointee):
+        """Whether GLSL output writes the view of ``element``s as ``pointee`` itself.
+
+        It does for the 32-bit scalars, vectors of them and smaller integers in a buffer of 32-bit scalars, and for
+        the vectors of a buffer's own 8- or 16-bit scalars. A struct with one member counts as that member. It also
+        copies structs that hold one array, and refuses the uses of them it has no words for.
+        """
+        try:
+            memory, viewed = (
+                _only_member(self.shape(value_type))
+                for value_type in (element, pointee)
+            )
+        except _ViewError:
+            return False
+        lanes = _lanes(viewed)
+        if viewed.form == "array":
+            return True
+        if lanes is None or _lanes(memory) != 1:
+            return False
+        kind, bits = _scalar_of(memory)
+        viewed_kind, viewed_bits = _scalar_of(viewed)
+        if bits != 32:
+            return bits in (8, 16) and (kind, bits) == (viewed_kind, viewed_bits)
+        return viewed_bits == 32 or (
+            lanes == 1 and viewed_kind in "iu" and viewed_bits in (8, 16)
+        )
 
     def members(self, shape):
         """``(name, shape, byte offset)`` of the members of a struct shape."""
@@ -503,17 +536,30 @@ def converted(shape_kind, kind, value):
     return call(_KIND_NAMES[shape_kind], [value])
 
 
+def _word_count(count, stride):
+    """The words that ``count`` elements of ``stride`` bytes take."""
+
+    def number(value):
+        return A.LiteralNode(value, A.PrimitiveType("int"))
+
+    known = literal_int(count)
+    if known is not None:
+        return number(-(-known * stride // 4))
+    if (
+        isinstance(count, A.BinaryOpNode)
+        and count.operator == "/"
+        and literal_int(count.right) == stride
+    ):
+        return A.BinaryOpNode(count.left, "/", number(4))
+    size = A.BinaryOpNode(count, "*", number(stride))
+    return A.BinaryOpNode(A.BinaryOpNode(size, "+", number(3)), "/", number(4))
+
+
 def declare_words(declaration, stride):
     """Declare the buffer or array ``declaration`` as ``uint`` words; ``stride`` is its element's bytes."""
     declared, uint = declaration.var_type, A.PrimitiveType("uint")
     if isinstance(declared, A.ArrayType):
-        count = literal_int(declared.size)
-        if count is None:
-            raise _ViewError(declaration.name)
-        words = -(-count * stride // 4)
-        declaration.var_type = A.ArrayType(
-            uint, A.LiteralNode(words, A.PrimitiveType("int"))
-        )
+        declaration.var_type = A.ArrayType(uint, _word_count(declared.size, stride))
     elif isinstance(declared, A.PointerType):
         declaration.var_type = copy.copy(declared)
         declaration.var_type.pointee_type = uint

@@ -228,7 +228,12 @@ TRANSLATIONS = [
     ("geometry.cgl", GEOMETRY, "hip", "hip-stage-unsupported"),
     ("geometry.cgl", GEOMETRY, "mojo", "mojo-refused"),
     ("geometry.cgl", GEOMETRY, "rust", "rust-lowering-unsupported"),
-    ("control.cgl", TESSELLATION_CONTROL, "slang", "slang-refused"),
+    (
+        "control.cgl",
+        TESSELLATION_CONTROL,
+        "slang",
+        "slang-glsl-tessellation-unsupported",
+    ),
     ("mesh.cgl", MESH, "opengl", "opengl-refused"),
     ("duplicate.cgl", DUPLICATE_UNIFORM, "directx", "target-refused"),
     ("spec.cgl", DUPLICATE_SPEC_ID, "vulkan", "vulkan-refused"),
