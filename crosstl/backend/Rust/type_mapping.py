@@ -123,6 +123,9 @@ class RustTypeMappingMixin:
             return None
         if not tuple_elements:
             return "void"
+        struct = self.tuple_struct(rust_type)
+        if struct is not None:
+            return struct
         mapped_elements = [self.map_type(element) for element in tuple_elements]
         return f"Tuple<{', '.join(mapped_elements)}>"
 

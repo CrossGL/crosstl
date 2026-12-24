@@ -168,7 +168,9 @@ class RustTryOperatorMixin:
                 indent,
                 loop_contexts,
             )
-            member_name = self.resolve_member_access_name(obj, expression.member)
+            member_name = self.resolve_member_access_name(
+                obj, expression.member, expression.object
+            )
             return code, f"{obj}.{member_name}"
 
         if isinstance(expression, AwaitNode):

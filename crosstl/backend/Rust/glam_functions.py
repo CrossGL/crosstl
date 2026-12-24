@@ -24,8 +24,15 @@ import re
 from typing import NamedTuple
 
 from .core_functions import FLOAT_TEMPLATES
+from .tuple_names import tuple_struct_name
 
-__all__ = ["GlamFunction", "euler_function", "glam_functions"]
+__all__ = [
+    "GlamFunction",
+    "called_function",
+    "euler_function",
+    "glam_functions",
+    "to_euler_function",
+]
 
 _VECTORS = "vec2 vec3 vec4 dvec2 dvec3 dvec4"
 _MATRICES = "mat2 mat3 mat4 dmat2 dmat3 dmat4"
@@ -43,6 +50,15 @@ T T_normalize_or(T v, T fallback) {
   if (S_finite(scale) && scale > 0.0) { return v * scale; }
   return fallback;
 }
+TUPLE(T, S) T_normalize_and_length(T v) {
+  S size = length(v);
+  S scale = 1.0 / size;
+  if (S_finite(scale) && scale > 0.0) { return TUPLE(T, S)(v * scale, size); }
+  T axis = T(0.0);
+  axis.x = 1.0;
+  return TUPLE(T, S)(axis, 0.0);
+}
+TUPLE(T, T) T_sin_cos(T v) { return TUPLE(T, T)(sin(v), cos(v)); }
 T T_project_onto(T a, T b) { return b * (dot(a, b) / dot(b, b)); }
 T T_reject_from(T a, T b) { return a - T_project_onto(a, b); }
 T T_project_onto_normalized(T a, T b) { return b * dot(a, b); }
@@ -241,6 +257,12 @@ T T_rotate_z(T v, S angle) {
   S c = cos(angle);
   return T(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
 }
+TUPLE(T, T) T_any_orthonormal_pair(T v) {
+  S side = S_signum(v.z);
+  S a = -1.0 / (side + v.z);
+  S b = v.x * v.y * a;
+  return TUPLE(T, T)(T(1.0 + side * v.x * v.x * a, side * b, -side * v.x), T(b, side + v.y * v.y * a, -v.y));
+}
 T T_rotate_axis(T v, T axis, S angle) { return Q_mul_vec3(Q_from_axis_angle(axis, angle), v); }
 T T_any_orthogonal_vector(T v) {
   if (abs(v.x) > abs(v.y)) { return T(-v.z, 0.0, v.x); }
@@ -402,6 +424,13 @@ T T_from_translation(V3 offset) {
 T T_from_scale(V3 scale) {
   return T(C(scale.x, 0.0, 0.0, 0.0), C(0.0, scale.y, 0.0, 0.0), C(0.0, 0.0, scale.z, 0.0), C(0.0, 0.0, 0.0, 1.0));
 }
+TUPLE(V3, Q, V3) T_to_scale_rotation_translation(T m) {
+  M3 r = M3(m);
+  V3 scale = V3(length(r[0]) * S_signum(determinant(r)), length(r[1]), length(r[2]));
+  V3 inverse_scale = 1.0 / scale;
+  Q rotation = Q_from_rotation_axes(r[0] * inverse_scale.x, r[1] * inverse_scale.y, r[2] * inverse_scale.z);
+  return TUPLE(V3, Q, V3)(scale, rotation, m[3].xyz);
+}
 T T_from_quat(Q q) { return T_from_mat3_translation(M3_from_quat(q), V3(0.0)); }
 T T_from_axis_angle(V3 axis, S angle) { return T_from_mat3_translation(M3_from_axis_angle(axis, angle), V3(0.0)); }
 T T_from_rotation_x(S angle) { return T_from_mat3_translation(M3_from_rotation_x(angle), V3(0.0)); }
@@ -462,6 +491,11 @@ T T_from_rotation_axes(V3 x, V3 y, V3 z) {
   return V4((y.z - z.y) * scale_w, (z.x - x.z) * scale_w, (x.y - y.x) * scale_w, square_w * scale_w);
 }
 T T_from_mat3(M3 m) { return T_from_rotation_axes(m[0], m[1], m[2]); }
+TUPLE(V3, S) T_to_axis_angle(T q) {
+  S size = length(q.xyz);
+  if (size >= 0.00000001) { return TUPLE(V3, S)(q.xyz / size, 2.0 * atan(size, q.w)); }
+  return TUPLE(V3, S)(V3(1.0, 0.0, 0.0), 0.0);
+}
 T T_from_mat4(M4 m) { return T_from_rotation_axes(m[0].xyz, m[1].xyz, m[2].xyz); }
 T T_from_rotation_arc(V3 a, V3 b) {
   S cosine = dot(a, b);
@@ -524,16 +558,20 @@ _TEMPLATE_NAMES = r"M2|M3|M4|V2|V3|V4|T|S|B|U|I|C|Q"
 _TOKEN = re.compile(rf"\b({_TEMPLATE_NAMES})(?=\b|_)")
 # A function runs from an unindented return type and name to the ``}`` at the end of its line or on a line of its own.
 _FUNCTION = re.compile(
-    r"^(?P<result>\w+) (?P<name>\w+)\((?P<parameters>[^)]*)\) \{(?:.*\}$|\n(?:(?!\}).*\n)+\}$)",
+    r"^(?P<result>\w+|TUPLE\([^()]*\)) (?P<name>\w+)\((?P<parameters>[^)]*)\) \{(?:.*\}$|\n(?:(?!\}).*\n)+\}$)",
     re.M,
 )
+_TUPLE = re.compile(r"\bTUPLE\(([^()]*)\)")
 _MACRO = re.compile(r"\b(EACH|COLUMNS|ALL|ANY|EVERY|BITS|SUM)\(")
 _BINARY32_ONLY = re.compile(r"\b(?:sin|cos|atan|floatBitsToUint|double_acos_approx)\(")
 _QUATERNIONS = {"quat": "vec4", "dquat": "dvec4"}
 
 
 class GlamFunction(NamedTuple):
-    """A CrossGL function: its result type, its parameters' types and its text. ``quat`` stands for a quaternion."""
+    """A CrossGL function: its result type, its parameters' types and its text.
+
+    ``quat`` stands for a quaternion, and ``TUPLE(float, vec3)`` for the structure of a Rust tuple.
+    """
 
     name: str
     result: str
@@ -591,6 +629,10 @@ def _type_names(type_name):
     return names, width
 
 
+def _elements(types):
+    return [name.strip() for name in types.split(",")]
+
+
 def _parse(text):
     """The functions of a CrossGL text whose types may be ``quat``."""
     for match in _FUNCTION.finditer(text):
@@ -602,6 +644,7 @@ def _parse(text):
         body = match[0]
         for quaternion, vector in _QUATERNIONS.items():
             body = re.sub(rf"\b{quaternion}\b", vector, body)
+        body = _TUPLE.sub(lambda types: tuple_struct_name(_elements(types[1])), body)
         calls = frozenset(_NAME.findall(body)) - {match["name"]}
         yield GlamFunction(match["name"], match["result"], parameters, body, calls)
 
@@ -675,6 +718,77 @@ def euler_function(type_name, order):
         text = f"{result} {name}(float a, float b, float c) {{\n{lines}\n}}"
     calls = frozenset(_NAME.findall(text)) - {name}
     return GlamFunction(name, type_name, ("float",) * 3, text, calls)
+
+
+def to_euler_function(type_name, order):
+    """``type_name``'s ``to_euler`` for the rotation order glam names ``order``, or ``None``."""
+    match = _EULER_ORDER.match(order)
+    if match is None or type_name not in {"mat3", "mat4", "quat"}:
+        return None
+    first, middle, last, fixed = match.groups()
+    if first == middle or middle == last:
+        return None
+    result = "TUPLE(float, float, float)"
+    struct = tuple_struct_name(["float"] * 3)
+    suffix = f"to_euler_{order.lower()}"
+    name = f"{type_name}_{suffix}"
+    if type_name != "mat3":
+        parameter = "vec4" if type_name == "quat" else "mat4"
+        matrix = "mat3_from_quat(value)" if type_name == "quat" else "mat3(value)"
+        text = (
+            f"{struct} {name}({parameter} value) {{ return mat3_{suffix}({matrix}); }}"
+        )
+    else:
+        repeated = first == last
+        if fixed:
+            first, last = last, first
+        i, j = _AXES[first], _AXES[middle]
+        k = 3 - i - j
+        if repeated:
+            across = f"m[{i}][{j}] * m[{i}][{j}] + m[{i}][{k}] * m[{i}][{k}]"
+            outer = (
+                f"atan(m[{i}][{j}], m[{i}][{k}])",
+                f"atan(m[{j}][{i}], -m[{k}][{i}])",
+            )
+            inner = f"atan(size, m[{i}][{i}])"
+        else:
+            across = f"m[{i}][{i}] * m[{i}][{i}] + m[{j}][{i}] * m[{j}][{i}]"
+            outer = (
+                f"atan(m[{k}][{j}], m[{k}][{k}])",
+                f"atan(m[{j}][{i}], m[{i}][{i}])",
+            )
+            inner = f"atan(-m[{k}][{i}], size)"
+        sign = "-" if j == (i + 1) % 3 else ""
+        angles = [f"{sign}x", f"{sign}y", f"{sign}z"]
+        if fixed:
+            angles.reverse()
+        text = f"""{struct} {name}(mat3 m) {{
+  float size = sqrt({across});
+  float x = atan(-m[{j}][{k}], m[{j}][{j}]);
+  float y = {inner};
+  float z = 0.0;
+  if (size > 0.0000019073486) {{
+    x = {outer[0]};
+    z = {outer[1]};
+  }}
+  return {struct}({', '.join(angles)});
+}}"""
+    calls = frozenset(_NAME.findall(text)) - {name}
+    return GlamFunction(name, result, (type_name,), text, calls)
+
+
+def called_function(name):
+    """The library function ``name``, or ``None``."""
+    function = glam_functions().get(name)
+    for part, write in (
+        ("_from_euler_", euler_function),
+        ("_to_euler_", to_euler_function),
+    ):
+        if function is None and part in name:
+            type_name, order = name.split(part)
+            axes = order[:3].upper()
+            return write(type_name, axes + ("Ex" if order.endswith("ex") else ""))
+    return function
 
 
 def _sines(angles):

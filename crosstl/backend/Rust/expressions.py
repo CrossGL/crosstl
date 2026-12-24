@@ -337,6 +337,9 @@ class RustExpressionMixin:
         elif isinstance(expr, VariableNode):
             return self.resolve_name_alias(expr.name)
         elif isinstance(expr, BinaryOpNode):
+            comparison = self.generate_tuple_comparison(expr)
+            if comparison is not None:
+                return comparison
             left = self.generate_expression(expr.left)
             right = self.generate_expression(expr.right)
             return self.format_crossgl_binary(expr, left, right)
@@ -415,7 +418,7 @@ class RustExpressionMixin:
             axis = self.format_glam_matrix_axis(expr.object, obj, expr.member)
             if axis is not None:
                 return axis
-            member_name = self.resolve_member_access_name(obj, expr.member)
+            member_name = self.resolve_member_access_name(obj, expr.member, expr.object)
             return f"{obj}.{member_name}"
         elif isinstance(expr, AwaitNode):
             return self.generate_expression(expr.expression)
@@ -473,6 +476,9 @@ class RustExpressionMixin:
             # Dereferences are typically not needed in CrossGL
             return self.generate_expression(expr.expression)
         elif isinstance(expr, TupleNode):
+            tuple_value = self.format_tuple(expr)
+            if tuple_value is not None:
+                return tuple_value
             # ``(a, b,)``: without the trailing comma CrossGL reads the comma operator.
             return crossgl_tuple_literal(
                 self.generate_expression(elem) for elem in expr.elements

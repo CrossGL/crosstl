@@ -29,6 +29,7 @@ from .RustAst import (
     StructInitializationNode,
     StructNode,
     TernaryOpNode,
+    TupleNode,
     UnaryOpNode,
     VariableNode,
     WhileNode,
@@ -45,18 +46,18 @@ _VALUE_TYPE_RE = re.compile(
 _BOOLEAN_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 
 
-def _walk_nodes(value, inside_loop=False):
+def walk_nodes(value, inside_loop=False):
     """``(node, inside_loop)`` of every node below ``value``, in source order; the flag tells of an inner loop."""
     if isinstance(value, (list, tuple)):
         for element in value:
-            yield from _walk_nodes(element, inside_loop)
+            yield from walk_nodes(element, inside_loop)
         return
     if not isinstance(value, ASTNode):
         return
     yield value, inside_loop
     inside_loop = inside_loop or isinstance(value, (LoopNode, WhileNode, ForNode))
     for child in vars(value).values():
-        yield from _walk_nodes(child, inside_loop)
+        yield from walk_nodes(child, inside_loop)
 
 
 class RustValueTypeMixin:
@@ -345,6 +346,8 @@ class RustValueTypeMixin:
             return self.infer_block_expression_value_type(expression.body)
         if isinstance(expression, ArrayNode):
             return self.infer_array_value_type(expression)
+        if isinstance(expression, TupleNode):
+            return self.infer_tuple_type(expression)
         if isinstance(expression, BinaryOpNode):
             return self.infer_binary_expression_value_type(expression)
         if isinstance(expression, UnaryOpNode):
@@ -390,7 +393,12 @@ class RustValueTypeMixin:
         if isinstance(
             expression, (str, VariableNode, MemberAccessNode, ArrayAccessNode)
         ):
-            return self.lookup_value_type(self.generate_expression(expression))
+            known = self.lookup_value_type(self.generate_expression(expression))
+            if known is None and isinstance(expression, MemberAccessNode):
+                return self.lookup_struct_member_type(
+                    self.infer_value_type(expression.object), expression.member
+                )
+            return known
         return None
 
     def infer_array_value_type(self, expression):
@@ -488,7 +496,7 @@ class RustValueTypeMixin:
             and not self.is_typed_by_literals(value)
         ):
             return self.format_typed_declarator(type_name, target_name)
-        if self.split_array_type(mapped) is None:
+        if self.split_array_type(mapped) is None and mapped not in self.tuple_structs:
             resolved = self.resolve_struct_type(self.normalize_receiver_type(type_name))
             if resolved is None or resolved[1]:
                 return None
@@ -624,7 +632,7 @@ class RustValueTypeMixin:
         """The values the ``break`` statements of ``loop`` give it."""
         return [
             node.value
-            for node, inside_loop in _walk_nodes(loop.body)
+            for node, inside_loop in walk_nodes(loop.body)
             if isinstance(node, BreakNode)
             and node.value is not None
             and (node.label == loop.label if node.label else not inside_loop)
@@ -634,7 +642,7 @@ class RustValueTypeMixin:
         """The type of the first value ``statements`` assign to the local ``name``, declared without one."""
         literal_type = None
         with self.inference_scope():
-            for node, _inside_loop in _walk_nodes(statements):
+            for node, _inside_loop in walk_nodes(statements):
                 if isinstance(node, LetNode) and isinstance(node.name, str):
                     if node.name == name:
                         break
@@ -1360,6 +1368,13 @@ class RustValueTypeMixin:
         if array_parts:
             struct_type = array_parts[0]
 
+        elements = self.tuple_type_elements(struct_type)
+        if elements is not None:
+            index = str(member_name).removeprefix("field")
+            if index.isdigit() and int(index) < len(elements):
+                return self.normalize_receiver_type(elements[int(index)])
+            return None
+
         resolved = self.resolve_struct_type(struct_type)
         if resolved is None:
             return None
@@ -1376,7 +1391,7 @@ class RustValueTypeMixin:
             member_type = self.apply_type_substitutions(member_type, substitutions)
         return self.normalize_receiver_type(member_type)
 
-    def resolve_member_access_name(self, obj, member_name):
+    def resolve_member_access_name(self, obj, member_name, node=None):
         member_base, type_args = self.split_function_type_arguments(member_name)
         if type_args:
             member_name = self.format_function_type_arguments(member_base, type_args)
@@ -1385,11 +1400,15 @@ class RustValueTypeMixin:
             return member_name
 
         receiver_type = self.lookup_value_type(obj)
+        if receiver_type is None and node is not None:
+            receiver_type = self.infer_value_type(node)
         if receiver_type is None:
             return member_name
 
         field_name = self.tuple_field_member_name(member_name)
-        tuple_elements = self.split_tuple_type(receiver_type)
+        tuple_elements = self.tuple_type_elements(
+            receiver_type
+        ) or self.split_tuple_type(receiver_type)
         if tuple_elements is not None and int(member_name) < len(tuple_elements):
             return field_name
 

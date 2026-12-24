@@ -44,6 +44,7 @@ float float_ln_1p(float x) {
   }
   return log(1.0 + x);
 }
+TUPLE(float, float) float_sin_cos(float x) { return TUPLE(float, float)(sin(x), cos(x)); }
 float float_hypot(float x, float y) {
   if (isinf(x)) { return abs(x); }
   if (isinf(y)) { return abs(y); }

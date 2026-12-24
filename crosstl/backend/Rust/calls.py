@@ -1053,7 +1053,9 @@ class RustCallMixin:
             # glam's From between vectors of one size (Vec3 from Vec3A, DVec3 from Vec3) converts each element.
             return f"{mapped_type}({args[0]})"
         if isinstance(arg_node, TupleNode):
-            values = self.split_wrapped_comma_values(args[0], "(", ")")
+            values = [
+                self.generate_expression(element) for element in arg_node.elements
+            ]
         elif isinstance(arg_node, ArrayNode) and arg_node.size is None:
             values = self.split_wrapped_comma_values(args[0], "{", "}")
         else:

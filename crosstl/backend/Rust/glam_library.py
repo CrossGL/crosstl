@@ -15,7 +15,12 @@ from __future__ import annotations
 
 import re
 
-from .glam_functions import euler_function, glam_functions
+from .glam_functions import (
+    called_function,
+    euler_function,
+    glam_functions,
+    to_euler_function,
+)
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
@@ -57,6 +62,9 @@ _FUNCTION_PREFIX = "glam_"
 
 def _rust_type(type_name):
     """The Rust type of a library type: CrossGL's name for a vector or a matrix, and glam's for a quaternion."""
+    if type_name.startswith("TUPLE("):
+        elements = type_name.removeprefix("TUPLE(").removesuffix(")").split(",")
+        return f"({', '.join(_rust_type(element.strip()) for element in elements)},)"
     return _RUST_TYPES[type_name] if type_name in _RUST_TYPES else type_name
 
 
@@ -113,6 +121,12 @@ class RustGlamLibraryMixin:
                 return None
             function = euler_function(type_name, order.rsplit("::", 1)[-1])
             return function and (function, args[1:])
+        if method_name == "to_euler" and len(args) == 2:
+            order = arg_nodes[1]
+            if not isinstance(order, str) or "EulerRot::" not in order:
+                return None
+            function = to_euler_function(type_name, order.rsplit("::", 1)[-1])
+            return function and (function, args[:1])
         # ``mul_vec3a`` and the like take glam's aligned types, which hold the same values.
         name = f"{type_name}_{_ALIGNED.sub('', method_name.replace('mat3a_', 'mat3_'))}"
         function = glam_functions().get(name)
@@ -123,6 +137,8 @@ class RustGlamLibraryMixin:
     def _glam_call(self, found):
         function, args = found
         self.glam_library_calls[function.name] = function
+        # The structure of a result that is a tuple.
+        self.tuple_struct(self._glam_result_type(function))
         return f"{_FUNCTION_PREFIX}{function.name}({', '.join(args)})"
 
     def _glam_result_type(self, function):
@@ -130,20 +146,13 @@ class RustGlamLibraryMixin:
 
     def generate_glam_library(self, indent=1):
         """The library functions the program calls and the ones those call, each after its callees."""
-        library = glam_functions()
         ordered = {}
 
         def add(function):
             if function.name in ordered:
                 return
             for name in sorted(function.calls):
-                called = library.get(name)
-                if called is None and "_from_euler_" in name:
-                    type_name, order = name.split("_from_euler_")
-                    static = order.endswith("ex")
-                    called = euler_function(
-                        type_name, order[:3].upper() + ("Ex" if static else "")
-                    )
+                called = called_function(name)
                 if called is not None:
                     add(called)
             ordered[function.name] = function
@@ -208,7 +217,7 @@ class RustGlamLibraryMixin:
         name = f"{type_name}_{_ALIGNED.sub('', method_name)}"
         return (
             name in glam_functions()
-            or method_name == "col_mut"
+            or method_name in {"col_mut", "to_euler"}
             or method_name in _ALIGNED_CONVERSIONS
             or (type_name in _RUST_TYPES and method_name != "clone")
             or _ARRAY_FUNCTION.match(method_name) is not None
@@ -221,6 +230,8 @@ class RustGlamLibraryMixin:
         matrix = _MATRIX.match(type_name)
         if method_name == "col_mut" and matrix:
             return f"{matrix[1]}vec{matrix[2]}"
+        if method_name == "to_euler" and to_euler_function(type_name, "XYZ"):
+            return "(float, float, float,)"
         function = glam_functions().get(f"{type_name}_{_ALIGNED.sub('', method_name)}")
         if function is not None and len(function.parameters) == len(args) + 1:
             return self._glam_result_type(function)

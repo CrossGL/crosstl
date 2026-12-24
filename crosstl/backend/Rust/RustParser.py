@@ -3410,7 +3410,10 @@ class RustParser:
                     )
                 member = self.current_token[1]
                 self.eat(self.current_token[0])
-                left = MemberAccessNode(left, member)
+                # The lexer reads the ``0.1`` of ``pair.0.1`` as a number.
+                parts = member.split(".") if member[:1].isdigit() else [member]
+                for part in parts:
+                    left = MemberAccessNode(left, part)
             elif self.current_token[0] == "LBRACKET":
                 self.eat("LBRACKET")
                 index = self.parse_expression()

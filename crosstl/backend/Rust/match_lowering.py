@@ -272,10 +272,19 @@ class RustMatchMixin:
                 loop_contexts,
             )
             code += element_code
-            code += f"{indent_str}auto {element_name} = " f"{element_value};\n"
+            code += indent_str + self.match_temporary(element, element_name)
+            code += f" = {element_value};\n"
             elements.append(element_name)
 
         return TupleNode(elements), code
+
+    def match_temporary(self, value, name):
+        """The declaration of the local that holds ``value`` while the arms are tested."""
+        value_type = self.infer_value_type(value)
+        if not value_type or self.is_typed_by_literals(value):
+            return f"auto {name}"
+        self.add_value_type(name, value_type)
+        return self.result_declarator(value_type, name)
 
     def generate_match_array_subject(self, expression, indent, loop_contexts=None):
         indent_str = "    " * indent
@@ -310,7 +319,8 @@ class RustMatchMixin:
                 loop_contexts,
             )
             code += element_code
-            code += f"{indent_str}auto {element_name} = " f"{element_value};\n"
+            code += indent_str + self.match_temporary(element, element_name)
+            code += f" = {element_value};\n"
             elements.append(element_name)
 
         return ArrayNode(elements), code
@@ -481,12 +491,10 @@ class RustMatchMixin:
         if isinstance(pattern, MatchBindingPatternNode):
 
             def binding_success(success_indent):
-                success_indent_str = "    " * success_indent
                 binding = ""
                 if not self.is_discard_pattern(pattern.name):
-                    binding = (
-                        f"{success_indent_str}auto {pattern.name} = "
-                        f"{self.generate_match_subject_expression(subject)};\n"
+                    binding = self.generate_subject_binding(
+                        subject, pattern.name, success_indent
                     )
                 return binding + success(success_indent)
 
@@ -1115,15 +1123,20 @@ class RustMatchMixin:
             f"{self.generate_expression(pattern)})"
         ]
 
+    def generate_subject_binding(self, subject, name, indent):
+        """``name`` declared with the matched value, and with its type where that is known."""
+        value = self.generate_match_subject_expression(subject)
+        subject_type = self.lookup_value_type(value)
+        if subject_type:
+            self.add_value_type(name, subject_type)
+        declarator = self.result_declarator(subject_type, name)
+        return f"{'    ' * indent}{declarator} = {value};\n"
+
     def generate_match_pattern_bindings(self, subject, pattern, indent):
         if isinstance(pattern, MatchBindingPatternNode):
-            indent_str = "    " * indent
             binding = ""
             if not self.is_discard_pattern(pattern.name):
-                binding += (
-                    f"{indent_str}auto {pattern.name} = "
-                    f"{self.generate_match_subject_expression(subject)};\n"
-                )
+                binding += self.generate_subject_binding(subject, pattern.name, indent)
             binding += self.generate_match_pattern_bindings(
                 subject,
                 pattern.pattern,
@@ -1141,12 +1154,8 @@ class RustMatchMixin:
         if isinstance(pattern, MatchOrPatternNode):
             return ""
 
-        indent_str = "    " * indent
         if self.is_simple_pattern_binding(pattern):
-            return (
-                f"{indent_str}auto {pattern} = "
-                f"{self.generate_match_subject_expression(subject)};\n"
-            )
+            return self.generate_subject_binding(subject, pattern, indent)
 
         if isinstance(pattern, TupleNode):
             code = ""
@@ -1230,6 +1239,10 @@ class RustMatchMixin:
                 return element
             return self.generate_expression(element)
 
+        elements = self.tuple_type_elements(self.infer_value_type(subject))
+        if elements is not None and index < len(elements):
+            value = self.generate_match_subject_expression(subject)
+            return f"{value}.{self.tuple_field_member_name(index)}"
         return f"_rust_tuple_{index}({self.generate_match_subject_expression(subject)})"
 
     def generate_array_element_accessor(self, subject, index):

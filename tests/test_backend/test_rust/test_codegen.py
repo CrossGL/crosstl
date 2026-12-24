@@ -8380,10 +8380,10 @@ def test_match_binding_pattern_conversion():
         assert "switch (mode)" not in result
         assert "(mode >= 1)" in result
         assert "(mode <= 10)" in result
-        assert "auto whole = mode;" in result
+        assert "int whole = mode;" in result
         assert "if ((whole > 3))" in result
         assert "use_mode(whole);" in result
-        assert result.count("auto label = mode;") == 2
+        assert result.count("int label = mode;") == 2
         assert result.count("use_label(label);") == 2
         assert "(mode == 0)" in result
         assert "(mode == 20)" in result
@@ -8407,7 +8407,7 @@ def test_match_binding_pattern_conversion():
         assert result.count("use_inner(inner);") == 1
 
         assert "(mode <= 2)" in result
-        assert "auto kept = mode;" in result
+        assert "int kept = mode;" in result
         assert "return kept;" in result
         assert "return 0;" in result
     except Exception as e:
@@ -8441,12 +8441,12 @@ def test_match_tuple_pattern_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_match_tuple_0 = mode;" in result
-        assert "auto _rust_match_tuple_1 = state;" in result
+        assert "int _rust_match_tuple_0 = mode;" in result
+        assert "int _rust_match_tuple_1 = state;" in result
         assert "switch" not in result
 
         assert "(_rust_match_tuple_0 == 0)" in result
-        assert "auto y = _rust_match_tuple_1;" in result
+        assert "int y = _rust_match_tuple_1;" in result
         assert "if ((y > 1))" in result
         assert "use_y(y);" in result
 
@@ -8456,12 +8456,12 @@ def test_match_tuple_pattern_conversion():
         assert "(_rust_match_tuple_1 == 5)" in result
         assert result.count("hit_range_or();") == 2
 
-        assert result.count("auto left = _rust_match_tuple_0;") == 2
-        assert result.count("auto right = _rust_match_tuple_1;") == 2
+        assert result.count("int left = _rust_match_tuple_0;") == 2
+        assert result.count("int right = _rust_match_tuple_1;") == 2
         assert result.count("use_pair(left, right);") == 2
 
         assert "auto _rust_match_tuple_2 = value;" in result
-        assert "auto _rust_match_tuple_3 = mode;" in result
+        assert "int _rust_match_tuple_3 = mode;" in result
         assert "if (is_Some(_rust_match_tuple_2))" in result
         assert "auto v = unwrap_Some(_rust_match_tuple_2);" in result
         assert "(_rust_match_tuple_3 == 1)" in result
@@ -8469,11 +8469,11 @@ def test_match_tuple_pattern_conversion():
         assert "(_rust_match_tuple_2 == None)" in result
         assert "use_none();" in result
 
-        assert "auto _rust_match_tuple_4 = mode;" in result
-        assert "auto _rust_match_tuple_5 = state;" in result
+        assert "int _rust_match_tuple_4 = mode;" in result
+        assert "int _rust_match_tuple_5 = state;" in result
         assert "auto _rust_match_tuple_6 = value;" in result
         assert "(_rust_match_tuple_4 == 9)" in result
-        assert "auto kept = _rust_match_tuple_5;" in result
+        assert "int kept = _rust_match_tuple_5;" in result
         assert "if (is_Some(_rust_match_tuple_6))" in result
         assert "auto v = unwrap_Some(_rust_match_tuple_6);" in result
         assert "use_nested(kept, v);" in result
@@ -8513,11 +8513,11 @@ def test_match_array_pattern_conversion():
 
         assert "switch" not in result
         assert "(length(values) == 4)" in result
-        assert "auto first = values[0];" in result
+        assert "int first = values[0];" in result
         assert "(values[1] == 2)" in result
         assert "(values[2] >= 3)" in result
         assert "(values[2] <= 5)" in result
-        assert "auto third = values[2];" in result
+        assert "int third = values[2];" in result
         assert "if ((first > 0))" in result
         assert "use_fixed(first, third);" in result
 
@@ -8527,8 +8527,8 @@ def test_match_array_pattern_conversion():
         assert result.count("hit_prefix();") == 2
 
         assert "(length(values) >= 2)" in result
-        assert "auto head = values[0];" in result
-        assert "auto tail = values[(length(values) - 1)];" in result
+        assert "int head = values[0];" in result
+        assert "int tail = values[(length(values) - 1)];" in result
         assert "auto middle = _rust_slice(values, 1, (length(values) - 2));" in result
         assert "use_rest(head, middle, tail);" in result
 
@@ -8540,15 +8540,15 @@ def test_match_array_pattern_conversion():
         assert "auto v = unwrap_Some(option_values[0]);" in result
         assert "use_some(v);" in result
 
-        assert "auto _rust_match_array_0 = mode;" in result
-        assert "auto _rust_match_array_1 = state;" in result
+        assert "int _rust_match_array_0 = mode;" in result
+        assert "int _rust_match_array_1 = state;" in result
         assert "(_rust_match_array_0 == 0)" in result
         assert "(_rust_match_array_1 >= 1)" in result
         assert "(_rust_match_array_1 <= 3)" in result
-        assert "auto kept = _rust_match_array_1;" in result
+        assert "int kept = _rust_match_array_1;" in result
         assert "use_literal(kept);" in result
 
-        assert "auto kept = values[0];" in result
+        assert "int kept = values[0];" in result
         assert "return kept;" in result
         assert "return 0;" in result
     except Exception as e:
@@ -8672,10 +8672,10 @@ def test_match_binding_modifier_pattern_conversion():
         assert "auto right = unwrap_Pair_1(pair);" in result
         assert "use_pair(left, right);" in result
 
-        assert "auto first = values[0];" in result
+        assert "int first = values[0];" in result
         assert "(values[1] >= 2)" in result
         assert "(values[1] <= 3)" in result
-        assert "auto second = values[1];" in result
+        assert "int second = values[1];" in result
         assert "use_array(first, second);" in result
 
         assert "auto kept = unwrap_Some(value);" in result
@@ -8716,9 +8716,9 @@ def test_tuple_field_access_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "let pair = (a, b,);" in result
-        assert "let first = pair.0;" in result
-        assert "let second = (a, b,).1;" in result
+        assert "Tuple_int_int pair = Tuple_int_int(a, b);" in result
+        assert "int first = pair.field0;" in result
+        assert "int second = Tuple_int_int(a, b).field1;" in result
         assert "return (first + second);" in result
     except Exception as e:
         pytest.fail(f"Tuple field access conversion failed: {e}")
@@ -10064,8 +10064,8 @@ def test_typed_pattern_closures_emit_helpers():
     try:
         result = parse_and_generate(code)
         assert "int _rust_closure_map_0(Point _rust_closure_arg_0) {" in result
-        assert "auto x = _rust_closure_arg_0.x;" in result
-        assert "auto y = _rust_closure_arg_0.y;" in result
+        assert "int x = _rust_closure_arg_0.x;" in result
+        assert "int y = _rust_closure_arg_0.y;" in result
         assert "projected = map(values, _rust_closure_map_0);" in result
         assert "int _rust_closure_map_1(Option<i32> _rust_closure_arg_1) {" in result
         assert "if (is_Some(_rust_closure_arg_1))" in result
@@ -10086,10 +10086,10 @@ def test_tuple_typed_pattern_closure_stays_inline():
     """
     try:
         result = parse_and_generate(code)
-        assert "int _rust_closure_map_0(Tuple<int, int> _rust_closure_arg_0)" in result
+        assert "int _rust_closure_map_0(Tuple_int_int _rust_closure_arg_0)" in result
         assert "projected = map(values, _rust_closure_map_0);" in result
-        assert "auto x = _rust_tuple_0(_rust_closure_arg_0);" in result
-        assert "auto y = _rust_tuple_1(_rust_closure_arg_0);" in result
+        assert "int x = _rust_closure_arg_0.field0;" in result
+        assert "int y = _rust_closure_arg_0.field1;" in result
         crosstl.translator.parse(result)
     except Exception as e:
         pytest.fail(f"Tuple typed pattern closure fallback conversion failed: {e}")
@@ -10290,9 +10290,9 @@ def test_function_tuple_pattern_parameter_conversion_from_cuda_std():
 
     try:
         result = parse_and_generate(code)
-        assert "Tuple<uint, uint> _rust_pattern_param_0" in result
-        assert "auto x = _rust_tuple_0(_rust_pattern_param_0);" in result
-        assert "auto y = _rust_tuple_1(_rust_pattern_param_0);" in result
+        assert "Tuple_uint_uint _rust_pattern_param_0" in result
+        assert "uint x = _rust_pattern_param_0.field0;" in result
+        assert "uint y = _rust_pattern_param_0.field1;" in result
         assert "return (x + y);" in result
         crosstl.translator.parse(result)
     except Exception as e:

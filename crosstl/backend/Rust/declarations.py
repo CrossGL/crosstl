@@ -164,6 +164,7 @@ class RustDeclarationMixin:
         self.local_binding_name_scopes.append(local_binding_names)
         self.block_local_names.append(set())
         try:
+            self.expect_body_types(func.body, func.return_type)
             body_code = self.generate_function_body(
                 func.body,
                 indent=indent + 1,
@@ -242,6 +243,7 @@ class RustDeclarationMixin:
         self.local_binding_name_scopes.append(local_binding_names)
         self.block_local_names.append(set())
         try:
+            self.expect_body_types(func.body, func.return_type)
             body_code = self.generate_function_body(
                 func.body,
                 indent=3,
@@ -535,6 +537,7 @@ class RustDeclarationMixin:
     def generate_const_statement(self, node, indent):
         indent_str = "    " * indent
         declarator = self.format_typed_declarator(node.vtype, node.name)
+        self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
         return f"{indent_str}const {declarator} = {value};\n"
 
@@ -542,6 +545,7 @@ class RustDeclarationMixin:
         indent_str = "    " * indent
         mutability = "mut " if node.is_mutable else ""
         declarator = self.format_typed_declarator(node.vtype, node.name)
+        self.expect_type(node.value, node.vtype)
         value = self.generate_expression(node.value)
         return f"{indent_str}static {mutability}{declarator} = {value};\n"
 
@@ -925,16 +929,19 @@ class RustDeclarationMixin:
     def generate_tuple_pattern_expression_let(self, stmt, indent, loop_contexts=None):
         indent_str = "    " * indent
         subject_name = self.next_match_tuple_name()
-        code = f"{indent_str}auto {subject_name};\n"
+        subject_type = stmt.vtype or self.infer_value_type(stmt.value)
+        code = f"{indent_str}{self.result_declarator(subject_type, subject_name)};\n"
         code += self.generate_expression_result(
             stmt.value,
             indent,
             subject_name,
             loop_contexts,
         )
+        if subject_type:
+            self.add_value_type(subject_name, subject_type)
 
         type_elements = self.get_tuple_pattern_type_elements(
-            stmt.vtype,
+            subject_type,
             len(stmt.name.elements),
         )
 
@@ -991,10 +998,29 @@ class RustDeclarationMixin:
                     loop_contexts,
                     type_elements,
                 )
+            type_elements = self.tuple_type_elements(type_name)
+            if (
+                isinstance(value, str)
+                and type_elements is not None
+                and len(type_elements) == len(pattern.elements)
+            ):
+                return "".join(
+                    self.generate_pattern_binding(
+                        element,
+                        f"{value}.{self.tuple_field_member_name(index)}",
+                        indent,
+                        loop_contexts,
+                        element_type,
+                    )
+                    for index, (element, element_type) in enumerate(
+                        zip(pattern.elements, type_elements)
+                    )
+                )
             return self.generate_discarded_expression(value, indent, loop_contexts)
 
         if isinstance(pattern, str):
             if type_name:
+                self.add_value_type(pattern, type_name)
                 return self.generate_typed_pattern_binding(
                     pattern,
                     value,
@@ -1032,10 +1058,20 @@ class RustDeclarationMixin:
             )
             return code
 
-        return f"{indent_str}auto {name} = {self.generate_expression(value)};\n"
+        text = self.generate_expression(value)
+        inferred_type = self.infer_value_type(value)
+        declarator = f"auto {name}"
+        if inferred_type:
+            self.add_value_type(name, inferred_type)
+            declarator = (
+                self.inferred_array_declarator(inferred_type, name, value) or declarator
+            )
+        return f"{indent_str}{declarator} = {text};\n"
 
     def get_tuple_pattern_type_elements(self, type_name, expected_count):
-        elements = self.split_tuple_type(type_name)
+        elements = self.tuple_type_elements(type_name) or self.split_tuple_type(
+            type_name
+        )
         if elements is None or len(elements) != expected_count:
             return None
         return elements
@@ -1093,6 +1129,10 @@ class RustDeclarationMixin:
     def generate_assignment_statement(self, stmt, indent, loop_contexts=None):
         indent_str = "    " * indent
 
+        if stmt.operator == "=":
+            if isinstance(stmt.left, TupleNode):
+                return self.generate_tuple_assignment(stmt, indent, loop_contexts)
+            self.expect_type(stmt.right, self.infer_value_type(stmt.left))
         if stmt.operator == "=" and isinstance(stmt.right, LoopNode):
             return self.generate_loop_expression_assignment(stmt, indent, loop_contexts)
         if stmt.operator == "=" and self.is_block_expression_node(stmt.right):

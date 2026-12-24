@@ -46,6 +46,7 @@ from .RustParser import *
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
+from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
 from .value_types import RustValueTypeMixin
 
@@ -65,6 +66,7 @@ class RustToCrossGLConverter(
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
+    RustTupleMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
     RustCoreFunctionMixin,
@@ -457,6 +459,7 @@ class RustToCrossGLConverter(
         self.reset_entry_resource_declarations()
         self.reset_glam_library()
         self.start_generic_instances()
+        self.reset_tuples()
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -500,12 +503,14 @@ class RustToCrossGLConverter(
 
         for struct in ast.structs:
             if isinstance(struct, StructNode):
-                code += f"    struct {struct.name} {{\n"
+                members = ""
                 for member in struct.members:
                     semantic = self.get_semantic_from_attributes(member.attributes)
                     declarator = self.format_typed_declarator(member.vtype, member.name)
-                    code += f"        {declarator}{semantic};\n"
-                code += "    }\n\n"
+                    members += f"        {declarator}{semantic};\n"
+                code += self.generate_tuple_structs()
+                code += f"    struct {struct.name} {{\n{members}    }}\n\n"
+        structs_end = len(code)
 
         for impl_block in ast.impl_blocks:
             if getattr(impl_block, "is_negative", False):
@@ -557,7 +562,8 @@ class RustToCrossGLConverter(
         code += self.generate_option_unwrap_or_helpers(indent=1)
         code += "}\n"
         library = self.generate_glam_library(indent=1)
-        return code[:functions_start] + library + code[functions_start:]
+        code = code[:functions_start] + library + code[functions_start:]
+        return code[:structs_end] + self.generate_tuple_structs() + code[structs_end:]
 
     def collect_user_function_names(self, ast):
         names = {getattr(func, "name", None) for func in getattr(ast, "functions", [])}

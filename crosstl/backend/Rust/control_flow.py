@@ -509,11 +509,12 @@ class RustControlFlowMixin:
         index_name,
         indent,
     ):
-        if not isinstance(value_pattern, str) or self.is_discard_pattern(value_pattern):
+        if self.is_discard_pattern(value_pattern):
             return ""
-
-        indent_str = "    " * indent
-        return f"{indent_str}auto {value_pattern} = {collection_expr}[{index_name}];\n"
+        value = f"{collection_expr}[{index_name}]"
+        return self.generate_pattern_binding(
+            value_pattern, value, indent, type_name=self.lookup_value_type(value)
+        )
 
     def generate_for_loop_header(self, pattern, iterable, indent, loop_contexts=None):
         indent_str = "    " * indent
