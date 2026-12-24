@@ -52,8 +52,10 @@ Evaluation stage:
   control stage, the domain shader always takes the hull's ``OutputPatch``, read or not. ``@domain`` comes from
   the stage layout; spacing, winding and ``point_mode`` belong to the hull in HLSL and are dropped from the domain.
 
+A function that uses the stage interface takes what it uses as parameters (:mod:`.hlsl_glsl_tessellation_helpers`).
+
 Reads of the levels past the domain's count, reads of another invocation's per-vertex output in a control stage,
-reads of per-patch outputs in a control stage that calls ``barrier()``, helper functions that use the stage interface,
+reads of per-patch outputs in a control stage that calls ``barrier()``, functions that use the interface of two stages,
 ``gl_PointSize``, clip and cull distances, ``.length()`` of the patch arrays, interface blocks and control stages that
 write memory or a module-scope variable (the patch-constant function runs the body again) are refused with
 :class:`HlslTessellationStageError`. The program is rewritten in place: the caller passes a copy.
@@ -78,6 +80,8 @@ from ..semantics.stage_varyings import (
 from ..semantics.stage_varyings import stage_name as _stage_name
 from ..semantics.stage_varyings import stages as _stages
 from .hlsl_glsl_invocation_ids import invocation_id_copies, is_invocation_id
+from .hlsl_glsl_tessellation_helpers import identifier_names as _identifier_names
+from .hlsl_glsl_tessellation_helpers import pass_stage_values, separate_shadowing_names
 
 __all__ = ["HlslTessellationStageError", "raise_glsl_tessellation_stages"]
 
@@ -114,6 +118,10 @@ _REFUSED_BUILTINS = {
     "gl_Layer": "layer",
     "gl_ViewportIndex": "viewport-index",
 }
+_STAGE_BUILTINS = frozenset(
+    {"gl_in", "gl_out", "gl_TessCoord", "gl_InvocationID", "gl_PrimitiveID"}
+    | {"gl_PatchVerticesIn", "gl_Position", _OUTER, _INNER}
+)
 # Calls that write memory; the patch-constant function would repeat them.
 _MEMORY_WRITE_PREFIXES = ("atomic", "imageAtomic", "imageStore", "Interlocked")
 _MEMORY_WRITES = frozenset({"printf", "debugPrintfEXT"})
@@ -230,13 +238,32 @@ class _Raising:
         functions = list(getattr(program, "functions", None) or []) + list(
             getattr(stage, "local_functions", None) or []
         )
-        self.functions = {
-            function.name: function
-            for function in functions
-            if isinstance(function, A.FunctionNode)
-        }
+        self.functions, self.overloads = {}, {}
+        for function in functions:
+            if isinstance(function, A.FunctionNode):
+                self.functions[function.name] = function
+                self.overloads.setdefault(function.name, []).append(function)
         self.declared = []
         self.builtin_types = {}
+        self.helpers = self.reachable([self.entry])[1:]
+        variables = list(getattr(stage, "local_variables", None) or []) + list(
+            getattr(program, "global_variables", None) or []
+        )
+        separate_shadowing_names(
+            [self.entry, *self.helpers],
+            {variable.name for variable in variables if _direction(variable)}
+            | _STAGE_BUILTINS,
+            self.fresh.names,
+        )
+        self.used = _identifier_names(*self.bodies())
+
+    def bodies(self):
+        return [function.body for function in (self.entry, *self.helpers)]
+
+    def uses(self):
+        """:func:`slots` of the entry and of every function it calls."""
+        for body in self.bodies():
+            yield from slots(body)
 
     def refuse(self, detail, reason):
         raise HlslTessellationStageError(self.target, self.kind, detail, reason=reason)
@@ -256,22 +283,26 @@ class _Raising:
             found.append(function)
             for _parent, _field, _key, node in slots(function.body):
                 if isinstance(node, A.FunctionCallNode):
-                    callee = self.functions.get(call_name(node))
-                    if callee is not None and callee is not self.entry:
-                        pending.append(callee)
+                    pending += [
+                        callee
+                        for callee in self.overloads.get(call_name(node), [])
+                        if callee is not self.entry
+                    ]
         return found
 
-    def other_stage_names(self):
+    def other_stage_functions(self):
         roots = [
             stage.entry_point
             for stage in _stages(self.program)
             if stage is not self.stage
             and getattr(stage, "entry_point", None) is not None
         ]
-        names = set()
-        for function in self.reachable(roots) if roots else []:
-            names |= _identifier_names(function.body)
-        return names
+        return self.reachable(roots) if roots else []
+
+    def other_stage_names(self):
+        return _identifier_names(
+            *(function.body for function in self.other_stage_functions())
+        )
 
     def gather(self, used):
         """The stage's interface variables other than built-ins, as ``[(variable, direction, patch)]``."""
@@ -302,22 +333,15 @@ class _Raising:
         return found
 
     def check_interface(self, names, used):
-        """Refuse helpers that use the interface, locals that shadow it, interface blocks and refused built-ins."""
-        entry = self.entry
-        for helper in self.reachable([entry])[1:]:
+        """Refuse helpers that two stages share, interface blocks and refused built-ins."""
+        shared = self.other_stage_functions()
+        for helper in self.helpers:
             touched = sorted(_identifier_names(helper.body) & names)
-            if touched:
+            if touched and any(helper is other for other in shared):
                 self.refuse(
-                    f"helper '{helper.name}' uses the stage variable '{touched[0]}'; the rewrite does not pass "
-                    "the stage interface to helpers",
+                    f"helper '{helper.name}' uses the stage variable '{touched[0]}' and another stage calls it too",
                     "helper-interface",
                 )
-        shadowed = sorted(function_local_names(entry) & names)
-        if shadowed:
-            self.refuse(
-                f"'{entry.name}' declares a local '{shadowed[0]}', which is also a stage variable",
-                "shadowed-interface-variable",
-            )
         for struct in getattr(self.program, "structs", None) or []:
             block = _interface_block_names(struct)
             if block is not None and block & used:
@@ -331,7 +355,7 @@ class _Raising:
                     f"the {self.kind} stage uses {builtin}, which HLSL output does not carry yet",
                     reason,
                 )
-        for _parent, _field, _key, node in slots(entry.body):
+        for _parent, _field, _key, node in self.uses():
             if isinstance(node, A.MemberAccessNode) and _per_vertex_array(
                 node.object_expr, ("gl_in", "gl_out")
             ):
@@ -356,6 +380,9 @@ class _Raising:
     def builtin_type(self, name):
         declared = self.builtin_types.get(name)
         return declared if declared is not None else A.PrimitiveType("int")
+
+    def inout(self, name, struct):
+        return A.ParameterNode(name, A.NamedType(struct), qualifiers=["inout"])
 
     def replace_identifiers(self, body, replacements):
         """Replace each read of a name in ``replacements`` by ``replacements[name]()``."""
@@ -403,7 +430,6 @@ class _DomainRaising(_Raising):
                 "the tessellation_evaluation stage declares no triangles, quads or isolines domain",
                 "domain",
             )
-        self.used = _identifier_names(self.entry.body)
         self.classify()
         self.check_interface(
             set(self.inputs)
@@ -552,29 +578,43 @@ class _DomainRaising(_Raising):
         return structs
 
     def rewrite(self):
-        """Rewrite the entry's reads and writes of the interface; returns the statements to prepend."""
-        entry, names = self.entry, self.names
-        prologue = []
-        if "gl_in" in self.used:
+        """Rewrite the reads and writes of the interface; returns the statements to prepend to the entry."""
+        self.primitive = (
+            self.fresh("primitiveID") if "gl_PrimitiveID" in self.used else None
+        )
+        prologue = self.rewrite_function(self.entry)
+        for helper in self.helpers:
+            helper.body.statements[0:0] = self.rewrite_function(helper)
+        return prologue
+
+    def rewrite_function(self, function):
+        names, prologue = self.names, []
+        used = _identifier_names(function.body)
+        if "gl_in" in used:
             source = _patch_member(names["patch"], self.point_sources["gl_in"])
             if rewrite_array_reads(
-                entry, "gl_in", None, self.count, {"gl_Position": source}, self.refuse
+                function,
+                "gl_in",
+                None,
+                self.count,
+                {"gl_Position": source},
+                self.refuse,
             ):
                 self.refuse(
                     "the evaluation stage uses gl_in other than through gl_in[i].gl_Position",
                     "per-vertex-builtin",
                 )
         for name, variable in self.inputs.items():
-            if name in self.used:
+            if name in used:
                 prologue += rewrite_array_reads(
-                    entry,
+                    function,
                     name,
                     variable.var_type.element_type,
                     self.count,
                     {None: _patch_member(names["patch"], self.point_sources[name])},
                     self.refuse,
                 )
-        self.rewrite_levels(entry.body)
+        self.rewrite_levels(function.body)
         replacements = {
             name: _member_reader(names["constants"], member)
             for name, member in self.constants.items()
@@ -587,14 +627,12 @@ class _DomainRaising(_Raising):
         )
         replacements["gl_TessCoord"] = lambda: A.IdentifierNode(names["location"])
         replacements["gl_PatchVerticesIn"] = lambda: int_literal(self.count)
-        self.primitive = None
-        if "gl_PrimitiveID" in self.used:
-            self.primitive = self.fresh("primitiveID")
+        if self.primitive is not None:
             kind = self.builtin_type("gl_PrimitiveID")
             replacements["gl_PrimitiveID"] = lambda: _convert(
                 kind, A.IdentifierNode(self.primitive)
             )
-        self.replace_identifiers(entry.body, replacements)
+        self.replace_identifiers(function.body, replacements)
         return prologue
 
     def rebuild_entry(self, prologue):
@@ -642,6 +680,21 @@ class _DomainRaising(_Raising):
             _return_value(entry.body, names["output"])
         entry.body.statements[0:0] = prologue
         entry.parameters = parameters
+        values = [
+            (
+                A.ParameterNode(names["location"], A.VectorType(_FLOAT, 3))
+                if parameter.name == location
+                else A.ParameterNode(
+                    parameter.name,
+                    parameter.param_type,
+                    qualifiers=parameter.qualifiers,
+                )
+            )
+            for parameter in parameters
+        ]
+        if self.has_outputs:
+            values.append(self.inout(names["output"], names["output_struct"]))
+        pass_stage_values(entry, self.helpers, values)
         entry.return_type = (
             A.NamedType(names["output_struct"])
             if self.has_outputs
@@ -663,7 +716,7 @@ class _DomainRaising(_Raising):
             )
         highest = -1
         arrays = set(self.inputs) | {"gl_in"}
-        for parent, field, _key, node in slots(self.entry.body):
+        for parent, field, _key, node in self.uses():
             if not isinstance(node, A.IdentifierNode) or node.name not in arrays:
                 continue
             index = _constant_index(parent, field)
@@ -713,7 +766,6 @@ class _HullRaising(_Raising):
                 "the tessellation_control stage declares no layout(vertices = N) out",
                 "output-vertices",
             )
-        self.used = _identifier_names(self.entry.body)
         self.classify()
         self.check_interface(
             set(self.inputs)
@@ -886,14 +938,8 @@ class _HullRaising(_Raising):
                 A.ParameterNode(self.primitive, self.builtin_type("gl_PrimitiveID"))
             )
         parameters += [
-            A.ParameterNode(
-                names["point"],
-                A.NamedType(names["output_struct"]),
-                qualifiers=["inout"],
-            ),
-            A.ParameterNode(
-                names["state"], A.NamedType(names["state_struct"]), qualifiers=["inout"]
-            ),
+            self.inout(names["point"], names["output_struct"]),
+            self.inout(names["state"], names["state_struct"]),
         ]
         helper = A.FunctionNode(
             names["invocation_function"],
@@ -915,7 +961,9 @@ class _HullRaising(_Raising):
         replacements["gl_PatchVerticesIn"] = lambda: int_literal(self.input_count)
         if self.primitive is not None:
             replacements["gl_PrimitiveID"] = lambda: A.IdentifierNode(self.primitive)
-        self.rewrite_body(helper, replacements)
+        for function in (helper, *self.helpers):
+            self.rewrite_body(function, replacements)
+        pass_stage_values(helper, self.helpers, parameters)
         return helper
 
     def invoke(self, invocation):
@@ -1069,7 +1117,7 @@ class _HullRaising(_Raising):
     def written_domain(self):
         """The domain whose levels the stage writes, for a control stage translated without its evaluation stage."""
         highest = {_OUTER: -1, _INNER: -1}
-        for parent, field, _key, node in slots(self.entry.body):
+        for parent, field, _key, node in self.uses():
             if not isinstance(node, A.IdentifierNode) or node.name not in highest:
                 continue
             index = _constant_index(parent, field)
@@ -1108,7 +1156,7 @@ class _HullRaising(_Raising):
         """Drop ``barrier()``, refusing a stage that reads a per-patch value when it calls one."""
         barriers = [
             (parent, field, key, node)
-            for parent, field, key, node in slots(self.entry.body)
+            for parent, field, key, node in self.uses()
             if isinstance(node, A.ExpressionStatementNode)
             and isinstance(node.expression, A.FunctionCallNode)
             and call_name(node.expression) == "barrier"
@@ -1116,10 +1164,10 @@ class _HullRaising(_Raising):
         if not barriers:
             return
         written = set()
-        for _p, _f, _k, node in slots(self.entry.body):
+        for _p, _f, _k, node in self.uses():
             if isinstance(node, A.AssignmentNode) and node.operator == "=":
                 written.add(id(_root(node.target)))
-        for _p, _f, _k, node in slots(self.entry.body):
+        for _p, _f, _k, node in self.uses():
             if (
                 isinstance(node, A.IdentifierNode)
                 and node.name in patch_names
@@ -1220,7 +1268,7 @@ class _HullRaising(_Raising):
                 "output-element",
             )
         prologue = []
-        if "gl_in" in self.input_sources:
+        if "gl_in" in _identifier_names(body):
             source = _patch_member(names["patch"], self.input_sources["gl_in"])
             if rewrite_array_reads(
                 helper,
@@ -1295,14 +1343,6 @@ def _is_builtin(variable):
         str(getattr(attribute, "name", "")).lower() == "location"
         for attribute in getattr(variable, "attributes", None) or []
     )
-
-
-def _identifier_names(body):
-    return {
-        node.name
-        for _p, _f, _k, node in slots(body)
-        if isinstance(node, A.IdentifierNode)
-    }
 
 
 def _attribute_names(node):
