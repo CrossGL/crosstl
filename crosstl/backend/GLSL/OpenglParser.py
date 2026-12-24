@@ -10,6 +10,7 @@ from .default_block_layouts import (
     DefaultBlockLayouts,
     member_layouts_with_block_matrix_order,
 )
+from .float_literals import uses_doubles
 from .interface_block_locations import anonymous_block_member_layouts
 from .OpenglAst import (
     ArrayAccessNode,
@@ -504,6 +505,7 @@ class GLSLParser:
 
     def parse(self):
         shader = self.parse_shader()
+        shader.uses_doubles = uses_doubles(self.tokens)
         if self.current_token[0] != "EOF":
             self.eat("EOF")
         return shader

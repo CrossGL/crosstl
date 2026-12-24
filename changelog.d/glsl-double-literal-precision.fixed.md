@@ -1,0 +1,1 @@
+GLSL input keeps the precision of floating literals in shaders that use doubles: `0.1lf` stays a double in arithmetic of literals, and a double that `0.1` is stored in holds the `float` value nearest 0.1.
