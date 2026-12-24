@@ -15499,7 +15499,11 @@ workgroup_size = [1, 1, 1]
     generated = (project_root / artifact["path"]).read_text(encoding="utf-8")
     assert "StructuredBuffer<int> ndim : register(t0);" in generated
     assert "RWStructuredBuffer<int> output : register(u1);" in generated
-    assert "output[cursor++] = ndim[0];" in generated
+    # DXC may read the right side before the index, so the index is stored first, as for a read through a pointer.
+    assert (
+        "(__crossgl_argument0 = cursor++, output[__crossgl_argument0] = ndim[0]);"
+        in generated
+    )
     assert "output[++cursor]" not in generated
     assert "const int ndim" not in generated
     assert "void CSMain(uint3 gid_dispatchThreadID : SV_DispatchThreadID)" in generated

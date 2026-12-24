@@ -109,7 +109,7 @@ def _element_uses(body, name):
                 and not (isinstance(node, A.FunctionCallNode) and field == "function")
             ):
                 element = A.ArrayAccessNode(
-                    A.IdentifierNode(name), A.LiteralNode(0, A.PrimitiveType("uint"))
+                    A.IdentifierNode(name), A.LiteralNode(0, A.PrimitiveType("int"))
                 )
                 element.source_location = child.source_location
                 set_child(node, field, key, element)
