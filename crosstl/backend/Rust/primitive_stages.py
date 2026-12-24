@@ -25,7 +25,7 @@ A parameter that is a built-in of the same type is read and written under the bu
 GLSL states the domain, spacing, winding and point mode in the evaluation stage. A control stage that states them
 keeps them as HLSL's hull attributes (``@domain``, ``@partitioning`` and ``@outputtopology``).
 
-Refused, with the mode or parameter named: a stage without its primitive, a built-in with no form here, and the
+Refused, with the mode or parameter named: a geometry stage without its primitives or vertex count, a built-in with no form here, and the
 vertex positions a tessellation control stage writes.
 """
 
@@ -80,7 +80,7 @@ _MODES = {
     "tessellation_control": {"output_vertices": ("out", "vertices = {}")},
     "tessellation_evaluation": _EVALUATION_MODES,
 }
-# What each stage has to name: (what it is called in the diagnostic, the modes that name it).
+# What each stage names once, and a geometry stage always (a tessellation stage may leave it to the other one): (what it is called in the diagnostic, the modes that name it).
 _REQUIRED = {
     "geometry": (
         (
@@ -158,7 +158,8 @@ class RustPrimitiveStageMixin:
                 )
             found[mode] = value
         for described, modes in _REQUIRED[shader_type]:
-            if len([mode for mode in modes if mode in found]) != 1:
+            count = len([mode for mode in modes if mode in found])
+            if count > 1 or (count == 0 and shader_type == "geometry"):
                 self.refuse_import(
                     f"#[spirv({shader_type}(...))] on '{func.name}' has to name {described} once"
                 )

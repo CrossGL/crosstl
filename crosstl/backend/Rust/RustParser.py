@@ -2249,6 +2249,7 @@ class RustParser:
 
                 param_name = self.parameter_name_from_pattern(pattern)
                 param = VariableNode(param_type, param_name, is_mutable)
+                param.is_mutable = is_mutable
                 if not isinstance(pattern, str):
                     param.pattern = pattern
                 if param_attrs:

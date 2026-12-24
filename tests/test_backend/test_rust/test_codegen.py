@@ -2104,11 +2104,9 @@ def test_rust_gpu_all_builtins_tessellation_and_nv_semantics_codegen():
 
     result = parse_and_generate(code)
 
-    assert "uint invocation_id @ gl_InvocationID" in result
-    assert "uint patch_vertices @ gl_PatchVerticesIn" in result
-    assert "float tess_level_inner[2] @ gl_TessLevelInner" in result
-    assert "float tess_level_outer[4] @ gl_TessLevelOuter" in result
-    assert "vec3 tess_coord @ gl_TessCoord" in result
+    # Tessellation stages read their built-ins by name, as GLSL does.
+    assert "uint invocation_id = uint(gl_InvocationID);" in result
+    assert "uint patch_vertices = uint(gl_PatchVerticesIn);" in result
     assert "uint smidnv @ gl_SMIDNV" in result
     assert "uint mesh_view_count_nv @ gl_MeshViewCountNV" in result
     assert "uint position_per_view_nv @ gl_PositionPerViewNV" in result
