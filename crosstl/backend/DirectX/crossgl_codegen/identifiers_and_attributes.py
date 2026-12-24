@@ -19,7 +19,7 @@ from ..DirectxAst import (
     VariableNode,
 )
 from ..vk_constant_ids import has_vk_constant_id
-from ..vk_locations import vk_location_suffix
+from ..vk_locations import blend_source_attributes, vk_location_suffix
 from ..work_graph_import import crossgl_work_graph_parameter_attributes
 
 
@@ -401,8 +401,13 @@ class IdentifierAttributeMixin:
     def format_semantic_and_interpolation_attributes(self, node, semantic):
         attributes = []
         overlap_location = self.overlapping_semantic_location(node)
+        blend_source = blend_source_attributes(
+            self, node, semantic, f"'{getattr(node, 'name', '<member>')}'"
+        )
         if overlap_location is not None:
             attributes.append(f"@location({overlap_location})")
+        elif blend_source is not None:
+            attributes.append(blend_source)
         else:
             mapped_semantic = self.map_semantic(semantic, parameter=node)
             if mapped_semantic:
@@ -523,8 +528,16 @@ class IdentifierAttributeMixin:
             parameter_array_suffix = self.format_array_suffixes(parameter)
         parameter_text = f"{parameter_type} {parameter_name}{parameter_array_suffix}"
         overlap_location = getattr(parameter, "interface_location", None)
+        blend_source = blend_source_attributes(
+            self,
+            parameter,
+            getattr(parameter, "semantic", None),
+            f"parameter '{parameter_name}'",
+        )
         if overlap_location is not None:
             semantic, location = None, f"@location({overlap_location})"
+        elif blend_source is not None:
+            semantic, location = None, blend_source
         else:
             semantic = self.map_semantic(
                 self.infer_ray_parameter_semantic(
