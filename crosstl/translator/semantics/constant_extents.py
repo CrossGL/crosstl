@@ -21,19 +21,35 @@ HLSL spellings). GLSL 4.60 section 4.4 makes each a constant integral expression
 write ``max_vertices = 4 * groupSizeX * groupSizeY`` over ``const uint`` declarations. The count sizes the stage's
 implicitly sized output arrays (:mod:`.stage_io_arrays`) and the emitters' stage declarations, which accepted only a
 literal or a single constant name, so those shaders were refused although their counts are known.
+
+:func:`fold_local_extents` replaces the extents of local arrays that read constant locals, such as ``float a[N];``
+after ``const int N = W / 2;``, in SPIR-V and WGSL output: SPIR-V needs the value, and a WGSL ``let`` is no constant.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
-from .binding_constants import _ConstantTable, _refers_to_names, _Unresolved
+from .binding_constants import (
+    INTEGER_TYPES,
+    _ConstantTable,
+    _refers_to_names,
+    _type_name,
+    _Unresolved,
+)
 from .declared_types import _nodes
 from .hub_types import iter_structs
-from .storage_blocks import _declared_names, _walk
+from .integral_types import convert_to_integer_type
+from .rewrite import child_slot_list, get_child
+from .storage_blocks import _declared_names, _walk, iter_functions
 
-__all__ = ["fold_constant_extents", "fold_stage_layout_counts"]
+__all__ = [
+    "fold_constant_extents",
+    "fold_local_extents",
+    "fold_stage_layout_counts",
+]
 
 _CARRYING = frozenset({"cgl", "crossgl"})
+_LOCAL_EXTENT_TARGETS = frozenset({"spirv", "vulkan", "webgpu", "wgsl"})
 # Stage layout entries and entry-point attributes whose single argument is an element count.
 _STAGE_COUNTS = frozenset(
     {
@@ -152,4 +168,100 @@ def fold_stage_layout_counts(program, target) -> int:
                 continue
             entry.arguments[0] = A.LiteralNode(value, A.PrimitiveType("int"))
             changed += 1
+    return changed
+
+
+class _LocalConstants(_ConstantTable):
+    """The program's integer constants, and the locals of the scopes that are open."""
+
+    def __init__(self, program):
+        super().__init__(program)
+        self.scopes = []
+
+    def declare(self, name, value=None):
+        self.scopes[-1][name] = value
+
+    def local(self, name):
+        """Whether ``name`` is a local, and its value when that is a known constant."""
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return True, scope[name]
+        return False, None
+
+    def lookup(self, name):
+        is_local, value = self.local(name)
+        if not is_local:
+            return super().lookup(name)
+        if value is None:
+            raise _Unresolved(f"{name} is not a constant")
+        return value
+
+    def value_of(self, variable):
+        type_name = self.aliases.resolve(_type_name(variable.var_type))
+        value = getattr(variable, "initial_value", None)
+        if variable.is_mutable or type_name not in INTEGER_TYPES or value is None:
+            return None
+        try:
+            return convert_to_integer_type(self.evaluate(value), type_name)
+        except _Unresolved:
+            return None
+
+    def fold(self, declared_type) -> int:
+        """Replace the array extents of ``declared_type`` that read constant locals; returns how many."""
+        changed = 0
+        for node in _nodes(declared_type):
+            size = (
+                getattr(node, "size", None) if isinstance(node, A.ArrayType) else None
+            )
+            if isinstance(size, str):
+                size = A.IdentifierNode(size)
+            if not isinstance(size, A.ASTNode):
+                continue
+            names = [n.name for n in _walk(size) if isinstance(n, A.IdentifierNode)]
+            if not any(self.local(name)[1] is not None for name in names):
+                continue
+            try:
+                value = self.evaluate(size)
+            except _Unresolved:
+                continue
+            if 0 < value <= _LARGEST_COUNT:
+                node.size = A.LiteralNode(value, A.PrimitiveType("int"))
+                changed += 1
+        return changed
+
+    def walk(self, node) -> int:
+        if node is None or isinstance(node, (A.FunctionNode, A.StructNode)):
+            return 0
+        scoped = isinstance(node, (A.BlockNode, A.ForNode))
+        if scoped:
+            self.scopes.append({})
+        changed = sum(
+            self.walk(get_child(node, field, key))
+            for field, key in child_slot_list(node)
+        )
+        if isinstance(node, A.VariableNode):
+            changed += self.fold(node.var_type)
+            self.declare(node.name, self.value_of(node))
+        if scoped:
+            self.scopes.pop()
+        return changed
+
+
+def fold_local_extents(program, target) -> int:
+    """Replace the extents of local arrays that read constant locals by their values; returns how many."""
+    if str(target or "").lower() not in _LOCAL_EXTENT_TARGETS:
+        return 0
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    table, changed = None, 0
+    for function in iter_functions(program):
+        if not any(
+            isinstance(node, A.VariableNode)
+            and any(isinstance(item, A.ArrayType) for item in _nodes(node.var_type))
+            for node in _walk(function.body)
+        ):
+            continue
+        table = table or _LocalConstants(program)
+        table.scopes = [{p.name: None for p in function.parameters or []}]
+        changed += table.walk(function.body)
     return changed

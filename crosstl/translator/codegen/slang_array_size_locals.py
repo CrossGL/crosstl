@@ -9,7 +9,9 @@ compile-time constant"). The locals an array size names, directly or through ano
 from __future__ import annotations
 
 from .. import ast as A
+from ..semantics.binding_constants import INTEGER_TYPES
 from ..semantics.declared_types import _nodes
+from ..semantics.hub_types import call_name
 from ..semantics.storage_blocks import _declared_names, _walk, iter_functions
 from .global_specialization_constants import split_global_specialization_constants
 from .specialization_constants import (
@@ -31,6 +33,13 @@ def _names(expression):
     if isinstance(expression, A.BinaryOpNode):
         left, right = _names(expression.left), _names(expression.right)
         return None if left is None or right is None else left | right
+    if isinstance(expression, A.CastNode):
+        integer = getattr(expression.target_type, "name", None) in INTEGER_TYPES
+        return _names(expression.expression) if integer else None
+    if isinstance(expression, A.FunctionCallNode):
+        arguments = list(expression.arguments or [])
+        if call_name(expression) in INTEGER_TYPES and len(arguments) == 1:
+            return _names(arguments[0])
     return None
 
 
@@ -55,7 +64,16 @@ def slang_array_size_locals(program) -> frozenset[str]:
     )
     constants = {
         constant.name for constant in module_constants if constant.name not in dependent
-    } - _declared_names(program)
+    }
+    # Metal's ``constant`` globals, which are written as ``static const``.
+    constants |= {
+        variable.name
+        for variable in getattr(program, "global_variables", None) or []
+        if "constant" in (getattr(variable, "qualifiers", None) or [])
+        and not getattr(variable, "attributes", None)
+        and _names(getattr(variable, "initial_value", None)) is not None
+    }
+    constants -= _declared_names(program)
     reads = {}
     for name, nodes in declarations.items():
         values = [
