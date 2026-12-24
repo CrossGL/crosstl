@@ -283,6 +283,27 @@ class MetalBufferLayoutImport:
         )
         return None
 
+    def metal_device_reference_layout(self, parameter, context):
+        """The layout of a ``device T&`` stage-entry parameter, the one ``T`` of a buffer, or ``None``.
+
+        It is the layout of the buffer ``device T*`` (:meth:`metal_buffer_element_layout`). A scalar or a vector is at
+        byte 0 in every layout and needs no mark.
+        """
+        if "device" not in self.effective_declaration_qualifiers(parameter):
+            return None
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return None
+        element = str(self.resolve_type_alias(raw[:-1].strip()))
+        try:
+            form = self.metal_layout_type(element, ()).form
+        except (_Unknown, _UnfoldedAlignment):
+            form = None
+        if form in ("scalar", "vector"):
+            return None
+        return self.metal_buffer_element_layout(element, context)
+
     def metal_packed_member(self, member):
         """Whether a struct member is stored as an MSL packed vector (``packed_float3``) or a one-dimensional array
         of them, the members CrossGL marks ``@ packed``; a deeper array of packed vectors is a plain array there,
