@@ -56,7 +56,7 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
-    lower_memory_pointers(program, report.target)
+    lower_memory_pointers(program, report.target, report.source)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
