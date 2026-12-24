@@ -921,6 +921,11 @@ class MetalParameterAddressSpaceMixin:
             return self.current_address_space_variables[arg_name]
         if arg_name in self.local_variable_types:
             return "thread"
+        if arg_name in self.metal_program_scope_constant_types or (
+            arg_name in self.metal_program_scope_value_globals
+            and arg_name not in self.metal_program_scope_groupshared_globals
+        ):
+            return "constant"
         return None
 
     def address_space_qualified_member_address_space(self, expr):

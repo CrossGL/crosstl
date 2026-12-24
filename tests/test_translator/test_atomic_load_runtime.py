@@ -337,19 +337,21 @@ def test_atomic_load_readonly_storage_contract(tmp_path, target):
         "device Counter* values", "const device Counter* values"
     )
     report = _report(tmp_path, source, target)
+    assert report["summary"]["translatedCount"] == 1, report["diagnostics"]
+    (generated,) = (
+        (tmp_path / artifact["path"]).read_text() for artifact in report["artifacts"]
+    )
+    compiler = {"metal": "xcrun", "directx": "dxc", "opengl": "glslangValidator"}
     if target == "metal":
-        assert report["summary"]["translatedCount"] == 1, report["diagnostics"]
-        generated = (tmp_path / "out/metal/load.metal").read_text()
         assert "reinterpret_cast<const device atomic_int*>" in generated
-        if shutil.which("xcrun"):
-            _, module = _compile(generated, target, tmp_path)
-            assert module.stat().st_size
     else:
-        assert report["summary"]["failedCount"] == 1
-        assert all(
-            not (tmp_path / artifact["path"]).exists()
-            for artifact in report["artifacts"]
-        )
+        # Nothing can write a read-only buffer while the shader runs, so a plain read is the atomic load.
+        assert "atomic" not in generated and "Interlocked" not in generated
+        assert generated.count("position++") == 1
+        assert "readonly buffer" in generated or "\nStructuredBuffer<" in generated
+    if shutil.which(compiler[target]):
+        _, module = _compile(generated, target, tmp_path)
+        assert module.stat().st_size
 
 
 def test_atomic_loads_are_required_on_each_native_target():

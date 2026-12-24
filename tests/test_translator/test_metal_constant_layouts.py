@@ -538,12 +538,24 @@ def test_metal_device_buffer_mixing_packed_and_aligned_vectors(tmp_path):
     metal = _translate(tmp_path, METAL_MIXED, "shader.metal", "metal")
     assert "packed_float3 b;" in metal
     _metal_offsets(tmp_path, metal, "Q", MIXED_OFFSETS)
-    for backend in ("opengl", "directx"):
-        lowered = _translate(tmp_path, METAL_MIXED, "shader.metal", backend)
-        # s, b, c and d are read from words 4, 5..7, 8 and 10..11 of each 12-word element.
-        for word in (4, 5, 7, 8, 10, 11):
-            assert f"* 12u) + {word}u)]" in lowered, (backend, word)
-        assert "* 12u) + 9u)]" not in lowered
+    lowered = _translate(tmp_path, METAL_MIXED, "shader.metal", "opengl")
+    # s, b, c and d are read from words 4, 5..7, 8 and 10..11 of each 12-word element.
+    for word in (4, 5, 7, 8, 10, 11):
+        assert f"* 12u) + {word}u)]" in lowered, word
+    assert "* 12u) + 9u)]" not in lowered
+    lowered = _translate(tmp_path, METAL_MIXED, "shader.metal", "directx")
+    # Structured-buffer elements pack at 4 bytes in HLSL, so words 3 and 9 are declared.
+    declared = re.search(r"struct Q_layout \{(.*?)\};", lowered, re.S).group(1)
+    assert declared.split(";")[:-1] == [
+        "\n    float3 a",
+        "\n    uint padding0",
+        "\n    float s",
+        "\n    float3 b",
+        "\n    float c",
+        "\n    uint padding1",
+        "\n    float2 d",
+    ]
+    assert "StructuredBuffer<Q_layout> src : register(t0);" in lowered
     compiler = shutil.which("dxc")
     if compiler is not None:
         path = tmp_path / "mixed.hlsl"
