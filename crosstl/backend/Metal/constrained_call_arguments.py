@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Sequence
 
+from .class_scope_calls import class_scope_views
 from .member_address_types import decayed_member_array_type
 
 __all__ = ["constrained_call_argument_types"]
@@ -19,6 +20,10 @@ def constrained_call_argument_types(
     ``using Key = ushort;`` in the calling body is a conversion to ``ushort``, so an argument that has no type as
     written is read again with the aliases visible at the call resolved.
     """
+
+    views = class_scope_views(
+        preprocessor, context.structs_by_name.values(), call.argument_open, views
+    )
 
     def infer(argument: str) -> str | None:
         return preprocessor._infer_argument_type(

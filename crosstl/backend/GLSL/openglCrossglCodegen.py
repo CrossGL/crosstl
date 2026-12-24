@@ -13,6 +13,7 @@ from crosstl.translator.refusals import OpenGLSourceRefusal
 from crosstl.translator.wave_operations import GLSL_SUBGROUP_FUNCTIONS
 
 from ..switch_clauses import ordered_switch_clauses
+from ..switch_scope_declarations import share_switch_declarations
 from . import atomic_counter_offsets
 from .aggregate_equality import lower_aggregate_equality
 from .block_member_names import (
@@ -2355,6 +2356,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
 
         if not isinstance(ast, ShaderNode):
             return f"// Unexpected AST node type: {type(ast)}"
+        share_switch_declarations(ast)
 
         previous_shader_type = self.shader_type
         ast_shader_type = getattr(ast, "shader_type", None)
@@ -3078,6 +3080,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         ray_query_call = self.generate_ray_query_method_call(name, node.args)
         if ray_query_call is not None:
             return ray_query_call
+
+        if name == "helperInvocationEXT" and not node.args:
+            return "gl_HelperInvocation"
 
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:

@@ -5,7 +5,18 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
@@ -26,6 +37,7 @@ from .atomic_handle_parameters import atomic_handle_template_names
 from .bitwise_argument_types import infer_bitwise_type, infer_complement_type
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
+from .class_scope_calls import definitions_with_calls, with_class_scope_spans
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constrained_call_arguments import constrained_call_argument_types
 from .constrained_call_carriers import constrained_call_carriers
@@ -76,6 +88,7 @@ from .local_aggregate_carriers import (
     local_aggregate_template_names,
 )
 from .lowered_static_calls import name_lowered_static_calls
+from .local_lambdas import lift_local_lambdas
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
@@ -374,6 +387,10 @@ class MetalPreprocessor(
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
         # Static data members that were folded into their uses (elided_static_members.py).
         self._elided_static_members: Dict[Tuple[str, str], Tuple[Any, str, bool]] = {}
+        # Concrete functions that are reachable although no entry point calls
+        # them yet: a helper defined before the member body that calls it is
+        # lowered (see post_member_helpers.py).
+        self._additional_reachability_roots: FrozenSet[str] = frozenset()
         # Explicit free-function template calls materialized by `preprocess`,
         # shared by its passes so a call first reached after member lowering
         # reuses the helper an earlier pass emitted instead of redefining it.
@@ -512,7 +529,9 @@ class MetalPreprocessor(
         self._configure_integral_constant_contracts(processed)
         # Generic-lambda callbacks of a Boolean dispatch helper become their two
         # instantiations, so `p.value` is a constant for the passes below.
-        processed = expand_bool_dispatch_callbacks(self, processed)
+        processed = lift_local_lambdas(
+            self, expand_bool_dispatch_callbacks(self, processed)
+        )
         processed = lower_matmul2d_operations(self, processed)
         # Assertions over constexpr aggregates and operators, such as MLX's
         # `(complex_t<half>{1, 2} * complex_t<half>{3, 4}).real == -5`, are decided while the struct templates and
@@ -527,6 +546,8 @@ class MetalPreprocessor(
             processed, include_struct_members=False
         )
         processed = self._materialize_explicit_template_struct_instantiations(processed)
+        # An instantiated body has concrete types for the lambdas in it.
+        processed = lift_local_lambdas(self, processed)
         processed = self._materialize_free_operator_overloads(processed)
         processed = self._elide_stateless_compile_time_globals(processed)
         # Member lowering can introduce fresh concrete struct-template spellings
@@ -649,37 +670,10 @@ class MetalPreprocessor(
         finally:
             self._discovering_entry_points = False
 
-    def _materialize_constrained_template_calls_in_scope(
-        self, code: str, *, simd_group_overloads: bool = False
-    ) -> str:
-        """Resolve ordinary calls to constrained free function templates.
-
-        Metal overload sets commonly provide an SFINAE fallback next to a native
-        overload, for example MLX's integral-only ``isnan(T)`` beside
-        ``metal::isnan(float)``.  The CrossGL generic-function path cannot retain
-        anonymous ``enable_if_t`` parameters, so allowing such a declaration to
-        reach it silently turns the fallback into an unconstrained helper.
-
-        Resolve only calls in reachable concrete function bodies.  A uniquely
-        enabled constrained candidate is materialized and the call is renamed;
-        when every viable constrained candidate is disabled, the original call
-        remains for native overload resolution.  Unknown argument types,
-        unrecognized constraints, multiple enabled candidates, and competing
-        overloads whose precedence is not proven fail closed.
-        Residual template declarations that participated in this resolution are
-        removed so a target generic specializer cannot later discard the SFINAE
-        contract.
-        """
-
-        templates = self._find_template_functions(code)
-        # A template named like a SIMD-group function competes with the library per
-        # instantiation too; deduction is its only constraint.
-        constrained = [
-            template
-            for template in templates
-            if template.template_constraints
-            or (simd_group_overloads and overloads_simd_group_function(template))
-        ]
+    def _carried_template_names(
+        self, code: str, templates: Any, simd_group_overloads: bool
+    ) -> Set[str]:
+        """The unconstrained templates only an instantiation at the call's argument types can carry."""
         # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
         # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
         # or a struct template with member functions at their own arguments (method_struct_carriers.py).
@@ -687,7 +681,7 @@ class MetalPreprocessor(
         # define a local aggregate or a vector over their parameters (local_aggregate_carriers.py).
         # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
         # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
-        dependent_results = (
+        return (
             dependent_result_template_names(self, code, templates)
             | dependent_static_member_template_names(self, code, templates)
             | specialized_member_type_template_names(self, code, templates)
@@ -708,6 +702,47 @@ class MetalPreprocessor(
                 if simd_group_overloads
                 else set()
             )
+        )
+
+    def _materialize_constrained_template_calls_in_scope(
+        self,
+        code: str,
+        *,
+        simd_group_overloads: bool = False,
+        only_names: Optional[Set[str]] = None,
+    ) -> str:
+        """Resolve ordinary calls to constrained free function templates.
+
+        Metal overload sets commonly provide an SFINAE fallback next to a native
+        overload, for example MLX's integral-only ``isnan(T)`` beside
+        ``metal::isnan(float)``.  The CrossGL generic-function path cannot retain
+        anonymous ``enable_if_t`` parameters, so allowing such a declaration to
+        reach it silently turns the fallback into an unconstrained helper.
+
+        Resolve only calls in reachable concrete function bodies.  A uniquely
+        enabled constrained candidate is materialized and the call is renamed;
+        when every viable constrained candidate is disabled, the original call
+        remains for native overload resolution.  Unknown argument types,
+        unrecognized constraints, multiple enabled candidates, and competing
+        overloads whose precedence is not proven fail closed.
+        Residual template declarations that participated in this resolution are
+        removed so a target generic specializer cannot later discard the SFINAE
+        contract. ``only_names`` limits the pass to the calls of these templates.
+        """
+
+        templates = self._find_template_functions(code)
+        # A template named like a SIMD-group function competes with the library per
+        # instantiation too; deduction is its only constraint.
+        constrained = [
+            template
+            for template in templates
+            if template.template_constraints
+            or (simd_group_overloads and overloads_simd_group_function(template))
+        ]
+        if only_names is not None:
+            constrained = [item for item in constrained if item.name in only_names]
+        dependent_results = only_names or self._carried_template_names(
+            code, templates, simd_group_overloads
         )
         if not constrained and not dependent_results:
             return code
@@ -731,7 +766,7 @@ class MetalPreprocessor(
             by_name.setdefault(template.name, []).append(template)
 
         template_spans = self._find_template_declaration_spans(code)
-        functions = self._find_non_template_function_definitions(code, template_spans)
+        functions = definitions_with_calls(self, code, template_spans)
         all_body_spans = [function.body_span for function in functions]
         # Unconstrained templates whose bodies call a constrained template are
         # instantiated here too, so those calls bind before the templates go.
@@ -762,8 +797,9 @@ class MetalPreprocessor(
             by_name.setdefault(template.name, []).append(template)
         masked_code = self._mask_comments_and_literals(code)
         # Unreachable bodies join while unreachable_constrained_callers.py resolves them softly.
-        reachable_spans = unreachable_caller_scope(self).extend(
-            self._reachable_function_spans(code, template_spans)
+        reachable = self._reachable_function_spans(code, template_spans)
+        reachable_spans = with_class_scope_spans(
+            self, code, unreachable_caller_scope(self).extend(reachable)
         )
         if reachable_spans is not None:
             # Concrete functions called from reached template bodies are reached too.
@@ -3744,7 +3780,11 @@ class MetalPreprocessor(
         if not functions:
             return None
 
-        roots = [function for function in functions if function.is_entry]
+        roots = [
+            function
+            for function in functions
+            if function.is_entry or function.name in self._additional_reachability_roots
+        ]
         if not roots:
             return None
 

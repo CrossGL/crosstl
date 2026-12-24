@@ -6987,7 +6987,7 @@ def test_codegen_sizeof_and_cast():
 def test_codegen_rejects_sizeof_known_aggregate_without_layout_contract():
     code = """
     struct Payload {
-        alignas(16) float value;
+        device float* value;
     };
 
     int payload_size() {
@@ -9169,9 +9169,8 @@ def test_codegen_nested_const_reference_alias_reaches_native_targets(tmp_path):
     assert "frag_at" not in crossgl
     assert "accum" not in crossgl
     assert (
-        "CrossGLMetalVectorIndex_vec2_set(stored, k, "
-        "CrossGLMetalVectorIndex_vec2_get("
-        "self.Ctile.val_frags[i * 2 + j], k))" in crossgl
+        "stored[k] = CrossGLMetalVectorIndex_vec2_get("
+        "self.Ctile.val_frags[i * 2 + j], k);" in crossgl
     )
 
     ast = parse_crossgl(crossgl)
@@ -9184,7 +9183,7 @@ def test_codegen_nested_const_reference_alias_reaches_native_targets(tmp_path):
         assert "frag_at" not in generated
         assert "accum" not in generated
         assert "val_frags[4]" in generated
-        assert "CrossGLMetalVectorIndex_vec2_set(stored," in generated
+        assert "stored[k] = " in generated
         assert "CrossGLMetalVectorIndex_vec2_get(self.Ctile.val_frags[" in generated
         assert f"{store_call}(loop, stored" in generated
 
@@ -13317,21 +13316,14 @@ def test_codegen_resource_vector_components_preserve_buffer_indexing(tmp_path):
         f"uint selected = {helper}_get(buffer_load(values, index.x), index.y);"
         in normalized
     )
-    assert (
-        f"{helper}_set_resource(values, index.x, index.y, selected + 1u);" in normalized
-    )
-    assert f"{helper}_add_assign_resource(values, index.x, 0, 2u);" in normalized
-    assert (
-        f"uint {helper}_set_resource(device uvec4* data, "
-        "uint element_index, uint lane, uint selected)" in normalized
-    )
-    assert "buffer_load(data, element_index)" in normalized
-    assert "buffer_store(data, element_index, value)" in normalized
+    # Other threads may write the other components meanwhile, so the vector is not written back.
+    assert "values[index.x][index.y] = selected + 1u;" in normalized
+    assert "values[index.x][0] += 2u;" in normalized
+    assert "buffer_store(values" not in normalized
     assert "buffer_load(buffer_load(values" not in normalized
 
     glsl = GLSLCodeGen().generate(parse_crossgl(crossgl))
-    assert f"{helper}_set_resource_glsl_data_values_uvec4" in glsl
-    assert "values[(data_offset + int(element_index))] = value;" in glsl
+    assert "values[index.x][index.y] = (selected + 1u);" in glsl
     assert_opengl_compute_validates_if_available(
         glsl, tmp_path, "metal-resource-vector-components"
     )
@@ -13445,22 +13437,12 @@ def test_codegen_component_updates_accept_enum_and_ptrdiff_contracts():
 
     crossgl = convert(source)
     normalized = normalize(crossgl)
-    helper = "CrossGLMetalVectorIndex_uvec4_add_assign"
 
-    assert f"uint {helper}(inout uvec4 value, uint lane, int64 right)" in normalized
-    assert f"uint {helper}(inout uvec4 value, uint lane, uint right)" in normalized
     # The block-scope enum moves to module scope, so its enumerator is written LocalDelta::LocalStep.
-    assert f"{helper}(values, lane, LocalDelta::LocalStep);" in normalized
-    assert f"{helper}(values, lane, delta);" in normalized
+    assert "values[lane] += LocalDelta::LocalStep;" in normalized
+    assert "values[lane] += delta;" in normalized
     # Unscoped enumerators are written as CrossGL's scoped E::A.
-    assert (
-        f"{helper}_resource(values, ResourceIndex::First, lane, ResourceIndex::Delta);"
-        in normalized
-    )
-    assert (
-        f"uint {helper}_resource(device uvec4* data, "
-        "uint element_index, uint lane, uint right)" in normalized
-    )
+    assert "values[ResourceIndex::First][lane] += ResourceIndex::Delta;" in normalized
 
     assert parse_crossgl(crossgl) is not None
 
@@ -13498,24 +13480,12 @@ def test_codegen_resource_component_updates_evaluate_operands_once(tmp_path):
 
     crossgl = convert(source)
     normalized = normalize(crossgl)
-    helper = "CrossGLMetalVectorIndex_uvec4"
+    component = "values[next_index(element)][next_lane(lane)]"
 
-    assert (
-        f"{helper}_set_resource(values, next_index(element), "
-        "next_lane(lane), next_value(payload))" in normalized
-    )
-    assert (
-        f"{helper}_add_assign_resource(values, next_index(element), "
-        "next_lane(lane), next_value(payload))" in normalized
-    )
-    assert (
-        f"{helper}_pre_increment_resource(values, next_index(element), "
-        "next_lane(lane))" in normalized
-    )
-    assert (
-        f"{helper}_post_increment_resource(values, next_index(element), "
-        "next_lane(lane))" in normalized
-    )
+    assert f"assigned = {component} = next_value(payload);" in normalized
+    assert f"compounded = {component} += next_value(payload);" in normalized
+    assert f"prefixed = (++{component});" in normalized
+    assert f"postfixed = {component}++;" in normalized
     assert normalized.count("next_index(element)") == 4
     assert normalized.count("next_lane(lane)") == 4
     assert normalized.count("next_value(payload)") == 2
@@ -13572,8 +13542,7 @@ def test_codegen_nested_resource_vector_paths_load_and_store_root_once(tmp_path)
         "next_element(element)).lanes[next_path(path)], next_lane(lane))" in normalized
     )
     assert (
-        "CrossGLMetalVectorIndex_uvec4_add_assign_resource_lanes_index("
-        "values, next_element(element), next_path(path), next_lane(lane), 2u)"
+        "values[next_element(element)].lanes[next_path(path)][next_lane(lane)] += 2u;"
         in normalized
     )
     assert (
@@ -13581,9 +13550,8 @@ def test_codegen_nested_resource_vector_paths_load_and_store_root_once(tmp_path)
         "next_element(element)).matrix[next_path(path)], next_lane(lane))" in normalized
     )
     assert (
-        "CrossGLMetalVectorIndex_vec3_set_resource_matrix_index("
-        "values, next_element(element), next_path(path), next_lane(lane), "
-        "matrix_value + 1.0)" in normalized
+        "values[next_element(element)].matrix[next_path(path)][next_lane(lane)] = "
+        "matrix_value + 1.0;" in normalized
     )
     assert normalized.count("next_element(element)") == 4
     assert normalized.count("next_path(path)") == 4

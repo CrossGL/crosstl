@@ -542,6 +542,8 @@ class MetalFunctionDefinitionMixin:
         return inferred_types
 
     def _qualified_function_owner(self, header: str) -> Optional[str]:
+        if "::" not in header:
+            return None
         parameter_span = self._function_parameter_list_span(header)
         if parameter_span is None:
             return None

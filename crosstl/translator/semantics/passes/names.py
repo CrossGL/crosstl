@@ -6,6 +6,7 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
 from ..declared_functions import refuse_undeclared_functions
@@ -50,6 +51,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_work_graph_nodes(program, report.target)
     check_work_graph_nodes(program, report.target)
     name_leading_type_arguments(program)
+    lower_bit_reinterpretations(program, report.target)
     # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         refuse_undeclared_types(program, report.target, entry_point)
