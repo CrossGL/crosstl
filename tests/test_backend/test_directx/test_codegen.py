@@ -4742,7 +4742,7 @@ def test_codegen_texture_method_descriptors():
     ] == ["status output"]
     gather_cmp_red_offsets = converter.texture_method_descriptor("GatherCmpRed", 7)
     assert gather_cmp_red_offsets["fallback_expression"] == "vec4(0.0)"
-    assert "four-offset overload" in gather_cmp_red_offsets["diagnostic_reason"]
+    assert "2D textures only" in gather_cmp_red_offsets["diagnostic_reason"]
     # GatherCmpGreen is CrossGL's compare gather of component 1, its last operand.
     gather_cmp_green = converter.texture_method_descriptor("GatherCmpGreen", 4)
     assert gather_cmp_green["function"] == "textureGatherCompareOffset"
@@ -4761,13 +4761,9 @@ def test_codegen_texture_method_descriptors():
         converter.texture_method_descriptor("GatherBlue", 3)["function"]
         == "textureGatherOffset"
     )
-    assert (
-        converter.texture_method_descriptor("GatherBlue", 6)["function"]
-        == "textureGatherOffsets"
-    )
-    assert converter.texture_method_descriptor("GatherBlue", 7)[
-        "dropped_parameters"
-    ] == ["status output"]
+    gather_blue_offsets = converter.texture_method_descriptor("GatherBlue", 6)
+    assert gather_blue_offsets["fallback_expression"] == "vec4(0.0)"
+    assert "2D textures only" in gather_blue_offsets["diagnostic_reason"]
     assert converter.texture_method_descriptor("Sample", 3, "TextureCube") == {
         "member": "Sample",
         "function": "textureClamp",
@@ -5157,7 +5153,7 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         }
     """).strip()
 
-    crossgl, message = hlsl_import_partial_output(generate_crossgl, code)
+    crossgl = generate_crossgl(code)
 
     assert "texture2DShadow shadowMap;" in crossgl
     assert "texture2DArrayShadow shadowArray;" in crossgl
@@ -5166,17 +5162,15 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0)"
     ) in crossgl
-    # The one-offset Status overload is a residency query; the four-offset one imports as four gathers, which no
-    # single residency code covers.
+    # A Status overload is a residency query. With four offsets it is that of the first gather, as in DXC's output.
     assert (
         "vec4 redStatus = (status = uint(textureResidency(textureGatherCompareOffset(shadowArray, "
         "compareSampler, uvLayer, depth, offset0), crosstl_status_texel_0)), crosstl_status_texel_0);"
     ) in crossgl
     assert (
-        "DirectX tiled-resource status for Texture2DArray.GatherCmpRed: the read imports as 'vec4("
-        in message
-    )
-    assert "not as one CrossGL texture read that textureResidency can wrap" in message
+        "vec4(crosstl_status_texel_1.x, textureGatherCompareOffset(shadowArray, "
+        "compareSampler, uvLayer, depth, "
+    ) in crossgl
     assert (
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0).x"
@@ -5198,8 +5192,7 @@ def test_codegen_texture_gather_compare_red_imports_to_helpers():
         "textureGatherCompareOffset(shadowArray, compareSampler, uvLayer, depth, "
         "offset0, 1)"
     ) in crossgl
-    assert "GatherCmpGreen" not in message
-    assert "GatherCmpRed four-offset overload" not in crossgl
+    assert "takes four offsets" not in crossgl
     assert ".GatherCmpRed(" not in crossgl
     assert ".GatherCmpGreen(" not in crossgl
 
@@ -5454,9 +5447,9 @@ def test_codegen_texture_status_and_clamp_overloads_import_as_valid_crossgl():
     assert "textureGatherOffset(colorMap, linearSampler, uv, offset)" in crossgl
     assert "textureGatherOffset(colorMap, linearSampler, uv, offset, 0)" in crossgl
     assert (
-        "textureGatherOffsets(colorMap, linearSampler, uv, offset, offset, "
-        "offset, offset, 0)"
-    ) in crossgl
+        "vec4(crosstl_status_texel_8.x, textureGatherOffset(colorMap, linearSampler, uv, offset, 0).y, "
+        in crossgl
+    )
     assert (
         "textureGatherCompareOffset(shadowMap, compareSampler, uv, depth, offset)"
         in crossgl
