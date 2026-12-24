@@ -67,12 +67,15 @@ def _smallest(values):
 
 
 class UnboundedResourceArrays:
-    """The unsized arrays of one rendering that an index without a bound reaches."""
+    """The unsized arrays of one rendering that an index without a bound reaches.
 
-    def __init__(self, names=(), buffers=(), where=None):
-        self.names = sorted(names)
+    ``where`` maps each array to the function that has the index.
+    """
+
+    def __init__(self, where=None, buffers=()):
+        self.where = dict(where or {})
+        self.names = sorted(self.where)
         self.buffers = frozenset(buffers)
-        self.where = where or {}
 
     @staticmethod
     def candidates(codegen, ast, names):
@@ -99,22 +102,21 @@ class UnboundedResourceArrays:
     def sizes(self):
         return {name: self.placeholder(name) for name in self.names}
 
-    def finish(self, codegen, ast, target_stage, code, index):
-        """``code`` with the length of each array, and ``index``, the end of its ``#extension`` lines, after it."""
+    def finish(self, codegen, ast, target_stage, code):
+        """The rendered ``code`` with the length of each array."""
         if not self.names:
-            return code, index
-        vulkan_only = bool(_VULKAN_ONLY.search(code))
+            return code
+        vulkan_only = _VULKAN_ONLY.search(code)
         for name in self.names:
             size = "" if vulkan_only else self._units(codegen, ast, target_stage, name)
             code = re.sub(rf"\b{re.escape(self.placeholder(name))}\b", size, code)
         if not vulkan_only:
-            return code, index
+            return code
         code = _SAME_BRANCHES.sub(r"\1", code)
         if re.search(rf"^\s*#\s*extension\s+{NONUNIFORM_EXTENSION}\b", code, re.M):
-            return code, index
-        # Outside a ``VULKAN`` branch, unsized arrays need the extension unconditionally.
-        extension = f"#extension {NONUNIFORM_EXTENSION} : require\n"
-        return code[:index] + extension + code[index:], index + len(extension)
+            return code
+        extension = f"#extension {NONUNIFORM_EXTENSION} : require"
+        return _VULKAN_ONLY.sub(rf"\g<0>\n{extension}", code, count=1)
 
     def _units(self, codegen, ast, target_stage, name):
         records = codegen.glsl_resource_binding_records

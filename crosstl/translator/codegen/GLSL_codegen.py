@@ -4612,13 +4612,8 @@ class GLSLCodeGen(
                 + code[cooperative_matrix_support_insertion_index:]
             )
         code = self.glsl_vulkan_resources.with_prelude(
-            *self.unbounded_resource_arrays.finish(
-                self,
-                ast,
-                target_stage,
-                code,
-                cooperative_matrix_support_insertion_index,
-            ),
+            code,
+            cooperative_matrix_support_insertion_index,
             self.glsl_descriptor_binding_macro_used,
             self.glsl_spirv_location_macro_used,
         )
@@ -11198,10 +11193,9 @@ class GLSLCodeGen(
             hint = str(global_hints.get(name) or "")
             if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
                 global_hints[name] = str(buffer_sizes[name])
-        self.unbounded_resource_arrays = UnboundedResourceArrays(
-            dynamic_sizes.unbounded, buffer_globals, dynamic_sizes.unbounded
-        )
-        global_hints.update(self.unbounded_resource_arrays.sizes())
+        unbounded = UnboundedResourceArrays(dynamic_sizes.unbounded, buffer_globals)
+        self.unbounded_resource_arrays = unbounded
+        global_hints.update(unbounded.sizes())
         return global_hints, function_hints
 
     def collect_private_pointer_array_size_hints(self, ast):

@@ -1340,7 +1340,9 @@ class OpenGLProgramStructureMixin:
                 continue
             unwrapped = self.glsl_vulkan_resources.unwrapped(code)
             if not unwrapped:
-                return code
+                return self.unbounded_resource_arrays.finish(
+                    self, ast, target_stage, code
+                )
             self.glsl_vulkan_resource_exclusions = (
                 self.glsl_vulkan_resource_exclusions | unwrapped
             )
