@@ -92,6 +92,7 @@ from .stage_utils import (
     collect_stage_local_variables,
     compute_local_size,
 )
+from .union_layout import union_block_members
 
 
 class DirectXCompileTimeGlobalMixin:
@@ -999,6 +1000,9 @@ class DirectXCompileTimeGlobalMixin:
             struct = structs.get(name)
             if struct is None:
                 return None
+            words = union_block_members(struct)
+            if words is not None:
+                return [(*word, False, None, None) for word in words]
             return [
                 self.hlsl_block_member(member)
                 for member in getattr(struct, "members", []) or []
@@ -1066,6 +1070,9 @@ class DirectXCompileTimeGlobalMixin:
             struct = structs.get(name)
             if struct is None:
                 return None
+            words = union_block_members(struct)
+            if words is not None:
+                return [(*word, False, None, None) for word in words]
             return [
                 self.hlsl_block_member(member)
                 for member in getattr(struct, "members", []) or []

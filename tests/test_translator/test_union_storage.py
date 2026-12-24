@@ -337,7 +337,7 @@ def test_union_storage_executes_natively(tmp_path, case):
             "member-storage-shape-mismatch",
         ),
         (
-            "struct Pair { uint2 words; }; union Bad { uint2 words; Pair pair; };",
+            "struct Turn { float2x2 rows; }; union Bad { uint4 words; Turn turn; };",
             "member-shape-unsupported",
         ),
     ],
@@ -412,16 +412,17 @@ def test_union_storage_unsupported_mutations_report_diagnostics(tmp_path, body, 
     )
 
 
-def test_union_storage_buffer_contract_is_not_silently_replaced(tmp_path):
+def test_union_storage_in_a_buffer_is_its_words(tmp_path):
     source = tmp_path / "union.metal"
     source.write_text(
         HEADER
         + "kernel void run(device Holder* output [[buffer(0)]]) { output[0].values[0].words = uint2(0u); }"
     )
-    with pytest.raises(OpenGLUnionLayoutError, match="buffer reflection"):
-        translate(
-            str(source), backend="opengl", source_backend="metal", format_output=False
-        )
+    generated = translate(
+        str(source), backend="opengl", source_backend="metal", format_output=False
+    )
+    assert "uvec2 CrossGLUnionStorage;" in generated
+    assert "output_[0].values[0].CrossGLUnionStorage = uvec2(0u);" in generated
 
 
 def test_union_storage_overlapping_reference_arguments_fail_closed(tmp_path):

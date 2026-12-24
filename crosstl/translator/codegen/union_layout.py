@@ -21,6 +21,42 @@ LANE_ELEMENTS = {
 }
 
 
+# The CrossGL type that stores a union of each supported size: 32-bit words, or one 16-bit value.
+_STORAGE_TYPES = {2: "uint16", 4: "uint", 8: "uvec2", 16: "uvec4"}
+
+
+def union_storage_field(node):
+    """The name of the 32-bit words a union structure is stored as, which no member of it has."""
+    names = {getattr(member, "name", None) for member in node.members or []}
+    field, suffix = "CrossGLUnionStorage", 2
+    while field in names:
+        field, suffix = f"CrossGLUnionStorage{suffix}", suffix + 1
+    return field
+
+
+def union_size(node):
+    """The size in bytes of a union structure, or ``None`` for any other structure."""
+    attribute = UnionLayoutCollector.attribute(node, "union_layout")
+    arguments = list(getattr(attribute, "arguments", None) or [])
+    return getattr(arguments[0], "value", None) if arguments else None
+
+
+def union_alignment(node):
+    """The alignment in bytes of a union structure in its source language."""
+    arguments = UnionLayoutCollector.attribute(node, "union_layout").arguments
+    value = getattr(arguments[1], "value", None) if len(arguments) > 1 else None
+    return value or union_size(node)
+
+
+def union_block_members(node):
+    """The members of a union structure where a constant block places it: its words, ``(name, type)``.
+
+    ``None`` for any other structure, whose members the block places one after another.
+    """
+    storage = _STORAGE_TYPES.get(union_size(node))
+    return None if storage is None else [(union_storage_field(node), storage)]
+
+
 def is_lane_kind(kind):
     return str(kind).endswith("_lane_array") or str(kind).endswith("_lane")
 
@@ -87,12 +123,12 @@ class UnionLayoutCollector:
                     size=size,
                     alignment=alignment,
                 )
-            if size not in {4, 8, 16}:
+            if size not in _STORAGE_TYPES:
                 raise self.error(
                     node,
                     reason="storage-size-unsupported",
                     detail=(
-                        f"{size}-byte storage is outside the supported 4/8/16-byte "
+                        f"{size}-byte storage is outside the supported 2/4/8/16-byte "
                         "value contract"
                     ),
                     size=size,
@@ -126,20 +162,9 @@ class UnionLayoutCollector:
                     alignment=alignment,
                 )
 
-            word_count = size // 4
-            storage_type = self.generator.map_type(
-                "uint" if word_count == 1 else f"uvec{word_count}"
-            )
-            member_names = {
-                getattr(member, "name", None)
-                for member in getattr(node, "members", []) or []
-                if getattr(member, "name", None)
-            }
-            storage_field = "CrossGLUnionStorage"
-            suffix = 2
-            while storage_field in member_names:
-                storage_field = f"CrossGLUnionStorage{suffix}"
-                suffix += 1
+            word_count = max(1, size // 4)
+            storage_type = self.generator.map_type(_STORAGE_TYPES[size])
+            storage_field = union_storage_field(node)
 
             members = {}
             for member in getattr(node, "members", []) or []:
@@ -233,6 +258,15 @@ class UnionLayoutCollector:
                     size=size,
                     alignment=alignment,
                 )
+            # The words themselves, which the passes that copy a whole union read and write.
+            members[storage_field] = {
+                "kind": "uint32",
+                "type": _STORAGE_TYPES[size],
+                "node": node,
+            }
+            self.generator.struct_member_types.setdefault(node.name, {})[
+                storage_field
+            ] = _STORAGE_TYPES[size]
             layouts[node.name] = {
                 "name": node.name,
                 "size": size,
@@ -279,7 +313,7 @@ class UnionLayoutCollector:
             lane = LANE_ELEMENTS.get(base_type)
             if lane is not None:
                 element, lane_bits = lane
-                lanes = word_count * (32 // lane_bits)
+                lanes = size * 8 // lane_bits
                 if extent != lanes:
                     raise self.error(
                         node,
