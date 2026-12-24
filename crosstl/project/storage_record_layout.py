@@ -17,6 +17,14 @@ _SCALARS = {
     "int64_t": ("int64", 8, "q"),
     "uint64_t": ("uint64", 8, "Q"),
 }
+# HLSL structured buffers also hold doubles and native 16-bit values.
+_HLSL_SCALARS = {
+    "double": ("float64", 8, "d"),
+    "float16_t": ("float16", 2, "e"),
+    "int16_t": ("int16", 2, "h"),
+    "uint16_t": ("uint16", 2, "H"),
+}
+_SCALAR_FIELDS = _SCALARS | _HLSL_SCALARS
 # Metal stores ``bool`` in one byte. HLSL structured buffers and std430 blocks
 # store it in one 32-bit word, and any nonzero word reads as true.
 _BOOLEAN_SIZES = {"metal-buffer": 1, "hlsl-structured-buffer": 4, "std430": 4}
@@ -50,7 +58,8 @@ def storage_record_layout(
 ) -> dict[str, Any]:
     """Describe target record arrays, not uniform-block or vector packing.
 
-    Fields are 32/64-bit scalars, fixed-length arrays of them, or ``bool``.
+    Fields are 32/64-bit scalars, fixed-length arrays of them, or ``bool``;
+    HLSL structured buffers also hold 16-bit scalars and doubles.
     These have natural alignment in all three supported storage layouts, and
     array elements are tightly strided. Only ``bool`` differs by layout: one
     byte in Metal buffers, one 32-bit word in HLSL structured buffers and
@@ -60,7 +69,7 @@ def storage_record_layout(
     if not isinstance(type_name, str) or not _IDENTIFIER.fullmatch(type_name):
         raise ValueError("Storage record type must be an identifier.")
     if (
-        type_name in _SCALARS
+        type_name in _SCALAR_FIELDS
         or type_name == "bool"
         or not isinstance(storage_layout, str)
         or storage_layout not in _STORAGE_LAYOUTS
@@ -75,8 +84,12 @@ def storage_record_layout(
         physical_type, name, length = _field_declaration(declaration)
         if physical_type == "bool":
             dtype, size = "bool", _BOOLEAN_SIZES[storage_layout]
-        elif isinstance(physical_type, str) and physical_type in _SCALARS:
-            dtype, size, _ = _SCALARS[physical_type]
+        elif isinstance(physical_type, str) and (
+            physical_type in _SCALARS
+            or physical_type in _HLSL_SCALARS
+            and storage_layout == "hlsl-structured-buffer"
+        ):
+            dtype, size, _ = _SCALAR_FIELDS[physical_type]
         else:
             raise ValueError(
                 "Storage record fields require supported 32/64-bit scalars or bool."
@@ -104,6 +117,8 @@ def storage_record_layout(
         offset += member["sizeBytes"]
         alignment = max(alignment, size)
     stride = (offset + alignment - 1) // alignment * alignment
+    if stride % 4:
+        raise ValueError("Storage records require a whole number of 32-bit words.")
     return {
         "physicalType": type_name,
         "elementType": "record",
@@ -164,10 +179,9 @@ def _pack_field(payload: bytearray, offset: int, member: Mapping[str, Any], valu
         code = "B" if member["alignmentBytes"] == 1 else "I"
         struct.pack_into("<" + code, payload, offset, int(value))
         return
-    _, _, code = _SCALARS[member["physicalType"]]
-    if (dtype == "float32" and type(value) not in (int, float)) or (
-        dtype != "float32" and type(value) is not int
-    ):
+    _, _, code = _SCALAR_FIELDS[member["physicalType"]]
+    floating = dtype in {"float16", "float32", "float64"}
+    if type(value) not in ((int, float) if floating else (int,)):
         raise ValueError(f"Storage field {member['name']} requires a {dtype} value.")
     try:
         struct.pack_into("<" + code, payload, offset, value)

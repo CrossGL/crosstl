@@ -2,8 +2,8 @@
 
 An HLSL structured buffer aligns a vector to its scalar (D3D11.3 functional specification, section 5.3.7), so
 ``struct { float a; vec3 b; }`` puts ``b`` at byte 4 in a 16-byte element where std430 (GLSL 4.60 section 7.6.2.2)
-puts it at byte 16 in a 32-byte one, and ``vec3 v[]`` has a 12-byte stride where std430 has 16. Such buffers become
-buffers of 32-bit words read and written at their std430 offsets.
+puts it at byte 16 in a 32-byte one, and ``vec3 v[]`` has a 12-byte stride where std430 has 16. Such buffers hold
+structures that declare the padding, or 32-bit words where the columns of a matrix lie apart.
 """
 
 from __future__ import annotations
@@ -78,10 +78,12 @@ def _dxc(code, tmp_path):
 def test_padded_vector_member_is_read_at_its_std430_offset(tmp_path):
     code = _translate(ITEMS, "directx", tmp_path)
     compact = _compact(code)
-    assert "RWStructuredBuffer<uint>items" in compact
-    # std430: a at word 0, b at word 4 (16-byte aligned vec3), an 8-word (32-byte) element.
-    assert "asfloat(items[(uint(i)*8u)])" in compact
-    assert "__cgl_compute_items_store_vec3(((uint(i)*8u)+4u)" in compact
+    # std430: a at byte 0, b at byte 16 (16-byte aligned vec3), a 32-byte element.
+    assert (
+        "structItem_layout{floata;uintpadding0[3];float3b;uintpadding1;};" in compact
+    )
+    assert "RWStructuredBuffer<Item_layout>items" in compact
+    assert "items[i].b=(items[i].b*items[i].a);" in compact
     _dxc(code, tmp_path)
 
 
@@ -93,8 +95,9 @@ def test_vector_buffer_has_the_std430_stride(tmp_path):
         }""")
     code = _translate(source, "directx", tmp_path)
     compact = _compact(code)
-    assert "RWStructuredBuffer<uint>points" in compact
-    assert "__cgl_compute_points_store_vec3((uint(i)*4u)" in compact
+    assert "structvec3_stride16{float3value;uintpadding0;};" in compact
+    assert "RWStructuredBuffer<vec3_stride16>points" in compact
+    assert "points[i].value=(points[i].value*2.0);" in compact
     _dxc(code, tmp_path)
 
 
@@ -165,7 +168,7 @@ def test_matrix_columns_follow_the_std430_stride(tmp_path):
     _dxc(code, tmp_path)
 
 
-def test_buffer_passed_to_a_helper_keeps_the_same_words(tmp_path):
+def test_buffer_passed_to_a_helper_keeps_the_same_elements(tmp_path):
     source = _program(
         """buffer Item* items;
         void main() {
@@ -178,13 +181,13 @@ def test_buffer_passed_to_a_helper_keeps_the_same_words(tmp_path):
     )
     code = _translate(source, "directx", tmp_path)
     compact = _compact(code)
-    assert "RWStructuredBuffer<uint>items" in compact
+    assert "RWStructuredBuffer<Item_layout>items" in compact
     assert "RWStructuredBuffer<Item>" not in compact
-    # HLSL has no pointers: the parameter is the word buffer plus a word offset, and it reads the argument's
-    # words at the same std430 offsets.
-    assert "uint*" not in compact
-    assert "voidtouch(RWStructuredBuffer<uint>p,int64_tp_offset,uinti)" in compact
-    assert "asfloat(p[uint((p_offset+(uint(i)*8u)))])" in compact
+    # HLSL has no pointers: the parameter is the buffer plus an element offset.
+    assert (
+        "voidtouch(RWStructuredBuffer<Item_layout>p,int64_tp_offset,uinti)" in compact
+    )
+    assert "p[uint((p_offset+i))].b" in compact
     assert "touch(items,int64_t(0),i);" in compact
     _dxc(code, tmp_path)
 

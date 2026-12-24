@@ -260,14 +260,14 @@ def test_length_and_get_dimensions_methods_validate_on_spirv(tmp_path):
     _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
 
 
-def test_get_dimensions_method_on_hlsl_word_buffer_counts_std430_elements(tmp_path):
-    # Unmarked, the buffer has CrossGL's std430 layout: a vec3 element takes 16 bytes, which HLSL output stores as
-    # 4 words.
+def test_get_dimensions_method_on_a_padded_hlsl_buffer_reports_std430_elements(tmp_path):
+    # Unmarked, the buffer has CrossGL's std430 layout: a vec3 element takes 16 bytes, which HLSL output
+    # declares, so the buffer reports its own elements and stride.
     source = METHODS.replace("@buffer_layout(hlsl_structured) ", "")
     hlsl = _flat(_cgl(tmp_path, "directx", source))
-    assert "StructuredBuffer<uint> values" in hlsl, hlsl
-    assert "count = (uint(cgl_buffer_count(values)) / 4u); stride = 16u;" in hlsl, hlsl
-    assert "values.GetDimensions(a, s)" not in hlsl, hlsl
+    assert "struct vec3_stride16 { float3 value; uint padding0; };" in hlsl, hlsl
+    assert "StructuredBuffer<vec3_stride16> values" in hlsl, hlsl
+    assert "values.GetDimensions(a, s)" in hlsl, hlsl
 
 
 @pytest.mark.parametrize(

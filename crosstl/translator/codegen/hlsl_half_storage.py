@@ -14,6 +14,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.hub_types import is_pure_callee
 from ..resource_storage import BINARY16_STORAGE, resource_storage_header
 from .union_layout import UnionLayoutCollector
 
@@ -396,7 +397,9 @@ class HLSLHalfStorage:
                 return True
             if isinstance(node, FunctionCallNode):
                 name = g.expression_name(node.function)
-                if name == "buffer_load" and not g.hlsl_function_name_is_shadowed(name):
+                if (
+                    name == "buffer_load" or is_pure_callee(str(name))
+                ) and not g.hlsl_function_name_is_shadowed(name):
                     continue
                 return True
         return False

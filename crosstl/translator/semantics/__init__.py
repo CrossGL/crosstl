@@ -174,6 +174,7 @@ from .narrow_arithmetic import wrap_narrow_arithmetic
 from .non_uniform_indices import strip_non_uniform_qualifiers
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError, refuse_unplaced_packed_members
+from .padded_layouts import legalize_buffer_layouts
 from .partitioned_waves import (
     PartitionedWaveUnsupportedError,
     lower_partitioned_wave_operations,
@@ -247,10 +248,7 @@ from .struct_declarations import (
 )
 from .struct_methods import StructMethodUnsupportedError, lower_struct_methods
 from .struct_scalar_splats import expand_struct_scalar_splats
-from .structured_layouts import (
-    StructuredLayoutUnsupportedError,
-    legalize_structured_layouts,
-)
+from .structured_layouts import StructuredLayoutUnsupportedError
 from .subgroup_rotations import WaveRotationUnsupportedError, lower_wave_rotations
 from .subpass_inputs import SubpassInputUnsupportedError, lower_subpass_inputs
 from .task_payload_storage import declare_task_payload_storage
@@ -727,7 +725,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     _settle_storage_blocks(program, report)
     legalize_unsized_arrays(program, report.target)
     mark_default_buffer_layouts(program, report.target)
-    legalize_structured_layouts(program, report.target)
+    legalize_buffer_layouts(program, report.target)
     materialize_buffer_strides(program, report.target)
     refuse_unplaced_member_offsets(program, report.target)
     mark_push_constant_layouts(program, report.target)

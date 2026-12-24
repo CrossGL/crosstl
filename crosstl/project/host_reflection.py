@@ -18,6 +18,7 @@ from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
 )
+from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.storage_record_layout import (
     MAX_STORAGE_RECORD_ARRAY_LENGTH,
     storage_record_layout,
@@ -1301,6 +1302,8 @@ def _reflect_hlsl_source(
                     struct_declarations,
                     storage_layout="hlsl-structured-buffer",
                 )
+                if scalar_layout is None:
+                    scalar_layout = hlsl_record_layout(struct_match.group(1), source)
         if scalar_layout is None:
             constant_match = re.fullmatch(
                 r"ConstantBuffer\s*<\s*([A-Za-z_]\w*)\s*>", type_name
