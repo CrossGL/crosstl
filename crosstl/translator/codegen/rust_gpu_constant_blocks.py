@@ -21,12 +21,15 @@ a read through ``params``. The struct places each member at the byte the block's
   ``bool`` array's ``flags[i]`` reads ``params.flags[i].x != 0u``); a matrix
   whose columns, or rows for ``@row_major``, sit 16 bytes apart is held as one 16-byte vector per column (row), and
   a read builds the matrix again (``mat2(m[0].xy, m[1].xy)``, transposed for rows), an array of such matrices
-  indexing ``i * R + r``.
+  indexing ``i * R + r``;
+* a struct whose own layout has padding ``#[repr(C)]`` does not leave, or that holds ``bool`` values or such arrays
+  and matrices, and an array of one, is held as a second struct ``<Name>_<layout>`` whose fields follow these rules. A
+  read of a member goes through the held field, and a read of the whole value builds the program's struct again.
 
 glam's ``Vec4``, ``Mat2`` and ``Mat4`` are 16-byte aligned and its other vector and matrix types are aligned to their
 component (:mod:`.rust_gpu_layouts`), and glam has no non-square matrix. A member none of these forms places at its
-offset, a whole-array read of an array held as 16-byte vectors, a ``bool`` array whose elements are not 16 bytes
-apart and a ``bool`` inside a struct are refused with the member named.
+offset, a ``bool`` array whose elements are not 16 bytes apart and a whole read of an array of more than
+``_WHOLE_READ`` elements that needs converting are refused with the member named.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from dataclasses import dataclass, replace
 
 from ..ast import (
     ArrayAccessNode,
+    ArrayLiteralNode,
     ArrayNode,
     ArrayType,
     AttributeNode,
@@ -52,7 +56,7 @@ from ..ast import (
     VariableNode,
     VectorType,
 )
-from ..semantics.rewrite import child_slots, get_child, is_pure, set_child
+from ..semantics.rewrite import child_slots, clone, get_child, is_pure, set_child
 from ..semantics.scoped_walk import ScopedWalker, program_stages
 from .buffer_member_layout import (
     member_explicit_offset,
@@ -65,6 +69,7 @@ from .glsl_block_layout import (
     block_struct_placements,
     crossgl_struct_layout_type,
     declared_buffer_layout,
+    layout_struct_placements,
     member_explicit_alignment,
 )
 from .glsl_hlsl_cbuffer import (
@@ -90,7 +95,10 @@ CONSTANT_BLOCK_FLAG = "rust_gpu_constant_block"
 _RUST_SCALARS = frozenset({"float", "int", "uint", "double"})
 _REGISTER_VECTORS = {"float": "vec4", "int": "ivec4", "uint": "uvec4", "bool": "uvec4"}
 _REGISTER = 16
+_WORD = 4
 _COMPONENTS = "xyzw"
+# Elements a whole-array read may convert one by one.
+_WHOLE_READ = 64
 
 
 class _Unplaced(Exception):
@@ -104,8 +112,9 @@ class _Member:
     name: str
     offset: int
     storage: TypeNode
-    form: str  # "direct", "bool" or "registers"
+    form: str  # "direct", "bool", "registers" or "struct"
     size: int = 0
+    align: int = _WORD
     components: int = 0
     registers: int = 1
     count: int | None = None
@@ -113,6 +122,10 @@ class _Member:
         None  # (size, row_major) of a square matrix read from its registers
     )
     boolean: bool = False  # registers that hold bool values as u32 words
+    struct: str = ""  # the program's struct a held struct stands for
+    fields: (
+        tuple
+    ) = ()  # the members of a held struct, in the order the program's struct declares them
 
 
 def _members(node):
@@ -261,7 +274,7 @@ def _direct(name, layout_type, offset, layout, member_type):
         raise _Unplaced(
             f"'{name}' lays out its values at {layout} offsets {expected[:6]}, rust-gpu at {offsets[:6]}"
         )
-    return _Member(name, offset, storage, form, size=size)
+    return _Member(name, offset, storage, form, size=size, align=align)
 
 
 def _registers(name, layout_type, offset, layout):
@@ -315,6 +328,7 @@ def _registers(name, layout_type, offset, layout):
         storage,
         "registers",
         size=_REGISTER * total,
+        align=_REGISTER,
         components=components,
         registers=registers,
         count=count,
@@ -323,81 +337,142 @@ def _registers(name, layout_type, offset, layout):
     )
 
 
-def _place(name, layout_type, offset, layout, member_type):
-    try:
-        return _direct(name, layout_type, offset, layout, member_type)
-    except _Unplaced as reason:
-        held = _registers(name, layout_type, offset, layout)
-        if held is None:
-            raise reason
-        return held
+class _Planner:
+    """Plans the members of the structs that hold the constant blocks of one program."""
 
+    def __init__(self, ast, constants, taken):
+        self.structs = _structs(ast)
+        self.constants = constants
+        self.taken = taken
+        self.held = {}
 
-def _plan(ast, cbuffer, constants):
-    """The members of the struct a block becomes, in offset order, with ``u32`` fields filling the gaps."""
-    structs = _structs(ast)
-    layout = _block_layout(cbuffer)
-
-    def struct_members(name):
-        struct = structs.get(name)
+    def struct_members(self, name):
+        struct = self.structs.get(name)
         if struct is None:
             return None
         return [_member_tuple(member) for member in _members(struct)]
 
-    def constant_value(expression):
-        if isinstance(expression, IdentifierNode) and expression.name in constants:
-            return constants[expression.name].value
+    def constant_value(self, expression):
+        if isinstance(expression, IdentifierNode) and expression.name in self.constants:
+            return self.constants[expression.name].value
         return None
 
-    members = _members(cbuffer)
-    try:
-        layout_type = crossgl_struct_layout_type(
-            cbuffer.name,
-            [_member_tuple(member) for member in members],
-            struct_members,
-            (cbuffer.name,),
-            constant_value,
-        )
-        if layout == HLSL_CBUFFER_LAYOUT:
-            placements, _size = cbuffer_struct_placements(layout_type)
-        else:
-            placements, _size = block_struct_placements(layout_type, layout, root=True)
-    except HlslLayoutError as error:
-        raise _Unplaced(str(error)) from None
-    planned = []
-    for placement, member in zip(placements, members):
-        planned.append(
-            _place(
+    def block(self, cbuffer):
+        """The members of the struct a block becomes, in declaration order."""
+        layout = _block_layout(cbuffer)
+        members = _members(cbuffer)
+        try:
+            layout_type = crossgl_struct_layout_type(
+                cbuffer.name,
+                [_member_tuple(member) for member in members],
+                self.struct_members,
+                (cbuffer.name,),
+                self.constant_value,
+            )
+            if layout == HLSL_CBUFFER_LAYOUT:
+                placements, _size = cbuffer_struct_placements(layout_type)
+            else:
+                placements, _size = block_struct_placements(
+                    layout_type, layout, root=True
+                )
+            return self.members(placements, members, layout)
+        except HlslLayoutError as error:
+            raise _Unplaced(str(error)) from None
+
+    def members(self, placements, members, layout):
+        return [
+            self.place(
                 placement.name,
                 placement.layout_type,
                 placement.offset,
                 layout,
                 _member_type(member),
             )
+            for placement, member in zip(placements, members)
+        ]
+
+    def place(self, name, layout_type, offset, layout, member_type):
+        try:
+            return _direct(name, layout_type, offset, layout, member_type)
+        except _Unplaced as reason:
+            held = _registers(name, layout_type, offset, layout)
+            if held is None:
+                held = self.held_struct(name, layout_type, offset, layout)
+            if held is None:
+                raise reason
+            return held
+
+    def held_struct(self, name, layout_type, offset, layout):
+        """The member, a struct or an array of structs, held as a struct with padding fields, else ``None``."""
+        count = layout_type.count if layout_type.kind == "array" else None
+        element = layout_type if count is None else layout_type.element
+        struct = self.structs.get(element.struct_name)
+        if element.kind != "struct" or struct is None:
+            return None
+        placements, size = layout_struct_placements(element, layout)
+        fields = self.members(placements, _members(struct), layout)
+        align = max((field.align for field in fields), default=_WORD)
+        size = align_to(size, align)
+        if count is not None:
+            size = layout_array_stride(layout_type, layout)
+        if offset % align or size % align:
+            raise _Unplaced(
+                f"'{name}' is at {layout} offset {offset} with {size}-byte elements, which its rust-gpu struct, "
+                f"aligned to {align} bytes, cannot be"
+            )
+        storage = NamedType(self.declare(struct.name, layout, fields, size))
+        if count is not None:
+            storage = ArrayType(storage, LiteralNode(count, _primitive("int")))
+        return _Member(
+            name,
+            offset,
+            storage,
+            "struct",
+            size=size * (count or 1),
+            align=align,
+            count=count,
+            struct=struct.name,
+            fields=tuple(fields),
         )
-    return planned
+
+    def declare(self, name, layout, fields, size):
+        """The name of the struct that holds ``name`` in ``size`` bytes under ``layout``."""
+        key = (name, layout, size)
+        if key not in self.held:
+            held = _fresh(f"{name}_{layout}", self.taken)
+            members = [
+                StructMemberNode(field, field_type)
+                for field, field_type in _fields(fields, size)
+            ]
+            self.held[key] = StructNode(held, members)
+        return self.held[key].name
 
 
-def _fields(planned, taken):
-    """``(name, CrossGL type)`` of each struct field: the members, after ``u32`` fields that fill each gap."""
+def _fields(planned, size=0):
+    """``(name, CrossGL type)`` of each struct field: the members, after ``u32`` fields that fill each gap, and the
+    ``u32`` fields that fill the struct up to ``size`` bytes."""
+    taken = {member.name for member in planned}
     fields = []
     cursor = 0
     pad = 0
-    for member in sorted(planned, key=lambda m: m.offset):
-        if member.offset < cursor:
-            raise _Unplaced(f"'{member.name}' overlaps the member before it")
-        gap = member.offset - cursor
-        if gap % 4:
-            raise _Unplaced(
-                f"'{member.name}' starts {gap} bytes after the member before it"
-            )
-        for _word in range(gap // 4):
+
+    def fill(gap, what):
+        nonlocal pad
+        if gap % _WORD:
+            raise _Unplaced(f"{what} {gap} bytes after the member before it")
+        for _word in range(gap // _WORD):
             while f"_pad{pad}" in taken:
                 pad += 1
             fields.append((f"_pad{pad}", _primitive("uint")))
             pad += 1
+
+    for member in sorted(planned, key=lambda m: m.offset):
+        if member.offset < cursor:
+            raise _Unplaced(f"'{member.name}' overlaps the member before it")
+        fill(member.offset - cursor, f"'{member.name}' starts")
         fields.append((member.name, member.storage))
         cursor = member.offset + member.size
+    fill(max(size - cursor, 0), "the struct ends")
     return fields
 
 
@@ -442,41 +517,18 @@ def _literal(value, type_name="int"):
     return LiteralNode(value, _primitive(type_name))
 
 
-def _read_field(sentinel):
-    return MemberAccessNode(IdentifierNode(sentinel.block), sentinel.member.name)
-
-
 def _components(expr, count):
     if count == 4:
         return expr
     return MemberAccessNode(expr, _COMPONENTS[:count])
 
 
-def _register(sentinel, index):
-    return ArrayAccessNode(_read_field(sentinel), index)
-
-
 def _offset_index(index, scale, offset):
     if isinstance(index, LiteralNode) and isinstance(index.value, int):
         return _literal(index.value * scale + offset)
+    index = clone(index)
     scaled = index if scale == 1 else BinaryOpNode(index, "*", _literal(scale))
     return scaled if offset == 0 else BinaryOpNode(scaled, "+", _literal(offset))
-
-
-def _matrix_read(sentinel, index):
-    member = sentinel.member
-    size, row_major = member.matrix
-    vectors = [
-        _components(
-            _register(sentinel, _offset_index(index, member.registers, r)),
-            member.components,
-        )
-        for r in range(member.registers)
-    ]
-    matrix = FunctionCallNode(IdentifierNode(f"mat{size}"), vectors)
-    if row_major:
-        return FunctionCallNode(IdentifierNode("transpose"), [matrix])
-    return matrix
 
 
 def _bool_value(words, components):
@@ -489,10 +541,69 @@ def _bool_value(words, components):
     return BinaryOpNode(words, "!=", _literal(0, "uint"))
 
 
-def _bool_read(sentinel):
-    storage = sentinel.member.storage
-    components = storage.size if isinstance(storage, VectorType) else 1
-    return _bool_value(_read_field(sentinel), components)
+@dataclass
+class _Held:
+    """A place in a block's struct: the expression that names it and the form it has there."""
+
+    place: object
+    member: _Member
+
+    def register(self, index):
+        return ArrayAccessNode(clone(self.place), index)
+
+    def field(self, member):
+        return _Held(MemberAccessNode(clone(self.place), member.name), member)
+
+    def element(self, index):
+        """The value of element ``index`` of an array, or of a column of a column-major matrix."""
+        member = self.member
+        if member.form == "struct":
+            return _Held(self.register(index), replace(member, count=None)).value()
+        if member.count is not None and member.matrix is not None:
+            return self.matrix(index)
+        element = _components(self.register(index), member.components)
+        return _bool_value(element, member.components) if member.boolean else element
+
+    def matrix(self, index):
+        member = self.member
+        size, row_major = member.matrix
+        vectors = [
+            _components(
+                self.register(_offset_index(index, member.registers, r)),
+                member.components,
+            )
+            for r in range(member.registers)
+        ]
+        matrix = FunctionCallNode(IdentifierNode(f"mat{size}"), vectors)
+        if row_major:
+            return FunctionCallNode(IdentifierNode("transpose"), [matrix])
+        return matrix
+
+    def value(self):
+        """The CrossGL value the place holds."""
+        member = self.member
+        if member.form == "direct":
+            return self.place
+        if member.form == "bool":
+            storage = member.storage
+            components = storage.size if isinstance(storage, VectorType) else 1
+            return _bool_value(self.place, components)
+        if member.count is not None:
+            elements = [self.element(_literal(i)) for i in range(member.count)]
+            return ArrayLiteralNode(elements)
+        if member.form == "registers":
+            return self.matrix(_literal(0))
+        values = [self.field(field).value() for field in member.fields]
+        return FunctionCallNode(IdentifierNode(member.struct), values)
+
+    def converted_elements(self):
+        """The array elements :meth:`value` converts one by one."""
+        member = self.member
+        own = member.count or 1 if member.form in ("registers", "struct") else 1
+        return own * max(
+            (self.field(field).converted_elements() for field in member.fields),
+            default=1,
+        )
 
 
 class _Rewriter:
@@ -500,54 +611,65 @@ class _Rewriter:
         self.found = found
         self.refuse = refuse
 
-    def identifier_read(self, node):
-        sentinel = self.found[id(node)]
-        member = sentinel.member
-        if member.form == "direct":
-            return _read_field(sentinel)
-        if member.form == "bool":
-            return _bool_read(sentinel)
-        if member.count is None and member.matrix is not None:
-            return _matrix_read(sentinel, _literal(0))
+    def held(self, node):
+        """The place of a block's struct that ``node`` names, or ``None``."""
+        if isinstance(node, IdentifierNode) and id(node) in self.found:
+            sentinel = self.found[id(node)]
+            block = IdentifierNode(sentinel.block)
+            place = MemberAccessNode(block, sentinel.member.name)
+            return _Held(place, sentinel.member)
+        if isinstance(node, MemberAccessNode):
+            held = self.held(node.object_expr)
+            if held is None or held.member.form != "struct":
+                return None
+            for field in held.member.fields:
+                if field.name == node.member:
+                    return held.field(field)
+        if isinstance(node, ArrayAccessNode):
+            held = self.held(node.array_expr)
+            if held is None or held.member.form != "struct":
+                return None
+            place = held.register(self.rewrite(node.index_expr))
+            return _Held(place, replace(held.member, count=None))
+        return None
+
+    def whole(self, held):
+        """The value of ``held``, which reads its place once per field and element that needs converting."""
+        if held.converted_elements() > _WHOLE_READ:
+            self.refuse(
+                f"resource: constant block member '{held.member.name}' is read as a whole array of more than "
+                f"{_WHOLE_READ} elements; the rust-gpu output holds it in another layout and converts each element"
+            )
+            return held.place
+        repeated = held.member.form in ("registers", "struct")
+        if repeated and not is_pure(held.place):
+            self.refuse_repeated(held)
+        return held.value()
+
+    def refuse_repeated(self, held):
         self.refuse(
-            f"resource: constant block member '{member.name}' is read as a whole array; the rust-gpu output "
-            "holds it as 16-byte vectors and reads its elements only"
+            f"resource: constant block member '{held.member.name}' is indexed by an expression with side "
+            "effects, which the rust-gpu output would evaluate more than once"
         )
-        return _read_field(sentinel)
 
-    def element_read(self, node):
-        sentinel = self.found[id(node.array_expr)]
-        member = sentinel.member
-        index = self.rewrite(node.index_expr)
-        if member.count is None:
-            # A column of a column-major matrix is one register.
-            return _components(_register(sentinel, index), member.components)
-        if member.matrix is not None:
-            if member.registers > 1 and not is_pure(index):
-                self.refuse(
-                    f"resource: constant block member '{member.name}' is indexed by an expression with side "
-                    "effects, which the rust-gpu output would evaluate once per matrix register"
-                )
-            return _matrix_read(sentinel, index)
-        element = _components(_register(sentinel, index), member.components)
-        if member.boolean:
-            return _bool_value(element, member.components)
-        return element
-
-    def is_member_read(self, node):
-        return isinstance(node, IdentifierNode) and id(node) in self.found
+    def element_read(self, held, index):
+        if held.member.registers > 1 and held.member.count is not None:
+            if not is_pure(index):
+                self.refuse_repeated(held)
+        return held.element(index)
 
     def rewrite(self, node):
         if node is None:
             return node
-        if self.is_member_read(node):
-            return self.identifier_read(node)
-        if isinstance(node, ArrayAccessNode) and self.is_member_read(node.array_expr):
-            member = self.found[id(node.array_expr)].member
-            if member.form == "registers" and (
-                member.count is not None or not member.matrix[1]
-            ):
-                return self.element_read(node)
+        held = self.held(node)
+        if held is not None:
+            return self.whole(held)
+        if isinstance(node, ArrayAccessNode):
+            held = self.held(node.array_expr)
+            if held is not None and held.member.form == "registers":
+                member = held.member
+                if member.count is not None or not member.matrix[1]:
+                    return self.element_read(held, self.rewrite(node.index_expr))
         for field, key in list(child_slots(node)):
             if isinstance(node, FunctionCallNode) and field == "function":
                 continue
@@ -558,6 +680,7 @@ class _Rewriter:
         return node
 
 
+# Program ----------------------------------------------------------------------------------------------------------
 def _functions(ast):
     for function in getattr(ast, "functions", None) or []:
         if isinstance(function, FunctionNode):
@@ -643,12 +766,13 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
 
     taken = _taken_names(ast, referenced_identifier_names(ast))
     constants = rust_integer_constants(ast)
+    planner = _Planner(ast, constants, taken)
     sentinels = {}
     declarations = []
     for owner, attribute, cbuffer in blocks:
         try:
-            planned = _plan(ast, cbuffer, constants)
-            fields = _fields(planned, {member.name for member in planned})
+            planned = planner.block(cbuffer)
+            fields = _fields(planned)
         except _Unplaced as reason:
             generator.refuse_lowering(
                 f"resource: constant block '{cbuffer.name}': {reason}"
@@ -678,6 +802,7 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
     rewriter = _Rewriter(finder.found, generator.refuse_lowering)
     for function in _functions(ast):
         rewriter.rewrite(function.body)
+    ast.structs = [*(getattr(ast, "structs", None) or []), *planner.held.values()]
     for owner, attribute, cbuffer, struct, variable in declarations:
         ast.structs = list(getattr(ast, "structs", None) or []) + [struct]
         target = "global_variables" if owner is ast else "local_variables"
