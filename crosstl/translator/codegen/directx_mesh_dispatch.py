@@ -1366,6 +1366,7 @@ class DirectXMeshDispatchMixin:
 
         declared_type_text = self.hlsl_groupshared_declaration_type(node)
         self.current_identifier_aliases[name] = alias
+        self.current_hlsl_implicit_builtin_aliases.discard(name)
         if declared_type_text:
             self.local_variable_types[name] = declared_type_text
             self.local_variable_types[alias] = declared_type_text

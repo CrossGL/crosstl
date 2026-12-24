@@ -9330,6 +9330,35 @@ def test_hlsl_compute_codegen_tolerates_bind_parent_links(tmp_path):
     )
 
 
+def test_hlsl_compute_hoisted_groupshared_shadowing_threads_per_grid(tmp_path):
+    shader = """
+    shader HoistedGroupsharedShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint a = threads_per_grid.x;
+                groupshared uint threads_per_grid;
+                threads_per_grid = 7u;
+                output[0] = a + threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert "uint a = (crossglNumWorkGroups * uint3(1, 1, 1)).x;" in generated_code
+    assert "groupshared uint main_threads_per_grid;" in generated_code
+    assert "main_threads_per_grid = 7u;" in generated_code
+    assert "output[0] = (a + main_threads_per_grid);" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
 def test_hlsl_stage_entry_buffer_pointer_params_promote_to_resources():
     shader = """
     shader MatMulPointerParameters {
