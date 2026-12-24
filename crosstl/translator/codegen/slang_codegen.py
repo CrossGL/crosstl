@@ -491,6 +491,8 @@ class SlangCodeGen(
             # HLSL 6.9's MaybeReorderThread is Slang's ReorderThread; Slang declares the HLSL name for HLSL only.
             "MaybeReorderThread": "ReorderThread",
             "dx::MaybeReorderThread": "ReorderThread",
+            # HLSL 6.10's break point is Slang's debugBreak.
+            "DebugBreak": "debugBreak",
         }
 
     def indent(self):

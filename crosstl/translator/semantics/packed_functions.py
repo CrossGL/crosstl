@@ -4,7 +4,7 @@ HLSL's ``f32tof16`` and ``f16tof32``, GLSL's ``packHalf2x16`` and ``unpackHalf2x
 ``dot4add_u8packed`` and CUDA's ``__dp4a`` are functions of a few languages only, and the other outputs refused them.
 :func:`lower_packed_functions` makes such a call one of a CrossGL helper that computes the same from bit operations,
 or from ``packHalf2x16`` where the target has it. ``__dp4a`` is overloaded: with unsigned operands the bytes are
-unsigned too, so it becomes the HLSL function of its operand type. ``infinity()`` becomes the constant ``INFINITY``.
+unsigned too, so it becomes the HLSL function of its operand type. Slang's ``f32tof16_`` is the conversion to half. ``infinity()`` becomes the constant ``INFINITY``.
 
 A call whose operand types are not known stays as it is, and so does a function the program defines itself.
 """
@@ -153,6 +153,12 @@ class _PackedFunctions(ScopedWalker):
                 bits = A.LiteralNode(0x7F800000, A.PrimitiveType("uint"))
                 return self._typed(call("asfloat", [bits]), FLOAT32)
             return A.IdentifierNode("INFINITY")
+        if name == "f32tof16_" and len(arguments) == 1:
+            value = self.scope.infer(arguments[0])
+            if value is None:
+                return node
+            half = "float16_t" if value.lanes == 1 else f"f16vec{value.lanes}"
+            return call(half, arguments)
         if name == "__dp4a" and len(arguments) == 3 and self.target != "cuda":
             operands = [self.scope.infer(argument) for argument in arguments]
             if any(value is None for value in operands):
