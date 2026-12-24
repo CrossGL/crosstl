@@ -15,9 +15,9 @@ from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
-from ..math_constants import lower_double_math_constants
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
+from ..math_constants import lower_double_math_constants
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks

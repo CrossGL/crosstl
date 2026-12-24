@@ -105,7 +105,9 @@ def run_on_host(tmp_path, code, buffers):
     source, binary = tmp_path / "host.cpp", tmp_path / "host"
     program = re.sub(r"^#include .*$", "", code, flags=re.MULTILINE)
     source.write_text("\n".join([HOST, program, *lines, "}\n"]), encoding="utf-8")
-    command = [compiler, "-std=c++17", str(source), "-o", str(binary)]
+    # The C++ headers of Windows declare M_PI and the other constants of C only on request.
+    options = ["-std=c++17", "-D_USE_MATH_DEFINES"]
+    command = [compiler, *options, str(source), "-o", str(binary)]
     build = subprocess.run(command, capture_output=True, text=True)
     assert build.returncode == 0, build.stderr
     result = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
