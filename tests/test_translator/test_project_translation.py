@@ -22695,6 +22695,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary32RsqrtProfile",
             "binary32PowerOperandProfile",
             "binary32PowerAccuracyProfile",
+            "binary32TrigonometricAccuracyProfile",
         }
     )
     assert set(artifact["sourceRemap"]) == (
@@ -50466,9 +50467,9 @@ def test_translate_project_metal_matmul_constant_pointer_params_lower_to_resourc
     assert "StructuredBuffer<float> B : register(t2);" in directx
     assert "RWStructuredBuffer<float> X : register(u3);" in directx
     assert "void CSMain(uint3 gid : SV_DispatchThreadID)" in directx
-    assert "params[uint(0)].cols" in directx
-    assert "params[uint(0)].rows" in directx
-    assert "params[uint(0)].inner" in directx
+    assert "params[0].cols" in directx
+    assert "params[0].rows" in directx
+    assert "params[0].inner" in directx
     assert "ConstantBuffer<MatMulParams> params" not in directx
     assert "float* A" not in directx
     assert "float* B" not in directx
@@ -50529,9 +50530,7 @@ def test_translate_project_metal_template_member_infers_pointer_struct_field(
     )
     directx = (repo / directx_artifact["path"]).read_text(encoding="utf-8")
     assert "int Identity__apply__int(inout Identity self, int value)" in directx
-    assert (
-        "forward_value_int(Identity__apply__int(op, params[uint(0)].stride))" in directx
-    )
+    assert "forward_value_int(Identity__apply__int(op, params[0].stride))" in directx
     assert "apply_Params" not in directx
 
 
