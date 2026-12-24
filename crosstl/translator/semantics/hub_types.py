@@ -139,6 +139,8 @@ _BUILTIN_VARIABLES = {
     "gl_Position": FLOAT32.with_lanes(4),
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
+# The boolean calls whose result has the lanes of their operands.
+_OPERAND_LANE_CALLS = frozenset({"isnan", "isinf", "isfinite", "and", "or"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
 _SAME_AS_ARGUMENTS = frozenset(
     {
@@ -419,6 +421,29 @@ class TypeScope:
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
+
+    def infer_certain(self, expr) -> HubType | None:
+        """:meth:`infer`, or ``None`` where it takes the lanes of a boolean result from an operand it cannot type."""
+        value = self.infer(expr)
+        if value is None or value.kind != "b" or self._lanes_are_known(expr):
+            return value
+        return None
+
+    def _lanes_are_known(self, expr) -> bool:
+        if isinstance(expr, A.BinaryOpNode):
+            operands = [expr.left, expr.right]
+        elif isinstance(expr, A.UnaryOpNode):
+            operands = [expr.operand]
+        elif isinstance(expr, A.TernaryOpNode):
+            operands = [expr.true_expr, expr.false_expr]
+        elif isinstance(expr, A.FunctionCallNode):
+            name = call_name(expr)
+            if name in self.functions or name not in _OPERAND_LANE_CALLS:
+                return True
+            operands = expr.arguments or []
+        else:
+            return True
+        return all(self.infer_certain(operand) is not None for operand in operands)
 
     def _infer_binary(self, expr):
         op = expr.op

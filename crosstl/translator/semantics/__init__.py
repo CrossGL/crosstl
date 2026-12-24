@@ -135,6 +135,7 @@ from .hlsl_stage_interfaces import (
 from .hlsl_tess_factors import TessFactorUnsupportedError, fit_tess_factors_to_domain
 from .hlsl_unsigned_system_values import deliver_unsigned_system_values
 from .implicit_lod import ImplicitLodStageUnsupportedError, legalize_implicit_lod
+from .inferred_locals import type_inferred_locals
 from .initializer_shapes import (
     InitializerShapeMismatchError,
     refuse_initializer_shape_mismatches,
@@ -648,6 +649,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
         refuse_undeclared_types(program, report.target, entry_point)
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
+    type_inferred_locals(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)
