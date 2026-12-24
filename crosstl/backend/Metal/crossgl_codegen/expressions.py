@@ -340,6 +340,9 @@ class MetalExpressionMixin:
         sincos_call = self.generate_metal_sincos_call(expr, is_main)
         if sincos_call is not None:
             return sincos_call
+        trigonometric_call = self.generate_metal_trigonometric_call(expr, is_main)
+        if trigonometric_call is not None:
+            return trigonometric_call
         fused_call = self.generate_metal_fma_call(expr, is_main)
         if fused_call is not None:
             return fused_call
