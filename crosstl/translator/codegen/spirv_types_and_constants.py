@@ -237,6 +237,8 @@ class SpirvTypeConstantMixin:
         self.tessellation_control_stage = None
 
         self.glsl_std450_id = None
+        # The operand of each packHalf2x16, by the id of its result (pack_builtins).
+        self.packed_halves = {}
         self.main_fn_id = None
         self.requires_compute_derivatives = False
 

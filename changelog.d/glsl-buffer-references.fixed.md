@@ -1,0 +1,1 @@
+GLSL input keeps buffer references (`GL_EXT_buffer_reference`) as references: GLSL output declares them for Vulkan again, and every other target refuses them. They were read as structures, so the output read the bytes of the block where the application stores its address.

@@ -1,0 +1,72 @@
+#version 450
+// Built-in functions that CUDA, HIP, OpenCL C, Rust and Mojo do not have (GLSL 4.60 sections 8.3, 8.4 and 8.8).
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) readonly buffer Input { uint a[]; };
+layout(std430, binding = 1) buffer Output { uint o[]; };
+
+// A normal value of the bits' sign and fraction, of magnitude 2^-14 to 2^17.
+float normal(uint bits) {
+    return uintBitsToFloat((bits & 0x807FFFFFu) | ((113u + ((bits >> 23) & 31u)) << 23));
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint c = i * 32u;
+    uint p = a[i];
+    uint q = a[i + 64u];
+    int n = int(p);
+    int m = int(q);
+    int offset = int(q & 31u);
+    int bits = int((q >> 8) % uint(33 - offset));
+
+    o[c] = bitfieldExtract(p, offset, bits);
+    o[c + 1u] = uint(bitfieldExtract(n, offset, bits));
+    o[c + 2u] = bitfieldInsert(p, q, offset, bits);
+    o[c + 3u] = uint(bitfieldInsert(n, m, offset, bits));
+    ivec3 fields = bitfieldExtract(ivec3(m, n, m), offset, bits);
+    o[c + 4u] = uint(fields.x);
+    o[c + 5u] = uint(fields.y);
+
+    o[c + 6u] = uint(findLSB(p));
+    o[c + 7u] = uint(findMSB(p));
+    o[c + 8u] = uint(findMSB(n));
+    o[c + 9u] = bitfieldReverse(p);
+    o[c + 10u] = uint(findLSB(p & 0u));
+    o[c + 11u] = uint(findMSB(uvec2(q, p >> 7)).y);
+
+    uint r;
+    uint s;
+    o[c + 12u] = uaddCarry(p, q, r);
+    o[c + 13u] = r;
+    o[c + 14u] = usubBorrow(p, q, r);
+    o[c + 15u] = r;
+    umulExtended(p, q, r, s);
+    o[c + 16u] = r;
+    o[c + 17u] = s;
+    int g;
+    int h;
+    imulExtended(n, m, g, h);
+    o[c + 18u] = uint(g);
+    o[c + 19u] = uint(h);
+
+    // Values that binary16 holds, so that no rounding rule applies.
+    vec2 halves = vec2(normal((p & 0xFC7FFFFFu) & 0xFFFFE000u), normal((q & 0xFC7FFFFFu) & 0xFFFFE000u));
+    o[c + 20u] = packHalf2x16(halves);
+    vec2 restored = unpackHalf2x16((p & 0xBFFFBFFFu));
+    o[c + 21u] = floatBitsToUint(restored.x);
+    o[c + 22u] = floatBitsToUint(restored.y);
+    o[c + 23u] = packUnorm4x8(unpackUnorm4x8(p));
+    o[c + 24u] = packUnorm2x16(unpackUnorm2x16(q));
+    o[c + 25u] = packSnorm4x8(unpackSnorm4x8(p));
+    o[c + 26u] = packSnorm2x16(unpackSnorm2x16(q));
+
+    float x = normal(p);
+    int exponent;
+    o[c + 27u] = floatBitsToUint(frexp(x, exponent));
+    o[c + 28u] = uint(exponent);
+    o[c + 29u] = floatBitsToUint(ldexp(x, int(q % 121u) - 60));
+    float whole;
+    float part = modf(x, whole);
+    o[c + 30u] = floatBitsToUint(abs(whole)) + uint(int(roundEven(x)));
+    o[c + 31u] = floatBitsToUint(part + 1.0);
+}

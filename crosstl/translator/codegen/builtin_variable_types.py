@@ -72,3 +72,28 @@ def crossgl_builtin_variable_type(name):
     if not isinstance(name, str):
         return None
     return CROSSGL_BUILTIN_VARIABLE_TYPES.get(name)
+
+
+# The element types of the built-in arrays (GLSL 4.60 sections 7.1.1 to 7.1.5).
+_ARRAY_ELEMENT_TYPES = {
+    "gl_ClipDistance": "float",
+    "gl_CullDistance": "float",
+    "gl_TessLevelOuter": "float",
+    "gl_TessLevelInner": "float",
+    "gl_SampleMask": "int",
+    "gl_SampleMaskIn": "int",
+}
+
+
+def crossgl_builtin_array_element_type(array):
+    """The element type of the built-in array ``array`` names, as itself or as ``gl_in[i].gl_ClipDistance``."""
+    name = getattr(array, "member", None) or getattr(array, "name", None)
+    return _ARRAY_ELEMENT_TYPES.get(name) if isinstance(name, str) else None
+
+
+def crossgl_builtin_member_type(expression):
+    """The type of a member of the built-in ``gl_PerVertex`` block, as in ``gl_in[i].gl_Position``."""
+    name = expression.member
+    if isinstance(name, str) and name.startswith("gl_"):
+        return crossgl_builtin_variable_type(name)
+    return None

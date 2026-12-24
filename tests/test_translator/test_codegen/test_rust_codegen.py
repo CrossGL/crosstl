@@ -61,6 +61,7 @@ from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import RustRefusal
+from crosstl.translator.semantics import apply_rule_carrying
 from tools.coverage import rustgpu
 
 
@@ -14198,11 +14199,20 @@ def test_integer_bit_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     }
     """
 
+    # The generator alone writes the functions core has; the semantic passes define the others.
     with pytest.raises(
         RustLoweringRefused,
-        match="function: 'bitfieldReverse' has no rust-gpu lowering",
+        match="function: 'findLSB' has no rust-gpu lowering",
     ):
         generate_code(parse_code(tokenize_code(code)))
+    program = parse_code(tokenize_code(code))
+    apply_rule_carrying(program, "cgl", "rust")
+    generated_code = generate_code(program)
+
+    assert "u32::reverse_bits(__v.x)" in generated_code
+    assert "(u32::count_ones(scalarMask) as i32)" in generated_code
+    assert "cgl_rule_builtin_bitfieldExtract_i32_v3(signedMask" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_bit_reinterpret_intrinsics_preserve_shape_and_smoke_compile(tmp_path):

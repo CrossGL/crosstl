@@ -105,6 +105,11 @@ class MetalFunctionDefinitionMixin:
             return (
                 code + f"{generic_prefix}{return_type} {function_name}({params});\n\n"
             )
+        if getattr(func, "is_external_declaration", False):
+            params = ", ".join(
+                declaration for declaration in parameter_declarations if declaration
+            )
+            return code + f"{return_type} {function_name}({params}){suffix};\n\n"
         body = (
             value_param_decls
             + self.metal_mesh_body_prologue(func, indent + 1)
@@ -164,6 +169,10 @@ class MetalFunctionDefinitionMixin:
                 layout = self.metal_constant_reference_layout(
                     parameter,
                     f"constant parameter {parameter.name} of "
+                    f"{getattr(func, 'name', 'a function')}",
+                ) or self.metal_device_reference_layout(
+                    parameter,
+                    f"device parameter {parameter.name} of "
                     f"{getattr(func, 'name', 'a function')}",
                 )
             if layout is not None:

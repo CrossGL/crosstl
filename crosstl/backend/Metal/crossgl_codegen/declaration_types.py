@@ -1,6 +1,7 @@
 """Auto type inference and array, vector, matrix and texture type parts."""
 
 import re
+from functools import lru_cache
 
 from ..dependent_builtins import (
     dependent_subscript_selection,
@@ -19,6 +20,17 @@ from .support import (
     MetalIndexedComponentTypeResolutionError,
     MetalWideVectorLoweringError,
 )
+
+
+@lru_cache(maxsize=65536)
+def _unqualified_value_type(type_text):
+    """``type_text`` without a leading ``metal::`` and without the pointer and reference declarators at its end."""
+    base = type_text.strip()
+    if base.startswith("metal::"):
+        base = base.split("metal::", 1)[1]
+    while base.endswith("*") or base.endswith("&"):
+        base = base[:-1].strip()
+    return base
 
 
 class MetalDeclarationTypeMixin:
@@ -78,6 +90,13 @@ class MetalDeclarationTypeMixin:
     def is_metal_auto_declaration_type(metal_type):
         return (
             re.fullmatch(r"auto(?:\s*\*)*", str(metal_type or "").strip()) is not None
+        )
+
+    @staticmethod
+    def is_metal_auto_reference_type(metal_type):
+        return (
+            re.fullmatch(r"auto\s*&(?:\s*&)?", str(metal_type or "").strip())
+            is not None
         )
 
     @staticmethod
@@ -224,7 +243,9 @@ class MetalDeclarationTypeMixin:
 
     def inferred_metal_declaration_type(self, declaration, initializer=None):
         declared_type = self.metal_declaration_expression_type(declaration)
-        if not self.is_metal_auto_declaration_type(declared_type):
+        # An expression that names a reference has the type of the object ([expr.type]).
+        reference = self.is_metal_auto_reference_type(declared_type)
+        if not reference and not self.is_metal_auto_declaration_type(declared_type):
             return declared_type
         if initializer is None:
             self.validate_auto_pointer_initializer(declaration, None)
@@ -386,12 +407,7 @@ class MetalDeclarationTypeMixin:
     def normalized_metal_type(self, metal_type):
         if not metal_type:
             return ""
-        base = str(metal_type).strip()
-        if base.startswith("metal::"):
-            base = base.split("metal::", 1)[1]
-        while base.endswith("*") or base.endswith("&"):
-            base = base[:-1].strip()
-        return base
+        return _unqualified_value_type(str(metal_type))
 
     def access_qualified_texture_parts(self, metal_type):
         metal_type = self.resolve_type_alias(metal_type)

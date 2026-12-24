@@ -76,7 +76,7 @@ class _BooleanReductions(ScopedWalker):
         ):
             return None
         operand = arguments[0]
-        value = self.scope.infer(operand)
+        value = self.scope.infer_certain(operand)
         if value is None:
             return None
         if value.lanes == 1:

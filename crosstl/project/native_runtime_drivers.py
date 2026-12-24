@@ -297,10 +297,12 @@ class DirectXComputeRuntime:
         module_loader: Any | None = None,
         platform_name: str | None = None,
         buffer_view_executor: Any | None = None,
+        worker_timeout_seconds: float = 120,
     ):
         self._module_loader = module_loader or importlib.import_module
         self.platform_name = platform_name or sys.platform
         self._buffer_view_executor = buffer_view_executor
+        self.worker_timeout_seconds = worker_timeout_seconds
 
     def is_available(
         self,
@@ -550,6 +552,7 @@ class DirectXComputeRuntime:
                     view_keys,
                     state,
                     device=device,
+                    timeout_seconds=self.worker_timeout_seconds,
                 )
 
             physical_resources: dict[tuple[Any, ...], _DirectXBufferResource] = {}

@@ -1,5 +1,7 @@
 """GLSL renderings of the CrossGL expression forms that ``GLSLCodeGen.generate_expression`` dispatches on: names, literals, operators, subscripts, constructors, member and pointer accesses, and conditional expressions."""
 
+import math
+
 from ..ast import (
     ArrayLiteralNode,
 )
@@ -159,6 +161,8 @@ class OpenGLExpressionFormMixin:
                 return f"{expr.value}u"
             if expr.value < -0x80000000:
                 return f"{expr.value}l"
+        if literal_type == "double" and math.isfinite(expr.value):
+            return f"{expr.value!r}lf"
         return str(expr.value)
 
     def generate_glsl_binary_expression(
