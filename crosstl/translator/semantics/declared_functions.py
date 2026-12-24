@@ -195,6 +195,22 @@ def _never_called_generic_functions(program, skip):
     return every - live
 
 
+def _unwritten_body_ids(program, target, entry_point):
+    """Ids of the bodies a translation of ``program`` for ``target`` never writes, which the call checks skip.
+
+    The functions an ``entry_point`` selection drops, the generic functions no code calls (except for the Rust
+    generator, which writes even those), for a target that instantiates generic structures the generic structures
+    no code names, and the initialized static structure members nothing names.
+    """
+    skip = entry_dropped_function_ids(program, entry_point)
+    if str(target or "").lower() not in GENERIC_WRITING_TARGETS:
+        skip |= _never_called_generic_functions(program, skip)
+    if str(target or "").lower() in INSTANTIATING_TARGETS:
+        skip |= _uninstantiated_templates(program, skip)
+    skip |= _unused_static_members(program, skip)
+    return skip
+
+
 def undeclared_function_calls(program, target=None, entry_point=None):
     """``(name, call)`` for each call in ``program`` whose plain callee is neither declared nor built in.
 
@@ -210,12 +226,7 @@ def undeclared_function_calls(program, target=None, entry_point=None):
     """
     declared = declared_function_names(program)
     calls = []
-    skip = entry_dropped_function_ids(program, entry_point)
-    if str(target or "").lower() not in GENERIC_WRITING_TARGETS:
-        skip |= _never_called_generic_functions(program, skip)
-    if str(target or "").lower() in INSTANTIATING_TARGETS:
-        skip |= _uninstantiated_templates(program, skip)
-    skip |= _unused_static_members(program, skip)
+    skip = _unwritten_body_ids(program, target, entry_point)
     for node in _nodes(program, skip):
         if not isinstance(node, A.FunctionCallNode):
             continue

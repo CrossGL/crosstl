@@ -112,6 +112,10 @@ from .fragment_rate_barycentrics import (
     lower_shading_rate_flags,
     refuse_mixed_metal_barycentrics,
 )
+from .function_call_arity import (
+    WrongArgumentCountError,
+    refuse_wrong_argument_count_calls,
+)
 from .function_name_collisions import rename_colliding_functions
 from .generic_struct_defaults import fill_generic_struct_defaults
 from .geometry_streams import GeometryStreamUnsupportedError, lower_geometry_streams
@@ -400,6 +404,7 @@ __all__ = [
     "UnsizedArrayUnsupportedError",
     "VoidCastError",
     "VoidValueError",
+    "WrongArgumentCountError",
     "apply_rule_carrying",
     "generate_refusing_undeclared_identifiers",
     "check_texture_operands",
@@ -476,6 +481,31 @@ def _settle_bindings(program, target):
     """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
     fold_binding_constants(program, target)
     bind_vulkan_slots(program, target)
+
+
+def _shape_declared_program(program, target):
+    """Module-scope structures, stage-bound and method functions, and the checks on their declarations."""
+    hoist_local_structs(program, target)
+    refuse_conflicting_structs(program, target)
+    fill_generic_struct_defaults(program, target)
+    lower_workgroup_collectives(program, target)
+    bind_stage_functions(program)
+    lower_struct_methods(program, target)
+    hoist_stage_constant_blocks(program, target)
+    distribute_block_matrix_orders(program, target)
+    resolve_template_assertions(program, target)
+    refuse_work_graph_nodes(program, target)
+    check_work_graph_nodes(program, target)
+
+
+def _refuse_undeclared_and_wrong_arity_calls(program, target, entry_point):
+    """Refuse undeclared names and calls no overload takes, sharing one dead-function computation."""
+    # These passes only read the program, so they share one computation of its unreachable functions.
+    with shared_dead_functions():
+        refuse_undeclared_types(program, target, entry_point)
+        record_undeclared_identifiers(program, target, entry_point)
+        refuse_undeclared_functions(program, target, entry_point)
+        refuse_wrong_argument_count_calls(program, target, entry_point)
 
 
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
@@ -625,26 +655,13 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     :class:`CudaWarpIntrinsicUnsupportedError` for a CUDA warp intrinsic it cannot compute with CUDA's lanes.
     The report's JSON form is also stored in ``program.annotations["rule_carrying"]``.
     ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
-    for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
+    for: the undeclared-name and argument-count checks then skip the functions no such entry reaches, which that
+    translation drops (:mod:`.declared_types`).
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     declared_families = take_declared_families(program, report.target)
-    hoist_local_structs(program, report.target)
-    refuse_conflicting_structs(program, report.target)
-    fill_generic_struct_defaults(program, report.target)
-    lower_workgroup_collectives(program, report.target)
-    bind_stage_functions(program)
-    lower_struct_methods(program, report.target)
-    hoist_stage_constant_blocks(program, report.target)
-    distribute_block_matrix_orders(program, report.target)
-    resolve_template_assertions(program, report.target)
-    refuse_work_graph_nodes(program, report.target)
-    check_work_graph_nodes(program, report.target)
-    # These three passes only read the program, so they share one computation of its unreachable functions.
-    with shared_dead_functions():
-        refuse_undeclared_types(program, report.target, entry_point)
-        record_undeclared_identifiers(program, report.target, entry_point)
-        refuse_undeclared_functions(program, report.target, entry_point)
+    _shape_declared_program(program, report.target)
+    _refuse_undeclared_and_wrong_arity_calls(program, report.target, entry_point)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

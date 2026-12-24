@@ -98,12 +98,10 @@ def test_fewer_arguments_fall_back_to_concrete_overload(tmp_path, backend):
     assert "inc_float" not in code
 
 
-# CUDA and HIP rename a user function that a call uses with an argument count none of its overloads takes, so
-# that a built-in of the same name stays reachable (see the clamp test below); the call then keeps the old name.
-@pytest.mark.parametrize(
-    "backend",
-    [backend for backend in C_STYLE_TARGETS if backend not in {"cuda", "hip"}],
-)
+# CUDA and HIP used to rename a user function that a call uses with an argument count none of its overloads
+# takes, so that a built-in of the same name stays reachable (see the clamp test below), and leave the call on
+# the old name; the call is now refused centrally, before any generator, on those targets too (issue #3822).
+@pytest.mark.parametrize("backend", C_STYLE_TARGETS)
 def test_fewer_arguments_without_concrete_are_refused(tmp_path, backend):
     with pytest.raises(Exception, match="inc") as error:
         translate(tmp_path, FEWER_ARGS_NO_CONCRETE, backend)
@@ -170,7 +168,8 @@ shader P {
 
 # SPIR-V output used to inline the three-parameter body and drop the fourth argument.
 @pytest.mark.parametrize(
-    "backend", ["directx", "opengl", "metal", "slang", "mojo", "vulkan"]
+    "backend",
+    ["directx", "opengl", "metal", "slang", "mojo", "vulkan", "cuda", "hip", "wgsl"],
 )
 def test_call_no_generic_overload_takes_is_refused(tmp_path, backend):
     with pytest.raises(Exception, match="inc") as error:
