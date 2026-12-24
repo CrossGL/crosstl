@@ -80,7 +80,7 @@ def test_block_matrices_are_read_by_rows(tmp_path, backend, reads):
 
 def test_wgsl_is_valid(tmp_path):
     code = _translate(tmp_path, "wgsl")
-    if validators.command("naga") is None:
+    if not validators.available("wgsl"):
         pytest.skip("naga is not installed")
     verdict = validators.validate("wgsl", code, "compute")
     assert verdict.accepted, verdict.log
