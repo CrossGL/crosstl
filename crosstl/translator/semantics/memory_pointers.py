@@ -179,6 +179,7 @@ class PointerLowering:
         views=("metal", False),
         blocks=(),
         several=None,
+        read=None,
     ):
         self.program, self.target = program, target
         self.viewed = (
@@ -194,11 +195,17 @@ class PointerLowering:
         self.globals = self._module_storage()
         structured = target not in _PASSES_BUFFERS or bool(viewed)
         native = target in _NATIVE_POINTERS and not viewed
-        self.functions = [
-            FunctionMemory(function, _is_entry(program, function), structured, native)
-            for function in program_function_nodes(program)
-            if isinstance(getattr(function, "body", None), A.BlockNode)
-        ]
+        # ``read`` keeps what earlier attempts found in the functions, which a new attempt does not change.
+        read = {} if read is None else read
+        self.functions = []
+        for function in program_function_nodes(program):
+            if not isinstance(getattr(function, "body", None), A.BlockNode):
+                continue
+            key = id(function), structured, native
+            if key not in read:
+                entry = _is_entry(program, function)
+                read[key] = FunctionMemory(function, entry, structured, native)
+            self.functions.append(read[key])
         self.by_name = {}
         for info in self.functions:
             self.by_name.setdefault(info.function.name, []).append(info)
@@ -1247,9 +1254,10 @@ def lowered_program(work, target, source, blocks=frozenset()):
     several = {}
     viewed, words = {(None, name) for name in blocks}, set(blocks)
     views = layout_rules(source), packs_vectors(source)
+    read = {}
     while True:
         lowering = PointerLowering(
-            work, target, pass_buffers, viewed, words, views, blocks, several
+            work, target, pass_buffers, viewed, words, views, blocks, several, read
         )
         try:
             lowering.build()
@@ -1271,6 +1279,7 @@ def lowered_program(work, target, source, blocks=frozenset()):
             try:
                 if needed.info.entry:
                     _declare_globally(lowering, needed.info, needed.name)
+                    read.clear()
                 elif pass_buffers:
                     pass_buffers = False
                 else:
