@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
+from .builtin_results import builtin_result
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -555,7 +556,7 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in self.functions:
             return type_from_node(self.functions[name])
-        return None
+        return builtin_result(name, self, arguments)
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.

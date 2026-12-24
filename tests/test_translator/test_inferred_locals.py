@@ -78,3 +78,31 @@ def test_spirv_reads_an_element_of_a_buffer_parameter(tmp_path):
 def test_crossgl_output_keeps_the_declaration(tmp_path):
     source = SHADER.format(body="let d = a.x; o[0] = uint(d);")
     assert "let d" in _translate(tmp_path, source, "crossgl")
+
+
+@pytest.mark.parametrize(
+    "call, declared",
+    [
+        ("reflect(-a, a)", "vec3<f32>"),
+        ("normalize(cross(a, a.yzx))", "vec3<f32>"),
+        ("refract(a, a, 0.5)", "vec3<f32>"),
+        ("faceforward(a, a, a)", "vec3<f32>"),
+        ("lessThan(a, a.yzx)", "vec3<bool>"),
+        ("not(isnan(a))", "vec3<bool>"),
+        ("packHalf2x16(a.xy)", "u32"),
+        ("unpackUnorm4x8(7u)", "vec4<f32>"),
+        ("bitfieldExtract(5, 1, 2)", "i32"),
+        ("determinant(mat3(a.x))", "f32"),
+        ("determinant(m)", "f32"),
+    ],
+)
+def test_result_of_a_builtin_function(tmp_path, call, declared):
+    source = SHADER.format(body=f"mat3 m = mat3(a.x); let d = {call};")
+    assert f"var d: {declared} =" in _translate(tmp_path, source, "wgsl")
+
+
+def test_a_function_named_like_a_builtin_keeps_its_own_type(tmp_path):
+    source = SHADER.format(body="let d = cross(a);").replace(
+        "    compute {", "    int cross(vec3 v) { return 1; }\n    compute {", 1
+    )
+    assert "d: i32 =" in _translate(tmp_path, source, "wgsl")
