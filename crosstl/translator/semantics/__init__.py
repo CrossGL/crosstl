@@ -32,7 +32,6 @@ from .declared_identifiers import (
 from .declared_types import UndeclaredTypeError, VectorElementTypeError
 from .descriptor_arrays import DescriptorArrayUnsupportedError
 from .device_private_globals import DevicePrivateGlobalUnsupportedError
-from .device_references import DeviceReferenceUnsupportedError
 from .device_variables import DeviceVariableUnsupportedError
 from .dxr_ray_interfaces import DxrRayInterfaceUnsupportedError
 from .feedback_textures import FeedbackTextureUnsupportedError
@@ -117,6 +116,7 @@ from .unsized_arrays import (
     StorageBufferParameterUnsupportedError,
     UnsizedArrayUnsupportedError,
 )
+from .untyped_declarations import UntypedDeclarationError
 from .vertex_input_positions import VertexInputPositionUnsupportedError
 from .void_casts import VoidCastError
 from .void_values import VoidValueError
@@ -152,7 +152,6 @@ __all__ = [
     "DebugPrintfUnsupportedError",
     "DebugPrintfValueUnsupportedError",
     "DescriptorArrayUnsupportedError",
-    "DeviceReferenceUnsupportedError",
     "DeviceVariableUnsupportedError",
     "DxrRayInterfaceUnsupportedError",
     "FAMILIES",
@@ -218,6 +217,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "UntypedDeclarationError",
     "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",

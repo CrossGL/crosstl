@@ -17,6 +17,10 @@ from ..storage_image_texels import (
 )
 from .float_literals import check_float_literal_range
 from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
+from .slang_buffer_layout_import import (
+    has_scalar_elements,
+    import_structured_buffer_layouts,
+)
 from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
@@ -788,6 +792,9 @@ class SlangToCrossGLConverter(
             *exported_functions,
         ]
         import_rasterizer_ordered_views(ast, functions)
+        layout_problems = import_structured_buffer_layouts(ast, functions)
+        if layout_problems:
+            raise SlangImportRefused(layout_problems)
         self.module_has_explicit_stage_entries = any(
             self.has_explicit_stage_attribute(func) for func in functions
         )
@@ -1578,6 +1585,8 @@ class SlangToCrossGLConverter(
         primitive = slang_geometry_primitive(param, function_qualifier)
         if primitive is not None:
             qualifier_prefix = f"{primitive} {qualifier_prefix}"
+        if has_scalar_elements(param):
+            qualifier_prefix = f"@ buffer_layout(hlsl_structured) {qualifier_prefix}"
         parameter_name = param.name or fallback_name or "_param"
         parameter_type = self.map_parameter_type(param.vtype, function_qualifier)
         array_suffix = self.format_array_suffixes(param)
@@ -2406,6 +2415,9 @@ class SlangToCrossGLConverter(
         if is_rasterizer_ordered_declaration(node):
             # HLSL's rasterizer-ordered view, as the HLSL importer writes it.
             append_metadata("rasterizer_ordered", "@rasterizer_ordered")
+
+        if has_scalar_elements(node):
+            append_metadata("buffer_layout", "@buffer_layout(hlsl_structured)")
 
         for text in self.storage_image_format_metadata(node):
             append_metadata(text.split("(", 1)[0], text)

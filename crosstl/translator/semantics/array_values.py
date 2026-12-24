@@ -154,7 +154,7 @@ def _indexed_type(callee):
         return ""
     match = _ARRAY_CONSTRUCTOR.fullmatch(callee.name)
     base = match.group(1) if match else callee.name
-    if not base.isidentifier() or isinstance(_element_type(base), A.NamedType):
+    if not base.isidentifier() or isinstance(type_from_spelling(base), A.NamedType):
         return ""
     return callee.name + "".join(f"[{size}]" for size in reversed(sizes))
 
@@ -198,7 +198,7 @@ def _selected_element(node):
     return elements[index]
 
 
-def _element_type(spelling):
+def type_from_spelling(spelling):
     from ..lexer import Lexer
     from ..parser import Parser
 
@@ -439,7 +439,7 @@ class _Hoister:
             )
         name = self._fresh_name()
         declared = A.ArrayType(
-            _element_type(element), A.LiteralNode(size, A.PrimitiveType("int"))
+            type_from_spelling(element), A.LiteralNode(size, A.PrimitiveType("int"))
         )
         temporary = A.VariableNode(
             name=name, var_type=declared, initial_value=A.ArrayLiteralNode(elements)
