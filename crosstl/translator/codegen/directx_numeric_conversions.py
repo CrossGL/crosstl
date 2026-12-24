@@ -543,9 +543,27 @@ class DirectXNumericConversionMixin:
         self.require_hlsl_bfloat16_helper("from_float")
         return f"__crossgl_bfloat16_from_float(float({rendered}))"
 
+    def stores_groupshared_bfloat16(self, node):
+        """Whether ``node`` is a program-scope groupshared bfloat16 array, which takes 16 bits per element.
+
+        Direct3D limits groupshared memory to 32 KiB. The profiles without 16-bit types keep a word per element.
+        """
+        if getattr(
+            node, "name", None
+        ) not in self.hlsl_groupshared_variable_names or self.target_profile in {
+            "dx10",
+            "dx11",
+        }:
+            return False
+        element_type, array_suffix = split_array_type_suffix(
+            str(self.type_name_string(getattr(node, "var_type", None)) or "")
+        )
+        return bool(array_suffix) and self.is_hlsl_bfloat16_type(element_type)
+
     def hlsl_groupshared_bfloat16_array_element(self, target):
-        """Whether ``target`` is one scalar of a bfloat16 groupshared array of
-        arrays, such as MLX Winograd's ``threadgroup T Os[M][M][BO]``.
+        """Whether ``target`` is one scalar of a program-scope bfloat16 groupshared
+        array, or of a function's array of arrays, such as MLX Winograd's
+        ``threadgroup T Os[M][M][BO]``.
 
         One-dimensional groupshared arrays bind as workgroup pointers, whose
         stores already narrow; arrays of arrays keep their subscripts and are
@@ -556,7 +574,20 @@ class DirectXNumericConversionMixin:
         while isinstance(root, ArrayAccessNode):
             root, depth = root.array, depth + 1
         name = getattr(root, "name", None)
-        if depth < 2 or not isinstance(root, (IdentifierNode, VariableNode)):
+        if not depth or not isinstance(root, (IdentifierNode, VariableNode)):
+            return False
+        if (
+            name in self.hlsl_groupshared_variable_names
+            and name not in self.current_identifier_aliases
+            and self.target_profile not in {"dx10", "dx11"}
+        ):
+            element_type, array_suffix = split_array_type_suffix(
+                str(self.global_variable_types.get(name) or "")
+            )
+            return array_suffix.count("[") == depth and self.is_hlsl_bfloat16_type(
+                element_type
+            )
+        if depth < 2:
             return False
         # A hoisted groupshared array is read through the alias its activation records; the alias is a fresh
         # global name, so an identifier without one is not a hoisted array.
