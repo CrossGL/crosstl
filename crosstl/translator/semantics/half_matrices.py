@@ -44,7 +44,7 @@ HALF = HubType("f", 16)
 MATRIX_MARK = "cgl_half_matrix"
 _SHAPED = re.compile(r"f16mat([234])(?:x([234]))?")
 _GENERIC = re.compile(r"mat([234])x([234])<(?:f16|half|float16|float16_t)>")
-_FLOAT_MATRIX = re.compile(r"d?mat[234](?:x[234])?")
+_FLOAT_MATRIX = re.compile(r"(d?)mat([234])(?:x([234]))?")
 _HALF_ELEMENTS = frozenset({"half", "float16", "float16_t", "f16"})
 _FLOAT_ELEMENTS = {
     "float": "float",

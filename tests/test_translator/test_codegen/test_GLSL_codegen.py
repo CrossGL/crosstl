@@ -11997,46 +11997,30 @@ def test_glsl_storage_struct_reinterpret_evaluates_its_offset_once(tmp_path):
     assert output == [2 + 1]
 
 
-def test_glsl_storage_struct_reinterpret_rejects_unproven_resource_selection(
-    tmp_path,
-):
-    metal_source = tmp_path / "storage_struct_unproven_selection.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+@pytest.mark.parametrize("choose_left", [0, 1])
+def test_glsl_storage_struct_reinterpret_of_either_buffer(tmp_path, choose_left):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        kernel void storage_struct_unproven_selection(
-            const device uint* left [[buffer(0)]],
-            const device uint* right [[buffer(1)]],
-            constant bool& choose_left [[buffer(2)]],
-            device uint* output [[buffer(3)]]) {
-            thread WordBlock local;
-            local = *((const device WordBlock*)(choose_left ? left : right));
-            output[0] = local.words[0];
-        }
-        """,
-        encoding="utf-8",
-    )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "read"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == "storage-aggregate-backing-unresolved"
+    kernel void storage_struct_selection(
+        const device uint* left [[buffer(0)]],
+        const device uint* right [[buffer(1)]],
+        const device uint* choose_left [[buffer(2)]],
+        device uint* output [[buffer(3)]]) {
+        thread WordBlock local;
+        local = *((const device WordBlock*)(choose_left[0] ? left : right));
+        output[0] = local.words[0];
+        output[1] = local.words[1];
+    }
+    """
+    buffers = [[1, 2], [3, 4], [choose_left], [0, 0]]
+    *_inputs, output = _results(tmp_path, "opengl", source, ".metal", buffers)
+    assert output == ([1, 2] if choose_left else [3, 4])
 
 
 def test_glsl_boolean_ternary_preserves_boolean_branch_types():

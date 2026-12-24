@@ -34,6 +34,7 @@ __all__ = [
     "TypeTable",
     "View",
     "array_elements",
+    "is_null_pointer",
     "is_zero_literal",
     "literal_int",
     "memory_parameter_kind",
@@ -45,6 +46,7 @@ __all__ = [
 ]
 
 INDEX, MEMBER, SWIZZLE, VIEW = "[", ".", "~", "@"
+NULL = "null"  # The space of a pointer that is always null.
 _WORKGROUP = frozenset({"workgroup", "threadgroup", "shared", "groupshared"})
 _REFERENCE_SPACES = frozenset({"device", "threadgroup", "constant"})
 _INCREMENTS = frozenset({"++", "--"})
@@ -86,6 +88,14 @@ class _NeedsGlobal(Exception):
     def __init__(self, info, name):
         super().__init__(name)
         self.info, self.name = info, name
+
+
+class _OneOfSeveral(Exception):
+    """The pointer variable ``name`` of ``function`` points into any of the memories ``members``."""
+
+    def __init__(self, function, name, members):
+        super().__init__(name)
+        self.key, self.members = (id(function), name), members
 
 
 class Scaled(NamedTuple):
@@ -135,6 +145,10 @@ class Place:
     Memory that a pointer to another type reaches (:mod:`.memory_views`) has the path ``(VIEW, view)``, the index of
     the byte the view starts at, the index of its element, and the path inside the element. ``derived`` says that a
     pointer variable or a lowered parameter led there.
+
+    A pointer that may point into several memories has the names of them as ``members`` (``None`` stands for a null
+    pointer), ``root`` names them together, and ``which`` is the index that tells the memory, 0 for none. The space
+    ``null`` is what a pointer that is always null points at.
     """
 
     root: str
@@ -142,6 +156,8 @@ class Place:
     path: tuple = ()
     type: object = None
     derived: bool = False
+    members: tuple = ()
+    which: tuple = ()
 
     @property
     def shape(self):
@@ -149,7 +165,8 @@ class Place:
 
     @property
     def indices(self):
-        return [value for kind, value in self.path if kind == INDEX]
+        inner = [value for kind, value in self.path if kind == INDEX]
+        return [self.which, *inner] if self.members else inner
 
     @property
     def viewed(self):
@@ -157,14 +174,17 @@ class Place:
 
     def with_indices(self, indices):
         remaining = iter(indices)
+        which = next(remaining) if self.members else ()
         path = tuple((k, next(remaining) if k == INDEX else v) for k, v in self.path)
-        return replace(self, path=path, derived=True)
+        return replace(self, path=path, derived=True, which=which)
 
     def extended(self, kind, value, value_type):
         return replace(self, path=(*self.path, (kind, value)), type=value_type)
 
     def advanced(self, terms):
         """This place moved by ``terms`` elements, or ``None`` where no array holds the neighbours."""
+        if self.space == NULL:
+            return self
         if self.path and self.path[-1][0] == INDEX:
             moved = (INDEX, (*self.path[-1][1], *terms))
             return replace(self, path=(*self.path[:-1], moved))
@@ -176,6 +196,20 @@ class Place:
             other.space,
             other.shape,
         )
+
+
+def null_place(pointee):
+    """What a pointer to ``pointee`` that is always null points at."""
+    return Place("", NULL, (), pointee, True)
+
+
+def is_null_pointer(node):
+    """Whether ``node``, a value of pointer type, is ``nullptr``, ``NULL`` or ``0``."""
+    if isinstance(node, A.PointerReinterpretNode):
+        return is_null_pointer(node.expression)
+    if isinstance(node, A.LiteralNode):
+        return type(node.value) is int and node.value == 0
+    return isinstance(node, A.IdentifierNode) and node.name in ("nullptr", "NULL")
 
 
 def literal_int(node):
@@ -524,5 +558,10 @@ class FunctionMemory:
                 else:
                     self.stepped.add(name)
         elif isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS:
-            if isinstance(node.operand, A.IdentifierNode):
-                self.stepped.add(node.operand.name)
+            operand = node.operand
+            if isinstance(operand, A.ArrayAccessNode):
+                operand = operand.array_expr
+                if getattr(operand, "name", None) not in self.arrays:
+                    return
+            if isinstance(operand, A.IdentifierNode):
+                self.stepped.add(operand.name)

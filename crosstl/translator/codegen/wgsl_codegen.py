@@ -407,6 +407,7 @@ class WGSLCodeGen(
         "fract": "fract",
         "inversesqrt": "inverseSqrt",
         "inverseSqrt": "inverseSqrt",
+        "fabs": "abs",
         "lerp": "mix",
         "mix": "mix",
         "rsqrt": "inverseSqrt",
@@ -702,6 +703,12 @@ class WGSLCodeGen(
         "memorybarrierimage",
         "allmemorybarrier",
         "memorybarrier",
+        "subgroupbarrier",
+        "subgroupexecutionbarrier",
+        "subgroupmemorybarrier",
+        "subgroupmemorybarrierbuffer",
+        "subgroupmemorybarrierimage",
+        "subgroupmemorybarriershared",
     }
     # WGSL has no memory-only barrier: workgroupBarrier, storageBarrier and
     # textureBarrier each also synchronize execution across the workgroup and,
@@ -711,6 +718,9 @@ class WGSLCodeGen(
     # than the source asks for but never weaker. groupMemoryBarrier orders
     # buffer, image and shared memory (GLSL 4.60 section 8.16), and
     # deviceMemoryBarrier orders buffers and textures (HLSL DeviceMemoryBarrier).
+    # WGSL has no barrier of a subgroup either. Its barriers wait for the whole
+    # workgroup, and a WGSL compiler refuses one that not every invocation
+    # reaches, so a subgroup that waits alone is refused there, not deadlocked.
     WGSL_MEMORY_BARRIER_LOWERING = {
         "groupmemorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
         "memorybarriershared": ("workgroupBarrier",),
@@ -719,6 +729,16 @@ class WGSLCodeGen(
         "memorybarrierimage": ("textureBarrier",),
         "allmemorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
         "memorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
+        "subgroupbarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
+        "subgroupexecutionbarrier": ("workgroupBarrier",),
+        "subgroupmemorybarrier": (
+            "storageBarrier",
+            "textureBarrier",
+            "workgroupBarrier",
+        ),
+        "subgroupmemorybarriershared": ("workgroupBarrier",),
+        "subgroupmemorybarrierbuffer": ("storageBarrier",),
+        "subgroupmemorybarrierimage": ("textureBarrier",),
     }
     WGSL_ACCESS_MODE_IDENTIFIERS = frozenset({"read", "write", "read_write"})
     _used_access_mode_identifiers = frozenset()
@@ -913,6 +933,7 @@ class WGSLCodeGen(
         self._current_expression_expected_type = None
         self._current_function_return_type = None
         self._identifier_scopes = []
+        self._entry_resource_names = set()
         self._identifier_alias_scopes = []
         self._pointer_identifier_scopes = []
         self._parameter_plan_stack = []
@@ -2099,6 +2120,10 @@ class WGSLCodeGen(
                 function_name
             ):
                 return packed_8bit[2]
+            if function_name in self.PACKED_DOT4ADD_FUNCTIONS and not (
+                self.is_user_function_name(function_name)
+            ):
+                return "int" if function_name == "dot4add_i8packed" else "uint"
             if (
                 function_name in {"bitCount", "findLSB", "findMSB"}
                 and len(expr.arguments) == 1

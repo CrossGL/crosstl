@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
 from .builtin_results import builtin_result, matrix_vector_product
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
@@ -232,6 +233,7 @@ _VECTOR_RELATIONS = frozenset(
     | {"equal", "notEqual", "not"}
 )
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+_PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -461,6 +463,11 @@ class TypeScope:
                 if float_limit_constant(expr.name) is not None:
                     # INFINITY, NAN, FLT_MAX, ...: binary32 constants of the source environments.
                     return FLOAT32
+                constant = standard_math_constant(expr.name)
+                if constant is not None:
+                    return (
+                        FLOAT32 if constant.scalar_type == "float" else HubType("f", 64)
+                    )
                 return _BUILTIN_VARIABLES.get(expr.name)
             return None
         if isinstance(expr, A.BinaryOpNode):
@@ -621,6 +628,8 @@ class TypeScope:
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None
+        if name in _PACKED_DOTS and name not in self.functions:
+            return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
         if name == "select" and len(arguments) == 3 and name not in self.functions:

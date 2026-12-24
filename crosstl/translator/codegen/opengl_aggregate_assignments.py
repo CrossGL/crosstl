@@ -29,6 +29,7 @@ from .glsl_instance_index import INSTANCE_INDEX
 from .glsl_mesh_builtin_values import glsl_mesh_builtin_value
 from .glsl_narrow_integer_literals import widened_integer_literal
 from .opengl_values import OpenGLTemplateTypeError
+from .standard_constant_types import standard_constant_type
 
 
 class OpenGLAggregateAssignmentMixin:
@@ -432,7 +433,12 @@ class OpenGLAggregateAssignmentMixin:
             return None
         if name == INSTANCE_INDEX or name in DRAW_PARAMETERS:
             return crossgl_builtin_variable_type(name)
-        return crossgl_builtin_variable_type(self.glsl_target_builtin_identifier(name))
+        builtin = crossgl_builtin_variable_type(
+            self.glsl_target_builtin_identifier(name)
+        )
+        if builtin is None and not self.glsl_identifier_is_resolved(name):
+            return standard_constant_type(name)
+        return builtin
 
     def glsl_bool_vector_type(self, vector_type):
         mapped_type = self.map_type(vector_type)

@@ -21,8 +21,10 @@ from ..codegen.directx_values import (
     DirectXPrivatePointerParameterError,
     DirectXResourcePointerArrayError,
     DirectXResourcePointerParameterError,
+    DirectXUnionLayoutError,
     DirectXWorkgroupPointerError,
 )
+from ..codegen.glsl_union_storage import OpenGLUnionLayoutError
 from ..codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
     OpenGLStoragePointerError,
@@ -35,7 +37,7 @@ from .memory_pointers import WORD_VIEWS
 
 __all__ = ["generate_or_view_words", "request_word_views"]
 
-# What the generators raise for a pointer, or a reference to its element, that they cannot write.
+# What the generators raise for a pointer, a reference to its element or a union that they cannot write.
 _POINTER_REFUSALS = (
     PointerReinterpretationError,
     DirectXContextualConversionError,
@@ -43,9 +45,11 @@ _POINTER_REFUSALS = (
     DirectXResourcePointerAliasError,
     DirectXResourcePointerArrayError,
     DirectXResourcePointerParameterError,
+    DirectXUnionLayoutError,
     DirectXWorkgroupPointerError,
     OpenGLPrivatePointerParameterError,
     OpenGLStoragePointerError,
+    OpenGLUnionLayoutError,
     OpenGLWorkgroupPointerError,
 )
 # The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
@@ -73,8 +77,9 @@ def generate_or_view_words(program, generate, reimport):
     """``generate(program)``, or ``generate(reimport())`` where the generator refuses reinterpreted pointers.
 
     ``reimport`` returns the program again with :func:`request_word_views` applied before its rules are lowered.
-    The generator's own refusal is raised if this form is refused too, or where the program writes through a pointer to
-    constant data or leaves an object. A refused index is raised too, since this form doesn't check its range.
+    The generator's own refusal is raised if this form is refused too, unless the program compares two buffers. So it
+    is where the program writes through a pointer to constant data or leaves an object, and for a refused index, since
+    this form doesn't check its range.
     """
     try:
         return generate(program)
@@ -86,5 +91,8 @@ def generate_or_view_words(program, generate, reimport):
         refusal = error
     try:
         return generate(reimport())
-    except ValueError:
+    except ValueError as error:
+        # This one says what the program asks that no target can answer.
+        if getattr(error, "reason", "") == "buffer-identity":
+            raise
         raise refusal from None

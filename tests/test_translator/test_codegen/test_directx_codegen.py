@@ -9431,33 +9431,20 @@ def test_hlsl_metal_narrow_storage_helper_preserves_byte_view_offset(tmp_path):
     assert_directx_compute_validates_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_constant_pointer_helper_rejects_unbacked_argument(tmp_path):
+def test_hlsl_metal_constant_null_pointer_reads_zero(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
 
-    int64_t read_one(const constant int64_t* value) {
+    int read_one(const constant int* value) {
       return value[0];
     }
 
-    kernel void unbacked(device int64_t* output [[buffer(0)]]) {
-      output[0] = read_one(nullptr);
+    kernel void unbacked(device int* output [[buffer(0)]]) {
+      output[0] = read_one(nullptr) + 3;
     }
     """
-    shader_path = tmp_path / "constant_pointer_unbacked.metal"
-    shader_path.write_text(shader)
-
-    with pytest.raises(DirectXResourcePointerParameterError) as exc_info:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    assert exc_info.value.reason == "call-backing-unresolved"
-    assert exc_info.value.address_space == "constant"
-    assert exc_info.value.parameter_name == "value"
+    assert _results(tmp_path, "directx", shader, ".metal", [[9]]) == [[3]]
 
 
 def test_hlsl_metal_scalar_constant_kernel_params_promote_to_cbuffers(tmp_path):
@@ -10247,7 +10234,7 @@ def test_hlsl_metal_device_pointer_array_selects_at_run_time(tmp_path):
     assert "output[0] = input[rows_at[selected]];" in hlsl
 
 
-def test_hlsl_metal_device_pointer_array_rejects_dynamic_backing_root(tmp_path):
+def test_hlsl_metal_device_pointer_array_points_into_two_buffers(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -10270,6 +10257,31 @@ def test_hlsl_metal_device_pointer_array_rejects_dynamic_backing_root(tmp_path):
         const device float* right [[buffer(1)]],
         device float* output [[buffer(2)]]) {
       read_rows(left, right, output);
+    }
+    """
+    buffers = [[0x3F800000], [0x40000000], [0, 0]]
+    _left, _right, output = _results(tmp_path, "directx", shader, ".metal", buffers)
+    assert output == [0x3F800000, 0x40000000]
+
+
+def test_hlsl_metal_atomic_pointer_array_rejects_two_buffers(tmp_path):
+    shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    void count(device atomic_uint* left, device atomic_uint* right, uint selected) {
+      device atomic_uint* rows[2];
+      for (int i = 0; i < 2; ++i) {
+        rows[i] = (i == 0) ? left : right;
+      }
+      atomic_fetch_add_explicit(rows[selected], 1, memory_order_relaxed);
+    }
+
+    kernel void pointer_array_roots(
+        device atomic_uint* left [[buffer(0)]],
+        device atomic_uint* right [[buffer(1)]],
+        uint id [[thread_position_in_grid]]) {
+      count(left, right, id);
     }
     """
     shader_path = tmp_path / "pointer_array_roots.metal"
@@ -51377,19 +51389,20 @@ def test_hlsl_metal_unobserved_default_null_resource_pointer_is_pruned(tmp_path)
     assert_directx_compute_validates_if_available(generated, tmp_path)
 
 
-def test_hlsl_metal_observed_default_null_resource_pointer_still_fails_closed(
+def test_hlsl_metal_write_through_a_default_null_pointer_fails_closed(
     tmp_path,
 ):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
 
-    float read_default(const device float* values = nullptr) {
-      return values[0];
+    void write_default(device float* values = nullptr) {
+      values[0] = 1.0f;
     }
 
     kernel void observed_default(device float* output [[buffer(0)]]) {
-      output[0] = read_default();
+      write_default();
+      output[0] = 0.0f;
     }
     """
     shader_path = tmp_path / "observed_default_pointer.metal"

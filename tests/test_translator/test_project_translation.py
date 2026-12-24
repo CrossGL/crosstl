@@ -9453,23 +9453,21 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
             using namespace metal;
 
             void select_row(
-                const device float* input,
-                const device float* other,
-                device float* output,
+                device atomic_uint* input,
+                device atomic_uint* other,
                 int selected) {
-              const device float* rows[2];
+              device atomic_uint* rows[2];
               for (int i = 0; i < 2; ++i) {
                 rows[i] = i == 0 ? input : other;
               }
-              output[0] = rows[selected][0];
+              atomic_fetch_add_explicit(rows[selected], 1, memory_order_relaxed);
             }
 
             kernel void pointer_array(
-                const device float* input [[buffer(0)]],
-                device float* output [[buffer(1)]],
+                device atomic_uint* input [[buffer(0)]],
                 constant int& selected [[buffer(2)]],
-                const device float* other [[buffer(3)]]) {
-              select_row(input, other, output, selected);
+                device atomic_uint* other [[buffer(3)]]) {
+              select_row(input, other, selected);
             }
             """).strip(),
         encoding="utf-8",
@@ -9651,10 +9649,10 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup float left[8];
-                        threadgroup float right[8];
-                        threadgroup float* selected = (lid == 0u) ? left : right;
-                        selected[0] = 1.0;
+                        threadgroup atomic_uint left[8];
+                        threadgroup atomic_uint right[8];
+                        threadgroup atomic_uint* selected = (lid == 0u) ? left : right;
+                        atomicAdd(selected[0], 1u);
                     }
                 }
             }

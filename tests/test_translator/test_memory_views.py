@@ -18,11 +18,9 @@ import crosstl
 from crosstl.project import ProjectConfig, translate_project
 from crosstl.translator.codegen.directx_values import (
     DirectXPrivatePointerParameterError,
-    DirectXResourcePointerArrayError,
 )
 from crosstl.translator.codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
-    OpenGLStoragePointerError,
 )
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
@@ -293,11 +291,10 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
 @pytest.mark.parametrize(
     "body",
     [
-        # A view of one of two buffers.
-        "uint16_t* p = (uint16_t*)words; p = (uint16_t*)other; outp[0] = uint(p[1]);",
-        "outp[0] = second(outp[1] > 1u ? (uint16_t*)words : (uint16_t*)other);",
-        # Parts of the words of a local array.
-        "uint local[4]; uint16_t* p = (uint16_t*)local; outp[0] = uint(p[1]);",
+        # Atomics on one of two buffers.
+        "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
+        # A 64-bit integer in a local array.
+        "uint local[4]; uint64_t* p = (uint64_t*)local; outp[0] = uint(p[1]);",
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):
@@ -490,18 +487,232 @@ def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
 @pytest.mark.parametrize(
     "body",
     (
-        "p[0] = a; p[1] = b; out[0] = p[0][0] + p[1][0];",
         "p[0] = a; p[1] = a; device const float* q = p[0]++; out[0] = *q;",
+        "float x[2] = {1.0, 2.0}; p[0] = a; p[1] = x; out[0] = *p[i & 1];",
     ),
 )
 def test_untraced_arrays_of_pointers_are_refused(tmp_path, target, body):
     source = (
         "#include <metal_stdlib>\nusing namespace metal;\nkernel void k(device float* out [[buffer(0)]], "
-        "device const float* a [[buffer(1)]], device const float* b [[buffer(2)]]) {"
+        "device const float* a [[buffer(1)]], uint i [[thread_position_in_grid]]) {"
         f" device const float* p[2]; {body} }}\n"
     )
     with pytest.raises(ValueError):
         _translate(tmp_path, source, target)
+
+
+MOVED_ELEMENTS = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device const char* a [[buffer(0)]], device const char* b [[buffer(1)]],
+              device uint* out [[buffer(2)]]) {
+    device const uint2* rows[2];
+    for (int j = 0; j < 2; ++j) { rows[j] = (device const uint2*)(a + j * 8); }
+    for (int step = 0; step < 2; ++step) {
+        if (step == 1) {
+            a = b + 8;
+            for (int j = 0; j < 2; ++j) { rows[j] = (device const uint2*)((device const uint*)a + j); }
+        }
+        for (int j = 0; j < 2; ++j) {
+            out[step * 4 + j] = rows[j][0].y;
+            rows[j] += 2;
+            rows[j]++;
+            --rows[j];
+            rows[j] -= 1;
+            out[step * 4 + 2 + j] = rows[j]->x;
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_elements_of_an_array_of_pointers_move_between_buffers(tmp_path, target):
+    buffers = [list(range(10, 18)), list(range(20, 28)), [0] * 8]
+    written = _results(tmp_path, target, MOVED_ELEMENTS, ".metal", buffers)
+    assert written[2] == [11, 13, 12, 14, 23, 24, 24, 25]
+
+
+MOVED_PARAMETERS = """#include <metal_stdlib>
+using namespace metal;
+void sum(device const char* a, device const char* b, device const char* c, device uint* out) {
+    for (int step = 0; step < 3; ++step) {
+        if (step == 2) { a = c + 4; b = a + 4; }
+        out[step] = ((device const uint*)a)[step] + ((device const uint*)b)[0];
+        a += 4;
+    }
+}
+kernel void k(device const char* a [[buffer(0)]], device const char* b [[buffer(1)]],
+              device const char* c [[buffer(2)]], device uint* out [[buffer(3)]]) {
+    sum(a, b, c, out);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_function_points_its_parameters_into_another_buffer(tmp_path, target):
+    buffers = [list(range(1, 9)), [100, 200], list(range(1000, 1008)), [0] * 3]
+    written = _results(tmp_path, target, MOVED_PARAMETERS, ".metal", buffers)
+    assert written[3] == [1 + 100, 3 + 100, 1003 + 1002]
+
+
+POINTER_CHOICES = """#include <metal_stdlib>
+using namespace metal;
+float at(device const float* p, int i) { return p[i]; }
+kernel void k(device float* out [[buffer(0)]], device const char* a [[buffer(1)]],
+              device const char* b [[buffer(2)]], device float* other [[buffer(3)]],
+              device const int* flags [[buffer(4)]]) {
+    device const float* p = flags[0] ? (device const float*)a : (device const float*)b + 1;
+    device const float* m = flags[1] ? (device const float*)(b + 4) : nullptr;
+    device const float* none = flags[0] ? nullptr : p;
+    device const float* x;
+    if (flags[2] > 2) { x = (device const float*)(a + 8); } else { x = (device const float*)b; }
+    device float* w = flags[0] ? other : out + 4;
+    out[0] = p[1] + at(p, 2) + at(x, 0);
+    out[1] = (m ? m[1] : 0.5) + (none == nullptr ? 100.0 : *none);
+    if (!m) { out[2] = -1.0; }
+    if (m != nullptr) { out[2] = *m; }
+    w[1] = 5.0;
+    w[1] += 2.0;
+    p = flags[1] ? x : p;
+    p++;
+    out[3] = *p;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("flags", ((1, 0, 3), (0, 1, 1)))
+def test_a_pointer_into_one_of_several_buffers(tmp_path, target, flags):
+    def words(*values):
+        packed = struct.pack(f"<{len(values)}f", *values)
+        return list(struct.unpack(f"<{len(values)}I", packed))
+
+    buffers = [[0] * 6, words(1, 2, 3, 4), words(10, 20, 30, 40), [0] * 2, list(flags)]
+    written = _results(tmp_path, target, POINTER_CHOICES, ".metal", buffers)
+    if flags[0]:
+        assert written[0] == words(2 + 3 + 3, 100.5, -1, 2, 0, 0)
+        assert written[3] == words(0, 7)
+    else:
+        assert written[0] == words(30 + 40 + 10, 30 + 20, 20, 20, 0, 7)
+        assert written[3] == words(0, 0)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_identity_of_two_buffers_is_refused(tmp_path, target):
+    body = (
+        "uint16_t* p = (uint16_t*)words; if (words != other) { outp[0] = uint(p[0]); }"
+    )
+    with pytest.raises(PointerReinterpretationError, match="the same buffer"):
+        _translate(tmp_path, CROSSGL.format(body=body), target, ".cgl")
+
+
+SEVERAL_FORMS = """
+        uint16_t* p = (uint16_t*)words;
+        p = (uint16_t*)other;
+        outp[0] = uint(p[1]);
+        outp[1] = second(outp[1] > 1u ? (uint16_t*)words : (uint16_t*)other);
+        uint* q = words;
+        if (q) { outp[2] = q[1]; }
+        uint* rows[2];
+        rows[0] = words;
+        rows[1] = other;
+        outp[3] = rows[1][0] + rows[0][2];
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_pointer_variables_assigned_two_buffers(tmp_path, target):
+    buffers = [[0x00020001, 0x00040003, 5, 6], [0x00080007, 0, 0, 0], [0, 9, 0, 0]]
+    source = CROSSGL.format(body=SEVERAL_FORMS)
+    *_read, outp = _results(tmp_path, target, source, ".cgl", buffers)
+    assert outp == [8, 2, 0x00040003, 0x00080007 + 5]
+
+
+UNION_BLOCKS = """#include <metal_stdlib>
+using namespace metal;
+typedef struct {
+    union { struct { half d; half m; }; half2 dm; };
+    uint8_t qs[4];
+} block;
+float scaled(device const block* b, int i) { return b[i].d * float(b[i].qs[i]) + b[i].dm.y; }
+kernel void k(device const char* src [[buffer(0)]], device float* out [[buffer(1)]],
+              device char* dst [[buffer(2)]]) {
+    device const block* blocks = (device const block*)(src + 4);
+    out[0] = scaled(blocks, 0);
+    out[1] = scaled(blocks, 1);
+    device block* copies = (device block*)dst;
+    copies[1] = blocks[0];
+    device const block* chosen = out[0] > 0 ? blocks : (device const block*)dst;
+    copies[0] = chosen[1];
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_members_of_a_union_are_read_and_copied_as_bytes(tmp_path, target):
+    data = struct.pack(
+        "<4x2e4B2e4B", 0.5, 1.5, 10, 20, 30, 40, -2, 0.25, 50, 60, 70, 80
+    )
+    words = list(struct.unpack("<5I", data))
+    buffers = [words, [0, 0], [0] * 5]
+    _src, out, copies = _results(tmp_path, target, UNION_BLOCKS, ".metal", buffers)
+    assert copies == [words[3], words[4], words[1], words[2], 0]
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == (6.5, -119.75)
+
+
+LOCAL_PARTS = """#include <metal_stdlib>
+using namespace metal;
+uint picked(device const uint* src, int i) {
+    const uint word = src[i];
+    thread const uchar* bytes = (thread const uchar*)&word;
+    return bytes[i] + bytes[3];
+}
+kernel void k(device const uint* src [[buffer(0)]], device int* out [[buffer(1)]]) {
+    out[0] = picked(src, 0);
+    out[1] = picked(src, 1);
+    float values[2] = { 1.0f, as_type<float>(src[0]) };
+    thread const short* parts = (thread const short*)values;
+    out[2] = parts[2];
+    out[3] = parts[src[2]];
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_parts_of_local_words(tmp_path, target):
+    buffers = [[0x40FF2001, 0x06050403, 3], [0] * 4]
+    _src, out = _results(tmp_path, target, LOCAL_PARTS, ".metal", buffers)
+    assert out == [1 + 0x40, 4 + 6, 0x2001, 0x40FF]
+
+
+LOCAL_UNIONS = """#include <metal_stdlib>
+using namespace metal;
+typedef union { half f16; ushort u16; } Scale;
+typedef union { float f; struct { ushort lo; ushort hi; } p; uchar b[4]; half2 h; } Bits;
+kernel void k(device const uint* src [[buffer(0)]], device float* out [[buffer(1)]]) {
+    Scale scale;
+    scale.u16 = ushort(src[0]);
+    out[0] = scale.f16;
+    Bits bits;
+    bits.f = as_type<float>(src[1]);
+    bits.p.hi = 0x4000;
+    bits.b[src[2]] = 7;
+    out[1] = bits.p.lo;
+    out[2] = bits.f;
+    bits.h = half2(-1.5h, scale.f16);
+    bits.h.y += 1.0h;
+    out[3] = bits.h.x + bits.h.y;
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_local_unions_of_small_types_are_words(tmp_path, target):
+    buffers = [[0x3400, 0x12345678, 1], [0] * 4]
+    _src, out = _results(tmp_path, target, LOCAL_UNIONS, ".metal", buffers)
+    values = struct.unpack("<4f", struct.pack("<4I", *out))
+    expected = struct.unpack("<f", struct.pack("<I", 0x40000778))[0]
+    assert values == (0.25, 0x0778, expected, -0.25)
 
 
 ENTRIES = """#include <metal_stdlib>
@@ -665,15 +876,58 @@ def test_arrays_of_pointers_into_one_buffer(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", TARGETS)
-def test_arrays_of_pointers_into_two_buffers_are_refused(tmp_path, target):
+def test_arrays_of_pointers_into_two_buffers(tmp_path, target):
     source = POINTER_ARRAYS.replace(
         "(device const ushort*)(src + 12 - 2)", "(device const ushort*)dst"
     )
-    refusals = (
-        PointerReinterpretationError,
-        SpirvLoweringRefused,
-        DirectXResourcePointerArrayError,
-        OpenGLStoragePointerError,
+    buffers = [[10, 11, 12, 13, 14, 15], [0] * 5]
+    buffers[0][2] = 7 << 16
+    _src, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [15, 13, 11, (7 << 16) + 11, 11 + 15 * 100 + 15]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_the_value_of_a_write_through_a_view(tmp_path, target):
+    body = """
+        float* f = (float*)words;
+        uint* back = (uint*)f;
+        outp[0] = back[0]++;
+        outp[1] = ++back[0];
+        outp[2] = (back[1] = 9u) + 1u;
+        outp[3] = back[0];
+    """
+    buffers = [[5, 6, 0, 0], [0] * 4, [0] * 4]
+    _words, _other, outp = _results(
+        tmp_path, target, CROSSGL.format(body=body), ".cgl", buffers
     )
-    with pytest.raises(refusals):
-        _translate(tmp_path, source, target)
+    assert outp == [5, 7, 10, 7]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_views_of_structures_with_typedef_members(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+typedef half scale_t;
+typedef uchar code_t;
+typedef struct { scale_t d; code_t codes[2]; } block;
+kernel void run(device const uchar* data [[buffer(0)]], device float* out [[buffer(1)]]) {
+  device const block* blocks = (device const block*)(data + 4);
+  for (int i = 0; i < 2; ++i) out[i] = blocks[i].d * float(blocks[i].codes[1]);
+}
+"""
+    data = struct.unpack("<3I", struct.pack("<IeBBeBB", 0, 0.5, 9, 6, 2.0, 9, 7))
+    _data, out = _results(tmp_path, target, source, ".metal", [list(data), [0, 0]])
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == (3.0, 14.0)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_math_constants_are_floats_beside_halves(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* values [[buffer(0)]]) {
+  half x = half(values[0]);
+  values[0] = x * M_SQRT1_2_F;
+}
+"""
+    ((product,),) = _results(tmp_path, target, source, ".metal", [[0x40000000]])
+    assert product == 0x3FB504F3
