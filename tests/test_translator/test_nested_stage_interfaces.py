@@ -170,3 +170,34 @@ VsOut VSMain(float4 p : POSITION) {{ VsOut o = (VsOut)0; o.pos = p; return o; }}
     with pytest.raises(NestedStageInterfaceError) as refused:
         _translate(tmp_path, source, target)
     assert refused.value.code == "project.translate.nested-stage-interface-unsupported"
+
+
+BLOCK_VERTEX = """#version 460
+layout (location = 0) in vec3 inPos;
+layout (location = 1) out VertexData {
+    vec2 uv;
+    mat2 basis;
+    vec4 pair[2];
+    layout (location = 8) flat uint index;
+} data;
+layout (location = 9) out vec3 after;
+void main() {
+    data.uv = inPos.xy;
+    data.basis = mat2(1.0);
+    data.pair[0] = vec4(0.0);
+    data.pair[1] = vec4(inPos, 1.0);
+    data.index = 3u;
+    after = inPos;
+    gl_Position = vec4(inPos, 1.0);
+}
+"""
+
+
+def test_wgsl_members_of_a_glsl_block_take_the_locations_of_the_block(tmp_path):
+    wgsl = _translate(tmp_path, BLOCK_VERTEX, "wgsl", ".vert")
+    interface = re.search(r"struct VertexOutputInterface \{(.*?)\};", wgsl, re.S)
+    assert re.findall(r"@location\((\d)\)", interface.group(1)) == list("1234589")
+    for command in _commands(tmp_path, "wgsl", wgsl):
+        if shutil.which(command[0]):
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=120)
+            assert ran.returncode == 0, ran.stderr + wgsl

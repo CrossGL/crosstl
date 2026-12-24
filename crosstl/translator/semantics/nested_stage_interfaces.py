@@ -5,8 +5,8 @@ HLSL and Slang collect the semantics of a stage interface through any depth of s
     struct Attr { float2 uv : TEXCOORD0; };
     struct VsOut { Attr a; float4 pos : SV_Position; };
 
-A Metal ``[[stage_in]]`` structure, a WGSL entry point structure and a GLSL or SPIR-V location hold scalars and
-vectors, not structures with semantics of their own. For those targets :func:`flatten_nested_stage_interfaces` gives
+A WGSL entry point structure holds scalars and vectors, and in a Metal ``[[stage_in]]`` structure, a GLSL location or a
+SPIR-V one a structure's members have no semantics of their own. For those targets :func:`flatten_nested_stage_interfaces` gives
 each vertex and fragment entry point a structure with one member per innermost member (``VsOutInterface { uv; pos; }``).
 An input is copied into the declared structure at the start of the body, and an output out of it at every ``return``,
 so the rest of the program is unchanged.
@@ -15,8 +15,11 @@ A structure that is both a vertex shader's input and an input or output between 
 GLSL and Metal: a vertex attribute and a varying are declared differently there.
 
 A semantic on the outer member numbers the inner ones in order, as in HLSL: ``Attr a : TEXCOORD2`` puts the first
-member at ``TEXCOORD2`` and the next at ``TEXCOORD3``. An interpolation modifier there applies to each of them. An array
-of structures, and an outer semantic over a matrix or an array, take several locations per member and are refused.
+member at ``TEXCOORD2`` and the next at ``TEXCOORD3``. An interpolation modifier there applies to each of them. An outer
+``@location`` gives a matrix or an array as many locations as it takes, and a member's own ``@location`` restarts the
+count, as in a GLSL interface block. An array of structures, and an outer HLSL semantic over a matrix or an array, are
+refused. The GLSL, Metal and SPIR-V generators number the members of a structure under ``@location`` and of an interface
+block themselves, so there such a structure stays.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from ..stage_utils import normalize_stage_name
 from .compute_entry_values import _unique
 from .hub_types import call_name, type_from_node
 from .rewrite import child_slots, clone, get_child, set_child
+from .stage_varyings import explicit_location, literal_int, location_span
 from .written_stage_inputs import (
     _declared_names,
     _entries,
@@ -55,6 +59,8 @@ _NESTING_TARGETS = frozenset(
 )
 # Targets that declare a vertex attribute and a varying of the same structure differently.
 _ROLE_TARGETS = frozenset({"opengl", "glsl", "webgl", "gles", "essl", "metal"})
+# Targets whose generators number the members of a structure from the ``@location`` of the member that holds it.
+_LOCATED_TARGETS = _ROLE_TARGETS | {"vulkan", "spirv", "spir-v"}
 _STAGES = frozenset({"vertex", "fragment"})
 _OUTPUT_QUALIFIERS = frozenset({"out", "inout"})
 _MODIFIERS = frozenset(
@@ -113,7 +119,7 @@ class _Interfaces:
         self.used = _global_names(program)
         self.flat = (
             {}
-        )  # Structure name -> (flat structure name, [(flat member name, path)])
+        )  # Structure name -> (flat structure name, [(flat member name, path, array elements)])
         self.visited = {}
         self.vertex_inputs = {
             getattr(parameter.param_type, "name", None)
@@ -133,12 +139,26 @@ class _Interfaces:
 
     # Structures --------------------------------------------------------------
 
+    def inner(self, member, structs):
+        """The structure to flatten that ``member`` holds, or ``None``, and whether it holds an array of them."""
+        kind, is_array = member.member_type, False
+        while isinstance(kind, A.ArrayType):
+            kind, is_array = kind.element_type, True
+        struct = structs.get(getattr(kind, "name", None))
+        if self.target in _LOCATED_TARGETS and (
+            "location" in _names(member) or "glsl_interface_block" in _names(struct)
+        ):
+            struct = None
+        return struct, is_array
+
     def nested(self, type_node, structs):
         """The structure ``type_node`` names if it contains a structure."""
         struct = structs.get(getattr(type_node, "name", None))
         if struct is None or not isinstance(type_node, A.NamedType):
             return None
-        return struct if any(_inner(m, structs)[0] for m in struct.members) else None
+        return (
+            struct if any(self.inner(m, structs)[0] for m in struct.members) else None
+        )
 
     def shared(self, type_node, structs):
         """The structure ``type_node`` names if a vertex shader takes it as its input too.
@@ -155,15 +175,16 @@ class _Interfaces:
         self.visited[id(struct)] = struct
         found = []
         for member in struct.members:
-            inner, is_array = _inner(member, structs)
+            inner, is_array = self.inner(member, structs)
             place = (*path, member.name)
             own = list(member.attributes or [])
             if inner is None:
                 if semantic is not None:
-                    value = type_from_node(member.member_type)
-                    if value is None:
+                    if not semantic.takes(member.member_type):
                         self.refuse(place, "is not a scalar or a vector")
-                    own = [a for a in own if not _is_semantic(a)] + [semantic.take()]
+                    own = [a for a in own if not _is_semantic(a)] + [
+                        semantic.take(member)
+                    ]
                 held = {str(attribute.name).lower() for attribute in own}
                 own += [clone(m) for m in modifiers if m.name.lower() not in held]
                 found.append((place, member, own))
@@ -202,7 +223,7 @@ class _Interfaces:
             copied.attributes = [clone(attribute) for attribute in attributes]
             copied.default_value = None
             members.append(copied)
-            places.append((flat_name, place))
+            places.append((flat_name, place, _element_count(member.member_type)))
         self._insert_after(struct, A.StructNode(name, members))
         self.flat[struct.name] = (name, places)
         return self.flat[struct.name]
@@ -347,19 +368,32 @@ class _Numbered:
 
     def __init__(self, attribute):
         self.attribute = attribute
-        self.next = 0
-
-    def take(self):
-        attribute = clone(self.attribute)
-        if attribute.name.lower() == "location":
-            first = int(attribute.arguments[0].value)
-            attribute.arguments = [
-                A.LiteralNode(first + self.next, A.PrimitiveType("int"))
-            ]
+        self.is_location = attribute.name.lower() == "location"
+        if self.is_location:
+            self.base, first = "", attribute.arguments[0].value
         else:
-            base, first = re.fullmatch(r"(.*?)(\d*)", attribute.name).groups()
-            attribute.name = f"{base}{int(first or 0) + self.next}"
-        self.next += 1
+            self.base, first = re.fullmatch(r"(.*?)(\d*)", attribute.name).groups()
+        self.next = int(first or 0)
+
+    def takes(self, member_type):
+        """Whether the number of locations a value of ``member_type`` takes is known."""
+        if self.is_location:
+            while isinstance(member_type, A.ArrayType):
+                member_type = member_type.element_type
+            if isinstance(member_type, A.MatrixType):
+                return True
+        return type_from_node(member_type) is not None
+
+    def take(self, member):
+        attribute = clone(self.attribute)
+        if not self.is_location:
+            attribute.name = f"{self.base}{self.next}"
+            self.next += 1
+            return attribute
+        own = explicit_location(member)
+        location = self.next if own is None else own
+        attribute.arguments = [A.LiteralNode(location, A.PrimitiveType("int"))]
+        self.next = location + location_span(member.member_type)
         return attribute
 
 
@@ -370,14 +404,6 @@ def _is_semantic(attribute):
             attribute.arguments[0], A.LiteralNode
         )
     return not attribute.arguments and name not in _MODIFIERS
-
-
-def _inner(member, structs):
-    """The structure ``member`` holds, or ``None``, and whether it holds an array of them."""
-    kind, is_array = member.member_type, False
-    while isinstance(kind, A.ArrayType):
-        kind, is_array = kind.element_type, True
-    return structs.get(getattr(kind, "name", None)), is_array
 
 
 def _member(local, place):
@@ -391,11 +417,29 @@ def _assign(target, value):
     return A.ExpressionStatementNode(A.AssignmentNode(target, value))
 
 
+def _element_count(member_type):
+    """The number of elements of an array, or ``None``."""
+    if isinstance(member_type, A.ArrayType):
+        return literal_int(member_type.size)
+    return None
+
+
 def _copies(local, interface, places, inward):
     statements = []
-    for flat_name, place in places:
-        flat, nested = _member(interface, (flat_name,)), _member(local, place)
-        statements.append(_assign(nested, flat) if inward else _assign(flat, nested))
+    for flat_name, place, count in places:
+        # An array varying becomes one member per element on targets that take no array there.
+        for index in [None] if count is None else range(count):
+            flat, nested = _member(interface, (flat_name,)), _member(local, place)
+            if index is not None:
+                flat, nested = (
+                    A.ArrayAccessNode(
+                        value, A.LiteralNode(index, A.PrimitiveType("int"))
+                    )
+                    for value in (flat, nested)
+                )
+            statements.append(
+                _assign(nested, flat) if inward else _assign(flat, nested)
+            )
     return statements
 
 
