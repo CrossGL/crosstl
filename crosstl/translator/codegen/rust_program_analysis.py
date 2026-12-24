@@ -373,7 +373,7 @@ class RustProgramAnalysisMixin:
 
         visit(ast)
         params_by_function, self.rust_resource_capture_params = resource_parameters(
-            entry_functions, helpers, resources
+            entry_functions, helpers, resources, self.rust_entry_resources
         )
         return params_by_function
 

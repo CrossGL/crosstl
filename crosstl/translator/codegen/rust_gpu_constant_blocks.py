@@ -780,6 +780,7 @@ def lower_rust_gpu_constant_blocks(generator, ast) -> None:
             continue
         struct_name = _fresh(cbuffer.name, taken)
         variable_name = _fresh(_snake(cbuffer.name), taken)
+        generator.rust_entry_resources.alias(cbuffer.name, variable_name)
         struct = StructNode(
             struct_name,
             [StructMemberNode(name, field_type) for name, field_type in fields],

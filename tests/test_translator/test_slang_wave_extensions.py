@@ -1,6 +1,6 @@
 """Slang output writes CrossGL's wave operations beyond Shader Model 6.0 with the wave functions of Slang's core module.
 
-Slang v2026.20 declares QuadAll/QuadAny, WaveActiveAllEqual, WaveActiveCountBits, WavePrefixCountBits, the exclusive
+Slang v2026.20 declares WaveActiveAllEqual, WaveActiveCountBits, WavePrefixCountBits, the exclusive
 scans WavePrefix{Min,Max,BitAnd,BitOr,BitXor} and the clustered reductions WaveClustered*. An inclusive scan is the
 exclusive scan combined with the lane's own value; WaveMultiPrefixCountBits, which Slang declares for HLSL and CUDA
 only, counts the ballot under the partition and the lower lanes.
@@ -60,8 +60,6 @@ def written(statement):
 @pytest.mark.parametrize(
     "statement, expected",
     [
-        ("bool q = QuadAll(b); u[1] = q ? 1u : 0u;", "bool q = QuadAll(b);"),
-        ("bool q = QuadAny(b); u[1] = q ? 1u : 0u;", "bool q = QuadAny(b);"),
         (
             "bool q = WaveActiveAllEqual(v); u[1] = q ? 1u : 0u;",
             "bool q = WaveActiveAllEqual(v);",
@@ -204,3 +202,78 @@ def test_slang_output_compiles_with_slangc(tmp_path):
         timeout=300,
     )
     assert completed.returncode == 0, (completed.stdout + completed.stderr)[-3000:]
+
+
+QUAD_PROGRAM = """shader Votes {{
+    bool vote(bool x) {{ return QuadAny(x); }}
+    {fragment}
+    compute {{
+        layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+        buffer uint* u;
+        void main(uvec3 gid @builtin(global_invocation_id)) {{
+            bool here = QuadAll(u[gid.x] > 2u);
+            u[gid.x] = here || vote(u[gid.x] > 3u) ? 1u : 0u;
+        }}
+    }}
+}}
+"""
+FRAGMENT = """fragment {
+        vec4 main(vec4 p @gl_FragCoord) @gl_FragColor {
+            return QuadAll(p.x > 1.0) || vote(p.y > 1.0) ? vec4(1.0) : vec4(0.0);
+        }
+    }"""
+
+
+def quad_votes(fragment):
+    source = QUAD_PROGRAM.format(fragment=fragment)
+    return SlangCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())
+
+
+def test_quad_votes_of_a_compute_program_count_the_ballot():
+    slang = quad_votes("")
+    assert "bool here = cgl_QuadAll(u[gid.x] > 2u);" in slang
+    assert "return cgl_QuadAny(x);" in slang
+    assert "uint4 bits = WaveActiveBallot(!value);" in slang
+    assert "return ((bits[lane / 32u] >> (lane & 28u)) & 15u) == 0u;" in slang
+    assert "uint4 bits = WaveActiveBallot(value);" in slang
+    assert "return ((bits[lane / 32u] >> (lane & 28u)) & 15u) != 0u;" in slang
+
+
+def test_quad_votes_a_fragment_stage_can_reach_stay_quad_votes():
+    slang = quad_votes(FRAGMENT)
+    assert "bool here = cgl_QuadAll(u[gid.x] > 2u);" in slang
+    assert "return QuadAny(x);" in slang
+    assert "return (QuadAll(p.x > 1.0) || vote(p.y > 1.0) ?" in slang
+
+
+@pytest.mark.skipif(shutil.which("slangc") is None, reason="slangc is not installed")
+def test_a_compute_quad_vote_needs_no_quad_derivatives(tmp_path):
+    path = tmp_path / "votes.slang"
+    path.write_text(quad_votes(""), encoding="utf-8")
+    command = ["slangc", str(path), "-target", "spirv-asm", "-entry", "main"]
+    command += ["-stage", "compute"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "OpGroupNonUniformBallot" in result.stdout
+    assert "QuadDerivativesKHR" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        ("bool q = WaveActiveSum(x) > 3.0;", "bool q = WaveActiveSum(x) > 3.0;"),
+        (
+            "f[1] = WaveActiveSum(k) > 3u ? 1.0 : 0.0;",
+            "f[1] = (WaveActiveSum(k) > 3u ? 1.0 : 0.0);",
+        ),
+        ("f[1] = WaveActiveSum(k) / 2u;", "f[1] = WaveActiveSum(k) / 2u;"),
+        ("f[1] = WaveActiveSum(k);", "f[1] = float(WaveActiveSum(k));"),
+        (
+            "f[1] = b ? WaveActiveSum(k) : WaveActiveMax(k);",
+            "f[1] = (b ? float(WaveActiveSum(k)) : float(WaveActiveMax(k)));",
+        ),
+    ],
+)
+def test_only_the_value_itself_takes_the_expected_type(statement, expected):
+    """An operand keeps its type: ``bool(sum) > 3.0`` is never true, and a halved ``uint`` sum has no fraction."""
+    assert written(statement)[0] == expected

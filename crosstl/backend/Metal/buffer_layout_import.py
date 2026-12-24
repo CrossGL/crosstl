@@ -404,7 +404,6 @@ class MetalBufferLayoutImport:
             struct is None
             or name in resolving
             or name in self.ambiguous_struct_names
-            or getattr(struct, "aggregate_kind", None) == "union"
             or any(
                 getattr(struct, attribute, None)
                 for attribute in (
@@ -418,6 +417,8 @@ class MetalBufferLayoutImport:
             )
         ):
             raise _Unknown(text)
+        if getattr(struct, "aggregate_kind", None) == "union":
+            return self.metal_layout_union(name)
         alignment = self.metal_alignment_specifier_value(
             getattr(struct, "alignas", None)
         )
@@ -441,7 +442,10 @@ class MetalBufferLayoutImport:
                 or any(mark in member_type + suffix for mark in "*&")
             ):
                 raise _Unknown(member_type)
-            node = self.metal_layout_type(member_type, (*resolving, name))
+            node = self.metal_layout_type(
+                str(self.metal_nested_member_type(name, member_type)),
+                (*resolving, name),
+            )
             for extent in reversed(getattr(member, "array_sizes", None) or []):
                 node = _Type(
                     "array", element=node, count=self.metal_layout_extent(extent)
@@ -450,3 +454,16 @@ class MetalBufferLayoutImport:
         if not members:
             raise _Unknown(text)
         return _Type("struct", members=tuple(members), alignment=alignment)
+
+    def metal_layout_union(self, name):
+        """A union as the 32-bit words the other targets store it in: one word, or a vector of two or four.
+
+        MSL sizes and aligns such a vector to its bytes, as it does a union whose size is its alignment. No other
+        union has a word form (:mod:`crosstl.translator.codegen.union_layout`).
+        """
+        layout = self.metal_concrete_type_layout(name)
+        if layout is None or layout[0] not in (4, 8, 16) or layout[0] != layout[1]:
+            raise _Unknown(name)
+        if layout[0] == 4:
+            return _Type("scalar", scalar="uint", size=4)
+        return _Type("vector", scalar="uint", size=4, lanes=layout[0] // 4)

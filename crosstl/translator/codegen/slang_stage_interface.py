@@ -120,16 +120,13 @@ class SlangStageInterfaceMixin:
 
         The SPIR-V importer declares a compute stage's built-in inputs (``uint3 gl_GlobalInvocationID @input
         @gl_GlobalInvocationID;``), and the entry point reads them by that name, which Slang binds as an entry
-        parameter (``SV_DispatchThreadID``) or an intrinsic (``WorkgroupCount()``). Declared as well, the variable
+        parameter (``SV_DispatchThreadID``) or an intrinsic (``WorkgroupCount()``,
+        ``WaveGetLaneCount()``). Declared as well, the variable
         became a global without ``static``, which Slang makes an implicit uniform shader parameter: the artifact
         declared a constants block the host does not provide.
         """
         bound = set(self.slang_implicit_stage_parameter_candidates(stage_name))
-        bound.update(
-            self.slang_stage_intrinsic_builtin_candidates(
-                self.slang_shader_stage_name(stage_name)
-            )
-        )
+        bound.update(self.slang_intrinsic_builtin_candidates(stage_name))
         ids = set()
         for local_var in local_variables or []:
             attributes = getattr(local_var, "attributes", None) or []

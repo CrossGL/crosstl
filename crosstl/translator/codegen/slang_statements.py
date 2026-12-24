@@ -432,13 +432,16 @@ class SlangStatementsMixin:
 
     def generate_expression_with_expected(self, expr, expected_type):
         previous_expected_type = self.current_expression_expected_type
+        previous_value_node = self.slang_expected_value_node
         self.current_expression_expected_type = self.type_name_string(expected_type)
+        self.slang_expected_value_node = expr
         try:
             return self.slang_promoted_store(
                 expr, self.generate_expression(expr), expected_type
             )
         finally:
             self.current_expression_expected_type = previous_expected_type
+            self.slang_expected_value_node = previous_value_node
 
     def generate_expression_without_expected(self, expr):
         previous_expected_type = self.current_expression_expected_type

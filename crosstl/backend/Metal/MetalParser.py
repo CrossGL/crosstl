@@ -398,7 +398,6 @@ class MetalParser(
             refuse_unmaterialized_entry_instantiations(
                 self.explicit_entry_instantiations,
                 getattr(shader, "functions", None),
-                self.max_template_specializations,
             )
             return shader
         except (MetalParserError, MetalCallOperatorAssociationError):

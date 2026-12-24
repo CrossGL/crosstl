@@ -8,7 +8,7 @@ and document the host changes needed to execute generated artifacts.
 | --- | --- |
 | [Open-source porting](open-source-porting/README.md) | Pinned shader corpora and target-toolchain checks |
 | [MLX integration](integrations/mlx/README.md) | Repository discovery, kernel translation and native host integration |
-| [Shader showcase](readme/showcase_pbr.cgl) | CrossGL graphics example used in the repository README |
+| [Shader showcase](readme/showcase_pbr.cgl) | A larger CrossGL graphics program |
 
 Project-specific adapters, fixtures and tests live beside their demo. Reusable
 parsers, code generators, package contracts and runtime APIs belong in `crosstl/`,

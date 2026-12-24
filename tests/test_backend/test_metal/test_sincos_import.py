@@ -219,7 +219,7 @@ def test_imported_kernel_compiles_as_hlsl(tmp_path, name):
     shader = tmp_path / "unit.hlsl"
     shader.write_text(_translate(tmp_path, _kernel(CASES[name][0]), "directx"))
     result = subprocess.run(
-        [compiler, "-T", "cs_6_2", "-enable-16bit-types", "-E", "k", str(shader)],
+        [compiler, "-T", "cs_6_2", "-enable-16bit-types", "-E", "CSMain", str(shader)],
         capture_output=True,
         text=True,
         cwd=tmp_path,
