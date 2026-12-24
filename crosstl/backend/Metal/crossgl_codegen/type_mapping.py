@@ -3,6 +3,9 @@
 import re
 
 from ....translator.codegen.array_utils import prepend_array_dimension
+from ....translator.codegen.generic_struct_utils import (
+    generic_struct_specialization_name,
+)
 from ..conditional_types import split_template_arguments
 from ..generic_local_aliases import refuse_unresolved_local_alias_type
 from ..scoped_member_types import inherited_scoped_member_type
@@ -144,7 +147,9 @@ class MetalTypeMappingMixin:
                 mapped_args = ",".join(
                     self.map_generic_type_argument(arg) for arg in generic_args
                 )
-                return f"{mapped_base_name}<{mapped_args}>{suffix}"
+                instance = f"{mapped_base_name}<{mapped_args}>"
+                declared = self.declared_struct_instance(base, instance)
+                return f"{declared or instance}{suffix}"
 
         sampled_resource_type = self.map_sampled_texture_type(base)
         if sampled_resource_type:
@@ -165,6 +170,19 @@ class MetalTypeMappingMixin:
             return f"{mapped}{suffix}"
         mapped = self.map_scoped_type_name(base)
         return f"{mapped}{suffix}"
+
+    def declared_struct_instance(self, *spellings):
+        """The declared struct that a class template instance is, or ``None``.
+
+        The preprocessor declares the specialization ``Tile<float2, 2>`` as ``Tile_float2_2``. A generic definition
+        that still spells the template must name that struct: a target writes its own specialization under the same
+        name, and the output would define it twice.
+        """
+        for spelling in spellings:
+            name = generic_struct_specialization_name(spelling)
+            if name in self.struct_name_map:
+                return self.struct_name_map[name]
+        return None
 
     def canonical_concrete_struct_alias_target(self, metal_type):
         candidate = str(metal_type or "").strip()
@@ -291,7 +309,8 @@ class MetalTypeMappingMixin:
             mapped_args = ",".join(
                 self.map_generic_type_argument(arg) for arg in generic_args
             )
-            return f"{mapped_base_name}<{mapped_args}>"
+            instance = f"{mapped_base_name}<{mapped_args}>"
+            return self.declared_struct_instance(argument, instance) or instance
         return argument
 
     def format_type_alias_declaration(self, alias):

@@ -181,7 +181,7 @@ def test_quad_lane_chosen_at_run_time_shuffles_within_the_quad(tmp_path):
     _naga(code, tmp_path)
 
 
-def test_lane_index_in_a_helper_function_is_refused(tmp_path):
+def test_lane_index_in_a_helper_function_reads_the_entry_input(tmp_path):
     source = """
 shader Helper {
     compute {
@@ -194,8 +194,10 @@ shader Helper {
     }
 }
 """
-    with pytest.raises(WGSLRefusal, match=r"WaveGetLaneIndex\(\)"):
-        _translate(tmp_path, source)
+    code = _translate(tmp_path, source)
+    assert re.search(r"fn lane\(\w+: u32\) -> u32", code)
+    assert "@builtin(subgroup_invocation_id)" in code
+    _naga(code, tmp_path)
 
 
 @pytest.mark.parametrize(
