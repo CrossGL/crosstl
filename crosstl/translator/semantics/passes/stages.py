@@ -37,6 +37,7 @@ from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_structures import flatten_nested_stage_structures
+from ..ray_query_transforms import lower_ray_query_transforms
 from ..returned_output_structures import return_output_structures
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
@@ -85,4 +86,5 @@ def run(program, report, entry_point=None) -> None:
     declare_task_payload_storage(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
+    lower_ray_query_transforms(program, report.target)
     declare_interface_block_instances(program, report.target)

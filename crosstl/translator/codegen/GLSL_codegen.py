@@ -65,7 +65,6 @@ from ..validation import expression_debug_name
 from ..vulkan_memory_scope import declares_vulkan_memory_model
 from .array_utils import (
     collect_literal_int_constants,
-    collect_struct_member_types,
     evaluate_literal_int_expression,
     fold_array_type_counts,
     format_c_style_array_declaration,
@@ -146,6 +145,7 @@ from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs
 from .glsl_ray_queries import (
     glsl_ray_desc_declaration,
     glsl_ray_query_constant_expression,
+    glsl_struct_member_types,
 )
 from .glsl_refusals import input_attachment_refusal_reason
 from .glsl_software_subgroup_names import source_owned_name_node_ids
@@ -3220,7 +3220,7 @@ class GLSLCodeGen(
             node.name: node for node in structs if self.is_struct_declaration_node(node)
         }
         self.prepare_opengl_descriptor_set_plan()
-        self.struct_member_types = collect_struct_member_types(
+        self.struct_member_types = glsl_struct_member_types(
             structs, self.type_name_string
         )
         self.remove_glsl_static_struct_member_types(structs)
@@ -10347,6 +10347,9 @@ class GLSLCodeGen(
             return infer_match_expression_result_type(self, expr)
         if isinstance(expr, WaveOpNode):
             return self.glsl_wave_result_type(expr.operation, expr.arguments)
+        ray_query_type = self.glsl_ray_query_result_type(expr)
+        if ray_query_type is not None:
+            return ray_query_type
         if isinstance(expr, FunctionCallNode):
             func_expr = getattr(expr, "function", None) or getattr(expr, "name", None)
             func_name = getattr(func_expr, "name", func_expr)

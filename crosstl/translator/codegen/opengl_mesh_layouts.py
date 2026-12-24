@@ -151,7 +151,7 @@ class OpenGLMeshLayoutMixin:
         used_cbuffer_bindings = {}
         for node in cbuffers:
             explicit_binding = self.explicit_resource_binding_index(node)
-            if explicit_binding is None:
+            if explicit_binding is None or self.is_hlsl_tbuffer_block(node):
                 continue
             if self.should_remap_stage_entry_cbuffer_binding_conflict(
                 used_cbuffer_bindings,
@@ -174,6 +174,16 @@ class OpenGLMeshLayoutMixin:
                     used_cbuffer_bindings,
                     explicit_binding,
                     node.name,
+                ) or (
+                    # Its register numbers are those of textures, so they may coincide with a cbuffer's.
+                    self.is_hlsl_tbuffer_block(node)
+                    and self.resource_binding_range_conflicts(
+                        used_cbuffer_bindings,
+                        "uniform buffer binding",
+                        explicit_binding,
+                        1,
+                        node.name,
+                    )
                 ):
                     resource_binding = self.next_available_resource_binding_from(
                         used_cbuffer_bindings,
