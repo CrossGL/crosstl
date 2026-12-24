@@ -84,6 +84,7 @@ from .rust_gpu_workgroup_size import WORKGROUP_SIZE_KIND, RustWorkgroupSizeMixin
 from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
+from .rust_matrix_arithmetic import RustMatrixArithmeticMixin
 from .rust_memory_atomics import rust_memory_atomic_result_type
 from .rust_narrow_integers import RUST_EXACT_WIDTH_INTEGER_TYPES
 from .rust_operators import RustOperatorMixin
@@ -137,6 +138,7 @@ class RustCodeGen(
     RustMatchMixin,
     RustReturnValueMixin,
     RustOperatorMixin,
+    RustMatrixArithmeticMixin,
     RustExpressionMixin,
     RustResourceCallMixin,
     RustCallableMixin,

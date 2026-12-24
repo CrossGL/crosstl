@@ -1737,7 +1737,11 @@ class SlangToCrossGLConverter(
                     self.register_sampleable_resource(stmt.left)
                     self.register_storage_image_resource(stmt.left)
                     self.register_identifier_declaration(stmt.left)
-                code += self.generate_assignment(stmt, is_main) + ";\n"
+                matrix_write = self.matrix_component_statement(stmt, indent, is_main)
+                if matrix_write is not None:
+                    code += matrix_write
+                else:
+                    code += self.generate_assignment(stmt, is_main) + ";\n"
             elif isinstance(stmt, (FunctionCallNode, MethodCallNode, CallNode)):
                 code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, BinaryOpNode):

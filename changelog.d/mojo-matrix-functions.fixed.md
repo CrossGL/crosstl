@@ -1,0 +1,1 @@
+Mojo output computes `inverse` of a matrix; it returned its argument unchanged. `determinant`, `outerProduct`, `matrixCompMult`, products, sums and transposes of non-square matrices, products of a vector and a matrix, matrix operations with a scalar, matrix comparisons and constructors from a smaller matrix now work too.

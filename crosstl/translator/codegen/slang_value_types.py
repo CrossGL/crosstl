@@ -358,11 +358,17 @@ class SlangValueTypesMixin:
         size = matrix_info["rows"]
         component_type = matrix_info["component_type"]
         vector_type = f"{component_type}{size}"
+        identity = ", ".join(
+            "1.0" if row == column else "0.0"
+            for row in range(size)
+            for column in range(size)
+        )
         helper = (
             f"{matrix_type} {helper_name}({matrix_type} m)\n"
             "{\n"
             f"    {matrix_type} a = m;\n"
-            f"    {matrix_type} inv = {matrix_type}(1.0);\n"
+            # Slang's one-scalar constructor sets every element, not the diagonal.
+            f"    {matrix_type} inv = {matrix_type}({identity});\n"
             f"    for (int i = 0; i < {size}; i++)\n"
             "    {\n"
             "        int pivotRow = i;\n"
