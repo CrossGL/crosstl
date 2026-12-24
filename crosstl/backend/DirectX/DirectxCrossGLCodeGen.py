@@ -5,6 +5,7 @@ from crosstl.translator.codegen.hlsl_buffer_layout import (
     BUFFER_LAYOUT_ATTRIBUTE,
     HLSL_CBUFFER_LAYOUT,
 )
+from crosstl.translator.default_arguments import lower_default_arguments
 from crosstl.translator.lexer import KEYWORDS as CROSSGL_KEYWORDS
 from crosstl.translator.refusals import DirectXSourceRefusal
 
@@ -33,8 +34,10 @@ from .DirectxAst import *
 from .DirectxLexer import *
 from .DirectxParser import *
 from .function_templates import (
+    add_default_argument_overloads,
     specialization_identifier_renames,
     template_call_result_raw_type,
+    template_value_names,
 )
 from .hlsl_matrix_import import HLSLMatrixImportMixin, hlsl_matrix_type_map
 from .implicit_vector_truncation import HLSLImplicitVectorTruncationMixin
@@ -664,7 +667,10 @@ class HLSLToCrossGLConverter(
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
+        add_default_argument_overloads(ast)
         resolve_namespaces(ast, self.refuse_import)
+        # Calls of namespaced functions name their function only now.
+        lower_default_arguments(ast)
         structs = [
             struct
             for struct in getattr(ast, "structs", []) or []
@@ -726,6 +732,7 @@ class HLSLToCrossGLConverter(
             for param in getattr(node, "template_parameters", None) or []
             if getattr(param, "is_type", False) and getattr(param, "name", None)
         )
+        self.program_template_value_names = template_value_names(ast)
         self.integer_compound_helpers = {}
         self.integer_helper_reserved_names = set()
         self.reset_matrix_import_state()
