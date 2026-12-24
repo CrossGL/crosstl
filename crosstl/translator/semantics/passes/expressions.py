@@ -21,6 +21,7 @@ from ..scalar_brace_values import zero_empty_scalar_initializers
 from ..scalar_swizzles import expand_scalar_swizzles
 from ..subpass_inputs import lower_subpass_inputs
 from ..texture_swizzles import canonicalize_texture_swizzles
+from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
 
@@ -40,6 +41,7 @@ def run(program, report, entry_point=None) -> None:
     lower_enum_values(program, report.target)
     split_union_word_views(program, report.target)
     lower_device_struct_references(program, report.target)
+    place_threadgroup_memory(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
