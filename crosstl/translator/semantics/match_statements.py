@@ -153,11 +153,14 @@ class _Variant:
     def __init__(self, enum, index, node):
         self.enum, self.index, self.name = enum, index, node.name
         self.fields = []
+        self.strings = set()
         for position, item in enumerate(
             getattr(node, "fields", None) or getattr(node, "data", None) or []
         ):
             named = isinstance(item, (tuple, list))
             source, declared = item if named else (str(position), item)
+            if getattr(declared, "name", declared) == "str":
+                self.strings.add(f"{node.name}_{source}")
             self.fields.append(
                 (source, f"{node.name}_{source}", _payload_type(declared))
             )
@@ -547,6 +550,8 @@ class Lowering:
                 f"carries {len(variant.fields)}",
                 node,
             )
+        if variant.strings:
+            self.refuse(f"'{enum.name}::{variant.name}', which carries a string", node)
         bound = {}
         if getattr(expected, "name", None) == enum.name:
             bound = dict(zip(enum.parameters, expected.generic_args or []))

@@ -13,6 +13,8 @@ import copy
 import re
 
 from .. import ast as A
+from ..explicit_specializations import explicit_specializations
+from .hub_types import iter_functions
 from .match_statements import Lowering, bind_type, spelling
 
 __all__ = ["ConcreteLowering"]
@@ -65,6 +67,14 @@ def _replace_types(node, rewrite, seen):
     return node
 
 
+def _same_types(spellings, types):
+    """Whether the arguments of an ``@explicit_specialization`` are the types of a call."""
+    return len(spellings) == len(types) and all(
+        repr(_parsed_type(str(text))) == repr(_parsed_type(spelling(item)))
+        for text, item in zip(spellings, types)
+    )
+
+
 def _callee_name(declared):
     """The name that constructs a value of the type ``declared``."""
     if isinstance(declared, A.VectorType):
@@ -80,6 +90,7 @@ class ConcreteLowering(Lowering):
         self.copies = {}
         self.pending = []
         self.kept = set()
+        self.specialized = explicit_specializations(iter_functions(self.program))
 
     def run_program(self):
         functions = self.program.functions
@@ -105,17 +116,40 @@ class ConcreteLowering(Lowering):
         if isinstance(result, A.FunctionCallNode) and result is expr:
             name = str(getattr(result.function, "name", ""))
             base, given = _arguments(name)
-            function = self.callee(base, result.arguments)
-            if function is not None and getattr(function, "generic_params", None):
-                concrete = self.concrete_function(function, given, result.arguments)
+            generic = [
+                item
+                for item in self.functions.get(base, ())
+                if getattr(item, "generic_params", None)
+            ]
+            if generic and (given or not self.has_own_overload(base, result.arguments)):
+                concrete = self.concrete_function(generic, given, result.arguments)
                 if concrete is None:
                     self.kept.add(base)
                 else:
                     result.function = result.name = A.IdentifierNode(concrete)
         return result
 
-    def concrete_function(self, function, given, arguments):
-        """The name of the copy of ``function`` for a call, or ``None``."""
+    def has_own_overload(self, name, arguments):
+        """Whether a function that is not generic takes exactly the types of ``arguments``."""
+        types = [self.type_of(argument) for argument in arguments]
+        return any(
+            len(function.parameters or []) == len(types)
+            and all(
+                given is not None and spelling(parameter.param_type) == spelling(given)
+                for parameter, given in zip(function.parameters, types)
+            )
+            for function in self.functions.get(name, ())
+            if not getattr(function, "generic_params", None)
+        )
+
+    def concrete_function(self, functions, given, arguments):
+        """The name of the copy of the one of ``functions`` that a call takes, or ``None``."""
+        functions = [
+            item for item in functions if len(item.parameters or []) == len(arguments)
+        ]
+        if len(functions) != 1:
+            return None
+        function = functions[0]
         names = [item.name for item in function.generic_params]
         bound = dict(zip(names, given))
         for parameter, argument in zip(function.parameters, arguments):
@@ -123,6 +157,9 @@ class ConcreteLowering(Lowering):
         types = [bound.get(name) for name in names]
         if any(item is None or self.is_open(item) for item in types):
             return None
+        for special, primary, arguments in self.specialized:
+            if primary == function.name and _same_types(arguments, types):
+                return special.name
         key = (id(function), tuple(map(spelling, types)))
         if key not in self.copies:
             if len(self.copies) >= _MAX_COPIES:

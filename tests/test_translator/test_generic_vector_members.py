@@ -100,9 +100,15 @@ def test_slang_declares_an_enum_only_a_specialized_function_returns(tmp_path):
     code = _translate(tmp_path, ENUM, "slang", "out.slang", [SLANGC])
     declared = code.index("struct Result_float_int")
     assert declared < code.index("Result_float_int wrap_float(float a)")
-    assert "Result_float_int Result_float_int_Ok_make(float " in code
+    assert "return Result_float_int(Result_Ok, a, 0);" in code
 
 
 def test_slang_refuses_a_string_payload(tmp_path):
-    with pytest.raises(ValueError, match="'str' .*no Slang spelling"):
-        _translate(tmp_path, STRING_PAYLOAD, "slang")
+    # A shader has no strings: the variant can be declared, but not constructed.
+    code = _translate(tmp_path, STRING_PAYLOAD, "slang", "out.slang", [SLANGC])
+    assert "str " not in code
+    constructed = STRING_PAYLOAD.replace(
+        "= ShaderError::InvalidState;", '= ShaderError::TextureError("missing");'
+    )
+    with pytest.raises(ValueError, match="carries a string"):
+        _translate(tmp_path, constructed, "slang")
