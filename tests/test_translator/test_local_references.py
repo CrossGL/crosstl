@@ -63,6 +63,11 @@ CASES = {
         [3, 3],
     ),
     "deduced type": ("thread auto& r = a[j]; r += 1; dst[0] = a[1];", [3]),
+    "deduced type of a vector": (
+        "uint2 pair = uint2(j, 2); thread auto& p = pair; p[1] += 1; Item s; s.counts[1] = 4;"
+        " thread auto& n = s.counts; dst[0] = a[p[0]] + float(p[1]); dst[1] = float(n[j]);",
+        [5, 4],
+    ),
     "in a loop": (
         "for (uint k = 0; k < 4; ++k) { thread float& r = a[k]; r += float(k); } dst[0] = a[3];",
         [7],
@@ -151,7 +156,8 @@ __global__ void run(float* data, Item* items, int k) {
   moved += 5.0f;
   Item& item = items[0];
   item.weight = moved * 2;
-  item.count++;
+  Item&& cast = static_cast<Item&&>(item);
+  cast.count++;
   float local[3] = {1, 2, 3};
   auto& element = local[1];
   element = item.weight;

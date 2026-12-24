@@ -19,7 +19,7 @@ from ..CudaAst import (
 )
 from ..group_parameters import tile_in_block
 from ..local_memory_spaces import crossgl_zero_value
-from ..local_reference_import import local_variable_type
+from ..local_reference_import import local_variable_type, referenced_object
 from ..parameter_defaults import merge_declared_defaults
 from ..reference_parameters import ReferenceParameters
 from ..union_layout_import import anonymous_union_members
@@ -289,14 +289,15 @@ class CudaImportDeclarationMixin:
                 self.emit(f"var {output_name}: {var_type} = {value};")
                 return
 
-            value = self.format_variable_initializer_value(node.value)
+            bound = referenced_object(node.vtype, self.resolve_type_alias, node.value)
+            value = self.format_variable_initializer_value(bound)
             self.register_warp_mask_value(node.name, output_name, value)
             if self.is_namespace_scope_constant(node):
                 self.namespace_constant_names.add(node.name)
                 self.emit(f"const {var_type} {output_name} = {value};")
                 return
             var_type = local_variable_type(
-                node.vtype, self.resolve_type_alias, var_type, node.value
+                node.vtype, self.resolve_type_alias, var_type, bound
             )
             self.emit(f"var {output_name}: {var_type} = {value};")
         else:
