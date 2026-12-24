@@ -23,6 +23,17 @@ MOJO_GENERIC_ADDRESS_SPACES = frozenset(
 )
 
 
+def pointee_type_text(type_name):
+    """The pointee, with its address space, of a pointer spelled ``T*`` or ``ptr<T>``, as the importers of C dialects
+    write it; ``None`` for any other type."""
+    text = str(type_name or "").strip()
+    if text.endswith("*"):
+        return text[:-1].strip()
+    if text.startswith("ptr<") and text.endswith(">"):
+        return text[len("ptr<") : -1].strip()
+    return None
+
+
 def split_pointee_address_space(pointee):
     """``("threadgroup", "float")`` for the pointee ``threadgroup float``, ``(None, pointee)`` without one."""
     words = str(pointee).split(None, 1)

@@ -242,6 +242,7 @@ class CudaCodeGen(
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
@@ -419,6 +420,7 @@ class CudaCodeGen(
         )
         self.reject_unsupported_generic_functions(ast_node)
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
         self.folded_constants = {}
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).

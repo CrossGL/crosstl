@@ -17,7 +17,7 @@ from __future__ import annotations
 from .. import ast as A
 from .hub_types import iter_functions
 
-__all__ = ["CXX_SCOPED_TARGETS", "separate_initializer_scopes"]
+__all__ = ["CXX_SCOPED_TARGETS", "ScopedRenamer", "separate_initializer_scopes"]
 
 CXX_SCOPED_TARGETS = frozenset(
     {
@@ -100,7 +100,7 @@ def _hazard(node) -> bool:
 def _has_hazard(roots) -> bool:
     """Whether any declaration under ``roots`` is a hazard.
 
-    The walk reaches every declaration :class:`_Renamer` visits, so without a hazard the renamer would change
+    The walk reaches every declaration :class:`ScopedRenamer` visits, so without a hazard the renamer would change
     nothing, and the pass can skip its two walks over the whole program and its recursive walk of every body.
     """
     stack = list(roots)
@@ -119,9 +119,13 @@ def _has_hazard(roots) -> bool:
     return False
 
 
-class _Renamer:
-    def __init__(self, taken):
+class ScopedRenamer:
+    """Renames the declarations that ``is_renamed`` picks, with every later use in their scopes, to names not in
+    ``taken``."""
+
+    def __init__(self, taken, is_renamed):
         self.taken = taken
+        self.is_renamed = is_renamed
         self.count = 0
 
     def fresh(self, name):
@@ -143,10 +147,10 @@ class _Renamer:
 
     def declaration(self, node, renames):
         """``node`` declares a name in the scope ``renames`` describes, which it updates."""
-        hazard = _hazard(node)
+        renamed = self.is_renamed(node)
         self.visit(node.initial_value, renames)
         self.visit(getattr(node, "var_type", None), renames)
-        if hazard:
+        if renamed:
             renames[node.name] = node.name = self.fresh(node.name)
             self.count += 1
         else:
@@ -206,7 +210,7 @@ def separate_initializer_scopes(program, source, target) -> int:
             bodies.append(body)
     if not _has_hazard(bodies):
         return 0
-    renamer = _Renamer(_names(program) | _declared(program))
+    renamer = ScopedRenamer(_names(program) | _declared(program), _hazard)
     for statements in bodies:
         renamer.statements(statements, {})
     return renamer.count
