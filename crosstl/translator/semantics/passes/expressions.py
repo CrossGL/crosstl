@@ -12,6 +12,7 @@ from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
+from ..generic_deduction import write_generic_arguments
 from ..glsl_implicit_conversions import write_glsl_conversions
 from ..hlsl_call_forms import rewrite_hlsl_call_forms
 from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
@@ -45,6 +46,7 @@ def run(program, report, entry_point=None) -> None:
     lower_numeric_traits(program, report.target)
     zero_empty_scalar_initializers(program, report.target)
     lower_match_statements(program, report.target)
+    write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)

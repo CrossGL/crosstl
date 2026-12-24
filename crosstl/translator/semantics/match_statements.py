@@ -27,6 +27,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .declared_types import _nodes
 from .hub_types import (
     HubType,
     TypeScope,
@@ -52,6 +53,8 @@ TARGETS = NATIVE_MATCHES | {"opencl", "wgsl", "slang", "vulkan", "spirv"}
 GENERIC_TARGETS = frozenset({"wgsl"})
 # The targets whose generator does not find every structure that a generic function or a buffer names.
 CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "opencl", "rust"})
+# The targets that take no array size computed from the value parameters of a generic function.
+NUMBER_EXTENT_TARGETS = CONCRETE_STRUCTURE_TARGETS | {"vulkan", "spirv"}
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -131,7 +134,9 @@ def bind_type(parameter, argument, names, found):
 
 
 def spelling(node):
-    """The CrossGL spelling of the type ``node``."""
+    """The CrossGL spelling of the type ``node``, or of a number in place of one."""
+    if isinstance(node, A.LiteralNode):
+        return str(node.value).lower()
     if isinstance(node, A.VectorType):
         return f"vec{node.size}<{spelling(node.element_type)}>"
     if isinstance(node, A.ArrayType):
@@ -1014,6 +1019,15 @@ def lower_match_statements(program, target) -> None:
         for structs in declared
         for node in structs
     )
+    generic = generic or (
+        target == "opencl"
+        and any(
+            getattr(item, "generic_params", None) for item in iter_functions(program)
+        )
+    )
+    generic = generic or (
+        target in NUMBER_EXTENT_TARGETS and _sizes_generic_arrays(program, target)
+    )
     if not enums and not generic and target in NATIVE_MATCHES:
         return
     if not (enums or generic) and not any(
@@ -1031,6 +1045,27 @@ def lower_match_statements(program, target) -> None:
         *(constant for enum in enums.values() for constant in enum.constants()),
         *(program.constants or []),
     ]
+
+
+def _sizes_generic_arrays(program, target):
+    """Whether a generic function sizes an array by its parameters in a form ``target`` does not take.
+
+    Each target in :data:`NUMBER_EXTENT_TARGETS` refuses ``float s[n + 1]``, and Rust ``float s[n]`` too.
+    """
+    for function in iter_functions(program):
+        names = {item.name for item in getattr(function, "generic_params", None) or []}
+        if names and any(
+            isinstance(node, A.ArrayType)
+            and isinstance(node.size, A.ExpressionNode)
+            and (target == "rust" or not isinstance(node.size, A.IdentifierNode))
+            and any(
+                isinstance(item, A.IdentifierNode) and item.name in names
+                for item in _nodes(node.size)
+            )
+            for node in _nodes(function)
+        ):
+            return True
+    return False
 
 
 def _declare_builtin_option(program, target):

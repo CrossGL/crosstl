@@ -22,6 +22,7 @@ from ..CUDA.function_templates import (
     template_parameters,
 )
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
+from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
@@ -610,6 +611,7 @@ class HipToCrossGLConverter(
         self.block_votes = BlockVoteLibrary(())
         # Inside a __global__ kernel or a __device__ function, where host runtime calls are refused.
         self.in_device_code = False
+        self.host_functions = {}
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []
         self.unique_ptr_scopes = [set()]
@@ -666,6 +668,7 @@ class HipToCrossGLConverter(
         self.output = []
         self.indent_level = 0
         drop_unreferenced_functions(ast_node)
+        self.host_functions = host_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
@@ -1395,6 +1398,8 @@ class HipToCrossGLConverter(
                 self.convert_hip_type_to_crossgl,
                 f"{return_type} {param_str}",
             )
+            if id(node) in self.host_functions:
+                self.emit(HOST_FUNCTION_ATTRIBUTE)
             self.emit(f"{prefix}{return_type} {function_name}({param_str}) {{")
 
             self.indent_level += 1

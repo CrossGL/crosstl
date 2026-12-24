@@ -13,6 +13,7 @@ from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..external_functions import resolve_external_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
@@ -35,6 +36,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    drop_host_functions(program, report.target)
     hoist_local_structs(program, report.target)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)

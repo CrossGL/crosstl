@@ -158,6 +158,16 @@ def _binary(operator, left, right):
     return operations[operator]()
 
 
+_COMPARISONS = {
+    "<": lambda left, right: left < right,
+    ">": lambda left, right: left > right,
+    "<=": lambda left, right: left <= right,
+    ">=": lambda left, right: left >= right,
+    "==": lambda left, right: left == right,
+    "!=": lambda left, right: left != right,
+}
+
+
 class _ConstantTable:
     """Enumerators and integer ``const`` declarations of a program, evaluated on demand."""
 
@@ -265,6 +275,9 @@ class _ConstantTable:
             left = self.evaluate(node.left)
             right = self.evaluate(node.right)
             return _binary(str(node.op), left, right)
+        if isinstance(node, A.TernaryOpNode):
+            chosen = self.condition(node.condition)
+            return self.evaluate(node.true_expr if chosen else node.false_expr)
         if isinstance(node, A.UnaryOpNode) and not getattr(node, "is_postfix", False):
             operand = self.evaluate(node.operand)
             if node.op == "-":
@@ -287,6 +300,24 @@ class _ConstantTable:
                 return convert_to_integer_type(self.evaluate(arguments[0]), callee)
             raise _Unresolved("a function call is not a constant")
         raise _Unresolved(f"{type(node).__name__} is not a constant")
+
+    def condition(self, node):
+        """The truth of the condition of a conditional index, such as ``N - 1 > 0``."""
+        if isinstance(node, A.LiteralNode) and isinstance(node.value, bool):
+            return node.value
+        if isinstance(node, A.BinaryOpNode):
+            operator = str(node.op)
+            if operator in _COMPARISONS:
+                return _COMPARISONS[operator](
+                    self.evaluate(node.left), self.evaluate(node.right)
+                )
+            if operator == "&&":
+                return self.condition(node.left) and self.condition(node.right)
+            if operator == "||":
+                return self.condition(node.left) or self.condition(node.right)
+        if isinstance(node, A.UnaryOpNode) and node.op == "!":
+            return not self.condition(node.operand)
+        return self.evaluate(node) != 0
 
 
 def _refers_to_names(node):
@@ -350,9 +381,8 @@ def fold_binding_constants(program, target) -> int:
     changed = 0
     declarations = {
         id(node)
-        for node in (getattr(program, "constants", None) or []) + (
-            getattr(program, "global_variables", None) or []
-        )
+        for node in (getattr(program, "constants", None) or [])
+        + (getattr(program, "global_variables", None) or [])
     }
     for node in _walk(program):
         for attribute in getattr(node, "attributes", None) or []:
