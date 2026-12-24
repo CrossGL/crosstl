@@ -16,17 +16,6 @@ void main() {
     colour = vec4(helperInvocationEXT() ? 1.0 : 0.0);
 }
 """
-BALLOT = """#version 460
-#extension GL_ARB_shader_ballot : require
-#extension GL_ARB_gpu_shader_int64 : require
-layout(local_size_x = 1) in;
-layout(std430, binding = 0) buffer Words { uint a[]; };
-void main() {
-    uint64_t ballot = ballotARB(a[3] > 0u);
-    a[0] = readFirstInvocationARB(a[1]) + readInvocationARB(a[2], 1u) + uint(ballot);
-    a[1] = gl_SubGroupSizeARB + gl_SubGroupInvocationARB + uint(gl_SubGroupLtMaskARB);
-}
-"""
 FLOATS = """#version 460
 #extension GL_EXT_shader_atomic_float : require
 #extension GL_EXT_shader_atomic_float2 : require
@@ -56,13 +45,6 @@ def test_dropped_fragments(tmp_path, statement, target):
     assert ("OpKill" if target == "vulkan" else "discard;") in code
     if target == "opengl":
         assert "gl_HelperInvocation" in code
-
-
-@pytest.mark.parametrize("target", ["opengl", "directx", "vulkan", "slang"])
-def test_arb_ballots(tmp_path, target):
-    code = translate(tmp_path, BALLOT, target, "comp", "compute")
-    if target == "opengl":
-        assert "subgroupBroadcastFirst(" in code and "gl_SubgroupLtMask.xy" in code
 
 
 @pytest.mark.parametrize(

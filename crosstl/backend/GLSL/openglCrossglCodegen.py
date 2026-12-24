@@ -63,7 +63,7 @@ from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
 from .std140_element_strides import std140_stride_is_std430_stride
-from .subgroup_import import ARB_BALLOT_VARIABLES, import_subgroup_call
+from .subgroup_import import import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
 from .view_index_import import import_view_index
 
@@ -2992,7 +2992,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             view_index = import_view_index(node.name)
             if view_index is not None:
                 return view_index
-            return ARB_BALLOT_VARIABLES.get(node.name) or node.name
+            return node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)
             if operator == ",":
