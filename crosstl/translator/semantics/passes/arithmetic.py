@@ -7,6 +7,7 @@ intrinsics, and the rules a target meets for the whole program come last.
 from __future__ import annotations
 
 from ..annotate import Annotator
+from ..bfloat16 import legalize_bfloat16
 from ..bit_functions import legalize_bit_functions
 from ..half import legalize_half_floats
 from ..libm_binary64 import lower_binary64_math
@@ -29,6 +30,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
+    legalize_bfloat16(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
