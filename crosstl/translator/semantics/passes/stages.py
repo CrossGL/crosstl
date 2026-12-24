@@ -50,6 +50,7 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
+from ..triangle_corners import read_triangle_corners
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 
@@ -101,6 +102,7 @@ def run(program, report, entry_point=None) -> None:
     raise_glsl_mesh_stages(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
+    read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
