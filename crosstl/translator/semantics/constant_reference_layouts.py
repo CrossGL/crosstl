@@ -29,6 +29,7 @@ from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
 from ..codegen.hlsl_entry_arguments import (
     ENTRY_ARGUMENT_ANNOTATION,
+    SHARED_ENTRY_ARGUMENT_ANNOTATION,
     rename_references,
 )
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
@@ -199,6 +200,13 @@ def hoist_constant_reference_layouts(program, target) -> int:
             other for other in function.parameters if other is not parameter
         ]
     for _key, block, functions in blocks.values():
-        if len(functions) == 1 and id(functions[0]) in compute:
+        if any(id(function) not in compute for function in functions):
+            continue
+        if len(functions) == 1:
             block.add_annotation(ENTRY_ARGUMENT_ANNOTATION, functions[0].name)
+        else:
+            block.add_annotation(
+                SHARED_ENTRY_ARGUMENT_ANNOTATION,
+                tuple(function.name for function in functions),
+            )
     return len(blocks)

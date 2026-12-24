@@ -602,6 +602,8 @@ class WGSLMathCallMixin:
         """Return the result type of a GLSL math built-in call, or None if unknown."""
         if not arguments or self.is_user_function_name(function_name):
             return None
+        if function_name == "select" and len(arguments) == 3:
+            return self.ternary_result_type(*map(self.expression_type, arguments[:2]))
         float_component = self.float_call_component(function_name, arguments)
         if float_component is not None:
             # The int and uint arguments are converted (convert_integer_call_arguments).

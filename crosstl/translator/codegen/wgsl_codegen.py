@@ -400,6 +400,7 @@ class WGSLCodeGen(
         "fract": "fract",
         "inversesqrt": "inverseSqrt",
         "inverseSqrt": "inverseSqrt",
+        "fabs": "abs",
         "lerp": "mix",
         "mix": "mix",
         "rsqrt": "inverseSqrt",
