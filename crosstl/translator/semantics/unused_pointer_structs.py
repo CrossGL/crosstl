@@ -35,7 +35,8 @@ def _holds_pointer(struct):
     return any(
         isinstance(node, A.PointerType)
         for member in struct.members or []
-        for node in _nodes(getattr(member, "member_type", None))
+        if hasattr(member, "member_type")
+        for node in _nodes(member.member_type)
     )
 
 
