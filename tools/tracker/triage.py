@@ -1,6 +1,6 @@
-"""Label a new issue from its form, and handle ``/take`` and ``/drop`` comments.
+"""Label a new issue from its form, and assign an issue to whoever asks for it in a comment.
 
-Both run on text anyone can write. It is only compared with the fixed words below and never run or printed.
+Both run on text anyone can write. It is only compared with fixed words and never run or printed.
 """
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from .claims import asks
 from .model import key_of
 from .organise import UNTRIAGED
 
@@ -69,12 +70,18 @@ def command(body: str | None) -> str:
 
 
 def claim(github: GitHub, number: int, login: str, comment: int, body: str) -> str:
-    """Carry out a ``/take`` or ``/drop`` comment by ``login``; returns what was done."""
+    """Carry out a ``/take`` or ``/drop`` comment by ``login``, or one that asks for the issue in other words.
+
+    Returns what was done.
+    """
     wanted = command(body)
-    if not wanted:
+    if not wanted and not asks(body, number):
         return "nothing"
     item = github.issue(number)
     if item["state"] != "open" or "pull_request" in item:
+        return "nothing"
+    # An epic is worked on through its sub-issues, so only a command assigns it.
+    if not wanted and any(entry["name"] == "epic" for entry in item["labels"]):
         return "nothing"
     holders = [person["login"] for person in item.get("assignees") or ()]
     if wanted == "drop":
@@ -86,14 +93,25 @@ def claim(github: GitHub, number: int, login: str, comment: int, body: str) -> s
     if login in holders:
         return "nothing"
     if holders:
+        held = f"This issue is already assigned to {', '.join(holders)}."
+        # Someone may only be talking to the holder, so they are told this once.
+        if not wanted and any(
+            held in (entry.get("body") or "") for entry in github.comments(number)
+        ):
+            return "nothing"
         github.comment(
             number,
-            f"This issue is already assigned to {', '.join(holders)}. If it has gone quiet, ask here whether they are"
-            " still on it. The [other open issues]"
+            f"{held} If it has gone quiet, ask here whether they are still on it. The [other open issues]"
             f"(https://github.com/{github.repository}/issues?q=is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee)"
             " have nobody yet.",
         )
         return "taken"
     github.assign(number, login)
     github.react(comment, "+1")
+    if not wanted:
+        github.comment(
+            number,
+            f"This issue is now assigned to {login}. If that is not what you meant, or you can no longer work on it,"
+            " comment `/drop` on its own line to give it back.",
+        )
     return "assigned"
