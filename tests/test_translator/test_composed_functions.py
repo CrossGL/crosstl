@@ -82,3 +82,21 @@ def test_a_function_of_the_program_keeps_its_name(tmp_path):
         '[shader("compute")] [numthreads(1, 1, 1)] void main() { outp[0] = divide(outp[1], outp[2]); }\n'
     )
     assert "divide(" in crosstl.translate(str(path), "wgsl")
+
+
+def test_a_whole_vector_vote_is_one_bool_in_slang(tmp_path):
+    source = """#version 450
+#extension GL_KHR_shader_subgroup_vote : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer B { vec4 v; uint o; };
+void main() {
+    bool e = subgroupAllEqual(v);
+    o = subgroupAllEqual(v) ? 1u : 0u;
+    if (subgroupAllEqual(v) && !subgroupAllEqual(v.yx)) { o += e ? 2u : 0u; }
+}
+"""
+    path = tmp_path / "vote.comp"
+    path.write_text(source, encoding="utf-8")
+    slang = crosstl.translate(str(path), backend="slang")
+    assert slang.count("WaveActiveAllEqual(") == 4
+    assert "cgl_WaveActiveAllEqual" not in slang

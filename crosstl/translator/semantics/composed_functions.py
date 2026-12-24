@@ -40,6 +40,8 @@ _NATIVE = {
     "hlsl": _NARROW,
     "slang": _NARROW,
     "opengl": frozenset(_UNPACKS),
+    "metal": frozenset(_UNPACKS),
+    "wgsl": frozenset(_UNPACKS),
 }
 _WITHOUT_CLIP = frozenset({"wgsl", "rust"})
 _WITHOUT_INDEX_MARK = frozenset({"wgsl"})

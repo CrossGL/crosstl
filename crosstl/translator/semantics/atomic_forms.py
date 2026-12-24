@@ -129,9 +129,17 @@ class _AtomicWalker(ScopedWalker):
         if arguments and self.is_byte_address_buffer(arguments[0]):
             # ``atomicOp(buffer, address, value)`` is the byte-address form, which returns the previous value.
             return None
-        if name in _RETURNING_OUT_ORIGINAL and len(arguments) == 3:
+        if (
+            name in _RETURNING_OUT_ORIGINAL
+            and len(arguments) == 3
+            and _can_be_assigned(arguments[2])
+        ):
             return A.AssignmentNode(arguments[2], call(name, arguments[:2]))
-        if name in _COMPARE_EXCHANGES and len(arguments) == 4:
+        if (
+            name in _COMPARE_EXCHANGES
+            and len(arguments) == 4
+            and _can_be_assigned(arguments[3])
+        ):
             return A.AssignmentNode(arguments[3], call(_COMPARE_SWAP, arguments[:3]))
         if name in _COMPARE_STORES and len(arguments) == 3:
             return call(_COMPARE_SWAP, arguments)
@@ -144,6 +152,13 @@ class _AtomicWalker(ScopedWalker):
             and not declared.generic_args
             and declared.name in BYTE_ADDRESS_BUFFER_KINDS
         )
+
+
+def _can_be_assigned(expression):
+    return isinstance(
+        expression,
+        (A.IdentifierNode, A.MemberAccessNode, A.ArrayAccessNode, A.SwizzleNode),
+    )
 
 
 def _rename(node, name):

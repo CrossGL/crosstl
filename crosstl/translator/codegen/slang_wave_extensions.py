@@ -30,14 +30,18 @@ from __future__ import annotations
 
 import re
 
+from ..ast import BinaryOpNode, UnaryOpNode, WaveOpNode
 from ..wave_operations import cluster_size_value
 from .array_utils import evaluate_literal_int_expression
+from .ast_walk import walk_ast_values
 
 __all__ = [
     "SLANG_EXTENDED_WAVE_OPERATIONS",
     "generate_slang_extended_wave_operation",
+    "mark_whole_value_votes",
 ]
 
+_WHOLE_VALUE = "cgl_slang_whole_value"
 # CrossGL operation -> (Slang function, operand count, result): "bool", "uint" or "value" (the operand's type).
 _DIRECT = {
     "QuadAll": ("QuadAll", 1, "bool"),
@@ -204,6 +208,22 @@ def _multi_prefix_count_bits(codegen, arguments):
     return f"{conversion}({call})"
 
 
+def mark_whole_value_votes(program):
+    """Mark each ``WaveActiveAllEqual`` that a condition or a logical operator reads as one ``bool``.
+
+    GLSL and SPIR-V compare the whole vector, as Slang does; HLSL compares each component.
+    """
+    for node in walk_ast_values(program):
+        readers = [getattr(node, "condition", None)]
+        if isinstance(node, BinaryOpNode) and node.operator in ("&&", "||"):
+            readers = [node.left, node.right]
+        elif isinstance(node, UnaryOpNode) and node.operator == "!":
+            readers = [node.operand]
+        for reader in readers:
+            if isinstance(reader, WaveOpNode):
+                reader.annotations[_WHOLE_VALUE] = True
+
+
 def _all_equal_helper(codegen, value_type):
     name = codegen.helper_function_name(f"cgl_WaveActiveAllEqual_{value_type}")
     lanes = ", ".join(
@@ -278,8 +298,13 @@ def generate_slang_extended_wave_operation(codegen, node):
             operands.append(f"{size}u")
         call = result_form.format(call=f"{function}({', '.join(operands)})")
         result_type = value_type if result == "value" else result
-        if operation == "WaveActiveAllEqual" and value_type[-1:] in "234":
-            # HLSL compares each component, and Slang's function the whole vector.
+        if (
+            operation == "WaveActiveAllEqual"
+            and value_type[-1:] in "234"
+            and codegen.slang_wave_expected_target_type() != "bool"
+            and not node.annotations.get(_WHOLE_VALUE)
+        ):
+            # HLSL compares each component. Slang's function compares the whole vector, as GLSL's and SPIR-V's do.
             result_type = f"bool{value_type[-1]}"
             call = f"{_all_equal_helper(codegen, value_type)}({rendered})"
     conversion = codegen.slang_wave_result_conversion(result_type)
