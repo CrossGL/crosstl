@@ -218,14 +218,16 @@ def test_opengl_reads_cuda_buffers_in_words(tmp_path):
     assert "vec2<f32>" not in code
 
 
-def test_hlsl_keeps_structured_elements_and_reads_others_in_words(tmp_path):
+def test_hlsl_declares_the_padding_of_structured_elements(tmp_path):
     code = _flat(_translate(tmp_path, STRUCTS, "directx"))
     assert "StructuredBuffer<P> p : register(t0);" in code
-    assert "RWStructuredBuffer<uint> r : register(u1);" in code
-    assert "StructuredBuffer<uint> q : register(t2);" in code
+    assert "RWStructuredBuffer<R_layout> r : register(u1);" in code
+    assert "StructuredBuffer<Q_layout> q : register(t2);" in code
     assert "RWStructuredBuffer<float4> f : register(u3);" in code
     # R.b is at word 4 of six; Q.b.x at word 2 of four.
-    assert "asfloat(q[((uint(i) * 4u) + 2u)])" in code
+    assert "struct R_layout { float3 a; uint padding0; float2 b; };" in code
+    assert "struct Q_layout { float a; uint padding0; float2 b; };" in code
+    assert "q[i].b.x" in code
 
 
 @pytest.mark.parametrize("source", [FLOAT3, STRUCTS, SHARED])
