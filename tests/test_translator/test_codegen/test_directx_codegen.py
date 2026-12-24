@@ -9279,6 +9279,57 @@ def test_hlsl_compute_annotated_threads_per_grid_parameter_kept_with_same_name(
     )
 
 
+def test_hlsl_compute_builtin_scan_dedupes_nested_call_aliases():
+    class CountingIdentifier(IdentifierNode):
+        def __init__(self, target):
+            super().__init__(target)
+            self.reads = 0
+
+        @property
+        def name(self):
+            self.reads += 1
+            return self._target_name
+
+        @name.setter
+        def name(self, value):
+            self._target_name = value
+
+    leaf = CountingIdentifier("threads_per_grid")
+    expr = leaf
+    for _ in range(16):
+        expr = FunctionCallNode("f", [expr])
+
+    used = HLSLCodeGen().used_hlsl_compute_builtin_names([expr], set())
+
+    assert used == {"threads_per_grid"}
+    assert leaf.reads == 1
+
+
+def test_hlsl_compute_codegen_tolerates_bind_parent_links(tmp_path):
+    shader = """
+    shader ParentLinks {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                output[0] = 2u;
+            }
+        }
+    }
+    """
+    ast = parse_code(tokenize_code(shader))
+    ast.bind_parent_links()
+
+    generated_code = generate_code(ast)
+
+    assert "output[0] = 2u;" in generated_code
+    assert "CrossGLDispatchInfo" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
 def test_hlsl_stage_entry_buffer_pointer_params_promote_to_resources():
     shader = """
     shader MatMulPointerParameters {

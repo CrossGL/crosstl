@@ -3,6 +3,7 @@
 import re
 
 from ..ast import (
+    AST_CHILD_FIELD_EXCLUSIONS,
     ArrayAccessNode,
     AttributeNode,
     BinaryOpNode,
@@ -1316,116 +1317,183 @@ class DirectXEntryFunctionMixin:
                     stack.extend((item.field_patterns or {}).values())
             return names
 
-        def visit(node, scope):
+        BIND = 0
+        SCOPE_COPY = 1
+        stack = [(body, set(bound_names))]
+        while stack:
+            entry = stack.pop()
+            if len(entry) == 3:
+                action, target, scope = entry
+                if action == BIND:
+                    if isinstance(target, str) and target:
+                        scope.add(target)
+                elif action == SCOPE_COPY:
+                    stack.append((target, set(scope)))
+                continue
+
+            node, scope = entry
             if node is None or isinstance(node, (str, int, float, bool)):
-                return
+                continue
             if isinstance(node, (list, tuple)):
-                for item in node:
-                    visit(item, scope)
-                return
+                for item in reversed(node):
+                    stack.append((item, scope))
+                continue
             if isinstance(node, dict):
-                for item in node.values():
-                    visit(item, scope)
-                return
+                for item in reversed(tuple(node.values())):
+                    stack.append((item, scope))
+                continue
             if isinstance(node, BlockNode):
-                visit(node.statements, set(scope))
-                return
+                stack.append((node.statements, set(scope)))
+                continue
             if isinstance(node, VariableNode):
                 # ArrayNode subclasses VariableNode; evaluate initializer before binding.
-                visit(getattr(node, "initial_value", None), scope)
-                if isinstance(node.name, str) and node.name:
-                    scope.add(node.name)
-                return
+                stack.append((BIND, node.name, scope))
+                stack.append((getattr(node, "initial_value", None), scope))
+                continue
             if isinstance(node, ForNode):
                 loop_scope = set(scope)
-                visit(node.init, loop_scope)
-                visit(node.condition, loop_scope)
-                visit(node.update, loop_scope)
-                visit(node.body, set(loop_scope))
-                return
+                stack.append((SCOPE_COPY, node.body, loop_scope))
+                stack.append((node.update, loop_scope))
+                stack.append((node.condition, loop_scope))
+                stack.append((node.init, loop_scope))
+                continue
             if isinstance(node, ForInNode):
-                visit(node.iterable, scope)
                 loop_scope = set(scope)
                 if isinstance(node.pattern, str) and node.pattern:
                     loop_scope.add(node.pattern)
-                visit(node.body, loop_scope)
-                return
+                stack.append((node.body, loop_scope))
+                stack.append((node.iterable, scope))
+                continue
             if isinstance(node, IfNode):
-                visit(
-                    getattr(node, "condition", getattr(node, "if_condition", None)),
-                    scope,
+                stack.append(
+                    (
+                        SCOPE_COPY,
+                        getattr(node, "else_branch", getattr(node, "else_body", None)),
+                        scope,
+                    )
                 )
-                visit(
-                    getattr(node, "then_branch", getattr(node, "if_body", None)),
-                    set(scope),
+                else_ifs = list(
+                    zip(
+                        getattr(node, "else_if_conditions", []) or [],
+                        getattr(node, "else_if_bodies", []) or [],
+                    )
                 )
-                for else_if_condition, else_if_body in zip(
-                    getattr(node, "else_if_conditions", []) or [],
-                    getattr(node, "else_if_bodies", []) or [],
-                ):
-                    visit(else_if_condition, scope)
-                    visit(else_if_body, set(scope))
-                visit(
-                    getattr(node, "else_branch", getattr(node, "else_body", None)),
-                    set(scope),
+                for else_if_condition, else_if_body in reversed(else_ifs):
+                    stack.append((SCOPE_COPY, else_if_body, scope))
+                    stack.append((else_if_condition, scope))
+                stack.append(
+                    (
+                        SCOPE_COPY,
+                        getattr(node, "then_branch", getattr(node, "if_body", None)),
+                        scope,
+                    )
                 )
-                return
+                stack.append(
+                    (
+                        getattr(node, "condition", getattr(node, "if_condition", None)),
+                        scope,
+                    )
+                )
+                continue
             if isinstance(node, WhileNode):
-                visit(node.condition, scope)
-                visit(node.body, set(scope))
-                return
+                stack.append((SCOPE_COPY, node.body, scope))
+                stack.append((node.condition, scope))
+                continue
             if isinstance(node, DoWhileNode):
-                visit(node.body, set(scope))
-                visit(node.condition, scope)
-                return
+                stack.append((node.condition, scope))
+                stack.append((SCOPE_COPY, node.body, scope))
+                continue
             if isinstance(node, LoopNode):
-                visit(node.body, set(scope))
-                return
+                stack.append((SCOPE_COPY, node.body, scope))
+                continue
             if isinstance(node, SwitchNode):
-                visit(node.expression, scope)
-                for case in node.cases or ():
-                    visit(case, set(scope))
-                visit(node.default_case, set(scope))
-                return
+                stack.append((SCOPE_COPY, node.default_case, scope))
+                for case in reversed(list(node.cases or ())):
+                    stack.append((SCOPE_COPY, case, scope))
+                stack.append((node.expression, scope))
+                continue
             if isinstance(node, CaseNode):
-                visit(node.value, scope)
-                visit(node.statements, set(scope))
-                return
+                stack.append((SCOPE_COPY, node.statements, scope))
+                stack.append((node.value, scope))
+                continue
             if isinstance(node, MatchNode):
-                visit(node.expression, scope)
-                for arm in node.arms or ():
-                    visit(arm, set(scope))
-                return
+                for arm in reversed(list(node.arms or ())):
+                    stack.append((SCOPE_COPY, arm, scope))
+                stack.append((node.expression, scope))
+                continue
             if isinstance(node, MatchArmNode):
                 arm_scope = set(scope)
                 arm_scope.update(pattern_bound_names(node.pattern))
-                visit(node.guard, arm_scope)
-                visit(node.body, arm_scope)
-                return
+                stack.append((node.body, arm_scope))
+                stack.append((node.guard, arm_scope))
+                continue
             if isinstance(node, LambdaNode):
                 lambda_scope = set(scope)
-                for param in node.parameters or ():
-                    visit(getattr(param, "default_value", None), scope)
+                params = list(node.parameters or ())
+                for param in params:
                     param_name = getattr(param, "name", None)
                     if isinstance(param_name, str) and param_name:
                         lambda_scope.add(param_name)
-                visit(node.body, lambda_scope)
-                return
+                stack.append((node.body, lambda_scope))
+                for param in reversed(params):
+                    stack.append((getattr(param, "default_value", None), scope))
+                continue
             if isinstance(node, PatternNode):
-                return
+                continue
             if isinstance(node, IdentifierNode):
                 name = node.name
                 if isinstance(name, str):
                     base_name = name.split(".", 1)[0]
                     if base_name in builtin_names and base_name not in scope:
                         used_names.add(base_name)
-                return
+                continue
             if hasattr(node, "__dict__"):
-                for value in vars(node).values():
-                    visit(value, scope)
+                seen_children = set()
+                children = []
+                for key, value in vars(node).items():
+                    if key in AST_CHILD_FIELD_EXCLUSIONS:
+                        continue
+                    if value is None or isinstance(value, (str, int, float, bool)):
+                        continue
+                    value_id = id(value)
+                    if value_id in seen_children:
+                        continue
+                    seen_children.add(value_id)
+                    children.append(value)
+                for child in reversed(children):
+                    stack.append((child, scope))
 
-        visit(body, set(bound_names))
         return used_names
+
+    def bind_hlsl_compute_builtin_parameters(
+        self, func, execution_config, param_names, params_str
+    ):
+        for (
+            builtin_name,
+            name,
+            param_type,
+            semantic,
+            alias,
+        ) in self.required_hlsl_compute_builtin_parameters(func, execution_config):
+            if alias is not None:
+                if builtin_name in self.local_variable_types:
+                    continue
+                self.current_identifier_aliases[builtin_name] = alias
+                self.current_hlsl_implicit_builtin_aliases.add(builtin_name)
+                continue
+            if not name:
+                continue
+            self.current_identifier_aliases[builtin_name] = name
+            self.current_hlsl_implicit_builtin_aliases.add(builtin_name)
+            if name in param_names:
+                continue
+            declaration = f"{param_type} {name}"
+            if semantic:
+                declaration += f" : {semantic}"
+            params_str = self.append_hlsl_parameter_declaration(params_str, declaration)
+            param_names.add(name)
+            self.local_variable_types[name] = param_type
+        return params_str
 
     def required_hlsl_compute_builtin_parameters(self, func, execution_config=None):
         used_names = self.used_hlsl_compute_builtin_names(
