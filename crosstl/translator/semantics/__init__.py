@@ -189,6 +189,7 @@ from .relative_vertex_ids import (
     RelativeVertexIdUnsupportedError,
     lower_relative_vertex_ids,
 )
+from .required_wave_sizes import lower_required_wave_sizes
 from .row_major_constant_members import store_row_major_constant_members_transposed
 from .row_major_members import RowMajorMemberError, store_row_major_members_transposed
 from .row_major_struct_members import (
@@ -660,6 +661,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_ambiguous_matrix_spellings(program, report.target)
     refuse_hit_objects(program, report.target)
     refuse_shader_execution_reordering(program, report.target)
+    lower_required_wave_sizes(program, report.target)
     legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)
     fold_constant_calls(program, report.target)

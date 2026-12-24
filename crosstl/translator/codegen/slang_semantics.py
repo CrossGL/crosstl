@@ -333,6 +333,7 @@ class SlangSemanticsMixin:
             "tessellation_control",
             "tessellation_evaluation",
             "vertex",
+            "wavesize",
             "workgroup_size",
         }
         if normalized in valid_names:

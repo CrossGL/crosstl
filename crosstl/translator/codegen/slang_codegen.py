@@ -472,6 +472,7 @@ class SlangCodeGen(
             "nonuniformEXT": "NonUniformResourceIndex",
             # HLSL 6.9's MaybeReorderThread is Slang's ReorderThread; Slang declares the HLSL name for HLSL only.
             "MaybeReorderThread": "ReorderThread",
+            "dx::MaybeReorderThread": "ReorderThread",
         }
 
     def indent(self):
