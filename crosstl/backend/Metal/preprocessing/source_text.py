@@ -243,46 +243,57 @@ class MetalSourceTextMixin:
         # With ``skip_template_names`` an identifier followed by ``<`` is kept: a
         # plain alias takes no template arguments, so ``Op<`` after
         # ``using Op = Op<T>;`` names the template the alias refers to.
-        result = ""
+        # Materializing a unit with many instantiations runs this over every
+        # generated body, so the member context of an identifier is only
+        # decided when a replacement could apply to it, and the output is
+        # joined once instead of concatenated per character.
+        parts: List[str] = []
+        append = parts.append
         i = 0
-        while i < len(text):
-            if text[i] in "\"'":
+        length = len(text)
+        while i < length:
+            char = text[i]
+            if char in "\"'":
                 literal, consumed = self._read_string(text, i)
-                result += literal
+                append(literal)
                 i += consumed
                 continue
-            if text.startswith("//", i):
-                end = text.find("\n", i)
-                if end == -1:
-                    result += text[i:]
-                    break
-                result += text[i:end]
-                i = end
-                continue
-            if text.startswith("/*", i):
-                end = text.find("*/", i + 2)
-                if end == -1:
-                    result += text[i:]
-                    break
-                result += text[i : end + 2]
-                i = end + 2
-                continue
-            if text[i].isalpha() or text[i] == "_":
-                ident, consumed = self._read_identifier(text, i)
-                if self._is_member_identifier_context(text, i) or (
-                    skip_template_names
-                    and ident in replacements
-                    and text[i + consumed :].lstrip().startswith("<")
-                ):
-                    result += ident
+            if char == "/" and i + 1 < length and text[i + 1] in "/*":
+                if text[i + 1] == "/":
+                    end = text.find("\n", i)
+                    if end == -1:
+                        append(text[i:])
+                        break
+                    append(text[i:end])
+                    i = end
                 else:
+                    end = text.find("*/", i + 2)
+                    if end == -1:
+                        append(text[i:])
+                        break
+                    append(text[i : end + 2])
+                    i = end + 2
+                continue
+            if char.isalpha() or char == "_":
+                ident, consumed = self._read_identifier(text, i)
+                replacement = replacements.get(ident)
+                if (
+                    replacement is None
+                    or self._is_member_identifier_context(text, i)
+                    or (
+                        skip_template_names
+                        and text[i + consumed :].lstrip().startswith("<")
+                    )
+                ):
                     # An identifier that is not replaced is copied as written.
-                    result += replacements[ident] if ident in replacements else ident
+                    append(ident)
+                else:
+                    append(replacement)
                 i += consumed
                 continue
-            result += text[i]
+            append(char)
             i += 1
-        return result
+        return "".join(parts)
 
     def _is_member_identifier_context(self, text: str, index: int) -> bool:
         def previous_code_character(before: int) -> int:
