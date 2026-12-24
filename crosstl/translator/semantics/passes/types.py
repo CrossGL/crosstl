@@ -21,6 +21,7 @@ from ..texel_offsets import legalize_texel_offsets
 from ..type_aliases import resolve_type_aliases
 from ..uniform_variables import lower_uniform_variables
 from ..workgroup_uniform_load import lower_workgroup_uniform_loads
+from ..written_globals import declare_written_globals
 
 __all__ = ["run"]
 
@@ -39,5 +40,6 @@ def run(program, report, entry_point=None) -> None:
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
     lower_uniform_variables(program, report.target)
+    declare_written_globals(program, report.target)
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
