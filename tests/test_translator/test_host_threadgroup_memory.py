@@ -10,7 +10,6 @@ import pytest
 
 import crosstl
 from tests.test_translator.test_memory_views import (
-    TARGETS,
     _assembly,
     _run,
     _vulkan_runtime,
@@ -30,6 +29,10 @@ kernel void sort(device int* data [[buffer(0)]], threadgroup int* scratch [[thre
 }
 """
 DECLARED = {
+    "directx": (
+        r"static const int sort_scratch_bytes = 8192;",
+        r"groupshared int sort_scratch\[\(?sort_scratch_bytes / 4\)?\]",
+    ),
     "slang": (
         r"constant_id\((\d+)\)\] const int sort_scratch_bytes = 8192;",
         r"groupshared int scratch\[\(?sort_scratch_bytes / 4\)?\]",
@@ -42,6 +45,22 @@ DECLARED = {
 }
 
 
+def _dxc(tmp_path, code, group, *arguments):
+    source = tmp_path / "out.hlsl"
+    source.write_text(code, encoding="utf-8")
+    command = ["dxc", "-T", "cs_6_2", "-enable-16bit-types", "-E", "CSMain"]
+    command += [f"-DCROSSGL_WORKGROUP_SIZE_{axis}={group}" for axis in "XYZ"]
+    return subprocess.run(
+        [*command, str(source), *arguments], capture_output=True, text=True
+    )
+
+
+def _dxc_assembly(tmp_path, code):
+    ran = _dxc(tmp_path, code, 1, "-spirv", "-fspv-target-env=vulkan1.1")
+    assert ran.returncode == 0, ran.stderr + code
+    return ran.stdout
+
+
 @pytest.fixture(name="code")
 def _code(tmp_path, request):
     path = tmp_path / "kernel.metal"
@@ -50,7 +69,7 @@ def _code(tmp_path, request):
 
 
 @pytest.mark.parametrize(
-    ("target", "code"), [(target, target) for target in TARGETS], indirect=["code"]
+    ("target", "code"), [(target, target) for target in DECLARED], indirect=["code"]
 )
 def test_the_host_sizes_the_memory(tmp_path, target, code):
     for pattern in DECLARED[target]:
@@ -67,12 +86,50 @@ def test_the_host_sizes_the_memory(tmp_path, target, code):
         assert ran.returncode == 0, ran.stdout + ran.stderr + code
         return
     if not shutil.which("spirv-as") or not (
-        target == "vulkan" or lowering.can_lower(target)
+        target == "vulkan"
+        or lowering.can_lower(target)
+        or (target == "directx" and shutil.which("dxc"))
     ):
         pytest.skip(f"the {target} compiler or spirv-as is not installed")
     env = _vulkan_runtime()
     if env is None:
         pytest.skip("no host Vulkan runtime with vkrun")
+    if target == "directx":
+        assembly = _dxc_assembly(tmp_path, code)
+    else:
+        assembly = _assembly(target, code)
     data = (7).to_bytes(4, "little") + bytes(4)
-    (out,) = _run(tmp_path, env, _assembly(target, code), [data])
+    (out,) = _run(tmp_path, env, assembly, [data])
     assert int.from_bytes(out[4:], "little") == 75
+
+
+@pytest.mark.skipif(shutil.which("dxc") is None, reason="dxc is not installed")
+@pytest.mark.parametrize("code", ["directx"], indirect=True)
+def test_a_variant_of_hlsl_sizes_the_memory(tmp_path, code):
+    """The host rewrites the constant and compiles the variant; the arrays follow it."""
+    assert "groupshared int sort_scratch[(sort_scratch_bytes / 4)];" in code
+    for size, compiles in (("64", True), ("65536", False)):
+        variant = code.replace(
+            "sort_scratch_bytes = 8192", f"sort_scratch_bytes = {size}"
+        )
+        ran = _dxc(tmp_path, variant, 4)
+        # Direct3D gives a thread group 32,768 bytes.
+        assert (ran.returncode == 0) == compiles, ran.stderr
+        assert compiles or "32768" in ran.stderr
+
+
+def test_an_array_in_a_function_names_its_specialization_constant(tmp_path):
+    path = tmp_path / "shader.cgl"
+    path.write_text("""shader main {
+    @constant_id(0) const int N = 16;
+    void add(threadgroup float* s, uint i) { s[i] += 1; }
+    compute {
+        layout(local_size_x = 4) in;
+        void main(RWStructuredBuffer<float> o @buffer(0), uint i @gl_LocalInvocationIndex) {
+            threadgroup float s[N / 4]; s[i] = 1; add(s, i); o[i] = s[i];
+        }
+    }
+}""")
+    code = crosstl.translate(str(path), "directx", format_output=False)
+    assert "static const int N = 16;" in code
+    assert "groupshared float main_s[(N / 4)];" in code

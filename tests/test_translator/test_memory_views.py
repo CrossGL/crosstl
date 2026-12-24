@@ -403,6 +403,8 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     buffers = [[1, 2, 3, 0x40A00000], [0, 9]]
     _src, dst = _results(tmp_path, target, source, ".metal", buffers)
     assert dst == [8, 9]
+
+
 POINTER_ARRAYS = """#include <metal_stdlib>
 using namespace metal;
 kernel void fuse(device float* out [[buffer(0)]], device const char* bytes [[buffer(1)]],
