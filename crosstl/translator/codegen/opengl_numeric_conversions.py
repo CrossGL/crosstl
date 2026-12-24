@@ -368,6 +368,47 @@ class OpenGLNumericConversionMixin:
         match = re.fullmatch(r"(?:bfloat|bfloat16vec)([234])", source_type)
         return int(match.group(1)) if match else None
 
+    @staticmethod
+    def _glsl_common_floating_operand(infos):
+        """The operand of ``fmin`` or ``fmax`` whose type the others convert to: the widest floating one."""
+        floating = [info for info in infos if info["family"] == "float"]
+        return max(floating, key=lambda info: info["width"], default=None)
+
+    def glsl_common_floating_operands(self, infos, rendered):
+        """The operands of ``fmin`` or ``fmax``, which take floating values of one type, at that type.
+
+        A scalar converts to a floating vector and an integer to a floating value, as in MSL (section 2.2 of MSL 3.2).
+        """
+        common = self._glsl_common_floating_operand(infos)
+        if common is None or any(
+            info["mapped"] != common["mapped"]
+            and info["width"] != 1
+            and (info["family"] == "float" or info["width"] != common["width"])
+            or info["bits"] > common["bits"]
+            and info["family"] == "float"
+            for info in infos
+        ):
+            return infos, rendered
+        return [common] * len(infos), [
+            (
+                text
+                if info["mapped"] == common["mapped"]
+                else f"{common['mapped']}({text})"
+            )
+            for info, text in zip(infos, rendered)
+        ]
+
+    def glsl_common_floating_type(self, args):
+        """The result type of ``fmin`` or ``fmax`` of ``args``."""
+        types = [self.expression_result_type(arg) for arg in args]
+        infos = [self.glsl_value_type_info(item) for item in types if item]
+        common = (
+            self._glsl_common_floating_operand(infos)
+            if all(info is not None for info in infos)
+            else None
+        )
+        return common["mapped"] if common is not None else types[0]
+
     def glsl_narrow_float_width(self, vtype):
         return self.glsl_half_width(vtype) or self.glsl_bfloat_width(vtype)
 
