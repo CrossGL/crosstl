@@ -704,9 +704,7 @@ def test_mlx_nax_units_declare_the_layout_they_assume(tmp_path):
     data = load()
     units = data["slices"]["mlx"]["units"]
     declared = {
-        unit["path"]: unit["sourceOptions"]
-        for unit in units
-        if "sourceOptions" in unit
+        unit["path"]: unit["sourceOptions"] for unit in units if "sourceOptions" in unit
     }
     assert declared
     assert all("nax" in Path(path).name for path in declared)
@@ -737,6 +735,4 @@ def test_mlx_nax_units_declare_the_layout_they_assume(tmp_path):
         translate,
     )
     assert result["status"] == "translated"
-    assert seen["source_options"] == {
-        "cooperative_tensor_layout": "fragments_16x16"
-    }
+    assert seen["source_options"] == {"cooperative_tensor_layout": "fragments_16x16"}
