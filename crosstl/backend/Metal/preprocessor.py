@@ -150,6 +150,7 @@ from .static_member_constants import (
 )
 from .struct_homonyms import distinct_struct_homonyms
 from .struct_instance_parameters import struct_instance_parameter_template_names
+from .struct_packing import mark_pragma_packed_structs
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
@@ -391,6 +392,7 @@ class MetalPreprocessor(
         processed = super().preprocess(code, file_path=file_path)
         processed = self._canonicalize_metal_library_matrix_typedefs(processed)
         processed = expand_simd_type_aliases(self, processed)
+        processed = mark_pragma_packed_structs(self, processed)
         processed = distinct_struct_homonyms(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
