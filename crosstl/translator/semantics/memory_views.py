@@ -25,6 +25,7 @@ from .. import ast as A
 from .half_matrices import matrix_shape
 from .hub_types import type_from_node
 from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
+from .narrow import narrow_of
 from .rewrite import call
 from .structured_layouts import (
     StructuredLayoutUnsupportedError,
@@ -45,6 +46,7 @@ __all__ = [
     "layout_rules",
     "packs_vectors",
     "spelling",
+    "vector_lanes",
     "vector_spelling",
     "word_kind",
 ]
@@ -125,7 +127,7 @@ def _scalar_of(shape):
     return shape.kind, 1 if shape.kind == "b" else 32
 
 
-def _lanes(shape):
+def vector_lanes(shape):
     """The lanes of a scalar or vector shape, or ``None`` for another."""
     if shape.form in ("scalar", "vector"):
         return shape.lanes
@@ -135,7 +137,9 @@ def _lanes(shape):
 
 
 def spelling(shape):
-    lanes, scalar = _lanes(shape), _scalar_of(shape) if shape.form != "struct" else None
+    lanes, scalar = vector_lanes(shape), (
+        _scalar_of(shape) if shape.form != "struct" else None
+    )
     if shape.form == "struct":
         return shape.name
     if shape.form == "matrix":
@@ -154,9 +158,12 @@ def vector_spelling(shape, lanes):
 
 
 class _ViewShapes(_Shapes):
-    """The shapes of element types, with binary16 matrices as columns of binary16 vectors."""
+    """The shapes of element types, with vectors of narrow integers and with binary16 matrices as columns."""
 
     def of(self, type_node, context):
+        narrow = narrow_of(type_node)
+        if narrow is not None and narrow.lanes > 1:
+            return self.opaque(type_node, narrow.kind, narrow.bits, narrow.lanes)
         half = matrix_shape(type_node)
         if half is None:
             return super().of(type_node, context)
@@ -178,7 +185,7 @@ class ViewWords:
     def shape(self, value_type):
         if getattr(value_type, "name", None) == "void":
             value_type = A.PrimitiveType("uint8")  # Only bytes are counted in it.
-        scalar = type_from_node(value_type)
+        scalar = type_from_node(value_type) or narrow_of(value_type)
         if self.packed and scalar is not None and scalar.lanes == 3:
             # ``float3*`` steps by 16 bytes and ``packed_float3*`` by 12.
             raise _ViewError("a pointer to vectors that may be packed")
@@ -225,7 +232,7 @@ class ViewWords:
             kind, bits, rows, columns = shape.opaque
             column = replace(shape, opaque=(kind, bits, rows, 0))
             return column, self.stride(column), columns
-        lanes = _lanes(shape)
+        lanes = vector_lanes(shape)
         if lanes is None or lanes == 1:
             raise _ViewError("an index of a scalar")
         if shape.form == "opaque":
@@ -259,7 +266,7 @@ class ViewWords:
                 shape, start_byte = found[0][1:]
                 offset += start_byte
             else:
-                lanes = _lanes(shape)
+                lanes = vector_lanes(shape)
                 name = value if isinstance(value, str) else "".join(value)
                 if lanes is None or not all(
                     _COMPONENTS.get(c, 4) < lanes for c in name
@@ -320,7 +327,7 @@ class ViewWords:
         def word(offset):
             return _word_text(root, kind, offset)
 
-        if _lanes(shape) is not None:
+        if vector_lanes(shape) is not None:
             body = f"return {self._value(shape, 0, word)};"
         else:
             parts = [
@@ -332,7 +339,7 @@ class ViewWords:
 
     def _vectors(self, shape, offset, path):
         """``(shape, byte offset, path)`` of the scalars and vectors in ``shape``."""
-        if _lanes(shape) is not None:
+        if vector_lanes(shape) is not None:
             yield shape, offset, path
         elif shape.form == "struct":
             for name, member, start in self.members(shape):
@@ -346,7 +353,7 @@ class ViewWords:
 
     def _value(self, shape, offset, word):
         """The text of the scalar or vector at ``at + offset``."""
-        if _lanes(shape) != 1:
+        if vector_lanes(shape) != 1:
             lane, stride, lanes = self._parts(shape)
             values = [
                 self._value(lane, offset + index * stride, word)
@@ -376,7 +383,7 @@ class ViewWords:
         if shape.form == "struct":
             for name, member, start in self.members(shape):
                 yield from self._scalars(member, offset + start, f"{value}.{name}")
-        elif _lanes(shape) == 1:
+        elif vector_lanes(shape) == 1:
             yield (*_scalar_of(shape), offset, value)
         else:
             part, stride, count = self._parts(shape)

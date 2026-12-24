@@ -6116,6 +6116,9 @@ class HLSLCodeGen(
             component_type = component_access_type(array_type, C_FAMILY)
             if component_type is not None:
                 return component_type
+            if self.is_vector_value_type(array_type):
+                # A vector in HLSL's own spelling, such as the column ``float16_t2`` of a ``float16_t2x2``.
+                return self.vector_component_type(array_type)
             return array_type
         if isinstance(expr, MemberAccessNode):
             block_access = self.glsl_buffer_block_member_access(expr)

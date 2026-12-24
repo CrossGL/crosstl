@@ -1,0 +1,40 @@
+"""A second form for the HLSL and GLSL output of programs with reinterpreted pointers.
+
+The HLSL and GLSL generators write some pointers to another element type than their buffer's themselves
+(``((device float*)words)[i]`` as ``asfloat(words[i])``) and refuse the others. A program they refuse is imported
+again with those pointers written on the 32-bit words of the buffers (:mod:`.memory_pointers`), which leaves no such
+pointer to the generator. A program they accept keeps its output.
+
+The two forms bind a buffer of 8- or 16-bit elements differently. The generators' own form holds each element in a
+32-bit slot, as in programs without such pointers. In the second form the buffer holds the bytes of the source
+program's buffer, since a pointer to another type reads them together.
+"""
+
+from __future__ import annotations
+
+from .memory_pointers import WORD_VIEWS
+
+__all__ = ["generate_or_view_words", "request_word_views"]
+
+
+def request_word_views(program):
+    """Ask :func:`.memory_pointers.lower_memory_pointers` to write the reinterpreted pointers of ``program``."""
+    program.annotations[WORD_VIEWS] = True
+
+
+def generate_or_view_words(program, generate, reimport):
+    """``generate(program)``, or ``generate(reimport())`` where the generator refuses reinterpreted pointers.
+
+    ``reimport`` returns the program again with :func:`request_word_views` applied before its rules are lowered.
+    The generator's own refusal is raised if this form is refused too.
+    """
+    try:
+        return generate(program)
+    except ValueError as error:
+        if program.annotations.get(WORD_VIEWS) is not False:
+            raise
+        refusal = error
+    try:
+        return generate(reimport())
+    except ValueError:
+        raise refusal from None

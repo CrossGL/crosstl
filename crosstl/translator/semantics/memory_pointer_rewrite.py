@@ -32,7 +32,7 @@ class InstanceWriter(ViewWriter):
     def __init__(self, lowering, instance, names):
         self.lowering, self.instance, self.info = lowering, instance, instance.info
         self.names = names
-        self.slot_names, self.renames = {}, {}
+        self.slot_names, self.renames, self.pinned = {}, {}, {}
         used = {*names, *self.info.declared}
         used.update(
             node.name for node in self.info.nodes if isinstance(node, A.IdentifierNode)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from .. import ast as A
 from ..renames import renamed
 from .hub_types import call_name
@@ -9,6 +11,7 @@ from .memory_places import Buffer, Choice, Scaled, Slot, _NeedsGlobal, literal_i
 from .memory_views import (
     ViewWords,
     _ViewError,
+    _WordsNeeded,
     converted,
     spelling,
     vector_spelling,
@@ -207,7 +210,7 @@ class ViewWriter:
             target, value = _element(node, "buffer_store", 3), node.arguments[2]
             operator = ""
         else:
-            return None
+            return self._copied_back(node) if statement else None
         place = self.viewed_place(target)
         if place is None:
             return None
@@ -230,13 +233,45 @@ class ViewWriter:
             return written
         return [_statement(w) for w in written]
 
-    def _pinned(self, leaf):
+    def _copied_back(self, node):
+        """The block that calls ``node`` with copies of the views its ``out`` and ``inout`` parameters write."""
+        written = self._written_views(node)
+        if not written:
+            return None
+        used = set(self.names) | self.info.declared
+        declarations, stores, arguments = [], [], list(node.arguments)
+        for index in written:
+            place = self.viewed_place(arguments[index])
+            if not isinstance(place.type, A.TypeNode):
+                raise _PointerFormError(str(call_name(node)))
+            pinned, leaf = self._pinned(self._leaf(place), used)
+            kind = self._kind(place)
+            copied = A.IdentifierNode(self._unique("passed", used))
+            loaded = self._loaded(place, leaf, kind)
+            local = A.VariableNode(copied.name, copy.deepcopy(place.type), loaded)
+            declarations += [*pinned, local]
+            stores += self._store(place, leaf, kind, copied)
+            arguments[index] = copied
+        passed, node.arguments = node.arguments, arguments
+        try:
+            called = _statement(self.node(node))
+        finally:
+            node.arguments = passed
+        return [A.BlockNode([*declarations, called, *map(_statement, stores)])]
+
+    def _pinned(self, leaf, used=None):
         """``leaf`` at an address a new local holds, and the statement that declares it."""
-        name = self._unique("place", set(self.names) | self.info.declared)
+        if len(leaf.terms) == 1 and id(leaf.terms[0][1]) in self.pinned:
+            return [], leaf
+        if used is None:
+            used = set(self.names) | self.info.declared
+        name = self._unique("place", used)
         local = A.VariableNode(
             name, A.PrimitiveType("int"), self._sum(leaf.terms, leaf.offset)
         )
-        return [local], leaf._replace(terms=((1, A.IdentifierNode(name)),), offset=0)
+        address = A.IdentifierNode(name)
+        self.pinned[id(address)] = address
+        return [local], leaf._replace(terms=((1, address),), offset=0)
 
     def _store(self, place, leaf, kind, value):
         shape = leaf.shape
@@ -291,18 +326,28 @@ class ViewWriter:
             return compared
         return A.BinaryOpNode(compared, "/", _int(stride))
 
-    def check_arguments(self, node):
-        """Refuse a view passed to a parameter that writes it."""
-        if not self.lowering.viewed:
-            return
+    def _written_views(self, node):
+        """The indices of the arguments of ``node`` that are views and that ``out`` or ``inout`` parameters write."""
+        if not self.lowering.viewed or not isinstance(node, A.FunctionCallNode):
+            return []
+        written = set()
         for callee in self.lowering.by_name.get(call_name(node), ()):
-            for index, (parameter, argument) in enumerate(
+            for index, (parameter, _) in enumerate(
                 zip(callee.parameters, node.arguments)
             ):
                 qualifiers = {str(q).lower() for q in parameter.qualifiers or []}
-                written = index not in callee.kinds and qualifiers & {"out", "inout"}
-                if written and self.viewed_place(argument) is not None:
-                    raise _PointerFormError(parameter.name)
+                if index not in callee.kinds and qualifiers & {"out", "inout"}:
+                    written.add(index)
+        return [
+            index
+            for index in sorted(written)
+            if self.viewed_place(node.arguments[index]) is not None
+        ]
+
+    def check_arguments(self, node):
+        """Refuse a view passed to a parameter that writes it, which a statement of its own copies back."""
+        if self._written_views(node):
+            raise _PointerFormError(str(call_name(node)))
 
     def length(self, node):
         """``view.length()``, or the element count of a buffer: how many elements the memory after it holds."""
@@ -346,6 +391,8 @@ class ViewWriter:
         if mine == kind:
             return call(name, [word, *arguments])
         if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
+            if mine == "u" and place.space == "global":
+                raise _WordsNeeded(place.root)
             raise _PointerFormError(name)
         names = {"i": "int", "u": "uint"}
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]

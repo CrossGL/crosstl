@@ -23,7 +23,8 @@ has no pointer arithmetic, so those outputs refused such kernels or wrote types 
 
 - A pointer to another element type than the memory's (``(ushort*)words``) is the byte it starts at and an index, and
   its accesses are written on the memory's 32-bit words (:mod:`.memory_views`). SPIR-V output, which writes the other
-  pointers itself, takes this form for the programs that have such a pointer.
+  pointers itself, takes this form for the programs that have such a pointer. HLSL and GLSL output also write some
+  of these pointers themselves, and take this form for the programs they refuse (:mod:`.word_view_fallback`).
 
 A pointer that may point into two memories, or that is returned, stored or tested for null, has no such form. The
 program is then left as it is, for the generators to refuse.
@@ -72,22 +73,29 @@ from .memory_views import (
     declare_words,
     layout_rules,
     packs_vectors,
+    vector_lanes,
     word_kind,
 )
 from .rewrite import child_slots, get_child, set_child
 from .structured_layouts import _substitute
 
-__all__ = ["TARGETS", "lower_memory_pointers"]
+__all__ = ["TARGETS", "WORD_VIEWS", "lower_memory_pointers"]
 
 TARGETS = frozenset({"rust", "slang", "wgsl"})
 # Slang passes structured buffers to functions, so a helper takes the buffer itself.
 _PASSES_BUFFERS = frozenset({"slang"})
 # WGSL declares a pointer that is only dereferenced as ``let p = &place;``.
 _NATIVE_POINTERS = frozenset({"wgsl"})
-# The targets that get reinterpreted pointers. SPIR-V output writes its other pointers itself.
-_VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"})
-_VIEWS_ONLY = frozenset({"vulkan", "spirv"})
+# The targets that write their pointers themselves and get this form for programs with reinterpreted ones: always, or
+# when the program asks for it or has one that the generator would read at other bytes (:func:`_misread`).
+_ON_REQUEST = frozenset({"directx", "opengl"})
+_VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _ON_REQUEST
+_VIEW_TARGETS = frozenset({"slang", "wgsl"}) | _VIEWS_ONLY
+# The program annotation that asks for it. The pass sets it to ``False`` on a program that could have asked.
+WORD_VIEWS = "word_views"
 _MAX_INSTANCES = 512
+_BUFFER_SPACES = frozenset({"device", "constant", "storage", "global"})
+_WORKGROUP_SPACES = frozenset({"threadgroup", "workgroup", "groupshared"})
 
 
 _ZERO = (("+", A.LiteralNode(0, A.PrimitiveType("int"))),)
@@ -989,37 +997,50 @@ def _point_moved_buffers(program):
             function.body.statements = [local, *function.body.statements]
 
 
-def _refuse_moved_views(program, target):
-    """Refuse the reinterpreted pointers that SPIR-V output would read as the buffer's own elements.
-
-    It reads ``((T*)p)[i]`` and ``*((T*)p + i)`` itself, and nothing else.
-    """
+def _refuse_views(program, target):
+    """Refuse the reinterpreted pointers left in ``program``, which SPIR-V output reads as the buffer's own elements."""
     for function in program_function_nodes(program):
-        body = getattr(function, "body", None)
-        if not isinstance(body, A.BlockNode):
+        if isinstance(getattr(function, "body", None), A.BlockNode):
+            for node in function_body_nodes(function):
+                if _is_view(node):
+                    _refuse_view(node, "SPIR-V", target)
+
+
+def _refuse_view(node, language, target):
+    pointee = getattr(node.target_type, "pointee_type", None)
+    raise PointerReinterpretationError(
+        f"{language} output cannot follow this pointer to another element type: it is assigned, passed or "
+        "selected where the memory it points into is not known",
+        target_type=getattr(pointee, "name", str(pointee)),
+        target_backend=target,
+        reason="untraced-view",
+        source_location=getattr(node, "source_location", None),
+    )
+
+
+def _misread(program, target, source):
+    """The first view of a buffer that the HLSL and GLSL generators would read at other bytes than ``source`` does.
+
+    They read each lane of a vector from a 32-bit word of its own. The lanes of a ``uchar4`` or ``half2`` share
+    words, and a ``float3`` of Metal is 16 bytes long. The HLSL generator reads workgroup memory that way too.
+    """
+    views = ViewWords(program, layout_rules(source))
+    spaces = _BUFFER_SPACES | (_WORKGROUP_SPACES if target == "directx" else set())
+    for node in program.walk():
+        if not _is_view(node) or _space(node.target_type) not in spaces:
             continue
-        parents = {}
-        for node in (body, *function_body_nodes(function)):
-            if isinstance(node, A.ASTNode):
-                for child in node.child_nodes():
-                    parents.setdefault(id(child), node)
-        for node in function_body_nodes(function):
-            if not _is_view(node):
-                continue
-            parent = parents.get(id(node))
-            while isinstance(parent, A.BinaryOpNode) and parent.operator in ("+", "-"):
-                parent = parents.get(id(parent))
-            if isinstance(parent, (A.ArrayAccessNode, A.UnaryOpNode)):
-                continue
-            pointee = getattr(node.target_type, "pointee_type", None)
-            raise PointerReinterpretationError(
-                "SPIR-V output cannot follow this pointer to another element type: it is assigned, passed or "
-                "selected where the memory it points into is not known",
-                target_type=getattr(pointee, "name", str(pointee)),
-                target_backend=target,
-                reason="untraced-view",
-                source_location=getattr(node, "source_location", None),
-            )
+        try:
+            shape = views.shape(node.target_type.pointee_type)
+        except _ViewError:
+            continue
+        lanes = vector_lanes(shape) or 1
+        if lanes > 1 and views.stride(shape) != 4 * lanes:
+            return node
+    return None
+
+
+def _space(pointer):
+    return str(getattr(pointer, "address_space", None) or "").lower()
 
 
 def _lowered(work, target, source):
@@ -1077,8 +1098,16 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
     ):
         return
+    misread = None
+    if target in _ON_REQUEST and not program.annotations.get(WORD_VIEWS):
+        misread = _misread(program, target, source)
+        if misread is None:
+            program.annotations[WORD_VIEWS] = False
+            return
     lowered = _lowered(copy.deepcopy(program), target, source)
     if lowered is not None:
         vars(program).update(vars(lowered))
+    elif misread is not None:
+        _refuse_view(misread, {"directx": "HLSL", "opengl": "GLSL"}[target], target)
     elif views_only:
-        _refuse_moved_views(program, target)
+        _refuse_views(program, target)

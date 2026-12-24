@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -37,6 +38,10 @@ from .translator.semantics import (
     generate_refusing_undeclared_identifiers,
 )
 from .translator.semantics.rule_pragmas import rule_pragma
+from .translator.semantics.word_view_fallback import (
+    generate_or_view_words,
+    request_word_views,
+)
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     BINARY_SPIRV_UNSUPPORTED_MESSAGE,
@@ -261,8 +266,12 @@ def _target_program(
     source_options,
     entry_point,
     entry_points=None,
+    word_views=False,
 ):
-    """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``."""
+    """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``.
+
+    ``word_views`` writes reinterpreted pointers on 32-bit words (:mod:`.translator.semantics.word_view_fallback`).
+    """
     file_path = os.fspath(file_path)
     if not isinstance(file_path, str):
         raise TypeError(
@@ -396,6 +405,8 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
+    if word_views:
+        request_word_views(program)
     apply_rule_carrying(
         program, source_spec.name, normalized_backend, entry_points or entry_point
     )
@@ -449,7 +460,8 @@ def _translate_with_codegen(
     source_options=None,
     entry_point=None,
 ):
-    target = _target_program(
+    import_target = functools.partial(
+        _target_program,
         file_path,
         backend,
         source_backend,
@@ -458,11 +470,16 @@ def _translate_with_codegen(
         source_options=source_options,
         entry_point=entry_point,
     )
+    target = import_target()
     codegen = None
     if target.code is not None:
         generated_code = target.code
     else:
-        generated_code, codegen = _generate_for_target(target, entry_point)
+        generated_code, codegen = generate_or_view_words(
+            target.program,
+            lambda program: _generate_for_target(target, entry_point, program),
+            lambda: import_target(word_views=True).program,
+        )
     generated_code = _finish_output(
         generated_code, target.normalized_backend, format_output, save_shader
     )
@@ -487,25 +504,34 @@ def translate_entries(
     Returns the artifacts by entry name, in the order given.
     """
     names = [_validated_entry_point(name) for name in entry_points]
-    target = _target_program(
-        file_path,
-        backend,
-        source_backend,
-        include_paths=include_paths,
-        defines=defines,
-        source_options=source_options,
-        entry_point=names[0] if names else None,
-        entry_points=names,
+    import_target = functools.lru_cache(maxsize=None)(
+        lambda word_views=False: _target_program(
+            file_path,
+            backend,
+            source_backend,
+            include_paths=include_paths,
+            defines=defines,
+            source_options=source_options,
+            entry_point=names[0] if names else None,
+            entry_points=names,
+            word_views=word_views,
+        )
+    )
+    target = import_target()
+    copies = callable(
+        getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
     )
     artifacts = {}
     for name in names:
-        program = target.program
-        if not callable(
-            getattr(get_codegen(target.requested_backend), "entry_scoped_ast", None)
-        ):
+
+        def generate(program, name=name):
             # A generator legalizes the program it is given in place; entry_scoped_ast returns a copy instead.
-            program = copy.deepcopy(program)
-        code, _codegen = _generate_for_target(target, name, program=program)
+            program = program if copies else copy.deepcopy(program)
+            return _generate_for_target(target, name, program)
+
+        code, _codegen = generate_or_view_words(
+            target.program, generate, lambda: import_target(True).program
+        )
         artifacts[name] = _finish_output(
             code, target.normalized_backend, format_output, None
         )
