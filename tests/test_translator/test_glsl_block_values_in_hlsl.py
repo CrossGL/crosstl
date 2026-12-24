@@ -179,3 +179,28 @@ def test_a_bitwise_atomic_on_a_float_is_refused(tmp_path):
     with pytest.raises(Exception, match="atomicOr") as error:
         _translate(tmp_path, source)
     assert error.value.project_diagnostic_code.startswith("project.translate.directx")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "atomicAdd(shared_count, 1u)",
+        "atomicAdd(counts[0], 1u)",
+        "atomicCompSwap(counts[0], 1u, 2u)",
+        "imageAtomicAdd(image, ivec2(0), 1u)",
+    ],
+)
+def test_a_constant_initialized_by_an_atomic_is_written_once(tmp_path, call):
+    source = f"""shader main {{
+  RWStructuredBuffer<uint> counts @register(u0);
+  uimage2D image @binding(1) @r32ui;
+  groupshared uint shared_count;
+  compute {{
+    layout(local_size_x = 1) in;
+    void main() {{ const uint before = {call}; counts[1] = before; }}
+  }}
+}}
+"""
+    text = _translate(tmp_path, source, suffix=".cgl")
+    assert "const uint before" not in text
+    _compile(tmp_path, text)
