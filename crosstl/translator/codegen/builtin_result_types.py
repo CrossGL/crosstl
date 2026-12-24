@@ -164,7 +164,7 @@ _FLOAT_ONLY = frozenset(
     {"log10", "fmod", "ldexp", "step", "smoothstep", "length", "distance", "pow", "faceforward", "refract"}
 )  # fmt: skip
 # Built-ins that the HLSL generator types with builtin_call_result_type.
-HLSL_TYPED_BUILTINS = _LOGICAL | _FLOAT_ONLY | {"f16tof32", "f32tof16"}
+_HLSL_TYPED = _LOGICAL | _FLOAT_ONLY | {"f16tof32", "f32tof16"}
 # Functions with a fixed result scalar and their argument's width (sections 8.3 and 8.8).
 _FIXED_SCALAR = {
     "floatBitsToInt": "int",
@@ -213,6 +213,17 @@ def _as_floating(shape):
     if shape is None or shape.scalar not in {"int", "uint", "bool"}:
         return shape
     return replace(shape, scalar="float")
+
+
+def hlsl_typed_result(codegen, name, arguments):
+    """The HLSL result type of a call whose built-in changes its argument's scalar type, else ``None``."""
+    if name not in _HLSL_TYPED:
+        return None
+    types = [
+        codegen.map_type(codegen.expression_result_type(argument))
+        for argument in arguments
+    ]
+    return builtin_call_result_type(name, types, C_FAMILY)
 
 
 def builtin_call_result_type(name, argument_types, family):
