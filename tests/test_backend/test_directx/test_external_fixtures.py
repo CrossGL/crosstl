@@ -962,7 +962,7 @@ EXTERNAL_FIXTURES = [
             "uint k_Packed : 6;",
             "uint i_Packed : 15;",
             "uint j_Packed : 11;",
-            "buffer_store(BufferOut, p.x, asuint(p.y));",
+            "buffer_store(BufferOut, p.x, uint(p.y));",
         ),
     ),
     ExternalFixture(
@@ -1745,10 +1745,10 @@ EXTERNAL_FIXTURES = [
             }
         """).strip(),
         contains=(
-            "void S_operator_call()",
+            "void S_operator_call(in S __this)",
             "@ numthreads(8, 8, 1)",
             "void main(uvec3 gl_GlobalInvocationID @ gl_GlobalInvocationID)",
-            "s();",
+            "S_operator_call(s);",
         ),
     ),
     ExternalFixture(

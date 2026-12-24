@@ -60,6 +60,7 @@ from .hlsl_entry_arguments import (
 from .hlsl_fragment_interlock import lower_hlsl_fragment_interlocks
 from .hlsl_intrinsic_functions import rename_hlsl_intrinsic_functions
 from .hlsl_keyword_names import legalize_hlsl_keyword_names
+from .hlsl_specialized_workgroup_size import name_specialized_workgroup_sizes
 from .hlsl_work_graph_nodes import pin_hlsl_node_names
 from .lane_symmetry import UNIFORM, LaneSymmetryAnalysis, SymmetryRules
 from .loop_induction import fixed_stride_loop_terminates, geometric_loop_terminates
@@ -72,7 +73,10 @@ from .stage_utils import (
 )
 from .subgroup_control_flow import has_subgroup_early_exits
 from .workgroup_access_contracts import parse_workgroup_access_assertions
-from .workgroup_size_extents import fold_workgroup_size_extents
+from .workgroup_size_extents import (
+    fold_workgroup_size_constants,
+    fold_workgroup_size_extents,
+)
 from .written_function_names import (
     HLSL_CALLABLE_FUNCTION_NAMES,
     HLSL_PAYLOAD_ACCESS_QUALIFIER,
@@ -600,6 +604,14 @@ class DirectXProgramOptionMixin:
         )
 
     def render_program(self, ast, target_stage=None):
+        ast = name_specialized_workgroup_sizes(
+            ast,
+            {
+                record["id"]: (record["name"], record["mapped_type"])
+                for record in self.collect_directx_specialization_constants(ast)
+            },
+        )
+        ast = fold_workgroup_size_constants(ast, "HLSL")
         ast = fold_workgroup_size_extents(ast, "HLSL", self.refuse_lowering)
         ast = assign_generic_pointer_spaces(ast, self.refuse_lowering)
         self.program_type_names = declared_type_names(ast)

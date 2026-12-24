@@ -6,10 +6,9 @@ from ..ast import (
     LiteralNode,
     UnaryOpNode,
 )
-from ..refusals import WGSLRefusal
 from .generic_struct_utils import named_struct_constructor_arguments
 from .wgsl_clip_distances import scalar_clip_distance_value
-from .wgsl_matrix_resize import wgsl_matrix_resize
+from .wgsl_matrix_resize import wgsl_matrix_diagonal, wgsl_matrix_resize
 
 
 class WGSLConstructorMixin:
@@ -93,18 +92,11 @@ class WGSLConstructorMixin:
         is_numeric_literal = isinstance(operand, LiteralNode) and isinstance(
             operand.value, (int, float)
         )
-        if arg_type_name not in {"f32", "f16", "i32", "u32"} and not (
+        if arg_type_name not in {"f32", "f16", "i32", "u32", "bool"} and not (
             is_numeric_literal and not isinstance(operand.value, bool)
         ):
             return None
         element, columns, rows = shape
-        if not self.is_repeatable_matrix_operand(arg):
-            raise WGSLRefusal(
-                "WGSL target writes a one-scalar matrix constructor "
-                f"mat{columns}x{rows}<{element}>(s) one diagonal element at a "
-                "time and requires an argument without side effects; assign the "
-                "argument to a local variable first"
-            )
         # An integer literal without the ``u`` suffix is an abstract integer in
         # WGSL and converts to the element type; ``1u`` is converted below.
         if (
@@ -118,6 +110,8 @@ class WGSLConstructorMixin:
             diagonal = self.generate_expression(arg)
             if arg_type_name != element:
                 diagonal = f"{element}({diagonal})"
+        if not self.is_repeatable_matrix_operand(arg):
+            return wgsl_matrix_diagonal(self, shape, diagonal)
         column_values = []
         for column in range(columns):
             components = [diagonal if row == column else "0.0" for row in range(rows)]

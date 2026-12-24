@@ -204,7 +204,22 @@ _SAME_AS_ARGUMENTS = frozenset(
     }
 )
 # Calls whose result has the first operand's type: ldexp(x, exponent) and frexp(x, out exponent).
-_SAME_AS_FIRST = frozenset({"ldexp", "frexp"})
+_SAME_AS_FIRST = frozenset(
+    {
+        "ldexp",
+        "frexp",
+        *(
+            f"{name}{detail}"
+            for name in ("dFdx", "dFdy", "fwidth")
+            for detail in ("", "Fine", "Coarse")
+        ),
+        *(
+            f"{name}{detail}"
+            for name in ("ddx", "ddy")
+            for detail in ("", "_fine", "_coarse")
+        ),
+    }
+)
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -267,6 +282,12 @@ def element_type_node(node):
     ):
         return node.generic_args[0]
     return None
+
+
+def _is_pointer(node) -> bool:
+    if isinstance(node, A.ReferenceType):
+        return _is_pointer(node.referenced_type)
+    return isinstance(node, A.PointerType)
 
 
 def _struct_name(node):
@@ -380,11 +401,30 @@ class TypeScope:
         if isinstance(expr, A.ArrayAccessNode):
             base = self.node_type(expr.array_expr)
             return element_type_node(base) if base is not None else None
-        if isinstance(expr, A.MemberAccessNode):
-            members = self.structs.get(_struct_name(self.node_type(expr.object_expr)))
+        if isinstance(expr, (A.MemberAccessNode, A.PointerAccessNode)):
+            members = self.structs.get(_struct_name(self._object_type(expr)))
             if members is not None:
                 return members.get(expr.member)
+        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
+            pointer = self.node_type(expr.operand)
+            return element_type_node(pointer) if pointer is not None else None
+        if isinstance(expr, (A.PointerReinterpretNode, A.CastNode)):
+            return expr.target_type
+        if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-"):
+            # ``p + n`` and ``n + p`` point into the memory of ``p``, a pointer or a buffer or array that decays to
+            # one. The difference of two pointers is a number.
+            left, right = self.node_type(expr.left), self.node_type(expr.right)
+            points = [element_type_node(node) is not None for node in (left, right)]
+            if points[0] != points[1]:
+                return left if points[0] else right
         return None
+
+    def _object_type(self, access):
+        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer."""
+        if isinstance(access, A.PointerAccessNode):
+            return element_type_node(self.node_type(access.pointer_expr))
+        declared = self.node_type(access.object_expr)
+        return element_type_node(declared) if _is_pointer(declared) else declared
 
     def infer(self, expr) -> HubType | None:
         """The value type of an expression, or ``None`` when it cannot be inferred."""
@@ -406,13 +446,19 @@ class TypeScope:
             if expr.op == "!":
                 operand = self.infer(expr.operand)
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
+            if expr.op == "*":
+                return type_from_node(self.node_type(expr))
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
-            return _common_type(self.infer(expr.true_expr), self.infer(expr.false_expr))
+            return self._infer_selection(
+                expr.condition, expr.true_expr, expr.false_expr
+            )
         if isinstance(expr, A.ArrayAccessNode):
             return self._infer_index(expr)
         if isinstance(expr, A.MemberAccessNode):
             return self._infer_member(expr.object_expr, expr.member, expr)
+        if isinstance(expr, A.PointerAccessNode):
+            return type_from_node(self.node_type(expr))
         if isinstance(expr, A.SwizzleNode):
             return self._infer_member(expr.vector_expr, expr.components, None)
         if isinstance(expr, A.CastNode):
@@ -424,6 +470,13 @@ class TypeScope:
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
+
+    def _infer_selection(self, condition, first, second):
+        """The values' common type; a vector condition selects by component and repeats scalar values."""
+        value, mask = _common_type(self.infer(first), self.infer(second)), None
+        if value is not None and value.lanes == 1:
+            mask = self.infer(condition)
+        return value.with_lanes(mask.lanes) if mask is not None else value
 
     def _infer_binary(self, expr):
         op = expr.op
@@ -518,11 +571,16 @@ class TypeScope:
             return first
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
+        if name == "select" and len(arguments) == 3 and name not in self.functions:
+            return self._infer_selection(arguments[2], *arguments[:2])
         if name in _SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name.startswith("textureCompare") and name not in self.functions:
+            # A depth comparison returns how much of the footprint passed.
+            return FLOAT32
         if name == "textureSamplePosition" and name not in self.functions:
             # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
             return FLOAT32.with_lanes(2)

@@ -1002,6 +1002,13 @@ class SpirvRayTracingMixin:
 
         return self.represented_ir_diagnostic_default_value("ray tracing", operation)
 
+    def function_is_only_inlined(self, function_node) -> bool:
+        """Whether a parameter, a buffer or a ray query, has no form that a separate function could take."""
+        return self.function_has_storage_buffer_parameters(function_node) or any(
+            self.is_ray_query_type_name(self.function_parameter_type_name(param) or "")
+            for param in self.function_parameters(function_node)
+        )
+
     def ray_query_pointer_from_expression(self, expr) -> Optional[SpirvId]:
         query_pointer = self.variable_pointer_from_expression(expr)
         if query_pointer is None:

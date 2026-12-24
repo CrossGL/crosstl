@@ -141,7 +141,10 @@ class IdentifierAttributeMixin:
             if size is None:
                 parts.append("[]")
             else:
-                parts.append(f"[{self.generate_expression(size, is_main)}]")
+                extent = self.computed_array_extent(node, size)
+                if extent is None:
+                    extent = self.generate_expression(size, is_main)
+                parts.append(f"[{extent}]")
         return "".join(parts)
 
     def generate_type_alias_declaration(self, alias):
@@ -167,10 +170,11 @@ class IdentifierAttributeMixin:
             if member_value is None:
                 code += "    " * (indent + 1) + f"{member_name},\n"
             else:
-                code += (
-                    "    " * (indent + 1)
-                    + f"{member_name} = {self.generate_expression(member_value)},\n"
-                )
+                # CrossGL has no enumerator names inside an initializer, so ``Z = X | Y`` gets its value.
+                value = self.enumerator_values.get(f"{enum.name}::{member_name}")
+                if value is None or not self.reads_named_constant(member_value):
+                    value = self.generate_expression(member_value)
+                code += "    " * (indent + 1) + f"{member_name} = {value},\n"
         code += "    " * indent + "}\n"
         return code
 
