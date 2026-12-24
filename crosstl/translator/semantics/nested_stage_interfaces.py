@@ -145,7 +145,10 @@ class _Interfaces:
         while isinstance(kind, A.ArrayType):
             kind, is_array = kind.element_type, True
         struct = structs.get(getattr(kind, "name", None))
-        if self.target in _LOCATED_TARGETS and (
+        if "imageblock_data" in _names(member):
+            # Metal tile memory, which is not part of what passes between the stages.
+            struct = None
+        elif self.target in _LOCATED_TARGETS and (
             "location" in _names(member) or "glsl_interface_block" in _names(struct)
         ):
             struct = None
