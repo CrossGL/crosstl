@@ -15,6 +15,8 @@ kernel share the 16,384 bytes that every Vulkan and WebGPU device has.
 
 from __future__ import annotations
 
+from itertools import count
+
 from .. import ast as A
 from ..codegen.host_workgroup_size_ids import (
     host_workgroup_size_ids,
@@ -59,10 +61,10 @@ def _int(value):
     return A.LiteralNode(value, A.PrimitiveType("int"))
 
 
-def _next_id(program):
-    """The smallest specialization id that the program and its host-chosen workgroup size leave free."""
+def _free_ids(program):
+    """The specialization ids that the program and its host-chosen workgroup size leave free, in order."""
     used = program_specialization_ids(program) | set(host_workgroup_size_ids(program))
-    return min(set(range(len(used) + 1)) - used)
+    yield from (number for number in count() if number not in used)
 
 
 def declare_host_threadgroup_memory(program, target, source="") -> None:
@@ -72,6 +74,7 @@ def declare_host_threadgroup_memory(program, target, source="") -> None:
     stages = getattr(program, "stages", None) or {}
     entries = {id(getattr(stage, "entry_point", None)) for stage in stages.values()}
     views = ViewWords(program, layout_rules(source), False)
+    ids = _free_ids(program)
     for function in list(iter_functions(program)):
         if not isinstance(function.body, A.BlockNode) or not (
             id(function) in entries or function_stage_name(function) == "compute"
@@ -88,7 +91,7 @@ def declare_host_threadgroup_memory(program, target, source="") -> None:
         for parameter, value_type, pointer in found:
             if pointer:
                 share = _DEVICE_BYTES // len(sized) // 16 * 16
-                size = _size_constant(program, function, parameter, share)
+                size = _size_constant(program, function, parameter, share, ids)
                 stride = strides[parameter.name]
                 if stride != 1:
                     size = A.BinaryOpNode(size, "/", _int(stride))
@@ -105,15 +108,18 @@ def declare_host_threadgroup_memory(program, target, source="") -> None:
             function.body.statements = [*declared, *function.body.statements]
 
 
-def _size_constant(program, function, parameter, default):
-    """Declare the constant that holds the size of ``parameter`` in bytes, and return a use of it."""
+def _size_constant(program, function, parameter, default, ids):
+    """Declare the constant that holds the size of ``parameter`` in bytes, and return a use of it.
+
+    It takes the next one of ``ids``.
+    """
     name = _unique(f"{function.name}_{parameter.name}_bytes", _global_names(program))
     constant = A.VariableNode(
         name,
         A.PrimitiveType("int"),
         _int(default),
         qualifiers=["const"],
-        attributes=[A.AttributeNode("constant_id", [_int(_next_id(program))])],
+        attributes=[A.AttributeNode("constant_id", [_int(next(ids))])],
     )
     program.global_variables = [*(program.global_variables or []), constant]
     return A.IdentifierNode(name)

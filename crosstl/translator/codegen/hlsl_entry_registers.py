@@ -32,6 +32,7 @@ class HlslEntryResources:
         self.sharing = set()
         self._uses = {}
         self._names = None
+        self._used_by = {}
 
     def uses(self, entry):
         """The names that ``entry``, the functions it calls and its patch-constant function refer to."""
@@ -116,18 +117,20 @@ class HlslEntryResources:
         """Whether ``function`` or something it calls refers to ``resource``."""
         return bool(self._declared_names(resource) & self.uses(function))
 
+    def _users(self, resource):
+        """The positions in :meth:`_separately_bound` of the compilations that use ``resource``."""
+        if resource not in self._used_by:
+            self._used_by[resource] = frozenset(
+                position
+                for position, group in enumerate(self._separately_bound())
+                if any(self.reads(entry, resource) for entry in group)
+            )
+        return self._used_by[resource]
+
     def may_share_register(self, first, second):
         """Whether each of two declarations is used by some entry point, and no compilation uses both."""
-        used = [
-            (
-                any(self.reads(entry, first) for entry in group),
-                any(self.reads(entry, second) for entry in group),
-            )
-            for group in self._separately_bound()
-        ]
-        shared = (
-            (True, True) not in used and (True, False) in used and (False, True) in used
-        )
+        users = self._users(first), self._users(second)
+        shared = all(users) and users[0].isdisjoint(users[1])
         if shared:
             self.sharing.update((first, second))
         return shared
