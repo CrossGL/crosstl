@@ -513,6 +513,46 @@ def test_a_pointer_into_one_of_several_buffers(tmp_path, target, flags):
         assert written[3] == words(0, 0)
 
 
+def test_two_kernels_with_buffers_of_the_same_names_read_their_own(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void first(device float* out [[buffer(0)]], device const char* a [[buffer(1)]],
+                  device const char* b [[buffer(2)]], device const int* pick [[buffer(3)]]) {
+    device const float* p = (device const float*)a;
+    if (pick[0] > 0) { p = (device const float*)b; }
+    out[0] = p[0];
+}
+kernel void second(device float* out [[buffer(0)]], device const char* a [[buffer(2)]],
+                   device const char* b [[buffer(1)]], device const int* pick [[buffer(3)]]) {
+    device const float* p = (device const float*)a;
+    if (pick[0] > 0) { p = (device const float*)b; }
+    out[0] = p[1];
+}
+"""
+    env = _vulkan_runtime()
+    code = _translate(tmp_path, source, "vulkan", ".metal")
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    # Leave the second entry point alone.
+    names = re.findall(r"OpEntryPoint GLCompute (%\S+)", code)
+    lines = [
+        line
+        for line in code.splitlines()
+        if not re.match(
+            rf"\s*(OpEntryPoint GLCompute|OpExecutionMode) {names[0]}\b", line
+        )
+    ]
+    buffers = [struct.pack("<2f", *pair) for pair in ((0, 0), (1, 2), (3, 4))]
+    for pick, value in ((0, 4.0), (1, 2.0)):
+        written = _run(
+            tmp_path,
+            env,
+            "\n".join(lines),
+            [*buffers, struct.pack("<2i", pick, 0)],
+        )
+        assert struct.unpack("<2f", written[0]) == (value, 0.0)
+
+
 @pytest.mark.parametrize("target", TARGETS)
 def test_the_identity_of_two_buffers_is_refused(tmp_path, target):
     body = (

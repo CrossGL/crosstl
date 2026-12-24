@@ -239,7 +239,6 @@ class SlangCodeGen(
     """Emit Slang shader source from the shared CrossGL AST."""
 
     LOWERING_REFUSAL_TYPE = SlangLoweringRefused
-    has_half_matrices = True
 
     BINARY_PRECEDENCE = {
         "||": 1,
