@@ -16,7 +16,7 @@ from .storage_blocks import _walk
 
 __all__ = ["entry_local_names", "separate_inout_sample_masks", "write_at_returns"]
 
-_TARGETS = frozenset({"opengl", "vulkan", "slang"})
+_TARGETS = frozenset({"vulkan", "slang"})
 _NAMES = frozenset({"gl_samplemask", "sv_coverage"})
 
 
