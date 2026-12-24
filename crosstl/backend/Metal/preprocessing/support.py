@@ -104,6 +104,8 @@ METAL_RECEIVER_DECLARATION_RE = re.compile(
 # Struct-method lowering leaves calls on receivers declared with them alone.
 METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATES = frozenset(
     {
+        # An inline ray query (raytracing_library.py).
+        "RayQuery",
         # <metal_array>: size(), empty(), front(), back() (array_members.py).
         "array",
         # The memory of a tile (imageblocks.py).
