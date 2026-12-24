@@ -953,7 +953,7 @@ HLSL_RESOURCE_RE = re.compile(
 )
 HLSL_CONSTANT_RE = re.compile(
     r"\b(?:static\s+)?const\s+"
-    r"(?P<type>bool|int|uint|float|double|half)\s+"
+    r"(?P<type>bool|int|uint|float|double|half|(?:float|int|uint)16_t|u?int64_t)\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^;]+);",
     re.IGNORECASE,
 )

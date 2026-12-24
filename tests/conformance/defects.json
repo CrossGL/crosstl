@@ -271,7 +271,11 @@
         {
           "source": "S12.metal",
           "target": "wgsl",
-          "expect": "refused"
+          "expect": "translated",
+          "present": [
+            "o: array<vec2<u32>>",
+            "cgl_wide_mul\\("
+          ]
         }
       ],
       "tests": [

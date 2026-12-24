@@ -1,0 +1,1 @@
+In SPIR-V output with several entry points, a resource parameter that shares its name with a module variable hides it only in its own entry point. The entry points after it wrote to the first one's buffer. Two Metal kernels whose pointers move between buffers of the same names read their own buffers.

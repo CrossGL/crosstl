@@ -2,10 +2,11 @@
 
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
+from .ray_queries import is_ray_query_method
+from .ray_stages import is_ray_flags_method
 from .RustAst import (
     ArrayNode,
     ClosureNode,
-    FunctionCallNode,
     MemberAccessNode,
     TupleNode,
 )
@@ -26,6 +27,11 @@ class RustCallMixin:
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
+        variant_call = self.format_variant_method_call(
+            method_name, obj, args, receiver_type, arg_nodes
+        )
+        if variant_call is not None:
+            return variant_call
 
         byte_addressable_call = self.format_rust_gpu_byte_addressable_buffer_call(
             method_name,
@@ -44,6 +50,18 @@ class RustCallMixin:
         )
         if resource_call is not None:
             return resource_call
+
+        ray_flags_call = self.format_ray_flags_call(
+            method_name, obj, args, receiver_type
+        )
+        if ray_flags_call is not None:
+            return ray_flags_call
+
+        ray_query_call = self.format_ray_query_call(
+            method_name, obj, args, receiver_type
+        )
+        if ray_query_call is not None:
+            return ray_query_call
 
         if method_name == "len" and not args:
             return f"{obj}.length()"
@@ -235,6 +253,8 @@ class RustCallMixin:
         return None
 
     def method_call_may_need_special_format(self, method_name, arg_nodes):
+        if is_ray_query_method(method_name) or is_ray_flags_method(method_name):
+            return True
         if not isinstance(method_name, str):
             return False
 
@@ -973,8 +993,14 @@ class RustCallMixin:
         arch_call = self.format_spirv_arch_call(function_name, args, arg_nodes)
         if arch_call is not None:
             return arch_call
+        packing_call = self.format_packing_call(function_name, args)
+        if packing_call is not None:
+            return packing_call
         if "::" not in function_name:
             return None
+        ray_flags = self.ray_flags_from_bits(function_name, args)
+        if ray_flags is not None:
+            return ray_flags
 
         library_call = self.format_glam_library_associated_call(
             function_name, args, arg_nodes or []
@@ -1033,7 +1059,9 @@ class RustCallMixin:
             # glam's From between vectors of one size (Vec3 from Vec3A, DVec3 from Vec3) converts each element.
             return f"{mapped_type}({args[0]})"
         if isinstance(arg_node, TupleNode):
-            values = self.split_wrapped_comma_values(args[0], "(", ")")
+            values = [
+                self.generate_expression(element) for element in arg_node.elements
+            ]
         elif isinstance(arg_node, ArrayNode) and arg_node.size is None:
             values = self.split_wrapped_comma_values(args[0], "{", "}")
         else:
@@ -1141,6 +1169,13 @@ class RustCallMixin:
     def format_scalar_associated_constant(self, value):
         if not isinstance(value, str):
             return None
+        type_path, _separator, name = value.rpartition("::")
+        ray_flag = self.ray_flag_constant(type_path, name)
+        if ray_flag is not None:
+            return ray_flag
+        intersection_kind = self.intersection_kind_constant(type_path, name)
+        if intersection_kind is not None:
+            return intersection_kind
         return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
 
     def format_impl_associated_const(self, value):
@@ -1181,15 +1216,16 @@ class RustCallMixin:
             return None
 
         method_name = expr.name.member
-        if not self.method_call_may_need_special_format(
-            method_name, expr.args
-        ) and not self.is_glam_library_method(
-            method_name, self.infer_value_type(expr.name.object)
+        if (
+            self._variant_receiver(expr) is None
+            and not self.method_call_may_need_special_format(method_name, expr.args)
+            and not self.is_glam_library_method(
+                method_name, self.infer_value_type(expr.name.object)
+            )
         ):
             return None
 
-        if method_name == "unwrap_or" and len(expr.args) == 1:
-            return self.format_option_unwrap_or_call(expr.name.object, expr.args[0])
+        self.expect_variant_method_types(expr)
 
         obj = self.generate_expression(expr.name.object)
         receiver_type = self.infer_value_type(expr.name.object)
@@ -1233,20 +1269,6 @@ class RustCallMixin:
             receiver_type,
             receiver_node=expr.name.object,
         )
-
-    def format_option_unwrap_or_call(self, receiver, fallback):
-        if not isinstance(receiver, FunctionCallNode):
-            return None
-        if not isinstance(receiver.name, str):
-            return None
-
-        helper_name = self.ensure_option_unwrap_or_helper(receiver.name)
-        if helper_name is None:
-            return None
-
-        args = [self.generate_expression(arg) for arg in receiver.args]
-        args.append(self.generate_expression(fallback))
-        return f"{helper_name}({', '.join(args)})"
 
     def format_unary_expression_intrinsic_call(self, function_name, args):
         if len(args) != 1 or not isinstance(function_name, str):

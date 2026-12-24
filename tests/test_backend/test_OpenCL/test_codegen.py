@@ -1303,7 +1303,8 @@ def test_opencl_unnormalized_sampler_is_refused_where_targets_cannot_fix_it(
         ("read_imagef(rw, pix, (int2)(0))", "read_write image is read without"),
         ("read_imagef(tex, pix, (float2)(0.5f), 1.0f)", "4-argument form"),
         ("read_imagef(dep, pix, (float2)(0.5f))", "image2d_depth_t has no"),
-        ("read_imagef(buf, 0)", "image1d_buffer_t has no"),
+        ("read_imagef(buf, pix, 0)", "buffer image is read without a sampler"),
+        ("read_imagef(buf, 0.5f)", "without a sampler takes integer"),
         ("read_imagef(vol, pix, (float4)(0.5f))", "pixel coordinates on a 3D"),
         ("read_imagef(arr, smp, (int4)(0))", "pixel coordinates on a 2DArray"),
         ("read_imagef(tex, pix, floor((float2)(0.5f)))", "element type of"),
@@ -1343,6 +1344,29 @@ def test_opencl_read_imagef_refuses_reads_crossgl_cannot_carry(read, reason):
         raised.value.project_diagnostic_code
         == "project.translate.opencl-image-read-unsupported"
     )
+
+
+@pytest.mark.parametrize(
+    "backend, read",
+    [
+        ("slang", "tex.Load(i + 1).x"),
+        ("directx", "tex.Load((i + 1)).x"),
+        ("metal", "tex.read(uint(i + 1)).x"),
+        ("opengl", "texelFetch(tex, (i + 1)).x"),
+        ("cuda", "tex1Dfetch<float4>(tex, (i + 1)).x"),
+        ("vulkan", "OpImageFetch"),
+    ],
+)
+def test_opencl_buffer_image_is_a_texel_buffer(tmp_path, backend, read):
+    path = tmp_path / "buffer.cl"
+    path.write_text("""
+        __kernel void k(__global float *outp, __read_only image1d_buffer_t tex) {
+            int i = get_global_id(0);
+            outp[i] = read_imagef(tex, i + 1).x;
+        }
+        """)
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert read in code
 
 
 def test_opencl_sampled_read_imagef_translates_to_hlsl_sample_level(tmp_path):

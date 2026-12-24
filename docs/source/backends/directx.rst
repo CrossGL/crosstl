@@ -65,6 +65,16 @@ A shader whose draws all have a zero base vertex can declare so with
 ``source_options={"zero_base_vertex": True}``. ``SV_VertexID`` then imports as
 ``gl_VertexID``, which every target, WebGL and WGSL included, can express.
 
+In the other direction, ``gl_VertexID``, ``gl_VertexIndex``,
+``gl_InstanceIndex`` and Metal's ``[[vertex_id]]`` and ``[[instance_id]]``
+include the draw's base. Direct3D offers the bases
+(``SV_StartVertexLocation``, ``SV_StartInstanceLocation``) from Shader Model 6.8
+on. A shader that reads ``gl_BaseVertex`` or ``gl_BaseInstance`` needs that
+shader model already, so its output adds the base to ``SV_VertexID`` and
+``SV_InstanceID`` and matches the source for every draw. The output of any
+other shader keeps the lower shader model and matches the source for draws with
+a zero base vertex and a zero base instance.
+
 Unsigned Binary32 Conversions
 -----------------------------
 
@@ -116,6 +126,24 @@ Required Windows execution checks the same 258,052-value corpus as original and
 generated Metal, with midpoint neighbors, both signs and boundary values, plus
 conversion sites and side-effect counts. Compiler checks alone do not establish
 numerical correctness.
+
+8-bit Values in Storage Buffers
+-------------------------------
+
+HLSL has 16-bit types and no 8-bit one, so by default each ``uchar`` of a structured
+buffer takes 32 bits, and a ``bool`` beside 16-bit members is refused. With
+``narrow_buffer_layout="source"`` a buffer that holds 8-bit numbers, or one-byte flags
+beside narrow numbers, becomes a buffer of ``uint`` words that is read and written at
+the source's byte offsets:
+
+.. code-block:: python
+
+    crosstl.translate("blend.metal", backend="directx", narrow_buffer_layout="source")
+
+A write to part of a word uses ``InterlockedAnd`` and ``InterlockedOr``, so invocations
+can write neighbouring bytes. A buffer whose narrow values all have 16 bits keeps its
+``float16_t``, ``int16_t`` and ``uint16_t`` members. The command line and project
+options are those of :doc:`glsl`.
 
 Writable Byte Arguments
 -----------------------

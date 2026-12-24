@@ -237,7 +237,7 @@ def translate(
             when the target backend supports entry-scoped generation.
         narrow_buffer_layout (str, optional): How a target without 8- and 16-bit storage
             holds such values in storage buffers: "widened" gives each one 32 bits,
-            "source" keeps the source's byte offsets (OpenGL). Defaults to "widened".
+            "source" keeps the source's byte offsets (OpenGL, DirectX). Defaults to "widened".
         index_ranges (str, optional): What OpenGL output, whose subscripts have 32 bits,
             does with a 64-bit one it cannot prove to fit: "assumed" converts it, which
             is exact for every element, "proved" refuses it. Defaults to "assumed".
@@ -677,7 +677,7 @@ def _legacy_parser():
         choices=NARROW_BUFFER_LAYOUTS,
         default="widened",
         help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
-        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL only)",
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL and DirectX only)",
     )
     parser.set_defaults(func=_run_single_file)
     return parser
@@ -7310,7 +7310,7 @@ def _build_parser():
         choices=NARROW_BUFFER_LAYOUTS,
         default="widened",
         help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
-        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL only)",
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL and DirectX only)",
     )
     translate_parser.set_defaults(func=_run_single_file)
 
