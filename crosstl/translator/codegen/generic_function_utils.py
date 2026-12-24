@@ -1180,6 +1180,14 @@ def is_reserved_generic_function_builtin_name(func_name):
     return str(func_name) in RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES
 
 
+def _outer_array_parts(type_name):
+    """The element type and the extent of ``float[4][2]``, ``("float[2]", "4")``, or ``(None, None)``."""
+    match = re.fullmatch(r"([^\[\]]*[^\[\]\s])\s*\[([^\[\]]*)\](.*)", type_name.strip())
+    if match is None:
+        return None, None
+    return match.group(1) + match.group(3), match.group(2).strip()
+
+
 def _collect_type_parameter_bindings(
     expected_type,
     actual_type,
@@ -1214,6 +1222,22 @@ def _collect_type_parameter_bindings(
         _collect_type_parameter_bindings(
             expected_pointee,
             actual_pointee,
+            substitutions,
+            generic_params,
+        )
+        return
+
+    expected_element, expected_extent = _outer_array_parts(expected_type)
+    actual_element, actual_extent = _outer_array_parts(actual_type)
+    if expected_element is not None or (
+        expected_pointee is not None and actual_element is not None
+    ):
+        # An array parameter takes an array or a pointer to its elements, and an array argument decays to a pointer.
+        if expected_extent in generic_params and actual_extent:
+            substitutions.setdefault(expected_extent, actual_extent)
+        _collect_type_parameter_bindings(
+            expected_pointee if expected_element is None else expected_element,
+            actual_pointee if actual_element is None else actual_element,
             substitutions,
             generic_params,
         )
