@@ -400,6 +400,23 @@ def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
 
 
 @pytest.mark.parametrize("target", TARGETS)
+def test_an_element_of_a_pointer_in_an_array(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device int* o [[buffer(0)]], device const int* b [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) {
+    device const int* r[4];
+    for (int j = 0; j < 4; j++) r[j] = b + j * 2;
+    o[0] = r[(i + 3) % 4][i + 1];
+    o[1] = r[2][i];
+    for (int j = 0; j < 4; j++) o[2] += r[j][1];
+}
+"""
+    written = _results(tmp_path, target, source, ".metal", [[0] * 3, list(range(8))])
+    assert written[0] == [7, 4, 1 + 3 + 5 + 7]
+
+
+@pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize(
     "body",
     (
