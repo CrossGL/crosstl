@@ -22695,6 +22695,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary32RsqrtProfile",
             "binary32PowerOperandProfile",
             "binary32PowerAccuracyProfile",
+            "binary32TrigonometricAccuracyProfile",
         }
     )
     assert set(artifact["sourceRemap"]) == (
