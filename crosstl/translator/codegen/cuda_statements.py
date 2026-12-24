@@ -22,6 +22,7 @@ from .cuda_constant_folding import (
     is_device_variable,
 )
 from .cuda_hip_array_copies import generate_cpp_array_copy
+from .cuda_hip_array_returns import returned_array_value
 from .for_initializers import join_for_initializer
 from .gpu_device_globals import (
     at_file_scope,
@@ -518,7 +519,7 @@ class CudaStatementMixin:
         if node.value:
             if isinstance(node.value, MatchNode):
                 return self.emit_match_expression_return(node.value)
-            value = self.visit(node.value)
+            value = returned_array_value(self, node.value) or self.visit(node.value)
             self.emit(f"return {value};")
         else:
             self.emit("return;")

@@ -11,6 +11,8 @@ from .c_vector_reductions import generate_vector_reduction_call
 from .c_wide_integer_vectors import wide_integer_vector_constructor
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half2_math import generate_half_math_call
+from .cuda_hip_array_copies import struct_member_arguments
+from .cuda_hip_output_copies import copied_output_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import hip_pointer_operand_call
 from .cuda_subgroup_barriers import subgroup_barrier_call
@@ -178,6 +180,24 @@ class HipFunctionCallMixin:
                 return shader_clock_call
 
         if is_user_function:
+            copied_call = copied_output_call(
+                self,
+                func_name,
+                raw_args,
+                lambda passed: (
+                    f"{callee}("
+                    + ", ".join(
+                        self.hip_user_function_call_arguments(
+                            func_name, passed, [self.visit(arg) for arg in passed]
+                        )
+                    )
+                    + ")"
+                ),
+                self.hip_output_parameter_type,
+                self.hip_output_argument_type,
+            )
+            if copied_call is not None:
+                return copied_call
             args = self.hip_user_function_call_arguments(func_name, raw_args, args)
             return f"{callee}({', '.join(args)})"
 
@@ -197,6 +217,8 @@ class HipFunctionCallMixin:
                 f"arguments; got {len(raw_args)}"
             )
 
+        if func_name in self.structs_by_name:
+            args = struct_member_arguments(self, raw_args, args)
         args = self.query_metadata_call_arguments(func_name, raw_args, args)
 
         union_constructor = self.native_unions.constructor(func_name, raw_args, None)

@@ -1,0 +1,184 @@
+"""Calls whose ``out`` and ``inout`` arguments a C++ reference cannot bind to, for CUDA and HIP.
+
+CUDA and HIP output passes ``out`` and ``inout`` arguments as C++ references. GLSL passes them by value-result
+(GLSL 4.60 section 6.1.1): the argument may also be a matrix column or a swizzle, which this output reads as new
+vectors, or a value of another type, and one variable may be passed to several parameters, each of which has a
+value of its own until the call returns.
+
+:func:`copied_output_call` writes such a call as a lambda that is called at once. The lambda copies the arguments
+into locals of the parameter types, calls the function with them, and assigns them back in parameter order, so the
+call can stand wherever an expression can and its arguments are evaluated once.
+
+    [&]() { float2 cgl_out_0 = m[i]; auto cgl_value = f(cgl_out_0, x); m[i] = cgl_out_0; return cgl_value; }()
+
+The parameters of Metal functions are references with an address space. They keep that meaning: two of them that
+name one variable are bound to it directly.
+"""
+
+from __future__ import annotations
+
+import copy
+
+from ..ast import (
+    ArrayAccessNode,
+    ArrayType,
+    AssignmentNode,
+    FunctionCallNode,
+    IdentifierNode,
+    LiteralNode,
+    MemberAccessNode,
+    VariableNode,
+)
+from .c_reference_parameters import (
+    is_output_parameter,
+    mismatched_output_arguments,
+    multi_component_swizzle_arguments,
+    output_argument_root,
+    overlapping_output_arguments,
+)
+from .cuda_subscripts import matrix_column_output_arguments
+from .generic_function_utils import generic_function_specialization_named
+
+__all__ = ["copied_output_call"]
+
+
+def copied_output_call(codegen, name, arguments, render, parameter_type, argument_type):
+    """The text of a call of function ``name``, or ``None`` when references bind to all its ``arguments``.
+
+    ``render`` writes the call for a list of arguments. ``parameter_type`` and ``argument_type`` return the target
+    spelling of a parameter or argument.
+    """
+    if name in codegen.overloaded_function_names:
+        return None
+    callee = codegen.query_functions_by_name.get(
+        name
+    ) or generic_function_specialization_named(codegen, name)
+    if callee is None or getattr(callee, "generic_params", None):
+        return None
+    parameters = getattr(callee, "parameters", getattr(callee, "params", [])) or []
+    positions = _copied_positions(
+        codegen, parameters, arguments, parameter_type, argument_type
+    )
+    if not positions or any(
+        isinstance(_declared_type(parameters[position]), ArrayType)
+        for position in positions
+    ):
+        return None
+
+    saved_types = dict(codegen.variable_types)
+    first = getattr(codegen, "_output_copy_index", 0)
+    codegen._output_copy_index = first + len(positions)
+    statements, write_back, passed = [], [], list(arguments)
+    try:
+        for index, position in enumerate(positions, start=first):
+            parameter = parameters[position]
+            target = _with_fixed_indices(codegen, arguments[position], statements)
+            if target is None:
+                return None
+            local = f"cgl_out_{index}"
+            statements.append(_declaration(codegen, local, parameter, target))
+            value = _converted(codegen, IdentifierNode(local), target)
+            assignment = AssignmentNode(target, value)
+            write_back.append(codegen.format_assignment_expression(assignment))
+            passed[position] = IdentifierNode(local)
+        call = render(passed)
+    finally:
+        codegen.variable_types.clear()
+        codegen.variable_types.update(saved_types)
+    if _returns_nothing(codegen, callee):
+        statements += [call, *write_back]
+    else:
+        statements += [f"auto cgl_value = {call}", *write_back, "return cgl_value"]
+    return f"[&]() {{ {' '.join(f'{statement};' for statement in statements)} }}()"
+
+
+def _declared_type(parameter):
+    return getattr(parameter, "param_type", getattr(parameter, "vtype", None))
+
+
+def _qualifiers(parameter):
+    return {str(name).lower() for name in getattr(parameter, "qualifiers", None) or []}
+
+
+def _returns_nothing(codegen, callee):
+    returned = codegen.type_name_string(getattr(callee, "return_type", None))
+    return returned in (None, "", "void")
+
+
+def _copied_positions(codegen, parameters, arguments, parameter_type, argument_type):
+    """The indices of the arguments that need a copy, in order."""
+    positions = {
+        position - 1
+        for position in matrix_column_output_arguments(codegen, parameters, arguments)
+    }
+    positions |= {
+        position - 1
+        for position, _swizzle in multi_component_swizzle_arguments(
+            parameters, arguments, codegen.member_swizzle_components
+        )
+    }
+    positions |= {
+        position - 1
+        for position, _actual, _expected in mismatched_output_arguments(
+            parameters, arguments, parameter_type, argument_type
+        )
+    }
+    overlapping = set(overlapping_output_arguments(parameters, arguments))
+    for index, (parameter, argument) in enumerate(zip(parameters, arguments)):
+        if is_output_parameter(parameter) and output_argument_root(argument) in (
+            overlapping
+        ):
+            positions.add(index)
+    return sorted(positions)
+
+
+def _with_fixed_indices(codegen, argument, statements):
+    """``argument`` with each index held in a local, or ``None`` for an argument that is not a path of a variable."""
+    if isinstance(argument, IdentifierNode):
+        return argument
+    if isinstance(argument, MemberAccessNode):
+        field, inner = _child(argument, "object_expr", "object")
+    elif isinstance(argument, ArrayAccessNode):
+        field, inner = _child(argument, "array_expr", "array")
+    else:
+        return None
+    inner = _with_fixed_indices(codegen, inner, statements)
+    if inner is None:
+        return None
+    fixed = copy.copy(argument)
+    setattr(fixed, field, inner)
+    if isinstance(argument, ArrayAccessNode):
+        field, index = _child(argument, "index_expr", "index")
+        if not isinstance(index, LiteralNode):
+            local = f"cgl_index_{getattr(codegen, '_output_index_index', 0)}"
+            codegen._output_index_index = getattr(codegen, "_output_index_index", 0) + 1
+            index_type = codegen.expression_result_type(index)
+            statements.append(f"const auto {local} = {codegen.visit(index)}")
+            codegen.register_variable_type(local, index_type or "int")
+            setattr(fixed, field, IdentifierNode(local))
+    return fixed
+
+
+def _child(node, *names):
+    return next((name, getattr(node, name)) for name in names if hasattr(node, name))
+
+
+def _converted(codegen, value, like):
+    """``value`` as a value of the type of ``like``."""
+    expected = codegen.type_name_string(codegen.expression_result_type(like))
+    actual = codegen.type_name_string(codegen.expression_result_type(value))
+    if not expected or not actual or expected == actual:
+        return value
+    return FunctionCallNode(IdentifierNode(expected), [value])
+
+
+def _declaration(codegen, local, parameter, target):
+    """The local for ``parameter``, which starts as the argument unless the parameter is only written."""
+    declared = _declared_type(parameter)
+    codegen.register_variable_type(local, declared)
+    value = _converted(codegen, target, IdentifierNode(local))
+    if "out" in _qualifiers(parameter) and "in" not in _qualifiers(parameter):
+        value = None
+    return codegen.format_variable_declaration(
+        VariableNode(local, declared, initial_value=value)
+    )

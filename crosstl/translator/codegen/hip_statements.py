@@ -13,6 +13,7 @@ from ..refusals import HipRefusal
 from .assignment_values import assignment_value_expression
 from .c_float_literals import c_float_literal_text
 from .cuda_hip_array_copies import generate_cpp_array_copy
+from .cuda_hip_array_returns import returned_array_value
 from .enum_utils import enum_value_expression
 from .for_initializers import join_for_initializer
 from .gpu_subgroup_builtins import (
@@ -288,7 +289,7 @@ class HipStatementMixin:
         if node.value:
             if isinstance(node.value, MatchNode):
                 return self.emit_match_expression_return(node.value)
-            value = self.visit(node.value)
+            value = returned_array_value(self, node.value) or self.visit(node.value)
             self.add_line(f"return {value};")
         else:
             self.add_line("return;")

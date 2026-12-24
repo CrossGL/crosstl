@@ -6,6 +6,8 @@ from .c_pointer_math import generate_pointer_math_call
 from .c_vector_reductions import generate_vector_reduction_call
 from .cuda_componentwise_math import generate_componentwise_math_call
 from .cuda_half2_math import generate_half_math_call
+from .cuda_hip_array_copies import struct_member_arguments
+from .cuda_hip_output_copies import copied_output_call
 from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
 from .cuda_pointer_operands import cuda_pointer_operand_call
@@ -163,6 +165,25 @@ class CudaFunctionCallMixin:
             if shader_clock_call is not None:
                 return shader_clock_call
 
+        if is_user_function:
+            copied_call = copied_output_call(
+                self,
+                func_name,
+                raw_args,
+                lambda passed: (
+                    f"{func_name}("
+                    + ", ".join(
+                        self.cuda_user_function_call_arguments(
+                            func_name, passed, [self.visit(arg) for arg in passed]
+                        )
+                    )
+                    + ")"
+                ),
+                self.cuda_output_parameter_type,
+                self.cuda_output_argument_type,
+            )
+            if copied_call is not None:
+                return copied_call
         args = self.cuda_user_function_call_arguments(func_name, raw_args, args)
         if is_user_function:
             return f"{func_name}({', '.join(args)})"
@@ -305,6 +326,7 @@ class CudaFunctionCallMixin:
         if union_constructor is not None:
             return union_constructor
         if func_name in self.struct_member_types:
+            args = struct_member_arguments(self, raw_args, args)
             args = self.struct_constructor_arguments(func_name, raw_args, args)
             if func_name in self.structs_by_name:
                 # The structure has no constructor; aggregate initialization sets its members in order.

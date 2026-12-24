@@ -43,6 +43,7 @@ from .cuda_function_prototypes import (
 from .cuda_gather import CudaGatherMixin
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
+from .cuda_hip_array_returns import array_call_declaration, returned_array_type
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
 from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
@@ -59,6 +60,7 @@ from .cuda_stage_attributes import CudaStageAttributeMixin
 from .cuda_stage_checks import CudaStageCheckMixin
 from .cuda_statements import CudaStatementMixin
 from .cuda_subgroup_inputs import is_subgroup_builtin_input
+from .cuda_subscripts import matrix_product_assignment
 from .cuda_surface_texels import CudaSurfaceTexelMixin
 from .cuda_tables import (
     CUDA_64BIT_BITCAST_FUNCTIONS,
@@ -740,7 +742,9 @@ class CudaCodeGen(
 
         if hasattr(node, "return_type"):
             self.current_function_return_type = node.return_type
-            return_type = self.convert_crossgl_type_to_cuda(node.return_type)
+            return_type = returned_array_type(
+                self, node.return_type
+            ) or self.convert_crossgl_type_to_cuda(node.return_type)
         else:
             self.current_function_return_type = "void"
             return_type = "void"
@@ -929,6 +933,11 @@ class CudaCodeGen(
                 declaration, node.name, node
             )
             if initial_value is not None:
+                array_call = array_call_declaration(
+                    self, node.name, declaration, initial_value
+                )
+                if array_call is not None:
+                    return array_call
                 array_initializer = generate_cpp_array_initializer(
                     self, initial_value, var_type
                 )
@@ -954,6 +963,9 @@ class CudaCodeGen(
         )
         if diagnostic is not None:
             return diagnostic
+        product = matrix_product_assignment(self, node.target, node.value, operator)
+        if product is not None:
+            return self.format_assignment_expression(product)
         # C++ has no floating %=; x = x % y lowers the remainder through fmodf.
         remainder = float_remainder_assignment(
             node.target,
