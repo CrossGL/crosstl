@@ -277,6 +277,7 @@ from .hlsl_wave_extended import (
     hlsl_wave_bitwise_transport_call,
     hlsl_wave_extension_call,
 )
+from .hlsl_wide_byte_atomics import DirectXWideByteAtomicMixin
 from .hlsl_work_graph_nodes import HlslWorkGraphNodeMixin, is_hlsl_work_graph_attribute
 from .image_access_contracts import (
     collect_function_image_access_requirements,
@@ -416,6 +417,7 @@ class HLSLCodeGen(
     DirectXGlslBlockMixin,
     DirectXStageFeatureMixin,
     HlslGlslBlockRegisters,
+    DirectXWideByteAtomicMixin,
     HLSLNarrowIntegerMixin,
     HLSLPreciseFunctionMixin,
     HLSLResourceAccessVariantsMixin,
@@ -7229,7 +7231,11 @@ class HLSLCodeGen(
             return None
 
         method_name = str(getattr(func_expr, "member", ""))
-        operation_info = self.hlsl_byteaddress_interlocked_operations().get(method_name)
+        wide_operation = self.hlsl_wide_byte_atomic_operations().get(method_name)
+        operation_info = (
+            wide_operation
+            or self.hlsl_byteaddress_interlocked_operations().get(method_name)
+        )
         if operation_info is None:
             return None
 
@@ -7271,6 +7277,12 @@ class HLSLCodeGen(
                 f"requires {self.hlsl_byteaddress_interlocked_arity_label(arities)} "
                 f"argument(s), got {len(args)}"
             )
+
+        if wide_operation is not None:
+            self.validate_hlsl_wide_byte_atomic(method_name, args)
+            receiver = self.generate_expression(object_expr)
+            rendered_args = ", ".join(self.generate_expression(arg) for arg in args)
+            return f"{receiver}.{method_name}({rendered_args})"
 
         self.validate_hlsl_byteaddress_interlocked_uint_input(
             method_name, args, 0, "address"
