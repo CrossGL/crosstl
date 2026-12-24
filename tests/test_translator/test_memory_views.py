@@ -367,7 +367,7 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     assert dst == [7, 5 + 6 + 100 + 5]
 
 
-POINTER_ARRAYS = """#include <metal_stdlib>
+POINTER_ARRAY_PLACES = """#include <metal_stdlib>
 using namespace metal;
 kernel void fuse(device float* out [[buffer(0)]], device const char* bytes [[buffer(1)]],
                  device const float* plain [[buffer(2)]]) {
@@ -397,7 +397,7 @@ def test_an_array_of_pointers_is_an_array_of_indices(tmp_path, target):
         )
 
     buffers = [[0] * 4, words(0, 10, 0, 20, 0, 30), words(1, 2, 3, 4)]
-    written = _results(tmp_path, target, POINTER_ARRAYS, ".metal", buffers)
+    written = _results(tmp_path, target, POINTER_ARRAY_PLACES, ".metal", buffers)
     assert written[0] == words(13, 27, 33, 8)
 
 
@@ -486,7 +486,7 @@ def test_arrays_of_pointers_into_one_buffer(tmp_path, target):
 
 @pytest.mark.parametrize("target", TARGETS)
 def test_arrays_of_pointers_into_two_buffers_are_refused(tmp_path, target):
-    source = POINTER_ARRAYS.replace("(device const ushort*)src;", "halves[1];").replace(
+    source = POINTER_ARRAYS.replace(
         "(device const ushort*)(src + 12 - 2)", "(device const ushort*)dst"
     )
     refusals = (
