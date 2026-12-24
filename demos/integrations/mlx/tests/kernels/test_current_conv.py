@@ -178,13 +178,13 @@ OUTPUT_BUFFER = "out_"
 # composed element offsets to signed int range; the cases stay far below it.
 OPENGL_INDEX_RANGE_ASSERTIONS = {
     "unfold": (
-        "uint64(gid.z) * filter_size + uint64(gid.y) * *params.C",
+        "uint64(gid.z) * filter_size + uint64(gid.y) * params[0].C",
         "out_ + gid.x",
         "gid.x",
         "in_offset + gid.x",
     ),
     "unfold_transpose": (
-        "uint64(gid.z) * filter_size + uint64(gid.x) * filter_size / *params.C",
+        "uint64(gid.z) * filter_size + uint64(gid.x) * filter_size / params[0].C",
         "out_ + 0",
         "in_offset + gid.x",
     ),
