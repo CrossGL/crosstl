@@ -377,25 +377,6 @@ class DirectXEntryFunctionMixin:
                 if len(source_groups) < 2:
                     continue
 
-                if any(
-                    self.hlsl_function_has_resource_contract(function)
-                    for function in mapped_overloads
-                ):
-                    candidates = [
-                        self.hlsl_function_candidate_signature(declarations[0])
-                        for _source_key, declarations in sorted(
-                            source_groups.items(), key=lambda item: repr(item[0])
-                        )
-                    ]
-                    raise DirectXMappedOverloadError(
-                        "DirectX codegen cannot preserve mapped overloads with "
-                        f"resource parameters for '{function_name}'; candidates "
-                        f"are {', '.join(candidates)}",
-                        function_name=function_name,
-                        candidates=candidates,
-                        reason="resource-parameter-collision",
-                    )
-
                 assign_target_names(function_name, source_groups)
 
             has_pointer_overload = len(all_source_groups) > 1 and any(

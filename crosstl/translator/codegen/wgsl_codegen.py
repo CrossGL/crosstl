@@ -1723,6 +1723,14 @@ class WGSLCodeGen(
             function_name
         ):
             return self.generate_f16tof32_call(node)
+        if (
+            function_name == "unpackHalf2x16"
+            and len(node.arguments) == 1
+            and not self.is_user_function_name(function_name)
+        ):
+            rounded = self.half_round_trip(node.arguments[0], "packHalf2x16")
+            if rounded is not None:
+                return rounded
         if function_name == "mod":
             return self.generate_mod_call(node)
         if function_name == "fmod" and not self.is_user_function_name(function_name):
@@ -1928,6 +1936,9 @@ class WGSLCodeGen(
 
     def collect_builtin_option_specializations(self, root):
         specializations = {}
+        if "Option" in self._generic_struct_definitions:
+            # The program declares its own.
+            return specializations
         visited = set()
 
         def visit(value):

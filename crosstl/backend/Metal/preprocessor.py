@@ -143,6 +143,7 @@ from .preprocessing.temporary_functors import MetalTemporaryFunctorMixin
 from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
 from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
+from .raytracing_library import lower_raytracing_library
 from .reference_binding import member_call_result
 from .return_type_enablers import fold_concrete_enablers
 from .simd_aliases import expand_simd_type_aliases
@@ -379,6 +380,16 @@ class MetalPreprocessor(
         record_namespaced_specializations(self, code)
         return code
 
+    def lower_library_spellings(self, code: str) -> str:
+        """Write the library names and declarations of an expanded unit the way every later pass reads them."""
+        code = self._canonicalize_metal_library_matrix_typedefs(code)
+        code = self.name_function_specializations(code)
+        code = expand_simd_type_aliases(self, code)
+        code = lower_raytracing_library(code)
+        code = mark_pragma_packed_structs(self, code)
+        code = normalize_typedef_declarators(code)
+        return distinct_struct_homonyms(code)
+
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:
         self._source_analysis_cache.clear()
         self._local_data_member_memo.clear()
@@ -411,12 +422,7 @@ class MetalPreprocessor(
         self._static_constexpr_helper_resolution_stack = []
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
-        processed = self._canonicalize_metal_library_matrix_typedefs(processed)
-        processed = self.name_function_specializations(processed)
-        processed = expand_simd_type_aliases(self, processed)
-        processed = mark_pragma_packed_structs(self, processed)
-        processed = normalize_typedef_declarators(processed)
-        processed = distinct_struct_homonyms(processed)
+        processed = self.lower_library_spellings(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
             # lexical scope of a directive or prunes its containing template.
