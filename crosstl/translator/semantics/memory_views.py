@@ -149,6 +149,15 @@ def spelling(shape):
     return _SCALARS[scalar] if lanes == 1 else f"{_VECTORS[scalar]}{lanes}"
 
 
+def holds_union(shape):
+    """Whether a value of ``shape`` has a union in it."""
+    if shape.form == "array":
+        return holds_union(shape.element)
+    return shape.form == "union" or any(
+        holds_union(member) for _name, member, _offset in shape.members
+    )
+
+
 def vector_spelling(shape, lanes):
     """The vector type of ``lanes`` components of the vector ``shape``."""
     return f"{_VECTORS[_scalar_of(shape)]}{lanes}"
@@ -215,6 +224,9 @@ class ViewWords:
     def stride(self, shape):
         size, alignment, _leaves = _layout(shape, self.rules)
         return _round(size, alignment)
+
+    def alignment(self, shape):
+        return _layout(shape, self.rules)[1]
 
     def members(self, shape):
         """``(name, shape, byte offset)`` of the members of a struct or union shape."""
