@@ -209,6 +209,19 @@ class MetalStatementMixin:
         helper = self.small_vector_index_helper_name(info, "get")
         return f"{helper}({vector}, {index})"
 
+    def shared_vector_component(self, target, is_main=False):
+        """``target``, a subscripted vector component, as the place itself where other threads may write its vector.
+
+        The helpers write a copy of the whole vector back, which would undo what another thread writes to the other
+        components meanwhile. ``None`` for a component of a value in thread storage.
+        """
+        if self.metal_private_compound_lvalue(target.array):
+            return None
+        vector = self.generate_with_structured_buffer_lvalue(
+            target.array, lambda: self.generate_postfix_operand(target.array, is_main)
+        )
+        return f"{vector}[{self.generate_expression(target.index, is_main)}]"
+
     def generate_small_vector_component_assignment(
         self,
         target,
@@ -234,17 +247,9 @@ class MetalStatementMixin:
                 self.metal_index_expression_text(target.index),
             )
 
-        resource_operation = self.generate_small_vector_resource_component_operation(
-            target,
-            info,
-            operation,
-            rendered_value,
-            right_type=right_type,
-            computation_type=computation_type,
-            is_main=is_main,
-        )
-        if resource_operation is not None:
-            return resource_operation
+        component = self.shared_vector_component(target, is_main)
+        if component is not None:
+            return f"{component} {operator} {rendered_value}"
 
         vector = self.generate_postfix_operand(target.array, is_main)
         index = self.generate_expression(target.index, is_main)
@@ -269,15 +274,9 @@ class MetalStatementMixin:
             return None
         operation = f"{'post' if postfix else 'pre'}_{update}"
         computation_type = self.small_vector_update_computation_type(info, target)
-        resource_operation = self.generate_small_vector_resource_component_operation(
-            target,
-            info,
-            operation,
-            computation_type=computation_type,
-            is_main=is_main,
-        )
-        if resource_operation is not None:
-            return resource_operation
+        component = self.shared_vector_component(target, is_main)
+        if component is not None:
+            return f"{component}{operator}" if postfix else f"({operator}{component})"
         vector = self.generate_postfix_operand(target.array, is_main)
         index = self.generate_expression(target.index, is_main)
         helper = self.small_vector_index_helper_name(
