@@ -11,8 +11,8 @@ from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..member_placements import refuse_unplaced_member_offsets
 from ..packed_members import refuse_unplaced_packed_members
+from ..per_vertex_inputs import settle_per_vertex_inputs
 from ..push_constant_layouts import mark_push_constant_layouts
-from ..stage_io_arrays import refuse_per_vertex_inputs
 from ..storage_blocks import normalize_spirv_storage_blocks
 from ..structured_layouts import legalize_structured_layouts
 from ..unsized_arrays import legalize_unsized_arrays
@@ -37,4 +37,4 @@ def run(program, report, entry_point=None) -> None:
     hoist_array_constructors(program, report.target)
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)
-    refuse_per_vertex_inputs(program, report.target)
+    settle_per_vertex_inputs(program, report.target)
