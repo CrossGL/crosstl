@@ -28,7 +28,8 @@ Each lowering computes what CrossGL defines for the operand types, with every op
   of the same names: ``packHalf2x16`` is ``vec2_to_f16x2``, ``unpackSnorm4x8`` is ``u8x4_to_vec4_snorm``;
 - ``nan()``, ``infinity()`` and ``epsilon()`` are ``f32``'s ``NAN``, ``INFINITY`` and ``EPSILON``;
 - ``subgroupBarrier``, ``subgroupMemoryBarrier`` and its ``Buffer``, ``Shared`` and ``Image`` forms are spirv_std's
-  functions of the same names (crates/spirv-std/src/arch/subgroup.rs), the GL_KHR_shader_subgroup barriers;
+  functions of the same names (crates/spirv-std/src/arch/subgroup.rs), the GL_KHR_shader_subgroup barriers, and
+  ``subgroupExecutionBarrier``, the subgroup control barrier without memory semantics, is ``control_barrier``;
   ``IsHelperLane()`` is ``is_helper_invocation`` (OpIsHelperInvocationEXT), in fragment shaders only.
 
 Other operand types return ``None``, and the caller refuses the call.
@@ -109,6 +110,13 @@ SUBGROUP_BARRIERS = {
     "subgroupMemoryBarrierBuffer": "spirv_std::arch::subgroup_memory_barrier_buffer()",
     "subgroupMemoryBarrierShared": "spirv_std::arch::subgroup_memory_barrier_shared()",
     "subgroupMemoryBarrierImage": "spirv_std::arch::subgroup_memory_barrier_image()",
+    # A subgroup control barrier without memory semantics, spirv-std's OpControlBarrier with no named function.
+    "subgroupExecutionBarrier": (
+        "spirv_std::arch::control_barrier::<"
+        "{ spirv_std::memory::Scope::Subgroup as u32 }, "
+        "{ spirv_std::memory::Scope::Subgroup as u32 }, "
+        "{ spirv_std::memory::Semantics::NONE.bits() }>()"
+    ),
 }
 
 RUST_GPU_MATH_CALL_NAMES = frozenset(

@@ -1371,7 +1371,9 @@ def test_wgsl_codegen_image_size_follows_glsl_result_shape(
     assert "imageSize" not in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_representable_format():
+def test_wgsl_codegen_gives_unformatted_storage_image_its_texel_format():
+    # WGSL has no unknown texel format, so an image that names none takes the
+    # 32-bit format of its texel type, as slangc writes for WGSL.
     shader = """
     shader WGSLStorageImageMissingFormat {
         uimage2D dstTexture @binding(2) @writeonly;
@@ -1383,14 +1385,9 @@ def test_wgsl_codegen_rejects_storage_image_without_representable_format():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=(
-            "WGSL target requires storage image resource dstTexture to declare "
-            r"a representable image format such as layout\(rgba8\) or @rgba8"
-        ),
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "var dstTexture: texture_storage_2d<rgba32uint, write>;" in generated
 
 
 def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
@@ -3246,7 +3243,7 @@ def test_wgsl_codegen_lowers_do_while_statement_to_loop_with_break_if():
             }
             """,
             "WGSL target requires storage image resource colorImage to declare "
-            "a representable image format",
+            "an access mode",
         ),
         (
             """

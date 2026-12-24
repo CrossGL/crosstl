@@ -26,6 +26,7 @@ from .bit_functions import legalize_bit_functions
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
 from .bool_number_conversions import write_bool_number_conversions
 from .boolean_reductions import lower_boolean_reductions
+from .brace_initializers import type_brace_initializers
 from .buffer_strides import materialize_buffer_strides
 from .builtin_input_reads import pass_builtin_inputs
 from .builtin_names import resolve_builtin_names
@@ -278,6 +279,7 @@ from .vertex_input_positions import (
 )
 from .void_casts import VoidCastError, lower_void_casts
 from .void_values import VoidValueError, refuse_void_values
+from .vulkan_slots import bind_vulkan_slots
 from .warp import CudaWarpIntrinsicUnsupportedError, legalize_cuda_warp_intrinsics
 from .work_graph_nodes import (
     WorkGraphNodeError,
@@ -422,6 +424,13 @@ class RuleReport:
         }
 
 
+def _shape_initializers(program, report):
+    """Give initializer lists the shape of the type they initialize, and refuse vectors and matrices of another."""
+    zero_empty_scalar_initializers(program, report.target)
+    type_brace_initializers(program, report.source, report.target)
+    refuse_initializer_shape_mismatches(program, report.source, report.target)
+
+
 def _lower_boolean_operations(program, target):
     """Vector ``&&``/``||``, then ``any``/``all``, then the conversions between ``bool`` and numbers."""
     lower_vector_logic(program, target)
@@ -434,6 +443,12 @@ def _lower_math_calls(program, target):
     lower_portable_math(program, target)
     lower_integer_dots(program, target)
     lower_metal_math_spellings(program, target)
+
+
+def _settle_bindings(program, target):
+    """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
+    fold_binding_constants(program, target)
+    bind_vulkan_slots(program, target)
 
 
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
@@ -463,7 +478,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     Index attributes that name enumerators or integer constants (``@buffer(BufferIndexVertices)``,
     ``@location(BASE + 1)``) first become integer literals, and one that names anything else is refused with
     :class:`BindingIndexUnresolvedError`; WGSL output keeps a name the program does not declare, for the host to
-    declare (:mod:`.binding_constants`).
+    declare (:mod:`.binding_constants`). Vulkan-only slots bind Rust and WGSL output (:mod:`.vulkan_slots`).
     User functions named like texture or image built-ins are then renamed, with the calls that resolve to them
     (:mod:`.intrinsic_named_functions`), so no later pass or generator reads such a call as the built-in. Calls of
     CrossGL's integer combinatorics functions (``gcd``, ``lcm``, ``factorial``, ``comb``, ``perm``) become calls of
@@ -620,7 +635,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)
     fold_constant_calls(program, report.target)
-    fold_binding_constants(program, report.target)
+    _settle_bindings(program, report.target)
     fold_constant_extents(program, report.target)
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
@@ -642,8 +657,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_uniform_variables(program, report.target)
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
-    zero_empty_scalar_initializers(program, report.target)
-    refuse_initializer_shape_mismatches(program, report.source, report.target)
+    _shape_initializers(program, report)
     _lower_math_calls(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)

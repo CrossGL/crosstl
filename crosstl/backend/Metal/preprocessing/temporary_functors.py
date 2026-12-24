@@ -13,6 +13,7 @@ from typing import (
 from ..deduction_arguments import deduction_argument_type
 from ..integral_constant_arithmetic import fold_integral_constant_parameter_arithmetic
 from ..overload_deduction import deduction_pattern_mismatch
+from ..scalar_type_identity import canonical_scalar_type_spelling
 from ..static_member_constants import fold_argument_static_members
 from ..template_reference_accessors import _TemplateReferenceAccessor
 from .support import (
@@ -1099,9 +1100,14 @@ class MetalTemporaryFunctorMixin:
                 deduction_failures.append(declared_type)
             for name, value in local_bindings.items():
                 existing = bindings.get(name)
-                if existing is not None and existing != value:
+                if existing is None:
+                    bindings[name] = value
+                elif canonical_scalar_type_spelling(
+                    existing
+                ) != canonical_scalar_type_spelling(value):
+                    # `uint` and `uint32_t` are one type (MSL 2.1, table 2.1), so
+                    # `T min(T, T)` deduces T from both; the first spelling stays.
                     return None
-                bindings[name] = value
         # Apply declared defaults only after explicit and inferred bindings so a
         # dependent default can reference an earlier template parameter.
         for name in method.template_parameters:

@@ -1,0 +1,1 @@
+Metal import types more constrained-call arguments that are calls themselves: a constrained call nested in another one's argument, such as `max` in `min(4.0f, max(0.0f, x[i]))`, is bound before the enclosing call. A call to a Metal library function the source does not declare, such as `fabs(x)` or `popcount(u)`, has the type of its arguments when they all have one type.

@@ -20059,11 +20059,15 @@ def test_rust_memory_barrier_variants_emit_sync_intrinsics():
         }
     }
     """
-    with pytest.raises(
-        RustLoweringRefused,
-        match="function: 'memoryBarrierImage' has no rust-gpu lowering",
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+
+    # memoryBarrierImage is OpMemoryBarrier(Device, AcquireRelease | ImageMemory), as the SPIR-V output writes it.
+    assert (
+        "spirv_std::arch::memory_barrier::<{ spirv_std::memory::Scope::Device as u32 }, "
+        "{ spirv_std::memory::Semantics::ACQUIRE_RELEASE.bits() "
+        "| spirv_std::memory::Semantics::IMAGE_MEMORY.bits() }>();" in generated_code
+    )
+    assert "memoryBarrierImage" not in generated_code
 
 
 def test_rust_user_defined_synchronization_names_are_not_lowered():
@@ -20114,11 +20118,9 @@ def test_rust_synchronization_helper_contract_compiles(tmp_path):
     }
     """
 
-    with pytest.raises(
-        RustLoweringRefused,
-        match="function: 'memoryBarrierImage' has no rust-gpu lowering",
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert "memoryBarrierImage" not in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_multiple_wave_ops_in_one_function():

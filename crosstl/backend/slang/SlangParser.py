@@ -261,7 +261,9 @@ class SlangParser:
             ):
                 extensions.append(self.parse_extension())
             elif declaration_token in {"CBUFFER", "TBUFFER"}:
-                cbuffers.append(self.parse_cbuffer(attributes=pending_attributes))
+                block = self.parse_cbuffer(attributes=pending_attributes)
+                block.preceding_variables = len(global_variables)
+                cbuffers.append(block)
             elif self.is_glsl_interface_block_declaration_start():
                 cbuffers.append(
                     self.parse_glsl_interface_block(attributes=pending_attributes)

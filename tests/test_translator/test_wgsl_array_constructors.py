@@ -550,11 +550,16 @@ def test_module_scope_vector_braced_initializers(tmp_path):
     )
 
 
+def test_vector_braced_initializer_of_a_shorter_vector(tmp_path):
+    output = translate(tmp_path, "vec3 v = {vec2(x), 1.0};\n values[i] = v.z;")
+    assert "var v: vec3<f32> = vec3<f32>(vec2<f32>(x), 1.0);" in output
+
+
 @pytest.mark.parametrize(
     "body, reason",
     [
         ("vec3 v = {x, 1.0, 2.0, 3.0};", "gives 4 values"),
-        ("vec3 v = {vec2(x), 1.0};", "must be a scalar"),
+        ("vec3 v = {vec2(x), vec2(1.0)};", "must be a scalar"),
         ("mat2 v = {vec2(x)};", "gives 1 value;"),
         ("mat2 v = {vec3(x), vec3(1.0)};", "gives 2 values"),
     ],

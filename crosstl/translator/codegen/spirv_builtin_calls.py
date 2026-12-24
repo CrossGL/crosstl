@@ -780,6 +780,7 @@ class SpirvBuiltinCallMixin:
             "float": "FAbs",
             "double": "FAbs",
             "int": "SAbs",
+            "i64": "SAbs",
         }.get(component_type)
         if glsl_function is None:
             return None
@@ -999,8 +1000,8 @@ class SpirvBuiltinCallMixin:
         """Lower sign to typed GLSL.std.450 or unsigned select operations."""
         result_type = self.ensure_registered_type(value.type)
         component_type = self.scalar_or_vector_component_type(result_type.type)
-        if component_type in {"float", "double", "int"}:
-            glsl_function = "SSign" if component_type == "int" else "FSign"
+        if component_type in {"float", "double", "int", "i64"}:
+            glsl_function = "SSign" if component_type in {"int", "i64"} else "FSign"
             id_value = self.get_id()
             self.emit(
                 f"%{id_value} = OpExtInst %{result_type.id} %{self.glsl_std450_id} "
@@ -1011,7 +1012,7 @@ class SpirvBuiltinCallMixin:
             self.value_types[id_value] = result_type
             return spirv_id
 
-        if component_type == "uint":
+        if component_type in {"uint", "u64"}:
             return self.call_unsigned_sign_function(value, result_type)
 
         return value if component_type == "bool" else None
@@ -1021,7 +1022,9 @@ class SpirvBuiltinCallMixin:
     ) -> SpirvId:
         """Lower unsigned sign as value > 0 ? 1 : 0."""
         vector_info = self.vector_component_type_and_count(result_type.type.base_type)
-        uint_type = self.register_primitive_type("uint")
+        uint_type = self.register_primitive_type(
+            self.scalar_or_vector_component_type(result_type.type)
+        )
         bool_type = self.register_primitive_type("bool")
         zero = self.register_constant(0, uint_type)
         one = self.register_constant(1, uint_type)
@@ -1057,11 +1060,15 @@ class SpirvBuiltinCallMixin:
         )
         result_type = self.ensure_registered_type(shaped_arg.type)
         component_type = self.scalar_or_vector_component_type(result_type.type)
+        # GLSL.std.450 SMin/UMin/SMax/UMax/SClamp/UClamp take integer operands of any width, so 64-bit ones
+        # (``min(1l, int64(x))``) lower like 32-bit ones.
         prefix = {
             "float": "F",
             "double": "F",
             "int": "S",
             "uint": "U",
+            "i64": "S",
+            "u64": "U",
         }.get(component_type)
         if prefix is None:
             return None

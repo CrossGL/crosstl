@@ -122,6 +122,15 @@ class WGSLExpressionValueMixin:
     def vector_narrowing_expression(self, rendered, target_type, source_type):
         target_shape = self.vector_shape(target_type)
         source_shape = self.vector_shape(source_type)
+        target_scalar = self.scalar_type_name(target_type)
+        if source_shape is not None and target_scalar is not None:
+            # A vector converted to a scalar keeps its first component (GLSL 4.60 section 5.4.1, as HLSL truncates).
+            first = f"{rendered}.x"
+            return (
+                first
+                if target_scalar == source_shape[0]
+                else f"{target_scalar}({first})"
+            )
         if target_shape is None or source_shape is None:
             return None
         target_element, target_size = target_shape
