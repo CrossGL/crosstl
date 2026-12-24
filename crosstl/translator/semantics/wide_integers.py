@@ -22,15 +22,16 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import wide_integer_helpers as H
 from .hub_types import (
     BOOL,
+    FLOAT32,
     INT32,
     UINT32,
+    HubType,
     TypeScope,
     arithmetic_result,
     call_name,
     element_type_node,
     iter_functions,
     iter_structs,
-    promote,
     type_from_name,
     type_from_node,
 )
@@ -49,6 +50,7 @@ __all__ = ["WideIntegerUnsupportedError", "legalize_wide_integers"]
 WIDE_TARGETS = {"wgsl": "WGSL has no 64-bit integer type (WGSL section 6.2.3)"}
 
 _MASK = (1 << 64) - 1
+_SIGNED, _UNSIGNED = HubType("i", 64), HubType("u", 64)
 
 _TYPE_FIELDS = (
     "var_type",
@@ -81,8 +83,27 @@ _STATEMENT_FIELDS = frozenset(
 _CONDITION_FIELDS = frozenset({"condition", "if_condition", "else_if_conditions"})
 # Memory intrinsics: the position of the index and of the stored value.
 _BUFFER_CALLS = {"buffer_load": (1, None), "buffer_store": (1, 2)}
+_BIT_POSITIONS = {"findLSB": "lowest_bit", "findMSB": "highest_bit"}
+_INT_RESULTS = frozenset({*_BIT_POSITIONS, "bitCount", "countbits", "popcount"})
 _SAME_BITS = frozenset({"packUint2x32", "packInt2x32"})
 _BACK_TO_BITS = frozenset({"unpackUint2x32", "unpackInt2x32"})
+# The C library and CUDA functions that take or return 64-bit integers: name -> (operand type, result type, helper).
+_LIBRARY = {
+    "llmin": (_SIGNED, _SIGNED, "imin"),
+    "llmax": (_SIGNED, _SIGNED, "imax"),
+    "ullmin": (_UNSIGNED, _UNSIGNED, "umin"),
+    "ullmax": (_UNSIGNED, _UNSIGNED, "umax"),
+    "labs": (_SIGNED, _SIGNED, "iabs"),
+    "llabs": (_SIGNED, _SIGNED, "iabs"),
+    "__mul64hi": (_SIGNED, _SIGNED, "imulhi"),
+    "__umul64hi": (_UNSIGNED, _UNSIGNED, "umulhi"),
+    "__ll2float_rn": (_SIGNED, FLOAT32, "i_to_float"),
+    "__ull2float_rn": (_UNSIGNED, FLOAT32, "u_to_float"),
+    "lrintf": (FLOAT32, _SIGNED, "nearest"),
+    "llrintf": (FLOAT32, _SIGNED, "nearest"),
+    "lroundf": (FLOAT32, _SIGNED, "rounded"),
+    "llroundf": (FLOAT32, _SIGNED, "rounded"),
+}
 _ATOMIC_PREFIXES = ("atomic", "Interlocked", "imageAtomic")
 
 
@@ -196,13 +217,27 @@ def _divide(left, right):
     return quotient, left - quotient * right
 
 
+class _WideScope(TypeScope):
+    """Expression types that know the functions on 64-bit integers."""
+
+    def _infer_call(self, expr):
+        name = call_name(expr)
+        if name not in self.functions:
+            if name in _LIBRARY:
+                return _LIBRARY[name][1]
+            if name in _INT_RESULTS and len(expr.arguments or []) == 1:
+                operand = self.infer(expr.arguments[0])
+                return INT32.with_lanes(operand.lanes) if operand else None
+        return super()._infer_call(expr)
+
+
 class WideLegalizer:
     """Rewrites the 64-bit integers of one program."""
 
     def __init__(self, program, target):
         self.program = program
         self.target = target
-        self.scope = TypeScope(program)
+        self.scope = _WideScope(program)
         self.functions = {}
         for function in iter_functions(program):
             if isinstance(function, A.FunctionNode):
@@ -651,6 +686,11 @@ class WideLegalizer:
         types = [self.scope.infer(argument) for argument in arguments]
         if name in self.functions:
             return self.program_call(node, name, arguments)
+        if name in _LIBRARY:
+            operand, _result, helper = _LIBRARY[name]
+            return self.helper(
+                helper, *(self.take(item, operand) for item in arguments)
+            )
         result = type_from_name(name)
         if _is_wide(result) or (result is not None and any(map(_is_wide, types))):
             return self.conversion(node, result, arguments, types)
@@ -749,6 +789,8 @@ class WideLegalizer:
     def builtin(self, node, name, arguments, types):
         if name.startswith(_ATOMIC_PREFIXES):
             self.refuse(f"the 64-bit atomic '{name}'", node)
+        if not name:
+            self.refuse("a method call with a 64-bit integer", node)
         count = len(arguments)
         if name in ("min", "max", "clamp") and count == (3 if name == "clamp" else 2):
             common = types[0]
@@ -770,21 +812,14 @@ class WideLegalizer:
                     self.take(argument, common) for argument in arguments[:2]
                 )
                 return A.TernaryOpNode(self.visit(arguments[2]), second, first)
-        if (
-            name in ("bitCount", "countbits", "popcount")
-            and count == 1
-            and types[0].lanes == 1
-        ):
-            pair = call(name, [self.visit(arguments[0])])
-            words = [
-                call("uint", [A.MemberAccessNode(part, w)])
-                for part, w in ((pair, "x"), (clone(pair), "y"))
-            ]
-            total = A.BinaryOpNode(words[0], "+", words[1])
-            result = promote(self.scope.infer(node) or INT32)
-            if _is_wide(result):
-                return call("uvec2", [total, _uint_literal(0)])
-            return call("int" if result.kind == "i" else "uint", [total])
+        if types[0].lanes == 1 and count == 1:
+            if name in ("bitCount", "countbits", "popcount"):
+                ones = self.helper("ones", self.visit(arguments[0]))
+                return call("int", [ones])
+            if name == "findLSB" or (name == "findMSB" and types[0].kind == "u"):
+                return self.helper(_BIT_POSITIONS[name], self.visit(arguments[0]))
+            if name in ("bitfieldReverse", "reversebits"):
+                return self.helper("reversed", self.visit(arguments[0]))
         return self.refuse(f"'{name}' on a 64-bit integer", node)
 
 

@@ -261,6 +261,79 @@ uvec2 cgl_wide_imax(uvec2 a, uvec2 b) {
 }
 """,
     ),
+    "umulhi": (
+        ("mul", "add"),
+        """
+uvec2 cgl_wide_umulhi(uvec2 a, uvec2 b) {
+    uvec2 low = cgl_wide_mul(uvec2(a.x, 0u), uvec2(b.x, 0u));
+    uvec2 cross = cgl_wide_mul(uvec2(a.y, 0u), uvec2(b.x, 0u));
+    uvec2 other = cgl_wide_mul(uvec2(a.x, 0u), uvec2(b.y, 0u));
+    uvec2 middle = cgl_wide_add(cross, uvec2(low.y, 0u));
+    uvec2 carry = cgl_wide_add(other, uvec2(middle.x, 0u));
+    uvec2 high = cgl_wide_mul(uvec2(a.y, 0u), uvec2(b.y, 0u));
+    return cgl_wide_add(cgl_wide_add(high, uvec2(middle.y, 0u)), uvec2(carry.y, 0u));
+}
+""",
+    ),
+    "imulhi": (
+        ("umulhi", "sub"),
+        """
+uvec2 cgl_wide_imulhi(uvec2 a, uvec2 b) {
+    uvec2 high = cgl_wide_umulhi(a, b);
+    if ((a.y & 0x80000000u) != 0u) {
+        high = cgl_wide_sub(high, b);
+    }
+    if ((b.y & 0x80000000u) != 0u) {
+        high = cgl_wide_sub(high, a);
+    }
+    return high;
+}
+""",
+    ),
+    "ones": (
+        (),
+        """
+uint cgl_wide_ones(uvec2 a) {
+    return uint(bitCount(a.x)) + uint(bitCount(a.y));
+}
+""",
+    ),
+    "lowest_bit": (
+        (),
+        """
+int cgl_wide_lowest_bit(uvec2 a) {
+    if (a.x != 0u) {
+        return int(findLSB(a.x));
+    }
+    if (a.y != 0u) {
+        return int(findLSB(a.y)) + 32;
+    }
+    return -1;
+}
+""",
+    ),
+    "highest_bit": (
+        (),
+        """
+int cgl_wide_highest_bit(uvec2 a) {
+    if (a.y != 0u) {
+        return int(findMSB(a.y)) + 32;
+    }
+    if (a.x != 0u) {
+        return int(findMSB(a.x));
+    }
+    return -1;
+}
+""",
+    ),
+    "reversed": (
+        (),
+        """
+uvec2 cgl_wide_reversed(uvec2 a) {
+    return uvec2(bitfieldReverse(a.y), bitfieldReverse(a.x));
+}
+""",
+    ),
     # The top 32 bits, with a last bit that tells whether a lower bit is set, round to binary32 as the whole does.
     "u_to_float": (
         ("shl",),
@@ -311,6 +384,27 @@ uvec2 cgl_wide_i_from_float(float value) {
         return cgl_wide_neg(cgl_wide_u_from_float(-value));
     }
     return cgl_wide_u_from_float(value);
+}
+""",
+    ),
+    "nearest": (
+        ("i_from_float",),
+        """
+uvec2 cgl_wide_nearest(float value) {
+    return cgl_wide_i_from_float(roundEven(value));
+}
+""",
+    ),
+    # Halfway cases away from zero, as C's round.
+    "rounded": (
+        ("i_from_float",),
+        """
+uvec2 cgl_wide_rounded(float value) {
+    float whole = trunc(value);
+    if (abs(value - whole) >= 0.5) {
+        whole = whole + (value < 0.0 ? -1.0 : 1.0);
+    }
+    return cgl_wide_i_from_float(whole);
 }
 """,
     ),
