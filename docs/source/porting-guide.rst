@@ -746,7 +746,9 @@ that memory in the shader and size it by a specialization constant in bytes,
 named after the kernel and the argument: ``sort_scratch_bytes`` for
 ``threadgroup float* scratch [[threadgroup(0)]]`` of ``sort``. The host sets it
 when it creates the pipeline. By default the arguments of a kernel share 16,384
-bytes, which every Vulkan and WebGPU device has.
+bytes, which every Vulkan and WebGPU device has. HLSL output sizes the memory by a
+``static const int`` of that name, whose value the host replaces when it compiles
+the shader, up to the 32,768 bytes of a Direct3D thread group.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
@@ -1033,6 +1035,18 @@ Native controls check two- and four-lane 32-bit integer and floating-point views
 at nonzero offsets against exact output words and allocation guards. This does
 not extend vector reinterpretation through aggregate-held pointers or the Metal
 round-trip target.
+DirectX and OpenGL also accept the buffer pointers of another element type that
+their direct forms refuse: narrow vectors, structures and matrices, writes to parts
+of a word, and pointers passed to helpers or advanced. Such a program declares the
+buffers these pointers reach as 32-bit words, and helper functions load and store the
+elements at the byte offsets of the source program, as in SPIR-V, WGSL and Slang
+output. Bind such a buffer with the bytes of the source buffer, padded to a multiple
+of four. An 8-bit buffer is then packed, four elements to a word, while the direct
+forms and programs without such pointers keep one 32-bit slot per 8-bit element.
+Reflection reports a 32-bit integer element type for both; the packed form reads the
+buffer through functions named ``cgl_load_...`` and ``cgl_store_...``. Pointers to
+three-lane vectors stay diagnostic, since ``packed_float3`` and ``float3`` elements
+have different strides.
 DirectX also supports immediate storage-to-workgroup copies through aligned
 single-byte-array record views when both backings have matching 32-bit scalar
 layouts. The copy retains the record's byte extent, captures the addresses once,

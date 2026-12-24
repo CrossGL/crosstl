@@ -32,6 +32,7 @@ from ..ast import (
     WaveOpNode,
     WildcardPatternNode,
 )
+from ..loop_controls import writes_loop_control
 from .match_utils import (
     generate_match_expression_assignment,
     generate_ordered_conditional_match,
@@ -160,6 +161,7 @@ class SlangControlFlowMixin:
 
         return self.statement_with_prelude(prelude, result)
 
+    @writes_loop_control("slang")
     def generate_for(self, node):
         init = (
             self.generate_for_header_statement(
@@ -194,6 +196,7 @@ class SlangControlFlowMixin:
         result += self.indent() + "}"
         return result
 
+    @writes_loop_control("slang")
     def generate_for_in(self, node):
         pattern = getattr(node, "pattern", "item")
         iterable = getattr(node, "iterable", None)
@@ -220,6 +223,7 @@ class SlangControlFlowMixin:
         result += self.indent() + "}"
         return result
 
+    @writes_loop_control("slang")
     def generate_while(self, node):
         condition = self.slang_precise_condition(
             node.condition,
@@ -251,6 +255,7 @@ class SlangControlFlowMixin:
         result += self.indent() + "}"
         return result
 
+    @writes_loop_control("slang")
     def generate_do_while(self, node):
         condition = self.slang_precise_condition(
             node.condition,

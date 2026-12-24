@@ -89,6 +89,7 @@ from tests.lowering_refusal_helpers import (
     refused_glsl,
     shared_refusal,
 )
+from tests.test_translator.test_memory_views import _results
 
 
 def glsl_body_identifiers(code):
@@ -11798,44 +11799,31 @@ def test_glsl_storage_to_workgroup_byte_array_copy_checks_expanded_bounds(tmp_pa
     assert diagnostic.backing_name == "copy_values_shared"
 
 
-def test_glsl_storage_to_workgroup_byte_array_copy_rejects_mismatched_backings(
+def test_glsl_storage_to_workgroup_byte_array_copy_keeps_the_bits_of_other_backings(
     tmp_path,
 ):
-    metal_source = tmp_path / "storage_to_workgroup_byte_copy_mismatch.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct alignas(sizeof(float)) ByteBlock {
-            uchar bytes[sizeof(float) * 2];
-        };
+    struct alignas(sizeof(float)) ByteBlock {
+        uchar bytes[sizeof(float) * 2];
+    };
 
-        kernel void copy_values(
-            const device uint* input [[buffer(0)]],
-            device float* output [[buffer(1)]]) {
-            threadgroup float shared[2];
-            *((threadgroup ByteBlock*)(&shared[0])) =
-                *((const device ByteBlock*)(&input[0]));
-            output[0] = shared[0];
-        }
-        """,
-        encoding="utf-8",
+    kernel void copy_values(
+        const device uint* input [[buffer(0)]],
+        device float* output [[buffer(1)]]) {
+        threadgroup float shared[2];
+        *((threadgroup ByteBlock*)(&shared[0])) =
+            *((const device ByteBlock*)(&input[0]));
+        output[0] = shared[0];
+    }
+    """
+
+    _input, output = _results(
+        tmp_path, "opengl", source, ".metal", [[0x3F800000, 5], [0]]
     )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-            source_options={"threadgroup_size": 32},
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.reason == "storage-workgroup-aggregate-backing-mismatch"
-    assert diagnostic.source_type == "uint"
-    assert diagnostic.target_type == "ByteBlock"
+    assert output == [0x3F800000]
 
 
 def test_glsl_metal_storage_struct_reinterpret_materializes_word_arrays(tmp_path):
@@ -11913,188 +11901,126 @@ def test_glsl_metal_storage_struct_reinterpret_materializes_word_arrays(tmp_path
     )
 
 
-def test_glsl_storage_struct_reinterpret_rejects_writes(tmp_path):
-    metal_source = tmp_path / "storage_struct_word_write.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_storage_struct_reinterpret_writes_words(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        kernel void storage_struct_word_write(
-            device uint* input [[buffer(0)]]) {
-            thread WordBlock local;
-            *((device WordBlock*)input) = local;
-        }
-        """,
-        encoding="utf-8",
-    )
+    kernel void storage_struct_word_write(
+        device uint* input [[buffer(0)]]) {
+        thread WordBlock local;
+        local.words[0] = 7;
+        local.words[1] = 8;
+        *((device WordBlock*)input) = local;
+    }
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint"
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.alignment == 4
-    assert diagnostic.access == "write"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == "storage-aggregate-write-unsupported"
+    (words,) = _results(tmp_path, "opengl", source, ".metal", [[0, 0, 9]])
+    assert words == [7, 8, 9]
 
 
 @pytest.mark.parametrize(
-    ("source_type", "member_declarations", "reason"),
+    ("source_type", "member_declarations", "words", "second"),
     [
         (
             "uint",
             "ushort words[2];",
-            "unsupported-storage-aggregate-layout",
+            [0x00020001, 9],
+            2,
         ),
         (
             "ushort",
             "uint words[2];",
-            "unsupported-storage-aggregate-source-layout",
+            [5, 6],
+            6,
         ),
     ],
 )
-def test_glsl_storage_struct_reinterpret_rejects_unsupported_word_layouts(
+def test_glsl_storage_struct_reinterpret_reads_other_word_layouts(
     tmp_path,
     source_type,
     member_declarations,
-    reason,
+    words,
+    second,
 ):
-    metal_source = tmp_path / f"invalid_storage_struct_{reason}.metal"
-    metal_source.write_text(
-        f"""
-        #include <metal_stdlib>
-        using namespace metal;
+    source = f"""
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {{
-            {member_declarations}
-        }};
+    struct WordBlock {{
+        {member_declarations}
+    }};
 
-        kernel void invalid_storage_struct(
-            const device {source_type}* input [[buffer(0)]],
-            device uint* output [[buffer(1)]]) {{
-            thread WordBlock local;
-            local = *((const device WordBlock*)input);
-            output[0] = uint(local.words[0]);
-        }}
-        """,
-        encoding="utf-8",
-    )
+    kernel void invalid_storage_struct(
+        const device {source_type}* input [[buffer(0)]],
+        device uint* output [[buffer(1)]]) {{
+        thread WordBlock local;
+        local = *((const device WordBlock*)input);
+        output[0] = uint(local.words[1]);
+    }}
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "read"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == reason
+    _input, output = _results(tmp_path, "opengl", source, ".metal", [words, [0]])
+    assert output == [second]
 
 
-def test_glsl_storage_struct_reinterpret_rejects_side_effecting_offset(tmp_path):
-    metal_source = tmp_path / "storage_struct_side_effecting_offset.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_storage_struct_reinterpret_evaluates_its_offset_once(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        inline uint take_offset(thread uint& evaluations) {
-            evaluations += 1;
-            return 1;
-        }
+    inline uint take_offset(thread uint& evaluations) {
+        evaluations += 1;
+        return 1;
+    }
 
-        kernel void storage_struct_side_effecting_offset(
-            const device uint* input [[buffer(0)]],
-            device uint* output [[buffer(1)]]) {
-            thread uint evaluations = 0;
-            thread WordBlock local;
-            local = *((const device WordBlock*)(
-                input + take_offset(evaluations)));
-            output[0] = local.words[0] + evaluations;
-        }
-        """,
-        encoding="utf-8",
-    )
+    kernel void storage_struct_side_effecting_offset(
+        const device uint* input [[buffer(0)]],
+        device uint* output [[buffer(1)]]) {
+        thread uint evaluations = 0;
+        thread WordBlock local;
+        local = *((const device WordBlock*)(
+            input + take_offset(evaluations)));
+        output[0] = local.words[0] + evaluations;
+    }
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint"
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.alignment == 4
-    assert diagnostic.access == "read"
-    assert diagnostic.reason == "storage-aggregate-offset-side-effecting"
+    _input, output = _results(tmp_path, "opengl", source, ".metal", [[1, 2, 3], [0]])
+    assert output == [2 + 1]
 
 
-def test_glsl_storage_struct_reinterpret_rejects_unproven_resource_selection(
-    tmp_path,
-):
-    metal_source = tmp_path / "storage_struct_unproven_selection.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+@pytest.mark.parametrize("choose_left", [0, 1])
+def test_glsl_storage_struct_reinterpret_of_either_buffer(tmp_path, choose_left):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        kernel void storage_struct_unproven_selection(
-            const device uint* left [[buffer(0)]],
-            const device uint* right [[buffer(1)]],
-            constant bool& choose_left [[buffer(2)]],
-            device uint* output [[buffer(3)]]) {
-            thread WordBlock local;
-            local = *((const device WordBlock*)(choose_left ? left : right));
-            output[0] = local.words[0];
-        }
-        """,
-        encoding="utf-8",
-    )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "read"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == "storage-aggregate-backing-unresolved"
+    kernel void storage_struct_selection(
+        const device uint* left [[buffer(0)]],
+        const device uint* right [[buffer(1)]],
+        const device uint* choose_left [[buffer(2)]],
+        device uint* output [[buffer(3)]]) {
+        thread WordBlock local;
+        local = *((const device WordBlock*)(choose_left[0] ? left : right));
+        output[0] = local.words[0];
+        output[1] = local.words[1];
+    }
+    """
+    buffers = [[1, 2], [3, 4], [choose_left], [0, 0]]
+    *_inputs, output = _results(tmp_path, "opengl", source, ".metal", buffers)
+    assert output == ([1, 2] if choose_left else [3, 4])
 
 
 def test_glsl_boolean_ternary_preserves_boolean_branch_types():
@@ -28225,14 +28151,14 @@ def test_glsl_software_subgroup_accepts_helper_calls_in_uniform_halving_loop(
             "width / 2u",
             "offset > 0u",
             "offset /= 2u",
-            "float neighbor = shuffleValue(value, offset); break;",
+            "float neighbor = shuffleValue(value, offset); if (neighbor > 3.0) { break; }",
             "potentially-divergent-control-flow",
         ),
         (
             "width / 2u",
             "offset > 0u",
             "offset /= 2u",
-            "float neighbor = shuffleValue(value, offset); return;",
+            "float neighbor = shuffleValue(value, offset); if (neighbor > 3.0) { return; }",
             "potentially-divergent-control-flow",
         ),
         (
@@ -29802,9 +29728,25 @@ def test_glsl_software_subgroup_accepts_workgroup_uniform_runtime_loop(
             "gl_LocalInvocationID.x",
             "",
         ),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "break;"),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "continue;"),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "return;"),
+        # Exits every invocation takes together are proven; these are not.
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { break; }",
+        ),
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { continue; }",
+        ),
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { return; }",
+        ),
     ],
 )
 def test_glsl_software_subgroup_runtime_loop_proof_fails_closed(
@@ -49690,10 +49632,10 @@ def test_glsl_isfinite_uses_exact_exponent_mask_and_evaluates_once(tmp_path):
     )
 
 
-def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
+def test_glsl_isfinite_rejects_non_float_operand_with_metadata():
     source = """
     shader InvalidIsFinite {
-        bool invalid(double value) {
+        bool invalid(int value) {
             return isfinite(value);
         }
     }
@@ -49712,7 +49654,7 @@ def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
     )
     assert diagnostic.missing_capabilities == ("opengl.isfinite-lowering",)
     assert diagnostic.operation == "isfinite"
-    assert diagnostic.operand_type == "double"
+    assert diagnostic.operand_type == "int"
     assert diagnostic.target_profile == "glsl-460"
     assert diagnostic.reason == "unsupported-operand-type"
     assert diagnostic.source_location == source_location
@@ -50073,39 +50015,26 @@ def test_glsl_metal_storage_byte_view_materializes_private_byte_array(tmp_path):
     )
 
 
-def test_glsl_storage_byte_view_rejects_mismatched_private_array_layout(tmp_path):
-    metal_source = tmp_path / "storage_byte_view_layout_mismatch.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_storage_byte_view_reads_a_record_of_halves(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        typedef struct {
-            uint16_t values[2];
-        } HalfBlock;
+    typedef struct {
+        uint16_t values[2];
+    } HalfBlock;
 
-        kernel void storage_byte_view_layout_mismatch(
-            const device uint* words [[buffer(0)]],
-            device uint* output [[buffer(1)]]) {
-            const device uint8_t* bytes = (const device uint8_t*)words;
-            thread HalfBlock local = *((const device HalfBlock*)bytes);
-            output[0] = local.values[0];
-        }
-        """,
-        encoding="utf-8",
-    )
+    kernel void storage_byte_view_layout_mismatch(
+        const device uint* words [[buffer(0)]],
+        device uint* output [[buffer(1)]]) {
+        const device uint8_t* bytes = (const device uint8_t*)words;
+        thread HalfBlock local = *((const device HalfBlock*)bytes);
+        output[0] = local.values[0];
+    }
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.reason == "unsupported-storage-aggregate-source-layout"
-    assert "does not exactly match" in str(diagnostic)
+    _words, output = _results(tmp_path, "opengl", source, ".metal", [[0x00020001], [0]])
+    assert output == [1]
 
 
 def test_glsl_non_square_matrix_subscripts_select_columns(tmp_path):

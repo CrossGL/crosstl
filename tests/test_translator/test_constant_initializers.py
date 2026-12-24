@@ -56,11 +56,11 @@ def _translate(tmp_path, target, body, constants=""):
         ("int a[2] = {1, 2u}; values[i] = float(a[1]);", "array<i32, 2>(1, i32(2u))"),
         (
             "float a[2][1] = {{x}, {2.0}}; values[i] = a[1][0];",
-            "array<array<f32, 1>, 2>(array(x), array(2.0))",
+            "array<array<f32, 1>, 2>(array<f32, 1>(x), array<f32, 1>(2.0))",
         ),
         (
             "float a[2][2] = {{x}, {2.0, 3.0}}; values[i] = a[0][1];",
-            "array<array<f32, 2>, 2>(array<f32, 2>(x, f32()), array(2.0, 3.0))",
+            "array<array<f32, 2>, 2>(array<f32, 2>(x, f32()), array<f32, 2>(2.0, 3.0))",
         ),
         (
             "float a[COUNT] = {x, 1.0}; values[i] = a[2];",

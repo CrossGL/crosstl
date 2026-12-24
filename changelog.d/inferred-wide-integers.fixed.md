@@ -1,2 +1,0 @@
-- Slang output infers 64-bit types: `let a = uint64_t(1) << 40u;` was written as `uint a`, which lost the value.
-- SPIR-V output accepts buffers of vectors with 8- or 16-bit elements, such as OpenCL C's `global uchar4*`.

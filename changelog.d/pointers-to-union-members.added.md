@@ -1,0 +1,1 @@
+A pointer to one member of a structure or one component of a vector, such as `&blocks[0].scale` or `&color.y`, may be moved or indexed past it in SPIR-V, WGSL, Slang, HLSL and GLSL output, also when the member belongs to a union.

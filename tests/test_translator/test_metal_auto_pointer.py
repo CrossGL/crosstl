@@ -286,7 +286,7 @@ def _execute_case(tmp_path, target, case):
     )
 
 
-@pytest.mark.parametrize("case", ("device", "threadgroup"))
+@pytest.mark.parametrize("case", ("device", "threadgroup", "private", "array"))
 def test_explicit_auto_pointer_executes(tmp_path, case):
     if os.environ.get(REQUIRE_ENV) != "1":
         pytest.skip(f"set {REQUIRE_ENV}=1 for required pointer deduction execution")
@@ -294,22 +294,17 @@ def test_explicit_auto_pointer_executes(tmp_path, case):
     _execute_case(tmp_path, target, case)
 
 
-@pytest.mark.parametrize("case", ("private", "array"))
-def test_explicit_auto_private_pointer_round_trip_executes(tmp_path, case):
-    if os.environ.get(REQUIRE_ENV) != "1" or sys.platform != "darwin":
-        pytest.skip(f"requires Metal and {REQUIRE_ENV}=1")
-    _execute_case(tmp_path, "metal", case)
-
-
 @pytest.mark.parametrize("target", ("directx", "opengl"))
 @pytest.mark.parametrize("case", ("private", "array"))
-def test_explicit_auto_private_pointer_keeps_target_diagnostic(tmp_path, target, case):
+def test_explicit_auto_private_pointer_writes_its_variable(tmp_path, target, case):
     (tmp_path / "pointer.metal").write_text(_source(case))
-    payload = translate_project(tmp_path, targets=[target], output_dir="out").to_json()
-    assert payload["summary"]["failedCount"] == 1, payload
-    assert payload["summary"]["diagnosticsByCode"] == {
-        f"project.translate.{target}-private-pointer-unsupported": 1
-    }, payload
+    generated = translate(
+        str(tmp_path / "pointer.metal"), backend=target, format_output=False
+    )
+    local = {"private": "local", "array": "local[0]"}[case]
+    assert f"{local} += 1u;" in generated
+    assert "cursor" not in generated
+    _compile(generated, target, tmp_path)
 
 
 def test_auto_pointer_execution_is_required_on_all_platforms():

@@ -1,0 +1,1 @@
+A pointer that a function takes by reference and moves (`device T*& p`) keeps its new place for the caller in Slang and WGSL output, which lost the change, and in HLSL, GLSL and SPIR-V output for pointers into workgroup and local memory. A call may pass one pointer to two such parameters.

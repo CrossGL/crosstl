@@ -12,7 +12,7 @@ import struct
 
 from .. import ast as A
 from .hub_types import call_name, type_from_name
-from .memory_views import _lanes, _scalar_of, _ViewError
+from .memory_views import _scalar_of, _ViewError, lanes_of
 
 __all__ = ["constant_words"]
 
@@ -55,7 +55,7 @@ def _write(views, shape, value, data, offset):
         for item, (part, start) in zip(items, parts):
             _write(views, part, item, data, offset + start)
         return
-    lanes = _lanes(shape)
+    lanes = lanes_of(shape)
     if lanes is None:
         # An array, or a matrix as a list of columns.
         part, stride, count = views._parts(shape)

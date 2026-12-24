@@ -1,1 +1,0 @@
-`inverse` of a matrix computes the inverse in Slang output. The generated function started from a matrix of ones instead of the identity matrix, because `float3x3(1.0)` sets every element in Slang, so every result was wrong.

@@ -8,6 +8,7 @@ from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
 from ..block_buffers import declare_blocks_as_buffers
 from ..buffer_strides import materialize_buffer_strides
+from ..constant_block_bytes import read_constant_block_bytes
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
@@ -64,6 +65,7 @@ def run(program, report, entry_point=None) -> None:
     mark_push_constant_layouts(program, report.target)
     hoist_constant_buffer_layouts(program, report.target)
     hoist_constant_reference_layouts(program, report.target)
+    read_constant_block_bytes(program, report.target, report.source)
     refuse_unplaced_packed_members(program, report.target)
     hoist_array_constructors(program, report.target)
     copy_written_array_parameters(program, report.target)

@@ -7,16 +7,61 @@ points into one file and refused such a program.
 
 :class:`HlslEntryResources` follows every entry point through the functions it calls. Two declarations may share a
 register when some entry point uses each of them and none uses both. A declaration no entry point uses keeps the
-refusal, since nothing shows which pipeline it belongs to. The ray tracing entry points form one library that DXC
+refusal, since nothing shows which pipeline it belongs to, unless it was a parameter of an entry point. The ray tracing entry points form one library that DXC
 compiles as a whole, so they count as one.
 """
 
 from __future__ import annotations
 
-from ..ast import FunctionNode, IdentifierNode
+from ..ast import (
+    ASTNode,
+    BlockNode,
+    DoWhileNode,
+    ForInNode,
+    ForNode,
+    FunctionNode,
+    IdentifierNode,
+    IfNode,
+    LoopNode,
+    MatchArmNode,
+    SwitchNode,
+    VariableNode,
+    WhileNode,
+)
+from .hlsl_entry_arguments import entry_argument_owner
 from .stage_utils import collect_stage_entry_records
 
 __all__ = ["HlslEntryResources"]
+
+
+# The nodes whose declarations end with them. The cases of a switch share one scope.
+_SCOPES = (
+    BlockNode,
+    DoWhileNode,
+    ForInNode,
+    ForNode,
+    IfNode,
+    LoopNode,
+    MatchArmNode,
+    SwitchNode,
+    WhileNode,
+)
+
+
+def _read_names(node, hidden, names):
+    """Add to ``names`` what ``node`` refers to outside itself; ``hidden`` gathers the variables of its scope."""
+    if not isinstance(node, ASTNode):
+        return
+    if isinstance(node, IdentifierNode):
+        if node.name not in hidden:
+            names.add(node.name)
+        return
+    if isinstance(node, _SCOPES):
+        hidden = set(hidden)
+    for child in node.child_nodes():
+        _read_names(child, hidden, names)
+    if isinstance(node, VariableNode):
+        hidden.add(node.name)
 
 
 class HlslEntryResources:
@@ -33,6 +78,12 @@ class HlslEntryResources:
         self._uses = {}
         self._names = None
         self._used_by = {}
+        self._owners = {
+            declaration.name: owner
+            for field in ("global_variables", "cbuffers")
+            for declaration in getattr(ast, field, None) or []
+            if (owner := entry_argument_owner(declaration)) is not None
+        }
 
     def uses(self, entry):
         """The names that ``entry``, the functions it calls and its patch-constant function refer to."""
@@ -60,11 +111,12 @@ class HlslEntryResources:
         }
 
     def _references(self, function):
-        """The names in the body of ``function``. A local variable may hide a resource in one scope only, so it counts.
+        """The names in the body of ``function`` that no local variable hides there.
 
         A resource can be a parameter of an entry point. A parameter of any other function hides the resource.
         """
-        names = self._identifiers(getattr(function, "body", None))
+        names = set()
+        _read_names(getattr(function, "body", None), set(), names)
         parameters = {parameter.name for parameter in function.parameters or []}
         if function in self.entries:
             return names | parameters
@@ -123,7 +175,11 @@ class HlslEntryResources:
             self._used_by[resource] = frozenset(
                 position
                 for position, group in enumerate(self._separately_bound())
-                if any(self.reads(entry, resource) for entry in group)
+                if any(
+                    self.reads(entry, resource)
+                    or self._owners.get(resource) == entry.name
+                    for entry in group
+                )
             )
         return self._used_by[resource]
 

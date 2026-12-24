@@ -1,1 +1,0 @@
-Rust output writes a module-scope variable that no function writes, such as HLSL's `static const float W[4]` or Metal's `constant float3x3 M`, as a `const`. rust-gpu refuses the `static` it wrote before ("globals are not supported yet"). An initializer that Rust cannot evaluate at compile time becomes a function, and a `static const int` can size an array.

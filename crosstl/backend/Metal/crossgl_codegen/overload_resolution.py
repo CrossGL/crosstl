@@ -4,7 +4,8 @@ from ..generic_local_aliases import (
     generic_alias_constructor,
     refuse_unresolved_local_alias_type,
 )
-from ..MetalAst import InitializerListNode
+from ..library_overloads import library_parameter_lists
+from ..MetalAst import InitializerListNode, VariableNode
 from ..namespaced_functions import nominated_namespaces_in_scope
 from .support import (
     MetalBuiltinOverloadResolutionError,
@@ -40,11 +41,7 @@ class MetalOverloadResolutionMixin:
         if signature_groups and function_name in getattr(
             self, "metal_builtin_name_collision_groups", set()
         ):
-            namespace = (
-                ""
-                if explicitly_global
-                else str(getattr(self.current_function, "namespace", ""))
-            )
+            namespace = "" if explicitly_global else self.function_lookup_namespace()
             for scope in self.namespace_lookup_scopes(namespace):
                 qualified_name = f"{scope}::{function_name}" if scope else function_name
                 visible_names = {qualified_name}
@@ -72,16 +69,103 @@ class MetalOverloadResolutionMixin:
         unscoped_groups = self.metal_source_overload_groups.get(unscoped_name)
         if not unscoped_groups:
             return None
-        qualified_groups = {}
-        for signature, declarations in unscoped_groups.items():
-            matching = [
-                declaration
-                for declaration in declarations
-                if str(getattr(declaration, "qualified_name", "")) == str(function_name)
-            ]
-            if matching:
-                qualified_groups[signature] = matching
-        return qualified_groups or None
+        for qualified_name in self.qualified_function_lookup_names(
+            function_name, explicitly_global
+        ):
+            qualified_groups = {}
+            for signature, declarations in unscoped_groups.items():
+                matching = [
+                    declaration
+                    for declaration in declarations
+                    if str(getattr(declaration, "qualified_name", "")) == qualified_name
+                ]
+                if matching:
+                    qualified_groups[signature] = matching
+            if qualified_groups:
+                return qualified_groups
+        return None
+
+    def function_lookup_namespace(self):
+        """The namespace that encloses the current function.
+
+        A method lowered to a free function is looked up from the namespace of its structure ([basic.lookup.unqual]).
+        """
+
+        function = self.current_function
+        namespace = str(getattr(function, "namespace", "") or "")
+        if namespace:
+            return namespace
+        name = str(getattr(function, "name", ""))
+        if "__" not in name:
+            return ""
+        owners = {
+            str(getattr(struct, "namespace", "") or "")
+            for struct in self.alias_template_structs
+            if name.startswith(f"{struct.name}__")
+        }
+        return owners.pop() if len(owners) == 1 else ""
+
+    def qualified_function_lookup_names(self, function_name, explicitly_global):
+        """The full names ``philox::rand`` may have, innermost enclosing namespace first ([basic.lookup.qual])."""
+
+        if explicitly_global:
+            return [function_name]
+        return [
+            f"{scope}::{function_name}" if scope else function_name
+            for scope in self.namespace_lookup_scopes(self.function_lookup_namespace())
+        ]
+
+    def names_hidden_from_library(self, function_name):
+        """``{function_name}`` when a namespace around the call declares it, which hides the library's functions."""
+        enclosing = set(self.namespace_lookup_scopes(self.function_lookup_namespace()))
+        hides = any(
+            getattr(function, "namespace", None) in enclosing - {""}
+            for function in self.metal_user_function_overloads(function_name)
+        )
+        return {str(function_name)} if hides else set()
+
+    def converts_better_to_user_overload(self, function_name, arguments):
+        """Whether a function of the source takes ``arguments`` with better conversions than any library overload.
+
+        ``pow(s, 3)`` on a ``short`` calls the source's ``pow(int, int)``: integral promotion beats the conversion to
+        ``pow(float, float)`` ([over.ics.rank]/3).
+        """
+        name = str(function_name)
+        library_lists = library_parameter_lists(name)
+        types = [
+            self.metal_source_overload_value_type(self.expression_metal_type(argument))
+            for argument in arguments
+        ]
+        if "::" in name or not library_lists or None in types:
+            return False
+
+        def viable(parameter_lists):
+            for parameters in parameter_lists:
+                if len(parameters) != len(arguments):
+                    continue
+                ranks = [
+                    self.metal_source_overload_argument_match_rank(*candidate)
+                    for candidate in zip(arguments, types, parameters)
+                ]
+                if None not in ranks:
+                    yield ranks
+
+        library = list(
+            viable(
+                [VariableNode(spelling, "argument") for spelling in parameters]
+                for parameters in library_lists
+            )
+        )
+        return any(
+            all(
+                ranks != other and all(a >= b for a, b in zip(ranks, other))
+                for other in library
+            )
+            for ranks in viable(
+                getattr(function, "params", None) or []
+                for function in self.metal_user_function_overloads(name)
+            )
+        )
 
     def resolve_transported_metal_source_overload(
         self, function_name, arguments, source_location=None
@@ -89,7 +173,7 @@ class MetalOverloadResolutionMixin:
         library_operation = self.qualified_metal_math_operation(function_name)
         if library_operation is None and str(function_name) in getattr(
             self, "metal_using_declared_library_names", set()
-        ):
+        ) - self.names_hidden_from_library(function_name):
             library_operation = str(function_name)
         if library_operation in getattr(
             self, "metal_builtin_name_collision_groups", set()
@@ -97,7 +181,10 @@ class MetalOverloadResolutionMixin:
             binding, function = self.resolve_metal_user_function_overload(
                 function_name, arguments
             )
-            if binding == "none" or (
+            if (
+                binding == "none"
+                and not self.converts_better_to_user_overload(function_name, arguments)
+            ) or (
                 binding == "user"
                 and self.is_materialized_metal_stdlib_wrapper(function)
             ):
@@ -231,11 +318,7 @@ class MetalOverloadResolutionMixin:
         function_name = str(function_name).lstrip(":")
         direct = list(self.user_function_overloads_by_name.get(function_name, []))
         if direct and function_name in self.metal_wave_intrinsics:
-            namespace = (
-                ""
-                if explicitly_global
-                else str(getattr(self.current_function, "namespace", "") or "")
-            )
+            namespace = "" if explicitly_global else self.function_lookup_namespace()
             for scope in self.namespace_lookup_scopes(namespace):
                 visible = {f"{scope}::{function_name}" if scope else function_name}
                 if not explicitly_global:
@@ -261,11 +344,18 @@ class MetalOverloadResolutionMixin:
         if direct or "::" not in str(function_name):
             return direct
         unscoped_name = str(function_name).rsplit("::", 1)[-1]
-        return [
-            function
-            for function in self.user_function_overloads_by_name.get(unscoped_name, [])
-            if str(getattr(function, "qualified_name", "")) == str(function_name)
-        ]
+        named = self.user_function_overloads_by_name.get(unscoped_name, [])
+        for qualified_name in self.qualified_function_lookup_names(
+            function_name, explicitly_global
+        ):
+            matching = [
+                function
+                for function in named
+                if str(getattr(function, "qualified_name", "")) == qualified_name
+            ]
+            if matching:
+                return matching
+        return []
 
     def resolve_metal_user_function_overload(
         self,

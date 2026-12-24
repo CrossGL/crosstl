@@ -24,6 +24,7 @@ from .hub_types import iter_functions
 
 __all__ = [
     "CXX_SCOPED_TARGETS",
+    "FreshNames",
     "ScopedRenamer",
     "declared_names",
     "read_names",
@@ -213,6 +214,41 @@ def separate_local_names(program, source, target) -> None:
     separate_initializer_scopes(program, source, target)
     if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
         separate_pointer_names(program, _is_pointer_or_buffer)
+
+
+class _BindingRenamer(ScopedRenamer):
+    """Renames the bindings of ``for ... in`` loops as well as variables."""
+
+    def visit(self, node, renames):
+        if not isinstance(node, A.ForInNode):
+            super().visit(node, renames)
+            return
+        self.visit(node.iterable, renames)
+        scope = dict(renames)
+        if self.is_renamed(A.VariableNode(node.pattern, node.binding_type)):
+            scope[node.pattern] = node.pattern = self.fresh(node.pattern)
+        else:
+            scope.pop(node.pattern, None)
+        self.visit(node.body, scope)
+
+
+class FreshNames:
+    """Names that no declaration or read of ``program`` uses."""
+
+    def __init__(self, program):
+        self.taken = read_names(program) | declared_names(program)
+
+    def fresh(self, stem):
+        name, index = stem, 1
+        while name in self.taken:
+            name, index = f"{stem}_{index}", index + 1
+        self.taken.add(name)
+        return name
+
+    def hide(self, block, *names):
+        """Rename the declarations of ``names`` under ``block``, so that each read of one there is of the outer."""
+        renamer = _BindingRenamer(self.taken, lambda node: node.name in names)
+        renamer.statements(block.statements, {})
 
 
 def separate_initializer_scopes(program, source, target) -> int:

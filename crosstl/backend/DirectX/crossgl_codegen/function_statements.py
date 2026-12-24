@@ -2,6 +2,8 @@
 
 import re
 
+from crosstl.translator.loop_controls import source_loop_attribute
+
 from ...common_ast import (
     ArrayAccessNode,
     BreakNode,
@@ -220,6 +222,11 @@ class FunctionStatementMixin:
         return flattened_params, member_aliases
 
     def has_stage_struct_output_parameter(self, params):
+        """Whether an entry point writes a structure parameter that can become one parameter per member.
+
+        A structure that contains another one stays: its members have no semantic to take along.
+        """
+        found = False
         for param in params or []:
             type_name = self.raw_type_base(getattr(param, "vtype", None))
             if type_name not in self.structs_by_name:
@@ -228,9 +235,14 @@ class FunctionStatementMixin:
                 str(qualifier).lower()
                 for qualifier in getattr(param, "qualifiers", []) or []
             }
-            if qualifiers & {"out", "inout"}:
-                return True
-        return False
+            if any(
+                self.raw_type_base(getattr(member, "vtype", None))
+                in self.structs_by_name
+                for member in self.structs_by_name[type_name].members or []
+            ):
+                return False
+            found = found or bool(qualifiers & {"out", "inout"})
+        return found
 
     def unique_flattened_stage_parameter_name(
         self, param_name, member_name, used_names
@@ -323,10 +335,13 @@ class FunctionStatementMixin:
                 )
                 code += f"return {value};\n"
         elif isinstance(stmt, ForNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_for_loop(stmt, indent, is_main)
         elif isinstance(stmt, WhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, DoWhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_do_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, IfNode):
             code += self.generate_if_statement(stmt, indent, is_main)

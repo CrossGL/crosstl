@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from crosstl import translate_artifacts
 from crosstl.backend.Metal.mpp_matmul2d import (
     LAYOUTS,
     MetalMatmul2dError,
@@ -497,6 +498,25 @@ def test_symbolic_destination_type_is_checked_after_materialization():
         source.replace("ct_b_t, float>", "ct_b_t, T>"), layout="fragments_16x16"
     )
     assert "static_assert(metal::is_same_v<T, float>" in lowered
+
+
+def test_metal_target_receives_the_layout_source_option(tmp_path):
+    # Translating Metal source to the Metal target imports through the lexer,
+    # so the layout option must reach the preprocessor on that path too. When
+    # it was dropped there, this kernel refused with the layout diagnostic
+    # even though the caller had named the layout it assumes.
+    source = tmp_path / "tile.metal"
+    source.write_text(_fragment_kernel(1, 1, 1), encoding="utf-8")
+    artifacts = translate_artifacts(
+        str(source),
+        "metal",
+        format_output=False,
+        source_backend="metal",
+        source_options={"cooperative_tensor_layout": "fragments_16x16"},
+    )
+    assert len(artifacts) == 1
+    assert "matmul2d" not in artifacts[0].code
+    assert "cooperative_tensor" not in artifacts[0].code
 
 
 def test_unknown_layout_is_refused():
