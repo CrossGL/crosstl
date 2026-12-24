@@ -80,6 +80,8 @@ VECTORS(float)
 VECTORS(double)
 VECTORS(int)
 VECTORS(uint)
+inline float __uint_as_float(uint word) { float value; std::memcpy(&value, &word, 4); return value; }
+inline uint __float_as_uint(float value) { uint word; std::memcpy(&word, &value, 4); return word; }
 static const uint3 threadIdx = {0, 0, 0}, blockIdx = {0, 0, 0}, blockDim = {1, 1, 1};
 """
 
