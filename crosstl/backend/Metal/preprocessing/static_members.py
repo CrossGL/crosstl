@@ -8,6 +8,7 @@ from typing import (
     Tuple,
 )
 
+from ..aggregate_layouts import layout_struct_definitions
 from ..namespace_constants import NamespaceConstantValues
 from ..static_member_constants import (
     discarded_instantiated_branch_spans,
@@ -223,6 +224,7 @@ class MetalStaticMemberMixin:
             skip_spans=template_spans,
         )
         structs = self._find_concrete_struct_definitions(code)
+        layout_structs = layout_struct_definitions(self, code)
         static_member_constants = static_member_constant_substituter(self, structs)
         constants = self._collect_local_integral_constant_bindings(
             code,
@@ -304,7 +306,7 @@ class MetalStaticMemberMixin:
                 ),
                 lambda type_text: self._concrete_aggregate_type_layout(
                     type_text,
-                    structs,
+                    layout_structs,
                     type_aliases,
                     condition_position,
                     template_structs=template_structs,
@@ -322,7 +324,7 @@ class MetalStaticMemberMixin:
                 ),
                 lambda type_text: self._concrete_aggregate_type_layout(
                     type_text,
-                    structs,
+                    layout_structs,
                     type_aliases,
                     condition_position,
                     template_structs=template_structs,
