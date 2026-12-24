@@ -2,7 +2,9 @@
 
 GLSL has no output structure for vertex and fragment entry points: each member of the CrossGL entry's return
 structure becomes its own ``out`` variable or built-in, and a local of that structure type is not declared at all,
-its member accesses naming those outputs instead. A value given to the whole local, ``VSOutput o = VSOutput(...)``
+its member accesses naming those outputs instead. A local that the entry also uses as a whole, as in ``fill(o)`` or
+``o = make(p)``, and one of several such locals stay ordinary structures, whose members are copied to the outputs where
+the entry returns (:func:`splittable_stage_output_locals`). A value given to the whole local, ``VSOutput o = VSOutput(...)``
 or ``o = VSOutput(...)``, must therefore be stored member by member. Generators used to drop the declaration's
 initializer, so outputs the source wrote through the constructor were left undefined.
 
@@ -14,7 +16,13 @@ constructor of the output structure.
 
 from __future__ import annotations
 
-from ..ast import AssignmentNode, IdentifierNode
+from ..ast import (
+    AssignmentNode,
+    IdentifierNode,
+    MemberAccessNode,
+    ReturnNode,
+    VariableNode,
+)
 from ..refusals import OpenGLRefusal
 from .glsl_stage_builtin_members import note_builtin_store
 
@@ -24,6 +32,7 @@ __all__ = [
     "refuse_unwritten_entry_return",
     "render_flattened_stage_output_store",
     "render_stage_struct_value_return",
+    "splittable_stage_output_locals",
 ]
 
 
@@ -66,6 +75,43 @@ def _is_int_conversion(rendered):
             if depth == 0:
                 return index == len(text) - 1
     return False
+
+
+def splittable_stage_output_locals(codegen, func, member_maps):
+    """The entries of ``member_maps`` whose local the entry point ``func`` never needs as one value."""
+    if len(member_maps) != 1:
+        return {}
+    ((name, member_map),) = member_maps.items()
+    struct = codegen.structs_by_name.get(
+        codegen.type_node_name(getattr(func, "return_type", None))
+    )
+    members = list(getattr(struct, "members", None) or [])
+    split = set()
+
+    def splits(value):
+        return codegen.stage_struct_constructor_field_values(
+            value, members
+        ) is not None and not _names_local(codegen, value, name)
+
+    nodes = list(codegen.walk_ast(getattr(func, "body", None)))
+    for node in nodes:
+        if isinstance(node, MemberAccessNode):
+            split.add(id(node.object))
+        elif isinstance(node, ReturnNode):
+            split.add(id(node.value))
+        elif isinstance(node, AssignmentNode):
+            if getattr(node, "operator", "=") == "=" and splits(node.value):
+                split.add(id(node.target))
+        elif isinstance(node, VariableNode) and node.name == name:
+            value = getattr(node, "initial_value", None)
+            if value is not None and not splits(value):
+                return {}
+    if any(
+        isinstance(node, IdentifierNode) and node.name == name and id(node) not in split
+        for node in nodes
+    ):
+        return {}
+    return {name: member_map}
 
 
 def flattened_stage_output_assignment(codegen, expression):
@@ -181,6 +227,13 @@ def refuse_unwritten_entry_return(codegen, value):
     raise OpenGLRefusal(
         f"OpenGL {stage} entry point returns '{return_type}'{where}, and GLSL has no "
         f"stage output that receives the value"
+    )
+
+
+def _names_local(codegen, expression, name):
+    return any(
+        isinstance(node, IdentifierNode) and node.name == name
+        for node in codegen.walk_ast(expression)
     )
 
 

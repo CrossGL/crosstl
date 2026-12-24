@@ -25,11 +25,17 @@ from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
 from ..hlsl_tess_factors import fit_tess_factors_to_domain
 from ..hlsl_unsigned_system_values import deliver_unsigned_system_values
+from ..inout_stage_parameters import (
+    release_unused_colour_structures,
+    return_integer_builtin_outputs,
+    split_inout_stage_parameters,
+)
 from ..interface_block_instances import declare_interface_block_instances
 from ..memory_pointers import lower_memory_pointers
 from ..metal_ray_dispatch import lower_metal_ray_dispatch
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
+from ..nested_vertex_inputs import flatten_nested_vertex_inputs
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
@@ -50,8 +56,12 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_input_parameters(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
+    flatten_nested_vertex_inputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
+    split_inout_stage_parameters(program, report.target)
+    return_integer_builtin_outputs(program, report.target)
+    release_unused_colour_structures(program, report.target)
     deliver_unsigned_system_values(program, report.target)
     lower_compute_entry_values(program, report.target)
     hoist_compute_entry_resources(program, report.target)

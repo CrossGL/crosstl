@@ -60,6 +60,7 @@ from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
 from .raw_gather_textures import collect_raw_gather_texture_declaration_ids
 from .shader_record_import import is_hlsl_shader_record, shader_record_layout
+from .stage_struct_parameters import HLSLStageStructParameterMixin
 from .struct_method_calls import HLSLStructMethodCallMixin
 from .struct_methods import analyze_receiver_mutations, collect_struct_methods
 from .struct_templates import (
@@ -116,6 +117,7 @@ class HLSLToCrossGLConverter(
     HLSLPreciseArithmeticMixin,
     HLSLUnormStoreRoundingMixin,
     HLSLStructMethodCallMixin,
+    HLSLStageStructParameterMixin,
     HLSLTexelAccessMixin,
     HLSLTexelBufferMixin,
     HLSLTrigonometricReductionMixin,

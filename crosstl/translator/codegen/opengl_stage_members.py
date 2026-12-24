@@ -3,6 +3,7 @@
 import re
 
 from ..ast import (
+    ArrayLiteralNode,
     ArrayNode,
     BlockNode,
     ConstructorNode,
@@ -53,7 +54,10 @@ from .glsl_stage_distances import (
     distance_output_name,
     distance_private_output_declaration,
 )
-from .glsl_stage_output_values import builtin_output_value
+from .glsl_stage_output_values import (
+    builtin_output_value,
+    splittable_stage_output_locals,
+)
 from .glsl_vertex_inputs import (
     vertex_input_builtin,
     vertex_input_layouts,
@@ -680,7 +684,7 @@ class OpenGLStageMemberMixin:
                 continue
             if self.type_node_name(getattr(stmt, "var_type", None)) == type_name:
                 maps[stmt.name] = member_map
-        return maps
+        return splittable_stage_output_locals(self, func, maps)
 
     def function_return_type(self, func):
         return_type = getattr(func, "return_type", None)
@@ -915,6 +919,11 @@ class OpenGLStageMemberMixin:
             if len(args) != len(members):
                 return None
             return list(zip(members, args))
+
+        if isinstance(expr, ArrayLiteralNode):
+            if len(expr.elements) != len(members):
+                return None
+            return list(zip(members, expr.elements))
 
         if isinstance(expr, ConstructorNode):
             constructor_type = self.type_name_string(

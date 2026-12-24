@@ -100,6 +100,7 @@ class FunctionStatementMixin:
         emitted_params, member_aliases = self.flatten_stage_struct_parameters(
             func.params, qualifier
         )
+        whole_structs = self.split_whole_stage_structs(func, member_aliases)
         previous_struct_method = getattr(self, "current_struct_method", None)
         previous_struct_method_locals = getattr(
             self, "current_struct_method_locals", set()
@@ -149,7 +150,9 @@ class FunctionStatementMixin:
         self.current_function_return_type = func.return_type
         self.current_source_function = func
         previous_texels = begin_status_texel_function(self)
+        code += self.begin_stage_struct_locals(whole_structs, indent + 1)
         code += self.generate_function_body(func.body, indent=indent + 1)
+        code += self.end_stage_struct_locals(func.body, indent + 1)
         end_status_texel_function(self, previous_texels)
         self.current_function_return_type = previous_return_type
         self.current_source_function = previous_source_function
@@ -314,14 +317,14 @@ class FunctionStatementMixin:
             code += f"{self.generate_expression(stmt, is_main)};\n"
         elif isinstance(stmt, ReturnNode):
             if stmt.value is None:
-                code += "return;\n"
+                code += f"{self.stage_struct_return(None, indent)}\n"
             elif not is_main:
                 value = self.generate_expression(
                     stmt.value,
                     is_main,
                     expected_type=self.current_function_return_type,
                 )
-                code += f"return {value};\n"
+                code += f"{self.stage_struct_return(value, indent)}\n"
         elif isinstance(stmt, ForNode):
             code += self.generate_for_loop(stmt, indent, is_main)
         elif isinstance(stmt, WhileNode):

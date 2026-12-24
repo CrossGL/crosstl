@@ -8891,6 +8891,9 @@ class GLSLCodeGen(
         self.current_stage_output_member_map = self.stage_output_member_map(
             func, shader_type
         )
+        self.current_stage_return_type = self.type_node_name(
+            getattr(func, "return_type", None)
+        )
         self.current_stage_outputs = self.stage_output_member_maps(func, shader_type)
         self.current_stage_parameter_aliases = self.stage_parameter_aliases(
             func, shader_type
@@ -8904,9 +8907,6 @@ class GLSLCodeGen(
             else {}
         )
         self.flattened_stage_variables = set(self.current_stage_outputs)
-        self.current_stage_return_type = self.type_node_name(
-            getattr(func, "return_type", None)
-        )
         self.current_stage_entry_type = shader_type or stage_context
         self.current_identifier_aliases = dict(self.current_identifier_aliases)
         self.current_identifier_aliases.update(
