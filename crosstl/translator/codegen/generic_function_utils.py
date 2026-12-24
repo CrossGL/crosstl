@@ -133,6 +133,28 @@ RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES = (
 )
 
 
+# Words that qualify a whole type spelling without naming part of the type a
+# parameter deduces: address spaces and top level qualifiers.
+_TYPE_QUALIFIER_PREFIXES = frozenset({
+    "const",
+    "volatile",
+    "restrict",
+    "constant",
+    "device",
+    "thread",
+    "threadgroup",
+    "threadgroup_imageblock",
+    "object_data",
+    "ray_data",
+    "global",
+    "shared",
+    "local",
+    "private",
+    "workgroup",
+    "groupshared",
+})
+
+
 class GenericMemberCallSpecializationError(ValueError):
     """A target call reached code generation before member specialization."""
 
@@ -980,6 +1002,60 @@ def generate_static_generic_numeric_call(generator, func_name):
     return str(value)
 
 
+def _declared_address_space(generator, node, type_value, initial_value=None):
+    """The address space a parameter or local declaration points into, or ``None``.
+
+    The type spelling a generator keeps for a declaration drops the address
+    space, so collection records it beside the local types: a generic call
+    that receives the variable deduces the qualified pointer type from it.
+    """
+    address_space = getattr(type_value, "address_space", None)
+    if address_space:
+        return str(address_space).strip().lower() or None
+    qualifiers = {
+        str(qualifier).lower()
+        for qualifier in (
+            list(getattr(node, "qualifiers", []) or [])
+            + list(getattr(type_value, "qualifiers", []) or [])
+        )
+    }
+    for space in (
+        "constant",
+        "device",
+        "threadgroup_imageblock",
+        "threadgroup",
+        "object_data",
+        "ray_data",
+        "thread",
+    ):
+        if space in qualifiers:
+            return space
+    if isinstance(type_value, str):
+        word = type_value.strip().split(" ", 1)[0]
+        if word in _TYPE_QUALIFIER_PREFIXES and word != "const":
+            return word
+    type_name = generator.type_name_string(type_value)
+    if type_name and not str(type_name).strip().endswith(("*", "&")):
+        if str(type_name).strip() != "auto":
+            return None
+    argument_address_space = getattr(generator, "argument_address_space", None)
+    if initial_value is not None and callable(argument_address_space):
+        try:
+            return argument_address_space(initial_value)
+        except (AttributeError, TypeError, ValueError):
+            return None
+    return None
+
+
+def _record_collected_address_space(generator, name, address_space):
+    spaces = getattr(generator, "current_address_space_variables", None)
+    if isinstance(spaces, dict) and name:
+        if address_space:
+            spaces[name] = address_space
+        else:
+            spaces.pop(name, None)
+
+
 def _collect_from_function(generator, func, substitutions):
     previous_local_variable_types = getattr(generator, "local_variable_types", {})
     previous_expected_type = getattr(
@@ -990,17 +1066,32 @@ def _collect_from_function(generator, func, substitutions):
         "current_generic_function_substitutions",
         {},
     )
+    previous_address_space_variables = getattr(
+        generator, "current_address_space_variables", None
+    )
     generator.local_variable_types = dict(
         getattr(generator, "generic_collection_global_types", None) or {}
     )
+    if isinstance(previous_address_space_variables, dict):
+        # Program scope buffers keep the address spaces recorded for them;
+        # this function's parameters and locals override names they shadow.
+        generator.current_address_space_variables = dict(
+            previous_address_space_variables
+        )
     generator.current_expression_expected_type = None
     generator.current_generic_function_substitutions = substitutions
     try:
         for param in getattr(func, "parameters", getattr(func, "params", [])) or []:
+            param_type = getattr(param, "param_type", getattr(param, "vtype", None))
             generator.local_variable_types[param.name] = substituted_generic_type_name(
                 generator,
-                getattr(param, "param_type", getattr(param, "vtype", None)),
+                param_type,
                 substitutions,
+            )
+            _record_collected_address_space(
+                generator,
+                param.name,
+                _declared_address_space(generator, param, param_type),
             )
         before = set(getattr(generator, "generic_function_specializations", {}) or {})
         recording = begin_generic_callee_recording(generator)
@@ -1017,6 +1108,8 @@ def _collect_from_function(generator, func, substitutions):
         generator.current_generic_function_substitutions = (
             previous_generic_function_substitutions
         )
+        if isinstance(previous_address_space_variables, dict):
+            generator.current_address_space_variables = previous_address_space_variables
 
 
 def _analyze_statement(generator, stmt, substitutions):
@@ -1045,6 +1138,16 @@ def _analyze_statement(generator, stmt, substitutions):
                 generator,
                 declared_value,
                 substitutions,
+            )
+            _record_collected_address_space(
+                generator,
+                stmt.name,
+                _declared_address_space(
+                    generator,
+                    stmt,
+                    getattr(stmt, "var_type", None) or declared_value,
+                    initial_value,
+                ),
             )
         return
     if isinstance(stmt, AssignmentNode):
@@ -1205,6 +1308,14 @@ def _collect_type_parameter_bindings(
     if expected_type in generic_params:
         substitutions.setdefault(expected_type, actual_type)
         return
+
+    # The parameter names a shape inside the type, so an address space or a
+    # top level qualifier on either side is not part of what is deduced:
+    # ``T*`` and ``constant T*`` both deduce ``T`` from ``constant Light*``
+    # as ``Light``, and a body local of type ``T`` stays a value. A parameter
+    # that is the whole type was bound above and keeps the qualified type.
+    expected_type = _strip_type_qualifier_prefix(expected_type)
+    actual_type = _strip_type_qualifier_prefix(actual_type)
 
     expected_pointee = _pointer_pointee_type(expected_type)
     actual_pointee = _pointer_pointee_type(actual_type)
@@ -1604,9 +1715,14 @@ def _safe_call_argument_type_name(generator, expr):
 def _safe_generator_argument_type_name(generator, call_argument_type_name, expr):
     if call_argument_type_name is not None:
         try:
-            return generator.type_name_string(call_argument_type_name(expr))
+            actual_type = generator.type_name_string(call_argument_type_name(expr))
         except (AttributeError, TypeError, ValueError):
-            return None
+            actual_type = None
+        if actual_type:
+            return actual_type
+        # A generator that names only some argument forms, such as Metal
+        # naming pointer arguments with their address space, leaves the
+        # rest to the expression typing below.
     return generator.type_name_string(_safe_expression_result_type(generator, expr))
 
 
@@ -1759,3 +1875,13 @@ def _pointer_pointee_type(type_text):
         return None
     pointee_type = type_text[:-1].strip()
     return pointee_type or None
+
+
+def _strip_type_qualifier_prefix(type_text):
+    """``type_text`` without leading address space and qualifier words."""
+    text = str(type_text or "").strip()
+    while True:
+        word, separator, rest = text.partition(" ")
+        if not separator or word not in _TYPE_QUALIFIER_PREFIXES:
+            return text
+        text = rest.strip()

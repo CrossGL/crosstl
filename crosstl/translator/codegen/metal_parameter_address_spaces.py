@@ -921,12 +921,60 @@ class MetalParameterAddressSpaceMixin:
             return self.current_address_space_variables[arg_name]
         if arg_name in self.local_variable_types:
             return "thread"
-        if arg_name in self.metal_program_scope_constant_types or (
-            arg_name in self.metal_program_scope_value_globals
-            and arg_name not in self.metal_program_scope_groupshared_globals
-        ):
-            return "constant"
         return None
+
+    def call_argument_type_name(self, expr):
+        """The type of a call argument for generic deduction, with its address space.
+
+        A template parameter deduced from a pointer argument takes the whole
+        pointer type, so ``pick(params.lights, indices)`` with ``constant``
+        pointers specializes the helper for ``constant Light*`` and
+        ``constant uchar*``. The plain result type drops the address space,
+        and the specialized helper then declared bare ``Light*`` parameters,
+        which the Metal compiler rejects because a pointer parameter must
+        name the address space it points into. Only pointer and reference
+        arguments are named here; every other argument keeps the deduction
+        fallback, which knows more about value types than this does.
+        """
+        try:
+            address_space = self.normalized_address_space(
+                self.argument_address_space(expr)
+            )
+            if address_space is None:
+                return None
+            type_name = self.type_name_string(self.expression_result_type(expr))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not type_name:
+            return None
+        text = str(type_name).strip()
+        if not text.endswith(("*", "&")):
+            return None
+        # Spell the pointee as Metal writes it before qualifying it: the
+        # result type of a ``constant uchar*`` local is ``uint8*``, and a
+        # qualified spelling is not mapped again when the specialized
+        # parameter is written, so ``constant uint8*`` would reach the
+        # Metal compiler unchanged.
+        try:
+            mapped = self.map_type(text)
+        except (AttributeError, TypeError, ValueError):
+            mapped = None
+        if isinstance(mapped, str) and mapped.strip().endswith(("*", "&")):
+            text = mapped.strip()
+        words = text.split()
+        if words and words[0] in {
+            "constant",
+            "device",
+            "thread",
+            "threadgroup",
+            "threadgroup_imageblock",
+            "object_data",
+            "ray_data",
+        }:
+            return text
+        if text.startswith("const "):
+            return f"const {address_space} {text[len('const ') :]}"
+        return f"{address_space} {text}"
 
     def address_space_qualified_member_address_space(self, expr):
         if isinstance(expr, UnaryOpNode) and getattr(expr, "operator", None) == "&":
