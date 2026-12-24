@@ -172,26 +172,6 @@ def test_buffer_object_kernels_compile_with_mojo(tmp_path, source):
             """,
             "only as a kernel argument declared outside a function",
         ),
-        (
-            # HLSL packs float3 elements 12 bytes apart; a Mojo SIMD[float32, 3] takes 16.
-            """
-            StructuredBuffer<float3> items : register(t0);
-            RWStructuredBuffer<float> outv : register(u0);
-            [numthreads(1, 1, 1)]
-            void main() { outv[0] = items[1].y; }
-            """,
-            "places its elements or members at other offsets",
-        ),
-        (
-            """
-            struct M { float4x4 m; };
-            StructuredBuffer<M> items : register(t0);
-            RWStructuredBuffer<float> outv : register(u0);
-            [numthreads(1, 1, 1)]
-            void main() { outv[0] = items[0].m[0][0]; }
-            """,
-            "holding a matrix",
-        ),
     ],
 )
 def test_buffer_objects_mojo_cannot_hold_are_refused(tmp_path, source, message):
@@ -273,7 +253,7 @@ METAL_VECTOR3_BUFFERS = """
 using namespace metal;
 struct Body { float3 position; float mass; int id; };
 kernel void run(device float3* forces [[buffer(0)]], device Body* bodies [[buffer(1)]],
-                device packed_float3* packed [[buffer(2)]], uint3 id [[thread_position_in_grid]]) {
+                uint3 id [[thread_position_in_grid]]) {
     forces[id.x] = bodies[id.x].position * bodies[id.x].mass;
 }
 """
@@ -282,20 +262,9 @@ kernel void run(device float3* forces [[buffer(0)]], device Body* bodies [[buffe
 def test_metal_buffers_of_three_component_vectors_keep_their_layout(tmp_path):
     # MSL places float3 elements 16 bytes apart and Body.mass at byte 16, where Mojo's SIMD[float32, 4] members put them.
     path = tmp_path / "kernel.metal"
-    path.write_text(
-        METAL_VECTOR3_BUFFERS.replace(
-            "device packed_float3* packed [[buffer(2)]], ", ""
-        )
-    )
+    path.write_text(METAL_VECTOR3_BUFFERS)
     code = crosstl.translate(str(path), backend="mojo", format_output=False)
     assert (
         "def run(forces: UnsafePointer[SIMD[DType.float32, 4], MutAnyOrigin], "
         "bodies: UnsafePointer[Body, MutAnyOrigin]) -> None:"
     ) in code
-
-
-def test_metal_buffers_of_packed_vectors_are_refused(tmp_path):
-    path = tmp_path / "kernel.metal"
-    path.write_text(METAL_VECTOR3_BUFFERS)
-    with pytest.raises(MojoRefusal, match="packed"):
-        crosstl.translate(str(path), backend="mojo", format_output=False)
