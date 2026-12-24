@@ -76,10 +76,10 @@ def test_free_function_sets_are_the_inventory_free_functions(language, kind, gro
 @pytest.mark.parametrize(
     ("body", "name"),
     [
-        ("vec4 l = lit(o[1], o[2], o[3]); o[0] = l.y;", "lit"),
+        ("vec4 d = dst(vec4(o[1]), vec4(o[2])); o[0] = d.y;", "dst"),
         (
-            "ivec4 c = D3DCOLORtoUBYTE4(vec4(o[1])); o[0] = float(c.x);",
-            "D3DCOLORtoUBYTE4",
+            "o[0] = float(CheckAccessFullyMapped(uint(o[1])));",
+            "CheckAccessFullyMapped",
         ),
         ("o[0] = noise(o[1]);", "noise"),
         ("o[0] = acosf(o[1]);", "acosf"),
