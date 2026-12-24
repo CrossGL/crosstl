@@ -2,7 +2,7 @@
 
 A Metal ``constant T& x [[buffer(n)]]`` kernel argument reached Slang as ``float &x``, which slangc rejects as an entry
 parameter. It is now a ``ConstantBuffer<T>``, which slangc lowers back to Metal's ``constant T* [[buffer(n)]]``
-argument. A reference in another address space has no such form and refuses the entry point. Helper functions keep
+argument. A ``device T&`` argument is the first element of a structured buffer. Helper functions keep
 their reference parameters.
 """
 
@@ -15,7 +15,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 
 METAL_SOURCE = """
 #include <metal_stdlib>
@@ -43,17 +42,15 @@ def test_constant_references_become_constant_buffers(tmp_path):
     assert "&offset" not in slang and "&range" not in slang
 
 
-def test_device_references_are_refused(tmp_path):
+def test_device_references_become_structured_buffers(tmp_path):
     source = METAL_SOURCE.replace(
         "constant float& offset [[buffer(0)]]", "device float& offset [[buffer(0)]]"
     )
 
-    with pytest.raises(SlangLoweringRefused) as excinfo:
-        _translate(tmp_path, source)
+    slang = _translate(tmp_path, source)
 
-    assert "Slang entry parameter 'offset' has the reference type float&" in str(
-        excinfo.value
-    )
+    assert "RWStructuredBuffer<float> offset" in slang
+    assert "out_[index] = offset[0u] + range.start" in slang
 
 
 def _metal():
