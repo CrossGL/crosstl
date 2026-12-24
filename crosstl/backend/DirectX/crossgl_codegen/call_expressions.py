@@ -174,7 +174,9 @@ class CallExpressionMixin:
         if func_name == "select" and len(rendered_args) == 3:
             if func_name in self.source_function_names:
                 raise HLSLSelectOverloadError()
-            condition, true_value, false_value = rendered_args
+            condition, true_value, false_value = self.convert_select_values(
+                expr.args, rendered_args
+            )
             return f"select({false_value}, {true_value}, {condition})"
         if func_name not in self.source_function_names:
             rendered_args = self.truncate_intrinsic_vector_arguments(

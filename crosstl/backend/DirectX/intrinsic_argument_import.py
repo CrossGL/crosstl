@@ -142,6 +142,43 @@ class HLSLIntrinsicArgumentMixin:
             )
         ]
 
+    def convert_select_values(self, args, rendered):
+        """The two values of ``select(condition, a, b)`` in their common type, as wide as the widest argument."""
+        if any(self.matrix_expression_shape(arg) is not None for arg in args):
+            return rendered
+        families = [self.hlsl_scalar_family(arg) for arg in args[1:]]
+        widths = [self.hlsl_component_width(arg) for arg in args]
+        if None in families or None in widths:
+            return rendered
+        if families == ["bool", "bool"]:
+            element = "bool"
+        else:
+            element = self._intrinsic_element_type("select", args[1:], families)
+        if element is None:
+            return rendered
+        width = max(widths)
+        condition = rendered[0]
+        if self.hlsl_scalar_family(args[0]) in {"int", "float", "literal"}:
+            chosen = "bool" if widths[0] == 1 else f"bool{widths[0]}"
+            condition = f"{self.map_type(chosen)}({condition})"
+        return [condition] + [
+            self._intrinsic_argument(
+                text,
+                self._converted_element(arg, family, element)
+                or (
+                    family == "literal"
+                    and element == "uint"
+                    and self._element_raw_type(arg) != "uint"
+                ),
+                element,
+                own_width,
+                width,
+            )
+            for arg, family, own_width, text in zip(
+                args[1:], families, widths[1:], rendered[1:]
+            )
+        ]
+
     def first_component_text(self, node, rendered):
         """The operand of the cast ``node``, cut to its first component when a vector is cast to a scalar."""
         value = node.expression
@@ -213,7 +250,7 @@ class HLSLIntrinsicArgumentMixin:
         shapes = [
             source_integer_shape(element) if element else None
             for element, family in zip(elements, families)
-            if family == "int"
+            if family == "int" or element == "uint"
         ]
         if None in shapes:
             return None

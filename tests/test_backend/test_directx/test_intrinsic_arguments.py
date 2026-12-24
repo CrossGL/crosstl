@@ -50,6 +50,15 @@ CONVERSIONS = {
     ),
     "asint(asuint(x))": "int(floatBitsToUint(x))",
     "round(i)": "roundEven(float(i))",
+    "select(v > 1, 1, x).x": "select(vec3(x), vec3(1), v > 1).x",
+    "select(or(flags, flags.yx), i, 2).x": (
+        "select(ivec2(2), ivec2(i), or(flags, flags.yx)).x"
+    ),
+    "select(i > 2, 3u, -1)": "select(uint(-1), 3u, i > 2)",
+    "select(flags, false, flags.yx).y ? 1 : 2": (
+        "select(flags.yx, bvec2(false), flags).y ? 1 : 2"
+    ),
+    "select(v, 1.0, 2.0).z": "select(vec3(2.0), vec3(1.0), bvec3(v)).z",
     "asuint(x * 2)": "floatBitsToUint(x * 2)",
 }
 
@@ -61,6 +70,8 @@ UNCHANGED = {
     "sign(x) * 0.5": "sign(x) * 0.5",
     "sign(x) / 2.0": "sign(x) / 2.0",
     "(float)i": "float(i)",
+    "and(flags, true).x ? 1 : 2": "and(flags, true).x ? 1 : 2",
+    "select(x > 1, v, v.yzx).x": "select(v.yzx, v, x > 1).x",
 }
 
 
@@ -99,7 +110,7 @@ def test_a_function_named_like_an_intrinsic_keeps_its_arguments(tmp_path):
     assert "(1, values[1])" in text
 
 
-@pytest.mark.parametrize("body", CONVERSIONS)
+@pytest.mark.parametrize("body", [*CONVERSIONS, *UNCHANGED])
 def test_converted_calls_compile_for_opengl(tmp_path, body):
     glslang = shutil.which("glslangValidator")
     if glslang is None:
@@ -115,7 +126,7 @@ def test_converted_calls_compile_for_opengl(tmp_path, body):
     assert result.returncode == 0, result.stdout + text
 
 
-@pytest.mark.parametrize("body", CONVERSIONS)
+@pytest.mark.parametrize("body", [*CONVERSIONS, *UNCHANGED])
 def test_converted_calls_validate_for_spirv(tmp_path, body):
     text = crosstl.translate(
         _write(tmp_path, body), backend="vulkan", format_output=False
