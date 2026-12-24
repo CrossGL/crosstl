@@ -1,4 +1,4 @@
-"""Slang output for matrix resizes, vector truncations, structured buffer lengths, scalar cull distances and
+"""Slang output for matrix resizes and inverses, vector truncations, structured buffer lengths, scalar cull distances and
 ``MaybeReorderThread``.
 
 Each case used to be a wrong row in the Slang output coverage: slangc rejected ``float3x3(float2x2)``,
@@ -365,3 +365,40 @@ def test_maybe_reorder_thread_is_slangs_reorder_thread(tmp_path):
     assert "ReorderThread(a0, a1);" in code
     assert "MaybeReorderThread" not in code
     compile_slang(tmp_path, code)
+
+
+MATRIX_INVERSE = """shader S {
+    compute {
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer float* fin;
+        buffer float* outp;
+        void main() {
+            if (gl_GlobalInvocationID.x > 0u) { return; }
+            mat2 a = inverse(mat2(fin[0], fin[1], fin[2], fin[3]));
+            // Its first pivot is zero, so the rows are exchanged.
+            mat3 b = inverse(mat3(fin[4], 2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 4.0));
+            mat4 c = inverse(mat4(fin[1]) + outerProduct(vec4(0.0, 1.0, 0.0, 0.0), vec4(0.0, 0.0, 0.0, 1.0)));
+            for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) outp[i * 2 + j] = a[i][j];
+            for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) outp[4 + i * 3 + j] = b[i][j];
+            for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) outp[13 + i * 4 + j] = c[i][j];
+        }
+    }
+}
+"""
+
+
+def test_inverse_starts_from_the_identity_matrix(tmp_path):
+    # ``float2x2(1.0)`` sets every element in Slang, so the elimination started from a matrix of ones.
+    code = translate(tmp_path, MATRIX_INVERSE)
+    assert "float2x2 inv = float2x2(1.0, 0.0, 0.0, 1.0);" in code
+    binary = compile_slang(tmp_path, code)
+    values = [1.0, 2.0, 3.0, 4.0, 0.0]
+    result = run_compute(tmp_path, binary, [("f", values), ("f", [0.0] * 29)])[1]
+    assert result == pytest.approx(
+        [
+            *(-2.0, 1.0, 1.5, -0.5),
+            *(0.0, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.25),
+            *(0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0),
+            *(0.0, 0.0, 0.5, 0.0, 0.0, -0.25, 0.0, 0.5),
+        ]
+    )

@@ -21,7 +21,11 @@ from .generic_struct_utils import (
     generate_struct_constructor_expression,
 )
 from .hlsl_builtin_name_reads import refuse_unbound_hlsl_builtin_read
-from .hlsl_matrix_column_writes import hlsl_column_increment
+from .hlsl_matrix_column_writes import (
+    constant_column_components,
+    hlsl_column_increment,
+    hlsl_swizzle_increment,
+)
 from .hlsl_pointer_comparisons import (
     hlsl_pointer_comparison,
     refuse_hlsl_pointer_truth_value,
@@ -374,6 +378,11 @@ class DirectXExpressionFormMixin:
             )
             if byte_update is not None:
                 return byte_update
+            swizzle_increment = hlsl_swizzle_increment(
+                self, expr, expr.operand, operand, mapped_op
+            )
+            if swizzle_increment is not None:
+                return swizzle_increment
         complex_unary = self.hlsl_complex64_unary_expression(
             expr,
             operand,
@@ -540,6 +549,9 @@ class DirectXExpressionFormMixin:
         block_load = self.generate_glsl_buffer_block_member_load(expr)
         if block_load is not None:
             return block_load
+        components = constant_column_components(self, expr)
+        if components is not None:
+            return components
         obj_expr = getattr(expr, "object_expr", getattr(expr, "object", ""))
         member = getattr(expr, "member", "")
         previous_extent = self.hlsl_image_load_swizzle_extent
