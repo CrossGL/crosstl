@@ -673,6 +673,8 @@ class RustExpressionResultMixin:
             return self.generate_break_statement(expression, indent, loop_contexts)
         if isinstance(expression, FunctionCallNode):
             trace = self.ray_trace_statement(expression, indent_str)
+            if trace is None:
+                trace = self.ray_query_initialize_statement(expression, indent_str)
             if trace is not None:
                 return trace
         if isinstance(expression, ContinueNode):
@@ -777,6 +779,8 @@ class RustExpressionResultMixin:
             expression,
             (LoopNode, LabeledBlockNode, IfNode, MatchNode, AssignmentNode),
         ):
+            return True
+        if self.is_ray_query_array_call(expression):
             return True
 
         if self.is_block_expression_node(expression):
@@ -1089,6 +1093,8 @@ class RustExpressionResultMixin:
     ):
         indent_str = "    " * indent
 
+        if self.is_ray_query_array_call(expression):
+            return self.materialize_ray_query_array(expression, indent)
         if self.is_block_expression_node(expression):
             block_node = self.get_block_expression_node(expression)
             if not block_node.statements:

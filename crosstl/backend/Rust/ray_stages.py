@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["RAY_STAGES", "RustRayStageMixin"]
+__all__ = ["RAY_STAGES", "RustRayStageMixin", "is_ray_flags_method"]
 
 RAY_STAGES = frozenset(
     {
@@ -65,9 +65,21 @@ _RAY_FLAGS = {
     "SKIP_TRIANGLES": 256,
     "SKIP_AABBS": 512,
 }
+# (bitflags method, number of arguments) -> its CrossGL on the bits.
+_RAY_FLAGS_METHODS = {
+    ("bits", 0): "{0}",
+    ("is_empty", 0): "({0} == 0u)",
+    ("contains", 1): "(({0} & {1}) == {1})",
+    ("intersects", 1): "(({0} & {1}) != 0u)",
+    ("union", 1): "({0} | {1})",
+}
 # trace_ray's arguments between the flags and the ray, and the RayDesc members the ray's four fill.
 _TRACE_ARGUMENTS = 10
 _RAY_MEMBERS = ("Origin", "TMin", "Direction", "TMax")
+
+
+def is_ray_flags_method(name):
+    return any(name == method for method, _count in _RAY_FLAGS_METHODS)
 
 
 class RustRayStageMixin:
@@ -97,18 +109,23 @@ class RustRayStageMixin:
         name = str(param_type).rsplit("::", 1)[-1]
         return name == "RayFlags" and name not in self.struct_member_types
 
+    def format_ray_flags_call(self, method_name, obj, args, receiver_type):
+        """CrossGL for a method the ``bitflags`` crate gives ``RayFlags``, else ``None``."""
+        form = _RAY_FLAGS_METHODS.get((method_name, len(args)))
+        if form is None or not self.is_ray_flags(receiver_type):
+            return None
+        return form.format(obj, *args)
+
     def ray_flags_from_bits(self, function_name, args):
-        """The operand of ``RayFlags::from_bits_retain``, or ``None`` for another function."""
+        """``RayFlags::from_bits_retain(x)`` and ``RayFlags::empty()`` as a ``uint``, or ``None``."""
         type_path, _separator, name = self.resolve_imported_module_path(
             function_name
         ).rpartition("::")
-        if (
-            name != "from_bits_retain"
-            or not self.is_ray_flags(type_path)
-            or len(args) != 1
-        ):
+        if not self.is_ray_flags(type_path):
             return None
-        return args[0]
+        if name == "from_bits_retain" and len(args) == 1:
+            return args[0]
+        return "0u" if name == "empty" and not args else None
 
     def is_acceleration_structure(self, param_type):
         return str(self.map_type(param_type)) == _ACCELERATION_STRUCTURE
@@ -217,18 +234,22 @@ class RustRayStageMixin:
             return ""
         scene = self.generate_expression(callee.object)
         arguments = [self.generate_expression(argument) for argument in node.args]
-        self.ray_descriptions += 1
-        ray = f"_rust_ray_{self.ray_descriptions}"
-        lines = [f"RayDesc {ray};"]
-        lines += [
-            f"{ray}.{member} = {value};"
-            for member, value in zip(_RAY_MEMBERS, arguments[5:9])
-        ]
+        ray, lines = self.ray_description(arguments[5:9])
         flags, mask, offset, stride, miss = arguments[:5]
         lines.append(
             f"TraceRay({scene}, {flags}, {mask}, {offset}, {stride}, {miss}, {ray}, {arguments[9]});"
         )
         return "".join(f"{indent_str}{line}\n" for line in lines)
+
+    def ray_description(self, values):
+        """``(name, statements)`` of a ``RayDesc`` of the origin, tmin, direction and tmax ``values``."""
+        self.ray_descriptions += 1
+        ray = f"_rust_ray_{self.ray_descriptions}"
+        lines = [f"RayDesc {ray};"]
+        lines += [
+            f"{ray}.{member} = {value};" for member, value in zip(_RAY_MEMBERS, values)
+        ]
+        return ray, lines
 
     def report_intersection_arguments(self, args):
         """``ReportHit``'s arguments: the distance, the hit kind and the stage's hit attribute, when it has one."""

@@ -2,6 +2,8 @@
 
 from .exact_methods import EXACT_METHODS
 from .glam_api import is_glam_method_name
+from .ray_queries import is_ray_query_method
+from .ray_stages import is_ray_flags_method
 from .RustAst import (
     ArrayNode,
     ClosureNode,
@@ -44,6 +46,18 @@ class RustCallMixin:
         )
         if resource_call is not None:
             return resource_call
+
+        ray_flags_call = self.format_ray_flags_call(
+            method_name, obj, args, receiver_type
+        )
+        if ray_flags_call is not None:
+            return ray_flags_call
+
+        ray_query_call = self.format_ray_query_call(
+            method_name, obj, args, receiver_type
+        )
+        if ray_query_call is not None:
+            return ray_query_call
 
         if method_name == "len" and not args:
             return f"{obj}.length()"
@@ -229,6 +243,8 @@ class RustCallMixin:
         return None
 
     def method_call_may_need_special_format(self, method_name, arg_nodes):
+        if is_ray_query_method(method_name) or is_ray_flags_method(method_name):
+            return True
         if not isinstance(method_name, str):
             return False
 
@@ -666,8 +682,6 @@ class RustCallMixin:
         args,
         receiver_type,
     ):
-        if method_name == "bits" and not args and self.is_ray_flags(receiver_type):
-            return obj
         if method_name != "to_bits" or args:
             return None
         bitcast_info = self.primitive_float_bitcast_info(receiver_type)
@@ -1136,6 +1150,9 @@ class RustCallMixin:
         ray_flag = self.ray_flag_constant(type_path, name)
         if ray_flag is not None:
             return ray_flag
+        intersection_kind = self.intersection_kind_constant(type_path, name)
+        if intersection_kind is not None:
+            return intersection_kind
         return self.SCALAR_ASSOCIATED_CONSTANTS.get(value)
 
     def format_impl_associated_const(self, value):

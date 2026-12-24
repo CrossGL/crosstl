@@ -165,6 +165,9 @@ RUST_TYPE_MAP = {
     "Sampler": "sampler",
     "AccelerationStructure": "accelerationStructureEXT",
     "RayFlags": "uint",
+    "RayQuery": "RayQuery<0>",
+    "CandidateIntersection": "uint",
+    "CommittedIntersection": "uint",
     # Reference types (stripped in CrossGL)
     "&f32": "float",
     "&i32": "int",

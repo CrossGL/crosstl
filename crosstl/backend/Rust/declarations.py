@@ -537,6 +537,9 @@ class RustDeclarationMixin:
         indent_str = "    " * indent
         type_str = ""
 
+        if stmt.vtype is None:
+            # The targets differ in what they call these methods, so the local names the type of their result.
+            stmt.vtype = self.infer_ray_query_value_type(stmt.value)
         if getattr(stmt, "else_body", None) is not None:
             return self.generate_let_else_statement(stmt, indent, loop_contexts)
 

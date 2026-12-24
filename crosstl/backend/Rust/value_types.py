@@ -303,6 +303,9 @@ class RustValueTypeMixin:
         glam_type = self.infer_glam_value_type(expression)
         if glam_type is not None:
             return glam_type
+        ray_query_type = self.infer_ray_query_value_type(expression)
+        if ray_query_type is not None:
+            return ray_query_type
         if isinstance(expression, StructInitializationNode):
             return expression.struct_name
         if isinstance(expression, LabeledBlockNode):
@@ -471,7 +474,9 @@ class RustValueTypeMixin:
             return None
 
         path = self.resolve_imported_module_path(expression)
-        type_name = path.rsplit("::", 1)[0]
+        type_name, constant_name = path.rsplit("::", 1)
+        if self.ray_flag_constant(type_name, constant_name) is not None:
+            return "RayFlags"
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
             return None

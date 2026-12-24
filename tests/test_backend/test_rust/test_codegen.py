@@ -667,9 +667,12 @@ def test_rust_gpu_ray_query_parenthesized_statement_macro_codegen():
     }
     """
 
-    # The importer has no expansion for the ray_query! macro, so it refuses it rather than writing it as text.
-    with pytest.raises(RustImportRefused, match=re.escape("spirv_std::ray_query!")):
-        parse_and_generate(code)
+    result = parse_and_generate(code)
+
+    assert "RayQuery<0> handle;" in result
+    assert "handle.TraceRayInline(accel, 0u, 0, _rust_ray_1);" in result
+    assert "vec3 origin = handle.WorldRayOrigin();" in result
+    assert "ray_query!" not in result
 
 
 def test_rust_gpu_compute_shader_method_turbofish_codegen():

@@ -33,6 +33,7 @@ from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
 from .operator_spelling import RustOperatorSpellingMixin
 from .primitive_stages import TASK_PAYLOAD, RustPrimitiveStageMixin
+from .ray_queries import RustRayQueryMixin
 from .ray_stages import RustRayStageMixin
 from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
@@ -55,6 +56,7 @@ class RustToCrossGLConverter(
     RustExecutionModeMixin,
     RustStageInterfaceMixin,
     RustPrimitiveStageMixin,
+    RustRayQueryMixin,
     RustRayStageMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,

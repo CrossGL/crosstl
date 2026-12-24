@@ -1,5 +1,7 @@
 """Parser for Rust source AST construction."""
 
+import re
+
 from crosstl.translator.refusals import RustSyntaxError
 
 from .RustAst import (
@@ -3456,6 +3458,9 @@ class RustParser:
     def parse_macro_invocation(self, macro_name):
         if self.current_token[0] == "LPAREN":
             body = self.collect_delimited_macro_body()
+            query = self.ray_query_declaration(macro_name, body)
+            if query is not None:
+                return query
             node = FunctionCallNode(f"{macro_name}!", [body] if body else [])
             node.macro_delimiter = "LPAREN"
             return node
@@ -3468,6 +3473,20 @@ class RustParser:
             return node
 
         raise RustSyntaxError(f"Expected macro delimiter, got {self.current_token[0]}")
+
+    def ray_query_declaration(self, macro_name, body):
+        """``let q: RayQuery;`` for ``spirv_std::ray_query!(let q)``, which declares the local ``q``, else ``None``."""
+        if macro_name.rsplit("::", 1)[-1] != "ray_query":
+            return None
+        declaration = re.fullmatch(r"let\s+(mut\s+)?(\w+)", (body or "").strip())
+        if declaration is None:
+            return None
+        return LetNode(
+            declaration.group(2),
+            None,
+            "RayQuery",
+            is_mutable=declaration.group(1) is not None,
+        )
 
     def collect_delimited_macro_body(self):
         opening_token = self.current_token[0]

@@ -58,6 +58,7 @@ from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
     prepare_rust_gpu_ray_queries,
+    register_rust_gpu_ray_query_parameter,
 )
 from .rust_gpu_ray_stages import (
     RAY_STAGES,
@@ -913,6 +914,7 @@ class RustCodeGen(
                     continue
 
             self.register_variable_type(source_param_name, param_type, scope="local")
+            register_rust_gpu_ray_query_parameter(self, p)
             param_name = self.rust_identifier(source_param_name)
             if shader_type is None and is_output_parameter(p):
                 # GLSL copy-in/copy-out; see rust_output_parameters.

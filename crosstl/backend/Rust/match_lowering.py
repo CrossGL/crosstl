@@ -227,7 +227,10 @@ class RustMatchMixin:
         subject = self.generate_expression(expression)
         if self.expression_has_side_effects(expression):
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name} = {subject};\n"
+            subject_type = self.map_type(
+                self.infer_ray_query_value_type(expression) or "auto"
+            )
+            code += f"{indent_str}{subject_type} {subject_name} = {subject};\n"
             subject = subject_name
 
         return subject, code
