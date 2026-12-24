@@ -8,6 +8,7 @@ from crosstl.translator.codegen.pointer_reinterpret import (
     same_scalar_lane_view,
     scalar_storage_layout,
 )
+from tests.test_translator.test_memory_views import _results
 from tests.test_translator.test_metal_builtin_ownership import _compile
 
 HEADER = """#include <metal_stdlib>
@@ -101,14 +102,15 @@ def test_opengl_gathers_byte_lanes(tmp_path):
 
 
 @pytest.mark.parametrize("target", ["opengl", "directx"])
-def test_lane_gather_views_reject_writes(tmp_path, target):
+def test_lane_views_write_the_scalars_of_the_buffer(tmp_path, target):
     source = HEADER + """kernel void scatter(device half* values [[buffer(0)]],
                     uint tid [[thread_position_in_grid]]) {
-    *reinterpret_cast<device half4*>(values + tid * 4u) = half4(1.0h);
+    *reinterpret_cast<device half4*>(values + 2u + tid * 4u) = half4(1.0h, 2.0h, 3.0h, -4.0h);
 }
 """
-    with pytest.raises(PointerReinterpretationError, match="writes through"):
-        _translate(tmp_path, source, target)
+    before = [0x11112222, 0x33334444, 0x55556666, 0x77778888]
+    (after,) = _results(tmp_path, target, source, ".metal", [before])
+    assert after == [before[0], 0x40003C00, 0xC4004200, before[3]]
 
 
 def test_directx_gathers_binary16_lanes(tmp_path):
