@@ -11,8 +11,7 @@ The generators write these calls through ``__device__`` helpers that compute eac
 result with ``__floats2half2_rn``, as the ``cgl_half2_*`` helpers of ``sin`` or ``pow`` do. The lanes are read with
 ``__low2float`` and ``__high2float``. HIP output writes a two-component vector as the structure ``cgl_half2``, because
 HIP's ``amd_hip_fp16.h`` (ROCm 5.7) declares ``__half2``'s ``x`` and ``y`` as ``unsigned short`` bit patterns, which
-convert to a half as numbers (#4474). ``abs`` and ``sign`` of the structures ``cgl_half3`` and ``cgl_half4`` are
-written here too. A scalar operand next to the
+convert to a half as numbers (#4474). A scalar operand next to the
 vector applies to both lanes, as GLSL's ``genType`` functions with a ``float`` parameter do. ``fma`` of three
 ``half2`` values is ``__hfma2``, which both headers declare and which rounds each lane once.
 
@@ -50,8 +49,6 @@ _CANONICAL = {
     "atan2": "atan",
 }
 _FUSED = {"fma", "mad"}
-# The functions that the other rules write with calls which take no half value.
-_EVERY_LENGTH = {"abs", "sign"}
 
 
 def _lane_expression(generator, func_name, lanes):
@@ -87,6 +84,9 @@ def _half_vector(generator, value_type):
         return "half2", ("__low2float({})", "__high2float({})"), "__floats2half2_rn"
     info = generator.vector_type_info(value_type)
     if info is None or info["component_type"] not in {"half", "__half"}:
+        return None
+    if len(info["components"]) != 2:
+        # The rules for every vector write the lanes of a longer one.
         return None
     reads = tuple(f"__half2float({{}}.{c})" for c in info["components"])
     return info["type"], reads, info["constructor"]
@@ -135,8 +135,6 @@ def _shapes(generator, func_name, raw_args, args):
         return None
     [vector] = vectors
     if func_name in _FUSED and (shapes != ["v", "v", "v"] or vector[0] != "half2"):
-        return None
-    if len(vector[1]) != 2 and func_name not in _EVERY_LENGTH:
         return None
     if func_name in {"mix", "lerp"} and shapes[2] == "v":
         return None

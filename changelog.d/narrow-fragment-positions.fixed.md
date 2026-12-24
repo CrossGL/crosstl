@@ -1,0 +1,1 @@
+A fragment position declared with two or three components (`float2 p : SV_Position`) is delivered with four and shortened at the start of the entry point. HLSL and GLSL output did not compile, and other targets refused the program.

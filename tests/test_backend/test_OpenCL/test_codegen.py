@@ -864,6 +864,56 @@ def test_opencl_kernel_scope_constant_array_is_a_local():
     assert crossgl.count("@group(0) @binding(") == 3
 
 
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "float __constant table[4]",
+        "const float __constant table[4]",
+        "float const __constant table[4]",
+        "float __constant const table[4]",
+        "static float __constant table[4]",
+        "float constant table[4]",
+        "float\n__constant table[4]",
+    ],
+)
+def test_opencl_postfix_constant_imports_as_uniform_binding(declaration):
+    crossgl = generate_crossgl(f"""
+        {declaration} = {{1.0f, 2.0f, 3.0f, 4.0f}};
+
+        __kernel void first(__global float* out) {{
+            size_t i = get_global_id(0);
+            out[i] = table[i % 4];
+        }}
+        """)
+
+    assert (
+        "@group(0) @binding(0) var<uniform> table: array<f32, 4> = {1.0f, 2.0f, 3.0f, 4.0f};"
+        in crossgl
+    )
+    assert "@group(0) @binding(1) var<storage, read_write> out: array<f32>" in crossgl
+
+
+def test_opencl_postfix_constant_in_kernel_body_stays_local_and_after_star_stays_pointer_space():
+    crossgl = generate_crossgl("""
+        __kernel void k(__global float* out) {
+            float __constant local_table[2] = {5.0f, 6.0f};
+            __local float tile[64];
+            float __local * __local p;
+            size_t l = get_local_id(0);
+            tile[l] = local_table[l % 2];
+            if (l == 0) {
+                p = tile;
+            }
+            barrier(CLK_LOCAL_MEM_FENCE);
+            out[get_global_id(0)] = p[63 - l];
+        }
+        """)
+
+    assert "var local_table: array<f32, 2> = {5.0f, 6.0f};" in crossgl
+    assert "var<uniform> local_table:" not in crossgl
+    assert "var<workgroup> p: ptr<f32>;" in crossgl
+
+
 def test_opencl_program_sampler_constant_takes_no_binding():
     crossgl = generate_crossgl("""
         __constant sampler_t smp = CLK_NORMALIZED_COORDS_TRUE |
