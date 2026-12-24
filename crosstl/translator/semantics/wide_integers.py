@@ -24,6 +24,7 @@ import copy
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from . import wide_integer_helpers as H
+from .declared_types import _nodes
 from .hub_types import (
     BOOL,
     FLOAT32,
@@ -1010,11 +1011,28 @@ def _mentions(program):
     return False
 
 
+def _renamed(program, names) -> None:
+    for node in _nodes(program):
+        name = getattr(node, "name", None)
+        if isinstance(name, str) and name in names:
+            node.name = names[name]
+
+
 def legalize_wide_integers(program, target) -> bool:
     """Write the 64-bit integers of ``program`` as pairs of 32-bit words; return whether it had any."""
     if target not in WIDE_TARGETS or not isinstance(program, A.ShaderNode):
         return False
-    if not _mentions(program):
-        return False
-    WideLegalizer(program, target).run()
-    return True
+    # A structure of the program may have the name of a 64-bit type, such as ``long2``. It is another type.
+    hidden = {
+        struct.name: f"cgl_struct_{struct.name}"
+        for struct in iter_structs(program)
+        if _is_wide(type_from_name(struct.name))
+    }
+    if hidden:
+        _renamed(program, hidden)
+    found = _mentions(program)
+    if found:
+        WideLegalizer(program, target).run()
+    if hidden:
+        _renamed(program, {new: old for old, new in hidden.items()})
+    return found

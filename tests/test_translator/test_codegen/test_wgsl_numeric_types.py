@@ -128,11 +128,6 @@ def test_wgsl_representable_and_unrelated_spellings_are_not_refused(spelling):
             "dmat2",
         ),
         (
-            "i64-generic-vector",
-            compute("vec3<i64> v = vec3<i64>(1); data.values[0] = float(v.x);"),
-            "i64",
-        ),
-        (
             "double-uniform",
             compute(
                 "data.values[0] = float(scale);",
@@ -185,6 +180,10 @@ def test_unrepresentable_numeric_types_fail_closed(tmp_path, case, source, spell
         (
             "ulong-local",
             compute("ulong x = ulong(1u); data.values[0] = float(x);"),
+        ),
+        (
+            "i64-generic-vector",
+            compute("vec3<i64> v = vec3<i64>(1); data.values[0] = float(v.x);"),
         ),
         (
             "int64-storage-buffer",
