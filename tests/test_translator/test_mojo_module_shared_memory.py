@@ -92,6 +92,7 @@ def test_the_kernel_computes_the_built_in_inputs_of_the_entry_point(tmp_path):
     code = _mojo(tmp_path, METAL, "probe.metal")
     kernel = code[code.index("def probe(") :]
     assert kernel.startswith("def probe(o: UnsafePointer[UInt32, MutAnyOrigin]) ->")
-    assert "UInt16(UInt32(lane_id()))" in kernel
+    assert "var subgroup_invocation_id: UInt32 = UInt32(lane_id())" in kernel
+    assert "var lane: UInt16 = UInt16(subgroup_invocation_id)" in kernel
     assert "var width: UInt32 = UInt32(UInt32(WARP_SIZE))" in kernel
     assert "UInt32(block_dim.x)" in kernel and "UInt32(grid_dim.y)" in kernel
