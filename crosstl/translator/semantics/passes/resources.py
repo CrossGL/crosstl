@@ -18,8 +18,7 @@ from ..shader_records import refuse_shader_record_buffers
 from ..shadow_samples import legalize_shadow_samples
 from ..texture_lod_clamp import refuse_texture_lod_clamp
 from ..texture_operands import check_texture_operands
-from ..texture_residency import (declare_hlsl_residency_status,
-                                 refuse_texture_residency)
+from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
 
 __all__ = ["run"]
 

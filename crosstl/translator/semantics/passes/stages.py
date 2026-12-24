@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 from ..builtin_input_reads import pass_builtin_inputs
-from ..builtin_output_writes import (convert_signed_builtin_outputs,
-                                     declare_builtin_outputs)
+from ..builtin_output_writes import (
+    convert_signed_builtin_outputs,
+    declare_builtin_outputs,
+)
 from ..builtin_values import canonicalize_builtin_values
-from ..compute_entry_resources import (hoist_compute_entry_resources,
-                                       separate_compute_entry_resources)
+from ..compute_entry_resources import (
+    hoist_compute_entry_resources,
+    separate_compute_entry_resources,
+)
 from ..compute_entry_values import lower_compute_entry_values
 from ..compute_input_parameters import lower_compute_input_parameters
 from ..dxr_ray_interfaces import lower_dxr_ray_interfaces
 from ..fragment_colour_outputs import name_fragment_colour_outputs
-from ..fragment_rate_barycentrics import (lower_shading_rate_flags,
-                                          refuse_mixed_metal_barycentrics)
+from ..fragment_rate_barycentrics import (
+    lower_shading_rate_flags,
+    refuse_mixed_metal_barycentrics,
+)
 from ..geometry_streams import lower_geometry_streams
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
@@ -26,8 +32,7 @@ from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
-from ..struct_constructor_conversions import \
-    convert_struct_constructor_arguments
+from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches

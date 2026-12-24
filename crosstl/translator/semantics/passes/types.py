@@ -8,11 +8,12 @@ from __future__ import annotations
 from ..bit_fields import lower_bit_fields
 from ..intersection_results import lower_intersection_results
 from ..memory_dereferences import index_memory_dereferences
-from ..row_major_constant_members import \
-    store_row_major_constant_members_transposed
+from ..row_major_constant_members import store_row_major_constant_members_transposed
 from ..row_major_members import store_row_major_members_transposed
-from ..row_major_struct_members import (orient_row_major_buffer_struct_members,
-                                        orient_row_major_struct_members)
+from ..row_major_struct_members import (
+    orient_row_major_buffer_struct_members,
+    orient_row_major_struct_members,
+)
 from ..sizeof_values import fold_sizeof_values
 from ..static_assertions import resolve_static_assertions
 from ..storage_variables import lower_storage_variables
