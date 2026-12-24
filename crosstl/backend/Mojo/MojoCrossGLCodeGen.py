@@ -1463,10 +1463,14 @@ class MojoToCrossGLConverter(MojoLibraryCalls, MojoValueTypes, ImportRefusalMixi
             code = self.generate_loop_else_guard_declaration(loop_else_guard, indent)
             code += f"for {target} in {iterable} {{\n"
 
+        self.push_value_scope([node.name] if isinstance(node.name, str) else None)
+        if isinstance(node.name, str) and self.is_range_call(node.iterable):
+            self.remember_value_type(node.name, "int")
         try:
             if hasattr(node, "body") and node.body:
                 code += self.generate_function_body(node.body, indent + 1)
         finally:
+            self.pop_value_scope()
             self.end_loop_else_guard(loop_else_guard)
         code += indent_str + "}\n"
         code += self.generate_loop_else_block(loop_else_guard, else_body, indent)

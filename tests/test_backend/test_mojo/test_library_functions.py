@@ -205,6 +205,11 @@ def test_compare_exchange_updates_its_expected_argument(tmp_path):
     )
 
 
+def test_a_range_loops_variable_is_an_integer(tmp_path):
+    body = "var n: Int32 = 0\nfor k in range(4):\n    n += Int32(pop_count(k))\noutp[i] = n"
+    assert "bitCount(k)" in _import(tmp_path, body)
+
+
 def test_a_scheduling_hint_leaves_no_statement(tmp_path):
     imported = _import(tmp_path, "schedule_barrier()\noutp[i] = 0")
     assert "schedule" not in imported
