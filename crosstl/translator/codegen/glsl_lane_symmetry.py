@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 from ..ast import (
     ASTNode,
+    BinaryOpNode,
     BlockNode,
     BreakNode,
     ContinueNode,
@@ -26,7 +27,7 @@ from ..ast import (
     PointerType,
     ReferenceType,
     ReturnNode,
-    UnaryOpNode,
+    TernaryOpNode,
     WaveOpNode,
 )
 from .array_utils import evaluate_literal_int_expression
@@ -58,8 +59,7 @@ class LaneSymmetryFacts:
 
     # Expressions built from a collective whose value is the same everywhere.
     expressions: set = field(default_factory=set)
-    # Returns, breaks and continues that every invocation takes together, because of
-    # one of the expressions.
+    # Returns, breaks and continues that every invocation takes together.
     exits: set = field(default_factory=set)
     # Calls in conditions that every invocation reaches together, with the positions of
     # the arguments that are the same everywhere.
@@ -161,23 +161,39 @@ def _rules(codegen, functions_by_id):
     )
 
 
-def _decided_exits(codegen, body, expressions):
-    """The exits in ``body`` that an ``if`` on one of ``expressions`` decides."""
-    exits = []
-    for node in codegen.walk_ast(body):
-        if not isinstance(node, IfNode):
+def _calls_whenever_evaluated(codegen, condition, uniform):
+    """The calls every invocation makes when all of them evaluate ``condition``.
+
+    A call under a conditional operator, or in the right operand of ``&&`` or
+    ``||``, runs only where the operator selects it, so it counts only when
+    ``uniform`` proves that every invocation selects it alike.
+    """
+    calls = []
+    pending = [condition]
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, ASTNode):
             continue
-        if id(node.condition) in expressions:
-            exits += [
-                child
-                for child in codegen.walk_ast(node)
-                if isinstance(child, (ReturnNode, BreakNode, ContinueNode))
-            ]
-    return exits
+        if isinstance(node, TernaryOpNode):
+            pending.append(node.condition)
+            if uniform(node.condition):
+                pending += [node.true_expr, node.false_expr]
+        elif isinstance(node, BinaryOpNode) and codegen.map_operator(node.operator) in {
+            "&&",
+            "||",
+        }:
+            pending.append(node.left)
+            if uniform(node.left):
+                pending.append(node.right)
+        else:
+            if isinstance(node, FunctionCallNode):
+                calls.append(node)
+            pending += node.child_nodes()
+    return calls
 
 
-def _condition_calls(codegen, body):
-    """The ids of calls that alone decide an ``if`` outside loops, as ``if (!helper(...))``."""
+def _condition_calls(codegen, body, uniform):
+    """The ids of calls in the condition of an ``if`` outside loops."""
     calls = set()
     pending = [body]
     while pending:
@@ -188,14 +204,10 @@ def _condition_calls(codegen, body):
             pending.extend(node.statements)
         elif isinstance(node, IfNode):
             pending += [node.if_body, node.else_body, *(node.else_if_bodies or [])]
-            condition = node.condition
-            while (
-                isinstance(condition, UnaryOpNode)
-                and codegen.map_operator(condition.operator) == "!"
-            ):
-                condition = condition.operand
-            if isinstance(condition, FunctionCallNode):
-                calls.add(id(condition))
+            calls.update(
+                id(call)
+                for call in _calls_whenever_evaluated(codegen, node.condition, uniform)
+            )
     return calls
 
 
@@ -271,11 +283,16 @@ def lane_symmetry_facts(codegen, ast, entry, functions_by_id, edges, entry_seeds
                 and symmetry.collective_derived(node)
             ):
                 facts.expressions.add(id(node))
-        guarded = _decided_exits(codegen, function.body, facts.expressions)
-        facts.exits.update(
-            id(node) for node in guarded if symmetry.reach(node) == UNIFORM
+            if (
+                isinstance(node, (ReturnNode, BreakNode, ContinueNode))
+                and symmetry.reach(node) == UNIFORM
+            ):
+                facts.exits.add(id(node))
+        conditions = _condition_calls(
+            codegen,
+            function.body,
+            lambda condition, symmetry=symmetry: symmetry.level(condition) == UNIFORM,
         )
-        conditions = _condition_calls(codegen, function.body)
         for call, target in edges.get(function_id, ()):
             if id(call) in skipped:
                 continue

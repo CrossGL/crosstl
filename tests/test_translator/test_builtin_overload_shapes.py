@@ -110,7 +110,7 @@ def test_metal_template_specializations_keep_vector_dot(tmp_path):
             tmp_path, "shapes.metal", METAL, backend="metal", source_backend="metal"
         )
     )
-    assert "dot_fn(v, float(1.0))" in code
+    assert "float s = dot__metal_overload_1(v, float(1.0));" in code
     assert "dot(v, float4(1.0))" in code
     assert "dot(a[i], a[i])" in code
 

@@ -1,0 +1,1 @@
+WGSL output now writes an array brace list with its declared type when a value has another type (`float a[2] = {k, 1.0}`), when the list is shorter than a size such as `COUNT - 1`, and when it nests lists (`float a[2][1] = {{x}, {2.0}}`). It used to write `array(k, 1.0)`, which naga rejected.
