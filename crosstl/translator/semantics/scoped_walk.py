@@ -24,8 +24,11 @@ class ScopedWalker:
 
     Program constants, globals and constant buffers are in scope everywhere; a stage's variables and constant
     buffers within the functions of that stage; parameters and block-local declarations as they appear. Subclasses
-    override :meth:`visit`.
+    override :meth:`visit`. With :attr:`infers_locals` a local declared without a type (``let x = f(y)``) has the
+    type its initializer is inferred to have.
     """
+
+    infers_locals = False
 
     def __init__(self, program):
         self.program = program
@@ -36,10 +39,14 @@ class ScopedWalker:
             # Layout declarations share the list and declare no value.
             if getattr(variable, "name", None) is None:
                 continue
-            self.scope.declare(variable.name, variable.var_type)
+            self.scope.declare(variable.name, self.declared_type(variable))
             self.scope.declare_block_members(variable)
         for cbuffer in getattr(program, "cbuffers", None) or []:
             self.scope.declare_cbuffer(cbuffer)
+
+    def declared_type(self, declaration):
+        """The type a parameter or a variable is declared with; a subclass may read more from the declaration."""
+        return parameter_type(declaration)
 
     def run_program(self):
         for function in getattr(self.program, "functions", None) or []:
@@ -62,13 +69,15 @@ class ScopedWalker:
             for variable in getattr(stage, "local_variables", None) or []:
                 if getattr(variable, "name", None) is None:
                     continue
-                scope.declare(variable.name, variable.var_type)
+                scope.declare(variable.name, self.declared_type(variable))
                 scope.declare_block_members(variable)
             for cbuffer in getattr(stage, "local_cbuffers", None) or []:
                 scope.declare_cbuffer(cbuffer)
         scope.push()
         for parameter in function.parameters or []:
-            scope.declare(getattr(parameter, "name", None), parameter_type(parameter))
+            scope.declare(
+                getattr(parameter, "name", None), self.declared_type(parameter)
+            )
         self._walk(function.body)
         scope.pop()
         scope.pop()
@@ -82,7 +91,12 @@ class ScopedWalker:
         for field, key in child_slot_list(node):
             self._walk(get_child(node, field, key))
         if isinstance(node, A.VariableNode):
-            self.scope.declare(node.name, node.var_type)
+            declared = node.var_type
+            if self.infers_locals and (
+                declared is None or getattr(declared, "name", None) == "auto"
+            ):
+                declared = self.scope.infer(node.initial_value) or declared
+            self.scope.declare(node.name, declared)
         else:
             self.visit(node)
         if scoped:

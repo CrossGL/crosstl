@@ -55,7 +55,7 @@ from .wgsl_array_constructors import (
     wgsl_array_element,
 )
 from .wgsl_bindings import WGSLBindingMixin
-from .wgsl_boolean_xor import wgsl_boolean_xor
+from .wgsl_boolean_xor import wgsl_boolean_xor, wgsl_condition_type
 from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
 from .wgsl_buffer_dereferences import buffer_dereference_access
 from .wgsl_buffer_parameters import specialize_buffer_parameters
@@ -69,12 +69,18 @@ from .wgsl_clip_distances import (
 )
 from .wgsl_composite_conditionals import WGSLCompositeConditionalMixin
 from .wgsl_conditional_effects import WGSLConditionalEffectsMixin
+from .wgsl_conditional_temporaries import WGSLConditionalTemporariesMixin
 from .wgsl_constructors import WGSLConstructorMixin
 from .wgsl_cube_texel_fetch import TEXEL_FETCHES, WGSLCubeTexelFetchUnsupportedError
 from .wgsl_cube_texture_offsets import (
     OFFSET_TEXTURE_LOOKUPS,
     WGSLCubeTextureOffsetUnsupportedError,
     is_cube_texture_type,
+)
+from .wgsl_depth_texture_reads import (
+    wgsl_depth_texture_component,
+    wgsl_depth_texture_read,
+    wgsl_depth_texture_type,
 )
 from .wgsl_entry_outputs import (
     EntryOutputLoweringError,
@@ -104,8 +110,8 @@ from .wgsl_integer_operands import (
     SHIFT_OPERATORS,
     mixed_integer_call_is_unsigned,
     mixed_integer_call_type,
-    unsigned_bitwise_operand_types,
     wgsl_bitwise_operands,
+    wgsl_bitwise_result_type,
     wgsl_comparison_operands,
     wgsl_mixed_integer_call_arguments,
     wgsl_mixed_integer_operands,
@@ -141,6 +147,7 @@ from .wgsl_resource_arrays import WGSLResourceArrayMixin
 from .wgsl_specialization_constants import WGSLSpecializationPlan
 from .wgsl_specialized_workgroup_size import WorkgroupSizeOverrides
 from .wgsl_stage_interfaces import WGSLStageInterfaceMixin
+from .wgsl_stage_member_writes import constant_stage_matrix_column
 from .wgsl_statements import WGSLStatementMixin
 from .wgsl_storage_textures import WGSLStorageTextureMixin
 from .wgsl_struct_initializers import (
@@ -153,6 +160,7 @@ from .wgsl_subgroup_operations import wgsl_wave_operation, wgsl_wave_result_type
 from .wgsl_texture_calls import WGSLTextureCallMixin
 from .wgsl_texture_gather import GATHER_OPERATIONS, WGSLTextureGatherMixin
 from .wgsl_type_names import WGSLTypeNameMixin
+from .wgsl_unbound_builtins import refuse_unbound_wgsl_builtin
 from .wgsl_uniform_registers import wgsl_uniform_register_load
 from .wgsl_unsigned_builtin_members import is_int_builtin_member
 from .wgsl_unsigned_negation import wgsl_unsigned_negation
@@ -213,6 +221,7 @@ class WGSLCodeGen(
     WGSLLoopContinuingMixin,
     WGSLValueSideEffectsMixin,
     WGSLConditionalEffectsMixin,
+    WGSLConditionalTemporariesMixin,
     WGSLReferenceArgumentCopiesMixin,
     WGSLCompositeConditionalMixin,
     WGSLParameterLoweringMixin,
@@ -415,6 +424,12 @@ class WGSLCodeGen(
         "floatBitsToInt": "i32",
         "uintBitsToFloat": "f32",
         "intBitsToFloat": "f32",
+    }
+    # The component type of the functions that keep their operand's lanes and reinterpret its bits.
+    REINTERPRETED_COMPONENTS = {
+        **BIT_CAST_FUNCTIONS,
+        "f16tof32": "f32",
+        "f32tof16": "u32",
     }
     DERIVATIVE_FUNCTION_NAME_MAP = {
         "dfdx": "dpdx",
@@ -890,6 +905,7 @@ class WGSLCodeGen(
         self._current_workgroup_size = None
         self._workgroup_size_overrides = WorkgroupSizeOverrides(None)
         self._location_counters = {"in": 0, "out": 0, "generic": 0}
+        self._entry_builtin_names = {}
         self._next_implicit_binding_by_group = {}
         self._cbuffer_member_accesses = {}
         self._function_texture_parameters = {}
@@ -904,6 +920,7 @@ class WGSLCodeGen(
         self._parameter_plan_stack = []
         self._value_type_scopes = []
         self._local_mutability_scopes = []
+        self._local_constant_scopes = []
         self._resource_alias_scopes = []
         self._module_identifier_names = {}
         self._function_identifier_names = {}
@@ -934,6 +951,7 @@ class WGSLCodeGen(
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -951,7 +969,6 @@ class WGSLCodeGen(
         self._separate_texture_names = set()
         self._omitted_companion_samplers = set()
         self._explicit_binding_owners = {}
-        self._explicit_binding_register_classes = {}
         self._hlsl_register_binding_allocations = {}
         self._hlsl_register_source_owners = {}
         self._stage_output_lowerings = {}
@@ -981,10 +998,11 @@ class WGSLCodeGen(
         refuse_rasterizer_ordered_resources(ast)
         ast = lower_union_storage(ast, "wgsl")
         target_stage = requested_stage_name(target_stage)
+        ast = self.separate_stage_resources(ast, target_stage)
         # WGSL textures are separate objects: a separate CrossGL texture (texture2DShadow, utexture2D,
         # texture2DMS) declares the same texture as its combined spelling, with its explicit samplers kept.
         separate_textures = separate_texture_names(ast)
-        ast = canonicalize_separate_textures(ast)
+        ast = canonicalize_separate_textures(ast, "wgsl", depth_for_compares=True)
         lower_relational_builtins(ast)
         lower_workgroup_size_inputs(ast)
         hoist_workgroup_locals(ast, self._function_stage_name)
@@ -1206,7 +1224,14 @@ class WGSLCodeGen(
         # A brace list takes the declared type, as in a local declaration: a
         # short array list is zero-filled and a structure's, vector's or
         # matrix's list becomes its constructor.
-        if isinstance(value, ArrayLiteralNode):
+        # A constant of another scalar type, as in ``const uint B = A;``, is converted.
+        source, target = (
+            self.scalar_type_name(self.expression_type(value)),
+            self.scalar_type_name(target_type),
+        )
+        if isinstance(value, ArrayLiteralNode) or (
+            None not in (source, target) and source != target
+        ):
             return self.generate_expression_for_target(value, target_type)
         return self.generate_expression(value)
 
@@ -1387,9 +1412,11 @@ class WGSLCodeGen(
             refuse_helper_invocation(self, expr.name)
             mapped_builtin = self.BUILTIN_IDENTIFIER_ALIASES.get(expr.name)
             if mapped_builtin:
+                # An entry point takes a built-in once, so a read by name is a read of the parameter it declares.
+                value = self._entry_builtin_names.get(mapped_builtin) or mapped_builtin
                 if expr.name in self.SIGNED_BUILTIN_IDENTIFIERS:
-                    return f"i32({mapped_builtin})"
-                return mapped_builtin
+                    return f"i32({value})"
+                return value
             if self.is_reference_parameter_name(expr.name):
                 return self.reference_parameter_expression(expr.name)
             if not self.is_local_identifier(expr.name):
@@ -1399,6 +1426,7 @@ class WGSLCodeGen(
                         cbuffer_access, self._cbuffer_member_types.get(expr.name)
                     )
                     return bool_value or cbuffer_access
+            refuse_unbound_wgsl_builtin(self, expr.name)
             return self.identifier_name(expr.name)
         if isinstance(expr, BinaryOpNode):
             option_none_comparison = self.generate_builtin_option_none_comparison(
@@ -1492,16 +1520,19 @@ class WGSLCodeGen(
             resource_binding = self.resource_member_binding_for_access(expr)
             if resource_binding is not None:
                 return resource_binding["binding_name"]
+            depth = wgsl_depth_texture_component(self, expr)
+            if depth is not None:
+                return depth
             stage_matrix = self.generate_stage_interface_matrix_access(expr)
             if stage_matrix is not None:
                 return stage_matrix
             member_name = self.member_access_identifier_name(expr)
             uniform_bool_type = self.uniform_bool_member_type(expr)
             if uniform_bool_type is not None:
-                access = f"{self.generate_expression(expr.object_expr)}.{member_name}"
+                access = f"{self.postfix_operand(expr.object_expr)}.{member_name}"
                 return self.uniform_bool_value(access, uniform_bool_type)
             if is_int_builtin_member(self, expr):
-                access = f"{self.generate_expression(expr.object_expr)}.{member_name}"
+                access = f"{self.postfix_operand(expr.object_expr)}.{member_name}"
                 return f"i32({access})"
             if is_scalar_clip_distance_access(self, expr):
                 # A float clip distance is the only element of array<f32, 1>.
@@ -1511,9 +1542,9 @@ class WGSLCodeGen(
             ) and self.is_pointer_identifier(expr.object_expr.name):
                 pointer_name = self.identifier_name(expr.object_expr.name)
                 return f"(*{pointer_name}).{member_name}"
-            return f"{self.generate_expression(expr.object_expr)}." f"{member_name}"
+            return f"{self.postfix_operand(expr.object_expr)}.{member_name}"
         if isinstance(expr, SwizzleNode):
-            return f"{self.generate_expression(expr.vector_expr)}." f"{expr.components}"
+            return f"{self.postfix_operand(expr.vector_expr)}.{expr.components}"
         if isinstance(expr, ArrayAccessNode):
             array_binding = self.sampled_texture_array_element_binding(expr)
             if array_binding is not None:
@@ -1521,6 +1552,9 @@ class WGSLCodeGen(
             stage_array = self.generate_stage_interface_array_access(expr)
             if stage_array is not None:
                 return stage_array
+            stage_column = constant_stage_matrix_column(self, expr)
+            if stage_column is not None:
+                return stage_column
             if isinstance(
                 expr.array_expr, IdentifierNode
             ) and self.is_pointer_identifier(expr.array_expr.name):
@@ -1530,7 +1564,7 @@ class WGSLCodeGen(
                     f"[{self.generate_expression(expr.index_expr)}]"
                 )
             access = (
-                f"{self.generate_expression(expr.array_expr)}"
+                f"{self.postfix_operand(expr.array_expr)}"
                 f"[{self.generate_expression(expr.index_expr)}]"
             )
             if self.is_uniform_scalar_array_access(expr.array_expr):
@@ -1566,6 +1600,13 @@ class WGSLCodeGen(
         raise WGSLRefusal(
             f"WGSL target does not support expression {type(expr).__name__}"
         )
+
+    def postfix_operand(self, expr):
+        """The text of ``expr`` where ``[i]`` or ``.member`` follows; they bind tighter than a prefix operator."""
+        text = self.generate_expression(expr)
+        if text.startswith(("*", "&", "-", "!", "~")):
+            return f"({text})"
+        return text
 
     def generate_function_call(self, node, expected_type=None):
         node = self.specialize_generic_function_call(node)
@@ -1705,6 +1746,14 @@ class WGSLCodeGen(
             function_name
         ):
             return self.generate_f16tof32_call(node)
+        if (
+            function_name == "unpackHalf2x16"
+            and len(node.arguments) == 1
+            and not self.is_user_function_name(function_name)
+        ):
+            rounded = self.half_round_trip(node.arguments[0], "packHalf2x16")
+            if rounded is not None:
+                return rounded
         if function_name == "mod":
             return self.generate_mod_call(node)
         if function_name == "fmod" and not self.is_user_function_name(function_name):
@@ -1850,6 +1899,9 @@ class WGSLCodeGen(
             self.refuse_cube_texel_fetch(args[0], function_name)
         if len(args) > 1 and self.is_sampler_type(self.expression_type(args[1])):
             self._replaced_companion_samplers.add(self.companion_sampler_name(args[0]))
+        depth_read = wgsl_depth_texture_read(self, node, function_name)
+        if depth_read is not None:
+            return depth_read
         if normalized_name == "texture":
             return self.generate_texture_sample_call(function_name, args)
         if normalized_name == "texturelod":
@@ -1907,6 +1959,9 @@ class WGSLCodeGen(
 
     def collect_builtin_option_specializations(self, root):
         specializations = {}
+        if "Option" in self._generic_struct_definitions:
+            # The program declares its own.
+            return specializations
         visited = set()
 
         def visit(value):
@@ -2054,6 +2109,9 @@ class WGSLCodeGen(
                 return array_type
             if function_name == "buffer_dimensions" and len(expr.arguments) == 1:
                 return "uint"
+            depth_read = wgsl_depth_texture_type(self, expr, function_name)
+            if depth_read is not None:
+                return depth_read
             loaded = self.structured_buffer_load_access(expr, function_name)
             if loaded is not None:
                 return self.expression_type(loaded)
@@ -2071,20 +2129,14 @@ class WGSLCodeGen(
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
                 return "int" if vector is None else f"vec{vector[1]}<i32>"
+            component = self.REINTERPRETED_COMPONENTS.get(function_name)
             if (
-                function_name == "f32tof16"
+                component is not None
                 and len(expr.arguments) == 1
                 and not self.is_user_function_name(function_name)
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
-                return "u32" if vector is None else f"vec{vector[1]}<u32>"
-            if (
-                function_name == "f16tof32"
-                and len(expr.arguments) == 1
-                and not self.is_user_function_name(function_name)
-            ):
-                vector = self.vector_shape(self.expression_type(expr.arguments[0]))
-                return "f32" if vector is None else f"vec{vector[1]}<f32>"
+                return component if vector is None else f"vec{vector[1]}<{component}>"
             if (
                 isinstance(expr.function, MemberAccessNode)
                 and expr.function.member == "length"
@@ -2178,15 +2230,13 @@ class WGSLCodeGen(
         if expr.operator in BITWISE_OPERATORS:
             # WGSL's bitwise operators need both operands of one type; a scalar is
             # replicated at rendering, so the result is the type the sides share.
-            return self._common_value_type(
-                *unsigned_bitwise_operand_types(self, expr.left, expr.right)
-            )
+            return wgsl_bitwise_result_type(self, expr.left, expr.right)
         if expr.operator in SHIFT_OPERATORS:
             # A shift has the type of its left operand, so conversions that
             # depend on the value's type apply as they do for & (#3720).
             return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
-            return None
+            return wgsl_condition_type(self, expr)
         left_type = self.expression_type(expr.left)
         right_type = self.expression_type(expr.right)
         left_vector = self.vector_shape(left_type)

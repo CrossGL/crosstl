@@ -233,7 +233,7 @@ class WGSLBufferResourceMixin:
         if not storage_texture_names:
             return {}
 
-        modes = {}
+        modes, passed_on = {}, set()
         for function in functions:
             body = getattr(function, "body", None)
             if body is None or not hasattr(body, "walk"):
@@ -241,6 +241,8 @@ class WGSLBufferResourceMixin:
             for node in body.walk():
                 if not isinstance(node, FunctionCallNode):
                     continue
+                if self.is_user_function_name(self.expression_name(node.function)):
+                    passed_on.update(self.expression_name(a) for a in node.arguments)
                 access = self.storage_image_operation_access_requirement(
                     self.expression_name(node.function)
                 )
@@ -255,6 +257,10 @@ class WGSLBufferResourceMixin:
                 modes[root_name] = merge_image_access_requirement(
                     modes.get(root_name), access
                 )
+        # An image that no function reads or writes keeps its binding. WebGPU lets every storage format be written,
+        # and only some be read, so ``write`` is the access that asks nothing of the host's format.
+        for name in storage_texture_names - modes.keys() - passed_on:
+            modes[name] = "write"
         return modes
 
     def storage_image_operation_access_requirement(self, function_name):

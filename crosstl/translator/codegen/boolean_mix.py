@@ -15,7 +15,7 @@ import re
 __all__ = ["boolean_mix_selector", "hlsl_boolean_mix", "metal_boolean_mix"]
 
 _BOOLEAN = re.compile(r"bool([234]?)|bvec([234])")
-_VECTOR_WIDTH = re.compile(r"[a-z]*?([234])")
+_VECTOR_WIDTH = re.compile(r"[a-z]*?([234])(?:<\w+>)?")
 
 
 def _width(type_name):

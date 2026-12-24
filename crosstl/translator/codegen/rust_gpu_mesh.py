@@ -433,9 +433,7 @@ def lower_rust_mesh_stages(generator, ast) -> None:
         func = getattr(stage, "entry_point", None)
         if name not in MESH_STAGES or func is None:
             continue
-        threads = generator.rust_mesh_stage_numthreads(func, name) or (
-            generator.rust_mesh_stage_layout_local_size(stage, name)
-        )
+        threads = generator.rust_entry_workgroup_size(func, stage, name)
         if threads is None:
             generator.refuse_lowering(
                 f"stage: {name} entry point '{func.name}' names no thread-group size"

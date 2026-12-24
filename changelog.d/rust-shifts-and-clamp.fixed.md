@@ -1,0 +1,1 @@
+Rust output keeps the type of a shifted value: `int >> uint` was computed on `u32`, so a negative value was filled with zeros, and the result did not compile where an `i32` was needed. `clamp` of integer scalars is written too; it was refused.

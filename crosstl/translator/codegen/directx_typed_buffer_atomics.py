@@ -499,6 +499,15 @@ class DirectXTypedBufferAtomicMixin:
                 storage["index_types"].append(index_type)
                 storage["arguments"].append(self.generate_expression(index))
             return storage
+        if allow_workgroup and is_hlsl_groupshared_atomic_target(self, target):
+            # A group-shared variable, whole or the root of a member or element, is named inside the helper.
+            return {
+                "resource_type": None,
+                "root": self.generate_expression(target),
+                "arguments": [],
+                "index_types": [],
+                "suffix": "",
+            }
         name = self.expression_name(target)
         resource_type = self.hlsl_struct_buffer_resource_types.get(name)
         if resource_type is not None:

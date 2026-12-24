@@ -175,6 +175,7 @@ TOOLS = [
                 "--no-runtime-tests",
                 "--runtime-executor",
                 "--native-runtime-adapter",
+                "--native-runtime-timeout",
                 "--no-native-runtime-validation",
                 "--format",
                 "--output",
@@ -411,23 +412,34 @@ def test_readme_quickstart_kernel_translates_to_the_backends_it_names(tmp_path):
         assert crosstl.translate(str(source), backend=backend).strip(), backend
 
 
+def test_readme_shows_the_metal_output_of_its_quickstart_kernel(tmp_path):
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    kernel = re.search(r"```glsl\n(.*?)```", readme, re.DOTALL).group(1)
+    shown = re.search(r"```cpp\n(.*?)```", readme, re.DOTALL).group(1)
+    source = tmp_path / "saxpy.cgl"
+    source.write_text(kernel, encoding="utf-8")
+
+    # clang-format, where it is installed, only moves whitespace.
+    metal = crosstl.translate(str(source), backend="metal")
+    assert "".join(metal.split()) == "".join(shown.split())
+
+
 def test_readme_language_table_matches_the_registered_backends_and_sources():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     rows = re.findall(
-        r"^\| ([^|]+?) \|\s*`?(\w*)`?\s*\| ([a-z ]+) \| ([a-z ]+) \|$",
+        r"^\| ([^|]+?) \| `(\w+)` \| (yes|early|no) \| (yes|early|no) \|",
         readme,
         re.MULTILINE,
     )
-    outputs = {backend for _, backend, output, _ in rows if output != "not offered"}
-    # A row without a backend name is input only; its source key is the language. A backend name that is a source
-    # alias, as webgl is of opengl, names the source it resolves to.
+    outputs = {backend for _, backend, output, _ in rows if output != "no"}
+    # A backend name that is a source alias, as webgl is of opengl, names the source it resolves to.
     sources = set(crosstl.supported_sources()) - {"cgl"}
     from crosstl.translator.source_registry import SOURCE_REGISTRY as registry
 
     inputs = {
-        registry.resolve_name(backend or language.split()[0].lower())
-        for language, backend, _, source in rows
-        if source != "not offered"
+        registry.resolve_name(backend)
+        for _, backend, _, source in rows
+        if source != "no"
     }
 
     assert outputs == set(crosstl.supported_backends())

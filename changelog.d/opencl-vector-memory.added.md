@@ -1,0 +1,1 @@
+OpenCL C input imports `vloadn`, `vstoren`, `vload_half`, `vstore_half` and their `vloada_`, `vstorea_` and rounding-mode forms for one to four components as accesses to the elements they name. A load or store through a pointer cast to another element type, or with side effects in its offset, is refused with `opencl-vector-memory-unsupported`.

@@ -362,6 +362,16 @@ class DirectXRegisterBindingMixin:
                 used_registers.add_allocation(namespace, start, end, name, provenance)
                 return
 
+            if self.hlsl_entries_share_registers(
+                name,
+                [
+                    record
+                    for record in used_registers.get(namespace, ())
+                    if start <= record[1] and record[0] <= end
+                ],
+            ):
+                used_registers.add_allocation(namespace, start, end, name, provenance)
+                return
             used_start, used_end, used_name = used_record[:3]
             used_provenance = used_record[3] if len(used_record) > 3 else None
             self.raise_resource_register_conflict(
@@ -384,6 +394,8 @@ class DirectXRegisterBindingMixin:
             if start <= used_end and used_start <= end:
                 if used_start == start and used_end == end and used_name == name:
                     return
+                if self.hlsl_entries_share_registers(name, [used_record]):
+                    continue
                 self.raise_resource_register_conflict(
                     register_prefix,
                     start,
@@ -397,6 +409,13 @@ class DirectXRegisterBindingMixin:
                     used_provenance,
                 )
         ranges.append((start, end, name, provenance))
+
+    def hlsl_entries_share_registers(self, name, records):
+        """Whether no entry point uses ``name`` together with a resource of the allocations ``records``."""
+        resources = getattr(self, "hlsl_entry_resources", None)
+        return resources is not None and all(
+            resources.may_share_register(name, record[2]) for record in records
+        )
 
     def raise_resource_register_conflict(
         self,

@@ -112,9 +112,14 @@ def test_entries_share_an_identical_resource(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["slang", "wgsl"])
-def test_entries_binding_one_name_differently_are_refused(tmp_path, backend):
-    with pytest.raises(ComputeEntryResourceError, match="differently"):
-        _translate(tmp_path, TWO_ENTRIES.replace("{binding}", "1"), backend=backend)
+def test_entries_binding_one_name_differently_have_a_resource_each(tmp_path, backend):
+    code = _translate(tmp_path, TWO_ENTRIES.replace("{binding}", "1"), backend=backend)
+    pattern = {
+        "slang": r"\[\[vk::binding\((\d), 0\)\]\] RWStructuredBuffer<float> (\w+)",
+        "wgsl": r"@binding\((\d)\)\s*var<storage, read_write> (\w+)",
+    }[backend]
+    assert re.findall(pattern, code) == [("0", "data"), ("1", "second_data")]
+    assert re.search(r"second_data\[gid\.x\] = \(?second_data\[gid\.x\] \+ 1\.0", code)
 
 
 @pytest.mark.parametrize("backend", ["slang", "wgsl"])

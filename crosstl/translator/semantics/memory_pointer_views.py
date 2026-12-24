@@ -1,0 +1,363 @@
+"""How :class:`~.memory_pointer_rewrite.InstanceWriter` writes the accesses of views (:mod:`.memory_views`)."""
+
+from __future__ import annotations
+
+from .. import ast as A
+from ..renames import renamed
+from .hub_types import call_name
+from .memory_places import (
+    Buffer,
+    Choice,
+    Element,
+    Scaled,
+    Slot,
+    _NeedsGlobal,
+    literal_int,
+)
+from .memory_views import (
+    ViewWords,
+    _ViewError,
+    converted,
+    spelling,
+    vector_spelling,
+    word_kind,
+)
+from .rewrite import call, is_pure
+
+__all__ = ["ViewWriter", "_PointerFormError", "slots_in"]
+
+_LVALUES = (
+    A.IdentifierNode,
+    A.ArrayAccessNode,
+    A.MemberAccessNode,
+    A.PointerAccessNode,
+    A.SwizzleNode,
+)
+_INCREMENTS = {"++": "+", "--": "-"}
+# Atomic built-ins that give an ``int`` and a ``uint`` word the same bits.
+_SIGNLESS_ATOMICS = frozenset(
+    {
+        "atomicAdd",
+        "atomicAnd",
+        "atomicOr",
+        "atomicXor",
+        "atomicExchange",
+        "atomicCompSwap",
+        "atomicLoad",
+        "atomicStore",
+    }
+)
+
+
+class _PointerFormError(Exception):
+    """A use of a pointer that has no form as memory and indices."""
+
+
+def slots_in(terms):
+    """The slots the sum ``terms`` reads."""
+    found = set()
+    for _, term in terms:
+        if isinstance(term, Slot):
+            found.add(term)
+        elif isinstance(term, Element):
+            found.add(term.slot)
+        elif isinstance(term, Scaled):
+            found |= slots_in(term.terms)
+        elif isinstance(term, Choice):
+            found |= slots_in(term.when_true) | slots_in(term.when_false)
+    return found
+
+
+def _int(value):
+    return A.LiteralNode(value, A.PrimitiveType("int"))
+
+
+def _uint(value):
+    return A.LiteralNode(value, A.PrimitiveType("uint"))
+
+
+def _element(node, name, count):
+    """The element that the call ``node`` of the buffer function ``name`` accesses, or ``None``."""
+    if (
+        isinstance(node, A.FunctionCallNode)
+        and call_name(node) == name
+        and len(node.arguments) == count
+    ):
+        return A.ArrayAccessNode(*node.arguments[:2])
+    return None
+
+
+def _statement(node):
+    return node if isinstance(node, A.BlockNode) else A.ExpressionStatementNode(node)
+
+
+class ViewWriter:
+    """The part of ``InstanceWriter`` that reads and writes viewed memory."""
+
+    def viewed_place(self, node):
+        """The place in a view that the expression ``node`` reads, or ``None``."""
+        if not self.lowering.viewed:
+            return None
+        node = _element(node, "buffer_load", 2) or node
+        if not isinstance(node, _LVALUES) and not (
+            isinstance(node, A.UnaryOpNode) and node.operator == "*"
+        ):
+            return None
+        place = self.lowering.place(self.instance, node)
+        return place if place is not None and place.viewed else None
+
+    def _leaf(self, place):
+        try:
+            return self.lowering.views.leaf(place)
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+
+    def _sum(self, terms, offset):
+        """The ``int`` sum of ``(factor, term)`` pairs and a constant."""
+        total = None
+        for factor, term in terms:
+            if self.lowering.is_zero(term):
+                continue
+            value = self._term(term)
+            if abs(factor) != 1:
+                value = A.BinaryOpNode(value, "*", _int(abs(factor)))
+            if total is None:
+                total = value if factor > 0 else A.UnaryOpNode("-", value)
+            else:
+                total = A.BinaryOpNode(total, "+" if factor > 0 else "-", value)
+        if total is None:
+            return _int(offset)
+        if offset:
+            total = A.BinaryOpNode(total, "+" if offset > 0 else "-", _int(abs(offset)))
+        return total
+
+    def _address(self, leaf):
+        """The byte address of ``leaf`` as a ``uint``."""
+        total = self._sum(leaf.terms, leaf.offset)
+        constant = literal_int(total)
+        if constant is not None and constant >= 0:
+            return _uint(constant)
+        return call("uint", [total])
+
+    def _word(self, place, leaf):
+        """The word that holds the 32-bit scalar ``leaf``."""
+        name = place.root
+        if place.space != "global":
+            name = renamed(self.renames, name)
+        memory = A.IdentifierNode(name)
+        terms = tuple((f, t) for f, t in leaf.terms if not self.lowering.is_zero(t))
+        leaf = leaf._replace(terms=terms)
+        aligned = ViewWords.word(leaf)
+        whole = not isinstance(self._memory(place), (Buffer, A.ArrayType))
+        if aligned is None:
+            if whole:
+                raise _PointerFormError(name)
+            index = A.BinaryOpNode(self._address(leaf), ">>", _uint(2))
+            return A.ArrayAccessNode(memory, index)
+        terms, offset = aligned
+        if whole:
+            if terms or offset:
+                raise _PointerFormError(name)
+            return memory
+        whole = len(terms) == 1 and not offset and terms[0][0] == 1
+        if whole and isinstance(terms[0][1], A.ASTNode):
+            return A.ArrayAccessNode(memory, self.node(terms[0][1]))
+        return A.ArrayAccessNode(
+            memory, self._address(leaf._replace(terms=terms, offset=offset))
+        )
+
+    def _memory(self, place):
+        """The declared type of the memory ``place`` is in."""
+        if place.space == "global":
+            return self.lowering.globals[place.root]
+        return self.info.storage[place.root][1]
+
+    def _kind(self, place):
+        if place.space == "entry":
+            # Only the functions a view calls name their memory, and those need it at module scope.
+            raise _NeedsGlobal(self.info, place.root)
+        memory = self._memory(place)
+        if place.space == "local":
+            kind = word_kind(memory)
+            if kind is None:
+                raise _PointerFormError(place.root)
+            return kind
+        return self.lowering.word_kind(place.root, memory)
+
+    def _helper(self, action, place, kind, shape):
+        if place.space != "global":
+            raise _PointerFormError(place.root)
+        try:
+            return self.lowering.views.helper(action, place.root, kind, shape)
+        except _ViewError as error:
+            raise _PointerFormError(str(error)) from error
+
+    def load(self, place):
+        """The value at ``place``."""
+        return self._loaded(place, self._leaf(place), self._kind(place))
+
+    def _loaded(self, place, leaf, kind):
+        if ViewWords.is_word(leaf):
+            return converted(leaf.shape.kind, kind, self._word(place, leaf))
+        name = self._helper("load", place, kind, leaf.shape)
+        value = call(name, [self._address(leaf)])
+        return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
+
+    # Stores -------------------------------------------------------------------------------------------------------
+
+    def stored(self, node):
+        """The statements that write a view in place of ``node``, or ``None`` for another node."""
+        statement = isinstance(node, A.ExpressionStatementNode)
+        node = node.expression if statement else node
+        if isinstance(node, A.AssignmentNode):
+            target, value, operator = node.target, node.value, node.operator[:-1]
+        elif isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS:
+            target, value, operator = node.operand, None, _INCREMENTS[node.operator]
+        elif _element(node, "buffer_store", 3) is not None:
+            target, value = _element(node, "buffer_store", 3), node.arguments[2]
+            operator = ""
+        else:
+            return None
+        place = self.viewed_place(target)
+        if place is None:
+            return None
+        leaf, kind = self._leaf(place), self._kind(place)
+        value = _int(1) if value is None else self.node(value)
+        if ViewWords.is_word(leaf) and leaf.shape.kind == kind:
+            word = self._word(place, leaf)
+            written = [A.AssignmentNode(word, value, f"{operator}=")]
+        else:
+            before = []
+            if operator:
+                if not is_pure(target):
+                    before, leaf = self._pinned(leaf)
+                current = self._loaded(place, leaf, kind)
+                value = A.BinaryOpNode(current, operator, value)
+            written = self._store(place, leaf, kind, value)
+            if before:
+                written = [A.BlockNode([*before, *map(_statement, written)])]
+        if not statement:
+            return written
+        return [_statement(w) for w in written]
+
+    def _pinned(self, leaf):
+        """``leaf`` at an address a new local holds, and the statement that declares it."""
+        name = self._unique("place", set(self.names) | self.info.declared)
+        local = A.VariableNode(
+            name, A.PrimitiveType("int"), self._sum(leaf.terms, leaf.offset)
+        )
+        return [local], leaf._replace(terms=((1, A.IdentifierNode(name)),), offset=0)
+
+    def _store(self, place, leaf, kind, value):
+        shape = leaf.shape
+        if ViewWords.is_word(leaf):
+            if shape.kind != kind:
+                value = call(spelling(shape), [value])
+                value = converted(kind, shape.kind, value)
+            return [A.AssignmentNode(self._word(place, leaf), value)]
+        if leaf.swizzle:
+            return [self._store_components(place, leaf, kind, value)]
+        if shape.form not in ("struct", "array", "matrix"):
+            value = call(spelling(shape), [value])
+        name = self._helper("store", place, kind, shape)
+        return [call(name, [self._address(leaf), value])]
+
+    def _store_components(self, place, leaf, kind, value):
+        """A block that writes the components ``leaf.swizzle`` selects, one by one."""
+        if len(set(leaf.swizzle)) != len(leaf.swizzle):
+            raise _PointerFormError("a repeated component")
+        before, at = self._pinned(leaf)
+        name_of_type = vector_spelling(leaf.shape, len(leaf.swizzle))
+        name = self._unique("written", set(self.names) | self.info.declared)
+        statements = [
+            *before,
+            A.VariableNode(
+                name, A.NamedType(name_of_type), call(name_of_type, [value])
+            ),
+        ]
+        for index, component in enumerate(leaf.swizzle):
+            part = self.lowering.views.component(at, component)
+            written = A.MemberAccessNode(A.IdentifierNode(name), "xyzw"[index])
+            statements.extend(map(_statement, self._store(place, part, kind, written)))
+        return A.BlockNode(statements)
+
+    # Other uses ---------------------------------------------------------------------------------------------------
+
+    def compared(self, operator, left, right):
+        """The comparison or difference of two pointers into one view."""
+        if len(left.indices) != 2 or len(right.indices) != 2:
+            raise _PointerFormError("a comparison of pointers inside an element")
+        stride = self.lowering.views.stride(
+            self.lowering.views.shape(left.path[0][1].type)
+        )
+        sides = [
+            (*place.indices[0], ("+", Scaled(place.indices[1], stride)))
+            for place in (left, right)
+        ]
+        compared = A.BinaryOpNode(
+            *[self.integer(sides[0]), operator, self.integer(sides[1])]
+        )
+        if operator != "-":
+            return compared
+        return A.BinaryOpNode(compared, "/", _int(stride))
+
+    def check_arguments(self, node):
+        """Refuse a view passed to a parameter that writes it."""
+        if not self.lowering.viewed:
+            return
+        for callee in self.lowering.by_name.get(call_name(node), ()):
+            for index, (parameter, argument) in enumerate(
+                zip(callee.parameters, node.arguments)
+            ):
+                qualifiers = {str(q).lower() for q in parameter.qualifiers or []}
+                written = index not in callee.kinds and qualifiers & {"out", "inout"}
+                if written and self.viewed_place(argument) is not None:
+                    raise _PointerFormError(parameter.name)
+
+    def length(self, node):
+        """``view.length()``, or the element count of a buffer: how many elements the memory after it holds."""
+        callee = node.function
+        if isinstance(callee, A.MemberAccessNode) and callee.member == "length":
+            memory = callee.object_expr
+        else:
+            return None
+        place = self.lowering.pointer(self.instance, memory)
+        if place is None or not place.viewed or not isinstance(place.type, A.TypeNode):
+            return None
+        declared = self._memory(place)
+        self._kind(place)
+        if not isinstance(declared, Buffer):
+            raise _PointerFormError("length")
+        leaf = self._leaf(place)
+        words = A.FunctionCallNode(
+            A.MemberAccessNode(A.IdentifierNode(place.root), "length"), []
+        )
+        size = A.BinaryOpNode(call("uint", [words]), "*", _uint(4))
+        if leaf.offset or any(not self.lowering.is_zero(t) for _f, t in leaf.terms):
+            size = A.BinaryOpNode(size, "-", self._address(leaf))
+        stride = self.lowering.views.stride(leaf.shape)
+        return call("int", [A.BinaryOpNode(size, "/", _uint(stride))])
+
+    def atomic(self, node):
+        """An atomic built-in on a view, or ``None`` for another call."""
+        name = str(call_name(node) or "")
+        if not name.startswith("atomic") or not node.arguments:
+            return None
+        place = self.viewed_place(node.arguments[0])
+        if place is None:
+            place = self.lowering.pointer(self.instance, node.arguments[0])
+            if place is None or not place.viewed:
+                return None
+        leaf, kind = self._leaf(place), self._kind(place)
+        if not ViewWords.is_word(leaf):
+            raise _PointerFormError(name)
+        mine, arguments = leaf.shape.kind, [self.node(a) for a in node.arguments[1:]]
+        word = self._word(place, leaf)
+        if mine == kind:
+            return call(name, [word, *arguments])
+        if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
+            raise _PointerFormError(name)
+        names = {"i": "int", "u": "uint"}
+        arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
+        result = call(name, [word, *arguments])
+        return result if name == "atomicStore" else call(names[mine], [result])

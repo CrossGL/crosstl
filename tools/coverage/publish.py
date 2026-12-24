@@ -84,7 +84,7 @@ def _table(report: dict) -> list[str]:
     for row in report["backends"]:
         language, direction = label(row)
         if not row["offered"]:
-            lines.append(f"| {language} | {direction} | not offered | | | | | |")
+            lines.append(f"| {language} | {direction} | not measured | | | | | |")
             continue
         counts = " | ".join(str(row["counts"][o]) for o in OUTCOMES)
         lines.append(
@@ -93,7 +93,7 @@ def _table(report: dict) -> list[str]:
     lines += [
         "",
         *(
-            f"{chart.name(r['language'])} {r['direction']} is not offered: {r['reason']}."
+            f"{chart.name(r['language'])} {r['direction']} is not measured: {r['reason']}."
             for r in report["backends"]
             if not r["offered"]
         ),

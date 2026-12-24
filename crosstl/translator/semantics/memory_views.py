@@ -1,0 +1,570 @@
+"""Loads and stores through pointers whose element type is not the buffer's, on the 32-bit words of the buffer.
+
+``((ushort*)words)[i]`` reads the 16 bits at byte ``2 * i`` of a buffer of ``uint``, and ``(float*)(bytes + n)`` a
+``float`` at byte ``n`` of a buffer of ``char``. Slang, WGSL and SPIR-V's logical addressing have no such pointer.
+:mod:`.memory_pointers` gives a reinterpreted pointer a place of its own, a *view*: the byte it starts at, the index
+of the element and the path inside it. This module writes the accesses:
+
+- a 32-bit scalar is a word: ``asfloat(words[k])`` reads it and ``words[k] = asuint(v)`` writes it;
+- any other type is read and written by a generated helper function, which takes the byte address. An 8- or 16-bit
+  value is a shift of its word. Other invocations may write the rest of that word at the same time, as C lets them,
+  so a store clears and sets its own bits with ``atomicAnd`` and ``atomicOr``.
+
+A buffer whose elements are not 32-bit scalars becomes a buffer of ``uint``, which binds the same memory, and its own
+elements are then read as a view too. Types are laid out by the rules of the source language. As in C, an address must
+be a multiple of the type's alignment.
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+from typing import NamedTuple
+
+from .. import ast as A
+from .half_matrices import matrix_shape
+from .hub_types import type_from_node
+from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
+from .rewrite import call
+from .structured_layouts import (
+    StructuredLayoutUnsupportedError,
+    _layout,
+    _parse_helpers,
+    _round,
+    _Shape,
+    _Shapes,
+)
+
+__all__ = [
+    "_ViewError",
+    "ViewLeaf",
+    "ViewWords",
+    "_WordsNeeded",
+    "converted",
+    "declare_words",
+    "layout_rules",
+    "packs_vectors",
+    "spelling",
+    "vector_spelling",
+    "word_kind",
+]
+
+_COMPONENTS = {"x": 0, "y": 1, "z": 2, "w": 3, "r": 0, "g": 1, "b": 2, "a": 3}
+_SCALARS = {
+    ("f", 32): "float",
+    ("i", 32): "int",
+    ("u", 32): "uint",
+    ("b", 1): "bool",
+    ("i", 8): "int8",
+    ("u", 8): "uint8",
+    ("i", 16): "int16",
+    ("u", 16): "uint16",
+    ("f", 16): "float16",
+    ("i", 64): "int64",
+    ("u", 64): "uint64",
+}
+_VECTORS = {
+    ("f", 32): "vec",
+    ("i", 32): "ivec",
+    ("u", 32): "uvec",
+    ("b", 1): "bvec",
+    ("i", 8): "i8vec",
+    ("u", 8): "u8vec",
+    ("i", 16): "i16vec",
+    ("u", 16): "u16vec",
+    ("f", 16): "f16vec",
+    ("i", 64): "i64vec",
+    ("u", 64): "u64vec",
+}
+_TO_WORD = {"f": "asuint", "i": "uint", "u": "uint"}
+_FROM_UINT = {"f": "asfloat", "i": "int", "u": "uint"}
+_KIND_NAMES = {"f": "float", "i": "int", "u": "uint"}
+
+
+class _ViewError(Exception):
+    """A view whose type or use has no form on words."""
+
+
+class _WordsNeeded(Exception):
+    """The memory ``root`` has to be declared as ``uint``: a store writes part of a word."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.root = root
+
+
+class ViewLeaf(NamedTuple):
+    """What an lvalue in a view designates: ``shape`` at ``terms``, a sum of ``(factor, term)`` pairs and ``offset``.
+
+    ``swizzle`` selects several components of a vector.
+    """
+
+    shape: _Shape
+    terms: tuple
+    offset: int
+    swizzle: str = ""
+
+
+def packs_vectors(source):
+    """Whether ``source`` has packed vectors, which CrossGL's pointer types do not tell from the others."""
+    return str(source or "").lower() == "metal"
+
+
+def layout_rules(source):
+    """The name in :mod:`.structured_layouts` of the rules that lay out ``source``'s types in memory."""
+    source = str(source or "").lower()
+    if source in ("cuda", "hip"):
+        return "cuda"
+    return "hlsl" if source in ("hlsl", "directx", "slang") else "metal"
+
+
+def _scalar_of(shape):
+    """``(kind, bits)`` of a scalar, vector or matrix shape."""
+    if shape.form == "opaque":
+        return shape.opaque[:2]
+    return shape.kind, 1 if shape.kind == "b" else 32
+
+
+def _lanes(shape):
+    """The lanes of a scalar or vector shape, or ``None`` for another."""
+    if shape.form in ("scalar", "vector"):
+        return shape.lanes
+    if shape.form == "opaque" and not shape.opaque[3]:
+        return shape.opaque[2]
+    return None
+
+
+def _only_member(shape):
+    """The member of a struct that has one, or ``shape``."""
+    members = shape.members if shape.form == "struct" else ()
+    return members[0][1] if len(members) == 1 else shape
+
+
+def spelling(shape):
+    lanes, scalar = _lanes(shape), _scalar_of(shape) if shape.form != "struct" else None
+    if shape.form == "struct":
+        return shape.name
+    if shape.form == "matrix":
+        return shape.type_text()
+    if shape.form == "opaque" and shape.opaque[3] and scalar == ("f", 16):
+        rows, columns = shape.opaque[2:]
+        return f"f16mat{columns}" + (f"x{rows}" if rows != columns else "")
+    if lanes is None or scalar not in _SCALARS:
+        raise _ViewError(f"{shape.form} {shape.name}")
+    return _SCALARS[scalar] if lanes == 1 else f"{_VECTORS[scalar]}{lanes}"
+
+
+def vector_spelling(shape, lanes):
+    """The vector type of ``lanes`` components of the vector ``shape``."""
+    return f"{_VECTORS[_scalar_of(shape)]}{lanes}"
+
+
+class _ViewShapes(_Shapes):
+    """The shapes of element types, with binary16 matrices as columns of binary16 vectors."""
+
+    def of(self, type_node, context):
+        half = matrix_shape(type_node)
+        if half is None:
+            return super().of(type_node, context)
+        columns, rows = half
+        return self.opaque(type_node, "f", 16, rows, columns)
+
+
+class ViewWords:
+    """The word accesses of one lowered program."""
+
+    def __init__(self, program, rules, packed=False):
+        self.rules, self.packed = rules, packed
+        self.shapes = _ViewShapes(program, "metal" if rules == "cuda" else rules)
+        self.helpers = {}  # (root, "load" or "store", type) -> (name, text).
+        self.names = set()
+
+    # Layout -------------------------------------------------------------------------------------------------------
+
+    def shape(self, value_type):
+        if getattr(value_type, "name", None) == "void":
+            value_type = A.PrimitiveType("uint8")  # Only bytes are counted in it.
+        scalar = type_from_node(value_type)
+        if self.packed and scalar is not None and scalar.lanes == 3:
+            # ``float3*`` steps by 16 bytes and ``packed_float3*`` by 12.
+            raise _ViewError("a pointer to vectors that may be packed")
+        try:
+            shape = self.shapes.of(value_type, "a pointer view")
+        except (StructuredLayoutUnsupportedError, AttributeError) as error:
+            raise _ViewError(str(error)) from error
+        self._check(shape)
+        return shape
+
+    def _check(self, shape):
+        """Refuse the types this module has no words for."""
+        if shape.form == "array":
+            self._check(shape.element)
+        elif shape.form == "struct":
+            for _name, member, _offset in shape.members:
+                self._check(member)
+        else:
+            if self.rules == "cuda" and shape.form == "matrix":
+                raise _ViewError("matrix")
+            spelling(shape)
+
+    def stride(self, shape):
+        size, alignment, _leaves = _layout(shape, self.rules)
+        return _round(size, alignment)
+
+    def reads_words(self, element, pointee):
+        """Whether GLSL output writes the view of ``element``s as ``pointee`` itself.
+
+        It does for the 32-bit scalars, vectors of them and smaller integers in a buffer of 32-bit scalars, and for
+        the vectors of a buffer's own 8- or 16-bit scalars. A struct with one member counts as that member. It also
+        copies structs that hold one array, and refuses the uses of them it has no words for.
+        """
+        try:
+            memory, viewed = (
+                _only_member(self.shape(value_type))
+                for value_type in (element, pointee)
+            )
+        except _ViewError:
+            return False
+        lanes = _lanes(viewed)
+        if viewed.form == "array":
+            return True
+        if lanes is None or _lanes(memory) != 1:
+            return False
+        kind, bits = _scalar_of(memory)
+        viewed_kind, viewed_bits = _scalar_of(viewed)
+        if bits != 32:
+            return bits in (8, 16) and (kind, bits) == (viewed_kind, viewed_bits)
+        return viewed_bits == 32 or (
+            lanes == 1 and viewed_kind in "iu" and viewed_bits in (8, 16)
+        )
+
+    def members(self, shape):
+        """``(name, shape, byte offset)`` of the members of a struct shape."""
+        offset = 0
+        for name, member, _word in shape.members:
+            size, alignment, _leaves = _layout(member, self.rules)
+            offset = _round(offset, alignment)
+            yield name, member, offset
+            offset += size
+
+    def _parts(self, shape):
+        """``(shape, byte offset)`` of the elements of an array, the columns of a matrix or the lanes of a vector."""
+        if shape.form == "array":
+            return shape.element, self.stride(shape.element), shape.count
+        if shape.form == "matrix":
+            column = _Shape("vector", shape.kind, shape.lanes, source=shape.source)
+            return column, self.stride(column), shape.count
+        if shape.form == "opaque" and shape.opaque[3]:
+            kind, bits, rows, columns = shape.opaque
+            column = replace(shape, opaque=(kind, bits, rows, 0))
+            return column, self.stride(column), columns
+        lanes = _lanes(shape)
+        if lanes is None or lanes == 1:
+            raise _ViewError("an index of a scalar")
+        if shape.form == "opaque":
+            kind, bits, _rows, _columns = shape.opaque
+            lane = replace(shape, opaque=(kind, bits, 1, 0))
+        else:
+            lane = replace(shape, form="scalar", lanes=1, packed=False)
+        return lane, _layout(lane, self.rules)[0], lanes
+
+    def leaf(self, place):
+        """The :class:`ViewLeaf` the place ``place`` of a view designates."""
+        (kind, view), (_, start), *rest = place.path
+        assert kind == VIEW
+        shape, terms, offset, swizzle = self.shape(view.type), [], 0, ""
+        offset += _collect(start, 1, terms)
+        for position, (step, value) in enumerate(rest):
+            if swizzle:
+                raise _ViewError("a part of a swizzle")
+            if step == INDEX:
+                part, stride = (
+                    (shape, self.stride(shape))
+                    if position == 0
+                    else self._parts(shape)[:2]
+                )
+                offset += _collect(value, stride, terms)
+                shape = part
+            elif shape.form == "struct" and step == MEMBER:
+                found = [m for m in self.members(shape) if m[0] == value]
+                if not found:
+                    raise _ViewError(value)
+                shape, start_byte = found[0][1:]
+                offset += start_byte
+            else:
+                lanes = _lanes(shape)
+                name = value if isinstance(value, str) else "".join(value)
+                if lanes is None or not all(
+                    _COMPONENTS.get(c, 4) < lanes for c in name
+                ):
+                    raise _ViewError(name)
+                if len(name) == 1 and lanes > 1:
+                    lane, stride, _count = self._parts(shape)
+                    shape = lane
+                    offset += _COMPONENTS[name] * stride
+                elif len(name) > 1:
+                    swizzle = name
+        return ViewLeaf(shape, tuple(terms), offset, swizzle)
+
+    def component(self, leaf, name):
+        """The component ``name`` of the vector ``leaf``."""
+        lane, stride, _count = self._parts(leaf.shape)
+        return ViewLeaf(lane, leaf.terms, leaf.offset + _COMPONENTS[name] * stride)
+
+    # Accesses -----------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def is_word(leaf):
+        """Whether ``leaf`` is a 32-bit scalar."""
+        return leaf.shape.form == "scalar" and leaf.shape.kind in _KIND_NAMES
+
+    @staticmethod
+    def word(leaf):
+        """The word index of ``leaf`` as ``(factor, term)`` pairs and an offset; ``None`` if a term is not aligned."""
+        if leaf.offset % 4 or any(factor % 4 for factor, _term in leaf.terms):
+            return None
+        terms = tuple((factor // 4, term) for factor, term in leaf.terms)
+        return terms, leaf.offset // 4
+
+    def helper(self, action, root, kind, shape):
+        """The name of the function that loads or stores ``shape`` in the words of ``root``."""
+        text = spelling(shape)
+        key = (root, action, text)
+        if key not in self.helpers:
+            if action == "store" and kind != "u" and self._writes_parts(shape):
+                raise _WordsNeeded(root)
+            base = f"cgl_{action}_{text}_{root}"
+            name, suffix = base, 1
+            while name in self.names:
+                name, suffix = f"{base}_{suffix}", suffix + 1
+            self.names.add(name)
+            write = self._load_text if action == "load" else self._store_text
+            self.helpers[key] = (name, write(name, root, kind, shape))
+        return self.helpers[key][0]
+
+    def functions(self):
+        """The parsed helper functions, each with the root it reads."""
+        return [
+            (key[0], _parse_helpers([text])[0])
+            for key, (_name, text) in self.helpers.items()
+        ]
+
+    def _load_text(self, name, root, kind, shape):
+        def word(offset):
+            return _word_text(root, kind, offset)
+
+        if _lanes(shape) is not None:
+            body = f"return {self._value(shape, 0, word)};"
+        else:
+            parts = [
+                f"loaded{path} = {self._value(part, offset, word)};"
+                for part, offset, path in self._vectors(shape, 0, "")
+            ]
+            body = f"{spelling(shape)} loaded; {' '.join(parts)} return loaded;"
+        return f"{spelling(shape)} {name}(uint at) {{ {body} }}"
+
+    def _vectors(self, shape, offset, path):
+        """``(shape, byte offset, path)`` of the scalars and vectors in ``shape``."""
+        if _lanes(shape) is not None:
+            yield shape, offset, path
+        elif shape.form == "struct":
+            for name, member, start in self.members(shape):
+                yield from self._vectors(member, offset + start, f"{path}.{name}")
+        else:
+            part, stride, count = self._parts(shape)
+            for index in range(count):
+                yield from self._vectors(
+                    part, offset + index * stride, f"{path}[{index}]"
+                )
+
+    def _value(self, shape, offset, word):
+        """The text of the scalar or vector at ``at + offset``."""
+        if _lanes(shape) != 1:
+            lane, stride, lanes = self._parts(shape)
+            values = [
+                self._value(lane, offset + index * stride, word)
+                for index in range(lanes)
+            ]
+            return f"{spelling(shape)}({', '.join(values)})"
+        kind, bits = _scalar_of(shape)
+        if bits == 32:
+            return word(offset) if kind == "u" else f"{_CAST[kind]}({word(offset)})"
+        if bits == 64:
+            joined = f"(uint64({word(offset)}) | (uint64({word(offset + 4)}) << 32))"
+            return joined if kind == "u" else f"int64({joined})"
+        width = 8 if kind == "b" else bits
+        part = f"({word(offset)} >> ({_place_text(offset)} * 8u))"
+        if kind == "i":
+            shift = 32 - width
+            return f"{spelling(shape)}(int({part} << {shift}u) >> {shift})"
+        part = f"({part} & {(1 << width) - 1}u)"
+        if kind == "b":
+            return f"({part} != 0u)"
+        if kind == "f":
+            return f"float16(unpackHalf2x16({part}).x)"
+        return f"{spelling(shape)}({part})"
+
+    def _scalars(self, shape, offset, value):
+        """``(kind, bits, byte offset, text)`` of every scalar of the value ``value``."""
+        if shape.form == "struct":
+            for name, member, start in self.members(shape):
+                yield from self._scalars(member, offset + start, f"{value}.{name}")
+        elif _lanes(shape) == 1:
+            yield (*_scalar_of(shape), offset, value)
+        else:
+            part, stride, count = self._parts(shape)
+            for index in range(count):
+                yield from self._scalars(
+                    part, offset + index * stride, f"{value}[{index}]"
+                )
+
+    def _pieces(self, shape, value="value"):
+        """``(byte offset, bytes, uint text)`` of the parts of words that a store of ``shape`` writes."""
+        for kind, bits, offset, text in self._scalars(shape, 0, value):
+            if bits == 32:
+                yield offset, 4, f"{_TO_WORD[kind]}({text})"
+            elif bits == 64:
+                yield offset, 4, f"uint(uint64({text}) & uint64(4294967295u))"
+                yield offset + 4, 4, f"uint(uint64({text}) >> 32)"
+            elif kind == "b":
+                yield offset, 1, f"uint({text})"
+            elif kind == "f":
+                packed = f"packHalf2x16(vec2(float({text}), 0.0))"
+                yield offset, 2, f"({packed} & 65535u)"
+            else:
+                mask = (1 << bits) - 1
+                yield offset, bits // 8, f"(uint({text}) & {mask}u)"
+
+    def _words(self, shape):
+        """The pieces of a store by word: ``(byte offset, whole, pieces)``.
+
+        Where the type's alignment is less than a word, which bytes share a word is not known here, and each piece is
+        a word access of its own.
+        """
+        aligned = _layout(shape, self.rules)[1] % 4 == 0
+        words = {}
+        for offset, size, text in self._pieces(shape):
+            words.setdefault(offset // 4 * 4 if aligned else offset, []).append(
+                (offset, size, text)
+            )
+        return [
+            (offset, sum(size for _o, size, _t in pieces) == 4, pieces)
+            for offset, pieces in words.items()
+        ]
+
+    def _writes_parts(self, shape):
+        return any(not whole for _offset, whole, _pieces in self._words(shape))
+
+    def _store_text(self, name, root, kind, shape):
+        lines = []
+        for offset, whole, pieces in self._words(shape):
+            word = f"{root}[{_index_text(offset)}]"
+            if whole:
+                value = " | ".join(
+                    f"({text} << {(start % 4) * 8}u)" if start % 4 else text
+                    for start, _size, text in pieces
+                )
+                lines.append(f"{word} = {_from_uint(kind, value)};")
+                continue
+            for start, size, text in pieces:
+                shift = f"({_place_text(start)} * 8u)"
+                mask = (1 << (8 * size)) - 1
+                lines.append(f"atomicAnd({word}, ~({mask}u << {shift}));")
+                lines.append(f"atomicOr({word}, {text} << {shift});")
+        body = " ".join(lines)
+        return f"void {name}(uint at, {spelling(shape)} value) {{ {body} }}"
+
+
+_CAST = {"f": "asfloat", "i": "int"}
+
+
+def _from_uint(kind, text):
+    return text if kind == "u" else f"{_FROM_UINT[kind]}({text})"
+
+
+def _index_text(offset):
+    return f"(at + {offset}u) >> 2u" if offset else "at >> 2u"
+
+
+def _place_text(offset):
+    """The byte of its word that ``at + offset`` is."""
+    return f"((at + {offset}u) & 3u)" if offset % 4 else "(at & 3u)"
+
+
+def _word_text(root, kind, offset):
+    word = f"{root}[{_index_text(offset)}]"
+    return word if kind == "u" else f"{_TO_WORD[kind]}({word})"
+
+
+def _collect(terms, factor, collected):
+    """Append the ``(factor, term)`` pairs of ``factor`` times the sum ``terms``; returns its constant part."""
+    constant = 0
+    for sign, term in terms:
+        scale = factor if sign == "+" else -factor
+        if isinstance(term, Scaled):
+            constant += _collect(term.terms, scale * term.factor, collected)
+            continue
+        value = literal_int(term)
+        if value is not None:
+            constant += scale * value
+        else:
+            collected.append((scale, term))
+    return constant
+
+
+def word_kind(value_type):
+    """The kind of the 32-bit scalar elements of ``value_type`` (a buffer, an array or a scalar), or ``None``."""
+    element = value_type
+    if isinstance(value_type, Buffer):
+        element = value_type.element
+    elif isinstance(value_type, A.ArrayType):
+        element = value_type.element_type
+    scalar = type_from_node(element)
+    if scalar is None or scalar.bits != 32 or scalar.lanes != 1:
+        return None
+    return scalar.kind
+
+
+def converted(shape_kind, kind, value):
+    """The word ``value`` of a ``kind`` buffer as a scalar of ``shape_kind``."""
+    if shape_kind == kind:
+        return value
+    if shape_kind == "f":
+        return call("asfloat", [value])
+    if kind == "f":
+        return call("asuint" if shape_kind == "u" else "asint", [value])
+    return call(_KIND_NAMES[shape_kind], [value])
+
+
+def _word_count(count, stride):
+    """The words that ``count`` elements of ``stride`` bytes take."""
+
+    def number(value):
+        return A.LiteralNode(value, A.PrimitiveType("int"))
+
+    known = literal_int(count)
+    if known is not None:
+        return number(-(-known * stride // 4))
+    if (
+        isinstance(count, A.BinaryOpNode)
+        and count.operator == "/"
+        and literal_int(count.right) == stride
+    ):
+        return A.BinaryOpNode(count.left, "/", number(4))
+    size = A.BinaryOpNode(count, "*", number(stride))
+    return A.BinaryOpNode(A.BinaryOpNode(size, "+", number(3)), "/", number(4))
+
+
+def declare_words(declaration, stride):
+    """Declare the buffer or array ``declaration`` as ``uint`` words; ``stride`` is its element's bytes."""
+    declared, uint = declaration.var_type, A.PrimitiveType("uint")
+    if isinstance(declared, A.ArrayType):
+        declaration.var_type = A.ArrayType(uint, _word_count(declared.size, stride))
+    elif isinstance(declared, A.PointerType):
+        declaration.var_type = copy.copy(declared)
+        declaration.var_type.pointee_type = uint
+    else:
+        declaration.var_type = A.NamedType(declared.name, [uint])
+    declaration.attributes = [
+        a for a in declaration.attributes or [] if a.name != "buffer_layout"
+    ]

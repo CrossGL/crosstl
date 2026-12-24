@@ -1,0 +1,1 @@
+SPIR-V input refuses an `OpTypeFloat` with a floating-point encoding operand (`BFloat16KHR`, `Float8E4M3EXT`, `Float8E5M2EXT`) with `spirv-float-encoding-unsupported`. It used to read the width alone, so a bfloat16 type imported as `half` and its values changed meaning.

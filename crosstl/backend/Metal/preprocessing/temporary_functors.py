@@ -380,9 +380,10 @@ class MetalTemporaryFunctorMixin:
         def call_location() -> Dict[str, int]:
             return self._source_location_for_offsets(code, call_start, arg_close + 1)
 
-        buffer_view = self._flatten_types_at(buffer_element_types, arg_open)
-        local_view = self._flatten_types_at(local_variable_types, arg_open)
-        struct_field_types = self._struct_field_types_at(
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
+        struct_field_types = self._lazy_struct_field_types_at(
             variable_types,
             structs_by_name,
             arg_open,
@@ -571,9 +572,10 @@ class MetalTemporaryFunctorMixin:
         # this call site (nearest preceding declaration wins). Passing flat dicts
         # keeps `_infer_argument_type` a pure, unit-testable function while the
         # per-call-site resolution stays deterministic and scope-correct.
-        buffer_view = self._flatten_types_at(buffer_element_types, arg_open)
-        local_view = self._flatten_types_at(local_variable_types, arg_open)
-        struct_field_types = self._struct_field_types_at(
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
+        struct_field_types = self._lazy_struct_field_types_at(
             variable_types, structs_by_name, arg_open
         )
         local_constant_values = self._local_integral_constants_at(

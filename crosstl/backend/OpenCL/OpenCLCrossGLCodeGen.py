@@ -31,6 +31,7 @@ from ..no_contraction import (
 )
 from ..thread_hierarchy import kernel_workgroup_size_attribute
 from .array_extents import format_opencl_array_extent
+from .buffer_layouts import OpenCLBufferLayoutMixin, vector_bytes
 from .builtin_functions import format_opencl_library_call
 from .compare_exchange import OpenCLCompareExchangeMixin, is_compare_exchange
 from .conversions import format_conversion, is_conversion_name
@@ -51,6 +52,8 @@ from .vector_components import (  # noqa: F401 - re-exported diagnostic
     OpenCLVectorComponentMixin,
     OpenCLVectorComponentUnsupportedError,
 )
+from .vector_memory import OpenCLVectorMemoryMixin
+from .vector_relations import OpenCLVectorRelationMixin
 from .work_items import format_work_item_query
 
 _DYNAMIC_LOCAL_MEMORY_FALLBACK_SIZE = 1024
@@ -192,12 +195,15 @@ class OpenCLPrintfValueUnsupportedError(TranslationDiagnostic):
 
 
 class OpenCLToCrossGLConverter(
+    OpenCLBufferLayoutMixin,
+    OpenCLVectorRelationMixin,
     OpenCLVectorComponentMixin,
     OpenCLEnumerationMixin,
     OpenCLSizeofScopeMixin,
     OpenCLPointerResultMixin,
     OpenCLLibraryHelperMixin,
     OpenCLCompareExchangeMixin,
+    OpenCLVectorMemoryMixin,
     HipToCrossGLConverter,
 ):
     """Serialize OpenCL backend AST nodes into CrossGL source."""
@@ -481,6 +487,7 @@ class OpenCLToCrossGLConverter(
         self.opencl_sampler_states = {}
         self.reset_opencl_pointer_results()
         self.reset_opencl_compare_exchanges()
+        self.reset_opencl_vector_memory()
         text = super().generate(ast_node)
         helpers = self.opencl_pointer_result_helper_text()
         if helpers:
@@ -754,6 +761,9 @@ class OpenCLToCrossGLConverter(
         return super().visit_StructNode(materialized)
 
     def sanitize_opencl_type_identifier(self, name):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(name)):
+            # Every use of the type spells the name as the source does, underscores at its ends included.
+            return self.sanitize_identifier_name(str(name))
         parts = []
         for char in str(name):
             if char.isalnum() or char == "_":
@@ -775,6 +785,7 @@ class OpenCLToCrossGLConverter(
         self.emit(self.opencl_workgroup_size_attribute(kernel))
 
         params = []
+        buffers = {}  # index of a buffer parameter -> (context, element type)
         self.push_resource_object_hint_scope(
             self.collect_resource_object_type_hints(
                 kernel, self.collect_declared_variable_names(kernel)
@@ -807,6 +818,10 @@ class OpenCLToCrossGLConverter(
                     )
                     if not self.is_opencl_local_pointer_type(raw_type):
                         resource_binding += 1
+                        buffers[index] = (
+                            f"OpenCL kernel {kernel.name} parameter {param_name}",
+                            element_type,
+                        )
                 else:
                     param_type = self.convert_hip_variable_type_to_crossgl(
                         raw_type, param_name
@@ -820,6 +835,10 @@ class OpenCLToCrossGLConverter(
             self.indent_level += 1
             for index, param in enumerate(params):
                 suffix = "," if index < len(params) - 1 else ""
+                if index in buffers:
+                    self.emitted_buffer_layouts.buffer(
+                        *buffers[index], len(self.output)
+                    )
                 self.emit(f"{param}{suffix}")
             self.indent_level -= 1
             self.emit(") {")
@@ -1133,6 +1152,9 @@ class OpenCLToCrossGLConverter(
                 return format_conversion(
                     func_name, self.visit(raw_args[0]), self.convert_hip_type_to_crossgl
                 )
+            relation = self.opencl_relation_call(node)
+            if relation is not None:
+                return relation
             if func_name == "sizeof":
                 sizeof_value = self.format_opencl_sizeof_call(raw_args)
                 if sizeof_value is not None:
@@ -1144,6 +1166,10 @@ class OpenCLToCrossGLConverter(
             library_call = format_opencl_library_call(self, func_name, raw_args)
             if library_call is not None:
                 return library_call
+            vector_load = self.format_opencl_vector_load(func_name, raw_args)
+            if vector_load is not None:
+                return vector_load
+            self.refuse_opencl_vector_store_value(func_name)
             helper_call = self.format_opencl_helper_call(func_name, raw_args)
             if helper_call is not None:
                 return helper_call
@@ -1192,6 +1218,9 @@ class OpenCLToCrossGLConverter(
 
     def opencl_expression_vector_type(self, expression):
         """The CrossGL type of a scalar or vector ``expression``, or ``None`` when it is not known."""
+        relation = self.opencl_relation_shape(expression)
+        if relation is not None:
+            return self.opencl_vector_type_of(*relation)
         type_name = self.expression_declared_type(expression)
         if type_name is not None:
             return self.convert_hip_type_to_crossgl(str(type_name))
@@ -1601,6 +1630,8 @@ class OpenCLToCrossGLConverter(
 
     def expression_declared_type(self, expression):
         declared = super().expression_declared_type(expression)
+        if declared is None and isinstance(expression, FunctionCallNode):
+            return self.opencl_vector_load_type(expression)
         if declared is not None or not isinstance(expression, BinaryOpNode):
             return declared
         if expression.op not in {"+", "-", "*", "/", "%"}:
@@ -1635,6 +1666,8 @@ class OpenCLToCrossGLConverter(
             # A printf statement discards the result CrossGL's printf does not have.
             self.opencl_printf_statements.add(id(stmt))
         if self.emit_opencl_compare_exchanges(stmt):
+            return
+        if self.emit_opencl_vector_store(stmt):
             return
         if self.is_opencl_prefetch_call(stmt):
             for arg in stmt.args:
@@ -1757,6 +1790,9 @@ class OpenCLToCrossGLConverter(
         return f"{self.visit(expression)}[{local_index}]"
 
     def visit_BinaryOpNode(self, node):
+        relation = self.opencl_relation_value(node)
+        if relation is not None:
+            return relation
         flattened = self.format_flat_opencl_binary_chain(node)
         if flattened is not None:
             return flattened
@@ -1957,7 +1993,7 @@ class OpenCLToCrossGLConverter(
             scalar_type, width = vector_match.groups()
             scalar_size = self.OPENCL_SIZEOF_SCALAR_SIZES.get(scalar_type)
             if scalar_size is not None:
-                return scalar_size * int(width)
+                return vector_bytes(scalar_size, int(width))
 
         cl_vector_match = re.fullmatch(
             r"cl_(char|uchar|short|ushort|int|uint|long|ulong|float|double)([234816])",
@@ -1967,7 +2003,7 @@ class OpenCLToCrossGLConverter(
             scalar_type, width = cl_vector_match.groups()
             scalar_size = self.OPENCL_SIZEOF_SCALAR_SIZES.get(f"cl_{scalar_type}")
             if scalar_size is not None:
-                return scalar_size * int(width)
+                return vector_bytes(scalar_size, int(width))
 
         return None
 

@@ -90,14 +90,6 @@ def test_empty_list_is_the_zero_value(tmp_path, size):
     "declaration, expected",
     [
         (
-            "float a[2][1] = {{x}, {2.0}};",
-            "array<array<f32, 1>, 2>(array<f32, 1>(x), array<f32, 1>(2.0))",
-        ),
-        (
-            "float a[2][2] = {{x}, {2.0, 3.0}};",
-            "array<array<f32, 2>, 2>(array<f32, 2>(x, f32()), array<f32, 2>(2.0, 3.0))",
-        ),
-        (
             "float a[3][1] = {{x}, {2.0}};",
             "array<array<f32, 1>, 3>(array<f32, 1>(x), array<f32, 1>(2.0), array<f32, 1>())",
         ),

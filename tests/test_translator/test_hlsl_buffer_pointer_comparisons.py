@@ -124,7 +124,9 @@ def test_value_local_that_shadows_a_buffer_compares_as_a_value(tmp_path):
         encoding="utf-8",
     )
     code = crosstl.translate(str(path), backend="directx", format_output=False)
-    assert re.search(r"if \(+values != 9\)*", code), code
+    # HLSL output renames the inner one, whose offset would otherwise be the pointer's.
+    local = re.search(r"uint (values\w*) = 9;", code)
+    assert local and re.search(rf"if \(+{local[1]} != 9\)*", code), code
     dxc = shutil.which("dxc")
     if dxc is None:
         pytest.skip("dxc is not on PATH")
