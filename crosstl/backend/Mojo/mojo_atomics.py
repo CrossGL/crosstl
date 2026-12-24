@@ -16,15 +16,12 @@ it is a statement of its own: the old value is kept, compared, and assigned.
 
 from __future__ import annotations
 
-import re
-
 from .mojo_value_types import scalar_and_width
 
 __all__ = ["ATOMIC_RULES", "atomic_statement"]
 
 _RETURNING = {"fetch_add": "atomicAdd", "fetch_sub": "atomicSub", "load": "atomicLoad"}
 _VOID = {"max": "atomicMax", "min": "atomicMin", "store": "atomicStore"}
-_ATOMIC_VIEW = re.compile(r"^Atomic\[(?P<element>.+)\]$")
 
 
 def pointed_memory(converter, node):
