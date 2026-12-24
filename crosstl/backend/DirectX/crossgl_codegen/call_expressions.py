@@ -161,6 +161,9 @@ class CallExpressionMixin:
                     expr.args, self.source_parameter_types(func_name, expr.args)
                 )
             ]
+        converted_callee = self.converted_out_argument_callee(func_name, expr.args)
+        if converted_callee is not None:
+            return f"{converted_callee}({', '.join(rendered_args)})"
         legacy_texture_call = self.legacy_texture_function_call(
             func_name, expr.args, rendered_args, is_main
         )
@@ -186,6 +189,10 @@ class CallExpressionMixin:
         )
         if matrix_constructor is not None:
             return matrix_constructor
+        if func_name == "transpose" and len(expr.args) == 1:
+            if self.thin_matrix_shape(expr.args[0]) is not None:
+                # A row and a column have the same components.
+                return rendered_args[0]
         if func_name == "mul" and len(expr.args) == 2:
             return self.mul_call_expression(expr.args, rendered_args)
         if func_name == "mad" and len(expr.args) == 3:
