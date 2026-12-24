@@ -34,6 +34,7 @@ from .import_tables import (
     RUST_TYPE_MAP,
     TRANSPARENT_BLOCK_NODE_TYPES,
 )
+from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
@@ -83,6 +84,7 @@ class RustToCrossGLConverter(
     RustGenericInstanceMixin,
     RustLoopControlMixin,
     RustLiteralWidthMixin,
+    RustLiteralLocalMixin,
     RustSpirvArchCallMixin,
     RustExpressionMixin,
     RustClosureMixin,

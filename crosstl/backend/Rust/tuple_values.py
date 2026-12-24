@@ -236,6 +236,7 @@ class RustTupleMixin:
 
     def expect_type(self, value, type_name):
         """Give the tuples and literals that ``value`` consists of the types of ``type_name``, its context's type."""
+        self.note_expected_type(value, type_name)
         if not isinstance(type_name, str) or self.expect_variant_type(value, type_name):
             return
         if isinstance(value, TupleNode):
@@ -281,20 +282,24 @@ class RustTupleMixin:
         self.expect_type(body, return_type)
         self.referenced_bindings = self.collect_referenced_bindings(body)
         for node, _inside_loop in walk_nodes(body):
-            if isinstance(node, ReturnNode):
-                self.expect_type(node.value, return_type)
-            elif isinstance(node, (LetNode, ConstNode, StaticNode)):
-                self.expect_type(node.value, node.vtype)
-            elif isinstance(node, FunctionCallNode):
-                signature = self.lookup_user_function_signature(node.name)
-                if signature is not None and not signature["generic_names"]:
-                    for (_name, parameter_type), argument in zip(
-                        signature["params"], node.args
-                    ):
-                        self.expect_type(argument, parameter_type)
-            elif isinstance(node, StructInitializationNode):
-                for field_name, field_value in node.fields:
-                    self.expect_type(
-                        field_value,
-                        self.lookup_struct_member_type(node.struct_name, field_name),
-                    )
+            self.expect_node_types(node, return_type)
+
+    def expect_node_types(self, node, return_type):
+        """Give the values inside ``node`` the types its declaration, call or return names."""
+        if isinstance(node, ReturnNode):
+            self.expect_type(node.value, return_type)
+        elif isinstance(node, (LetNode, ConstNode, StaticNode)):
+            self.expect_type(node.value, node.vtype)
+        elif isinstance(node, FunctionCallNode):
+            signature = self.lookup_user_function_signature(node.name)
+            if signature is not None and not signature["generic_names"]:
+                for (_name, parameter_type), argument in zip(
+                    signature["params"], node.args
+                ):
+                    self.expect_type(argument, parameter_type)
+        elif isinstance(node, StructInitializationNode):
+            for field_name, field_value in node.fields:
+                self.expect_type(
+                    field_value,
+                    self.lookup_struct_member_type(node.struct_name, field_name),
+                )

@@ -393,6 +393,16 @@ class RustDeclarationMixin:
                         stmt.vtype = self.infer_deferred_local_type(
                             stmt.name, body[index + 1 :]
                         )
+                    if stmt.vtype is None:
+                        stmt.vtype = self.infer_literal_local_type(
+                            stmt,
+                            body[index + 1 :],
+                            (
+                                self.current_function_return_type
+                                if allow_implicit_final_return
+                                else None
+                            ),
+                        )
                     code += self.generate_let_statement(stmt, indent, loop_contexts)
                 elif isinstance(stmt, AssignmentNode):
                     code += self.generate_assignment_statement(

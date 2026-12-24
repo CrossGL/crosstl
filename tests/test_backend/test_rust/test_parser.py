@@ -1239,7 +1239,7 @@ def test_rust_gpu_block_local_impl_item_is_not_parsed_as_for_loop():
             }
         }
 
-        Transform transform = Transform(true);
+        let mut transform = Transform(true);
         value.transform(&mut transform);
         transform.0
     }

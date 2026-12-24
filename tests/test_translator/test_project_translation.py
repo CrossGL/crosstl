@@ -21458,7 +21458,7 @@ def test_translate_project_rust_option_helpers_lower_to_wgsl_compute(tmp_path):
     assert "return Option_uint(true, n);" in wgsl_output
     assert "var value: u32 = item.value;" in wgsl_output
     assert "&& item.is_some)" in wgsl_output
-    assert "return u32(0);" in wgsl_output
+    assert "return 0u;" in wgsl_output
     assert "Option<" not in wgsl_output
     assert "Option::" not in wgsl_output
     assert re.search(r"\bSome\s*\(", wgsl_output) is None

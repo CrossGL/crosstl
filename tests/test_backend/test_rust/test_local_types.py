@@ -157,3 +157,29 @@ def test_a_local_is_declared_with_the_type_of_its_value():
         "let k = (unknown + 1);",
     ):
         assert line in result
+
+
+@pytest.mark.parametrize(
+    "function, declaration",
+    [
+        (
+            "fn f(n: u32) -> Option<u32> { let mut i = 0; while i != 4 { i += 1; } Some(i) }",
+            "uint i = 0;",
+        ),
+        ("fn f(x: u64) -> u64 { let mut i = 1; i = i * x; i }", "uint64_t i = 1;"),
+        ("fn f(a: [f32; 3]) -> f32 { let mut i = 0; i += 1; a[i] }", "uint i = 0;"),
+        (
+            "fn f(k: u32) -> bool { let mut i = 5; i -= 1; k > i }",
+            "uint i = 5;",
+        ),
+        # A local declared from another one tells the type of both.
+        ("fn f(k: u32) -> u32 { let i = 1; let r = i << 31; r + k }", "uint i = 1;"),
+        # Without such a use the literal is an i32, and another local of the same name says nothing.
+        ("fn f(q: i32) -> i32 { let mut i = 0; i += q; i }", "let mut i = 0;"),
+        ("fn f() -> u32 { let i = 0; let i = 2u32; i }", "let i = 0;"),
+    ],
+)
+def test_an_integer_literal_takes_the_type_of_the_first_use(
+    tmp_path, function, declaration
+):
+    assert declaration in _function(tmp_path, function)
