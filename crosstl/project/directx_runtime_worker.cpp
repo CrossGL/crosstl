@@ -34,12 +34,14 @@ public:
 // 1 when it is a comparison sampler); the bytes of one of its elements or texels; the texture dimension (0 for a
 // buffer, then 1D, 1D array, 2D, 2D array, 3D, cube and cube array); the width, height and array size or depth of
 // a texture (a cube's array size counts its faces); one more than the allocation that holds the UAV counter of a
-// structured buffer, or 0; and a reserved zero. A texture's allocation holds its texels with no row padding, one
-// subresource after another in array order, and it has one mip level.
+// structured buffer, or 0; and the mip levels of a texture a shader reads (0 counts as 1). A texture's allocation holds
+// its texels with no row padding, one subresource after another in Direct3D's order: every level of the first array
+// slice, then those of the next.
 struct View {
     uint32_t kind, slot, allocation, stride;
     uint64_t offset, length;
     uint32_t format = 0, element_bytes = 0, dimension = 0, width = 0, height = 0, layers = 0, counter = 0;
+    uint32_t levels = 0;
     uint32_t resource_kind() const { return kind & 3u; }
     bool raw() const { return (kind & 4u) != 0; }
     bool extended() const { return (kind & 8u) != 0; }
@@ -48,6 +50,7 @@ struct View {
     bool texture() const { return dimension != 0; }
     bool typed() const { return format != 0 && dimension == 0 && !sampler(); }
     uint32_t element_size() const { return raw() ? 4u : typed() ? element_bytes : stride; }
+    uint32_t mip_levels() const { return levels ? levels : 1u; }
 };
 enum TextureDimension : uint32_t {
     Texture1D = 1, Texture1DArray, Texture2D, Texture2DArray, Texture3D, TextureCube, TextureCubeArray
@@ -140,7 +143,16 @@ void check_texture_view(const View& view) {
         (dimension == TextureCube && view.layers != 6) ||
         (view.resource_kind() == 2 && cube))
         throw std::runtime_error("invalid texture view");
-    if (view.length != uint64_t(bytes) * view.width * view.height * view.layers)
+    bool volume = dimension == Texture3D;
+    uint32_t largest = std::max({view.width, view.height, volume ? view.layers : 1u});
+    if (view.mip_levels() > 15 || !(largest >> (view.mip_levels() - 1)) ||
+        (view.mip_levels() > 1 && view.resource_kind() != 1))
+        throw std::runtime_error("invalid texture mip levels");
+    uint64_t length = 0;
+    for (uint32_t level = 0; level < view.mip_levels(); ++level)
+        length += uint64_t(bytes) * std::max(view.width >> level, 1u) * std::max(view.height >> level, 1u) *
+                  (volume ? std::max(view.layers >> level, 1u) : view.layers);
+    if (view.length != length)
         throw std::runtime_error("texture view length does not match its extent");
 }
 
@@ -161,7 +173,8 @@ View read_view(std::istream& input, const Request& request, const std::vector<Vi
         view.height = read_u32(input);
         view.layers = read_u32(input);
         view.counter = read_u32(input);
-        if (read_u32(input)) throw std::runtime_error("invalid view extension");
+        view.levels = read_u32(input);
+        if (view.levels && !view.texture()) throw std::runtime_error("invalid view extension");
     }
     if (view.sampler()) {
         if (!view.extended() || view.raw() || view.continues() || view.allocation || view.stride ||
@@ -542,7 +555,7 @@ ComPtr<ID3D12Resource> upload_texture(Device& runtime, const View& view, const s
     description.Width = view.width;
     description.Height = view.height;
     description.DepthOrArraySize = static_cast<UINT16>(view.layers);
-    description.MipLevels = 1;
+    description.MipLevels = static_cast<UINT16>(view.mip_levels());
     description.Format = static_cast<DXGI_FORMAT>(view.format);
     description.SampleDesc.Count = 1;
     description.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -555,7 +568,7 @@ ComPtr<ID3D12Resource> upload_texture(Device& runtime, const View& view, const s
     check(runtime.device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &description,
                                                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                                   IID_PPV_ARGS(&texture)), "CreateCommittedResource texture");
-    UINT count = dimension == Texture3D ? 1 : view.layers;
+    UINT count = view.mip_levels() * (dimension == Texture3D ? 1 : view.layers);
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(count);
     std::vector<UINT> rows(count);
     std::vector<UINT64> row_bytes(count);
@@ -576,8 +589,8 @@ ComPtr<ID3D12Resource> upload_texture(Device& runtime, const View& view, const s
             for (UINT line = 0; line < rows[index]; ++line) {
                 std::memcpy(mapped + footprint.Offset +
                                 (uint64_t(slice) * rows[index] + line) * footprint.Footprint.RowPitch,
-                            source, static_cast<size_t>(row));
-                source += row;
+                            source, static_cast<size_t>(row_bytes[index]));
+                source += row_bytes[index];
             }
         }
     }
@@ -609,33 +622,33 @@ void create_shader_resource_view(ID3D12Device* device, const View& view, ID3D12R
         switch (view.dimension) {
         case Texture1D:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
-            descriptor.Texture1D.MipLevels = 1;
+            descriptor.Texture1D.MipLevels = view.mip_levels();
             break;
         case Texture1DArray:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1DARRAY;
-            descriptor.Texture1DArray.MipLevels = 1;
+            descriptor.Texture1DArray.MipLevels = view.mip_levels();
             descriptor.Texture1DArray.ArraySize = view.layers;
             break;
         case Texture2D:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            descriptor.Texture2D.MipLevels = 1;
+            descriptor.Texture2D.MipLevels = view.mip_levels();
             break;
         case Texture2DArray:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-            descriptor.Texture2DArray.MipLevels = 1;
+            descriptor.Texture2DArray.MipLevels = view.mip_levels();
             descriptor.Texture2DArray.ArraySize = view.layers;
             break;
         case Texture3D:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-            descriptor.Texture3D.MipLevels = 1;
+            descriptor.Texture3D.MipLevels = view.mip_levels();
             break;
         case TextureCube:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-            descriptor.TextureCube.MipLevels = 1;
+            descriptor.TextureCube.MipLevels = view.mip_levels();
             break;
         default:
             descriptor.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
-            descriptor.TextureCubeArray.MipLevels = 1;
+            descriptor.TextureCubeArray.MipLevels = view.mip_levels();
             descriptor.TextureCubeArray.NumCubes = view.layers / 6;
             break;
         }

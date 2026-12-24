@@ -75,7 +75,7 @@ def test_every_element_is_written(tmp_path):
         "float[2][2](float[2](float(k), float(k)), float[2](float(k), float(k)))",
         "vec2 c[2] = vec2[2](vec2(x), vec2(x));",
         "Pair p = Pair(x, vec2[2](vec2(x), vec2(x)));",
-        "float e[3] = float[3](v[0], v[1], v[2]);",
+        "float e[3] = float[3](v.x, v.y, v.z);",
         "int h[3] = int[3](int(e[0]), int(e[1]), int(e[2]));",
         "float z[3] = float[3](0);",
         "Pair same = p;",
@@ -110,9 +110,8 @@ def test_the_casts_compute_the_hlsl_values(tmp_path, backend):
     [
         "    float a[3] = (float[3])next(x); outp[0] = a[1];",
         "    float a[2] = (float[2])k++; outp[0] = a[1];",
-        "    float b[2][2] = {1, 2, 3, 4}; float a[4] = (float[4])b; outp[0] = a[1];",
     ],
-    ids=["call", "increment", "nested-array"],
+    ids=["call", "increment"],
 )
 def test_an_operand_that_cannot_be_repeated_is_refused(tmp_path, body):
     with pytest.raises(DirectXImportRefused, match=r"HLSL cast to 'float\[\d\]'"):

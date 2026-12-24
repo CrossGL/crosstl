@@ -64,7 +64,7 @@ from .shader_sections import GLSLShaderSectionMixin
 from .shadow_textures import retype_shadow_textures
 from .sparse_textures import import_sparse_texture_call
 from .std140_element_strides import std140_stride_is_std430_stride
-from .subgroup_import import import_subgroup_call
+from .subgroup_import import ARB_BALLOT_VARIABLES, import_subgroup_call
 from .unsupported_types import refuse_unsupported_glsl_types
 from .view_index_import import import_view_index
 
@@ -307,7 +307,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
     LEGACY_SHADOW_TEXTURE_COMPARE_FUNCTIONS = {
         "shadow2D": "textureCompare",
         "shadow2DLod": "textureCompareLod",
+        "shadow2DRect": "textureCompare",
     }
+    TWO_DIMENSIONAL_SHADOW_SAMPLERS = {"sampler2DShadow", "sampler2DRectShadow"}
     SHADOW_PROJECTED_TEXTURE_COMPARE_FUNCTIONS = {
         "textureProj": "textureCompareProj",
         "textureProjOffset": "textureCompareProjOffset",
@@ -352,6 +354,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             "texture1D": ("texture", "sample"),
             "texture2D": ("texture", "sample"),
             "texture3D": ("texture", "sample"),
+            "texture2DRect": ("texture", "sample"),
+            "texture2DRectProj": ("textureProj", "sample_projected"),
             "textureCube": ("texture", "sample"),
             "texture1DProj": ("textureProj", "sample_projected"),
             "texture2DProj": ("textureProj", "sample_projected"),
@@ -764,7 +768,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             return None
 
         sampler_type = self.expression_shadow_sampler_type(args[0])
-        if sampler_type != "sampler2DShadow":
+        if sampler_type not in self.TWO_DIMENSIONAL_SHADOW_SAMPLERS:
             return None
 
         expected_arg_count = 3 if name.endswith("Lod") else 2
@@ -788,7 +792,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         if compare_name is None or not args:
             return None
 
-        if self.expression_shadow_sampler_type(args[0]) != "sampler2DShadow":
+        sampler_type = self.expression_shadow_sampler_type(args[0])
+        if sampler_type not in self.TWO_DIMENSIONAL_SHADOW_SAMPLERS:
             return None
         if len(args) != self.SHADOW_PROJECTED_TEXTURE_NATIVE_ARG_COUNTS[name]:
             return None
@@ -970,9 +975,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         return str(type_name).startswith(("image", "iimage", "uimage"))
 
     def supports_image_format_metadata(self, type_name):
-        if not self._is_image_resource_type(type_name):
-            return False
-        return str(type_name) not in {"image2DRect", "iimage2DRect", "uimage2DRect"}
+        return self._is_image_resource_type(type_name)
 
     def _is_buffer_qualified(self, var):
         return "buffer" in self._qualifier_set(var)
@@ -2647,11 +2650,11 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         elif isinstance(node, IfNode):
             return self.generate_if(node)
         elif isinstance(node, ForNode):
-            return self.generate_for(node)
+            return node.loop_attribute + self.generate_for(node)
         elif isinstance(node, WhileNode):
-            return self.generate_while(node)
+            return node.loop_attribute + self.generate_while(node)
         elif isinstance(node, DoWhileNode):
-            return self.generate_do_while(node)
+            return node.loop_attribute + self.generate_do_while(node)
         elif isinstance(node, ReturnNode):
             return self.generate_return(node) + ";"
         elif isinstance(node, VariableNode):
@@ -2994,7 +2997,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             view_index = import_view_index(node.name)
             if view_index is not None:
                 return view_index
-            return node.name
+            return ARB_BALLOT_VARIABLES.get(node.name) or node.name
         elif isinstance(node, BinaryOpNode):
             operator = crossgl_operator(node.op)
             if operator == ",":
@@ -3046,7 +3049,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         text = str(value)
         double_float_match = DOUBLE_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if double_float_match:
-            return double_float_match.group("body")
+            return f"double({double_float_match.group('body')})"
         half_float_match = HALF_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if half_float_match:
             # A float16_t literal keeps its type: `h * 0.5hf` is binary16 arithmetic, `h * 0.5` binary32.
@@ -3075,6 +3078,8 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
             name = self.generate_member_access(name)
         elif isinstance(name, VariableNode):
             name = name.name
+        elif isinstance(name, ArrayAccessNode):
+            name = self.generate_expression(name)
         self.mark_structured_reference_arguments(name, node.args)
 
         ray_query_call = self.generate_ray_query_method_call(name, node.args)
