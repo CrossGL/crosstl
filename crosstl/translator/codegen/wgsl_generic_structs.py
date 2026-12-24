@@ -356,7 +356,10 @@ class WGSLGenericStructMixin:
                 ),
                 is_mutable=vtype.is_mutable,
             )
-        if isinstance(vtype, GenericType) and vtype.name in substitutions:
+        # The parser keeps the element of ``vec2<T>`` as a primitive type named ``T``.
+        if isinstance(vtype, (GenericType, PrimitiveType)) and (
+            vtype.name in substitutions
+        ):
             return copy.deepcopy(substitutions[vtype.name])
         return copy.deepcopy(vtype)
 
@@ -392,7 +395,7 @@ class WGSLGenericStructMixin:
                 self.type_node_contains_generic_parameter(arg, generic_parameter_names)
                 for arg in vtype.generic_args
             )
-        if isinstance(vtype, GenericType):
+        if isinstance(vtype, (GenericType, PrimitiveType)):
             return vtype.name in generic_parameter_names
         if isinstance(vtype, VectorType):
             return self.type_node_contains_generic_parameter(

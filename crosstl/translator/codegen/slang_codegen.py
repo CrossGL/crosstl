@@ -58,6 +58,7 @@ from .comma_expressions import (
 from .constant_ordering import partition_constants_by_struct_dependency
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .enum_utils import (
+    add_specialized_function_enums,
     collect_enum_struct_variant_fields,
     collect_enum_type_names,
     collect_enum_variant_constants,
@@ -678,34 +679,7 @@ class SlangCodeGen(
             )
             if generic_function_specializations:
                 specialized_functions = list(generic_function_specializations.values())
-                self.user_function_names.update(
-                    func.name
-                    for func in specialized_functions
-                    if getattr(func, "name", None)
-                )
-                self.user_functions_by_name.update(
-                    {
-                        func.name: func
-                        for func in specialized_functions
-                        if getattr(func, "name", None)
-                    }
-                )
-                self.user_function_return_types.update(
-                    {
-                        func.name: self.type_name_string(
-                            getattr(func, "return_type", "void")
-                        )
-                        for func in specialized_functions
-                        if getattr(func, "name", None)
-                    }
-                )
-                self.user_function_parameter_types.update(
-                    {
-                        func.name: self.function_parameter_type_names(func)
-                        for func in specialized_functions
-                        if getattr(func, "name", None)
-                    }
-                )
+                self.register_slang_specialized_functions(specialized_functions)
             self.reject_unsupported_generic_functions(ast)
             self.literal_int_constants = collect_literal_int_constants(
                 getattr(ast, "constants", [])
@@ -1385,6 +1359,34 @@ class SlangCodeGen(
         true_value = self.generate_expression(args[1])
         false_value = self.generate_expression(args[0])
         return f"({condition} ? {true_value} : {false_value})"
+
+    def register_slang_specialized_functions(self, specialized_functions):
+        """Record the names, types and generic enum instances of the specialized generic functions."""
+        self.user_function_names.update(
+            func.name for func in specialized_functions if getattr(func, "name", None)
+        )
+        self.user_functions_by_name.update(
+            {
+                func.name: func
+                for func in specialized_functions
+                if getattr(func, "name", None)
+            }
+        )
+        self.user_function_return_types.update(
+            {
+                func.name: self.type_name_string(getattr(func, "return_type", "void"))
+                for func in specialized_functions
+                if getattr(func, "name", None)
+            }
+        )
+        self.user_function_parameter_types.update(
+            {
+                func.name: self.function_parameter_type_names(func)
+                for func in specialized_functions
+                if getattr(func, "name", None)
+            }
+        )
+        add_specialized_function_enums(self, specialized_functions)
 
     def expression_result_type(self, expr):
         if expr is None:
