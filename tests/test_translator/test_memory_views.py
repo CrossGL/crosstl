@@ -388,3 +388,18 @@ kernel void run(device {memory}* dst [[buffer(0)]], uint i [[thread_position_in_
 def test_glsl_keeps_the_views_its_generator_writes(tmp_path, memory, body, stored):
     code = _translate(tmp_path, ENTRIES.format(memory=memory, body=body), "glsl")
     assert stored in code
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_records_of_an_array_and_a_scalar_are_read_from_words(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Block { uint words[2]; float trailing; };
+kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(1)]]) {
+  Block block = *(device const Block*)(src + 1);
+  dst[0] = block.words[1] + uint(block.trailing);
+}
+"""
+    buffers = [[1, 2, 3, 0x40A00000], [0, 9]]
+    _src, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [8, 9]

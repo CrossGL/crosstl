@@ -215,7 +215,8 @@ class ViewWords:
         """Whether GLSL output writes the view of ``element``s as ``pointee`` itself.
 
         It does for the 32-bit scalars, vectors of them and smaller integers in a buffer of 32-bit scalars, and for
-        the vectors of a buffer's own 8- or 16-bit scalars. A struct with one member counts as that member.
+        the vectors of a buffer's own 8- or 16-bit scalars. A struct with one member counts as that member. It also
+        copies structs that hold one array, and refuses the uses of them it has no words for.
         """
         try:
             memory, viewed = (
@@ -225,6 +226,8 @@ class ViewWords:
         except _ViewError:
             return False
         lanes = _lanes(viewed)
+        if viewed.form == "array":
+            return True
         if lanes is None or _lanes(memory) != 1:
             return False
         kind, bits = _scalar_of(memory)
