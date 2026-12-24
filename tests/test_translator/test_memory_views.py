@@ -17,7 +17,6 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.opengl_values import (
     OpenGLPrivatePointerParameterError,
-    OpenGLStoragePointerError,
 )
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
