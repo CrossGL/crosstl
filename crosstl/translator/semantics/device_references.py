@@ -1,4 +1,4 @@
-"""Device-memory references to structures, bound as entry-point buffers.
+"""Device-memory references, bound as entry-point buffers.
 
 MSL binds a buffer to an entry-point argument declared as a reference, ``device T& p [[buffer(n)]]`` or ``const
 device T& p [[buffer(n)]]``. The argument is the single ``T`` at the start of the buffer, which the shader reads and,
@@ -11,7 +11,8 @@ shader then read vertex attributes, or nothing, instead of the buffer.
 :func:`lower_device_struct_references` rewrites each such parameter of a stage entry into the structured buffer that a
 pointer argument ``device T* p`` imports as (``RWStructuredBuffer<T>``, or ``StructuredBuffer<T>`` for a ``const``
 reference), and every use of it in the entry into the buffer's element 0. Every generator lowers element accesses
-of structured buffers, writes included. Metal output keeps the reference. Only structures of plain data qualify: a
+of structured buffers, writes included. WGSL and Slang output get the same buffer for a reference to a scalar, a
+vector or a matrix: WGSL declared it as a stage input without a built-in, and Slang refused it. Metal output keeps the reference. Only structures of plain data qualify: a
 structure with resource members (``texture2d``, ``sampler``, pointers) or ``[[id(n)]]`` members is an argument buffer
 (MSL 4.1 section 2.13), which the generators flatten or refuse themselves. An entry that also declares a local of the
 parameter's name is refused with :class:`DeviceReferenceUnsupportedError`, because a use could then name either.
@@ -30,6 +31,8 @@ from .storage_blocks import _walk
 __all__ = ["DeviceReferenceUnsupportedError", "lower_device_struct_references"]
 
 _KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
+# Targets whose generators do not bind a reference to a scalar, vector or matrix themselves.
+_VALUE_TARGETS = frozenset({"wgsl", "slang"})
 _BUFFER_ATTRIBUTES = frozenset({"buffer", "binding"})
 
 
@@ -94,16 +97,18 @@ def _stages(program):
     return list(stages.values()) if hasattr(stages, "values") else list(stages)
 
 
-def _device_struct_reference(parameter, structs):
+def _device_struct_reference(parameter, structs, values):
+    """The device reference ``parameter`` declares to a plain structure or, with ``values``, to any plain value."""
     declared = getattr(parameter, "param_type", None)
     if not isinstance(declared, A.ReferenceType):
         return None
     if str(getattr(declared, "address_space", "") or "").lower() != "device":
         return None
     element = declared.referenced_type
-    if not isinstance(element, A.NamedType) or element.generic_args:
-        return None
-    if not _plain_struct(element.name, structs):
+    named = isinstance(element, A.NamedType) and not element.generic_args
+    if not (named and _plain_struct(element.name, structs)) and not (
+        values and _plain_type(element, structs, set())
+    ):
         return None
     attributes = {
         str(getattr(attribute, "name", attribute)).lower()
@@ -135,7 +140,7 @@ def _element_uses(body, name):
 
 
 def lower_device_struct_references(program, target) -> int:
-    """Bind ``device T&`` structure arguments of stage entries as structured buffers; returns how many."""
+    """Bind ``device T&`` arguments of stage entries as structured buffers; returns how many."""
     target = str(target or "").lower()
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
         return 0
@@ -148,7 +153,9 @@ def lower_device_struct_references(program, target) -> int:
         for parameter in entry.parameters or []:
             if structs is None:
                 structs = _structs(program)
-            reference = _device_struct_reference(parameter, structs)
+            reference = _device_struct_reference(
+                parameter, structs, target in _VALUE_TARGETS
+            )
             if reference is None:
                 continue
             locals_ = {
