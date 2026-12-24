@@ -30,7 +30,7 @@ _METADATA = re.compile(r"^// CrossGL resource metadata: (.*)$", re.MULTILINE)
 _STRUCT = re.compile(r"\bstruct\s+(\w+)\s*\{([^{}]*)\}\s*;")
 _KERNEL = r"__global__\s+void\s+(?:__\w+__\s*\([^()]*\)\s*)*{}\s*\("
 _DECLARATION = re.compile(
-    r"^(?P<type>[\w\s:]+?)\s*(?P<pointer>[*&]?)\s*(?P<name>\w+)\s*(?P<dims>(?:\[\s*\w*\s*\]\s*)*)$"
+    r"^(?P<type>[\w\s:]+?)\s*(?P<pointer>[*&]?)\s*(?P<name>\w+)\s*(?P<dims>(?:\[[^\[\]]*\]\s*)*)$"
 )
 _QUALIFIERS = re.compile(
     r"\b(?:const|volatile|struct|__restrict__|__device__|__constant__|extern)\b"
@@ -137,8 +137,8 @@ def _member(declaration: str) -> Member:
     if found is None:
         raise InterfaceError(f"The declaration '{text}' cannot be read.")
     dims = []
-    for dimension in re.findall(r"\[\s*(\w*)\s*\]", found["dims"]):
-        if not dimension.isdigit():
+    for dimension in re.findall(r"\[([^\[\]]*)\]", found["dims"]):
+        if not dimension.strip().isdigit():
             raise InterfaceError(f"The array size of '{text}' is no number.")
         dims.append(int(dimension))
     return Member(
