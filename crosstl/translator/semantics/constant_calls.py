@@ -268,7 +268,29 @@ def _compare(operator, left, right):
     return _Value(BOOL, _COMPARISONS[operator](a, b))
 
 
+def _apply_narrow(operator, left, right):
+    """``left operator right`` with an 8- or 16-bit operand, which C promotes to ``int`` and HLSL does not.
+
+    The two agree on every result that the operands' own types hold. Any other result is unresolved.
+    """
+    narrow = [value.type for value in (left, right) if _is_narrow(value.type)]
+    wide = (
+        _convert(value, INT32) if _is_narrow(value.type) else value
+        for value in (left, right)
+    )
+    result = _apply(operator, *wide)
+    if result.type.kind == "b" or len(narrow) == 1:
+        return result
+    for hub in narrow:
+        low, high = _bounds(hub)
+        if not low <= result.value <= high:
+            raise _Unresolved(f"the result does not fit {hub}")
+    return _Value(narrow[0], result.value) if narrow[0] == narrow[1] else result
+
+
 def _apply(operator, left, right):
+    if _is_narrow(left.type) or _is_narrow(right.type):
+        return _apply_narrow(operator, left, right)
     if operator in _COMPARISONS:
         return _compare(operator, left, right)
     if operator in ("<<", ">>"):
@@ -582,7 +604,11 @@ class _Evaluator:
             if node.name in ("true", "false"):
                 return BOOL
             slot = self.frame.find(node.name) if self.frame is not None else None
-            return slot[0] if slot is not None else self._constant(node.name).type
+            if slot is None:
+                return self._constant(node.name).type
+            if slot[0] is None:
+                raise _Unresolved(f"{node.name} is not a compile-time value")
+            return slot[0]
         if isinstance(node, A.BinaryOpNode):
             operator = str(node.operator)
             if operator in _COMPARISONS or operator in ("&&", "||"):
@@ -856,9 +882,14 @@ def _literal_node(value):
 
 def _fold(owner, field, key, evaluator):
     node = get_child(owner, field, key)
-    if isinstance(node, A.FunctionCallNode) and evaluator.is_user_call(node):
+    if isinstance(node, A.FunctionCallNode) and (
+        evaluator.is_user_call(node) or call_name(node) in _BUILTIN_ARITIES
+    ):
         try:
-            replacement = _literal_node(evaluator.fold(node))
+            value = evaluator.fold(node)
+            if value.type.kind == "f" and not evaluator.is_user_call(node):
+                raise _Unresolved("a target evaluates its built-in functions itself")
+            replacement = _literal_node(value)
         except _Unresolved:
             replacement = None
         if replacement is not None:
@@ -881,17 +912,33 @@ def _fold_declarations(declarations, evaluator):
     return folded
 
 
-def fold_constant_calls(program, target=None) -> int:
-    """Replace calls of program functions in compile-time initializers by their values; returns how many."""
-    del target  # Every target receives the values: the calls are valid in none of their constant contexts.
-    if not isinstance(program, A.ShaderNode):
-        return 0
+def program_evaluators(program):
+    """``(scope, evaluator)`` for the program and each of its stages, for expressions of that scope's functions."""
     aliases = ProgramTypeAliases(program)
     shader_scope = (
         _constant_table(program.global_variables, program.constants),
         _function_table(program.functions),
     )
-    evaluator = _Evaluator(aliases, shader_scope)
+    yield program, _Evaluator(aliases, shader_scope)
+    for stage in program_stages(program):
+        stage_scope = (
+            _constant_table(getattr(stage, "local_variables", None), ()),
+            _function_table(getattr(stage, "local_functions", None)),
+        )
+        yield stage, _Evaluator(aliases, shader_scope, stage_scope)
+
+
+def fold_constant_calls(program, target=None) -> int:
+    """Replace calls in compile-time initializers by their values; returns how many.
+
+    These are the calls of program functions, and of ``min``, ``max``, ``clamp`` and ``abs`` with an integer result,
+    which not every target evaluates where a constant is needed, such as an array size.
+    """
+    del target  # Every target receives the values: the calls are valid in none of their constant contexts.
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    evaluators = program_evaluators(program)
+    _program, evaluator = next(evaluators)
     folded = _fold_declarations(program.global_variables, evaluator)
     folded += _fold_declarations(program.constants, evaluator)
     for assertion in program.static_assertions or []:
@@ -900,11 +947,6 @@ def fold_constant_calls(program, target=None) -> int:
             and assertion.condition is not None
         ):
             folded += _fold(assertion, "condition", None, evaluator)
-    for stage in program_stages(program):
-        stage_scope = (
-            _constant_table(getattr(stage, "local_variables", None), ()),
-            _function_table(getattr(stage, "local_functions", None)),
-        )
-        evaluator = _Evaluator(aliases, shader_scope, stage_scope)
+    for stage, evaluator in evaluators:
         folded += _fold_declarations(getattr(stage, "local_variables", None), evaluator)
     return folded

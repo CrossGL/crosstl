@@ -29,6 +29,7 @@ from ..ast import (
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.hub_types import type_from_name as hub_type_from_name
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
@@ -101,6 +102,8 @@ from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
 from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
+from .slang_block_registers import SlangBlockRegisters
+from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
 from .slang_builtin_input_members import lower_slang_builtin_input_members
 from .slang_byte_address_words import SlangThreeComponentAccess
@@ -108,7 +111,10 @@ from .slang_call_expressions import SlangCallExpressionMixin
 from .slang_compute_derivative_groups import validate_slang_compute_derivative_group
 from .slang_conservative_depth import slang_conservative_depth_semantic
 from .slang_control_flow import SlangControlFlowMixin
-from .slang_cull_distance import slang_cull_distance_member_type
+from .slang_cull_distance import (
+    slang_cull_distance_member_type,
+    slang_distance_vector_member,
+)
 from .slang_declaration_modifiers import (
     is_slang_declaration_metadata_attribute,
     slang_member_modifier_prefix,
@@ -138,6 +144,7 @@ from .slang_mesh_outputs import SlangMeshOutputsMixin
 from .slang_numeric_types import slang_unrepresentable_type_reason
 from .slang_pointer_declarations import refuse_slang_pointer_declarations
 from .slang_precise_functions import SlangPreciseFunctionMixin
+from .slang_private_globals import slang_private_global, written_global_names
 from .slang_program_symbols import SlangProgramSymbolsMixin
 from .slang_push_constant_structs import (
     slang_member_offset_prefix,
@@ -154,6 +161,7 @@ from .slang_resource_calls import SlangResourceCallsMixin
 from .slang_resource_memory import (
     helper_resource_argument_names,
 )
+from .slang_scalar_buffers import slang_scalar_buffer_type
 from .slang_semantics import SlangSemanticsMixin
 from .slang_shader_records import slang_shader_record_declaration
 from .slang_stage_attributes import SlangStageAttributesMixin
@@ -226,6 +234,7 @@ class SlangCodeGen(
     """Emit Slang shader source from the shared CrossGL AST."""
 
     LOWERING_REFUSAL_TYPE = SlangLoweringRefused
+    has_half_matrices = True
 
     BINARY_PRECEDENCE = {
         "||": 1,
@@ -369,6 +378,7 @@ class SlangCodeGen(
         self.required_glsl_buffer_aggregate_load_helpers = {}
         self.required_byteaddress_atomic_helpers = set()
         self.slang_array_values = HlslArrayValueArguments(self)
+        self.slang_block_registers = SlangBlockRegisters(self, None)
         self.slang_storage_array_elements = HlslStorageArrayElements(self)
         self.slang_three_component_access = SlangThreeComponentAccess()
         self.slang_byteaddress_temp_variable_index = 0
@@ -476,6 +486,7 @@ class SlangCodeGen(
             "nonuniformEXT": "NonUniformResourceIndex",
             # HLSL 6.9's MaybeReorderThread is Slang's ReorderThread; Slang declares the HLSL name for HLSL only.
             "MaybeReorderThread": "ReorderThread",
+            "dx::MaybeReorderThread": "ReorderThread",
         }
 
     def indent(self):
@@ -500,7 +511,7 @@ class SlangCodeGen(
         ast = lower_metal_fragment_interlocks(ast)
         ast = lower_slang_builtin_input_members(ast)
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
-        ast = canonicalize_separate_textures(ast)
+        ast = canonicalize_separate_textures(ast, plain_for_reads=True)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)
         try:
@@ -569,6 +580,8 @@ class SlangCodeGen(
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
             self.slang_declared_builtin_names = declared_builtin_names(ast)
+            self.slang_written_global_names = written_global_names(ast)
+            bind_uniform_structures(ast)
             self.slang_program_has_fragment_stage = "fragment" in program_stage_names(
                 ast
             )
@@ -714,6 +727,7 @@ class SlangCodeGen(
             self.required_glsl_buffer_aggregate_load_helpers = {}
             self.required_byteaddress_atomic_helpers = set()
             self.slang_array_values = HlslArrayValueArguments(self)
+            self.slang_block_registers = SlangBlockRegisters(self, ast)
             self.slang_storage_array_elements = HlslStorageArrayElements(self)
             self.slang_three_component_access = SlangThreeComponentAccess()
             self.slang_byteaddress_temp_variable_index = 0
@@ -1025,7 +1039,9 @@ class SlangCodeGen(
             for qualifier in getattr(node, "qualifiers", []) or []
         }
         constant = bool(qualifiers & {"const", "constant"})
-        private = bool(qualifiers & {"private", "static", "thread"})
+        private = bool(
+            qualifiers & {"private", "static", "thread"}
+        ) or slang_private_global(self, node)
         if not (constant or private) or qualifiers & {
             "uniform",
             "groupshared",
@@ -1056,7 +1072,10 @@ class SlangCodeGen(
                 direct_buffer_type, node
             ) + format_c_style_array_declaration(
                 self.slang_storage_array_elements.wrapped_resource_type(
-                    slang_rasterizer_ordered_type(self, direct_buffer_type, node)
+                    slang_scalar_buffer_type(
+                        slang_rasterizer_ordered_type(self, direct_buffer_type, node),
+                        node,
+                    )
                 ),
                 node.name,
             )
@@ -1075,7 +1094,10 @@ class SlangCodeGen(
             declaration = self.slang_resource_memory_qualifier_prefix(
                 lowered_block_type, node
             ) + format_c_style_array_declaration(
-                slang_rasterizer_ordered_type(self, lowered_block_type, node), node.name
+                slang_scalar_buffer_type(
+                    slang_rasterizer_ordered_type(self, lowered_block_type, node), node
+                ),
+                node.name,
             )
             declaration = self.apply_slang_resource_binding_decorations(
                 declaration, node, lowered_block_type, auto_assign=True
@@ -1089,7 +1111,10 @@ class SlangCodeGen(
                 return ""
             declaration = format_c_style_array_declaration(
                 self.slang_storage_array_elements.wrapped_resource_type(
-                    slang_rasterizer_ordered_type(self, storage_buffer_type, node)
+                    slang_scalar_buffer_type(
+                        slang_rasterizer_ordered_type(self, storage_buffer_type, node),
+                        node,
+                    )
                 ),
                 node.name,
             )
@@ -1196,7 +1221,7 @@ class SlangCodeGen(
             )
             semantic_str = self.semantic_suffix(semantic)
             member_type = slang_cull_distance_member_type(self, member, member_type)
-            declaration = (
+            prefix = (
                 slang_member_offset_prefix(self, node.name, member)
                 + struct_member_location_prefix(
                     self, node, member, default_member_semantics
@@ -1208,8 +1233,12 @@ class SlangCodeGen(
                     member_type,
                     f"struct member '{node.name}.{member.name}'",
                 )
-                + self.format_declaration(member_type, member.name)
             )
+            distances = slang_distance_vector_member(self, member, prefix, semantic_str)
+            if distances is not None:
+                result += distances
+                continue
+            declaration = prefix + self.format_declaration(member_type, member.name)
             result += f"{self.indent()}{declaration}{semantic_str};\n"
 
         self.indent_level -= 1
@@ -1311,6 +1340,12 @@ class SlangCodeGen(
         params, local_alias_declarations = self.slang_function_parameter_declarations(
             node, shader_type, stage_role, body_statements, effective_param_list
         )
+
+        if shader_type or stage_role:
+            local_alias_declarations = [
+                *self.slang_block_registers.loads(node),
+                *local_alias_declarations,
+            ]
 
         params_str = ", ".join(params)
         identifier_aliases = self.slang_stage_system_value_aliases(
@@ -1592,37 +1627,7 @@ class SlangCodeGen(
                 return structured_result_type
             if isinstance(func_name, str) and func_name in self.user_struct_names:
                 return func_name
-            if isinstance(func_name, str) and func_name in {
-                "float",
-                "double",
-                "int",
-                "uint",
-                "bool",
-                "vec2",
-                "vec3",
-                "vec4",
-                "ivec2",
-                "ivec3",
-                "ivec4",
-                "uvec2",
-                "uvec3",
-                "uvec4",
-                "bvec2",
-                "bvec3",
-                "bvec4",
-                "float2",
-                "float3",
-                "float4",
-                "int2",
-                "int3",
-                "int4",
-                "uint2",
-                "uint3",
-                "uint4",
-                "bool2",
-                "bool3",
-                "bool4",
-            }:
+            if isinstance(func_name, str) and hub_type_from_name(func_name) is not None:
                 return str(func_name)
             if isinstance(func_name, str) and self.matrix_value_info(func_name):
                 return str(func_name)
@@ -2003,6 +2008,18 @@ class SlangCodeGen(
             "dmat4x2": "double2x4",
             "dmat4x3": "double3x4",
             "dmat4x4": "double4x4",
+            "f16mat2": "half2x2",
+            "f16mat3": "half3x3",
+            "f16mat4": "half4x4",
+            "f16mat2x2": "half2x2",
+            "f16mat2x3": "half3x2",
+            "f16mat2x4": "half4x2",
+            "f16mat3x2": "half2x3",
+            "f16mat3x3": "half3x3",
+            "f16mat3x4": "half4x3",
+            "f16mat4x2": "half2x4",
+            "f16mat4x3": "half3x4",
+            "f16mat4x4": "half4x4",
             "float": "float",
             "int": "int",
             "uint": "uint",

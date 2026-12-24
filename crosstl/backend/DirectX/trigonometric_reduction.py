@@ -59,12 +59,14 @@ class HLSLTrigonometricReductionMixin:
 
     def trigonometric_operand(self, operand_expr, rendered):
         """Reduce a runtime ``sin``/``cos``/``tan`` operand like Direct3D GPUs."""
-        if self.trigonometric_reduction != "revolutions":
-            return rendered
-        if self.constant_initializer_depth or self.is_hlsl_constant_expression(
-            operand_expr
+        if (
+            self.trigonometric_reduction != "revolutions"
+            or self.constant_initializer_depth
+            or self.is_hlsl_constant_expression(operand_expr)
         ):
-            return rendered
+            return self.convert_intrinsic_arguments("sin", [operand_expr], [rendered])[
+                0
+            ]
         value_type, rendered = self.trigonometric_operand_type(operand_expr, rendered)
         self.revolution_reduction_types.add(value_type)
         return f"{self.REVOLUTION_REDUCTION_HELPER}_{value_type}({rendered})"

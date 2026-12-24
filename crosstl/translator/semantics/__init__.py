@@ -32,7 +32,6 @@ from .declared_identifiers import (
 from .declared_types import UndeclaredTypeError, VectorElementTypeError
 from .descriptor_arrays import DescriptorArrayUnsupportedError
 from .device_private_globals import DevicePrivateGlobalUnsupportedError
-from .device_references import DeviceReferenceUnsupportedError
 from .device_variables import DeviceVariableUnsupportedError
 from .dxr_ray_interfaces import DxrRayInterfaceUnsupportedError
 from .feedback_textures import FeedbackTextureUnsupportedError
@@ -69,12 +68,13 @@ from .passes import GROUPS
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
 from .relative_vertex_ids import RelativeVertexIdUnsupportedError
+from .returned_pointers import WrittenCallError
 from .row_major_members import RowMajorMemberError
 from .row_major_struct_members import RowMajorStructMemberUnsupportedError
 from .rule_pragmas import take_declared_families
 from .rule_table import FAMILIES, SOURCE_RULES, TARGET_ENTRIES
 from .sampler_states import FixedSamplerStateUnsupportedError
-from .scalar_brace_values import ScalarBraceInitializerError
+from .scalar_brace_values import EnumInitializerError, ScalarBraceInitializerError
 from .shader_execution_reordering import ShaderExecutionReorderingUnsupportedError
 from .shader_records import ShaderRecordBufferUnsupportedError
 from .shadow_samples import ShadowSampleUnsupportedError, legalize_shadow_samples
@@ -117,6 +117,7 @@ from .unsized_arrays import (
     StorageBufferParameterUnsupportedError,
     UnsizedArrayUnsupportedError,
 )
+from .untyped_declarations import UntypedDeclarationError
 from .vertex_input_positions import VertexInputPositionUnsupportedError
 from .void_casts import VoidCastError
 from .void_values import VoidValueError
@@ -126,6 +127,7 @@ from .workgroup_collectives import WorkgroupCollectiveError
 from .workgroup_uniform_load import WorkgroupUniformLoadError
 
 __all__ = [
+    "EnumInitializerError",
     "ConflictingConstantError",
     "ConflictingStructError",
     "AggregateEqualityOperandError",
@@ -152,7 +154,6 @@ __all__ = [
     "DebugPrintfUnsupportedError",
     "DebugPrintfValueUnsupportedError",
     "DescriptorArrayUnsupportedError",
-    "DeviceReferenceUnsupportedError",
     "DeviceVariableUnsupportedError",
     "DxrRayInterfaceUnsupportedError",
     "FAMILIES",
@@ -167,6 +168,7 @@ __all__ = [
     "WorkGraphUnsupportedError",
     "WorkgroupCollectiveError",
     "WorkgroupUniformLoadError",
+    "WrittenCallError",
     "HlslGeometryStreamUnsupportedError",
     "RowMajorStructMemberUnsupportedError",
     "HlslRayPayloadUnsupportedError",
@@ -218,6 +220,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "UntypedDeclarationError",
     "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",

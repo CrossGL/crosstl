@@ -62,6 +62,7 @@ from .enum_utils import (
 )
 from .glsl_block_layout import (
     BLOCK_LAYOUTS,
+    METAL_LAYOUT,
     crossgl_struct_layout_type,
     declared_buffer_layout,
     hlsl_packoffsets_for_block,
@@ -70,11 +71,13 @@ from .glsl_block_layout import (
 from .hlsl_buffer_layout import (
     HlslLayoutError,
     cbuffer_placement,
+    with_byte_booleans,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
     hlsl_cbuffer_register_plan,
     hlsl_members_hold_struct_placements,
+    with_byte_booleans,
 )
 from .hlsl_host_workgroup_size import hlsl_host_numthreads
 from .hlsl_push_constants import (
@@ -83,7 +86,6 @@ from .hlsl_push_constants import (
 )
 from .hlsl_refusals import DirectXBufferLayoutError
 from .host_workgroup_size_ids import is_host_sized_workgroup
-from .specialized_workgroup_size import require_fixed_workgroup_size
 from .stage_utils import (
     collect_stage_local_cbuffers,
     collect_stage_local_structs,
@@ -1022,6 +1024,10 @@ class DirectXCompileTimeGlobalMixin:
             )
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, layout, exc) from exc
+        if layout == METAL_LAYOUT:
+            with_bytes = with_byte_booleans(layout_type)
+            if with_bytes is not None:
+                return HlslRegisterBlockPlan(layout, with_bytes)
         try:
             offsets = hlsl_packoffsets_for_block(layout_type, layout)
         except HlslLayoutError:
@@ -1202,11 +1208,6 @@ class DirectXCompileTimeGlobalMixin:
         return None
 
     def generate_compute_numthreads(self, execution_config=None):
-        require_fixed_workgroup_size(
-            execution_config,
-            "HLSL",
-            "Direct3D has no specialization constants, and numthreads takes literals",
-        )
         if is_host_sized_workgroup(execution_config):
             return hlsl_host_numthreads()
         x, y, z = self.validate_hlsl_compute_workgroup_size(

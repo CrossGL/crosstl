@@ -241,7 +241,11 @@ class MetalDeclarationMixin:
             return None
         return evaluate_literal_int_expression(
             node,
-            self.visible_global_integral_constant_bindings(),
+            {
+                **self.visible_global_integral_constant_bindings(),
+                "true": 1,
+                "false": 0,
+            },
         )
 
     def effective_metal_variable_type(self, var):
@@ -772,6 +776,9 @@ class MetalDeclarationMixin:
         declaration = self.format_decl(
             member, include_semantic=True, semantic_context=semantic_context
         )
+        layout = self.metal_pointer_member_layout(member)
+        if layout is not None:
+            declaration = f"@buffer_layout({layout}) {declaration}"
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(member, "qualifiers", []) or []

@@ -16,6 +16,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..switch_clauses import record_default_position
+from .cast_names import value_names
 from .class_declarations import class_definitions_as_structs
 from .DirectxAst import (
     AssignmentNode,
@@ -394,6 +395,7 @@ class HLSLParser:
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else ("EOF", "")
+        self.declared_value_names = None
         self.synthetic_structs = []
         self.synthetic_cbuffer_names = set()
         self.synthetic_enum_count = 0
@@ -404,6 +406,8 @@ class HLSLParser:
         self.matrix_pack_orientation = None
         # ``(scope, kind, target)`` for each file- or namespace-scope ``using`` directive (see .namespaces).
         self.hlsl_using_directives = []
+        # The ``using`` directives in the body of the function being parsed.
+        self.function_using_directives = []
 
     def parse(self):
         structs = []
@@ -2247,6 +2251,7 @@ class HLSLParser:
             body = []
             is_prototype = True
         else:
+            self.function_using_directives = []
             body = self.parse_block()
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
@@ -2278,6 +2283,8 @@ class HLSLParser:
             array_sizes=return_array_sizes,
         )
         function.is_prototype = is_prototype
+        function.using_directives = self.function_using_directives
+        self.function_using_directives = []
         function.template_parameters = template_parameters
         return function
 
@@ -2805,7 +2812,12 @@ class HLSLParser:
         if self.current_token_is_keyword("USING", "using"):
             # A block-scope alias is a statement: it names a type from here to
             # the end of the block.
-            return self.parse_using_directive()
+            directives = self.hlsl_using_directives
+            self.hlsl_using_directives = self.function_using_directives
+            try:
+                return self.parse_using_directive(record=True)
+            finally:
+                self.hlsl_using_directives = directives
 
         if self.current_token[0] == "TYPEDEF":
             return self.parse_typedef()
@@ -3853,6 +3865,9 @@ class HLSLParser:
             return False
 
         next_token = self.tokens[idx + 1] if idx + 1 < len(self.tokens) else ("EOF", "")
+        signs = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
+        if next_token[0] in signs and self.names_value_at(self.current_index + 1):
+            return False
         return next_token[0] in {
             "IDENTIFIER",
             "NUMBER",
@@ -3873,6 +3888,14 @@ class HLSLParser:
             "DECREMENT",
             *TYPE_TOKENS,
         }
+
+    def names_value_at(self, idx):
+        """Whether the token at ``idx`` is the name of a variable of the program, such as ``a`` in ``(a) + b``."""
+        if self.tokens[idx][0] != "IDENTIFIER":
+            return False
+        if self.declared_value_names is None:
+            self.declared_value_names = value_names(self.tokens, TYPE_TOKENS)
+        return self.tokens[idx][1] in self.declared_value_names
 
     def skip_cast_target_type_at(self, idx):
         while idx < len(self.tokens) and self.is_qualifier_token_at(idx):

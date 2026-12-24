@@ -36,12 +36,17 @@ def test_constant_buffer_members_are_read_in_the_entry_point(
     path = tmp_path / f"program.{suffix}"
     path.write_text(text, encoding="utf-8")
     code = crosstl.translate(str(path), backend=target, format_output=False)
-    entry = code[code.index("compute_main" if target == "wgsl" else "void main()") :]
+    # WGSL output groups the assignments in a function that the entry point calls.
+    start = "fn set_global_values()" if target == "wgsl" else "void main()"
+    entry = code[code.index(start) :]
     positions = [
         entry.index(step) for step in ("pair = ", "twice = ", "seed = ", "pair.x")
     ]
     assert positions[0] < positions[1] < positions[2]
-    if target != "wgsl":
+    if target == "wgsl":
+        main = code[code.index("fn compute_main") :]
+        assert main.index("set_global_values();") < main.index("pair.x")
+    else:
         assert "vec2(scale, base.y)" not in code[: code.index("void main()")]
     language = {"opengl": "glsl"}.get(target, target)
     if validators.available(language):

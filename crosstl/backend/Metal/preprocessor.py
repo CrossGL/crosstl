@@ -19,6 +19,7 @@ from .array_element_receivers import array_element_receiver_end, array_rank_at
 from .bool_dispatch_callbacks import expand_bool_dispatch_callbacks
 from .call_result_types import CallResultScope, infer_call_result_type
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
+from .constrained_call_arguments import constrained_call_argument_types
 from .constrained_call_carriers import constrained_call_carriers
 from .constrained_call_references import constrained_call_references
 from .constrained_template_retention import (
@@ -32,6 +33,9 @@ from .defaulted_template_arguments import canonical_struct_template_arguments
 from .dependent_result_templates import dependent_result_template_names
 from .dependent_static_members import dependent_static_member_template_names
 from .directives import MetalDirectiveMixin
+from .explicit_specialization_aliases import (
+    resolve_explicit_specialization_aliases,
+)
 from .floating_point import NO_CONTRACTION_PRAGMA, contraction_requirement
 from .function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
@@ -54,6 +58,7 @@ from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
+from .parenthesized_receivers import unwrap_parenthesized_receivers
 from .pending_receiver_structs import (
     deferred_receiver_structs,
     final_member_lowering,
@@ -133,8 +138,10 @@ from .preprocessing.template_struct_arguments import MetalTemplateStructArgument
 from .preprocessing.temporary_functors import MetalTemporaryFunctorMixin
 from .preprocessing.type_inference import MetalTypeInferenceMixin
 from .preprocessing.type_traits import MetalTypeTraitMixin
+from .preprocessing.variable_type_views import MetalVariableTypeViewMixin
 from .reference_binding import member_call_result
 from .return_type_enablers import fold_concrete_enablers
+from .simd_aliases import expand_simd_type_aliases
 from .simd_group_template_overloads import (
     canonicalize_struct_template_ids,
     only_simd_group_overloads,
@@ -148,9 +155,11 @@ from .static_member_constants import (
 )
 from .struct_homonyms import distinct_struct_homonyms
 from .struct_instance_parameters import struct_instance_parameter_template_names
+from .struct_packing import mark_pragma_packed_structs
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
+from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
     prune_unreferenced_constrained_templates,
@@ -204,6 +213,7 @@ class MetalPreprocessor(
     MetalInternalTemplateCallMixin,
     MetalReferenceAliasMixin,
     MetalDeclaredTypeMixin,
+    MetalVariableTypeViewMixin,
     MetalTypeInferenceMixin,
     MetalAccessTypeInferenceMixin,
     MetalTemplateInstantiationMixin,
@@ -388,6 +398,9 @@ class MetalPreprocessor(
         code = self._strip_leading_compiler_diagnostics(code)
         processed = super().preprocess(code, file_path=file_path)
         processed = self._canonicalize_metal_library_matrix_typedefs(processed)
+        processed = expand_simd_type_aliases(self, processed)
+        processed = mark_pragma_packed_structs(self, processed)
+        processed = normalize_typedef_declarators(processed)
         processed = distinct_struct_homonyms(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
@@ -414,6 +427,7 @@ class MetalPreprocessor(
         # undecided one is left for the translator's check (translator/semantics/static_assertions.py).
         processed = self._evaluate_static_assertions(processed, keep_unresolved=True)
         processed = self._materialize_project_template_instantiations(processed)
+        processed = resolve_explicit_specialization_aliases(self, processed)
         # Concrete helper bodies must exist while their receiver's methods are
         # still present; lowering the struct first loses those later call sites.
         processed = self._materialize_explicit_template_function_calls(
@@ -429,6 +443,7 @@ class MetalPreprocessor(
         # function templates; equivalent parenthesized arguments share the
         # original concrete specialization through normalized keys.  A layer
         # struct that still declares members is lowered by a retry.
+        processed = unwrap_parenthesized_receivers(processed)
         processed = lower_members_with_late_specializations(
             self,
             processed,
@@ -748,27 +763,20 @@ class MetalPreprocessor(
                     code, template_spans, structs, template_structs
                 )
                 context_end = len(code)
-            buffer_view = self._lazy_flattened_types_at(
-                context.buffer_element_types, call.argument_open
-            )
-            local_view = self._lazy_flattened_types_at(
-                context.local_variable_types, call.argument_open
+            buffer_view, local_view = self._lazy_variable_type_views_at(
+                code,
+                context.buffer_element_types,
+                context.local_variable_types,
+                call.argument_open,
             )
             field_types = self._lazy_struct_field_types_at(
                 context.receiver_variable_types,
                 context.structs_by_name,
                 call.argument_open,
             )
-            argument_types = [
-                self._infer_argument_type(
-                    argument,
-                    buffer_view,
-                    local_view,
-                    field_types,
-                    context.structs_by_name,
-                )
-                for argument in call.arguments
-            ]
+            argument_types = constrained_call_argument_types(
+                self, call, (buffer_view, local_view, field_types), context
+            )
             if any(argument_type is None for argument_type in argument_types):
                 if call.name in carrier_names:
                     # The generic path instantiates it; templates it needs stay.
@@ -851,6 +859,13 @@ class MetalPreprocessor(
             if not argument_count_candidates:
                 continue
 
+            # An alias of the calling body means nothing in the specialization.
+            explicit_template_arguments = [
+                self._resolve_type_aliases_at(
+                    argument, context.source_type_aliases, call.argument_open
+                )
+                for argument in call.template_arguments or []
+            ]
             enabled: List[Tuple[_MetalTemplateFunction, Dict[str, str]]] = []
             saw_unrecognized_constraint = False
             for template, parameters in argument_count_candidates:
@@ -858,7 +873,7 @@ class MetalPreprocessor(
                 bindings = self._bind_template_method_parameters(
                     method,
                     list(argument_types),
-                    explicit_template_arguments=list(call.template_arguments or []),
+                    explicit_template_arguments=explicit_template_arguments,
                     structs_by_name=context.structs_by_name,
                     argument_type_aliases=context.source_type_aliases,
                     argument_type_position=call.argument_open,
@@ -1093,7 +1108,9 @@ class MetalPreprocessor(
                     if set(IDENTIFIER_RE.findall(declared_type))
                     & set(template.template_parameters)
                 }
-                for nested in self._find_static_constexpr_calls(code, set(by_name)):
+                for nested in self._find_static_constexpr_calls(
+                    code, set(by_name), materialization_start
+                ):
                     if nested.span[0] <= materialization_start + body_start:
                         continue
                     if self._function_reference_is_member_call(
@@ -2819,7 +2836,7 @@ class MetalPreprocessor(
                 (
                     name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is None and not binding.type_alias
+                    if binding.unresolved
                 ),
             )
             if unresolved_local_constants:
@@ -3119,7 +3136,7 @@ class MetalPreprocessor(
                 (
                     name
                     for name, binding in visible_local_constants.items()
-                    if binding.value is None and not binding.type_alias
+                    if binding.unresolved
                 ),
             )
             if unresolved_local_constants:
@@ -3485,7 +3502,10 @@ class MetalPreprocessor(
             written_arguments = template_arguments
             if not (matching_partials or has_unmaterializable_partial):
                 template_arguments = canonical_struct_template_arguments(
-                    self, primary_template, template_arguments
+                    self,
+                    primary_template,
+                    template_arguments,
+                    discovered_materialized_structs,
                 )
             span_start = self._scoped_identifier_start(code, i)
             instantiations.append(

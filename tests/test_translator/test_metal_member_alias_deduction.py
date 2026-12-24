@@ -23,7 +23,7 @@ from crosstl.project import (
     build_native_loader_dispatch_request,
     translate_project,
 )
-from crosstl.project.pipeline import _metal_statement_spans
+from crosstl.project.metal_declaration_scopes import statement_spans
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_software_subgroup_product import _package
@@ -163,8 +163,7 @@ def test_statement_spans_start_after_trailing_comments():
         "  // only a comment\n}"
     )
     statements = [
-        source[start:end]
-        for start, end in _metal_statement_spans(source, 1, len(source))
+        source[start:end] for start, end in statement_spans(source, 1, len(source))
     ]
     assert statements == [
         "constexpr short n = 8;",

@@ -127,11 +127,12 @@ def lower_runtime_global_initializers(program, target) -> int:
         and variable.initial_value is not None
         and _runs(variable.initial_value, names, function_names, constants, target)
     ]
-    if not moved:
+    entries = _entry_ids(program)
+    if not moved or not any(id(function) in entries for function in functions):
+        # A library keeps its initializers, since nothing in the output would run them.
         return 0
     _make_names_unique(program, functions, moved)
     order = [variable.name for variable in moved]
-    entries = _entry_ids(program)
     helpers = [function for function in functions if id(function) not in entries]
     needs = _helper_needs(helpers, set(order))
     initializer_needs = {}

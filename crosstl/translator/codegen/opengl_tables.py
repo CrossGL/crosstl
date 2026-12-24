@@ -479,6 +479,8 @@ class OpenGLTableMixin:
     # GLSL ES rejects a global or a function that spells a built-in function; desktop GLSL only a call it hides.
     GLSL_RESERVES_BUILTIN_FUNCTION_NAMES = False
     GLSL_BUILTIN_INTERFACE_BLOCK_NAMES = {"gl_PerVertex"}
+    # Its instances; a redeclared block must keep the instance's name.
+    GLSL_BUILTIN_INTERFACE_BLOCK_INSTANCES = {"gl_in", "gl_out"}
     COMPOUND_ASSIGNMENT_BINARY_OPERATORS = {
         "+=": "+",
         "-=": "-",
@@ -725,6 +727,7 @@ class OpenGLTableMixin:
         "interpolateAtSample": 2,
         "interpolateAtOffset": 2,
     }
+    glsl_derivative_group_stages = frozenset()
     GLSL_DERIVATIVE_FUNCTIONS = {
         "dFdx": 1,
         "dFdy": 1,
@@ -1308,3 +1311,23 @@ class OpenGLTableMixin:
 
     # GL_EXT_texture_shadow_lod (glsl_shadow_lod); WebGL 2 has no such extension.
     GLSL_SHADOW_LOD_EXTENSION_SUPPORTED = True
+
+    # Calls whose result has the sampled type of their first operand.
+    GLSL_SAMPLED_RESULT_FUNCTIONS = frozenset(
+        {
+            "texture",
+            "textureLod",
+            "textureGrad",
+            "textureProj",
+            "textureProjLod",
+            "textureProjGrad",
+            "textureOffset",
+            "textureLodOffset",
+            "textureGradOffset",
+            "texelFetch",
+            "texelFetchOffset",
+            "textureGather",
+            "textureGatherOffset",
+            "textureGatherOffsets",
+        }
+    )
