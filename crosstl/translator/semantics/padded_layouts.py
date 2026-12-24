@@ -18,9 +18,8 @@ as members gives an HLSL element the offsets and the stride of its source::
 stays an l-value, so reads, writes, updates, atomics and ``out`` arguments need no change, and 16-bit and 64-bit members
 keep their native loads. The rest of the program keeps using the source's own structure:
 
-* an element whose members already have the right offsets, and only the wrong stride, is held whole in
-  ``struct Particle_stride32 { Particle value; uint padding0[2]; }``, and ``particles[i]`` becomes
-  ``particles[i].value``. The same holds for a buffer of three-component vectors and for the elements of an array;
+* a three-component vector as the element of a buffer or an array is held in
+  ``struct vec3_stride16 { float3 value; uint padding0; }``, and ``points[i]`` becomes ``points[i].value``;
 * a padded structure read as a value goes through a generated function that copies its members;
 * a store of a whole structure becomes one store per member, which leaves the padding as it was.
 
@@ -170,7 +169,7 @@ class _Structures:
         source, native = _layout(shape, self.source), _layout(shape, "hlsl")
         if self.holds_narrow(shape):
             raise _Inexpressible
-        if source[2] == native[2]:
+        if source[2] == native[2] and self.same_end(shape):
             return _Storage(shape, type_node)
         if shape.form == "array":
             element = self.repeated(shape.element, type_node.element_type)
@@ -184,6 +183,19 @@ class _Structures:
         if shape.name not in self.cache:
             self.cache[shape.name] = self.structure(shape)
         return self.cache[shape.name]
+
+    def same_end(self, shape):
+        """Whether a structure or an array ends where the source ends it, even if no value follows there.
+
+        DXC ends both on their std430 alignment when it compiles for Vulkan without ``-fvk-use-dx-layout``. With its
+        padding declared inside, a value has one size under both rules.
+        """
+        if shape.form == "array":
+            shape = shape.element
+        elif shape.form != "struct":
+            return True
+        source, native = _layout(shape, self.source), _layout(shape, "hlsl")
+        return _round(*source[:2]) == _round(*native[:2])
 
     @staticmethod
     def holds_narrow(shape):

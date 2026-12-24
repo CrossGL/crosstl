@@ -253,12 +253,13 @@ def pair(low, high):
     return struct.unpack("<I", struct.pack("<ee", low, high))[0]
 
 
-def test_padded_buffers_read_and_write_the_metal_bytes(tmp_path):
+@pytest.mark.parametrize("dx_layout", [False, True])
+def test_padded_buffers_read_and_write_the_metal_bytes(tmp_path, dx_layout):
     code = translate(tmp_path, PROGRAM)
     assert "StructuredBuffer<uint>" not in code
     if not (validators.available("hlsl") and validators.command("spirv-as")):
         pytest.skip("no compiler for hlsl is installed")
-    assembly = execution.as_spirv("hlsl", code)
+    assembly = execution.as_spirv("hlsl", code, dx_layout=dx_layout)
     assert assembly, code
     (tmp_path / "program.spvasm").write_text(assembly, encoding="utf-8")
     binary = tmp_path / "program.spv"
@@ -322,18 +323,45 @@ def test_padded_buffers_read_and_write_the_metal_bytes(tmp_path):
     assert stored_halves[1] >> 16 == halves[1] >> 16
 
 
-def test_an_element_with_the_right_offsets_is_held_whole(tmp_path):
+def test_an_element_with_the_right_offsets_ends_on_its_stride(tmp_path):
     code = translate(
         tmp_path,
         "struct Pair { float2 a; float b; };\n"
         "kernel void k(device Pair* p [[buffer(0)]], uint i [[thread_position_in_grid]]) { p[i] = p[i + 1]; }",
     )
     assert (
-        "struct Pair_stride16 { Pair value; uint padding0; }; RWStructuredBuffer<Pair_stride16> p"
+        "struct Pair_layout { float2 a; float b; uint padding0; }; RWStructuredBuffer<Pair_layout> p"
         in flat(code)
     )
-    assert "p[i].value = p[(i + 1)].value;" in code
     accepted(code)
+
+
+@pytest.mark.parametrize("rules", ["metal", "std430"])
+def test_direct3d_and_vulkan_rules_give_the_padded_elements_one_layout(tmp_path, rules):
+    if not (validators.available("hlsl") and validators.command("spirv-as")):
+        pytest.skip("no compiler for hlsl is installed")
+    rng = random.Random(11)
+    for _case in range(25):
+        text, element = structures(rng)
+        code = translate(
+            tmp_path,
+            f"shader P {{ {text} @buffer_layout({rules}) RWStructuredBuffer<{element}> items; "
+            "compute { @numthreads(1, 1, 1) void main() { items[0] = items[1]; } } }",
+            "cgl",
+        )
+        layouts = []
+        for dx_layout in (False, True):
+            assembly = execution.as_spirv("hlsl", code, dx_layout=dx_layout)
+            assert assembly, code
+            layouts.append(
+                sorted(
+                    re.findall(
+                        r"OpMemberDecorate %\w+ \d+ Offset \d+|OpDecorate %\w+ ArrayStride \d+",
+                        assembly,
+                    )
+                )
+            )
+        assert layouts[0] == layouts[1], code
 
 
 def test_indices_and_values_are_evaluated_once_and_in_order(tmp_path):
