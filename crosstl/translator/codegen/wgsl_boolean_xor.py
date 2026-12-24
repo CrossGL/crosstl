@@ -19,6 +19,7 @@ __all__ = [
     "wgsl_boolean_xor",
     "wgsl_boolean_xor_assignment",
     "wgsl_boolean_xor_assignment_statement",
+    "wgsl_condition_type",
 ]
 
 
@@ -36,7 +37,6 @@ def _is_boolean_type(codegen, vtype):
 
 
 def _is_boolean(codegen, expr):
-    # Comparisons and logical operators yield bool; the generator types only arithmetic.
     if isinstance(expr, BinaryOpNode):
         if expr.operator in _BOOLEAN_RESULT_OPERATORS:
             return True
@@ -45,6 +45,17 @@ def _is_boolean(codegen, expr):
     if isinstance(expr, UnaryOpNode) and expr.operator == "!":
         return True
     return _is_boolean_type(codegen, codegen.expression_type(expr))
+
+
+def wgsl_condition_type(codegen, expr):
+    """The type of a comparison, ``&&`` or ``||``: ``bool``, or ``vecN<bool>`` where an operand is a vector."""
+    if expr.operator not in _BOOLEAN_RESULT_OPERATORS:
+        return None
+    for operand in (expr.left, expr.right):
+        shape = codegen.vector_shape(codegen.expression_type(operand))
+        if shape is not None:
+            return f"vec{shape[1]}<bool>"
+    return "bool"
 
 
 def _boolean_operands(codegen, left, right):

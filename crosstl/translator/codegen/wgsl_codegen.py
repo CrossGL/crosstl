@@ -54,7 +54,7 @@ from .wgsl_array_constructors import (
     wgsl_array_element,
 )
 from .wgsl_bindings import WGSLBindingMixin
-from .wgsl_boolean_xor import wgsl_boolean_xor
+from .wgsl_boolean_xor import wgsl_boolean_xor, wgsl_condition_type
 from .wgsl_buffer_atomics import ATOMIC_NAMES, WGSLBufferAtomicsMixin
 from .wgsl_buffer_dereferences import buffer_dereference_access
 from .wgsl_buffer_parameters import specialize_buffer_parameters
@@ -2183,7 +2183,7 @@ class WGSLCodeGen(
             # depend on the value's type apply as they do for & (#3720).
             return self.expression_type(expr.left)
         if expr.operator not in {"+", "-", "*", "/", "%"}:
-            return None
+            return wgsl_condition_type(self, expr)
         left_type = self.expression_type(expr.left)
         right_type = self.expression_type(expr.right)
         left_vector = self.vector_shape(left_type)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ..annotate import Annotator
 from ..bit_functions import legalize_bit_functions
+from ..bool_storage import legalize_bool_storage
 from ..half import legalize_half_floats
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
@@ -39,3 +40,4 @@ def run(program, report, entry_point=None) -> None:
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    legalize_bool_storage(program, report.source, report.target)
