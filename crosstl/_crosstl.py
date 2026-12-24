@@ -43,6 +43,7 @@ from .translator.semantics.narrow_storage import (
     request_narrow_buffer_layout,
 )
 from .translator.semantics.rule_pragmas import rule_pragma
+from .translator.semantics.subgroup_matrices import keep_native_matrices
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     BINARY_SPIRV_UNSUPPORTED_MESSAGE,
@@ -422,6 +423,7 @@ def _target_program(
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
     request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
+    keep_native_matrices(program, requested_backend)
     apply_rule_carrying(
         program, source_spec.name, normalized_backend, entry_points or entry_point
     )

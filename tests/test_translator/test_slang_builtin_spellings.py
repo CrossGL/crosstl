@@ -14,7 +14,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 
 
 def translate(tmp_path, source, backend="slang", suffix=".cgl"):
@@ -230,9 +229,8 @@ def test_a_cbuffer_whose_offsets_agree_needs_no_packoffset(tmp_path):
     assert "packoffset" not in code
 
 
-def test_an_hlsl_member_inside_std140_padding_is_refused(tmp_path):
+def test_an_hlsl_member_inside_std140_padding_is_read_from_registers(tmp_path):
     # HLSL puts b at byte 20, inside the std140 extent of a[2] (32 bytes), which packoffset cannot express.
     source = CBUFFER.format(members="float a[2]; float b;", value="a[1] + b")
-    with pytest.raises(SlangLoweringRefused) as caught:
-        translate(tmp_path, source)
-    assert "member 'b' sits at byte 20 under HLSL packing" in str(caught.value)
+    code = translate(tmp_path, source)
+    assert re.search(r"\bb = asfloat\(\w+\[1\]\.y\);", code)

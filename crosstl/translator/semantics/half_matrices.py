@@ -113,7 +113,14 @@ def column_of(base, scope):
     """The half column type of ``base[i]`` when ``base`` is a half matrix (carried or declared), or ``None``."""
     shape = base.annotations.get(MATRIX_MARK) if isinstance(base, A.ASTNode) else None
     if shape is None and isinstance(
-        base, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)
+        base,
+        (
+            A.IdentifierNode,
+            A.ArrayAccessNode,
+            A.MemberAccessNode,
+            A.PointerAccessNode,
+            A.UnaryOpNode,
+        ),
     ):
         shape = matrix_shape(scope.node_type(base))
     return HALF.with_lanes(shape[1]) if shape is not None else None
@@ -151,22 +158,16 @@ class MatrixRules:
         carried = expr.annotations.get(MATRIX_MARK)
         if carried is not None:
             return carried
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return matrix_shape(self.scope.node_type(expr))
-        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
-            pointer = self.scope.node_type(expr.operand)
-            return matrix_shape(getattr(pointer, "pointee_type", None))
         if isinstance(expr, A.FunctionCallNode):
             callee = self.functions.get(call_name(expr))
             if callee and len(callee) == 1:
                 return matrix_shape(callee[0].return_type)
-        return None
+            return None
+        return matrix_shape(self.scope.node_type(expr))
 
     def float_matrix_kind(self, expr):
-        """``(name, shape)`` of a named ``float`` or ``double`` matrix expression, or ``None``."""
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return float_matrix(self.scope.node_type(expr))
-        return None
+        """``(name, shape)`` of a ``float`` or ``double`` matrix in a variable or in memory, or ``None``."""
+        return float_matrix(self.scope.node_type(expr))
 
     def rewrite_matrix_binary(self, node, left, right):
         """``left`` and ``right`` are the operand kinds of ``node``, one of them a half matrix."""

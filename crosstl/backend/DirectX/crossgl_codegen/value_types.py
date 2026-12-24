@@ -335,6 +335,12 @@ class ValueTypeMixin:
                 current = current.left
             result = self.expression_value_raw_type(current)
             for node in reversed(nodes):
+                overloaded = self.struct_operator_method(
+                    self.binary_operator_text(node.op), node.left, [node.right]
+                )
+                if overloaded is not None:
+                    result = overloaded.definition.return_type
+                    continue
                 result = self.integer_expression_raw_type(
                     result,
                     self.expression_value_raw_type(node.right),
@@ -360,6 +366,9 @@ class ValueTypeMixin:
             member_type = self.member_access_raw_type(object_type, expr.member)
             return member_type if member_type is not None else object_type
         if isinstance(expr, ArrayAccessNode):
+            overloaded = self.struct_operator_method("[]", expr.array, [expr.index])
+            if overloaded is not None:
+                return overloaded.definition.return_type
             array_type = self.expression_value_raw_type(expr.array)
             depth = 1
             base = expr.array

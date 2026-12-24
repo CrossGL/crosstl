@@ -27,7 +27,9 @@ from .glsl_target_builtins import (
     WEBGL_UNAVAILABLE_BUILTINS,
     WEBGL_UNAVAILABLE_FUNCTION_PATTERNS,
 )
+from .glsl_unused_resources import without_unused_resources
 from .index_range_contracts import WEBGL_INDEX_PROFILE, check_index_ranges
+from .sampler_pairs import combined_texture_type
 from .stage_refusals import StageUnsupportedError
 from .stage_utils import (
     STAGE_QUALIFIER_NAMES,
@@ -733,7 +735,12 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         target_stage = requested_stage_name(target_stage)
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_webgl_stage_support(ast, target_stage)
+        if target_stage is not None:
+            ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)
         supported_ast = self.webgl_supported_stage_ast(ast, target_stage)
+        supported_ast = without_unused_resources(
+            supported_ast, self.is_unsupported_webgl_resource
+        )
         self.webgl_subgroup_barrier_helpers = (
             self.collect_webgl_subgroup_barrier_helpers(supported_ast)
         )
@@ -826,6 +833,13 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
                 return builtin_names[name]
         return None
 
+    def is_unsupported_webgl_resource(self, node):
+        try:
+            self.validate_webgl_node_resource_support(node)
+        except WebGLLoweringRefused:
+            return True
+        return False
+
     def validate_webgl_node_resource_support(self, node):
         if isinstance(node, FunctionCallNode):
             self.validate_webgl_function_call_support(self.function_call_name(node))
@@ -855,6 +869,11 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
             )
         sampled_type = self.sampled_image_type(node_type)
         sampled_base_type = self.map_type(self.resource_base_type(sampled_type))
+        if sampled_base_type not in self.UNSUPPORTED_SAMPLED_RESOURCE_TYPES:
+            # A separate texture (HLSL TextureCubeArray) is written as its combined type.
+            sampled_base_type = combined_texture_type(
+                self.map_type(self.resource_base_type(node_type))
+            )
         if sampled_base_type in self.UNSUPPORTED_SAMPLED_RESOURCE_TYPES:
             raise webgl_refusal(
                 "WebGL target does not support sampled resource "

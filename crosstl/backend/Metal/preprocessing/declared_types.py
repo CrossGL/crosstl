@@ -16,7 +16,7 @@ from ..array_element_receivers import (
 )
 from ..auto_placeholders import deduced_auto_type
 from ..declarator_lists import plain_declarators_after
-from ..text_scanners import find_named_type_declarations
+from ..text_scanners import declares_function, find_named_type_declarations
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
@@ -822,6 +822,8 @@ class MetalDeclaredTypeMixin:
                 preceding -= 1
             if preceding >= 0 and code[preceding] in ".>":
                 continue
+            if declares_function(code, match.end("name")):
+                continue
             indirection = match.group("indirection") or ""
             if indirection and not include_indirect:
                 continue
@@ -843,7 +845,7 @@ class MetalDeclaredTypeMixin:
             resolved = self._resolve_struct_type_alias_at(
                 type_aliases, alias, match.start()
             )
-            if resolved is None:
+            if resolved is None or declares_function(code, match.end("name")):
                 continue
             indirection = match.group("indirection") or ""
             declarations.setdefault(match.group("name"), []).append(
