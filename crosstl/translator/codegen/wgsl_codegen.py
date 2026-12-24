@@ -696,6 +696,12 @@ class WGSLCodeGen(
         "memorybarrierimage",
         "allmemorybarrier",
         "memorybarrier",
+        "subgroupbarrier",
+        "subgroupexecutionbarrier",
+        "subgroupmemorybarrier",
+        "subgroupmemorybarrierbuffer",
+        "subgroupmemorybarrierimage",
+        "subgroupmemorybarriershared",
     }
     # WGSL has no memory-only barrier: workgroupBarrier, storageBarrier and
     # textureBarrier each also synchronize execution across the workgroup and,
@@ -705,6 +711,9 @@ class WGSLCodeGen(
     # than the source asks for but never weaker. groupMemoryBarrier orders
     # buffer, image and shared memory (GLSL 4.60 section 8.16), and
     # deviceMemoryBarrier orders buffers and textures (HLSL DeviceMemoryBarrier).
+    # WGSL has no barrier of a subgroup either. Its barriers wait for the whole
+    # workgroup, and a WGSL compiler refuses one that not every invocation
+    # reaches, so a subgroup that waits alone is refused there, not deadlocked.
     WGSL_MEMORY_BARRIER_LOWERING = {
         "groupmemorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
         "memorybarriershared": ("workgroupBarrier",),
@@ -713,6 +722,16 @@ class WGSLCodeGen(
         "memorybarrierimage": ("textureBarrier",),
         "allmemorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
         "memorybarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
+        "subgroupbarrier": ("storageBarrier", "textureBarrier", "workgroupBarrier"),
+        "subgroupexecutionbarrier": ("workgroupBarrier",),
+        "subgroupmemorybarrier": (
+            "storageBarrier",
+            "textureBarrier",
+            "workgroupBarrier",
+        ),
+        "subgroupmemorybarriershared": ("workgroupBarrier",),
+        "subgroupmemorybarrierbuffer": ("storageBarrier",),
+        "subgroupmemorybarrierimage": ("textureBarrier",),
     }
     WGSL_ACCESS_MODE_IDENTIFIERS = frozenset({"read", "write", "read_write"})
     _used_access_mode_identifiers = frozenset()

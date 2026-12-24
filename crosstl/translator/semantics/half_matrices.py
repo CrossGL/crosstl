@@ -163,10 +163,11 @@ class MatrixRules:
         return None
 
     def float_matrix_kind(self, expr):
-        """``(name, shape)`` of a named ``float`` or ``double`` matrix expression, or ``None``."""
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return float_matrix(self.scope.node_type(expr))
-        return None
+        """``(name, shape)`` of a ``float`` or ``double`` matrix from a variable, memory or a function, or ``None``."""
+        if isinstance(expr, A.FunctionCallNode):
+            callee = self.functions.get(call_name(expr)) or ()
+            return float_matrix(callee[0].return_type) if len(callee) == 1 else None
+        return float_matrix(self.scope.node_type(expr))
 
     def rewrite_matrix_binary(self, node, left, right):
         """``left`` and ``right`` are the operand kinds of ``node``, one of them a half matrix."""

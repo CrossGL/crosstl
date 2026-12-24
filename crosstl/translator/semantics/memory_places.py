@@ -520,5 +520,10 @@ class FunctionMemory:
                 else:
                     self.stepped.add(name)
         elif isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS:
-            if isinstance(node.operand, A.IdentifierNode):
-                self.stepped.add(node.operand.name)
+            operand = node.operand
+            if isinstance(operand, A.ArrayAccessNode):
+                operand = operand.array_expr
+                if getattr(operand, "name", None) not in self.arrays:
+                    return
+            if isinstance(operand, A.IdentifierNode):
+                self.stepped.add(operand.name)

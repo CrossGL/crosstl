@@ -25,6 +25,7 @@ from .rewrite import SKIPPED_FIELDS, is_pure
 
 __all__ = ["InstanceWriter", "_PointerFormError"]
 
+_STEPS = {"++": "+=", "--": "-="}
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
 # Built-in functions whose pointer arguments C kernels pass on, and CrossGL writes as the variables they change.
 _WRITING_BUILTINS = frozenset({"modf", "frexp", "sincos", "fract", "remquo"})
@@ -277,6 +278,15 @@ class InstanceWriter(ViewWriter):
         assignment = node
         if isinstance(node, A.ExpressionStatementNode):
             assignment = node.expression
+        if isinstance(assignment, A.UnaryOpNode) and assignment.operator in _STEPS:
+            # ``p[i]++;`` moves an element, whose index has no name of its own to increment.
+            if not isinstance(assignment.operand, A.ArrayAccessNode):
+                return None
+            assignment = A.AssignmentNode(
+                assignment.operand,
+                A.LiteralNode(1, _int_type()),
+                _STEPS[assignment.operator],
+            )
         if not isinstance(assignment, A.AssignmentNode):
             return None
         target = assignment.target
@@ -289,7 +299,7 @@ class InstanceWriter(ViewWriter):
         ):
             return None
         written = self._assignments(assignment)
-        if assignment is node:
+        if not isinstance(node, A.ExpressionStatementNode):
             return written
         return [A.ExpressionStatementNode(statement) for statement in written]
 
@@ -340,16 +350,23 @@ class InstanceWriter(ViewWriter):
     def _element_assignments(self, node):
         """The assignments that point the element ``node.target`` of an array of pointers elsewhere."""
         target = self.lowering.pointer(self.instance, node.target)
-        if node.operator != "=" or not is_pure(node.target.index_expr):
+        if not is_pure(node.target.index_expr):
+            raise _PointerFormError(node.target.array_expr.name)
+        if node.operator in ("+=", "-="):
+            index = self._term(target.indices[-1][0][1])
+            step = self.integer((("+", node.value),))
+            return [A.AssignmentNode(index, step, node.operator)]
+        if node.operator != "=":
             raise _PointerFormError(node.target.array_expr.name)
         value = self._pointed(node.target.array_expr.name, node.value)
-        written = [
-            A.AssignmentNode(self._term(element), self.integer(terms))
-            for ((_, element),), terms in zip(target.indices, value)
-            if element.slot in self.slot_names
-        ]
-        if len(written) > 1 and any(slots_in(terms) for terms in value):
-            raise _PointerFormError(node.target.array_expr.name)
+        written, changed = [], set()
+        for ((_, element),), terms in zip(target.indices, value):
+            if element.slot not in self.slot_names:
+                continue
+            if changed & slots_in(terms):
+                raise _PointerFormError(node.target.array_expr.name)
+            changed.add(element.slot)
+            written.append(A.AssignmentNode(self._term(element), self.integer(terms)))
         return written
 
     def _assignments(self, node):

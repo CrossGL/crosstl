@@ -157,6 +157,10 @@ from .slang_resource_memory import (
 )
 from .slang_semantics import SlangSemanticsMixin
 from .slang_shader_records import slang_shader_record_declaration
+from .slang_signed_constants import (
+    mark_signed_specialization_reads,
+    signed_specialization_read,
+)
 from .slang_stage_attributes import SlangStageAttributesMixin
 from .slang_stage_interface import SlangStageInterfaceMixin
 from .slang_stage_parameters import SlangStageParametersMixin
@@ -517,6 +521,7 @@ class SlangCodeGen(
         # Slang declares RWStructuredBuffer.IncrementCounter for its HLSL target only (hlsl.meta.slang
         # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
+        mark_signed_specialization_reads(ast)
         self.slang_foreign_type_names = set()
         try:
             code = self.generate_program(ast)
@@ -1747,7 +1752,7 @@ class SlangCodeGen(
                 refusal = slang_unbound_builtin_refusal(self, name)
                 if refusal is not None:
                     return refusal
-            return name
+            return signed_specialization_read(node, name)
         elif isinstance(node, LiteralNode):
             return self.generate_literal(node)
         elif isinstance(node, ExpressionStatementNode):
@@ -1808,6 +1813,13 @@ class SlangCodeGen(
             "memoryBarrierImage": "DeviceMemoryBarrier",
             "memoryBarrier": "AllMemoryBarrier",
             "allMemoryBarrier": "AllMemoryBarrier",
+            "subgroupBarrier": "AllMemoryBarrierWithWaveSync",
+            "subgroupExecutionBarrier": "GroupMemoryBarrierWithWaveSync",
+            # Slang has no fence of subgroup scope alone. A fence of a wider scope orders at least as much.
+            "subgroupMemoryBarrier": "AllMemoryBarrier",
+            "subgroupMemoryBarrierShared": "GroupMemoryBarrier",
+            "subgroupMemoryBarrierBuffer": "DeviceMemoryBarrier",
+            "subgroupMemoryBarrierImage": "DeviceMemoryBarrier",
         }.get(callee)
 
     def generate_slang_wave_op_expression(self, node):
