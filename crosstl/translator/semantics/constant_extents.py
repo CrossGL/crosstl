@@ -196,6 +196,14 @@ class _LocalConstants(_ConstantTable):
             raise _Unresolved(f"{name} is not a constant")
         return value
 
+    def evaluate(self, node):
+        # ``a & ~b``, which rounds a size down, has the same value for signed and unsigned operands.
+        if isinstance(node, A.BinaryOpNode) and node.operator == "&":
+            mask = node.right
+            if isinstance(mask, A.UnaryOpNode) and mask.operator == "~":
+                return self.evaluate(node.left) & ~self.evaluate(mask.operand)
+        return super().evaluate(node)
+
     def value_of(self, variable):
         type_name = self.aliases.resolve(_type_name(variable.var_type))
         value = getattr(variable, "initial_value", None)

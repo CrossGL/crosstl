@@ -14,7 +14,8 @@ using namespace metal;
 constant short GROUPS = 2;
 template<short W>
 kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
-  constexpr short HALF = W / 8;
+  constexpr short PADDED = (W + 7) & ~(8 - 1);
+  constexpr short HALF = PADDED / 8;
   constexpr short N = HALF / GROUPS;
   float lo[N];
   for (short n = 0; n < N; ++n) lo[n] = n;
