@@ -43,7 +43,7 @@ from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from .compute_entry_values import _global_names, _rename_identifiers, _unique
 from .declaration_scopes import separate_pointer_names
-from .hub_types import call_name
+from .hub_types import call_name, iter_structs
 from .memory_places import (
     INDEX,
     MEMBER,
@@ -77,9 +77,14 @@ from .memory_views import (
     word_kind,
 )
 from .rewrite import child_slots, get_child, set_child
-from .structured_layouts import _substitute
+from .structured_layouts import _substitute, declared_layout
 
-__all__ = ["TARGETS", "lower_memory_pointers"]
+__all__ = [
+    "TARGETS",
+    "has_struct_pointers",
+    "index_struct_pointers",
+    "lower_memory_pointers",
+]
 
 TARGETS = frozenset({"rust", "slang", "wgsl"})
 # Slang passes structured buffers to functions, so a helper takes the buffer itself.
@@ -1039,7 +1044,7 @@ def _refuse_moved_views(program, target):
             )
 
 
-def _lowered(work, target, source):
+def _lowered(work, target, source, keeps_views=False):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``."""
     separate_pointer_names(work)
     _point_references(work)
@@ -1053,7 +1058,7 @@ def _lowered(work, target, source):
         try:
             lowering.build()
             _write(lowering)
-            if target in _GLSL_TARGETS and not lowering.beyond_words:
+            if keeps_views and not lowering.beyond_words:
                 return None
             _declare_words(lowering)
             return work
@@ -1079,6 +1084,41 @@ def _lowered(work, target, source):
             return None
 
 
+def has_struct_pointers(program, placed=True) -> bool:
+    """Whether a function of ``program`` has a pointer to a structure as a parameter or a local.
+
+    Without ``placed``, a parameter whose ``@buffer_layout`` names the layout of its elements does not count: such a
+    buffer is passed as words already.
+    """
+    structs = {struct.name for struct in iter_structs(program)}
+    for function in program_function_nodes(program):
+        pointees = [
+            pointee_type(parameter, "param_type")
+            for parameter in function.parameters or []
+            if placed or declared_layout(parameter) is None
+        ]
+        if isinstance(getattr(function, "body", None), A.BlockNode):
+            pointees += [
+                pointee_type(node, "var_type")
+                for node in function_body_nodes(function)
+                if isinstance(node, A.VariableNode)
+            ]
+        if any(getattr(pointee, "name", None) in structs for pointee in pointees):
+            return True
+    return False
+
+
+def index_struct_pointers(program, target, source="") -> bool:
+    """Write the pointers of ``program`` as indices for a target that keeps the others; whether it was possible."""
+    if not isinstance(program, A.ShaderNode) or not _mentions_pointers(program, True):
+        return False
+    lowered = _lowered(copy.deepcopy(program), target, source)
+    if lowered is None:
+        return False
+    vars(program).update(vars(lowered))
+    return True
+
+
 def lower_memory_pointers(program, target, source="") -> None:
     """Write the pointers of ``program`` as indices for ``target``, or leave a program that has another pointer.
 
@@ -1097,7 +1137,8 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
     ):
         return
-    lowered = _lowered(copy.deepcopy(program), target, source)
+    keeps_views = target in _GLSL_TARGETS
+    lowered = _lowered(copy.deepcopy(program), target, source, keeps_views)
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif target in _VIEWS_ONLY - _GLSL_TARGETS:
