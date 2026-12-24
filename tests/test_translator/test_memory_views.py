@@ -2,7 +2,7 @@
 
 ``(device ushort*)words`` steps by two bytes through a buffer of ``uint``, and ``(device float*)(bytes + n)`` reads
 the ``float`` at byte ``n`` of a buffer of ``char``. ``semantics.memory_views`` writes such accesses on the buffer's
-32-bit words for Slang, WGSL and SPIR-V.
+32-bit words for Slang, WGSL, SPIR-V and GLSL.
 """
 
 from __future__ import annotations
@@ -15,12 +15,15 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.opengl_values import (
+    OpenGLPrivatePointerParameterError,
+)
 from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
-TARGETS = ("vulkan", "wgsl", "slang")
+TARGETS = ("vulkan", "wgsl", "slang", "glsl")
 KERNEL = """#include <metal_stdlib>
 using namespace metal;
 
@@ -281,7 +284,9 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):
-    with pytest.raises(PointerReinterpretationError):
+    # GLSL output takes a pointer that names no address space as one to private memory.
+    refusals = (PointerReinterpretationError, OpenGLPrivatePointerParameterError)
+    with pytest.raises(refusals[: 2 if target == "glsl" else 1]):
         _translate(tmp_path, CROSSGL.format(body=body), target, ".cgl")
 
 
@@ -320,7 +325,7 @@ kernel void run(device const Pair* pairs [[buffer(0)]], device uint* dst [[buffe
     assert dst == [4 + 1, 320, 2, 12]
 
 
-@pytest.mark.parametrize("target", ("vulkan", "wgsl"))
+@pytest.mark.parametrize("target", ("vulkan", "wgsl", "glsl"))
 def test_half_matrices_are_columns_of_two_byte_scalars(tmp_path, target):
     source = """#include <metal_stdlib>
 using namespace metal;
@@ -359,3 +364,27 @@ kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(
     buffers = [[0x00070000, 5, 6], [0, 0]]
     _src, dst = _results(tmp_path, target, source, ".metal", buffers)
     assert dst == [7, 5 + 6 + 100 + 5]
+
+
+ENTRIES = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device {memory}* dst [[buffer(0)]], uint i [[thread_position_in_grid]]) {{
+  {body}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    "memory, body, stored",
+    [
+        # Views of 32-bit scalars and of a buffer's own narrow scalars stay on the declared elements.
+        ("uint", "((device float*)dst)[1] = 2.0f;", "dst[int((((1 * 4)) / 4))] = "),
+        ("half", "dst[0] = ((device half4*)dst)[1].y;", "dst[0] = "),
+        # Another view of a narrow buffer needs its words.
+        ("half", "((device float*)dst)[1] = 2.0f;", "dst[1u] = floatBitsToUint("),
+        ("uchar", "((device uint*)dst)[1] = 2u;", "dst[1u] = 2u;"),
+    ],
+)
+def test_glsl_keeps_the_views_its_generator_writes(tmp_path, memory, body, stored):
+    code = _translate(tmp_path, ENTRIES.format(memory=memory, body=body), "glsl")
+    assert stored in code
