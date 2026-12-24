@@ -32,7 +32,7 @@ _VECTOR_KINDS = {"vec": "float", "dvec": "float", "ivec": "signed", "uvec": "uns
 _COMPONENTS = "xyzw"
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GLAM_CONSTRUCTOR = re.compile(
-    r"^(?:(?:spirv_std::)?glam::)?(?:[DIU]|I64|U64)?Vec[234]A?::(?:new|splat)$"
+    r"^(?:(?:spirv_std::)?glam::)?(?:(?:[DIU]|I64|U64)?Vec[234]A?::(?:new|splat)|D?Quat::from_(?:vec4|xyzw))$"
 )
 
 
@@ -113,8 +113,10 @@ class RustExactMethodMixin:
         """Whether evaluating ``node`` twice computes the same value and changes nothing.
 
         glam's vector constructors (``Vec3::new``, ``Vec3::splat``) are pure as well as what
-        ``expression_has_side_effects`` accepts.
+        ``expression_has_side_effects`` accepts, and so are the methods of its values that take no closure.
         """
+        if isinstance(node, FunctionCallNode) and self.is_pure_glam_call(node):
+            return True
         if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
             if not _GLAM_CONSTRUCTOR.match(
                 self.resolve_imported_module_path(node.name)
