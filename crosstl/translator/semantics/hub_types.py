@@ -88,7 +88,7 @@ _SCALARS = {
     "uint64": HubType("u", 64),
     "uint64_t": HubType("u", 64),
 }
-_GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+_GLSL_VECTOR = re.compile(r"([biud]?vec|[iu](?:8|16|64)vec|f16vec)([234])")
 # Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
 # ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
 # columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
@@ -100,6 +100,10 @@ _GLSL_VECTOR_KIND = {
     "vec": FLOAT32,
     "bvec": BOOL,
     "dvec": HubType("f", 64),
+    "i8vec": HubType("i", 8),
+    "u8vec": HubType("u", 8),
+    "i16vec": HubType("i", 16),
+    "u16vec": HubType("u", 16),
     "i64vec": HubType("i", 64),
     "u64vec": HubType("u", 64),
     "f16vec": HubType("f", 16),
