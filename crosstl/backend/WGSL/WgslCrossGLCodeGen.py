@@ -180,6 +180,8 @@ class WgslToCrossGLConverter(ExpressionMixin):
             if name in _CROSSGL_RESERVED or name.startswith("gl_") or name == "main":
                 self.renames[name] = self.fresh(f"{name}_")
         self.struct_names = self.renames
+        self.storage_members = self._name_storage_members()
+        self.bound_runtime_structs = {}
         self.module_types = {}
         self.spec_ids = self._assign_spec_ids()
         body = []
@@ -244,7 +246,10 @@ class WgslToCrossGLConverter(ExpressionMixin):
             type_ = (
                 ctx.resolve(node.type) if node.type else self._global_init_type(node)
             )
-            return Symbol("global", type_, self.name(name), space=space)
+            text = self.name(name)
+            if name in self.storage_members:
+                text = f"{text}.{self.storage_members[name]}"
+            return Symbol("global", type_, text, space=space)
         return None
 
     def _value_type(self, name):
@@ -277,12 +282,15 @@ class WgslToCrossGLConverter(ExpressionMixin):
         lines = []
         for node in self.ctx.ordered_structs():
             lines.append(f"struct {self.name(node.name)} {{")
-            for name, type_, attributes, line in self.ctx.struct_fields(node.name):
-                semantics = self._io_attributes(attributes, None, line, member=True)
-                lines.append(
-                    f"    {self.declarator(type_, self.name(name), line)}{semantics};"
-                )
+            lines += [f"    {member}" for member in self._struct_members(node.name)]
             lines.append("};")
+        return lines
+
+    def _struct_members(self, struct):
+        lines = []
+        for name, type_, attributes, line in self.ctx.struct_fields(struct):
+            semantics = self._io_attributes(attributes, None, line, member=True)
+            lines.append(f"{self.declarator(type_, self.name(name), line)}{semantics};")
         return lines
 
     def declarator(self, type_, name, line=None):
@@ -372,9 +380,7 @@ class WgslToCrossGLConverter(ExpressionMixin):
                 node.template_args[1].name if len(node.template_args) > 1 else "read"
             )
             if not isinstance(type_, Array) or type_.count is not None:
-                raise WgslImportError(
-                    f"storage buffer '{node.name}' must be a runtime-sized array", line
-                )
+                return self._storage_block(node, type_, access)
             kind = (
                 "RWStructuredBuffer" if access == "read_write" else "StructuredBuffer"
             )
@@ -395,6 +401,46 @@ class WgslToCrossGLConverter(ExpressionMixin):
         if space == "handle":
             return self._handle(node, type_)
         raise WgslImportError(f"address space '{space}' is not supported", line)
+
+    def _storage_block(self, node, type_, access):
+        """A storage buffer that holds one value: a GLSL-form block of std430 layout, which WGSL's storage layout is.
+
+        A structure that ends in a runtime-sized array is the block itself. Any other value is the one member of a
+        block of its own, since WGSL may read it whole, pass it on or bind its type twice.
+        """
+        name, line = self.name(node.name), node.line
+        member = self.storage_members.get(node.name)
+        struct = self.fresh(f"{node.name}_block")
+        if member is not None:
+            members = [f"{self.declarator(type_, member, line)};"]
+        elif not self.bound_runtime_structs.get(type_.name):
+            self.bound_runtime_structs[type_.name] = True
+            struct, members = self.name(type_.name), []
+        else:
+            members = self._struct_members(type_.name)
+        lines = [f"struct {struct} {{", *(f"    {text}" for text in members), "};"]
+        readonly = "" if access == "read_write" else " @readonly"
+        declaration = f"{struct} {name} @glsl_buffer_block(std430){self._binding(node)}{readonly};"
+        return "\n    ".join([*(lines if members else []), declaration])
+
+    def _holds_runtime_array(self, type_):
+        return isinstance(type_, StructType) and any(
+            isinstance(member, Array) and member.count is None
+            for _name, member, _attributes, _line in self.ctx.struct_fields(type_.name)
+        )
+
+    def _name_storage_members(self):
+        """The member name of each storage buffer whose value is the one member of its block."""
+        members = {}
+        for node in self.ctx.globals.values():
+            if self._address_space(node) != "storage" or node.type is None:
+                continue
+            type_ = self.ctx.resolve(node.type)
+            if isinstance(type_, Array) and type_.count is None:
+                continue
+            if not self._holds_runtime_array(type_):
+                members[node.name] = self.fresh(f"{node.name}_value")
+        return members
 
     def _handle(self, node, type_):
         line = node.line

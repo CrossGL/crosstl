@@ -569,7 +569,11 @@ def _emit_memory_builtin(converter, node, arg_types, result):
     if name in _BARRIERS:
         return f"{_BARRIERS[name]}()"
     if name == "arrayLength":
-        return f"buffer_dimensions({converter.emit(node.args[0])})"
+        array = converter.emit(node.args[0])
+        # The last member of a storage structure is counted from its block; a buffer of elements knows its count.
+        return (
+            f"uint({array}.length())" if "." in array else f"buffer_dimensions({array})"
+        )
     if name in _ATOMICS or name in ("atomicLoad", "atomicStore"):
         target = converter.emit(node.args[0])
         values = [
