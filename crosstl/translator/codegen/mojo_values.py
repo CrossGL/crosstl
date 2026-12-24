@@ -22,6 +22,7 @@ from .mojo_exact_lookups import (
     mojo_generic_template_reason,
     mojo_operator,
 )
+from .mojo_shared_memory import pointee_type_text
 from .mojo_tables import (
     MOJO_DTYPE_INFO,
     MOJO_MATRIX_TYPES,
@@ -385,7 +386,7 @@ class MojoValueMixin:
             vtype_str = str(vtype)
 
         if self.is_pointer_type_name(vtype_str):
-            return self.mojo_pointer_type(vtype_str.strip()[:-1].strip())
+            return self.mojo_pointer_type(pointee_type_text(vtype_str))
 
         geometry_stream_type = self.geometry_stream_mapped_type(vtype_str)
         if geometry_stream_type is not None:

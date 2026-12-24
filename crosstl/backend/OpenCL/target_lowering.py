@@ -17,13 +17,16 @@ from crosstl.translator.ast import (
     IdentifierNode,
     IfNode,
     LiteralNode,
+    MemberAccessNode,
     NamedType,
+    PointerType,
     PrimitiveType,
     ReturnNode,
     ShaderStage,
     StageNode,
     StructMemberNode,
     StructNode,
+    UnaryOpNode,
     VariableNode,
     VectorType,
 )
@@ -629,6 +632,87 @@ def _specialize_workgroup_pointer_helpers(functions):
             parameter.qualifiers = qualifiers
 
 
+def _declared_workgroup_names(function):
+    """The ``__local`` parameters of a kernel and the ``__local`` variables that a function declares."""
+    names = {
+        parameter.name
+        for parameter in getattr(function, "parameters", []) or []
+        if _is_workgroup_resource_parameter(parameter)
+    }
+    for node in function.walk():
+        spaces = getattr(node, "address_space_qualifiers", None) or []
+        if isinstance(node, VariableNode) and "workgroup" in {
+            str(space).lower() for space in spaces
+        }:
+            names.add(node.name)
+    return names
+
+
+def _pointed_names(argument):
+    """The variables that a pointer argument (``p``, ``p + n``, ``n + p``, ``&p[n]``) is computed from."""
+    if isinstance(argument, IdentifierNode):
+        return {argument.name}
+    if isinstance(argument, BinaryOpNode) and argument.operator in {"+", "-"}:
+        return _pointed_names(argument.left) | _pointed_names(argument.right)
+    if isinstance(argument, UnaryOpNode) and argument.operator == "&":
+        element = argument.operand
+        while isinstance(element, (ArrayAccessNode, MemberAccessNode)):
+            element = (
+                element.array_expr
+                if isinstance(element, ArrayAccessNode)
+                else element.object_expr
+            )
+        return _pointed_names(element)
+    return set()
+
+
+def _mark_workgroup_pointer_parameters(functions, target_backend):
+    """Give each helper parameter that points into ``__local`` memory its address space.
+
+    CrossGL's ``ptr<T>`` names none. CUDA and HIP pointers do not either, but a Mojo pointer into workgroup memory is
+    another type, so a Mojo helper that takes both kinds of pointer for one parameter is refused.
+    """
+    by_name = {function.name: function for function in functions}
+    workgroup = {f.name: _declared_workgroup_names(f) for f in functions}
+    pointed, other = set(), []
+    changed = True
+    while changed:
+        changed = False
+        for function in functions:
+            for call in function.walk():
+                if not isinstance(call, FunctionCallNode):
+                    continue
+                callee = by_name.get(_function_call_name(call))
+                parameters = getattr(callee, "parameters", None) or []
+                for parameter, argument in zip(parameters, call.arguments):
+                    if not _is_pointer_named_type(parameter.param_type):
+                        continue
+                    key = (callee.name, parameter.name)
+                    if not _pointed_names(argument) & workgroup[function.name]:
+                        other.append((function.name, *key, argument))
+                    elif key not in pointed:
+                        pointed.add(key)
+                        workgroup[callee.name].add(parameter.name)
+                        changed = True
+    for caller, callee, name, argument in other:
+        if (
+            target_backend == "mojo"
+            and (callee, name) in pointed
+            and not _pointed_names(argument) & workgroup[caller]
+        ):
+            raise OpenCLTargetUnsupportedError(
+                f"{OPENCL_TARGET_UNSUPPORTED_CODE}: cannot lower OpenCL source to mojo: the parameter '{name}' of "
+                f"'{callee}' takes pointers to __local and to other memory, which are different types in Mojo"
+            )
+    for callee, name in pointed:
+        for parameter in by_name[callee].parameters:
+            if parameter.name == name:
+                parameter.param_type = PointerType(
+                    _clone_target_type(parameter.param_type.generic_args[0]),
+                    address_space="workgroup",
+                )
+
+
 def _prune_unused_empty_helpers(functions):
     called_names = _collect_called_function_names_from_functions(functions)
     return [
@@ -915,10 +999,6 @@ def _kernel_stage(function, parameters=(), local_variables=()):
     )
 
 
-def _is_workgroup_parameter(parameter):
-    return "workgroup" in _resource_qualifiers(parameter)
-
-
 def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
     """Lower the kernels of an OpenCL bridge program for ``target_backend``.
 
@@ -930,7 +1010,10 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
 
     functions = list(getattr(cgl_ast, "functions", []) or [])
     _materialize_opencl_sdk_reduce_helpers(functions)
-    _specialize_workgroup_pointer_helpers(functions)
+    if target_backend in TARGETS_WITH_KERNEL_ARGUMENTS:
+        _mark_workgroup_pointer_parameters(functions, target_backend)
+    else:
+        _specialize_workgroup_pointer_helpers(functions)
     _normalize_opencl_for_loop_counter_types(functions)
     _normalize_opencl_event_local_memory(functions)
     functions = _prune_unused_empty_helpers(functions)
@@ -954,10 +1037,10 @@ def normalize_opencl_intermediate_for_target(cgl_ast, target_backend=None):
                 ShaderStage.COMPUTE,
                 _kernel_stage(
                     function,
-                    [p for p in parameters if not _is_workgroup_parameter(p)],
+                    [p for p in parameters if not _is_workgroup_resource_parameter(p)],
                     map(
                         _stage_local_variable,
-                        filter(_is_workgroup_parameter, parameters),
+                        filter(_is_workgroup_resource_parameter, parameters),
                     ),
                 ),
             )
