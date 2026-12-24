@@ -327,6 +327,10 @@ class DirectXTableMixin:
         "subgroupMemoryBarrierBuffer": "DeviceMemoryBarrier",
         "subgroupMemoryBarrierShared": "GroupMemoryBarrier",
         "subgroupMemoryBarrierImage": "DeviceMemoryBarrier",
+        # Direct3D executes the lanes of a wave simultaneously and needs no barrier for it ("Wave" in Microsoft's
+        # Shader Model 6.0 terminology), so a wave-scope control barrier only has to order memory.
+        "subgroupBarrier": "AllMemoryBarrier",
+        "subgroupExecutionBarrier": "GroupMemoryBarrier",
     }
     HLSL_ATOMIC_FENCE_MEMORY_FLAGS = frozenset(
         {

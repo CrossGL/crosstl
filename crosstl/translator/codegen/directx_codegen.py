@@ -44,6 +44,8 @@ from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
+from ..semantics.hub_types import iter_functions
+from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
@@ -648,6 +650,7 @@ class HLSLCodeGen(
         self.generic_function_specialized_names = {}
         self.current_generic_function_substitutions = {}
         self.current_hlsl_available_functions = {}
+        self.pure_user_function_names = frozenset()
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         self.hlsl_entry_resources = None
@@ -2550,6 +2553,7 @@ class HLSLCodeGen(
             and func.name not in self.hlsl_omitted_function_names
         }
         self.current_hlsl_available_functions = global_functions_by_name
+        self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(
@@ -4190,6 +4194,7 @@ class HLSLCodeGen(
         param_list = getattr(func, "parameters", getattr(func, "params", []))
         params = []
         parameter_prologue_statements = []
+        narrowed_parameters = 0
         parameter_epilogue_statements = []
         sampler_parameters = set()
         texture_parameters = {}
@@ -4568,11 +4573,9 @@ class HLSLCodeGen(
                 )
             if dispatch_thread_id_bridge is not None:
                 declaration, local_alias = dispatch_thread_id_bridge
-                semantic_attr = self.map_semantic(semantic)
-                params.append(
-                    f"{declaration} {semantic_attr}" if semantic_attr else declaration
-                )
-                parameter_prologue_statements.append(local_alias)
+                params.append(f"{declaration} {self.map_semantic(semantic)}")
+                parameter_prologue_statements.insert(narrowed_parameters, local_alias)
+                narrowed_parameters += 1
                 continue
 
             if effective_shader_type == "compute":
@@ -4764,7 +4767,7 @@ class HLSLCodeGen(
                 helper_name = self.hlsl_physical_subgroup_id_helper_name()
                 group_index_name = self.current_hlsl_compute_subgroup_id_group_index
                 parameter_prologue_statements.insert(
-                    0,
+                    narrowed_parameters,
                     f"uint {subgroup_id_local} = "
                     f"{helper_name}({group_index_name});",
                 )

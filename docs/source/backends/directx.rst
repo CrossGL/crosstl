@@ -202,9 +202,10 @@ Execution-only ``subgroupExecutionBarrier()`` calls use
 subgroup contract. The convergence proof includes barrier-only entries and
 transitive helpers, even when no reduction or shuffle is present. Unproven
 partial-workgroup branches, early exits, loops and recursive calls are rejected.
-Native-wave lowering does not currently provide this execution barrier and
-reports ``execution-barrier-contract-unproven`` instead of emitting an unresolved
-call. Declared source functions with the same name retain their own semantics.
+Native-wave lowering writes the barriers as memory fences without a wait,
+``GroupMemoryBarrier()`` for ``subgroupExecutionBarrier()`` and
+``AllMemoryBarrier()`` for ``subgroupBarrier()``: Direct3D executes the lanes of a
+wave simultaneously and needs no explicit barrier for it. Declared source functions with the same name retain their own semantics.
 Local variables and functions named after the emitted HLSL intrinsic are renamed;
 a colliding global declaration produces ``target-intrinsic-shadowed``.
 
