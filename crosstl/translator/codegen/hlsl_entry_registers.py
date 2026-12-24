@@ -1,0 +1,133 @@
+"""Which resources each entry point of an HLSL program uses, for registers that several entry points share.
+
+Direct3D binds a register per pipeline: DXC compiles one entry point at a time and checks for overlaps among the
+resources that entry point uses ("resource ... overlaps with resource ..."). Two kernels, or a vertex and a pixel shader
+with separate root parameters, may therefore each have a constant buffer at ``b0``. The generator emits all entry
+points into one file and refused such a program.
+
+:class:`HlslEntryResources` follows every entry point through the functions it calls. Two declarations may share a
+register when some entry point uses each of them and none uses both. A declaration no entry point uses keeps the
+refusal, since nothing shows which pipeline it belongs to. The ray tracing entry points form one library that DXC
+compiles as a whole, so they count as one.
+"""
+
+from __future__ import annotations
+
+from ..ast import FunctionNode, IdentifierNode
+from .stage_utils import collect_stage_entry_records
+
+__all__ = ["HlslEntryResources"]
+
+
+class HlslEntryResources:
+    """The module-scope names that each function of ``ast`` reaches, for one HLSL generator."""
+
+    def __init__(self, codegen, ast, functions):
+        self.codegen = codegen
+        self.ast = ast
+        records = collect_stage_entry_records(ast, None, codegen.stage_entry_types())
+        self.entries = [entry for _, _, entry in records]
+        self.stages = [stage for _, stage, _ in records]
+        self.functions = [f for f in functions if isinstance(f, FunctionNode)]
+        self.sharing = set()
+        self._uses = {}
+        self._names = None
+
+    def uses(self, entry):
+        """The names that ``entry``, the functions it calls and its patch-constant function refer to."""
+        if entry not in self._uses:
+            patch = self.codegen.hlsl_stage_attribute_argument(
+                entry, "patchconstantfunc"
+            )
+            patch = str(patch or "").strip().strip('"')
+            roots = [entry, *(f for f in self.functions if patch and f.name == patch)]
+            names = set(self._initializer_references())
+            for root in roots:
+                reached = self.codegen.entry_reachable_function_names(self.ast, root)
+                names |= self._references(root)
+                for function in self.functions:
+                    if function.name in reached:
+                        names |= self._references(function)
+            self._uses[entry] = names
+        return self._uses[entry]
+
+    def _identifiers(self, root):
+        return {
+            node.name
+            for node in self.codegen.walk_ast(root)
+            if isinstance(node, IdentifierNode)
+        }
+
+    def _references(self, function):
+        """The names in the body of ``function``. A local variable may hide a resource in one scope only, so it counts.
+
+        A resource can be a parameter of an entry point. A parameter of any other function hides the resource.
+        """
+        names = self._identifiers(getattr(function, "body", None))
+        parameters = {parameter.name for parameter in function.parameters or []}
+        if function in self.entries:
+            return names | parameters
+        return names - parameters
+
+    def _initializer_references(self):
+        """The names that module-scope initializers read, which every entry point may use."""
+        names = set()
+        for owner in (self.ast, *(getattr(self.ast, "stages", None) or {}).values()):
+            for field in ("global_variables", "constants", "local_variables"):
+                for node in getattr(owner, field, None) or []:
+                    value = getattr(node, "initial_value", getattr(node, "value", None))
+                    names |= self._identifiers(value)
+        return names
+
+    def _declared_names(self, name):
+        """What a function calls the declaration ``name``: itself, or the members of a constant buffer."""
+        if self._names is None:
+            self._names = {}
+            for owner in (
+                self.ast,
+                *(getattr(self.ast, "stages", None) or {}).values(),
+            ):
+                for field in ("cbuffers", "local_cbuffers"):
+                    for block in getattr(owner, field, None) or []:
+                        members = getattr(block, "members", None) or []
+                        self._names.setdefault(block.name, {block.name}).update(
+                            member.name
+                            for member in members
+                            if getattr(member, "name", None)
+                        )
+        return self._names.get(name, {name})
+
+    def _separately_bound(self):
+        """The entry points in groups that DXC compiles together: a ray tracing library is one compilation."""
+        library = []
+        groups = [library]
+        for stage, entry in zip(self.stages, self.entries):
+            if stage.startswith("ray_"):
+                library.append(entry)
+            else:
+                groups.append([entry])
+        return groups
+
+    def loads_block(self, function, block):
+        """Whether ``function`` copies the constant buffer ``block``, whose register another entry point may use."""
+        return block not in self.sharing or self.reads(function, block)
+
+    def reads(self, function, resource):
+        """Whether ``function`` or something it calls refers to ``resource``."""
+        return bool(self._declared_names(resource) & self.uses(function))
+
+    def may_share_register(self, first, second):
+        """Whether each of two declarations is used by some entry point, and no compilation uses both."""
+        used = [
+            (
+                any(self.reads(entry, first) for entry in group),
+                any(self.reads(entry, second) for entry in group),
+            )
+            for group in self._separately_bound()
+        ]
+        shared = (
+            (True, True) not in used and (True, False) in used and (False, True) in used
+        )
+        if shared:
+            self.sharing.update((first, second))
+        return shared
