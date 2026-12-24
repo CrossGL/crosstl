@@ -18,6 +18,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
+from .aggregate_casts import HLSLAggregateCastMixin
 from .compute_quad_groups import compute_quad_group_layout
 from .crossgl_codegen.call_expressions import CallExpressionMixin
 from .crossgl_codegen.control_flow import ControlFlowMixin
@@ -123,6 +124,7 @@ class HLSLToCrossGLConverter(
     HLSLTrigonometricReductionMixin,
     HLSLValueShapeMixin,
     HLSLImplicitVectorTruncationMixin,
+    HLSLAggregateCastMixin,
     CallExpressionMixin,
     TextureMethodDescriptorMixin,
 ):
@@ -237,6 +239,7 @@ class HLSLToCrossGLConverter(
         self.source_function_names = set()
         self.source_functions = {}
         self.source_type_aliases = {}
+        self.type_alias_array_sizes = {}
         self.integer_compound_helpers = {}
         self.integer_helper_reserved_names = set()
         self.structured_buffer_types = set(HLSL_STRUCTURED_BUFFER_TYPES)
@@ -717,6 +720,10 @@ class HLSLToCrossGLConverter(
             alias.name: getattr(alias, "alias_type", None) or alias.original_type
             for alias in getattr(ast, "typedefs", []) or []
         }
+        self.type_alias_array_sizes = {
+            alias.name: getattr(alias, "array_sizes", None) or ()
+            for alias in getattr(ast, "typedefs", []) or []
+        }
         self.program_template_type_names = frozenset(
             param.name
             for node in list(getattr(ast, "structs", []) or []) + list(
@@ -1098,6 +1105,9 @@ class HLSLToCrossGLConverter(
             index = self.generate_expression(expr.index, is_main)
             return f"{array}[{index}]"
         elif isinstance(expr, CastNode):
+            aggregate = self.aggregate_cast_expression(expr, is_main)
+            if aggregate is not None:
+                return aggregate
             matrix_shape = self.hlsl_matrix_shape(expr.target_type)
             if matrix_shape is not None:
                 return self.matrix_conversion_expression(

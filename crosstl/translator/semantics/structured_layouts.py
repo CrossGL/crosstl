@@ -69,6 +69,7 @@ from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
 from .stored_value_types import declared_types, stored_value_types, word_value
 from .structured_layout_arguments import ElementArgumentCopies
+from .type_aliases import resolve_program_alias_types
 
 __all__ = [
     "TARGETS",
@@ -444,6 +445,8 @@ class _Shapes:
         for struct in iter_structs(program):
             if isinstance(struct, A.StructNode) and getattr(struct, "members", None):
                 self.structs.setdefault(struct.name, struct)
+        # The aliases that the MSL, HLSL and GLSL generators declare themselves.
+        self.aliases = resolve_program_alias_types(program)
         self.cache = {}
 
     def opaque(self, type_node, kind, bits, rows, columns=0):
@@ -540,6 +543,8 @@ class _Shapes:
         if matrix is not None:
             columns, rows, bits = matrix
             return self.matrix(type_node, bits, rows, columns)
+        if name in self.aliases and name not in self.structs:
+            return self.of(self.aliases[name], context)
         struct = self.structs.get(name)
         if struct is None:
             raise StructuredLayoutUnsupportedError(
