@@ -1390,13 +1390,33 @@ def test_wgsl_codegen_gives_unformatted_storage_image_its_texel_format():
     assert "var dstTexture: texture_storage_2d<rgba32uint, write>;" in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+def test_wgsl_codegen_declares_unused_storage_images_with_write_access():
     shader = """
-    shader WGSLStorageImageMissingAccess {
+    shader WGSLStorageImageUnused {
         image2D outputImage @binding(2) @rgba8;
         compute {
             void main() {
                 return;
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
+
+
+def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+    shader = """
+    shader WGSLStorageImageMissingAccess {
+        image2D outputImage @binding(2) @rgba8;
+        void keep(image2D passed) {
+            return;
+        }
+        compute {
+            void main() {
+                keep(outputImage);
             }
         }
     }
@@ -3231,20 +3251,6 @@ def test_wgsl_codegen_lowers_do_while_statement_to_loop_with_break_if():
 @pytest.mark.parametrize(
     ("shader", "message"),
     (
-        (
-            """
-            shader WGSLImageResource {
-                image2D colorImage;
-                fragment {
-                    vec4 main() @ gl_FragColor {
-                        return vec4(1.0);
-                    }
-                }
-            }
-            """,
-            "WGSL target requires storage image resource colorImage to declare "
-            "an access mode",
-        ),
         (
             """
             shader WGSLUnsupportedTextureCall {
@@ -6523,10 +6529,11 @@ def test_wgsl_codegen_expands_one_scalar_matrix_constructor_to_diagonal(tmp_path
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_refuses_one_scalar_matrix_constructor_with_side_effects():
+def test_wgsl_codegen_evaluates_a_one_scalar_matrix_constructor_once(tmp_path):
     shader = """
     shader Diag {
         float next(float x) { return x * 2.0; }
+        bool large(float x) { return x > 2.0; }
         compute {
             layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
             buffer float* fin;
@@ -6534,14 +6541,21 @@ def test_wgsl_codegen_refuses_one_scalar_matrix_constructor_with_side_effects():
             void main() {
                 uint i = gl_GlobalInvocationID.x;
                 mat2 a = mat2(next(fin[i]));
-                outp[i] = a[1].y;
+                mat3x2 b = mat3x2(large(fin[i]));
+                outp[i] = a[1].y + b[1].y;
             }
         }
     }
     """
 
-    with pytest.raises(ValueError, match="one-scalar matrix constructor"):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert (
+        "var a: mat2x2<f32> = crosstl_diagonal_mat2x2_f32(next(fin[i]));" in generated
+    )
+    assert "return mat2x2<f32>(s, 0.0, 0.0, s);" in generated
+    assert "return mat3x2<f32>(s, 0.0, 0.0, s, 0.0, 0.0);" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_refuses_crossgl_pointer_local_with_typed_diagnostic():

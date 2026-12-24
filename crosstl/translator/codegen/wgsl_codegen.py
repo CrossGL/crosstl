@@ -75,6 +75,11 @@ from .wgsl_cube_texture_offsets import (
     WGSLCubeTextureOffsetUnsupportedError,
     is_cube_texture_type,
 )
+from .wgsl_depth_texture_reads import (
+    wgsl_depth_texture_component,
+    wgsl_depth_texture_read,
+    wgsl_depth_texture_type,
+)
 from .wgsl_entry_outputs import (
     EntryOutputLoweringError,
     entry_output_parameters,
@@ -991,7 +996,7 @@ class WGSLCodeGen(
         # WGSL textures are separate objects: a separate CrossGL texture (texture2DShadow, utexture2D,
         # texture2DMS) declares the same texture as its combined spelling, with its explicit samplers kept.
         separate_textures = separate_texture_names(ast)
-        ast = canonicalize_separate_textures(ast)
+        ast = canonicalize_separate_textures(ast, "wgsl", depth_for_compares=True)
         lower_relational_builtins(ast)
         lower_workgroup_size_inputs(ast)
         hoist_workgroup_locals(ast, self._function_stage_name)
@@ -1460,6 +1465,9 @@ class WGSLCodeGen(
             resource_binding = self.resource_member_binding_for_access(expr)
             if resource_binding is not None:
                 return resource_binding["binding_name"]
+            depth = wgsl_depth_texture_component(self, expr)
+            if depth is not None:
+                return depth
             stage_matrix = self.generate_stage_interface_matrix_access(expr)
             if stage_matrix is not None:
                 return stage_matrix
@@ -1828,6 +1836,9 @@ class WGSLCodeGen(
             self.refuse_cube_texel_fetch(args[0], function_name)
         if len(args) > 1 and self.is_sampler_type(self.expression_type(args[1])):
             self._replaced_companion_samplers.add(self.companion_sampler_name(args[0]))
+        depth_read = wgsl_depth_texture_read(self, node, function_name)
+        if depth_read is not None:
+            return depth_read
         if normalized_name == "texture":
             return self.generate_texture_sample_call(function_name, args)
         if normalized_name == "texturelod":
@@ -2032,6 +2043,9 @@ class WGSLCodeGen(
                 return array_type
             if function_name == "buffer_dimensions" and len(expr.arguments) == 1:
                 return "uint"
+            depth_read = wgsl_depth_texture_type(self, expr, function_name)
+            if depth_read is not None:
+                return depth_read
             loaded = self.structured_buffer_load_access(expr, function_name)
             if loaded is not None:
                 return self.expression_type(loaded)
