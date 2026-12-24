@@ -830,7 +830,7 @@ class WGSLTextureCallMixin:
         return (
             f"textureStore({self.generate_expression(image)}, "
             f"{', '.join(call_args)}, "
-            f"{self.generate_expression(value)})"
+            f"{self.storage_image_store_value(image, value)})"
         )
 
     # Array textures whose GLSL coordinate carries the layer in its last

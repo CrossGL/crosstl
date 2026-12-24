@@ -177,9 +177,14 @@ def test_metal_output_types_packed_formats_by_component_kind(tmp_path):
     assert "texture2d<float, access::read_write> c" in code
 
 
-def test_wgsl_output_refuses_packed_formats(tmp_path):
-    with pytest.raises(ValueError, match="representable image format"):
-        translate(tmp_path, THREE_FORMATS, "wgsl")
+def test_wgsl_output_names_packed_formats(tmp_path):
+    code = translate(tmp_path, THREE_FORMATS, "wgsl")
+
+    assert "var a: texture_storage_2d<rgb10a2unorm, read_write>;" in code
+    assert "var b: texture_storage_2d<rgb10a2uint, read_write>;" in code
+    assert "var c: texture_storage_2d<rg11b10ufloat, read_write>;" in code
+    (tmp_path / "out.wgsl").write_text(code)
+    run_tool(tmp_path, "naga", "out.wgsl")
 
 
 @pytest.mark.parametrize("backend", ALL_BACKENDS)
