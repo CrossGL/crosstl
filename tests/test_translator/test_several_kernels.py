@@ -14,6 +14,9 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.translator.codegen.registry import get_codegen
+from crosstl.translator.lexer import Lexer
+from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import SlangRefusal, WGSLRefusal
 
 METAL = "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -192,3 +195,32 @@ def test_one_kernel_cannot_bind_two_resources_to_a_slot(tmp_path, backend, refus
         source = source.replace("read> a", "read_write> a")
     with pytest.raises(refusal, match="collision|Conflicting"):
         _translate(tmp_path, "kernel.cgl", source, backend)
+
+
+def test_a_resource_named_like_a_function_is_renamed(tmp_path):
+    source = METAL + """
+float scale(float x) { return x * 2.0; }
+kernel void first(const device float* a [[buffer(1)]], device float* o [[buffer(0)]]) { o[0] = scale(a[0]); }
+kernel void second(const device float* scale [[buffer(1)]], device float* o [[buffer(0)]]) { o[0] = scale[0]; }
+"""
+    code = _translate(tmp_path, "kernels.metal", source, "wgsl")
+    assert _slots(code, "wgsl") == {"a": 1, "o": 0, "second_scale": 1}
+    assert "= scale(a[0])" in code and "= second_scale[0]" in code
+
+
+def test_translating_a_program_leaves_its_tree_alone():
+    source = """
+shader S {
+    compute { void main(StructuredBuffer<float> a @binding(0), RWStructuredBuffer<float> o @binding(1)) {
+        o[0] = a[0]; } }
+    compute { void main(RWStructuredBuffer<float> o @binding(0), StructuredBuffer<float> a @binding(1)) {
+        o[0] = a[0]; } }
+}
+"""
+    tree = Parser(Lexer(source).tokens).parse()
+    first = get_codegen("wgsl").generate(tree)
+    assert first == get_codegen("wgsl").generate(tree)
+    assert [
+        [parameter.name for parameter in stage.entry_point.parameters]
+        for stage in tree.stages.values()
+    ] == [["a", "o"], ["o", "a"]]
