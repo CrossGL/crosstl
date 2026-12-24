@@ -229,7 +229,7 @@ def _rewrite_names(code, masked):
         replacement, end = _replacement(masked, name, match.end())
         if replacement is None:
             continue
-        start = qualifiers.get(match.start(), match.start())
+        start = qualifiers[match.start()] if qualified else match.start()
         pieces.append(code[position:start])
         first = sum(map(len, pieces)) if first is None else first
         pieces.append(_with_lines(replacement, code[start:end]))
