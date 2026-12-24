@@ -44,6 +44,7 @@ from .hlsl_byteaddress_typed_access import (
     hlsl_byteaddress_wide_column,
     is_stored_value_path,
 )
+from .hlsl_float_atomics import FLOAT_ATOMICS
 from .hlsl_image_formats import (
     declared_texel_type,
     normalized_texel_type,
@@ -1235,11 +1236,16 @@ class DirectXGlslBlockMixin:
             "atomicMax",
             "atomicMin",
         }
-        if access.get("component_type") not in {"int", "uint"} and not wide_atomic:
+        float_atomic = (
+            access.get("component_type") == "float" and func_name in FLOAT_ATOMICS
+        )
+        if access.get("component_type") not in {"int", "uint"} and not (
+            wide_atomic or float_atomic
+        ):
             return self.unsupported_glsl_buffer_block_atomic_call(
                 target,
                 func_name,
-                "currently supports only int or uint buffer members",
+                "has no Direct3D form on this buffer member; it takes int, uint or, except for a bitwise operation, float members",
                 access,
             )
 
@@ -1250,12 +1256,14 @@ class DirectXGlslBlockMixin:
         self.validate_hlsl_byteaddress_atomic_result_context(func_name, access)
 
         component_type = access["component_type"]
+        if float_atomic:
+            operation = func_name
         helper_name = self.byteaddress_atomic_helper_name(operation, component_type)
         self.required_byteaddress_atomic_helpers.add(
             (operation, intrinsic, component_type)
         )
 
-        if operation == "compare_exchange":
+        if len(args) == 3:
             compare_value = self.hlsl_byteaddress_atomic_value(args[1], access)
             replacement = self.hlsl_byteaddress_atomic_value(args[2], access)
             return (
@@ -1263,6 +1271,8 @@ class DirectXGlslBlockMixin:
                 f"{compare_value}, {replacement})"
             )
 
+        if func_name == "atomicLoad" and float_atomic:
+            return f"{helper_name}({access['buffer']}, {offset})"
         if func_name == "atomicLoad":
             value = "0u" if component_type == "uint" else "0"
         else:

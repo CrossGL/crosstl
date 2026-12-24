@@ -7393,9 +7393,9 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     shader = """
     shader DiagnosticVectorFallbacks {
         struct UnsupportedDiagnosticBlock {
-            double flag;
+            float flag;
             vec2 uv;
-            dvec2 precise;
+            i8vec2 precise;
             vec3 normal;
             vec4 color;
             ivec2 pixel;
@@ -7414,7 +7414,7 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
         fragment {
             vec4 main() @ gl_FragColor {
                 vec2 uv = block.uv;
-                dvec2 precise = block.precise;
+                i8vec2 precise = block.precise;
                 vec3 normal = readNormal(block);
                 vec4 color = block.color;
                 ivec2 pixel = block.pixel;
@@ -7433,7 +7433,7 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     }
     """
 
-    # The double member has no ByteAddressBuffer lowering: the block is refused instead of every
+    # ByteAddressBuffer has no 8-bit access: the block is refused instead of every
     # use being replaced by a zero vector.
     with pytest.raises(
         BufferBlockUnsupportedError,
@@ -16024,7 +16024,7 @@ def test_directx_typed_buffer_atomics_reject_unsupported_float_operations():
         compute {
             @numthreads(1, 1, 1)
             void main(uvec3 tid @gl_GlobalInvocationID) {
-                float original = atomicMin(values[tid.x], 1.0);
+                float original = atomicOr(values[tid.x], 1.0);
             }
         }
     }
@@ -16033,7 +16033,7 @@ def test_directx_typed_buffer_atomics_reject_unsupported_float_operations():
     with pytest.raises(
         ValueError,
         match=(
-            "DirectX typed buffer atomic 'atomicMin' requires a scalar "
+            "DirectX typed buffer atomic 'atomicOr' requires a scalar "
             "int or uint target, got float"
         ),
     ):
