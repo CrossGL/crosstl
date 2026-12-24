@@ -67,7 +67,7 @@ from .debug_printf import (
     refuse_debug_printf,
     refuse_debug_printf_values,
 )
-from .declaration_scopes import separate_initializer_scopes
+from .declaration_scopes import separate_local_names
 from .declared_functions import UndeclaredFunctionError, refuse_undeclared_functions
 from .declared_identifiers import (
     UndeclaredIdentifierError,
@@ -694,7 +694,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     split_union_word_views(program, report.target)
     lower_device_struct_references(program, report.target)
     place_threadgroup_memory(program, report.target)
-    separate_initializer_scopes(program, report.source, report.target)
+    separate_local_names(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     lower_aggregate_equality(program, report.target)

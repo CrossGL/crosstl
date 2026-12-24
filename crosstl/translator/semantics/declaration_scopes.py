@@ -10,6 +10,11 @@ accepts it silently.
 For those targets, :func:`separate_initializer_scopes` renames each local whose initializer names the variable it
 declares to a fresh name, together with every later use of the declaration in its scope. Programs imported from C++
 sources never take this path in practice; the pass applies only to GLSL and CrossGL sources.
+
+HLSL has no pointers: output keeps the offset of a pointer ``k`` in a variable ``k_offset``, and writes ``++k`` as
+``k_offset += 1``. :func:`separate_local_names` renames a local that hides a pointer of that name, such as the counter
+of ``for (short k = 0; k < 4; ++k)`` in a kernel with a parameter ``device float* k``, whose increments moved the
+pointer instead.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ __all__ = [
     "CXX_SCOPED_TARGETS",
     "ScopedRenamer",
     "separate_initializer_scopes",
+    "separate_local_names",
     "separate_pointer_names",
 ]
 
@@ -38,6 +44,7 @@ CXX_SCOPED_TARGETS = frozenset(
         "slang",
     }
 )
+_HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _GLSL_SCOPED_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", ""})
 _SKIPPED = frozenset({"parent", "annotations", "source_location", "expression_type"})
 _CALLEE_FIELDS = frozenset({"function", "name"})
@@ -198,6 +205,13 @@ class ScopedRenamer:
                 self.visit(child, renames)
 
 
+def separate_local_names(program, source, target) -> None:
+    """Rename the locals that ``target`` would confuse with another variable of the same name."""
+    separate_initializer_scopes(program, source, target)
+    if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
+        separate_pointer_names(program, _is_pointer_or_buffer)
+
+
 def separate_initializer_scopes(program, source, target) -> int:
     """Rename locals whose initializer reads an outer variable of the same name; returns how many."""
     if str(target or "").lower() not in CXX_SCOPED_TARGETS:
@@ -233,11 +247,12 @@ def _repeats(names, declared):
     return is_repeated
 
 
-def separate_pointer_names(program) -> None:
+def separate_pointer_names(program, is_pointer=None) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
-    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each.
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
     """
+    is_pointer = is_pointer or _is_pointer
     taken = None
     for function in iter_functions(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -245,9 +260,9 @@ def separate_pointer_names(program) -> None:
         parameters = [p.name for p in function.parameters or []]
         kinds = {}
         for name, pointer in [
-            *((p.name, _is_pointer(p.param_type)) for p in function.parameters or []),
+            *((p.name, is_pointer(p.param_type)) for p in function.parameters or []),
             *(
-                (node.name, _is_pointer(node.var_type))
+                (node.name, is_pointer(node.var_type))
                 for node in function.body.walk()
                 if isinstance(node, A.VariableNode)
             ),
@@ -265,3 +280,11 @@ def _is_pointer(node):
     if isinstance(node, A.ReferenceType):
         node = node.referenced_type
     return isinstance(node, A.PointerType)
+
+
+def _is_pointer_or_buffer(node):
+    """Whether ``node`` is a pointer, or the buffer that the pointer parameter of a Metal kernel becomes."""
+    return _is_pointer(node) or getattr(node, "name", None) in (
+        "StructuredBuffer",
+        "RWStructuredBuffer",
+    )
