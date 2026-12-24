@@ -945,8 +945,13 @@ class MojoParser:
         name = self.current_token[1]
         self.eat(self.current_token[0])
 
+        generic_parameters = None
         if self.current_token[0] == "LBRACKET":
+            start = self.pos
             self.skip_bracketed_suffix()
+            generic_parameters = " ".join(
+                str(token[1]) for token in self.tokens[start : self.pos]
+            )
 
         self.eat("LPAREN")
         params = self.parse_parameters()
@@ -975,6 +980,7 @@ class MojoParser:
             return_type, name, params, body, qualifiers=[], attributes=attributes
         )
         func.qualifier = qualifier
+        func.generic_parameters = generic_parameters
         func.where_clause = where_clause
         func.is_async = is_async
         return func

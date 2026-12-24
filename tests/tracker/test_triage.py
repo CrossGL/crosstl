@@ -1,4 +1,4 @@
-"""Labels from the issue forms, and ``/take`` and ``/drop``."""
+"""Labels from the issue forms, and comments that take an issue or give it back."""
 
 from pathlib import Path
 
@@ -15,13 +15,16 @@ FORMS = Path(__file__).resolve().parents[2] / ".github" / "ISSUE_TEMPLATE"
 class FakeGitHub(client.GitHub):
     PAUSE = 0.0
 
-    def __init__(self, item):
+    def __init__(self, item, comments=()):
         super().__init__("o/r")
+        self.earlier = [{"body": body} for body in comments]
         self.item = {"state": "open", "labels": [], "assignees": []} | item
         self.calls = []
 
     def _api(self, method, path, payload=None):
         if method == "GET":
+            if path.startswith("issues/5/comments?"):
+                return self.earlier
             assert path == "issues/5"
             return self.item
         self.calls.append((method, path, payload))
@@ -85,8 +88,8 @@ def test_a_command_is_a_line_of_its_own(body, expected):
     assert triage.command(body) == expected
 
 
-def claim(item, body="/take", login="ada"):
-    github = FakeGitHub(item)
+def claim(item, body="/take", login="ada", comments=()):
+    github = FakeGitHub(item, comments)
     return triage.claim(github, 5, login, 77, body), github.calls
 
 
@@ -114,14 +117,47 @@ def test_an_issue_someone_has_is_not_taken_from_them():
     assert "@grace" not in payload["body"]
 
 
+def test_asking_for_an_issue_in_other_words_assigns_it_and_says_how_to_give_it_back():
+    done, calls = claim({}, "I'd like to work on this.")
+    assert done == "assigned"
+    assert calls[:2] == claim({})[1]
+    ((_, path, payload),) = calls[2:]
+    assert path == "issues/5/comments"
+    assert "now assigned to ada" in payload["body"]
+    assert "`/drop`" in payload["body"]
+    # The reply must not read as a claim or a command itself.
+    assert not triage.command(payload["body"]) and not triage.asks(payload["body"], 5)
+
+
+def test_asking_for_an_issue_someone_has_is_answered_once():
+    held = {"assignees": [{"login": "grace"}]}
+    ask = "I'd like to work on this."
+    done, ((_, _, payload),) = claim(held, ask)
+    assert done == "taken"
+    assert claim(held, ask, comments=["nice", payload["body"]]) == ("nothing", [])
+    # The command is always answered, and so is a claim after the issue changed hands.
+    assert claim(held, comments=[payload["body"]])[0] == "taken"
+    passed_on = {"assignees": [{"login": "mary"}]}
+    assert claim(passed_on, ask, comments=[payload["body"]])[0] == "taken"
+
+
+def test_only_a_command_assigns_an_epic():
+    epic = {"labels": [{"name": "epic"}]}
+    assert claim(epic, "I'd like to work on this.") == ("nothing", [])
+    assert claim(epic)[0] == "assigned"
+
+
 @pytest.mark.parametrize(
     "item,body",
     [
         ({"state": "closed"}, "/take"),
+        ({"state": "closed"}, "I'll take this."),
+        ({"assignees": [{"login": "ada"}]}, "I'm working on this."),
         ({"pull_request": {}}, "/take"),
         ({"assignees": [{"login": "grace"}]}, "/drop"),
         ({"assignees": [{"login": "ada"}]}, "/take"),
         ({}, "nice"),
+        ({}, "Is anyone working on this?"),
     ],
 )
 def test_other_comments_change_nothing(item, body):
