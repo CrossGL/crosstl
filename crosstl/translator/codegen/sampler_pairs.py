@@ -25,7 +25,7 @@ texture with sampler ``k``; the read becomes ``texture(t_s[i], P)``. The index s
 Vulkan require of a sampler index without ``NonUniformResourceIndex``, which OpenGL 4.0 and later accept for sampler
 arrays; the GLSL ES emitter selects the element with constant indices. A selection that reaches the texture through a
 helper's sampler parameter, or a texture array read with an unrelated sampler index, has no such form and is refused.
-Sources indexed through ``nonuniformEXT`` keep their separate Vulkan GLSL form, which the emitter preserves for
+A sampler array indexed through ``nonuniformEXT`` keeps its separate Vulkan GLSL form, which the emitter preserves for
 descriptor indexing.
 
 The returned records list every pair of each split texture, in the ``// crosstl-combined-samplers:`` artifact
@@ -79,6 +79,7 @@ _SEPARATE_TO_COMBINED = {
     "textureCubeArray": "samplerCubeArray",
     "texture2DMS": "sampler2DMS",
     "texture2DMSArray": "sampler2DMSArray",
+    "textureBuffer": "samplerBuffer",
 }
 _SEPARATE_TO_COMBINED.update(
     {
@@ -434,15 +435,12 @@ class _Lowering:
         texture, _ = self.resolve(function, args[0])
         if texture is None or texture.kind != "texture":
             return
-        if _uses_nonuniform(args[0]):
-            texture.preserved = True
-            return
         sampler = (
             self.sampler_source(function, args[1], args[0], selectable=True)
             if len(args) > 1
             else None
         )
-        if sampler == "preserved":
+        if sampler == "preserved" or (sampler is None and _uses_nonuniform(args[0])):
             texture.preserved = True
             return
         if name in _FETCH_OPS:

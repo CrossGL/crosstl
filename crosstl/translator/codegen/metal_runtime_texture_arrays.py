@@ -51,7 +51,19 @@ from ..ast import (
 from ..semantics.rewrite import child_slots, get_child, is_pure, set_child
 from .image_access_contracts import TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES
 
-__all__ = ["lower_runtime_texture_arrays"]
+__all__ = [
+    "SAMPLER_MEMBER",
+    "called_name",
+    "function_declared_names",
+    "program_functions",
+    "is_sampler_type",
+    "lower_runtime_texture_arrays",
+    "replace_nodes",
+    "slot_name",
+    "program_stages",
+    "taken_type_names",
+    "walk_nodes",
+]
 
 TEXTURE_MEMBER = "texture"
 SAMPLER_MEMBER = "sampler_state"
@@ -85,30 +97,30 @@ _TEXEL_CALLS = frozenset(
 )
 
 
-def _stages(program):
+def program_stages(program):
     stages = getattr(program, "stages", None) or {}
     return list(stages.values() if isinstance(stages, dict) else stages)
 
 
-def _functions(program):
+def program_functions(program):
     roots = list(getattr(program, "functions", None) or [])
-    for stage in _stages(program):
+    for stage in program_stages(program):
         roots += list(getattr(stage, "local_functions", None) or [])
         if getattr(stage, "entry_point", None) is not None:
             roots.append(stage.entry_point)
     return roots
 
 
-def _walk(node, seen):
+def walk_nodes(node, seen):
     if not isinstance(node, ASTNode) or id(node) in seen:
         return
     seen.add(id(node))
     yield node
     for field, key in list(child_slots(node)):
-        yield from _walk(get_child(node, field, key), seen)
+        yield from walk_nodes(get_child(node, field, key), seen)
 
 
-def _callee(call):
+def called_name(call):
     function = getattr(call, "function", None)
     if isinstance(function, IdentifierNode):
         return function.name
@@ -139,7 +151,7 @@ def _candidates(program):
     """The program-scope and stage-local texture arrays of unknown length, by name."""
     declared = {}
     counts = {}
-    holders = [program, *_stages(program)]
+    holders = [program, *program_stages(program)]
     for holder in holders:
         field = "global_variables" if holder is program else "local_variables"
         for variable in getattr(holder, field, None) or []:
@@ -166,42 +178,42 @@ def _is_constant_index(index, constants):
     return isinstance(index, IdentifierNode) and index.name in constants
 
 
-def _function_declared_names(functions):
+def function_declared_names(functions):
     names = set()
     for function in functions:
-        for node in _walk(function, set()):
+        for node in walk_nodes(function, set()):
             if isinstance(node, (ParameterNode, VariableNode)):
                 names.add(getattr(node, "name", None))
     return names
 
 
-def _is_sampler_type(type_node):
+def is_sampler_type(type_node):
     if isinstance(type_node, ArrayType):
-        return _is_sampler_type(type_node.element_type)
+        return is_sampler_type(type_node.element_type)
     return _type_name(type_node) in _SAMPLER_TYPES
 
 
 def _program_sampler_names(program):
     names = set()
-    holders = [program, *_stages(program)]
+    holders = [program, *program_stages(program)]
     for holder in holders:
         field = "global_variables" if holder is program else "local_variables"
         for variable in getattr(holder, field, None) or []:
-            if _is_sampler_type(getattr(variable, "var_type", None)):
+            if is_sampler_type(getattr(variable, "var_type", None)):
                 names.add(variable.name)
     return names
 
 
 def _function_sampler_names(function):
     names = set()
-    for node in _walk(function, set()):
+    for node in walk_nodes(function, set()):
         if isinstance(node, ParameterNode):
             declared = getattr(node, "param_type", getattr(node, "vtype", None))
         elif isinstance(node, VariableNode):
             declared = node.var_type
         else:
             continue
-        if _is_sampler_type(declared):
+        if is_sampler_type(declared):
             names.add(node.name)
     return names
 
@@ -228,7 +240,7 @@ class _Uses:
         self.explicit_samplers = set()
         for function in functions:
             samplers = program_samplers | _function_sampler_names(function)
-            for node in _walk(function, set()):
+            for node in walk_nodes(function, set()):
                 if isinstance(node, IdentifierNode) and node.name in self.references:
                     self.references[node.name] += 1
                 elif isinstance(node, ArrayAccessNode):
@@ -246,7 +258,7 @@ class _Uses:
 def _combined_use_supported(access, call, uses):
     if call is None:
         return False
-    name = _callee(call)
+    name = called_name(call)
     if name in _TEXEL_CALLS or id(call) in uses.explicit_samplers:
         return True
     return name in TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES and is_pure(
@@ -259,8 +271,8 @@ def _lowered(program):
     candidates = _candidates(program)
     if not candidates:
         return {}
-    functions = _functions(program)
-    shadowed = _function_declared_names(functions)
+    functions = program_functions(program)
+    shadowed = function_declared_names(functions)
     candidates = {n: v for n, v in candidates.items() if n not in shadowed}
     if not candidates:
         return {}
@@ -282,7 +294,7 @@ def _lowered(program):
     return lowered
 
 
-def _slot_name(name, taken):
+def slot_name(name, taken):
     slot = f"{name}_slot"
     suffix = 1
     while slot in taken:
@@ -292,9 +304,9 @@ def _slot_name(name, taken):
     return slot
 
 
-def _taken_type_names(program):
+def taken_type_names(program):
     taken = set()
-    holders = [program, *_stages(program)]
+    holders = [program, *program_stages(program)]
     for holder in holders:
         for field in ("structs", "local_structs"):
             for struct in getattr(holder, field, None) or []:
@@ -310,7 +322,7 @@ def _slot_struct(slot, texture, combined):
 
 
 def _replace_declarations(program, slots):
-    holders = [program, *_stages(program)]
+    holders = [program, *program_stages(program)]
     for holder in holders:
         field = "global_variables" if holder is program else "local_variables"
         variables = getattr(holder, field, None)
@@ -332,7 +344,7 @@ def _replace_declarations(program, slots):
 
 
 def _rewrite_accesses(program, lowered):
-    functions = _functions(program)
+    functions = program_functions(program)
     uses = _Uses(functions, set(lowered), _program_sampler_names(program))
     replacements = {}
     for name, (_, combined) in lowered.items():
@@ -343,17 +355,17 @@ def _rewrite_accesses(program, lowered):
                 combined
                 and call is not None
                 and id(call) not in uses.explicit_samplers
-                and _callee(call) in TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES
+                and called_name(call) in TEXTURE_IMPLICIT_SAMPLER_INTRINSIC_NAMES
             ):
                 sampler = MemberAccessNode(deepcopy(access), SAMPLER_MEMBER)
                 call.arguments.insert(1, sampler)
                 if getattr(call, "args", None) is not call.arguments:
                     call.args = call.arguments
     for function in functions:
-        _replace(function, replacements, set())
+        replace_nodes(function, replacements, set())
 
 
-def _replace(node, replacements, seen):
+def replace_nodes(node, replacements, seen):
     if not isinstance(node, ASTNode) or id(node) in seen:
         return
     seen.add(id(node))
@@ -364,9 +376,9 @@ def _replace(node, replacements, seen):
             set_child(node, field, key, replacement)
             seen.add(id(replacement))
             # The access itself is the member's object; its index may hold other accesses.
-            _replace(child.index_expr, replacements, seen)
+            replace_nodes(child.index_expr, replacements, seen)
             continue
-        _replace(child, replacements, seen)
+        replace_nodes(child, replacements, seen)
 
 
 def lower_runtime_texture_arrays(ast):
@@ -377,11 +389,11 @@ def lower_runtime_texture_arrays(ast):
     if not lowered:
         return ast
     ast = deepcopy(ast)
-    taken = _taken_type_names(ast)
+    taken = taken_type_names(ast)
     slots = {}
     structs = list(getattr(ast, "structs", None) or [])
     for name, (texture, combined) in sorted(lowered.items()):
-        slots[name] = _slot_name(name, taken)
+        slots[name] = slot_name(name, taken)
         structs.append(_slot_struct(slots[name], texture, combined))
     ast.structs = structs
     _replace_declarations(ast, slots)

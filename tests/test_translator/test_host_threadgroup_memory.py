@@ -18,11 +18,12 @@ from tests.test_translator.test_memory_views import (
 
 KERNEL = """#include <metal_stdlib>
 using namespace metal;
+void keep(threadgroup int* cells, int value, uint at) { cells[at] = value; }
 kernel void sort(device int* data [[buffer(0)]], threadgroup int* scratch [[threadgroup(0)]],
                  threadgroup short* order [[threadgroup(1)]],
                  ushort3 place [[thread_position_in_threadgroup]],
                  uint i [[thread_position_in_grid]]) {
-    scratch[place.x] = data[i];
+    keep(scratch, data[i], place.x);
     order[place.x] = short(i + 5);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     data[i + 1] = scratch[place.x] * 10 + int(order[place.x]);
