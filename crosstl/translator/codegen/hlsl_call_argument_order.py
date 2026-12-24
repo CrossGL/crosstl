@@ -67,9 +67,9 @@ from .hlsl_matrix_column_writes import column_copy_back, dynamic_matrix_column
 from .wgsl_conditional_effects import (
     _callee_name,
     _nodes,
-    _parameter_writes_caller,
     _root_name,
     is_effectful_builtin,
+    parameter_writes_caller,
 )
 
 __all__ = ["hlsl_ordered_call_expression"]
@@ -214,7 +214,7 @@ class _Effects:
 
     def _body(self, function, visiting):
         parameters = list(getattr(function, "parameters", None) or [])
-        if any(_parameter_writes_caller(parameter) for parameter in parameters):
+        if any(parameter_writes_caller(parameter) for parameter in parameters):
             return True
         body = getattr(function, "body", None)
         nodes = list(_nodes(body if not isinstance(body, list) else BlockNode(body)))
@@ -288,7 +288,7 @@ class _Effects:
                 function, "parameters", getattr(function, "params", None)
             )
             for index, parameter in enumerate(parameters or []):
-                if index < len(arguments) and _parameter_writes_caller(parameter):
+                if index < len(arguments) and parameter_writes_caller(parameter):
                     roots.add(_root_name(arguments[index]))
         return roots
 

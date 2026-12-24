@@ -104,6 +104,7 @@ class WGSLLoopContinuingMixin:
             statement_operand_side_effects(item)
             or assigns_several_components(item)
             or self.assigns_split_stage_member(item)
+            or self.needs_branching(item)
             for item in items
         )
 
@@ -135,7 +136,8 @@ class WGSLLoopContinuingMixin:
     def lower_do_while_statement(self, stmt):
         """``do body while (c);`` as ``loop { body continuing { break if !(c); } }``."""
         continuing = []
-        condition = self.hoist_value_side_effects(stmt.condition, continuing)
+        condition = self.hoist_branching(stmt.condition, continuing)
+        condition = self.hoist_value_side_effects(condition, continuing)
         body = [] if stmt.body is None else [stmt.body]
         return [
             WGSLContinuingLoopNode(
