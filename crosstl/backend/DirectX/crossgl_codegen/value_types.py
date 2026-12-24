@@ -522,6 +522,12 @@ class ValueTypeMixin:
         source_family = self.numeric_type_family(
             self.expression_value_raw_type(original_args[0])
         )
+        if (
+            source_family is None
+            and self.hlsl_scalar_family(original_args[0]) == "float"
+            and self.matrix_expression_shape(original_args[0]) is None
+        ):
+            source_family = "float"
         if func_name == "asfloat":
             if source_family == "uint":
                 return f"uintBitsToFloat({rendered_args[0]})"

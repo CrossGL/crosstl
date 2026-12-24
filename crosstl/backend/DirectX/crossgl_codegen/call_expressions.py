@@ -199,7 +199,10 @@ class CallExpressionMixin:
             return f"vec4(1.0, {src0}.y * {src1}.y, {src0}.z, {src1}.w)"
         if func_name == "saturate":
             if expr.args:
-                return f"clamp({self.generate_expression(expr.args[0], is_main)}, 0.0, 1.0)"
+                value = self.convert_intrinsic_arguments(
+                    func_name, expr.args, rendered_args
+                )[0]
+                return f"clamp({value}, 0.0, 1.0)"
             return "clamp(0.0, 0.0, 1.0)"
         if func_name == "rcp" and len(expr.args) == 1:
             value = self.maybe_parenthesize(expr.args[0], rendered_args[0])
@@ -213,6 +216,12 @@ class CallExpressionMixin:
         precise_call = self.precise_intrinsic_call(func_name, expr.args, rendered_args)
         if precise_call is not None:
             return precise_call
+        if func_name not in self.source_function_names:
+            rendered_args = self.convert_intrinsic_arguments(
+                func_name, expr.args, rendered_args
+            )
+            args = ", ".join(rendered_args)
+        source_name = func_name
         if func_name != "round" or not self.source_function_accepts_argument_count(
             func_name, len(expr.args)
         ):
@@ -235,7 +244,7 @@ class CallExpressionMixin:
             and self.raytracing_matrix_call_raw_type(expr) is not None
         ):
             return f"transpose({call})"
-        return call
+        return self.unsigned_intrinsic_result(expr, source_name, call)
 
     def generate_member_access_expression(
         self,

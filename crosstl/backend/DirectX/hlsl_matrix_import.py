@@ -128,6 +128,33 @@ _FLOAT_TYPES = frozenset(
 _FAMILY_RANK = {"bool": 0, "int": 1, "float": 2}
 # Keep the shape of the operand, only changing the element type.
 _REINTERPRET_INTRINSICS = frozenset({"asfloat", "asint", "asuint"})
+# Return floats for every operand type.
+_FLOAT_RESULT_INTRINSICS = frozenset(
+    {
+        "asfloat",
+        "cross",
+        "determinant",
+        "distance",
+        "f16tof32",
+        "faceforward",
+        "length",
+        "normalize",
+        "rcp",
+        "reflect",
+        "refract",
+    }
+)
+_INTEGER_RESULT_INTRINSICS = frozenset(
+    {
+        "asint",
+        "asuint",
+        "countbits",
+        "f32tof16",
+        "firstbithigh",
+        "firstbitlow",
+        "reversebits",
+    }
+)
 _ARITHMETIC_OPERATORS = frozenset({"+", "-", "*", "/", "%"})
 # Componentwise on integer matrices, keeping the shape.
 _BITWISE_OPERATORS = frozenset({"<<", ">>", "&", "|", "^"})
@@ -708,9 +735,9 @@ class HLSLMatrixImportMixin:
             if name not in self.source_function_names:
                 if name in _SCALAR_TYPES:
                     return self._type_family(name)
-                if name in {"length", "distance", "determinant", "asfloat"}:
+                if name in _FLOAT_RESULT_INTRINSICS:
                     return "float"
-                if name in {"asint", "asuint"}:
+                if name in _INTEGER_RESULT_INTRINSICS:
                     return "int"
                 if name in {"and", "or"}:
                     return "bool"

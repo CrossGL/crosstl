@@ -55,6 +55,7 @@ from .import_tables import (
     HLSL_TEXTURE_GATHER_COMPONENTS,
     HLSL_TEXTURE_METHODS,
 )
+from .intrinsic_argument_import import HLSLIntrinsicArgumentMixin
 from .namespaces import resolve_namespaces
 from .precise_arithmetic import HLSLPreciseArithmeticMixin
 from .push_constant_offsets import member_offsets as push_constant_member_offsets
@@ -112,6 +113,7 @@ class HLSLToCrossGLConverter(
     ControlFlowMixin,
     TypeMappingMixin,
     HLSLMatrixImportMixin,
+    HLSLIntrinsicArgumentMixin,
     ImportRefusalMixin,
     HLSLPreciseArithmeticMixin,
     HLSLUnormStoreRoundingMixin,
@@ -576,6 +578,8 @@ class HLSLToCrossGLConverter(
                     for t in returns
                 ):
                     raise HLSLIntegerConversionError("ambiguous-function-result")
+                if return_type is None:
+                    return self.intrinsic_result_raw_type(expr)
                 return return_type
             return None
 
@@ -1045,6 +1049,7 @@ class HLSLToCrossGLConverter(
             matrix_product = self.matrix_product_expression(expr, left, right)
             if matrix_product is not None:
                 return matrix_product
+            left, right = self.integer_quotient_operands(expr, left, right)
             return f"{left} {expr.op} {right}"
 
         elif isinstance(expr, AssignmentNode):
@@ -1107,6 +1112,7 @@ class HLSLToCrossGLConverter(
                     return zero_value
             target_type = self.map_type(expr.target_type)
             expression = self.generate_expression(expr.expression, is_main)
+            expression = self.first_component_text(expr, expression)
             return f"{target_type}({expression})"
         elif isinstance(expr, TextureSampleNode):
             # Sample returns the texture's element type; CrossGL returns four.

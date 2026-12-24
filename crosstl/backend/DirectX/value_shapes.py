@@ -354,6 +354,10 @@ class HLSLValueShapeMixin:
                 return 1
             if callee == "cross":
                 return 3
+            if callee == "select" and len(expr.args) == 3:
+                return _combined_component_width(
+                    [self.hlsl_component_width(arg) for arg in expr.args]
+                )
             if callee in self.HLSL_COMPONENTWISE_INTRINSICS and expr.args:
                 widths = [self.hlsl_component_width(arg) for arg in expr.args]
                 return _combined_component_width(widths)
