@@ -928,7 +928,9 @@ class MetalExpressionTypeMixin:
             if not name:
                 return None
             if getattr(expr, "vtype", None):
-                if self.is_metal_auto_declaration_type(expr.vtype):
+                if self.is_metal_auto_declaration_type(
+                    expr.vtype
+                ) or self.is_metal_auto_reference_type(expr.vtype):
                     inferred_type = self.current_variable_types.get(
                         name, self.global_variable_types.get(name)
                     )

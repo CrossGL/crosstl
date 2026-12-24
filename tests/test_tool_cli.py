@@ -175,6 +175,7 @@ TOOLS = [
                 "--no-runtime-tests",
                 "--runtime-executor",
                 "--native-runtime-adapter",
+                "--native-runtime-timeout",
                 "--no-native-runtime-validation",
                 "--format",
                 "--output",

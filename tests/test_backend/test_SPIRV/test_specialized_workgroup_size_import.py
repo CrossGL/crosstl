@@ -10,9 +10,6 @@ import crosstl
 from crosstl.backend.SPIRV.workgroup_size_import import (
     SpirvWorkgroupSizeUnsupportedError,
 )
-from crosstl.translator.codegen.specialized_workgroup_size import (
-    SpecializedWorkgroupSizeError,
-)
 
 # A compute entry that stores %value to outp[gl_GlobalInvocationID.x].
 MODULE = """OpCapability Shader
@@ -165,10 +162,19 @@ def test_specialized_workgroup_size_reaches_glsl_output(tmp_path):
         assert _spec_constant(disassembly, 4)[1] == 64
 
 
-def test_hlsl_output_refuses_the_specialized_workgroup_size(tmp_path):
-    with pytest.raises(SpecializedWorkgroupSizeError) as error:
-        _translate(tmp_path, GLSLANG_BUILTIN, backend="directx")
-    assert error.value.reason == "target-has-no-specialized-workgroup-size"
+@pytest.mark.parametrize(
+    "parts, name",
+    [
+        (GLSLANG_BUILTIN, "crossgl_workgroup_size_4"),
+        (GLSLANG_LOCAL_SIZE_ID, "spec_constant_4"),
+    ],
+    ids=["builtin", "local-size-id"],
+)
+def test_hlsl_output_names_the_specialized_workgroup_size(tmp_path, parts, name):
+    code = _translate(tmp_path, parts, backend="directx")
+    assert re.search(rf"static const uint {name} = 64u?;", code), code
+    assert f"[numthreads({name}, 1, 1)]" in code
+    assert f"uint3({name}, 1, 1)[0]" in code
 
 
 def test_local_size_id_declares_one_constant_per_specialization_id(tmp_path):

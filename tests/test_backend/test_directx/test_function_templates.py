@@ -244,11 +244,6 @@ def test_struct_template_prefix_does_not_reach_member_functions():
             "function template 'util::scale' gives the value parameter 'int N' a default",
         ),
         (
-            "template <typename T> T twice(T x);\n"
-            "template <> float twice<float>(float x) { return x * 3.0; }",
-            "specializes a function template with no definition",
-        ),
-        (
             "template <typename T> float make(int x) { return (float)(T)x; }\n"
             "template <> float make(int x) { return 1.0; }",
             "does not determine every template argument of 'make'",

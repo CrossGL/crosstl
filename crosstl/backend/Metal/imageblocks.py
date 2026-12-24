@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 
+from .MetalAst import VariableNode
+
 __all__ = [
     "import_imageblock_call",
     "imageblock_call_metal_type",
@@ -41,6 +43,9 @@ _QUALIFIERS = re.compile(
 
 def _imageblock_struct(codegen, expr):
     """The structure of the imageblock value ``expr``, or None for a value of another type."""
+    if not isinstance(expr, VariableNode):
+        # An imageblock is a function argument, never an element or a member.
+        return None
     text = codegen.expression_metal_type(expr)
     if not text or "imageblock" not in str(codegen.resolve_type_alias(text)):
         return None

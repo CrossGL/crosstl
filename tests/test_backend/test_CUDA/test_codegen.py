@@ -8057,7 +8057,7 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "(value * scale);" in result
-        assert "var x: auto = h[0];" in result
+        assert "var x: auto& = h[0];" in result
         assert "var p: ptr<auto> = data;" in result
         assert "var cp: ptr<auto> = data;" in result
         assert "var q: ptr<auto> = data;" in result
@@ -8330,9 +8330,9 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "void consume(f32 value, f32 other)" in result
-        assert "var ref: auto = value;" in result
-        assert "var cref: auto = other;" in result
-        assert "var local: f32 = value;" in result
+        assert "var ref: auto& = value;" in result
+        assert "var cref: auto& = other;" in result
+        assert "var local: f32& = value;" in result
         assert "var ok: bool = (true && false);" in result
         assert "for x in h {" in result
         assert "&&" not in result.replace("(true && false)", "")

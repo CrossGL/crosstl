@@ -17,6 +17,7 @@ from .array_utils import (
 )
 from .crossgl_vector_names import crossgl_named_vector_type
 from .enum_utils import enum_struct_fields
+from .glsl_buffer_references import buffer_reference_block_head
 from .glsl_draw_parameters import (
     draw_parameter_spelling,
     vertex_builtin_spelling,
@@ -725,7 +726,9 @@ class OpenGLInterfaceBlockMixin:
         union = self.union_storage.declaration(node)
         if union is not None:
             return union
-        code = f"struct {self.glsl_type_identifier_name(node.name)} {{\n"
+        reference = buffer_reference_block_head(self, node)
+        head = reference or f"struct {self.glsl_type_identifier_name(node.name)}"
+        code = f"{head} {{\n"
         members = [
             member
             for member in getattr(node, "members", []) or []
@@ -735,7 +738,9 @@ class OpenGLInterfaceBlockMixin:
             code += "    int _crossgl_empty;\n"
         for member in members:
             code += self.generate_struct_member_declaration(
-                member, struct_name=node.name
+                member,
+                struct_name=node.name,
+                preserve_unsized_arrays=reference is not None,
             )
         code += "};\n"
         return code

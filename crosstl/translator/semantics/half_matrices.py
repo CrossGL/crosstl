@@ -10,7 +10,7 @@ same shape, and keeps the invariant that every element holds a binary16 value:
   product and of a matrix-vector product are dot products, which the pass computes in binary32 and rounds once (as it
   does ``dot``);
 - ``m[i]`` is a half column and ``m[i][j]`` a half scalar; ``transpose`` is exact, and ``determinant`` and ``inverse``
-  round their binary32 result.
+  round their binary32 result, as ``matrixCompMult`` and the ``outerProduct`` of two half vectors do.
 
 An operation of a half matrix and a ``float`` value is a ``float`` operation, as for scalars and vectors. Refused with
 :class:`.half.HalfFloatUnsupportedError`: division, remainder and increments of a half matrix, other built-ins on half
@@ -113,7 +113,14 @@ def column_of(base, scope):
     """The half column type of ``base[i]`` when ``base`` is a half matrix (carried or declared), or ``None``."""
     shape = base.annotations.get(MATRIX_MARK) if isinstance(base, A.ASTNode) else None
     if shape is None and isinstance(
-        base, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)
+        base,
+        (
+            A.IdentifierNode,
+            A.ArrayAccessNode,
+            A.MemberAccessNode,
+            A.PointerAccessNode,
+            A.UnaryOpNode,
+        ),
     ):
         shape = matrix_shape(scope.node_type(base))
     return HALF.with_lanes(shape[1]) if shape is not None else None
@@ -151,22 +158,16 @@ class MatrixRules:
         carried = expr.annotations.get(MATRIX_MARK)
         if carried is not None:
             return carried
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return matrix_shape(self.scope.node_type(expr))
-        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
-            pointer = self.scope.node_type(expr.operand)
-            return matrix_shape(getattr(pointer, "pointee_type", None))
         if isinstance(expr, A.FunctionCallNode):
             callee = self.functions.get(call_name(expr))
             if callee and len(callee) == 1:
                 return matrix_shape(callee[0].return_type)
-        return None
+            return None
+        return matrix_shape(self.scope.node_type(expr))
 
     def float_matrix_kind(self, expr):
-        """``(name, shape)`` of a named ``float`` or ``double`` matrix expression, or ``None``."""
-        if isinstance(expr, (A.IdentifierNode, A.ArrayAccessNode, A.MemberAccessNode)):
-            return float_matrix(self.scope.node_type(expr))
-        return None
+        """``(name, shape)`` of a ``float`` or ``double`` matrix in a variable or in memory, or ``None``."""
+        return float_matrix(self.scope.node_type(expr))
 
     def rewrite_matrix_binary(self, node, left, right):
         """``left`` and ``right`` are the operand kinds of ``node``, one of them a half matrix."""
@@ -260,7 +261,7 @@ class MatrixRules:
         arguments = list(node.arguments or [])
         shapes = [self.matrix_value(argument) for argument in arguments]
         if not any(shapes):
-            return None
+            return self.rewrite_outer_product(name, arguments, node)
         if _FLOAT_MATRIX.fullmatch(name):
             # A float or double matrix holds every binary16 value exactly.
             return node
@@ -272,4 +273,16 @@ class MatrixRules:
                 return self.helper("cgl_half_round", 1, [node], node)
             if name == "inverse" and columns == rows:
                 return self.helper("cgl_half_round", shapes[0], [node], node)
+        if name == "matrixCompMult" and len(arguments) == 2 and shapes[0] == shapes[1]:
+            return self.helper("cgl_half_round", shapes[0], [node], node)
         self.refuse(f"'{name}' on a half matrix", "matrix-builtin", node)
+
+    def rewrite_outer_product(self, name, arguments, node):
+        """``outerProduct(c, r)`` of two half vectors: each element is one product, rounded once."""
+        if name != "outerProduct" or len(arguments) != 2:
+            return None
+        column, row = (self.half_value(argument) for argument in arguments)
+        if column is None or row is None or 1 in (column.lanes, row.lanes):
+            return None
+        shape = (row.lanes, column.lanes)
+        return self.helper("cgl_half_round", shape, [node], node)

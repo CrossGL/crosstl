@@ -310,6 +310,7 @@ class GLSLHlslResourceMixin:
         any depth of calls: an image that a helper updates atomically needs the single-channel format that image
         atomics require, and one a helper loads from is not ``writeonly``.
         """
+        self.glsl_es_read_images = {}
         functions = {}
         for function in self.glsl_image_usage_functions(ast):
             functions.setdefault(getattr(function, "name", None), []).append(function)

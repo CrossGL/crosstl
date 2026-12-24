@@ -5,14 +5,18 @@ The round trip is WGSL's ``quantizeToF16``, which naga lowers to ``OpQuantizeToF
 SPIR-V naga writes for that pair returned ``v`` unrounded.
 """
 
+import math
 import shutil
+import struct
 import subprocess
 
 import pytest
 
+import crosstl
 from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
+from tests.test_translator.test_memory_views import _run, _vulkan_runtime
 
 SOURCE = """
 shader Probe {
@@ -50,3 +54,28 @@ def test_round_trip_through_binary16_is_quantize_to_f16(tmp_path):
     path.write_text(code, encoding="utf-8")
     result = subprocess.run([naga, str(path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("target", ["wgsl", "vulkan"])
+def test_packing_and_unpacking_halves_rounds_them(tmp_path, target):
+    path = tmp_path / "probe.wgsl"
+    path.write_text("""
+        @group(0) @binding(0) var<storage, read_write> data: array<f32>;
+        @compute @workgroup_size(1)
+        fn main() {
+            data[0] = quantizeToF16(data[0]);
+            let wide = quantizeToF16(vec4f(data[1], data[2], data[3], data[0]));
+            data[1] = wide.x; data[2] = wide.y; data[3] = wide.z;
+        }
+    """)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    assert ("quantizeToF16(" if target == "wgsl" else "OpQuantizeToF16") in code
+    assert "unpack2x16" not in code and "UnpackHalf2x16" not in code
+    if target == "wgsl" or not shutil.which("spirv-as"):
+        return
+    environment = _vulkan_runtime()
+    if environment is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    values = struct.pack("<4f", 0.1, -1.8417063, 70000.0, 1.0)
+    (words,) = _run(tmp_path, environment, code, [values])
+    assert struct.unpack("<4f", words) == (0.0999755859375, -1.841796875, math.inf, 1.0)
