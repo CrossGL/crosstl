@@ -5,6 +5,7 @@ type, so the emitters wrote calls nvcc and hipcc rejected as undeclared identifi
 generate a helper per type that follows GLSL 4.60 section 8.5, as they already do for ``normalize``.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -226,16 +227,21 @@ def test_half2_operands_get_helpers(tmp_path, backend):
     code = translate(tmp_path, backend, HALF2_KERNEL)
     lines = {line.strip() for line in kernel_body(code).splitlines()}
 
-    assert REFLECT_HALF2 in code
+    reflect = REFLECT_HALF2
+    half2 = "cgl_half2" if backend == "hip" else "half2"
+    if backend == "hip":
+        reflect = reflect.replace("__floats2half2_rn", "cgl_make_half2")
+        reflect = re.sub(r"(?<![_\w])half2 ", "cgl_half2 ", reflect)
+    assert reflect in code
     for signature in (
-        "__device__ inline half2 cgl_half2_refract(half2 i, half2 n, float eta)",
-        "__device__ inline half2 cgl_half2_faceforward(half2 n, half2 i, half2 nref)",
+        f"__device__ inline {half2} cgl_half2_refract({half2} i, {half2} n, float eta)",
+        f"__device__ inline {half2} cgl_half2_faceforward({half2} n, {half2} i, {half2} nref)",
     ):
         assert signature in code
     for statement in (
-        "half2 r = cgl_half2_reflect(a, b);",
-        "half2 t = cgl_half2_refract(a, b, 0.5f);",
-        "half2 g = cgl_half2_faceforward(a, b, a);",
+        f"{half2} r = cgl_half2_reflect(a, b);",
+        f"{half2} t = cgl_half2_refract(a, b, 0.5f);",
+        f"{half2} g = cgl_half2_faceforward(a, b, a);",
     ):
         assert statement in lines
 

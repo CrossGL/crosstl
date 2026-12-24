@@ -16205,7 +16205,10 @@ class TestCudaCodeGen:
         assert "__device__ float bumpScalar(float weight)" in cuda_code
         assert "weight = (weight + 1.0f);" in cuda_code
         assert "return (weight * 2.0f);" in cuda_code
-        assert "__device__ float bumpArray(float values[3], int slot)" in cuda_code
+        assert (
+            "__device__ float bumpArray(float values_crosstl_input[3], int slot)"
+            in cuda_code
+        )
         assert "values[slot] = (values[slot] + 1.0f);" in cuda_code
         assert "values[0] = (values[slot] * 0.5f);" in cuda_code
         assert "return (values[slot] + values[0]);" in cuda_code
@@ -16259,7 +16262,7 @@ class TestCudaCodeGen:
         assert "struct Payload {" in cuda_code
         assert "float values[3];" in cuda_code
         assert (
-            "__device__ float bumpNested(float values[2][3], int row, int col)"
+            "__device__ float bumpNested(float values_crosstl_input[2][3], int row, int col)"
             in cuda_code
         )
         assert "values[row][col] = (values[row][col] + 1.0f);" in cuda_code

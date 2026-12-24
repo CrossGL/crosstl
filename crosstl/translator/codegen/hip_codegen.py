@@ -722,19 +722,7 @@ class HipCodeGen(
                 return "half{}"
             return f"__float2half({args[0]})"
 
-        if constructor_type not in {"vec2<f16>", "half2", "f16vec2"}:
-            return None
-
-        if not args:
-            return "__float2half2_rn(0.0f)"
-
-        if len(args) == 1:
-            arg_type = self.type_name_string(self.expression_result_type(raw_args[0]))
-            if arg_type in {"vec2<f16>", "half2", "f16vec2"}:
-                return args[0]
-            return f"__float2half2_rn({args[0]})"
-
-        return f"__floats2half2_rn({args[0]}, {args[1]})"
+        return None
 
     @property
     def local_variable_types(self):
@@ -764,8 +752,7 @@ class HipCodeGen(
         return super().vector_type_info(type_name)
 
     def vector_type_for_components(self, component_type, component_count):
-        # half has no vecN spelling: f16vec3 and f16vec4 lower to the
-        # cgl_half helpers and f16vec2 to the native half2
+        # half has no vecN spelling: f16vecN lowers to the cgl_half helpers
         if component_type == "half" and 2 <= component_count <= 4:
             return f"f16vec{component_count}"
         return super().vector_type_for_components(component_type, component_count)

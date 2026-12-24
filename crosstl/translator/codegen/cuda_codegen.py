@@ -1090,6 +1090,19 @@ class CudaCodeGen(
         mapped_type = self.convert_crossgl_type_to_cuda(constructor_type)
         return f"{mapped_type}({', '.join(args)})"
 
+    def cuda_half2_from_vector(self, vector_info, value):
+        """The ``half2`` of a two-component vector of another type, which is evaluated once."""
+        vector_type = vector_info["type"]
+        name = f"cgl_half2_from_{vector_type}"
+        self.helper_functions.setdefault(
+            name,
+            f"__host__ __device__ inline half2 {name}({vector_type} value)\n"
+            "{\n"
+            "    return __floats2half2_rn(static_cast<float>(value.x), static_cast<float>(value.y));\n"
+            "}",
+        )
+        return f"{name}({value})"
+
     def cuda_half_constructor_expression(self, constructor_type, raw_args, args):
         """Lower CrossGL FP16 constructors to CUDA's documented half intrinsics."""
         if constructor_type in {"f16", "half", "float16", "float16_t"}:
@@ -1107,6 +1120,9 @@ class CudaCodeGen(
             arg_type = self.type_name_string(self.expression_result_type(raw_args[0]))
             if arg_type in {"vec2<f16>", "half2", "f16vec2"}:
                 return args[0]
+            lanes = self.vector_type_info(arg_type)
+            if lanes is not None and len(lanes["components"]) == 2:
+                return self.cuda_half2_from_vector(lanes, args[0])
             return f"__float2half2_rn({args[0]})"
 
         return f"__floats2half2_rn({args[0]}, {args[1]})"
