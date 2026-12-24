@@ -218,12 +218,13 @@ def test_slang_import_parameter_block_member_texture_sample_from_upstream_exampl
 
     generated_code = generate_crossgl_from_slang(code)
 
-    assert "ParameterBlock<Material> material;" in generated_code
+    # slangc's bindings: a block's resources count from zero in the block's own descriptor set.
+    assert "texture2D material_albedoMap @vk_binding(0, 0);" in generated_code
+    assert "sampler material_sampler @vk_binding(1, 0);" in generated_code
     assert (
-        "return texture(material.albedoMap, material.sampler_, uv).xyz;"
+        "return texture(material_albedoMap, material_sampler, uv).xyz;"
         in generated_code
     )
-    assert "sampler sampler_;" in generated_code
     assert "material.albedoMap.Sample" not in generated_code
 
 

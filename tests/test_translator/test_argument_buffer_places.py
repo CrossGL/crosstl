@@ -223,9 +223,9 @@ def _run(tmp_path, target, source, buffers, textures):
         first += count
         data = b"".join(struct.pack("<4f", *texel) for texel in texels)
         (tmp_path / f"{name}.tex").write_bytes(data)
-        # VkDescriptorType, count, VK_FORMAT_R32G32B32A32_SFLOAT, 2D, 2D, width, height, depth, layers
+        # VkDescriptorType, count, VK_FORMAT_R32G32B32A32_SFLOAT, 2D, 2D, width, height, depth, layers, levels, samples, compares
         manifest.append(
-            f"{group} {binding} {kind} {count} 109 1 1 {SIDE} {SIDE} 1 1 {name}.tex"
+            f"{group} {binding} {kind} {count} 109 1 1 {SIDE} {SIDE} 1 1 1 1 0 {name}.tex"
         )
     (tmp_path / "manifest").write_text("\n".join(manifest) + "\n")
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
