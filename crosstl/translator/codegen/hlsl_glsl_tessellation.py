@@ -1121,6 +1121,11 @@ class _HullRaising(_Raising):
             if not isinstance(node, A.IdentifierNode) or node.name not in highest:
                 continue
             index = _constant_index(parent, field)
+            if isinstance(parent, A.ArrayAccessNode) and is_invocation_id(
+                parent.index_expr
+            ):
+                # Each invocation writes its own level, the last one the highest.
+                index = self.count - 1
             if index is None or not 0 <= index < _LEVEL_SIZES[node.name]:
                 self.refuse(
                     f"the control stage uses {node.name} other than at a constant index, and the program has "

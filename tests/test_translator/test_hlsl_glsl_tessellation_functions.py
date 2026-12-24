@@ -156,3 +156,18 @@ def test_function_that_two_stages_share_is_refused(tmp_path):
     """
     with pytest.raises(HlslTessellationStageError, match="another stage calls it too"):
         _translate(tmp_path, source, "cgl")
+
+
+def test_each_invocation_writes_its_own_level(tmp_path):
+    source = """#version 460
+    layout(vertices = 3) out;
+    void main() {
+        gl_out[gl_InvocationID].gl_Position = gl_in[gl_InvocationID].gl_Position;
+        gl_TessLevelOuter[gl_InvocationID] = 4.0;
+        gl_TessLevelInner[0] = 4.0;
+    }
+    """
+    # Three invocations write three outer levels, which only a triangle has.
+    code = _translate(tmp_path, source, "tesc")
+    assert '[domain("tri")]' in code
+    assert "patchState.tessLevelOuter[invocationID] = 4.0;" in code
