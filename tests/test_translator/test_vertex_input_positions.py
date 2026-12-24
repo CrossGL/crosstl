@@ -180,7 +180,17 @@ def test_hlsl_keeps_the_sv_position_input_element(tmp_path, source):
         assert "float4 VSMain(float4 p : SV_POSITION," in flat, flat
 
 
-@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])
+def test_structure_that_is_also_an_output_is_declared_for_each_role(tmp_path):
+    glsl = _flat(_translate(tmp_path, SHARED_STRUCT, "opengl"))
+    assert "layout(location = 0) in vec4 pos;" in glsl
+    assert "gl_Position = i_copy.pos;" in glsl
+
+    metal = _flat(_translate(tmp_path, SHARED_STRUCT, "metal"))
+    assert "float4 pos [[attribute(0)]];" in metal
+    assert "float4 pos [[position]];" in metal
+
+
+@pytest.mark.parametrize("backend", ["wgsl", "vulkan", "slang"])
 def test_structure_that_is_also_an_output_is_refused(tmp_path, backend):
     with pytest.raises(VertexInputPositionUnsupportedError, match="Structure 'V'"):
         _translate(tmp_path, SHARED_STRUCT, backend)
