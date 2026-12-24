@@ -28,7 +28,9 @@ number of registers are read word by word.
 
 An MSL constant buffer marked ``@ buffer_layout(metal)`` is declared the same
 way: its ``float3`` members take 16 bytes and its ``@ packed`` vectors 12, so
-``float3 a; float b;`` puts ``b`` at byte 16 where std140 puts it at 12.
+``float3 a; float b;`` puts ``b`` at byte 16 where std140 puts it at 12. A block
+that holds an MSL ``bool``, which takes one byte, is always read from registers,
+and so are the 8- and 16-bit values beside it, from their own bytes.
 """
 
 import re
@@ -38,6 +40,7 @@ from typing import List, Tuple
 from ..ast import ArrayNode, FunctionNode
 from ..refusals import TranslationRefusal
 from ..semantics.buffer_references import is_buffer_reference
+from ..semantics.hub_types import type_from_name
 from .array_utils import (
     evaluate_literal_int_expression,
     fold_array_type_counts,
@@ -51,6 +54,7 @@ from .buffer_member_layout import (
 )
 from .glsl_block_layout import (
     BLOCK_LAYOUTS,
+    METAL_LAYOUT,
     block_array_stride,
     block_matrix_vector_stride,
     block_struct_placements,
@@ -60,8 +64,10 @@ from .glsl_block_layout import (
 )
 from .glsl_buffer_references import holds_buffer_references
 from .hlsl_buffer_layout import (
+    BYTE_BOOL,
     CBUFFER_REGISTER_SIZE,
     HLSL_CBUFFER_LAYOUT,
+    NARROW_SCALARS,
     HlslLayoutError,
     align_to,
     array_type,
@@ -74,6 +80,7 @@ from .hlsl_buffer_layout import (
     scalar_type,
     struct_type,
     vector_type,
+    with_byte_booleans,
 )
 from .union_layout import union_block_members
 
@@ -101,6 +108,8 @@ VECTOR_SCALARS = {
 }
 # GLSL ``matCxR`` holds C column vectors of R components, and so do the
 # structs that emulate integer and boolean matrices (see ``glsl_hlsl_matrix``).
+NARROW_VECTOR_PATTERN = re.compile(r"([iuf])(8|16)vec([234])")
+NARROW_SPELLING = re.compile(r"half|char|short|(?:int|float|[iuf])(?:8|16)")
 MATRIX_PATTERN = re.compile(
     r"(?:crossgl_(?P<emulated>[iub]))?(?P<double>d?)mat(?P<columns>[234])"
     r"(?:x(?P<rows>[234]))?"
@@ -308,8 +317,27 @@ class RegisterLoader:
     uses_word_reader: bool = False
 
 
+def narrow_layout_type(raw_type):
+    """The layout type of a scalar or vector of 8- or 16-bit values, or ``None`` for another type."""
+    if NARROW_SPELLING.search(raw_type) is None:
+        return None
+    vector = NARROW_VECTOR_PATTERN.fullmatch(raw_type)
+    if vector is not None:
+        kind, bits, lanes = vector[1], int(vector[2]), int(vector[3])
+    else:
+        value = type_from_name(raw_type)
+        if value is None or value.bits not in (8, 16):
+            return None
+        kind, bits, lanes = value.kind, value.bits, value.lanes
+    scalar = NARROW_SCALARS[kind, bits]
+    return scalar_type(scalar) if lanes == 1 else vector_type(scalar, lanes)
+
+
 class GLSLHlslConstantBuffers:
     """GLSL code generator support for HLSL constant-buffer layouts."""
+
+    # Whether 8- and 16-bit members take their own bytes instead of the words their GLSL types take.
+    glsl_block_narrow_bytes = False
 
     def reset_glsl_hlsl_cbuffers(self):
         self.glsl_hlsl_cbuffer_loaders: List[str] = []
@@ -356,6 +384,12 @@ class GLSLHlslConstantBuffers:
         struct = self.glsl_struct_node(raw_type)
         if struct is not None:
             return self.glsl_hlsl_cbuffer_struct_layout_type(raw_type, struct, stack)
+        if self.glsl_block_narrow_bytes:
+            narrow = narrow_layout_type(raw_type)
+            if narrow is not None:
+                return narrow
+            if NARROW_SPELLING.match(raw_type) is not None:
+                raise HlslLayoutError(f"'{raw_type}' is not read from its bytes")
         mapped = str(self.map_type(raw_type) or "").strip()
         if mapped in GLSL_SCALARS:
             return scalar_type(GLSL_SCALARS[mapped])
@@ -552,10 +586,9 @@ class GLSLHlslConstantBuffers:
                 ),
             ) from exc
 
-    def glsl_hlsl_cbuffer_placements(self, node, members, source_layout):
-        """The ``(placements, size)`` of ``node``'s members under ``source_layout``, or ``None`` when the
-        std140 declaration this generator writes already places every scalar there."""
-        layout_type = struct_type(
+    def glsl_hlsl_cbuffer_root_type(self, node, members):
+        """The layout type of the block ``node``, a struct of its ``members``."""
+        return struct_type(
             node.name,
             [
                 (
@@ -567,6 +600,22 @@ class GLSLHlslConstantBuffers:
             [member_explicit_offset(member) for member in members],
             [member_explicit_alignment(member) for member in members],
         )
+
+    def glsl_hlsl_cbuffer_placements(self, node, members, source_layout):
+        """The ``(placements, size)`` of ``node``'s members under ``source_layout``, or ``None`` when the
+        std140 declaration this generator writes already places every scalar there."""
+        layout_type = self.glsl_hlsl_cbuffer_root_type(node, members)
+        if source_layout == METAL_LAYOUT:
+            with_bytes = with_byte_booleans(layout_type)
+            if with_bytes is not None:
+                self.glsl_block_narrow_bytes = True
+                try:
+                    with_bytes = with_byte_booleans(
+                        self.glsl_hlsl_cbuffer_root_type(node, members)
+                    )
+                finally:
+                    self.glsl_block_narrow_bytes = False
+                return block_struct_placements(with_bytes, source_layout, root=True)
         if source_layout == HLSL_CBUFFER_LAYOUT:
             placements, size = cbuffer_struct_placements(layout_type)
         else:
@@ -712,6 +761,17 @@ class GLSLHlslConstantBuffers:
             )
         index = loader.index_names[level]
         stride = layout_array_stride(layout_type, loader.layout)
+        if stride % WORD_SIZE:
+            # Elements that share a word, such as MSL booleans, are read one by one.
+            for element in range(layout_type.count):
+                self.glsl_hlsl_cbuffer_load_value(
+                    loader,
+                    layout_type.element,
+                    f"{target}[{element}]",
+                    location.shifted(element * stride),
+                    depth,
+                )
+            return
         if stride % CBUFFER_REGISTER_SIZE == 0:
             # The elements start registers: the index counts whole registers.
             registers = stride // CBUFFER_REGISTER_SIZE
@@ -742,10 +802,39 @@ class GLSLHlslConstantBuffers:
         register, component = location.register_and_component(loader.registers)
         return f"{register}.{COMPONENTS[component]}"
 
+    @classmethod
+    def glsl_hlsl_cbuffer_byte(cls, loader, location):
+        """The byte at ``location``, in place in its little-endian word."""
+        mask = 0xFF << 8 * (location.byte % WORD_SIZE)
+        return f"({cls.glsl_hlsl_cbuffer_word(loader, location)} & {mask:#x}u)"
+
     def glsl_hlsl_cbuffer_vector_value(self, loader, layout_type, location):
         """The value of a scalar or vector whose first byte is at ``location``."""
         scalar = layout_type.scalar
         width = layout_type.components if layout_type.kind == "vector" else 1
+        if scalar == BYTE_BOOL:
+            parts = [
+                self.glsl_hlsl_cbuffer_byte(loader, location.shifted(index))
+                for index in range(width)
+            ]
+            packed = parts[0] if width == 1 else f"uvec{width}({', '.join(parts)})"
+            return glsl_value_from_words("bool", width, packed)
+        if layout_type.scalar_size < WORD_SIZE:
+            parts = [
+                glsl_value_from_word_part(
+                    scalar,
+                    self.glsl_hlsl_cbuffer_word(loader, part),
+                    8 * (part.byte % WORD_SIZE),
+                )
+                for part in (
+                    location.shifted(index * layout_type.scalar_size)
+                    for index in range(width)
+                )
+            ]
+            if width == 1:
+                return parts[0]
+            prefix = {"float16": "", "int8": "i", "int16": "i"}.get(scalar, "u")
+            return f"{prefix}vec{width}({', '.join(parts)})"
         component = (location.byte % CBUFFER_REGISTER_SIZE) // WORD_SIZE
         if (
             location.word_terms
@@ -822,3 +911,12 @@ def glsl_value_from_words(scalar, width, words):
         "float": f"uintBitsToFloat({words})",
         "bool": f"notEqual({words}, uvec{width}(0u))",
     }[scalar]
+
+
+def glsl_value_from_word_part(scalar, word, shift):
+    """The 8- or 16-bit value that starts at bit ``shift`` of ``word``, as the 32-bit type GLSL output gives it."""
+    if scalar == "float16":
+        return f"unpackHalf2x16({word}).{'y' if shift else 'x'}"
+    if scalar.startswith("int"):
+        word = f"int({word})"
+    return f"bitfieldExtract({word}, {shift}, {scalar.lstrip('uint')})"
