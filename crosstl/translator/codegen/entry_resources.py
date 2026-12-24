@@ -19,6 +19,8 @@ and the variables of their stages, and records the pipelines of each resource on
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
     entry_argument_owner,
@@ -134,28 +136,24 @@ def _module_signatures(ast) -> dict:
     for block in getattr(ast, "cbuffers", None) or []:
         for node in (block, *(getattr(block, "members", None) or [])):
             names[getattr(node, "name", None)] = None
-    for constant in getattr(ast, "constants", None) or []:
-        names[getattr(constant, "name", None)] = None
+    for field in ("constants", "structs", "functions"):
+        for node in getattr(ast, field, None) or []:
+            names[getattr(node, "name", None)] = None
     for variable in getattr(ast, "global_variables", None) or []:
         names[getattr(variable, "name", None)] = declaration_signature(variable)
     return names
 
 
-def separate_entry_resources(ast, entries=None, is_resource=None):
-    """``(ast, resources)``: ``ast``, or a copy, in which every resource has one name, and its :class:`EntryResources`.
-
-    ``entries(ast)`` gives the ``(stage name, stage)`` pairs of the entry points whose parameters, and whose stage's
-    own variables, the target declares at module scope, and ``is_resource`` tells which of those are resources.
-    """
-    ast = separate_entry_argument_names(ast)
-    resources = EntryResources(ast)
+def _bound_resources(ast, entries, is_resource) -> list:
+    """``(pipeline, entry point, helpers, node)`` for each resource among the parameters of an entry point, and among
+    the variables of its stage, whose functions ``helpers`` may name it too."""
     stages = [
         (stage_name, stage)
-        for stage_name, stage in (entries(ast) if entries is not None else ())
+        for stage_name, stage in entries(ast)
         if stage.entry_point is not None
     ]
     pipelines = entry_pipelines((name, stage.entry_point) for name, stage in stages)
-    bound = [
+    return [
         (pipeline, entry, helpers, node)
         for (_stage_name, stage), (entry, pipeline) in zip(stages, pipelines)
         for helpers, declarations in (
@@ -168,13 +166,34 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
         for node in declarations or []
         if is_resource(node)
     ]
+
+
+def _clashes(ast, bound):
+    """The ``bound`` resources that share a name with a different declaration."""
     declared = _module_signatures(ast) if bound else {}
-    entry_points = {}
-    for pipeline, entry, helpers, node in bound:
+    for resource in bound:
+        node = resource[-1]
         signature = declaration_signature(node)
-        if declared.get(node.name, signature) != signature:
-            resources.rename(entry, node, helpers)
-        declared[node.name] = signature
+        if declared.setdefault(node.name, signature) != signature:
+            yield resource
+
+
+def separate_entry_resources(ast, entries=None, is_resource=None):
+    """``(ast, resources)``: ``ast``, or a copy, in which every resource has one name, and its :class:`EntryResources`.
+
+    ``entries(ast)`` gives the ``(stage name, stage)`` pairs of the entry points whose parameters, and whose stage's
+    own variables, the target declares at module scope, and ``is_resource`` tells which of those are resources.
+    """
+    ast = separate_entry_argument_names(ast)
+    bound = _bound_resources(ast, entries, is_resource) if entries else []
+    if any(_clashes(ast, bound)):
+        ast = deepcopy(ast)
+        bound = _bound_resources(ast, entries, is_resource)
+    resources = EntryResources(ast)
+    for _pipeline, entry, helpers, node in _clashes(ast, bound):
+        resources.rename(entry, node, helpers)
+    entry_points = {}
+    for pipeline, entry, _helpers, node in bound:
         resources.bind(pipeline, node)
         entry_points.setdefault(node.name, set()).add(id(entry))
 
