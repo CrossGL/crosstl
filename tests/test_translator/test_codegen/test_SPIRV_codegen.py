@@ -21949,12 +21949,12 @@ class TestVulkanSPIRVCodeGen:
         assert spv_code.count("OpCapability ImageGatherExtended") == 1
         assert spv_code.count("OpSNegate") == 2
         assert len(gather_lines) == 4
-        for member_index in range(4):
-            assert re.search(
-                rf"OpCompositeExtract {re.escape(float_type.group(1))} "
-                rf"%\d+ {member_index}\b",
-                spv_code,
-            )
+        # Every offset gives the first texel of its footprint, the last component of a gather.
+        texels = re.findall(
+            rf"OpCompositeExtract {re.escape(float_type.group(1))} (%\d+) 3\b",
+            spv_code,
+        )
+        assert len(set(texels)) == 4
         assert re.search(
             rf"%\d+ = OpCompositeConstruct {re.escape(vec4_type.group(1))} "
             r"%\d+ %\d+ %\d+ %\d+",
