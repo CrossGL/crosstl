@@ -199,6 +199,12 @@ class PointerLowering:
             False  # Whether GLSL output cannot write one of the views itself.
         )
 
+        self.tables = {  # The constant tables of the module.
+            declaration.name
+            for declaration in getattr(program, "global_variables", None) or []
+            if getattr(declaration, "initial_value", None) is not None
+        }
+
     def _module_storage(self):
         declarations = list(getattr(self.program, "global_variables", None) or [])
         for stage in _stages(self.program):
@@ -668,6 +674,8 @@ class PointerLowering:
                 raise _Unlowerable("a view of an inout parameter")
             raise _NeedsView(self._memory_key(instance, place))
         element = self.elements.get(self._memory_key(instance, place))
+        if place.space == "global" and place.root in self.tables:
+            self.beyond_words = True
         if element is not None and (
             # GLSL output takes a pointer that names no address space as one to private memory.
             not getattr(node.target_type, "address_space", None)
