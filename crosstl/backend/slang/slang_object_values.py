@@ -199,6 +199,8 @@ class ValueImport:
         return self.instances[self.resolved(kind)][1][0]
 
     def coerced(self, node, expected):
+        if expected is not None and self.is_interface_value(expected):
+            return self.interface_value(node, expected)
         if expected is None or not self.is_optional(expected):
             return node
         element = self.optional_element(expected)

@@ -31,6 +31,7 @@ from .slang_atomic_type_import import (
 from .slang_byte_address_import import ByteAddressImport
 from .slang_expression_types import ExpressionTypes
 from .slang_generic_copies import GenericCopies
+from .slang_interface_values import InterfaceValues, uses_interface_values
 from .slang_object_nodes import (
     SKIPPED_FIELDS,
     ObjectProblem,
@@ -166,6 +167,8 @@ def _uses_objects(ast) -> bool:
         getattr(ast, "typedefs", None) or [],
         getattr(ast, "exports", None) or [],
     ]
+    if uses_interface_values(ast, declarations):
+        return True
     found = set(texts(declarations, set()))
     return any(wanted.search(text) for text in found) or (
         any("ByteAddressBuffer" in text for text in found)
@@ -176,6 +179,7 @@ def _uses_objects(ast) -> bool:
 class _Importer(
     GenericCopies,
     ByteAddressImport,
+    InterfaceValues,
     StructureImport,
     StatementImport,
     ValueImport,
@@ -230,6 +234,11 @@ class _Importer(
             self.declare_struct(struct)
         self.merge_extensions()
         self.collect_functions()
+        for name in self.called_with_interfaces():
+            for function in self.generic_functions.get(name, []):
+                # ``use<IShape>(circle)`` converts its arguments, which takes a function of concrete types.
+                function.needs_copies = True
+                self.replaced_functions.add(id(function))
         for functions in self.generic_functions.values():
             for function in functions:
                 self.needs_copies(function)
@@ -268,6 +277,7 @@ class _Importer(
         while self.pending:
             work, argument = self.pending.pop(0)
             work(argument)
+        self.refuse_interface_resources()
         if self.is_library():
             # Nothing here calls the generic declarations, so another module may: they stay as they are.
             used = {name for name, _ in self.instances.values()}
@@ -614,6 +624,10 @@ class _Importer(
         return node
 
     def binary(self, node):
+        if node.op in ("is", "as"):
+            made = self.held_type_test(node)
+            if made is not None:
+                return made
         if node.op == "is":
             kind = self.type_of(node.left)
             wanted = self.resolved(node_name(node.right) or str(node.right))
@@ -683,7 +697,7 @@ class _Importer(
             kind = self.type_of(node.false_expr)
         elif kind is None and self.is_none(node.false_expr):
             kind = self.type_of(node.true_expr)
-        kind = kind if self.is_optional(kind) else None
+        kind = kind if self.is_optional(kind) or self.is_interface_value(kind) else None
         node.true_expr = self.expression(node.true_expr, kind)
         node.false_expr = self.expression(node.false_expr, kind)
         return node
@@ -712,7 +726,7 @@ class _Importer(
         element = array_element(kind)
         if element is not None:
             return self.holds_objects(element)
-        return self.is_optional(kind)
+        return self.is_optional(kind) or self.holds_interface(kind, None, set())
 
     # ------------------------------------------------------------ calls
 

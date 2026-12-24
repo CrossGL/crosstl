@@ -99,6 +99,8 @@ class GenericCopies:
             return name
         if "<" not in name:
             head = strip_array(name)
+            if head in self.interfaces and head not in self.structs:
+                self.declare_interface_value(head)
             if head in self.aliases:
                 # An alias of a generic structure stands for the concrete copy, whose methods calls look up.
                 made = self.resolved(head)
