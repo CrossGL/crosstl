@@ -31,10 +31,11 @@ def _words(program, skip):
 
 
 def _holds_pointer(struct):
+    # An enumeration that carries data has variants among its members, which have no type.
     return any(
         isinstance(node, A.PointerType)
         for member in struct.members or []
-        for node in _nodes(member.member_type)
+        for node in _nodes(getattr(member, "member_type", None))
     )
 
 
