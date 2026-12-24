@@ -94,6 +94,7 @@ def test_crossgl_output_keeps_the_declaration(tmp_path):
         ("bitfieldExtract(5, 1, 2)", "i32"),
         ("determinant(mat3(a.x))", "f32"),
         ("determinant(m)", "f32"),
+        ("normalize(m * a)", "vec3<f32>"),
     ],
 )
 def test_result_of_a_builtin_function(tmp_path, call, declared):

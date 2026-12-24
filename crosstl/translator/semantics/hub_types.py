@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
-from .builtin_results import builtin_result
+from .builtin_results import builtin_result, matrix_vector_product
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -466,6 +466,8 @@ class TypeScope:
             return promoted
         if op in ("&", "|", "^"):
             return _common_type(left, right)
+        if op == "*" and (left is None) != (right is None):
+            return matrix_vector_product(self, expr.left, expr.right)
         if op in ("+", "-", "*", "/", "%"):
             return arithmetic_result(left, right)
         return None
