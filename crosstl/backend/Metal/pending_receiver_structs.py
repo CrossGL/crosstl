@@ -14,7 +14,7 @@ first leaves the instantiation ``tile_add_float_1_1`` calling ``frag_at`` on a `
 :func:`pending_receiver_struct_names` names the concrete structs member lowering keeps whole instead: a struct with
 member functions that a pending free function template names, either by its own name or, for a specialization the
 struct-template pass materialized, by its primary template with an argument list that mentions the template's own
-parameters. A template is pending when concrete code calls it, directly or through other pending templates, and its
+parameters, or with any argument list when the body calls a temporary (``Dequantize<4, float>{}(w)``). A template is pending when concrete code calls it, directly or through other pending templates, and its
 body makes a member call. Once the instantiation round has replaced those calls, the next member-lowering pass lowers
 these structs with the instantiated bodies. :func:`final_member_lowering` turns the deferral off for the last pass, so
 a struct never reaches CrossGL with its members because a call to a template stayed generic.
@@ -36,6 +36,10 @@ _MEMBER_CALL_RE = re.compile(
 # `Op op;` or `apply_helper<T, Op> helper;`: a local whose call `op(a, b)` is a call of its operator().
 _LOCAL_DECLARATION_RE = re.compile(
     r"(?:^|[;{}])\s*(?:thread\s+)?[A-Za-z_][\w:]*\s*(?:<[^;{}()]*>)?\s+([A-Za-z_]\w*)\s*;"
+)
+# `Dequantize<4, float>{}(w)`, `Op()(a, b)`: a call of a temporary's operator().
+_TEMPORARY_CALL_RE = re.compile(
+    r"(?<![\w.])([A-Za-z_]\w*)\s*(?:<[^;{}()]*>)?\s*(?:\{\s*\}|\(\s*\))\s*\("
 )
 
 
@@ -112,20 +116,31 @@ def pending_receiver_struct_names(
     masked = preprocessor._mask_comments_and_literals(code)
     primaries = method_struct_template_uses(preprocessor, code, templates)
     concrete_names = sorted({struct.name for struct in method_structs})
+    specializations = preprocessor._materialized_struct_specializations
+    functor_names = {
+        _unqualified(str(specializations[struct.name][0]).lstrip(":"))
+        for struct in method_structs
+        if struct.name in specializations
+    }.union(concrete_names)
     concrete_re = re.compile(
         r"(?<![\w:])(" + "|".join(re.escape(name) for name in concrete_names) + r")\b"
     )
     uses: dict[str, set[str]] = {}
     for template in templates:
-        if not _makes_receiver_call(masked, template.body_start, template.span[1]):
-            continue
-        named = set(primaries.get(template.name, ()))
-        named.update(
+        named = {
             match.group(1)
-            for match in concrete_re.finditer(
-                masked, template.span[0], template.span[1]
+            for match in _TEMPORARY_CALL_RE.finditer(
+                masked, template.body_start, template.span[1]
             )
-        )
+        } & functor_names
+        if _makes_receiver_call(masked, template.body_start, template.span[1]):
+            named.update(primaries.get(template.name, ()))
+            named.update(
+                match.group(1)
+                for match in concrete_re.finditer(
+                    masked, template.span[0], template.span[1]
+                )
+            )
         if named:
             uses.setdefault(template.name, set()).update(named)
     if not uses:
@@ -180,7 +195,6 @@ def pending_receiver_struct_names(
             needed |= {_unqualified(argument) for argument in arguments}
     if not needed:
         return set()
-    specializations = preprocessor._materialized_struct_specializations
     deferred = {
         struct.name
         for struct in method_structs
@@ -240,6 +254,14 @@ def deferred_receiver_structs(preprocessor: Any) -> set[str]:
     """The structs member lowering has kept whole since the last :func:`reset_deferred_receiver_structs`."""
 
     return set(getattr(preprocessor, _DEFERRED_ATTRIBUTE, ()))
+
+
+def keeps_members_for_a_later_pass(preprocessor: Any, struct_name: str) -> bool:
+    """Whether member lowering keeps ``struct_name`` whole for now, so its calls stay for a later pass too."""
+
+    return getattr(preprocessor, _DEFERRAL_ATTRIBUTE, True) and struct_name in getattr(
+        preprocessor, _DEFERRED_ATTRIBUTE, ()
+    )
 
 
 def reset_deferred_receiver_structs(preprocessor: Any) -> None:
