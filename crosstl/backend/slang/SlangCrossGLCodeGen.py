@@ -62,11 +62,22 @@ from .slang_storage_image_access import (
     SlangStorageImageAccessMixin,
     texel_element_shape,
 )
+from .slang_texture_import import (
+    clamped_sample_parts,
+    crossgl_resident_call,
+    load_operands,
+    narrowed_texel,
+    sampled_texture_type,
+    status_read,
+    status_texel_declarations,
+    texel_subscript,
+)
 from .slang_value_casts import crossgl_slang_cast_call, is_slang_marker_statement
 from .slang_wave_import import crossgl_slang_wave_call
 from .SlangAst import *
 from .SlangLexer import *
 from .SlangParser import *
+from .vk_locations import placed_semantic
 
 # Slang declares these three for its CUDA target only (``hlsl.meta.slang``), returning CUDA's ``threadIdx``,
 # ``blockIdx`` and ``blockDim``. CrossGL names the same values for every target.
@@ -227,6 +238,7 @@ class SlangToCrossGLConverter(
         "CalculateLevelOfDetailUnclamped": "y",
     }
     SAMPLEABLE_RESOURCE_TYPES = {
+        "Buffer",
         "Texture1D",
         "Texture1DArray",
         "Texture2D",
@@ -251,6 +263,7 @@ class SlangToCrossGLConverter(
         "SamplerCubeArrayShadow",
     }
     STORAGE_IMAGE_RESOURCE_TYPES = {
+        "RWBuffer",
         "RWTexture1D",
         "RWTexture1DArray",
         "RWTexture2D",
@@ -371,6 +384,7 @@ class SlangToCrossGLConverter(
         "Store4": "buffer_store4",
     }
     GET_DIMENSIONS_TEXTURE_DIMENSIONS = {
+        "Buffer": 1,
         "Texture1D": 1,
         "Texture1DArray": 2,
         "Texture2D": 2,
@@ -391,6 +405,7 @@ class SlangToCrossGLConverter(
         "SamplerCubeArrayShadow": 3,
     }
     GET_DIMENSIONS_IMAGE_DIMENSIONS = {
+        "RWBuffer": 1,
         "RWTexture1D": 1,
         "RWTexture1DArray": 2,
         "RWTexture2D": 2,
@@ -545,6 +560,8 @@ class SlangToCrossGLConverter(
             "double": "double",
             # Slang's Texture* types are images without a sampler, as HLSL's are: slangc declares an
             # OpTypeImage for each and combines it with a SamplerState only where a call samples it.
+            # A typed buffer view is GLSL's texel buffer.
+            "Buffer": "samplerBuffer",
             "Texture1D": "texture1D",
             "Texture1DArray": "texture1DArray",
             "Texture2D": "texture2D",
@@ -569,6 +586,7 @@ class SlangToCrossGLConverter(
             "Sampler2DArrayShadow": "sampler2DArrayShadow",
             "SamplerCubeShadow": "samplerCubeShadow",
             "SamplerCubeArrayShadow": "samplerCubeArrayShadow",
+            "RWBuffer": "imageBuffer",
             "RWTexture1D": "image1D",
             "RWTexture1DArray": "image1DArray",
             "RWTexture2D": "image2D",
@@ -1470,7 +1488,11 @@ class SlangToCrossGLConverter(
             f"{self.format_function_generic_parameters(func)}"
             f"({params}){semantic_suffix} {{\n"
         )
-        code += self.generate_function_body(func.body, indent=indent + 1)
+        code += status_texel_declarations(
+            self,
+            lambda: self.generate_function_body(func.body, indent=indent + 1),
+            indent + 1,
+        )
         code += "    }\n\n"
         self.pop_storage_image_resource_scope()
         self.pop_sampleable_resource_scope()
@@ -1610,6 +1632,7 @@ class SlangToCrossGLConverter(
             function_qualifier=function_qualifier,
             parameter=param,
         )
+        semantic = placed_semantic(param, semantic)
         if semantic:
             parameter += f" {semantic}"
         elif param.semantic is None:
@@ -2325,7 +2348,7 @@ class SlangToCrossGLConverter(
         if getattr(member, "value", None) is not None:
             declaration += f" = {self.generate_expression(member.value)}"
         stage = "vertex" if struct_node.name in self.vertex_input_structs else None
-        semantic = self.map_semantic(member.semantic, stage)
+        semantic = placed_semantic(member, self.map_semantic(member.semantic, stage))
         if semantic:
             declaration += f" {semantic}"
         return declaration
@@ -2780,7 +2803,11 @@ class SlangToCrossGLConverter(
                 condition, true_value, false_value = rendered_args
                 return f"select({false_value}, {true_value}, {condition})"
             if is_hlsl_namespace_builtin or expr.name not in self.user_function_names:
-                for import_call in (crossgl_half_unpack_call, crossgl_ray_hit_call):
+                for import_call in (
+                    crossgl_half_unpack_call,
+                    crossgl_ray_hit_call,
+                    crossgl_resident_call,
+                ):
                     imported = import_call(function_name, rendered_args)
                     if imported is not None:
                         return imported
@@ -2873,6 +2900,9 @@ class SlangToCrossGLConverter(
             texel_load = self.generate_storage_image_texel_load(expr, is_main)
             if texel_load is not None:
                 return texel_load
+            texel = texel_subscript(self, expr, is_main)
+            if texel is not None:
+                return texel
             array = self.generate_expression(expr.array, is_main)
             index = self.generate_subscript_index(expr.index, is_main)
             return f"{array}[{index}]"
@@ -3028,6 +3058,9 @@ class SlangToCrossGLConverter(
             )
             if storage_image_type:
                 return f"{storage_image_type}{pointer_suffix}"
+            texture_type = sampled_texture_type(self, slang_type, base_type)
+            if texture_type:
+                return f"{texture_type}{pointer_suffix}"
             mapped_type = self.type_map.get(
                 slang_type, self.type_map.get(base_type, slang_type)
             )
@@ -3114,6 +3147,7 @@ class SlangToCrossGLConverter(
     # importer reads them.
     RUNTIME_FORMAT_STORAGE_TEXTURES = frozenset(
         {
+            "RWBuffer",
             "RWTexture1D",
             "RWTexture1DArray",
             "RWTexture2D",
@@ -3949,6 +3983,13 @@ class SlangToCrossGLConverter(
         dimensions = self.GET_DIMENSIONS_TEXTURE_DIMENSIONS.get(resource_base)
         if dimensions is None:
             return None
+        if resource_base == "Buffer":
+            return {
+                "dimensions": 1,
+                "size_expr": f"textureSize({obj})",
+                "dimension_targets": rendered_args[:1],
+                "dimension_indices": [0],
+            }
 
         lod = "0"
         out_start = 0
@@ -4029,11 +4070,16 @@ class SlangToCrossGLConverter(
         if expr.method in self.LOD_QUERY_METHOD_COMPONENTS:
             return self.generate_texture_lod_query_method_call(expr, obj, is_main)
 
+        resource_type = self.sampleable_resource_expression_type(expr.object)
+        residency = status_read(self, expr, resource_type, is_main)
+        if residency is not None:
+            return residency
         call_parts = self.crossgl_texture_call_parts(expr, is_main)
         if call_parts is None:
             return None
         texture_func, args = call_parts
-        return f"{texture_func}({', '.join([obj] + args)})"
+        text = f"{texture_func}({', '.join([obj] + args)})"
+        return narrowed_texel(self, resource_type, texture_func, text)
 
     def generate_texture_lod_query_method_call(self, expr, obj, is_main=False):
         component = self.LOD_QUERY_METHOD_COMPONENTS.get(expr.method)
@@ -4057,7 +4103,9 @@ class SlangToCrossGLConverter(
             )
             resource_base = self.resource_type_base(resource_type)
             if self.is_multisample_resource_base(resource_base):
-                texture_func = "texelFetch"
+                texture_func = (
+                    "texelFetchOffset" if len(expr.args or []) > 2 else "texelFetch"
+                )
             else:
                 texture_func = (
                     "texelFetchOffset" if len(expr.args or []) > 1 else "texelFetch"
@@ -4073,6 +4121,10 @@ class SlangToCrossGLConverter(
         prefix, coord, extra_args = self.split_texture_sample_args(expr, is_main)
         if coord is None:
             return self.SAMPLE_METHOD_MAP[expr.method], prefix + extra_args
+
+        clamped = clamped_sample_parts(expr.method, prefix, coord, extra_args)
+        if clamped is not None:
+            return clamped
 
         if expr.method == "Sample":
             if extra_args:
@@ -4322,7 +4374,7 @@ class SlangToCrossGLConverter(
 
         vector_kind = self.texture_load_vector_kind(vector_type, expected_vector_size)
         if vector_kind is None:
-            return None
+            return load_operands(self, arg, coord_rank, vector_type, is_main)
 
         if vector_args is None:
             rendered = self.generate_expression(arg, is_main)
@@ -4331,9 +4383,12 @@ class SlangToCrossGLConverter(
                 f"{rendered}.{self.texture_load_mip_component(coord_rank)}",
             ]
 
-        return self.split_texture_load_constructor_args(
+        operands = self.split_texture_load_constructor_args(
             vector_kind, vector_args, coord_rank, is_main
         )
+        if operands is None:
+            return load_operands(self, arg, coord_rank, vector_type, is_main)
+        return operands
 
     def texture_load_vector_layout(self, resource_base):
         return {
@@ -4379,6 +4434,8 @@ class SlangToCrossGLConverter(
             coord_arg = vector_args[0]
             if self.expression_vector_rank(coord_arg) == coord_rank:
                 coord = self.generate_expression(coord_arg, is_main)
+                if not re.match("u?int", str(self.expression_type(coord_arg) or "int")):
+                    coord = f"ivec{coord_rank}({coord})"
                 mip = self.generate_expression(vector_args[1], is_main)
                 return [coord, mip]
 

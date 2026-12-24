@@ -16462,7 +16462,7 @@ class TestVulkanSPIRVCodeGen:
                 void main() {
                     uint readonlyOld = atomicAdd(readBlock.value, 1u);
                     uint writeonlyOld = atomicAdd(writeBlock.value, 1u);
-                    float floatOld = atomicAdd(floatBlock.value, 1.0);
+                    float floatOld = atomicOr(floatBlock.value, 1.0);
                     uint vectorOld = atomicAdd(vectorBlock.value, 1u);
                 }
             }
@@ -16473,10 +16473,7 @@ class TestVulkanSPIRVCodeGen:
             VulkanSPIRVCodeGen().generate(Parser(Lexer(source_code).tokens).parse())
         spv_code_refused = str(refusal.value)
         assert "atomicAdd requires a read-write storage buffer" in spv_code_refused
-        assert (
-            "atomicAdd currently supports only int or uint buffer members"
-            in spv_code_refused
-        )
+        assert "atomicOr does not support float buffer members" in spv_code_refused
         assert (
             "atomicAdd requires a scalar int or uint buffer member" in spv_code_refused
         )

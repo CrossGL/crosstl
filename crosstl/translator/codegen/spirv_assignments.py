@@ -1318,7 +1318,14 @@ class SpirvAssignmentMixin:
             rhs_value = self.process_expression(value_expr)
             if rhs_value is None:
                 return True
-            if self.is_scalar_numeric_value(rhs_value):
+            by_matrix = (
+                spv_operator == "*"
+                and self.matrix_type_info_from_type(self.value_types.get(rhs_value.id))
+                is not None
+            )
+            if by_matrix:
+                rhs_components = None  # `v.xy *= m` is the product v.xy * m
+            elif self.is_scalar_numeric_value(rhs_value):
                 # `v.xy op= s` applies the scalar to every selected component
                 # (GLSL 4.60 section 5.9; HLSL scalar promotion).
                 scalar = self.convert_scalar_to_type(rhs_value, member_type)
@@ -1327,10 +1334,12 @@ class SpirvAssignmentMixin:
                 rhs_components = self.convert_vector_swizzle_assignment_components(
                     rhs_value, member_type, len(member_indices), member_name
                 )
-            if rhs_components is None:
+            if by_matrix:
+                rhs_vector = rhs_value
+            elif rhs_components is None:
                 return True
-
-            rhs_vector = self.composite_construct(swizzle_type, rhs_components)
+            else:
+                rhs_vector = self.composite_construct(swizzle_type, rhs_components)
             shared_components = self.load_vector_components(
                 base_pointer, member_indices, member_type
             )

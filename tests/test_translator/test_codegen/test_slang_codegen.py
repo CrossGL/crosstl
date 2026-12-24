@@ -12236,7 +12236,7 @@ def test_structured_buffer_explicit_result_atomics_emit_slang_interlocked():
                     1u,
                     oldValue
                 );
-                uint floatBlocked = atomicAdd(floatCounters[tid.x], 1.0, oldValue);
+                uint floatBlocked = atomicOr(floatCounters[tid.x], 1.0, oldValue);
             }
         }
     }
@@ -12332,7 +12332,7 @@ def test_structured_buffer_explicit_result_atomics_emit_slang_interlocked():
     )
     assert "uint floatBlocked = 0u;" in generated_code
     assert (
-        "Slang structured buffer: atomicAdd requires scalar int or uint RWStructuredBuffer element"
+        "Slang structured buffer: atomicOr requires scalar int or uint RWStructuredBuffer element"
         in refused.reasons
     )
     assert "atomicAdd(counters" not in generated_code

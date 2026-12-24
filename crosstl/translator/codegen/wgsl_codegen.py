@@ -1004,6 +1004,7 @@ class WGSLCodeGen(
         self._builtin_option_specializations = {}
         self._generic_function_specializer = None
         self._uses_primitive_index = False
+        self._blends_two_sources = False
         self._uses_clip_distances = False
         self._clip_distance_members = set()
         self._scalar_clip_distance_members = set()

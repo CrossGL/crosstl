@@ -19,7 +19,7 @@ print them unchanged, and slangc refused the undefined names.
 :func:`slang_byte_address_atomic_call` lowers ``atomicAdd(buffer, address, value)`` and the other atomics on a
 ``RWByteAddressBuffer`` the same way, through a helper that returns the previous value of the word. The word is a
 ``uint``, and an ``int`` where ``InterlockedMin`` and ``InterlockedMax`` compare one. slangc compares unsigned words
-there (``OpAtomicUMin`` in SPIR-V), so :func:`signed_byte_address_atomic_helper` exchanges the word until no other
+there (``OpAtomicUMin`` in SPIR-V), so :func:`typed_byte_address_atomic_helper` exchanges the word until no other
 invocation has changed it in between.
 """
 
@@ -29,7 +29,7 @@ from ..refusals import SlangRefusal
 
 __all__ = [
     "SlangThreeComponentAccess",
-    "signed_byte_address_atomic_helper",
+    "typed_byte_address_atomic_helper",
     "slang_byte_address_atomic_call",
     "slang_byte_address_vector_call",
 ]
@@ -212,17 +212,18 @@ def slang_byte_address_atomic_call(codegen, name, arguments):
     return f"{codegen.slang_byteaddress_atomic_helper_name(helper, kind)}({', '.join(values)})"
 
 
-def signed_byte_address_atomic_helper(name, operation):
-    """The Slang helper ``name`` of a signed ``min`` or ``max`` on a word of a byte-address buffer."""
+def typed_byte_address_atomic_helper(name, operation, type_name):
+    """The Slang helper ``name`` of a signed or float ``min`` or ``max`` on a word of a byte-address buffer."""
+    cast = {"int": "asint", "float": "asfloat"}[type_name]
     return (
-        f"int {name}(RWByteAddressBuffer buffer, uint offset, int value) {{\n"
+        f"{type_name} {name}(RWByteAddressBuffer buffer, uint offset, {type_name} value) {{\n"
         "    uint original = buffer.Load(offset);\n"
         "    while (true) {\n"
-        f"        uint next = asuint({operation}(asint(original), value));\n"
+        f"        uint next = asuint({operation}({cast}(original), value));\n"
         "        uint seen;\n"
         "        buffer.InterlockedCompareExchange(offset, original, next, seen);\n"
         "        if (seen == original) {\n"
-        "            return asint(original);\n"
+        f"            return {cast}(original);\n"
         "        }\n"
         "        original = seen;\n"
         "    }\n"

@@ -5,7 +5,6 @@ import struct
 import pytest
 
 import crosstl
-from crosstl.translator.diagnostics import TranslationDiagnostic
 from tests.test_translator.test_memory_views import _results
 
 FLOATS = """RWByteAddressBuffer bytes : register(u0);
@@ -76,7 +75,7 @@ def test_word_atomics_return_the_previous_value(tmp_path, target):
     assert outp == [7, 3, 8, 5, 7, 8, 37]
 
 
-def test_a_buffer_passed_to_a_function_keeps_its_type(tmp_path):
+def test_a_function_reads_the_atomic_buffer_it_is_passed(tmp_path):
     path = tmp_path / "shader.hlsl"
     path.write_text(
         "RWStructuredBuffer<float> cells : register(u0);\n"
@@ -84,8 +83,10 @@ def test_a_buffer_passed_to_a_function_keeps_its_type(tmp_path):
         "[numthreads(1, 1, 1)] void main() {\n"
         "    float was; InterlockedExchange(cells[1], first(cells), was); cells[2] = was; }\n"
     )
-    with pytest.raises(TranslationDiagnostic):
-        crosstl.translate(str(path), backend="wgsl")
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "cells: array<atomic<u32>>;" in code
+    assert "return bitcast<f32>(atomicLoad(&cells[0]));" in code
+    assert "atomicExchange(&cells[1], bitcast<u32>(first()))" in code
 
 
 def test_slang_keeps_the_interpolation_offset_and_queue_size(tmp_path):

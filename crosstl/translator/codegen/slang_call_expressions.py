@@ -30,6 +30,11 @@ from .slang_core_functions import generate_slang_core_function_call
 from .slang_device_memory import slang_device_memory_call
 from .slang_frexp_modf import generate_slang_frexp_modf_call
 from .slang_shader_clocks import generate_slang_shader_clock_call
+from .slang_texture_residency import (
+    slang_texture_lod_clamp_call,
+    slang_texture_residency_call,
+    slang_texture_resident_call,
+)
 from .slang_value_calls import (
     generate_slang_double_word_call,
     generate_slang_sincos_call,
@@ -40,6 +45,8 @@ from .slang_value_resizes import slang_resize_constructor
 from .slang_wave_shuffles import (
     as_type_target,
 )
+from .texture_lod_clamp import is_texture_lod_clamp_operation
+from .texture_residency import TEXTURE_RESIDENCY_OPERATION, TEXTURE_RESIDENT_OPERATION
 
 
 class SlangCallExpressionMixin:
@@ -187,6 +194,12 @@ class SlangCallExpressionMixin:
             ):
                 # An operand of a larger expression is one number, whatever the expression's type is.
                 return self.generate_expression_without_expected(node)
+            if is_texture_lod_clamp_operation(callee):
+                return slang_texture_lod_clamp_call(self, callee, node.args, node)
+            if callee == TEXTURE_RESIDENCY_OPERATION:
+                return slang_texture_residency_call(self, node.args, node)
+            if callee == TEXTURE_RESIDENT_OPERATION:
+                return slang_texture_resident_call(self, node.args, node)
             resource_call = self.generate_resource_call(
                 callee,
                 node.args,

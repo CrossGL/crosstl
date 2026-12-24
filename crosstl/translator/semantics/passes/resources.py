@@ -13,6 +13,7 @@ from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
 from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
+from ..multisample_offsets import add_multisample_offsets
 from ..opaque_structs import legalize_opaque_struct_members
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
@@ -37,6 +38,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_debug_printf_values(program, report.source, report.target)
     convert_texture_operands(program, report.target)
     check_texture_operands(program, report.target)
+    add_multisample_offsets(program, report.target)
     refuse_texture_lod_clamp(program, report.target)
     refuse_texture_residency(program, report.target)
     refuse_feedback_textures(program, report.target)

@@ -270,7 +270,7 @@ def test_function_scope_workgroup_variables_move_to_module_scope(tmp_path):
 @pytest.mark.parametrize(
     "body, helpers, reason",
     [
-        ("atomicAdd(gf, 1.0);", "", "atomic f32 memory"),
+        ("atomicOr(gf, 1.0);", "", "no meaning on the float"),
         ("atomicAdd(r.ro, 1u);", "", "read address space"),
         ("atomicAdd(h[0], 1); int c[4] = h;", "", "a value of h holds atomic memory"),
         ("uint x = 0u; atomicAdd(x, 1u); b.head = x;", "", "first argument"),

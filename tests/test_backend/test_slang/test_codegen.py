@@ -1464,7 +1464,7 @@ def test_for_initializer_custom_generic_and_qualified_declaration_codegen():
         in generated_code
     )
     assert (
-        "for (Buffer<float> view = source; view.count < 4; view.count += 1) {"
+        "for (samplerBuffer view = source; view.count < 4; view.count += 1) {"
         in generated_code
     )
 
@@ -3203,15 +3203,11 @@ def test_gradient_texture_lod_clamp_overloads_keep_the_clamp():
     "call, dropped",
     [
         (
-            "colorMap.SampleGrad(linearSampler, uv, dx, dy, offset, lodClamp, status)",
-            "SampleGrad: CrossGL has no operand for status output",
-        ),
-        (
             "skyMap.SampleGrad(linearSampler, direction, cubeDx, cubeDy, lodClamp, status)",
             "SampleGrad: CrossGL has no operand for status output",
         ),
         (
-            "float4(shadowMap.SampleCmpGrad(cmpSampler, uv, depth, dx, dy, offset, status))",
+            "float4(shadowMap.SampleCmpGrad(cmpSampler, uv, depth, dx, dy, offset, 0.5, status))",
             "SampleCmpGrad: CrossGL has no operand for status output",
         ),
     ],

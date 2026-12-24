@@ -58,6 +58,7 @@ from .comma_expressions import (
 )
 from .constant_ordering import partition_constants_by_struct_dependency
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .dual_source_outputs import blend_source
 from .enum_utils import (
     add_specialized_function_enums,
     collect_enum_struct_variant_fields,
@@ -1005,12 +1006,14 @@ class SlangCodeGen(
                 if attr.name == "gl_FragData":
                     index = frag_data_attachment_index(node)
                     if index is not None:
-                        return f"gl_FragData[{index}]"
+                        # The second source of dual-source blending is SV_Target1.
+                        return f"gl_FragData[{index + blend_source(node.attributes)}]"
                 location = location_attribute_index(attr)
                 if location is not None:
                     # slang_varying_locations.py: SV_Target<N> for a fragment colour output, else TEXCOORD<N>.
                     return varying_location_semantic(
-                        location, id(node) in self.slang_fragment_output_location_ids
+                        location + blend_source(node.attributes),
+                        id(node) in self.slang_fragment_output_location_ids,
                     )
                 return attr.name
         return None

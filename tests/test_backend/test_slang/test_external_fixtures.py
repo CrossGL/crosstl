@@ -1644,7 +1644,7 @@ EXTERNAL_FIXTURES = [
             "texture2D gStatsRayCount[uint(PixelStatsRayType::Count)];",
             "uimage2D gStatsRayCountTotal @format(r32ui);",
             "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
-            "totalRays += gStatsRayCount[i][pixel];",
+            "totalRays += texelFetch(gStatsRayCount[i], pixel, 0).x;",
         ],
     },
     {
