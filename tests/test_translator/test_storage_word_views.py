@@ -259,6 +259,12 @@ kernel void views(device uint* out [[buffer(0)]],
         if shutil.which(TOOLS[target]):
             _compile(generated, target, tmp_path)
         return
+    if target == "opengl" and case == "narrow_member":
+        generated = _translate(tmp_path, source, target)
+        assert "atomicOr(out_[(at >> 2u)]" in generated
+        if shutil.which(TOOLS[target]):
+            _compile(generated, target, tmp_path)
+        return
     with pytest.raises(PointerReinterpretationError) as error:
         _translate(tmp_path, source, target)
     assert error.value.reason == "unsupported-scalar-layout"
