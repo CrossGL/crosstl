@@ -14,8 +14,7 @@ reference), and every use of it in the entry into the buffer's element 0. Every 
 of structured buffers, writes included. Metal output keeps the reference. Only values and structures of plain data
 qualify: a structure with resource members (``texture2d``, ``sampler``, pointers) or ``[[id(n)]]`` members is an
 argument buffer (MSL 4.1 section 2.13), which the generators flatten or refuse themselves. A reference to an array
-stays too. An entry that also declares a local of the parameter's name is refused with
-:class:`DeviceReferenceUnsupportedError`, because a use could then name either.
+stays too. A local that hides the argument in part of the entry gets another name first.
 """
 
 from __future__ import annotations
@@ -23,28 +22,15 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
-from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .declaration_scopes import ScopedRenamer
 from .hub_types import type_from_node
 from .rewrite import child_slots, get_child, set_child
 from .storage_blocks import _walk
 
-__all__ = ["DeviceReferenceUnsupportedError", "lower_device_references"]
+__all__ = ["lower_device_references"]
 
 _KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
 _BUFFER_ATTRIBUTES = frozenset({"buffer", "binding"})
-
-
-class DeviceReferenceUnsupportedError(TranslationDiagnostic):
-    """A device reference argument that the pass cannot rewrite into a buffer element unambiguously."""
-
-    def __init__(self, target, name, *, source_location=None):
-        self.source_location = source_location
-        super().__init__(
-            f"the device reference argument '{name}' is also the name of a local in its entry point, so its uses "
-            "cannot be rewritten into the buffer's element",
-            target=target,
-            code=f"{CODE_PREFIX}{target}-device-reference-unsupported",
-        )
 
 
 def _structs(program):
@@ -133,6 +119,22 @@ def _element_uses(body, name):
     visit(body)
 
 
+def _rename_locals(body, name):
+    """Give the locals under ``body`` that hide the argument ``name`` other names."""
+    nodes = list(_walk(body))
+    if not any(
+        isinstance(node, A.VariableNode) and node.name == name for node in nodes
+    ):
+        return
+    taken = {
+        node.name
+        for node in nodes
+        if isinstance(node, (A.VariableNode, A.IdentifierNode))
+    }
+    renamer = ScopedRenamer(taken, lambda node: node.name == name)
+    renamer.statements(body.statements or [], {})
+
+
 def lower_device_references(program, target) -> int:
     """Bind the ``device T&`` arguments of stage entries as structured buffers; returns how many there were."""
     target = str(target or "").lower()
@@ -150,17 +152,7 @@ def lower_device_references(program, target) -> int:
             reference = _device_reference(parameter, structs)
             if reference is None:
                 continue
-            locals_ = {
-                node.name
-                for node in _walk(entry.body)
-                if isinstance(node, A.VariableNode)
-            }
-            if parameter.name in locals_:
-                raise DeviceReferenceUnsupportedError(
-                    target,
-                    parameter.name,
-                    source_location=getattr(parameter, "source_location", None),
-                )
+            _rename_locals(entry.body, parameter.name)
             qualifiers = [str(q) for q in getattr(parameter, "qualifiers", None) or []]
             read_only = not reference.is_mutable or "const" in qualifiers
             buffer = "StructuredBuffer" if read_only else "RWStructuredBuffer"

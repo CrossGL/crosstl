@@ -7,10 +7,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.semantics import (
-    DeviceReferenceUnsupportedError,
-    apply_rule_carrying,
-)
 from crosstl.translator.source_registry import SOURCE_REGISTRY, register_default_sources
 
 GRAPHICS = """#include <metal_stdlib>
@@ -122,20 +118,26 @@ def test_metal_keeps_the_references(tmp_path):
     assert "device Params& state [[buffer(1)]]" in metal
 
 
-def test_a_local_with_the_argument_name_is_refused():
-    register_default_sources()
-    program = SOURCE_REGISTRY.get("cgl").parse(
-        "shader s {\n"
-        "    struct P { float x; };\n"
-        "    compute {\n"
-        "        void main(device P& p @buffer(0)) {\n"
-        "            { float p = 1.0; }\n"
-        "        }\n"
-        "    }\n"
-        "}\n"
-    )
-    with pytest.raises(DeviceReferenceUnsupportedError):
-        apply_rule_carrying(program, "cgl", "directx")
+def test_a_local_with_the_argument_name_gets_its_own_name(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device uint& count [[buffer(0)]], device uint* out [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    count = i;
+    for (uint j = 0; j < 2; j++) {
+        uint count = j * 2;
+        out[i] += count;
+    }
+    out[i] += count;
+}
+"""
+    hlsl = translate(tmp_path, source, "directx")
+    assert "count[0u] = i;" in hlsl
+    assert "uint count_1 = (j * 2);" in hlsl
+    assert "out_[i] += count_1;" in hlsl
+    assert "out_[i] += count[0u];" in hlsl
+    if shutil.which("dxc"):
+        (tmp_path / "out.hlsl").write_text(hlsl)
+        _run(["dxc", "-T", "cs_6_0", "-E", "CSMain", "out.hlsl"], tmp_path)
 
 
 def test_argument_buffers_are_left_to_the_generators():
