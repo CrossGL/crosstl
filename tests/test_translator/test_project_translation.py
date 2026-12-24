@@ -60546,7 +60546,11 @@ def test_metal_project_default_overload_does_not_duplicate_inferred_definition(
         for record in artifact["templateMaterialization"]["specializations"]
         if record["name"] == "elem_to_loc"
     ]
-    assert len(elem_specializations) == 2
+    # Both calls pass an int64_t, so the uint3 overload has no caller.
+    assert [record["parameters"] for record in elem_specializations] == [
+        {"IdxT": "int64_t"}
+    ]
+    assert "uint3 elem" not in generated
     assert_metal_validates_if_available(
         generated,
         tmp_path,
