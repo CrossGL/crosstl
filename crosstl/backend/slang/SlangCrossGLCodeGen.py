@@ -32,6 +32,8 @@ from .slang_core_function_import import (
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
+from .slang_object_import import import_objects
+from .slang_object_nodes import ObjectProblem
 from .slang_parameter_bindings import (
     VULKAN_SLOT_ATTRIBUTE,
     bind_parameters_in_order,
@@ -799,6 +801,10 @@ class SlangToCrossGLConverter(
         }
 
     def generate(self, ast):
+        try:
+            import_objects(ast)
+        except ObjectProblem as problem:
+            raise SlangImportRefused([f"{problem} has no CrossGL form"]) from problem
         self.raise_for_unsupported_conformance_constructs(ast)
         refuse_bit_field_initializer_lists(ast)
         bind_parameters_in_order(ast)

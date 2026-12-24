@@ -517,7 +517,8 @@ def test_name_first_property_codegen_from_generated_interface_sample():
 
     assert "struct IntProperty" in generated_code
     assert "int _val;" in generated_code
-    assert "int prop;" in generated_code
+    assert "int get_prop()" in generated_code
+    assert "int prop;" not in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -564,7 +565,7 @@ def test_generic_typealias_codegen_from_slang_neural_modules():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "typedef Array<uint32_t, Dim> uvec<int Dim>;" in generated_code
+    assert "typedef Array<uint, Dim> uvec<int Dim>;" in generated_code
 
 
 def test_typealias_logical_not_generic_argument_codegen_reparse():
@@ -597,10 +598,10 @@ def test_typealias_logical_not_generic_argument_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "typedef ValueHolder<not_FALSE_VAL> TestNotFalse;" in generated_code
-    assert "typedef ValueHolder<TRUE_VAL&&not_FALSE_VAL> TestAnd;" in generated_code
-    assert "typedef ValueHolder<FALSE_VAL||not_FALSE_VAL> TestOr;" in generated_code
-    assert "ValueHolder<!FALSE_VAL>" not in generated_code
+    for alias in ("TestNotFalse", "TestAnd", "TestOr"):
+        assert f"typedef ValueHolder_true {alias};" in generated_code
+    assert "static const int ValueHolder_true_value = (true ? 1 : 0);" in generated_code
+    assert "ValueHolder<" not in generated_code
     cgl_translator.parse(generated_code)
 
 
@@ -631,10 +632,10 @@ def test_generic_value_expression_argument_codegen_reparse_from_slang_bug_fixtur
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "BoolG<true> gt;" in generated_code
-    assert "BoolG<value_bool_1> gt2;" in generated_code
-    assert "BoolG<1!=2> gt3;" in generated_code
-    assert "Test<uv> v;" in generated_code
+    for name in ("gt", "gt2", "gt3"):
+        assert f"BoolG_true {name};" in generated_code
+    assert "Test_uv v;" in generated_code
+    assert "int arr[uv];" in generated_code
     assert "BoolG<bool(1)>" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -663,11 +664,11 @@ def test_invalid_value_expression_type_specialization_codegen_reparse_timeout_gu
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    generated_code = generate_code(ast)
 
-    assert "Check<value_2_plus_2> v;" in generated_code
-    assert "Check<2+2>" not in generated_code
-    cgl_translator.parse(generated_code)
+    with pytest.raises(
+        SlangImportRefused, match=re.escape("the value '2+2' for the type parameter")
+    ):
+        generate_code(ast)
 
 
 def test_generic_static_member_scope_codegen_reparse_from_upstream_diagnostic():
@@ -684,13 +685,10 @@ def test_generic_static_member_scope_codegen_reparse_from_upstream_diagnostic():
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    generated_code = generate_code(ast)
 
-    assert "static const int value = Loop<x+1>.value;" in generated_code
-    assert "int useValue = Loop<0>.value;" in generated_code
-    assert "Loop<x+1>::value" not in generated_code
-    assert "Loop<0>::value" not in generated_code
-    cgl_translator.parse(generated_code)
+    # The value never ends, which slangc refuses too.
+    with pytest.raises(SlangImportRefused, match="copies of generic structures"):
+        generate_code(ast)
 
 
 def test_visibility_qualified_struct_codegen_from_mlp_training_adam_sample():
@@ -728,8 +726,8 @@ def test_static_const_struct_field_initializer_codegen_from_mlp_training_adam_sa
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "static const NFloat beta1 = 0.9;" in generated_code
-    assert "static const NFloat epsilon = 0.0000001;" in generated_code
+    assert "static const NFloat AdamOptimizer_beta1 = 0.9;" in generated_code
+    assert "static const NFloat AdamOptimizer_epsilon = 0.0000001;" in generated_code
     assert "public" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -1752,7 +1750,7 @@ def test_reverse_codegen_rejects_extension_conformance_constructs():
         int value;
     };
 
-    extension MyType : IBar {
+    extension<T : IFoo> T : IBar {
         int bar();
     }
     """
@@ -1770,12 +1768,12 @@ def test_reverse_codegen_rejects_extension_conformance_constructs():
     message = str(diagnostic)
     assert isinstance(diagnostic, ValueError)
     assert not isinstance(diagnostic, NotImplementedError)
-    assert "extension MyType : IBar" in message
+    assert "extension T : IBar" in message
     assert diagnostic.project_diagnostic_code == (
         "project.translate.unsupported-feature"
     )
     assert diagnostic.missing_capabilities == ("slang.interface-conformance-lowering",)
-    assert diagnostic.constructs == ("extension MyType : IBar",)
+    assert diagnostic.constructs == ("extension T : IBar",)
     assert diagnostic.suggested_action in message
 
 
@@ -1981,14 +1979,11 @@ def test_attributed_subscript_set_accessor_from_upstream_bug_sample_codegen():
 
     ast = parse_code(tokenize_code(code))
 
-    # The __subscript was dropped, so ``test[0, 0] = 1`` indexed a structure; the import is refused instead.
-    with pytest.raises(
-        SlangImportRefused,
-        match=re.escape(
-            "the __subscript of Slang structure 'Test' has no CrossGL form"
-        ),
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+
+    assert "void set_at2(int x, int y, int newValue)" in generated_code
+    assert "test.set_at2(0, 0, 1);" in generated_code
+    cgl_translator.parse(generated_code)
 
 
 def test_logical_not_codegen():
@@ -2333,7 +2328,8 @@ def test_nested_parameter_block_generic_parameter_codegen_reparse():
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
 
-    assert "void computeMain(Impl<Elem, Elem> gFoo" in generated_code
+    assert "void computeMain(Impl_Elem_Elem gFoo" in generated_code
+    assert "RWStructuredBuffer<Elem> buffer1;" in generated_code
     assert "Impl<Elem gFoo" not in generated_code
     cgl_translator.parse(generated_code)
 
@@ -4771,7 +4767,7 @@ def test_pointer_declarator_codegen_from_mlp_training_samples():
 
     assert "NFloat* weights;" in generated_code
     assert "MyNetwork* network" in generated_code
-    assert "Atomic<uint32_t>* lossBuffer" in generated_code
+    assert "uint* lossBuffer" in generated_code
     assert "vec2* inputs" in generated_code
 
 

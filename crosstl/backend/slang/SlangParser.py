@@ -272,7 +272,7 @@ class SlangParser:
             elif self.is_standalone_layout_declaration_start():
                 self.skip_semicolon_terminated_declaration()
             elif declaration_token == "ENUM":
-                enums.append(self.parse_enum())
+                enums.append(self.parse_enum(pending_attributes))
             elif (
                 declaration_token in {
                     "TYPEDEF",
@@ -1738,7 +1738,7 @@ class SlangParser:
                 typedefs.append(self.parse_typedef())
                 continue
             if declaration_token == "ENUM":
-                enums.append(self.parse_enum())
+                enums.append(self.parse_enum(pending_attributes))
                 continue
             if (
                 declaration_token == "STRUCT"
@@ -1941,6 +1941,7 @@ class SlangParser:
             semantic = self.parse_semantic_annotations()
 
         accessors = {}
+        self.setter_parameter = None
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
         else:
@@ -1955,6 +1956,7 @@ class SlangParser:
             semantic=semantic,
             is_property=True,
             property_accessors=accessors,
+            setter_parameter=self.setter_parameter,
         )
 
     def parse_property_declarator(self):
@@ -2021,6 +2023,7 @@ class SlangParser:
         return_type += self.parse_pointer_suffix()
 
         generic_constraints = self.parse_generic_constraint_clauses()
+        self.setter_parameter = None
         accessors = self.parse_accessor_block("subscript accessor")
         body = accessors.get("get", [])
         is_declaration = allow_signature and all(
@@ -2042,6 +2045,7 @@ class SlangParser:
         node.slang_name = slang_name
         node.is_subscript = True
         node.property_accessors = accessors
+        node.setter_parameter = self.setter_parameter
         return node
 
     def parse_accessor_block(self, context):
@@ -2060,7 +2064,16 @@ class SlangParser:
             accessor_name = self.current_token[1]
             self.eat(self.current_token[0])
             if self.current_token[0] == "LPAREN":
+                start = self.pos
                 self.parse_balanced_parenthesized_tokens(context)
+                names = [
+                    text
+                    for kind, text in self.tokens[start : self.pos]
+                    if kind == "IDENTIFIER"
+                ]
+                if accessor_name == "set" and names:
+                    # ``set(int value)`` names the stored value itself.
+                    self.setter_parameter = names[-1]
             if self.current_token[0] == "LBRACE":
                 accessors[accessor_name] = self.parse_block()
             elif self.current_token[0] == "SEMICOLON":
@@ -2337,7 +2350,11 @@ class SlangParser:
             self.eat("COMMA")
         return conformances
 
-    def parse_enum(self):
+    def parse_enum(self, attributes=None):
+        flags = any(
+            str(attribute.get("name", "")).lower() == "flags"
+            for attribute in attributes or []
+        )
         qualifiers = self.parse_qualifiers()
         self.eat("ENUM")
         enum_kind = None
@@ -2365,6 +2382,9 @@ class SlangParser:
             if self.current_token[0] == "EQUALS":
                 self.eat("EQUALS")
                 member_value = self.parse_expression()
+            elif flags:
+                # ``[Flags]`` gives each member twice the value of the one before it.
+                member_value = self.next_flag(name, members)
             members.append((member_name, member_value))
             if self.current_token[0] == "COMMA":
                 self.eat("COMMA")
@@ -2381,6 +2401,16 @@ class SlangParser:
         enum.underlying_type = underlying_type
         enum.qualifiers = qualifiers
         return enum
+
+    def next_flag(self, name, members):
+        if not members:
+            return "1"
+        previous = str(members[-1][1])
+        if not previous.isdigit():
+            raise SlangSyntaxError(
+                f"[Flags] enumeration '{name}' needs a value for each member after one with a computed value"
+            )
+        return str(int(previous) * 2 or 1)
 
     def parse_typedef(self):
         qualifiers, prefix_generic_parameters, generic_constraints = (

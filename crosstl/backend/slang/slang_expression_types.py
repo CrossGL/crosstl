@@ -1,0 +1,313 @@
+"""The Slang types of expressions, as far as :mod:`.slang_object_import` needs them.
+
+A type is the text the parser keeps, without aliases and with generic structures made concrete. ``None`` means that
+the type is not known here; the caller then leaves the expression alone or refuses it.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .slang_atomic_type_import import ATOMIC_METHODS, atomic_element
+from .slang_type_names import (
+    array_element,
+    literal_type,
+    split_generic,
+    substitute,
+    vector_parts,
+)
+from .SlangAst import (
+    ArrayAccessNode,
+    AssignmentNode,
+    BinaryOpNode,
+    CastNode,
+    FunctionCallNode,
+    MemberAccessNode,
+    MethodCallNode,
+    TernaryOpNode,
+    UnaryOpNode,
+    VariableNode,
+    VectorConstructorNode,
+)
+
+__all__ = ["ExpressionTypes"]
+
+_COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
+_BUFFER = re.compile(r"\w*StructuredBuffer|(?:RW|RasterizerOrdered)?Buffer")
+_HOLDER = re.compile(r"ConstantBuffer|ParameterBlock|TextureBuffer")
+_CONSTRUCTIBLE = re.compile(
+    r"(?:bool|half|float|double|int|uint|(?:u?int|float)(?:8|16|32|64)_t)(?:[1-4](?:x[1-4])?)?"
+)
+# Built-in functions whose result has the type of their first argument.
+_SAME_TYPE = frozenset(
+    "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
+    "normalize pow radians degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
+    "ddx ddy fwidth sign".split()
+)
+_RANKS = {"bool": 0, "int": 1, "uint": 2, "half": 3, "float": 4, "double": 5}
+
+
+class ExpressionTypes:
+    """Expression types for a walk that keeps ``scopes``, ``structs``, ``functions`` and ``receiver``."""
+
+    def declare(self, variable, kind=None):
+        if isinstance(variable, VariableNode):
+            self.scopes[-1][variable.name] = kind or self.member_type(variable)
+
+    def lookup(self, name):
+        """The type of the variable ``name``, or ``None`` when no variable has that name."""
+        for scope in reversed(self.scopes[1:]):
+            if name in scope:
+                return self.resolved(scope[name])
+        if self.receiver is not None:
+            for member in self.receiver.members:
+                if member.name == name:
+                    return self.resolved(self.member_type(member))
+        return self.resolved(self.scopes[0].get(name))
+
+    def member_type(self, variable):
+        """The declared type of a variable, its array sizes included: ``T[2]`` for ``T a[2]``."""
+        written = str(variable.vtype or "")
+        sizes = getattr(variable, "array_sizes", None) or []
+        for size in sizes:
+            text = size.name if isinstance(size, VariableNode) else size
+            written += (
+                f"[{text if isinstance(text, str) else '' if text is None else '?'}]"
+            )
+        return written
+
+    def container_element(self, kind):
+        """``T`` for ``ConstantBuffer<T>``, whose members are reached without an index."""
+        base, arguments = split_generic(kind)
+        if arguments and _HOLDER.fullmatch(base):
+            return arguments[0]
+        return kind
+
+    def type_of(self, node):
+        if isinstance(node, str):
+            return literal_type(node)
+        handler = {
+            VariableNode: self._name_type,
+            MemberAccessNode: self._member_access_type,
+            ArrayAccessNode: self._element_type,
+            FunctionCallNode: self._call_type,
+            MethodCallNode: self._method_type,
+            CastNode: lambda item: self.resolved(item.target_type),
+            VectorConstructorNode: lambda item: self.resolved(item.type_name),
+            BinaryOpNode: self._binary_type,
+            UnaryOpNode: self._unary_type,
+            TernaryOpNode: self._choice_type,
+            AssignmentNode: lambda item: self.type_of(item.left),
+        }.get(type(node))
+        return handler(node) if handler else None
+
+    def _name_type(self, node):
+        if node.vtype:
+            return self.resolved(self.member_type(node))
+        if node.name == "this" and self.receiver is not None:
+            return self.receiver.name
+        head, _, member = node.name.rpartition("::")
+        if head:
+            return self._static_member_type(head, member)
+        return self.lookup(node.name)
+
+    def _static_member_type(self, owner, name):
+        struct = self.struct_of(owner)
+        if struct is None:
+            return owner if owner in self.enums else None
+        for member in struct.members:
+            if member.name == name:
+                return self.resolved(self.member_type(member))
+        return None
+
+    def _member_access_type(self, node):
+        if isinstance(node.object, VariableNode):
+            name = node.object.name
+            if node.object.vtype == "" and self.lookup(name) is None:
+                found = self._static_member_type(name, node.member)
+                if found is not None:
+                    return found
+        kind = self.container_element(self.type_of(node.object))
+        struct = self.struct_of(kind)
+        if struct is not None:
+            for member in struct.members:
+                if member.name == node.member:
+                    return self.resolved(self.member_type(member))
+            return None
+        parts = vector_parts(kind)
+        if parts and re.fullmatch(r"[xyzwrgba]{1,4}", node.member):
+            count = len(node.member)
+            return parts[0] if count == 1 else f"{parts[0]}{count}"
+        return None
+
+    def _element_type(self, node):
+        kind = self.type_of(node.array)
+        if kind is None:
+            return None
+        element = array_element(kind)
+        if element is not None:
+            return self.resolved(element)
+        base, arguments = split_generic(kind)
+        if arguments and _BUFFER.fullmatch(base):
+            return self.resolved(arguments[0])
+        parts = vector_parts(kind)
+        if parts:
+            return parts[0]
+        struct = self.struct_of(kind)
+        if struct is not None:
+            indices = getattr(node.index, "expressions", None) or [node.index]
+            found = self.declare_accessors(struct).get(("[]", len(indices)))
+            return self.resolved(found["type"]) if found else None
+        return None
+
+    def _call_type(self, node):
+        name = str(node.name)
+        if name == "makeTuple" and name not in self.functions:
+            types = [self.type_of(item) for item in node.args]
+            if None in types:
+                return None
+            return self.resolved(f"Tuple<{', '.join(types)}>")
+        struct = self.struct_of(name)
+        if struct is not None:
+            return struct.name
+        if _CONSTRUCTIBLE.fullmatch(name):
+            return name
+        variable = self.lookup(name)
+        if variable is not None:
+            return self._called_type(self.struct_of(variable), "operator()", node.args)
+        head, _, method = name.rpartition("::")
+        if head:
+            return self._called_type(self.struct_of(head), method, node.args)
+        if self.receiver is not None and self.has_method(self.receiver, name):
+            return self._called_type(self.receiver, name, node.args)
+        candidates = self.functions.get(name)
+        if candidates:
+            return self._result(candidates, node.args)
+        base, explicit = split_generic(name)
+        for function in self.generic_functions.get(base, []):
+            types = [self.type_of(item) for item in node.args]
+            values = self.call_values(function, explicit, types)
+            if values is not None:
+                return self.resolved(substitute(function.return_type, values))
+        if base in _SAME_TYPE and node.args:
+            return self.type_of(node.args[0])
+        if base in ("dot", "length", "distance") and node.args:
+            parts = vector_parts(self.type_of(node.args[0]))
+            return parts[0] if parts else None
+        return None
+
+    def _result(self, functions, arguments):
+        fitting = [
+            function
+            for function in functions
+            if sum(item.value is None for item in function.params)
+            <= len(arguments)
+            <= len(function.params)
+        ]
+        results = {self.resolved(function.return_type) for function in fitting}
+        if len(results) > 1:
+            types = [self.type_of(item) for item in arguments]
+            results = {
+                self.resolved(function.return_type)
+                for function in fitting
+                if all(
+                    kind is None or kind == self.resolved(self.member_type(item))
+                    for kind, item in zip(types, function.params)
+                )
+            }
+        return results.pop() if len(results) == 1 else None
+
+    def _called_type(self, struct, name, arguments):
+        if struct is None:
+            return None
+        methods = [
+            method for method in struct.methods if method.name == split_generic(name)[0]
+        ]
+        plain = [
+            item for item in methods if not getattr(item, "generic_parameters", None)
+        ]
+        if plain:
+            return self._result(plain, arguments)
+        types = [self.type_of(item) for item in arguments]
+        for method in methods:
+            values = self.call_values(method, split_generic(name)[1], types)
+            if values is not None:
+                return self.resolved(substitute(method.return_type, values))
+        return None
+
+    def _method_type(self, node):
+        kind = self.type_of(node.object)
+        element = atomic_element(kind)
+        if element is not None and node.method in ATOMIC_METHODS:
+            return element
+        struct = self.struct_of(self.container_element(kind))
+        if struct is None and isinstance(node.object, VariableNode) and kind is None:
+            struct = self.struct_of(node.object.name)
+        if struct is not None:
+            return self._called_type(struct, str(node.method), node.args)
+        base, arguments = split_generic(kind)
+        if arguments and _BUFFER.fullmatch(base) and node.method == "Load":
+            return self.resolved(arguments[0])
+        free = self.builtin_methods.get((kind, node.method))
+        if free is not None:
+            return self.resolved(free.return_type)
+        if node.method == "getCount":
+            return "int"
+        return None
+
+    def _operator_type(self, operator, operands):
+        name = self.operators.get((operator, len(operands)))
+        if name is None:
+            return None
+        types = [self.type_of(item) for item in operands]
+        for function in self.functions.get(name, []):
+            wanted = [self.resolved(self.member_type(item)) for item in function.params]
+            if any(left == right for left, right in zip(wanted, types)) and all(
+                kind is None or kind == item or self.struct_of(item) is None
+                for item, kind in zip(wanted, types)
+            ):
+                return self.resolved(function.return_type)
+        for function in self.generic_functions.get(name, []):
+            values = self.call_values(function, None, types)
+            if values is not None:
+                return self.resolved(substitute(function.return_type, values))
+        return None
+
+    def _binary_type(self, node):
+        found = self._operator_type(node.op, [node.left, node.right])
+        if found is not None:
+            return found
+        left, right = self.type_of(node.left), self.type_of(node.right)
+        if node.op in _COMPARISONS:
+            for kind in (left, right):
+                parts = vector_parts(kind)
+                if parts:
+                    return f"bool{parts[1]}"
+            return "bool"
+        if left is None or right is None:
+            return None
+        if left == right or node.op in ("<<", ">>"):
+            return left
+        left_parts, right_parts = vector_parts(left), vector_parts(right)
+        scalars = [
+            parts[0] if parts else kind
+            for parts, kind in ((left_parts, left), (right_parts, right))
+        ]
+        if any(scalar not in _RANKS for scalar in scalars):
+            return None
+        scalar = max(scalars, key=_RANKS.__getitem__)
+        size = next((parts[1] for parts in (left_parts, right_parts) if parts), "")
+        return f"{scalar}{size}"
+
+    def _unary_type(self, node):
+        found = self._operator_type(node.op, [node.operand])
+        if found is not None:
+            return found
+        return "bool" if node.op == "!" else self.type_of(node.operand)
+
+    def _choice_type(self, node):
+        for value in (node.true_expr, node.false_expr):
+            kind = self.type_of(value)
+            if kind is not None:
+                return kind
+        return None

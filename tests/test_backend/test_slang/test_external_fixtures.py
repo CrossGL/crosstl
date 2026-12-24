@@ -274,7 +274,7 @@ EXTERNAL_FIXTURES = [
                 "typedef CoopMat<T, MemoryScope.Subgroup, 16, 16, "
                 "CoopMatMatrixUse::MatrixA> CoopMatAType<T>;"
             ),
-            "coopMatMulAdd<uint32_t, false>",
+            "coopMatMulAdd<uint, false>",
             ".Store<CoopMatMatrixLayout::RowMajor>",
         ],
         "not_contains": ["__generic", "__BuiltinArithmeticType"],
@@ -621,7 +621,7 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "float cube(float x)",
-            "Tuple<float, CubeContext> __apply_cube_(float x)",
+            "Tuple2_float_CubeContext __apply_cube_(float x)",
             "let sqr = x * x;",
             "bwd_diff(cube)(dpx, 1.0);",
             "outputBuffer[0] = dpx.d;",
@@ -870,13 +870,13 @@ EXTERNAL_FIXTURES = [
         """
         ),
         "crossgl": True,
-        "enum_underlying_types": {"ColorMap": "uint32_t"},
+        "enum_underlying_types": {"ColorMap": "uint"},
         "contains": [
             "enum ColorMap {",
             "Grey,",
             "Inferno,",
             "struct ColorMapParams {",
-            "float minValue = 0.0;",
+            "float minValue;",
         ],
         "not_contains": ["BEGIN_NAMESPACE_FALCOR", "FALCOR_ENUM_INFO"],
     },
@@ -1288,8 +1288,8 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # The __subscript was dropped, so ``value[i]`` indexed a structure; the import is refused instead.
-        "refused": "the __subscript of Slang structure 'MyVec' has no CrossGL form",
+        "crossgl": True,
+        "contains": ["float get_at(int index)", "v.get_at(0), v.get_at(1)"],
     },
     {
         # Source: https://github.com/shader-slang/slang
@@ -1327,10 +1327,8 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # The __subscript was dropped, so ``value[i]`` indexed a structure; the import is refused instead.
-        "refused": (
-            "the __subscript of Slang structure 'TestStruct' has no CrossGL form"
-        ),
+        # CrossGL member functions take no generic parameters, and an index names none to make a copy for.
+        "refused": "the generic __subscript of 'TestStruct'",
     },
     {
         # Source: https://github.com/shader-slang/slang
@@ -1433,10 +1431,12 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # The __subscript was dropped, so ``value[i]`` indexed a structure; the import is refused instead.
-        "refused": (
-            "the __subscript of Slang structure 'FixedArray' has no CrossGL form"
-        ),
+        "crossgl": True,
+        "contains": [
+            "int get_at(uint i)",
+            "void set_at(uint i, int newValue)",
+            "data[i] = newValue;",
+        ],
     },
     {
         "id": "slang_2026_dyn_interface_parameter_codegen_reparse",
@@ -1514,9 +1514,9 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "Atomic<int> gsa;",
+            "groupshared int gsa;",
             "RWStructuredBuffer<int> rwbuf;",
-            "int prev = gsa.add(int(gid.x) + 1);",
+            "int prev = atomicAdd(gsa, int(gid.x) + 1);",
             "rwbuf[tid.x] = prev;",
         ],
     },
@@ -1928,9 +1928,9 @@ EXTERNAL_FIXTURES = [
         "crossgl": True,
         "contains": [
             "struct DefaultStructNoInit {",
-            "int data0 = 2;",
+            "DefaultStructNoInit noInit = DefaultStructNoInit(2, 2);",
             "struct DefaultStructWithInit {",
-            "void __init()",
+            "DefaultStructWithInit withInit = DefaultStructWithInit_init();",
             "outputBuffer[0] = true && noInit.data0 == 2",
         ],
     },
@@ -2182,7 +2182,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "uint asuint(half2 a)",
+            "uint half2_asuint(half2 receiver_, half2 a)",
             "return 1u;",
         ],
         "not_contains": [
