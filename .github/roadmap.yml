@@ -1,0 +1,139 @@
+# The roadmap the Issue tracker workflow keeps on GitHub (tools/tracker). It creates the milestones and the epics
+# below, puts every open issue in a milestone and under an epic, and leaves alone any issue a person has already
+# placed. An issue made by a workflow is placed by what it measures; any other by its labels: the first epic, in the
+# order below, whose `labels` include one of the issue's. Edit this file to change a milestone or an epic; edits on
+# GitHub are overwritten.
+
+milestones:
+  - title: Every feature
+    description: >-
+      Every feature of each language's pinned upstream list is imported and generated: 100 % in COVERAGE.md for every
+      row, in both directions.
+  - title: Every language pair
+    description: >-
+      Every source language translates straight to every target that can express the program: the whole translation
+      matrix, not only each language on its own.
+  - title: Real programs
+    description: >-
+      Shaders and kernels taken unchanged from public projects translate and pass the target's own checker.
+  - title: Same results
+    description: >-
+      A translated program computes what its source computes, checked by running both. Where that cannot be done,
+      CrossTL says so with a typed diagnostic.
+  - title: Fast and small
+    description: >-
+      Translation takes seconds at most, and the output is as compact and as fast to run as a hand-written port.
+  - title: Production ready
+    description: >-
+      Whole projects port with one command, every scheduled check is green, and the docs, diagnostics and releases
+      are ones people can build on.
+
+roadmap:
+  title: "Roadmap: port any shader or kernel to any backend"
+  body: |
+    CrossTL aims to be a drop-in porter for shaders and compute kernels: point it at a program or a project in one
+    language and get correct, fast, readable code in another, for every backend it supports.
+
+    Progress is measured, not estimated. The [coverage tables](https://github.com/{repository}/blob/coverage/COVERAGE.md)
+    count supported features for each language and pair, the corpus runs real programs, and the conformance suite
+    compares results before and after translation. Each gap those checks find becomes an issue under one of the epics
+    below.
+
+# Every epic is a sub-issue of the roadmap. `languages` are the names tools/coverage uses; the epic collects their
+# tracking issues.
+epics:
+  - key: performance
+    title: "Epic: fast translation and small output"
+    labels: [performance]
+    body: |
+      How long translation takes, how much memory it needs, and how compact and fast the generated code is. Some
+      real Metal programs still take minutes. Budgets are in `tests/conformance/corpus/budgets.json` (translation
+      time) and `tests/conformance/size_budgets` (output size); a change that improves a number tightens its budget.
+  - key: quality
+    title: "Epic: checks, docs, packaging and releases"
+    labels: ["area:ci", "area:docs", ci-failure, fuzz, dependencies]
+    body: |
+      What makes CrossTL safe to depend on: scheduled checks that stay green, importers that never crash, clear
+      diagnostics, complete documentation, and releases that install everywhere.
+  - key: projects
+    title: "Epic: whole projects and native runtimes"
+    labels: ["area:runtime"]
+    body: |
+      `crosstl translate-project`, the native loaders and the runtimes that load what CrossTL writes: porting a
+      repository with its includes, defines, entry points and resource bindings, not only a file.
+  - key: cuda
+    title: "Epic: CUDA"
+    languages: [cuda]
+    labels: ["backend:cuda"]
+    body: |
+      Importing CUDA C++ kernels and generating them. The rows of the coverage table are complete, but real kernels
+      still fail on templates, references to shared memory and other C++ that small probes do not use.
+  - key: hip
+    title: "Epic: HIP"
+    languages: [hip]
+    labels: ["backend:hip"]
+    body: |
+      Importing and generating HIP for AMD GPUs. It shares most of its importer and generator with CUDA.
+  - key: opencl
+    title: "Epic: OpenCL C"
+    languages: [opencl]
+    labels: ["backend:opencl"]
+    body: |
+      Importing OpenCL C kernels, and measuring and completing the OpenCL C generator.
+  - key: mojo
+    title: "Epic: Mojo"
+    languages: [mojo]
+    labels: ["backend:mojo"]
+    body: |
+      Importing and generating Mojo GPU kernels.
+  - key: rust
+    title: "Epic: Rust GPU"
+    languages: [rust]
+    labels: ["backend:rust"]
+    body: |
+      Importing and generating Rust shaders for rust-gpu. The importer is the row furthest from complete, so this is
+      where new features count most.
+  - key: slang
+    title: "Epic: Slang"
+    languages: [slang]
+    labels: ["backend:slang"]
+    body: |
+      Importing and generating Slang.
+  - key: wgsl
+    title: "Epic: WGSL"
+    languages: [wgsl]
+    labels: ["backend:wgsl"]
+    body: |
+      Importing and generating WGSL for WebGPU.
+  - key: metal
+    title: "Epic: Metal"
+    languages: [metal]
+    labels: ["backend:metal"]
+    body: |
+      Importing and generating the Metal Shading Language. Large C++ template libraries such as MLX and PyTorch's
+      kernels are the hardest real programs CrossTL is measured on.
+  - key: hlsl
+    title: "Epic: HLSL"
+    languages: [hlsl]
+    labels: ["backend:hlsl"]
+    body: |
+      Importing and generating HLSL for Direct3D 12 and for Vulkan through DXC.
+  - key: spirv
+    title: "Epic: SPIR-V"
+    languages: [spirv]
+    labels: ["backend:spirv"]
+    body: |
+      Importing SPIR-V modules and generating them for Vulkan.
+  - key: glsl
+    title: "Epic: GLSL, GLSL ES and WebGL"
+    languages: [glsl, gles, webgl]
+    labels: ["backend:glsl", "backend:webgl"]
+    body: |
+      Importing and generating GLSL for OpenGL and Vulkan, GLSL ES for mobile, and GLSL ES 3.00 for WebGL 2.
+  - key: crossgl
+    title: "Epic: the CrossGL language"
+    languages: [crossgl]
+    labels: ["backend:crossgl", "area:frontend", "area:codegen"]
+    body: |
+      The CrossGL language and its intermediate representation, which every translation goes through. A feature that
+      CrossGL cannot express is missing from every pair of languages.

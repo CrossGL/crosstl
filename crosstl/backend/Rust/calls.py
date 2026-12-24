@@ -961,6 +961,10 @@ class RustCallMixin:
         )
 
     def format_path_constructor_call_parts(self, function_name, args, arg_nodes=None):
+        # Every call expression reaches this first, so the spirv_std::arch functions are written here.
+        arch_call = self.format_spirv_arch_call(function_name, args, arg_nodes)
+        if arch_call is not None:
+            return arch_call
         if "::" not in function_name:
             return None
 

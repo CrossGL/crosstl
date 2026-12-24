@@ -711,7 +711,7 @@ def test_opencv_anonymous_enum_and_constant_array_codegen_reparse():
 
     assert "enum  {" not in crossgl
     assert "const i32 hsv_shift = 12;" in crossgl
-    assert "sector_data: array<array<i32, 3>>" in crossgl
+    assert "sector_data: array<array<i32, 3>, 2>" in crossgl
 
 
 CONSTANT_TABLE_KERNEL_SOURCE = """

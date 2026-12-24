@@ -1,6 +1,8 @@
 """SPIR-V assembly module declarations in the SPIR-V parser: capabilities, debug names, annotations, entry
 points and execution modes, type declarations, constants and module variables."""
 
+from ..float_encodings import check_float_encoding
+
 
 class VulkanAssemblyDeclarationMixin:
     """Module declaration members of ``VulkanParser``: what ``parse_spirv_assembly_module`` records for each
@@ -80,6 +82,7 @@ class VulkanAssemblyDeclarationMixin:
         elif result_id and opcode == "OpTypeBool":
             types[result_id] = {"kind": "scalar", "name": "bool"}
         elif result_id and opcode == "OpTypeFloat" and operands:
+            check_float_encoding(operands)
             types[result_id] = {
                 "kind": "scalar",
                 "name": self.spirv_float_type_name(operands[0]),

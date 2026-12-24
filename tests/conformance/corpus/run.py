@@ -338,7 +338,11 @@ def measure(units, targets, output, workers, timeout, progress=None, resume=Fals
             "markers": translation.get("markers"),
             "diagnosticCode": translation.get("diagnosticCode"),
             "exception": translation.get("exception"),
-            "message": (translation.get("message") or verdict["log"] or "")[-600:],
+            # A diagnostic starts with its reason; a checker's log ends with its errors.
+            "message": (
+                (translation.get("message") or "")[:600]
+                or (verdict["log"] or "")[-600:]
+            ),
             "commands": verdict["commands"],
         }
         return record
@@ -531,6 +535,9 @@ def parse_arguments(argv):
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache", type=Path, default=CACHE / "corpus")
     parser.add_argument("--slices", help="Comma-separated slice names (default: all)")
+    parser.add_argument(
+        "--units", help="Comma-separated unit paths, to measure only those programs"
+    )
     parser.add_argument("--targets", default=",".join(TARGETS))
     parser.add_argument(
         "--limit", type=int, help="First N units per slice (a smoke subset)"
@@ -572,6 +579,12 @@ def main(argv=None):
         for problem in problems:
             print(problem, file=sys.stderr)
         return 1
+    if args.units:
+        wanted = set(args.units.split(","))
+        missing = wanted - {unit.path for unit in units}
+        if missing:
+            raise SystemExit(f"No such units: {sorted(missing)}")
+        units = [unit for unit in units if unit.path in wanted]
     if args.limit:
         kept = Counter()
         units = [

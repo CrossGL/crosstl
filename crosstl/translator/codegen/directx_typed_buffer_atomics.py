@@ -6,10 +6,12 @@ from ..ast import (
     ArrayAccessNode,
     ArrayLiteralNode,
     AssignmentNode,
+    BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
     MemberAccessNode,
     PointerAccessNode,
+    PointerReinterpretNode,
     SwizzleNode,
     TernaryOpNode,
     UnaryOpNode,
@@ -258,12 +260,73 @@ class DirectXTypedBufferAtomicMixin:
             "atomicCompareExchange": ("InterlockedCompareExchange", 2),
         }
 
+    def hlsl_is_pointer_atomic_target(self, target):
+        if self.hlsl_resource_pointer_alias_expression(target):
+            return True
+        if isinstance(target, PointerReinterpretNode):
+            return self.hlsl_resource_pointer_binding(target) is not None
+        if isinstance(target, BinaryOpNode) and target.op in {"+", "-"}:
+            return (
+                self.hlsl_resource_pointer_binding(target) is not None
+                or self.hlsl_static_workgroup_pointer_binding(
+                    target, self.current_hlsl_resource_pointer_aliases
+                )
+                is not None
+            )
+        return False
+
+    def hlsl_expand_pointer_member_access(self, target):
+        if isinstance(target, PointerAccessNode):
+            location = getattr(target, "source_location", None)
+            return MemberAccessNode(
+                UnaryOpNode(
+                    "*",
+                    self.hlsl_expand_pointer_member_access(target.pointer_expr),
+                    source_location=location,
+                ),
+                target.member,
+                source_location=location,
+            )
+        if isinstance(target, MemberAccessNode):
+            expanded = self.hlsl_expand_pointer_member_access(target.object)
+            if expanded is target.object:
+                return target
+            return MemberAccessNode(
+                expanded,
+                target.member,
+                source_location=getattr(target, "source_location", None),
+            )
+        if isinstance(target, ArrayAccessNode):
+            expanded = self.hlsl_expand_pointer_member_access(target.array)
+            if expanded is target.array:
+                return target
+            return ArrayAccessNode(
+                expanded,
+                target.index,
+                source_location=getattr(target, "source_location", None),
+            )
+        return target
+
+    def hlsl_atomic_destination_lvalue(self, target):
+        target = self.hlsl_expand_pointer_member_access(target)
+        if self.hlsl_is_pointer_atomic_target(target):
+            return UnaryOpNode(
+                "*",
+                target,
+                source_location=getattr(target, "source_location", None),
+            )
+        return target
+
     def hlsl_typed_buffer_atomic_target_resource_type(
         self, target, resource_types=None
     ):
         if isinstance(target, PointerAccessNode):
             target = ArrayAccessNode(target.pointer_expr, 0)
-        if isinstance(target, UnaryOpNode) and target.op == "*":
+        if (
+            isinstance(target, UnaryOpNode)
+            and target.op == "*"
+            and not getattr(target, "is_postfix", False)
+        ):
             target = ArrayAccessNode(target.operand, 0)
         load_access = self.hlsl_typed_buffer_atomic_load_access(target)
         if load_access is not None:
@@ -340,7 +403,11 @@ class DirectXTypedBufferAtomicMixin:
             target = MemberAccessNode(
                 ArrayAccessNode(target.pointer_expr, 0), target.member
             )
-        if isinstance(target, UnaryOpNode) and target.op == "*":
+        if (
+            isinstance(target, UnaryOpNode)
+            and target.op == "*"
+            and not getattr(target, "is_postfix", False)
+        ):
             target = ArrayAccessNode(target.operand, 0)
         load_access = self.hlsl_typed_buffer_atomic_load_access(target)
         if load_access is not None:
@@ -448,7 +515,8 @@ class DirectXTypedBufferAtomicMixin:
             raise DirectXRefusal(
                 "DirectX atomicCompareExchangeWeak requires target, expected and desired"
             )
-        kind = self.scalar_expression_kind(args[0])
+        target = self.hlsl_atomic_destination_lvalue(args[0])
+        kind = self.scalar_expression_kind(target)
         if (
             kind not in {"int", "uint", "float"}
             or self.scalar_expression_kind(args[1]) != kind
@@ -456,7 +524,7 @@ class DirectXTypedBufferAtomicMixin:
             raise DirectXRefusal(
                 "DirectX atomicCompareExchangeWeak requires matching int, uint or float target and expected"
             )
-        storage = self.hlsl_buffer_atomic_storage(args[0], allow_workgroup=True)
+        storage = self.hlsl_buffer_atomic_storage(target, allow_workgroup=True)
         if storage is None or (
             storage["resource_type"] and not storage["resource_type"].startswith("RW")
         ):
@@ -654,13 +722,22 @@ class DirectXTypedBufferAtomicMixin:
         ):
             return None
 
-        target = args[0]
+        target = self.hlsl_atomic_destination_lvalue(args[0])
         resource_type = self.hlsl_typed_buffer_atomic_target_resource_type(target)
         if resource_type is None:
-            shared = self.hlsl_static_workgroup_pointer_binding(
-                target, self.current_hlsl_resource_pointer_aliases
+            workgroup_target = (
+                ArrayAccessNode(target.operand, 0)
+                if isinstance(target, UnaryOpNode)
+                and target.op == "*"
+                and not getattr(target, "is_postfix", False)
+                else target
             )
-            if shared is not None or is_hlsl_groupshared_atomic_target(self, target):
+            shared = self.hlsl_static_workgroup_pointer_binding(
+                workgroup_target, self.current_hlsl_resource_pointer_aliases
+            )
+            if shared is not None or is_hlsl_groupshared_atomic_target(
+                self, workgroup_target
+            ):
                 resource_type = "groupshared"
         if resource_type is None:
             readonly_resource_type = self.hlsl_typed_buffer_atomic_target_resource_type(
@@ -691,15 +768,28 @@ class DirectXTypedBufferAtomicMixin:
                 f"{min_args} or {max_args} argument(s), got {len(args)}"
             )
 
+        def atomic_scalar_kind(expr):
+            kind = self.scalar_expression_kind(expr)
+            if kind is not None:
+                return kind
+            mapped = self.map_type(self.expression_result_type(expr))
+            return mapped if mapped in {"int64_t", "uint64_t"} else None
+
         target_type = self.expression_result_type(target)
-        target_kind = self.scalar_expression_kind(target)
+        target_kind = atomic_scalar_kind(target)
         float_atomic = self.map_type(target_type) == "float" and func_name in {
             "atomicLoad",
             "atomicStore",
             "atomicAdd",
             "atomicExchange",
         }
-        if target_kind not in {"int", "uint"} and not float_atomic:
+        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
+        # uint64_t UAV element; the other 64-bit atomics stay refused.
+        wide_atomic = target_kind == "uint64_t" and func_name in {
+            "atomicMax",
+            "atomicMin",
+        }
+        if target_kind not in {"int", "uint"} and not float_atomic and not wide_atomic:
             target_label = self.type_name_string(target_type) or str(resource_type)
             raise DirectXRefusal(
                 f"DirectX typed buffer atomic '{func_name}' requires a scalar "
@@ -708,13 +798,16 @@ class DirectXTypedBufferAtomicMixin:
 
         value_args = args[1 : 1 + value_arg_count]
         for index, value_arg in enumerate(value_args, start=1):
-            value_kind = self.scalar_expression_kind(value_arg)
+            value_kind = atomic_scalar_kind(value_arg)
             if value_kind is None or value_kind == target_kind:
                 continue
-            if {value_kind, target_kind} <= {"int", "uint"}:
+            if {value_kind, target_kind} <= {"int", "uint"} or (
+                wide_atomic and value_kind in {"int", "uint"}
+            ):
                 # The memory operand fixes the operation's signedness, as in
                 # GLSL, SPIR-V and Metal; the operand is rendered as an
-                # explicit bit-preserving int/uint conversion.
+                # explicit bit-preserving int/uint conversion. A 32-bit value
+                # for a 64-bit target is likewise widened explicitly below.
                 continue
             role = "compare value" if value_arg_count == 2 and index == 1 else "value"
             if value_arg_count == 2 and index == 2:
@@ -726,7 +819,7 @@ class DirectXTypedBufferAtomicMixin:
 
         original_arg = args[min_args] if len(args) > min_args else None
         if original_arg is not None:
-            original_kind = self.scalar_expression_kind(original_arg)
+            original_kind = atomic_scalar_kind(original_arg)
             if original_kind != target_kind:
                 original_type = (
                     self.type_name_string(self.expression_result_type(original_arg))

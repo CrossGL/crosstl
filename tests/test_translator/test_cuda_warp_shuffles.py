@@ -7,6 +7,7 @@ installed, validated; execution evidence is in the conformance scoreboard.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -329,9 +330,20 @@ def test_refusals_are_typed(tmp_path, body, layout, reason):
     assert refusal(tmp_path, source) == reason
 
 
-def test_shuffle_in_a_helper_function_is_refused(tmp_path):
+@pytest.mark.parametrize("backend", EMULATING)
+def test_shuffle_in_a_helper_function_is_expanded_into_the_entry(tmp_path, backend):
     source = program(
         "v = helper(v);",
+        extra="int helper(int x) { return __shfl_sync(0xFFFFFFFF, x, 0); }",
+    )
+    code = translate(tmp_path, source, backend)
+    assert "__shfl" not in code
+    assert not re.search(r"\bhelper\s*\(", code)
+
+
+def test_shuffle_in_a_helper_no_entry_calls_is_refused(tmp_path):
+    source = program(
+        "v = v + 1;",
         extra="int helper(int x) { return __shfl_sync(0xFFFFFFFF, x, 0); }",
     )
     assert refusal(tmp_path, source) == "helper-function"

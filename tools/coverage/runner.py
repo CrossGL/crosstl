@@ -15,6 +15,7 @@ from pathlib import Path
 from . import (
     decorations,
     execution,
+    linking,
     metal_reflection,
     placeholders,
     probes,
@@ -259,8 +260,10 @@ def _native_rejection(feature: Feature, language: str) -> tuple[Feature, str]:
 
 
 def _runs(feature: Feature, language: str) -> bool:
-    """Whether :mod:`.execution` can run ``feature``'s probes in ``language``."""
-    return feature.stage == "compute" and execution.runs(language)
+    """Whether :mod:`.execution` can run ``feature``'s probes in ``language``, or :mod:`.linking` link them."""
+    return (feature.stage == "compute" and execution.runs(language)) or linking.links(
+        feature, language
+    )
 
 
 def run_output(feature: Feature, language: str) -> Result:
@@ -340,8 +343,13 @@ def run_output(feature: Feature, language: str) -> Result:
             )
         except probes.ProbeError:
             return result("supported")
-        # A CrossGL probe that calls a counterpart overload runs only if it reads its inputs like the native probe.
-        if not feature.counterpart or native.reads == probe.reads:
+        # A CrossGL probe that calls a counterpart overload runs only if it reads its inputs like the native probe; it
+        # links either way.
+        if (
+            not feature.counterpart
+            or native.reads == probe.reads
+            or linking.links(feature, language)
+        ):
             return replace(result("supported"), sources=(native.source, translated))
     return result("supported")
 

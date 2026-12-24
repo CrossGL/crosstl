@@ -21,6 +21,7 @@ from .call_result_types import CallResultScope, infer_call_result_type
 from .class_argument_precedence import class_identity_template_outranks
 from .concrete_qualified_aliases import resolve_concrete_qualified_type_aliases
 from .constrained_call_carriers import constrained_call_carriers
+from .constrained_call_references import constrained_call_references
 from .constrained_template_retention import (
     DeferredConstrainedCall as _DeferredConstrainedCall,
 )
@@ -49,6 +50,7 @@ from .method_struct_carriers import (
     lower_late_member_functions,
     method_struct_template_names,
 )
+from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
@@ -58,7 +60,7 @@ from .pending_receiver_structs import (
     final_member_lowering,
     reset_deferred_receiver_structs,
 )
-from .pointer_conversions import pointer_conversion_type
+from .pointer_conversions import explicit_conversion_type
 from .preprocessing.access_type_inference import MetalAccessTypeInferenceMixin
 from .preprocessing.call_rewriting import MetalCallRewriteMixin
 from .preprocessing.declared_types import MetalDeclaredTypeMixin
@@ -229,6 +231,7 @@ class MetalPreprocessor(
         template_specialization_limit_source: Optional[str] = None,
         promote_derived_pointer_members: bool = False,
         group_non_type_template_substitutions: bool = True,
+        cooperative_tensor_layout: Optional[str] = None,
     ):
         super().__init__(
             include_paths=include_paths,
@@ -241,6 +244,10 @@ class MetalPreprocessor(
                 "Metal promote_derived_pointer_members must be a boolean"
             )
         self.promote_derived_pointer_members = promote_derived_pointer_members
+        # The lane layout of matmul2d cooperative tensors (mpp_matmul2d.py).
+        self.cooperative_tensor_layout = validate_cooperative_tensor_layout(
+            cooperative_tensor_layout
+        )
         if not isinstance(group_non_type_template_substitutions, bool):
             raise MetalSourceRefusal(
                 "Metal group_non_type_template_substitutions must be a boolean"
@@ -393,6 +400,7 @@ class MetalPreprocessor(
         # Generic-lambda callbacks of a Boolean dispatch helper become their two
         # instantiations, so `p.value` is a constant for the passes below.
         processed = expand_bool_dispatch_callbacks(self, processed)
+        processed = lower_matmul2d_operations(self, processed)
         # Assertions over constexpr aggregates and operators, such as MLX's
         # `(complex_t<half>{1, 2} * complex_t<half>{3, 4}).real == -5`, are decided while the struct templates and
         # their operators are still spelled as in the source, as template materialization decides them; an
@@ -616,7 +624,7 @@ class MetalPreprocessor(
         if not body_spans:
             return code
 
-        references = self._find_static_constexpr_calls(code, set(by_name))
+        references = constrained_call_references(self, code, set(by_name))
         calls = [
             call
             for call in references
@@ -628,7 +636,9 @@ class MetalPreprocessor(
 
         structs = self._find_concrete_struct_definitions(code)
         template_structs = self._find_template_structs(code)
-        context = self._reachability_type_context(code, template_spans, structs)
+        context = self._reachability_type_context(
+            code, template_spans, structs, template_structs
+        )
         # Bodies are only ever appended, and every context view is resolved at a
         # call position. A context of a shorter prefix therefore answers queries
         # before its end; it is rebuilt only when a call in a newer body needs it.
@@ -727,7 +737,9 @@ class MetalPreprocessor(
                 continue
 
             if call.argument_open >= context_end:
-                context = self._reachability_type_context(code, template_spans, structs)
+                context = self._reachability_type_context(
+                    code, template_spans, structs, template_structs
+                )
                 context_end = len(code)
             buffer_view = self._flatten_types_at(
                 context.buffer_element_types, call.argument_open
@@ -2328,7 +2340,7 @@ class MetalPreprocessor(
         # are `device T*`, so a call or an `auto` local built from one deduces
         # template arguments like an explicitly typed pointer. Only pointer
         # targets naming exactly one Metal address space are admitted.
-        pointer_cast = pointer_conversion_type(self, expr)
+        pointer_cast = explicit_conversion_type(self, expr)
         if pointer_cast is not None:
             return pointer_cast
 
@@ -2500,7 +2512,12 @@ class MetalPreprocessor(
 
         # A call to a source function whose declarations agree on one return type.
         call_result = infer_call_result_type(
-            self, expr, self._call_result_scope, local_variable_types, structs_by_name
+            self,
+            expr,
+            self._call_result_scope,
+            local_variable_types,
+            structs_by_name,
+            infer_operand,
         )
         if call_result is not None:
             return call_result
@@ -2550,17 +2567,7 @@ class MetalPreprocessor(
         )
         if vector_member_type is not None:
             return vector_member_type
-        swizzle_type = infer_swizzle_type(
-            self,
-            expr,
-            lambda base: self._infer_argument_type(
-                base,
-                buffer_element_types,
-                local_variable_types,
-                struct_field_types,
-                structs_by_name,
-            ),
-        )
+        swizzle_type = infer_swizzle_type(self, expr, infer_operand)
         if swizzle_type is not None:
             return swizzle_type
 

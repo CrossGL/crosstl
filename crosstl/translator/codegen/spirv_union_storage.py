@@ -1,10 +1,10 @@
-"""Overlapping union storage for the SPIR-V, WGSL and Slang generators.
+"""Overlapping union storage for the SPIR-V, WGSL, Slang, Rust and Mojo generators.
 
 A union reaches CrossGL as a structure marked ``@union_layout(size, alignment, byte_order, abi)`` whose members carry
-``@union_member_layout(offset, size, alignment)``; the CUDA and Metal importers write it. SPIR-V, WGSL and Slang
-structures have no overlapping members, so a plain structure gives each member storage of its own, and a read of
-one member after a write of another returns a value the source never stored. :func:`lower_union_storage` rewrites
-a copy of the program before generation, as the GLSL and HLSL generators lower the same contract
+``@union_member_layout(offset, size, alignment)``; the CUDA and Metal importers write it. SPIR-V, WGSL, Slang,
+Rust and Mojo structures have no overlapping members, so a plain structure gives each member storage of its
+own, and a read of one member after a write of another returns a value the source never stored.
+:func:`lower_union_storage` rewrites a copy of the program before generation, as the GLSL and HLSL generators lower the same contract
 (:mod:`.glsl_union_storage`):
 
 - the structure keeps one member, ``CrossGLUnionStorage``, a ``uint``, ``uvec2`` or ``uvec4`` that the
@@ -81,7 +81,13 @@ from .union_layout import UnionLayoutCollector
 
 __all__ = ["UnionLayoutError", "lower_union_storage"]
 
-TARGET_LABELS = {"vulkan": "SPIR-V", "wgsl": "WGSL", "slang": "Slang"}
+TARGET_LABELS = {
+    "vulkan": "SPIR-V",
+    "wgsl": "WGSL",
+    "slang": "Slang",
+    "rust": "Rust",
+    "mojo": "Mojo",
+}
 
 # Member views this pass lowers: 32-bit words read as uint, int or float, alone or as a word array.
 WORD_KINDS = frozenset({"uint32", "int32", "float32"})

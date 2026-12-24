@@ -5,10 +5,11 @@ most one update, an updating statement or a function call; WGSL has no comma ope
 statement (WGSL "for Statement", "loop Statement"). C-family sources write ``for (int i = 0, n = 8; i < n;
 i++, n--)``, ``for (k = 0, m = 3; ...)``, ``for (...; ...; data[i++] = v)`` and ``do { ... } while (c);``.
 
-- Several initializers become statements of a block that encloses the loop, run in source order, so their
+- Several initializers, or one that assigns to several components, become statements of a block that encloses the loop, run in source order, so their
   names still go out of scope with the loop.
-- Several updates, or one whose operands have side effects, become statements of the ``continuing`` block of
-  a ``loop`` (WGSL "continuing Statement"). The loop starts with ``if (!(c)) { break; }`` for the condition.
+- Several updates, one whose operands have side effects, or one that assigns to several components of a vector,
+  which WGSL writes as several statements, become statements of the ``continuing`` block of a ``loop`` (WGSL
+  "continuing Statement"). The loop starts with ``if (!(c)) { break; }`` for the condition.
   A ``continue`` in the body jumps to the ``continuing`` block, as it jumps to the update in C, GLSL, HLSL
   and MSL.
 - ``do body while (c);`` becomes ``loop { body continuing { break if !(c); } }`` (WGSL "break if
@@ -29,6 +30,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from .wgsl_swizzle_assignments import assigns_several_components
 from .wgsl_value_side_effects import statement_operand_side_effects
 
 
@@ -83,17 +85,20 @@ class WGSLLoopContinuingMixin:
     """
 
     def for_initializer_statements(self, init):
-        """The statements that run a for-loop initializer of several items, or None when it has one."""
+        """The statements that run a for-loop initializer the header cannot hold, or None when it can."""
         inner = init.expression if isinstance(init, ExpressionStatementNode) else init
-        if not isinstance(inner, (list, tuple, CommaExpressionNode)):
+        if not isinstance(
+            inner, (list, tuple, CommaExpressionNode)
+        ) and not assigns_several_components(inner):
             return None
         return [as_statement(item) for item in for_header_items(init)]
 
     def for_update_needs_continuing(self, update):
-        """True when a for-loop update is several items, or one whose operands have side effects."""
+        """True when a for-loop update is several items, or one item that takes several statements."""
         items = for_header_items(update)
         return len(items) > 1 or any(
-            statement_operand_side_effects(item) for item in items
+            statement_operand_side_effects(item) or assigns_several_components(item)
+            for item in items
         )
 
     def lower_for_to_continuing_loop(self, stmt):

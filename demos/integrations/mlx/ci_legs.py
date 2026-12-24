@@ -21,6 +21,9 @@ import posixpath
 import re
 from fnmatch import fnmatchcase
 
+import yaml
+
+from demos.integrations.mlx import ci_leg_guard
 from demos.integrations.mlx.ci_conditions import JOBS_OUTPUT
 
 MLX = "demos/integrations/mlx"
@@ -35,6 +38,10 @@ EVERY_LEG = None
 # deeper one, such as ``tests/kernels``, is usually a whole directory handed to
 # a tool, so it names every file below it.
 DEEP = "deep"
+# Strategy keys that only pace a job's legs. ``max-parallel`` caps how many
+# legs run at once; it changes no step, runner or input of any leg.
+# ``fail-fast`` is not one of them: it cancels running legs.
+SCHEDULING = ("max-parallel",)
 
 _MATRIX_TEST = re.compile(r"matrix\.([A-Za-z_][\w-]*)\s*==\s*'([^']*)'")
 _MATRIX_ANY = re.compile(r"matrix\.")
@@ -60,6 +67,7 @@ _GLOB = re.compile(r"[*?\[]")
 _ENUMERATORS = frozenset({"glob", "iterdir", "listdir", "rglob", "scandir", "walk"})
 # Prose documents name files without reading them.
 _PROSE = (".md", ".rst", ".txt")
+_YAML = (".yml", ".yaml")
 _PREFIX_PARTS = frozenset({"", ".", "demos", "integrations", "mlx"})
 
 
@@ -534,6 +542,36 @@ def data_references(text, index):
     return found
 
 
+def yaml_references(text, index):
+    """Return the MLX files that a YAML file, such as a composite action, names.
+
+    Its comments and ``description`` values are prose: an action can describe
+    the test that checks it without running that test. Every other key and
+    string counts, words separated by whitespace included, because a ``run``
+    script names the files it runs. A file that does not parse is read whole.
+    """
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return _named_files(text, index)
+    found = set()
+    stack = [document]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            found |= _named_files(value, index)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key == "description":
+                    continue
+                if isinstance(key, str):
+                    found |= _named_files(key, index)
+                stack.append(item)
+        elif isinstance(value, list):
+            stack.extend(value)
+    return found
+
+
 def _named_files(text, index):
     found = set()
     for token in set(_PATH_WORD.findall(text)):
@@ -589,6 +627,8 @@ class Closure:
                 found = set()
             elif path.endswith(".py"):
                 found = python_references(path, text, self.index)
+            elif path.endswith(_YAML):
+                found = yaml_references(text, self.index)
             else:
                 found = data_references(text, self.index)
             self._edges[path] = frozenset(
@@ -613,13 +653,17 @@ def workflow_legs(workflow):
     A leg is a heavy job, or one group of a heavy job whose matrix has a
     ``group`` axis. A group's definition holds its matrix entry, the steps that
     run for it and the rest of its job, so comparing two definitions shows
-    whether a workflow change can alter what the leg runs.
+    whether a workflow change can alter what the leg runs. A definition leaves
+    out the ``SCHEDULING`` keys, which only pace the legs, and how a grouped
+    job selects its legs (``ci_leg_guard``): that only lets a leg the plan did
+    not select skip its steps, and a selected leg runs the same steps as before.
     """
     legs = {}
     for name, job in (workflow.get("jobs") or {}).items():
         condition = str(job.get("if", "")).strip()
         if condition != HEAVY and JOBS_OUTPUT not in condition:
             continue
+        job = _unscheduled(ci_leg_guard.unselected(name, job))
         strategy = job.get("strategy") or {}
         matrix = strategy.get("matrix")
         groups = matrix.get("group") if isinstance(matrix, dict) else None
@@ -650,6 +694,16 @@ def workflow_legs(workflow):
                 "steps": steps,
             }
     return legs
+
+
+def _unscheduled(job):
+    """Return ``job`` without the strategy keys that only pace its legs."""
+    strategy = job.get("strategy")
+    if not isinstance(strategy, dict) or not any(key in strategy for key in SCHEDULING):
+        return job
+    kept = {key: value for key, value in strategy.items() if key not in SCHEDULING}
+    job = {key: value for key, value in job.items() if key != "strategy"}
+    return {**job, "strategy": kept} if kept else job
 
 
 def _runs_for(step, entry):

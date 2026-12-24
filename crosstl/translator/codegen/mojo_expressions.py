@@ -8,6 +8,7 @@ from ..ast import (
 )
 from ..refusals import MojoRefusal
 from .enum_utils import enum_variant_constructor_name
+from .mojo_builtin_reads import refuse_mojo_unmapped_builtin
 from .mojo_tables import (
     MOJO_BUILTIN_PLACEHOLDERS,
     MOJO_DTYPE_INFO,
@@ -516,6 +517,8 @@ class MojoExpressionMixin:
         name = self.mojo_builtin_placeholder_expression(expr.builtin_name)
         if name is None:
             name = self.map_semantic(expr.builtin_name)
+        if name == expr.builtin_name:
+            refuse_mojo_unmapped_builtin(name, self.variable_types)
         component = getattr(expr, "component", None)
         if not component:
             return name

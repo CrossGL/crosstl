@@ -185,7 +185,7 @@ def check_type_declaration_order(instructions):
 # instructions), after the <id> operand that comes first: (count of leading <id> operands, then the values each
 # literal may take). Integer widths beyond 8, 16, 32 and 64 need SPV_INTEL_arbitrary_precision_integers, vectors of
 # 8 or 16 components need the Vector16 capability, and a matrix has 2, 3 or 4 columns. OpTypeFloat takes a width of
-# 16, 32 or 64 and may add one floating-point encoding operand, which this check does not interpret.
+# 16, 32 or 64, and one with a floating-point encoding operand, such as Float8E4M3EXT, may also be 8 bits wide.
 _TYPE_LITERALS = {
     "OpTypeVoid": (0, ()),
     "OpTypeBool": (0, ()),
@@ -193,7 +193,7 @@ _TYPE_LITERALS = {
     "OpTypeVector": (1, ({2, 3, 4, 8, 16},)),
     "OpTypeMatrix": (1, ({2, 3, 4},)),
 }
-_FLOAT_WIDTHS = {16, 32, 64}
+_FLOAT_WIDTHS = {1: {16, 32, 64}, 2: {8, 16, 32, 64}}
 
 
 def _literal_number(text):
@@ -209,7 +209,8 @@ def _literal_number(text):
 
 def _type_literals_valid(opcode, operands):
     if opcode == "OpTypeFloat":
-        return 1 <= len(operands) <= 2 and _literal_number(operands[0]) in _FLOAT_WIDTHS
+        widths = _FLOAT_WIDTHS.get(len(operands), ())
+        return bool(widths) and _literal_number(operands[0]) in widths
     ids, allowed = _TYPE_LITERALS[opcode]
     if len(operands) != ids + len(allowed):
         return False

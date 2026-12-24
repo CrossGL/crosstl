@@ -20,6 +20,7 @@ from ..ast import (
     WhileNode,
 )
 from .for_initializers import join_for_initializer
+from .hlsl_matrix_column_writes import slang_column_increment
 from .matrix_compound_assignment import matrix_product_assignment
 from .slang_buffer_out_arguments import slang_buffer_out_argument_statement
 from .slang_workgroup_locals import slang_workgroup_local_prefix
@@ -162,6 +163,9 @@ class SlangStatementsMixin:
         elif isinstance(node, ExpressionStatementNode):
             if isinstance(node.expression, AssignmentNode):
                 return self.generate_assignment_statement(node.expression)
+            column_increment = slang_column_increment(self, node.expression)
+            if column_increment is not None:
+                return self.generate_assignment_statement(column_increment)
             tail_return = self.generate_tail_expression_statement(node)
             if tail_return is not None:
                 return tail_return

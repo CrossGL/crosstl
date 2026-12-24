@@ -16,6 +16,9 @@ This module maps the built-ins HLSL can express:
   a rate the same way, log2 of the width in bits 2 and 3 and log2 of the height in bits 0 and 1, so the value passes
   unchanged. DXIL requires ``uint`` ("SV_ShadingRate must be uint"), so an ``int`` input parameter is read through a
   ``uint`` one and a structure member is declared ``uint``;
+* an ``int`` fragment input of ``gl_Layer`` or ``gl_ViewportIndex``, as the SPIR-V importer declares them, is read
+  through a ``uint`` parameter too, since DXIL requires ``SV_RenderTargetArrayIndex`` and ``SV_ViewportArrayIndex``
+  to be ``uint``;
 * on an entry parameter, the inputs HLSL reads with an intrinsic become locals initialised from it:
   ``gl_HelperInvocation`` (``IsHelperLane()``), ``gl_SubgroupSize`` and ``gl_SubgroupInvocationID`` outside compute
   stages (``WaveGetLaneCount()``, ``WaveGetLaneIndex()``; the compute path has its own), the lane masks
@@ -173,6 +176,14 @@ def _local(codegen, parameter, base_type, initialiser):
     return f"{base_type} {local_name} = {initialiser};"
 
 
+# GLSL's ``int`` fragment inputs whose system value DXIL requires to be ``uint`` ("SV_RenderTargetArrayIndex must be
+# uint"): the suffix of the ``uint`` parameter that carries each, and its semantic.
+_UNSIGNED_FRAGMENT_INPUTS = {
+    "gl_Layer": ("layer", "SV_RenderTargetArrayIndex"),
+    "gl_ViewportIndex": ("viewportIndex", "SV_ViewportArrayIndex"),
+}
+
+
 def _bridge_parameter(codegen, parameter, suffix, semantic, emitted_param_names):
     """Declare a ``uint`` entry parameter for ``semantic`` and return ``(declaration, its name)``."""
     used_names = set(emitted_param_names)
@@ -193,6 +204,12 @@ def _converted_input(codegen, parameter, name, base_type, stage, emitted_param_n
     """``(declaration, prologue)`` for an input read through another ``uint`` system value, or ``None``."""
     if stage != "fragment":
         return None
+    if name in _UNSIGNED_FRAGMENT_INPUTS and base_type == "int":
+        suffix, semantic = _UNSIGNED_FRAGMENT_INPUTS[name]
+        declaration, bridge = _bridge_parameter(
+            codegen, parameter, suffix, semantic, emitted_param_names
+        )
+        return declaration, _local(codegen, parameter, base_type, f"int({bridge})")
     if name == "gl_ShadingRateEXT":
         if base_type != "int":
             return None  # a uint input takes SV_ShadingRate directly

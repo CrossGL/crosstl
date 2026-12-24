@@ -21,7 +21,7 @@ An exception that signals a translator defect, rather than a refusal, is an ``As
 
 from __future__ import annotations
 
-from .diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .diagnostics import CODE_PREFIX, SourceSpan, TranslationDiagnostic
 
 __all__ = [
     "CrossGLRefusal",
@@ -100,11 +100,77 @@ class SourceSyntaxError(SyntaxError):
 
     Subclasses set ``code`` and ``source_name``. It is deliberately not a ``ValueError``: handlers that catch
     ``ValueError`` around a parse did not catch the former ``SyntaxError`` either.
+
+    A front end that knows where the failure is passes a ``span`` (``file:line:column``) and the offending
+    source line: ``str`` then renders the location, the source line and a caret under the token, and
+    :meth:`to_json` carries the span, so editors and CI can annotate the file. Without a span the error
+    stays exactly the plain message it was constructed with.
     """
 
     code = f"{CODE_PREFIX}syntax-error"
     source_name: str | None = None
     defers_to_pending = True
+    span: SourceSpan | None = None
+    source_line: str | None = None
+    caret_column: int | None = None
+    caret_length: int | None = None
+
+    def __init__(
+        self,
+        msg="",
+        info=None,
+        span=None,
+        source_line=None,
+        caret_column=None,
+        caret_length=None,
+    ):
+        if info is not None:
+            SyntaxError.__init__(self, msg, info)
+        else:
+            SyntaxError.__init__(self, msg)
+        if span is None and info is not None:
+            try:
+                filename, lineno, offset, text = info
+            except (TypeError, ValueError):
+                filename = lineno = offset = text = None
+            if isinstance(lineno, int) and isinstance(offset, int):
+                span = SourceSpan(filename, lineno, offset)
+                if source_line is None and isinstance(text, str):
+                    source_line = text
+        self.span = span
+        self.source_line = source_line
+        self.caret_column = (
+            caret_column
+            if caret_column is not None
+            else (span.column if span is not None else None)
+        )
+        self.caret_length = caret_length if caret_length is not None else 1
+        if span is not None:
+            # Keep the standard SyntaxError attributes in sync with the span.
+            self.filename = span.file
+            self.lineno = span.line
+            self.offset = span.column
+            self.text = source_line
+
+    def __str__(self) -> str:
+        message = getattr(self, "msg", None)
+        if message is None:
+            message = ""
+        message = str(message)
+        span = getattr(self, "span", None)
+        if span is None:
+            return message
+        lines = [f"{span}: {message}"]
+        source_line = getattr(self, "source_line", None)
+        if source_line is not None:
+            width = len(str(span.line))
+            lines.append(f"{span.line:>{width}} | {source_line}")
+            caret_column = getattr(self, "caret_column", None) or span.column
+            caret_length = max(1, getattr(self, "caret_length", None) or 1)
+            lines.append(
+                f"{' ' * width} | {' ' * (caret_column - 1)}{'^' * caret_length}"
+            )
+        return "\n".join(lines)
 
     @property
     def project_diagnostic_code(self) -> str:
@@ -122,7 +188,7 @@ class SourceSyntaxError(SyntaxError):
         return {
             "code": self.code,
             "reason": self.reason,
-            "span": None,
+            "span": self.span.to_json() if self.span else None,
             "target": self.target,
         }
 

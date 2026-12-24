@@ -47,8 +47,14 @@ from .rust_gpu_interface import (
     storage_slice_parts,
     workgroup_type_name,
 )
-from .rust_gpu_layouts import STD140, STD430, layout_mismatch
+from .rust_gpu_layouts import (
+    HLSL_STRUCTURED,
+    STD140,
+    layout_mismatch,
+    storage_buffer_rule,
+)
 from .rust_gpu_storage import PADDED_ELEMENTS
+from .rust_gpu_workgroup_size import workgroup_size_infos
 from .rust_resource_bindings import (
     PROMOTABLE_RESOURCE_KINDS,
     resource_parameters,
@@ -232,7 +238,10 @@ class RustProgramAnalysisMixin:
             if not self.can_promote_rust_entry_resource(node, type_name):
                 continue
             resources[name] = {"node": node, "type_name": type_name}
-        for name, info in builtin_input_infos(ast).items():
+        for name, info in {
+            **builtin_input_infos(ast),
+            **workgroup_size_infos(ast),
+        }.items():
             if name not in declared:
                 resources[name] = info
         for name, info in sorted(self.rust_stage_values.items()):
@@ -253,10 +262,10 @@ class RustProgramAnalysisMixin:
         if slice_parts is not None:
             pointee, writable = slice_parts
             element = self.convert_type_node_to_string(pointee)
-            if element not in PADDED_ELEMENTS:
-                self.refuse_rust_gpu_layout(
-                    node, element, STD430, element_of_slice=True
-                )
+            rule = storage_buffer_rule(node)
+            # A padded slice has a 16-byte stride (32 for doubles), as std430 and MSL do; an HLSL one is tight.
+            if element not in PADDED_ELEMENTS or rule == HLSL_STRUCTURED:
+                self.refuse_rust_gpu_layout(node, element, rule, element_of_slice=True)
             return {
                 "node": node,
                 "type_name": slice_type_name(element, writable),

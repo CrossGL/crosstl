@@ -752,12 +752,13 @@ class StructMemberNode(ASTNode):
 
     def __init__(
         self,
-        name: str,
+        name: Optional[str],
         member_type: TypeNode,
         default_value: Optional["ExpressionNode"] = None,
         attributes: List["AttributeNode"] = None,
         resource_qualifiers: List[ResourceMemoryQualifierNode] = None,
         visibility: str = "public",
+        bit_width: Optional["ExpressionNode"] = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -767,6 +768,8 @@ class StructMemberNode(ASTNode):
         self.attributes = attributes or []
         self.resource_qualifiers = resource_qualifiers or []
         self.visibility = visibility
+        # The width of a bit-field; only a bit-field may have no name.
+        self.bit_width = bit_width
 
     def __repr__(self):
         return f"StructMemberNode(name={self.name}, member_type={self.member_type})"

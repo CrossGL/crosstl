@@ -73,6 +73,12 @@ class MojoReturnAliasMixin:
         ]
         self.function_return_types[func.name] = return_type
         self.function_parameter_types[func.name] = parameter_types
+        written = self.function_written_parameters.setdefault(func.name, set())
+        for index, param in enumerate(
+            getattr(func, "parameters", getattr(func, "params", []))
+        ):
+            if {"out", "inout"} & set(getattr(param, "qualifiers", None) or []):
+                written.add(index)
         signature = {
             "return_type": return_type,
             "parameter_types": parameter_types,

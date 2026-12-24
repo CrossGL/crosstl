@@ -97,11 +97,12 @@ def test_subscripts_and_swizzles_name_the_same_elements():
     assert "a[1][id.x % 2]" in code
 
 
-def test_row_writes_call_a_generated_setter():
+def test_row_writes_used_as_values_call_a_generated_setter():
     code = to_crossgl(kernel("""
         float2x3 a = float2x3(s, 1.0, 2.0, 3.0, 4.0, 5.0);
-        a[0] = float3(s, s, s);
-        a[1] += float3(1.0, 2.0, 3.0);
+        float3 r;
+        r = a[0] = float3(s, s, s);
+        r = a[1] += float3(1.0, 2.0, 3.0);
         a[1].y = 9.0;
         a[0][2] = 7.0;
         data[id.x] = a[1][1];
@@ -111,9 +112,9 @@ def test_row_writes_call_a_generated_setter():
         in code
     )
     assert "target[2][row] = value.z;" in code
-    assert "cgl_slang_set_row_mat3x2(a, int(0), vec3(s, s, s));" in code
+    assert "r = cgl_slang_set_row_mat3x2(a, int(0), vec3(s, s, s));" in code
     assert (
-        "cgl_slang_set_row_mat3x2(a, int(1), vec3(transpose(a)[1] + (vec3(1.0, 2.0, 3.0))));"
+        "r = cgl_slang_set_row_mat3x2(a, int(1), vec3(transpose(a)[1] + (vec3(1.0, 2.0, 3.0))));"
         in code
     )
     assert "a[1][1] = 9.0;" in code
@@ -215,11 +216,11 @@ def test_translated_matrix_kernel_reaches_every_graphics_target(tmp_path):
     ("body", "reason"),
     [
         (
-            "float2x3 a = float2x3(s, 1, 2, 3, 4, 5); a[0].xy = float2(1, 2);",
+            "float2x3 a = float2x3(s, 1, 2, 3, 4, 5); float2 r; r = a[0].xy = float2(1, 2);",
             "multi-component matrix swizzle .xy",
         ),
         (
-            "float2x3 a = float2x3(s, 1, 2, 3, 4, 5); a._m00_m01 = float2(1, 2);",
+            "float2x3 a = float2x3(s, 1, 2, 3, 4, 5); float2 r; r = a._m00_m01 = float2(1, 2);",
             "multi-component matrix swizzle ._m00_m01",
         ),
         (

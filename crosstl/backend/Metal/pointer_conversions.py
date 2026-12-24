@@ -1,4 +1,4 @@
-"""Types of explicit Metal pointer conversions.
+"""Types of explicit Metal pointer and C-style scalar conversions.
 
 ``reinterpret_cast<P>(e)`` has type ``P`` ([expr.reinterpret.cast]/1), and so
 does the C-style cast ``(P)e`` ([expr.cast]/1). Template argument deduction
@@ -9,11 +9,22 @@ takes the initializer's type ([dcl.type.auto.deduct]).
 Only a single-level pointer naming exactly one Metal address space is typed,
 and only when the cast spans the whole expression. Anything else, including a
 cast followed by a binary tail, stays un-inferable so deduction fails closed.
+A C-style cast to a built-in scalar, ``(int)n``, has that scalar type under the
+same whole-expression rule (scalar_literal_types.py).
 """
 
 import re
 
+from .scalar_literal_types import c_style_scalar_cast_type
+
 _REINTERPRET_RE = re.compile(r"reinterpret_cast\s*<")
+
+
+def explicit_conversion_type(preprocessor, expression):
+    """Target type of a whole-expression pointer or C-style scalar conversion, or None."""
+    return pointer_conversion_type(
+        preprocessor, expression
+    ) or c_style_scalar_cast_type(preprocessor, expression.strip())
 
 
 def pointer_conversion_type(preprocessor, expression):

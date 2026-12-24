@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from crosstl.translator.codegen.hlsl_specialization_macros import (
@@ -134,13 +135,16 @@ def _hlsl(path, output, entry, config, profile):
                 + "\nDXC wrote an unsigned container: DXIL validation did not run.",
             )
         ], {}
-    dump = run([*dxc, "-dumpbin", output])
+    # The buffer definitions open the listing, which a combined log keeps only the end of.
+    dump = run([*dxc, "-dumpbin", output], separate_stderr=True)
+    strides = hlsl_reflected_strides(dump.log)
+    dump = replace(dump, log=dump.log[-6000:])
     if dump.status != "accepted":
         return [
             result,
             CommandResult(dump.command, "harness-error", dump.returncode, dump.log),
         ], {}
-    return [result, dump], {"strides": hlsl_reflected_strides(dump.log)}
+    return [result, dump], {"strides": strides}
 
 
 def _metal(path, output, config):

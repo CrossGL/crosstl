@@ -70,9 +70,7 @@ class HipAliasMixin:
             if self.current_token is not None
             else "end of input"
         )
-        raise self.syntax_error(
-            f"Expected declaration after template prefix, got {token_type}"
-        )
+        self.error(f"Expected declaration after template prefix, got {token_type}")
 
     def parse_explicit_template_instantiation(self):
         qualifiers = ["template"]
@@ -176,7 +174,7 @@ class HipAliasMixin:
         self.consume("STRUCT")
         self.skip_newlines()
         self.skip_cpp_attributes()
-        self.parse_type_attribute_prefixes()
+        attributes = self.parse_type_attribute_prefixes()
         self.skip_newlines()
 
         tag_name = None
@@ -186,7 +184,7 @@ class HipAliasMixin:
 
         self.skip_newlines()
         self.skip_cpp_attributes()
-        self.parse_type_attribute_prefixes()
+        attributes.extend(self.parse_type_attribute_prefixes())
         self.skip_newlines()
         if not self.match("LBRACE"):
             alias = self.parse_type_alias_declarator(
@@ -202,6 +200,8 @@ class HipAliasMixin:
 
         alias_base_type = f"struct {tag_name}" if tag_name else "struct <anonymous>"
         aliases = []
+        self.skip_newlines()
+        attributes.extend(self.parse_type_attribute_prefixes())
         self.skip_newlines()
         while self.current_token and not self.match("SEMICOLON"):
             aliases.append(
@@ -228,7 +228,9 @@ class HipAliasMixin:
             )
             extra_aliases.append(alias)
 
-        struct_node = StructNode(alias_name, members)
+        struct_node = StructNode(
+            alias_name, members, self.current_record_layout_attributes(attributes)
+        )
         return [struct_node, *extra_aliases] if extra_aliases else struct_node
 
     def replace_typedef_record_base_type(self, alias_type, original_base, alias_name):

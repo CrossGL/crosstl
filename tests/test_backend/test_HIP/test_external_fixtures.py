@@ -230,14 +230,12 @@ shader MatrixConstructorComputeShader {
 
 
 def assert_hip_fixture_reverse_codegen_prunes_generated_matrix_helpers(source):
-    return assert_hip_reverse_codegen_prunes_generated_matrix_helpers(
-        generate_hip_from_crossgl(source)
-    )
+    hip_code = generate_hip_from_crossgl(source)
+    assert "struct float2x2" in hip_code
+    return assert_hip_reverse_codegen_prunes_generated_matrix_helpers(hip_code)
 
 
 def assert_hip_reverse_codegen_prunes_generated_matrix_helpers(hip_code):
-    assert "struct float2x2" in hip_code
-
     _, crossgl = generate_crossgl_from_hip(hip_code)
 
     assert "struct float2x2" not in crossgl
@@ -256,6 +254,8 @@ def test_compiler_manual_sampler_fixture_refuses_hip_depth_compare_and_prunes_he
     ).parse()
     hip_code, refusal = hip_partial_output(HipCodeGen().generate, program)
     assert "HIP shadow resource call: textureCompare on sampler2DShadow" in refusal
+    # The program has no matrices, so the output defines none.
+    assert "struct float2x2" not in hip_code
 
     crossgl = assert_hip_reverse_codegen_prunes_generated_matrix_helpers(hip_code)
 
@@ -2514,6 +2514,39 @@ def test_rocm_math_api_fast_float_intrinsics_codegen_reparse():
             "#include <hip/hip_fp16.h>\n"
             "__device__ __half f(float a) { return __float2half_rd(a); }"
         )
+
+
+def test_rocm_math_api_fast_single_precision_intrinsics_codegen_reparse():
+    # HIP math API, single precision intrinsics: the fast forms CUDA input
+    # already imports as the CrossGL functions they approximate.
+    source = """
+    __device__ float fast_intrinsics(float x, float y) {
+        float trig = __sinf(x) + ::__cosf(x) + __tanf(x);
+        float logs = __logf(y) + __log2f(y);
+        float powered = __powf(x, y) + __exp10f(x);
+        float roots = __fsqrt_rn(x) + __frsqrt_rn(y);
+        return trig + logs + powered + roots;
+    }
+    """
+
+    _, crossgl = assert_crossgl_reparses(source)
+
+    assert "var trig: f32 = ((sin(x) + cos(x)) + tan(x));" in crossgl
+    assert "var logs: f32 = (log(y) + log2(y));" in crossgl
+    assert "var powered: f32 = (pow(x, y) + pow(10.0f, x));" in crossgl
+    assert "var roots: f32 = (sqrt(x) + inversesqrt(y));" in crossgl
+    for raw_name in (
+        "__sinf",
+        "__cosf",
+        "__tanf",
+        "__logf",
+        "__log2f",
+        "__powf",
+        "__exp10f",
+        "__fsqrt_rn",
+        "__frsqrt_rn",
+    ):
+        assert raw_name not in crossgl
 
 
 def test_external_hip_fp16_scalar_conversion_codegen_reparse():

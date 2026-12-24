@@ -3335,6 +3335,39 @@ def test_opengl_compute_runtime_reports_missing_spirv_entry_points(tmp_path):
     assert context.released is True
 
 
+def test_opengl_spirv_api_reads_the_version_before_an_extension_entry_point():
+    """PyOpenGL 4.0.0 finds no extension until glGetString has been called once."""
+
+    class LateDriver(_FakeOpenGLSPIRVDriver):
+        resolved = False
+
+        def glGetString(self, token):
+            assert token == 0x1F02
+            self.resolved = True
+            return b"4.5"
+
+    driver = LateDriver()
+
+    class Specialize:
+        def __bool__(self):
+            return driver.resolved
+
+        def __call__(self, *arguments):
+            return driver.glSpecializeShaderARB(*arguments)
+
+    specialize = Specialize()
+    modules = {
+        "OpenGL.GL": driver,
+        "OpenGL.GL.ARB.gl_spirv": SimpleNamespace(glSpecializeShaderARB=specialize),
+    }
+    runtime = OpenGLComputeRuntime(module_loader=modules.__getitem__)
+
+    api = runtime._load_opengl_spirv_api(_FakeOpenGLSPIRVContext())
+
+    assert api.specialize_shader is specialize
+    assert api.specialize_entry_point == "glSpecializeShaderARB"
+
+
 def test_opengl_compute_runtime_loads_utf8_glsl(tmp_path):
     artifact_path = tmp_path / "add.comp"
     artifact_path.write_text("#version 430\nvoid main() {}\n", encoding="utf-8")

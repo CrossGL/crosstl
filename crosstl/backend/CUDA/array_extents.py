@@ -24,7 +24,9 @@ import re
 from ..common_ast import (
     BinaryOpNode,
     CastNode,
+    DesignatedInitializerNode,
     FunctionCallNode,
+    InitializerListNode,
     TernaryOpNode,
     UnaryOpNode,
 )
@@ -37,6 +39,7 @@ __all__ = [
     "extent_identifier",
     "fold_integer_constant",
     "integral_constant_declaration_value",
+    "size_unsized_array_declaration",
     "undeclared_extent_names",
 ]
 
@@ -549,3 +552,31 @@ def crossgl_array_extent(size, constants, other_extent):
     if re.fullmatch(r"[A-Za-z_]\w*|(?:0[xX][0-9A-Fa-f]+|\d+)[uU]?", size):
         return size
     return other_extent(size)
+
+
+def size_unsized_array_declaration(node):
+    """Give ``T name[] = {...}`` the extent its braced initializer implies, in place.
+
+    An array of unknown bound takes the number of its initializer's elements as its extent ([dcl.init.aggr]/6); the
+    importers wrote the type without one (``array<f32>``), which CrossGL reads as a runtime-sized array. Only the
+    first extent can be unknown ([dcl.array]/3). A string initializer, and a flat list for an array of arrays (brace
+    elision), are left as they are.
+    """
+    vtype = getattr(node, "vtype", None)
+    value = getattr(node, "value", None)
+    if not isinstance(vtype, str) or not isinstance(value, InitializerListNode):
+        return
+    index = vtype.find("[]")
+    if index < 0 or "[" in vtype[:index]:
+        return
+    elements = list(value.elements or [])
+    if not elements or any(
+        isinstance(element, DesignatedInitializerNode) for element in elements
+    ):
+        return
+    inner = vtype[index + 2 :]
+    if inner.strip() and not all(
+        isinstance(element, InitializerListNode) for element in elements
+    ):
+        return
+    node.vtype = f"{vtype[:index]}[{len(elements)}]{inner}"

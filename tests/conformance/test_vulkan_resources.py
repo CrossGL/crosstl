@@ -1,0 +1,414 @@
+"""The images, samplers and texel buffers the Vulkan harness binds (:mod:`tests.conformance.vulkan_resources`).
+
+The SPIR-V parsing and the texel encodings run everywhere. The lavapipe checks opt in with
+CROSSTL_CONFORMANCE_NATIVE=1, as :mod:`tests.conformance.test_native_runtimes` does, and run on host Mesa or in the Mesa
+container with glslang on the host: a translation that reads the resources the native probe reads is supported even
+where it binds them elsewhere, and one that reads another texture, element or value is wrong.
+"""
+
+import os
+import struct
+
+import pytest
+
+from . import glsl_resources, vulkan_resources
+from .interface import InterfaceChanged, interface
+from .runtimes import RUNTIMES, provision
+
+_HEADER = """OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %B Block
+OpMemberDecorate %B 0 Offset 0
+OpDecorate %rt ArrayStride 4
+OpDecorate %in DescriptorSet 0
+OpDecorate %in Binding 0
+OpDecorate %out DescriptorSet 0
+OpDecorate %out Binding 1
+"""
+_TYPES = """%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%uint_2 = OpConstant %uint 2
+%rt = OpTypeRuntimeArray %float
+%B = OpTypeStruct %rt
+%pB = OpTypePointer StorageBuffer %B
+%in = OpVariable %pB StorageBuffer
+%out = OpVariable %pB StorageBuffer
+"""
+_BODY = """%main = OpFunction %void None %fn
+%entry = OpLabel
+OpReturn
+OpFunctionEnd
+"""
+
+
+def _module(decorations="", types=""):
+    return _HEADER + decorations + _TYPES + types + _BODY
+
+
+def _bound(name, binding, group=0):
+    return f"OpDecorate %{name} DescriptorSet {group}\nOpDecorate %{name} Binding {binding}\n"
+
+
+_SEPARATE = _module(
+    _bound("texa", 3) + _bound("texb", 4) + _bound("smp", 5),
+    """%img = OpTypeImage %float 2D 0 0 0 1 Unknown
+%pimg = OpTypePointer UniformConstant %img
+%texa = OpVariable %pimg UniformConstant
+%texb = OpVariable %pimg UniformConstant
+%s = OpTypeSampler
+%ps = OpTypePointer UniformConstant %s
+%smp = OpVariable %ps UniformConstant
+""",
+)
+
+
+def test_declarations_classify_images_samplers_and_texel_buffers():
+    text = _module(
+        _bound("tex", 7, 1)
+        + _bound("arr", 3)
+        + _bound("run", 2, 2)
+        + _bound("img", 4)
+        + _bound("buf", 5)
+        + _bound("wbuf", 6),
+        """%i2 = OpTypeImage %float 2D 0 0 0 1 Unknown
+%si = OpTypeSampledImage %i2
+%cube = OpTypeImage %uint Cube 0 1 0 1 Unknown
+%scube = OpTypeSampledImage %cube
+%acube = OpTypeArray %scube %uint_2
+%racube = OpTypeRuntimeArray %si
+%storage = OpTypeImage %float 3D 0 0 0 2 R32f
+%texel = OpTypeImage %int Buffer 0 0 0 1 Unknown
+%wtexel = OpTypeImage %uint Buffer 0 0 0 2 R32ui
+%p1 = OpTypePointer UniformConstant %si
+%p2 = OpTypePointer UniformConstant %acube
+%p3 = OpTypePointer UniformConstant %racube
+%p4 = OpTypePointer UniformConstant %storage
+%p5 = OpTypePointer UniformConstant %texel
+%p6 = OpTypePointer UniformConstant %wtexel
+%tex = OpVariable %p1 UniformConstant
+%arr = OpVariable %p2 UniformConstant
+%run = OpVariable %p3 UniformConstant
+%img = OpVariable %p4 UniformConstant
+%buf = OpVariable %p5 UniformConstant
+%wbuf = OpVariable %p6 UniformConstant
+""",
+    )
+    records = vulkan_resources.declarations(text)
+    summary = [
+        (
+            r["name"],
+            r["set"],
+            r["binding"],
+            r["type"],
+            r["count"],
+            r.get("dimension"),
+            r.get("format"),
+            r.get("ordinal"),
+        )
+        for r in records
+    ]
+    assert summary == [
+        ("%arr", 0, 3, vulkan_resources.COMBINED, 2, "CubeArray", "rgba32ui", 0),
+        ("%img", 0, 4, vulkan_resources.STORAGE_IMAGE, 1, "3D", "r32f", 0),
+        ("%buf", 0, 5, vulkan_resources.UNIFORM_TEXEL, 1, "Buffer", "rgba32i", 2),
+        ("%wbuf", 0, 6, vulkan_resources.STORAGE_TEXEL, 1, "Buffer", "r32ui", 1),
+        ("%tex", 1, 7, vulkan_resources.COMBINED, 1, "2D", "rgba32f", 3),
+        (
+            "%run",
+            2,
+            2,
+            vulkan_resources.COMBINED,
+            vulkan_resources.RUNTIME_COUNT,
+            "2D",
+            "rgba32f",
+            4,
+        ),
+    ]
+
+
+def test_separate_images_and_samplers_take_their_own_bindings(tmp_path):
+    records = vulkan_resources.declarations(_SEPARATE)
+    assert [(r["binding"], r["type"], r.get("ordinal")) for r in records] == [
+        (3, vulkan_resources.SAMPLED, 0),
+        (4, vulkan_resources.SAMPLED, 1),
+        (5, vulkan_resources.SAMPLER, None),
+    ]
+    path = tmp_path / "probe.spvasm"
+    path.write_text(_SEPARATE)
+    found = interface(path, "spirv", 1)
+    assert found["bindings"] == (0, 1)
+    assert [r["binding"] for r in found["resources"]] == [3, 4, 5]
+    assert "ordered" not in found
+
+
+@pytest.mark.parametrize(
+    "image, message",
+    [
+        ("%float 2D 1 0 0 1 Unknown", "depth-comparison"),
+        ("%float 2D 0 0 1 1 Unknown", "multisampled"),
+        ("%float Rect 0 0 0 1 Unknown", "no Rect image"),
+        ("%float 3D 0 1 0 1 Unknown", "no 3DArray image"),
+        ("%float 2D 0 0 0 2 R11fG11fB10f", "no R11fG11fB10f image"),
+        ("%int 2D 0 0 0 2 Rgba32f", "reads int from Rgba32f"),
+        ("%float 2D 0 0 0 0 Unknown", "neither sampled nor storage"),
+    ],
+)
+def test_declarations_refuse_images_the_harness_cannot_create(image, message):
+    text = _module(
+        _bound("t", 2),
+        f"%img = OpTypeImage {image}\n%p = OpTypePointer UniformConstant %img\n%t = OpVariable %p UniformConstant\n",
+    )
+    with pytest.raises(InterfaceChanged, match=message):
+        vulkan_resources.declarations(text)
+
+
+def test_declarations_refuse_unbound_and_unknown_resources():
+    text = _module(
+        "OpDecorate %t Binding 2\n",
+        "%s = OpTypeSampler\n%p = OpTypePointer UniformConstant %s\n%t = OpVariable %p UniformConstant\n",
+    )
+    with pytest.raises(InterfaceChanged, match="no descriptor set and binding"):
+        vulkan_resources.declarations(text)
+    text = _module(
+        _bound("t", 2),
+        "%a = OpTypeAccelerationStructureKHR\n%p = OpTypePointer UniformConstant %a\n"
+        "%t = OpVariable %p UniformConstant\n",
+    )
+    with pytest.raises(
+        InterfaceChanged, match="binds no OpTypeAccelerationStructureKHR"
+    ):
+        vulkan_resources.declarations(text)
+
+
+def test_element_bytes_store_the_texels_of_glsl_resources_in_the_vulkan_format():
+    sampled = {
+        "type": vulkan_resources.SAMPLED,
+        "dimension": "2D",
+        "element": "float",
+        "format": "rgba32f",
+    }
+    assert vulkan_resources.element_bytes(sampled, 1) == glsl_resources.texels(
+        sampled, 1
+    )
+    narrow = dict(sampled, type=vulkan_resources.STORAGE_IMAGE, format="r32f")
+    values = struct.unpack("<64f", glsl_resources.texels(narrow, 0))
+    assert vulkan_resources.element_bytes(narrow, 0) == struct.pack(
+        "<16f", *values[::4]
+    )
+    unorm = dict(narrow, format="rgba8")
+    data = vulkan_resources.element_bytes(unorm, 0)
+    assert len(data) == 16 * 4 and data != bytes(len(data))
+    half = dict(narrow, dimension="Cube", format="rg16f")
+    assert len(vulkan_resources.element_bytes(half, 0)) == 6 * 16 * 2 * 2
+    texel = {
+        "type": vulkan_resources.STORAGE_TEXEL,
+        "dimension": "Buffer",
+        "element": "uint",
+        "format": "r32ui",
+    }
+    assert vulkan_resources.element_bytes(texel, 2) == glsl_resources.buffer_texels(
+        texel, 2
+    )
+    with pytest.raises(
+        InterfaceChanged, match="Vulkan harness creates no rgba16i buffer texture"
+    ):
+        vulkan_resources.element_bytes(dict(texel, element="int", format="rgba16i"), 0)
+
+
+def test_manifest_lists_every_descriptor_with_its_texels(tmp_path):
+    records = vulkan_resources.declarations(_SEPARATE)
+    manifest = vulkan_resources.manifest(records, tmp_path)
+    lines = manifest.read_text().splitlines()
+    assert lines[0] == "0 3 2 1 109 1 1 4 4 1 1 resource0.bin"
+    assert lines[1] == "0 4 2 1 109 1 1 4 4 1 1 resource1.bin"
+    assert lines[2] == "0 5 0 1 0 0 0 1 1 1 1 -"
+    assert (tmp_path / "resource0.bin").read_bytes() != (
+        tmp_path / "resource1.bin"
+    ).read_bytes()
+    assert len((tmp_path / "resource1.bin").read_bytes()) == 16 * 16
+
+
+def test_interface_takes_constants_from_another_set_and_refuses_storage_there(tmp_path):
+    constants = _module(
+        _bound("params", 3, 1)
+        + "OpDecorate %P Block\nOpMemberDecorate %P 0 Offset 0\n",
+        "%P = OpTypeStruct %float\n%pP = OpTypePointer Uniform %P\n%params = OpVariable %pP Uniform\n",
+    )
+    path = tmp_path / "probe.spvasm"
+    path.write_text(constants)
+    found = interface(path, "spirv", 1, True)
+    assert found["constants"] == {"slot": 3, "kind": "uniform", "set": 1}
+    # A uniform block in another set may reuse a storage buffer's binding number.
+    path.write_text(constants.replace("Binding 3", "Binding 1"))
+    assert interface(path, "spirv", 1, True)["constants"]["slot"] == 1
+    path.write_text(_module().replace("%out DescriptorSet 0", "%out DescriptorSet 2"))
+    with pytest.raises(InterfaceChanged, match=r"storage-buffer descriptor sets \[2\]"):
+        interface(path, "spirv", 1)
+    path.write_text(_SEPARATE.replace("%smp Binding 5", "%smp Binding 1"))
+    with pytest.raises(InterfaceChanged, match="shares a binding"):
+        interface(path, "spirv", 1)
+
+
+def test_interface_reads_the_workgroup_size_builtin_and_size_ids(tmp_path):
+    path = tmp_path / "probe.spvasm"
+    spec = _module(
+        "OpDecorate %x SpecId 0\nOpDecorate %size BuiltIn WorkgroupSize\n",
+        "%v3 = OpTypeVector %uint 3\n%uint_1 = OpConstant %uint 1\n%x = OpSpecConstant %uint 8\n"
+        "%size = OpSpecConstantComposite %v3 %x %uint_1 %uint_1\n",
+    )
+    path.write_text(spec)
+    assert interface(path, "spirv", 1)["group"] == (8, 1, 1)
+    identified = _module(
+        types="%uint_4 = OpConstant %uint 4\n%uint_1 = OpConstant %uint 1\n"
+    ).replace(
+        "OpExecutionMode %main LocalSize 1 1 1",
+        "OpExecutionModeId %main LocalSizeId %uint_4 %uint_1 %uint_1",
+    )
+    path.write_text(identified)
+    assert interface(path, "spirv", 1)["group"] == (4, 1, 1)
+
+
+def test_image_atomics_run_ordered(tmp_path):
+    path = tmp_path / "probe.spvasm"
+    path.write_text(
+        _SEPARATE.replace(
+            "OpReturn",
+            "%tp = OpImageTexelPointer %pimg %texa %uint_2 %uint_2\nOpReturn",
+        )
+    )
+    assert interface(path, "spirv", 1)["ordered"]
+
+
+_GLSL = """#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer B0 {{ {element} {input}[]; }};
+layout(std430, binding = 1) buffer B1 {{ {element} outp[]; }};
+{declarations}
+void main() {{
+    uint i = gl_GlobalInvocationID.x;
+    {body}
+}}
+"""
+_NATIVE = os.environ.get("CROSSTL_CONFORMANCE_NATIVE") == "1"
+_TWO = "layout(binding = 3) uniform texture2D a;\nlayout(binding = 4) uniform texture2D b;\nlayout(binding = 5) uniform sampler s;"
+_TWO_READ = "outp[i] = textureLod(sampler2D(a, s), vec2(fin[i], 0.5), 0.0).x + textureLod(sampler2D(b, s), vec2(fin[i], 0.25), 0.0).y;"
+_RUNTIME = "layout(binding = 3) uniform sampler2D t[];"
+_RUNTIME_READ = "outp[i] = textureLod(t[nonuniformEXT(int(abs(fin[i])) & 1)], vec2(fin[i], 0.5), 0.0).z;"
+_STORAGE = "layout(r32f, binding = 2) uniform readonly image3D v;"
+_STORAGE_READ = "outp[i] = imageLoad(v, ivec3(i % 4u, (i / 4u) % 4u, i / 16u)).x;"
+_TEXELS = "layout(binding = 2) uniform itextureBuffer tb;\nlayout(r32i, binding = 3) uniform readonly iimageBuffer ib;"
+_TEXELS_READ = "outp[i] = texelFetch(tb, int(i)).y + imageLoad(ib, int(i)).x + iin[i];"
+_CUBE = "layout(set = 1, binding = 0) uniform usamplerCube c;"
+_CUBE_READ = (
+    "outp[i] = textureLod(c, vec3(1.0, float(uin[i] % 3u) - 1.0, 0.5), 0.0).w + uin[i];"
+)
+
+
+def _glsl(declarations, body, element="float", input="fin"):
+    return _GLSL.format(
+        declarations=declarations, body=body, element=element, input=input
+    )
+
+
+def _run(native, translated):
+    from tools.coverage import execution
+    from tools.coverage.model import Feature, Result
+
+    runtime = RUNTIMES["vulkan-lavapipe"]
+    provided = provision(runtime)
+    if not provided.available:
+        pytest.skip(provided.reason)
+    sources = tuple(execution.as_spirv("glsl", text) for text in (native, translated))
+    if not all(sources):
+        pytest.skip("glslang writes no SPIR-V for the probe")
+    feature = Feature("spirv", "construct", "vulkan-resources", None)
+    [result], used = execution.run(
+        [Result(feature, "output", "supported", sources=sources)], runtimes=runtime.id
+    )
+    assert used == [runtime.id]
+    return result
+
+
+@pytest.mark.skipif(
+    not _NATIVE, reason="set CROSSTL_CONFORMANCE_NATIVE=1 to execute on native runtimes"
+)
+@pytest.mark.parametrize(
+    "native, translated, expected",
+    [
+        (
+            _glsl(_TWO, _TWO_READ),
+            _glsl(_TWO.replace("= 3", "= 6").replace("= 4", "= 7"), _TWO_READ),
+            "supported",
+        ),
+        (
+            _glsl(_TWO, _TWO_READ),
+            _glsl(_TWO, _TWO_READ.replace("(b, s)", "(a, s)")),
+            "wrong",
+        ),
+        (
+            _glsl(_RUNTIME, _RUNTIME_READ),
+            _glsl(_RUNTIME.replace("t[]", "t[2]"), _RUNTIME_READ),
+            "supported",
+        ),
+        (
+            _glsl(_RUNTIME, _RUNTIME_READ),
+            _glsl(_RUNTIME, _RUNTIME_READ.replace("& 1", "& 1 ^ 1")),
+            "wrong",
+        ),
+        (
+            _glsl(_STORAGE, _STORAGE_READ),
+            _glsl(
+                _STORAGE.replace("binding = 2", "set = 3, binding = 0"), _STORAGE_READ
+            ),
+            "supported",
+        ),
+        (
+            _glsl(_STORAGE, _STORAGE_READ),
+            _glsl(_STORAGE, _STORAGE_READ.replace("i % 4u,", "(i + 1u) % 4u,")),
+            "wrong",
+        ),
+        (
+            _glsl(_TEXELS, _TEXELS_READ, "int", "iin"),
+            _glsl(_TEXELS, _TEXELS_READ, "int", "iin"),
+            "supported",
+        ),
+        (
+            _glsl(_TEXELS, _TEXELS_READ, "int", "iin"),
+            _glsl(_TEXELS, _TEXELS_READ.replace(").y", ").x"), "int", "iin"),
+            "wrong",
+        ),
+        (
+            _glsl(_CUBE, _CUBE_READ, "uint", "uin"),
+            _glsl(_CUBE, _CUBE_READ, "uint", "uin"),
+            "supported",
+        ),
+        (
+            _glsl(_CUBE, _CUBE_READ, "uint", "uin"),
+            _glsl(
+                _CUBE, _CUBE_READ.replace("0.5), 0.0)", "-0.5), 0.0)"), "uint", "uin"
+            ),
+            "wrong",
+        ),
+    ],
+    ids=[
+        "separate-rebound",
+        "separate-other-texture",
+        "runtime-array-sized",
+        "runtime-array-other-element",
+        "storage-image-other-set",
+        "storage-image-other-texel",
+        "texel-buffers",
+        "texel-buffer-other-component",
+        "cube-set-1",
+        "cube-other-face",
+    ],
+)
+def test_coverage_compares_resource_reads_on_lavapipe(native, translated, expected):
+    result = _run(native, translated)
+    assert result.outcome == expected, result

@@ -1765,7 +1765,7 @@ class SpirvEnumStructMixin:
             value = evaluate_literal_int_expression(type_name.size, constants)
             if value is None:
                 extent = self.struct_array_extent_expression_text(type_name.size)
-                if self.named_specialization_array_length(extent) is not None:
+                if self.named_constant_array_length(extent) is not None:
                     return prepend_array_dimension(element_type, extent)
                 raise UnsupportedSPIRVFeatureError(
                     "unresolved fixed array extent",
@@ -1784,7 +1784,7 @@ class SpirvEnumStructMixin:
                 return "[]"
             value = evaluate_literal_int_expression(extent, constants)
             if value is None:
-                if self.named_specialization_array_length(extent) is not None:
+                if self.named_constant_array_length(extent) is not None:
                     return f"[{extent}]"
                 raise UnsupportedSPIRVFeatureError(
                     "unresolved fixed array extent",

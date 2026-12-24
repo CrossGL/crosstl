@@ -559,6 +559,10 @@ class VulkanSPIRVCodeGen(
             )
         apply_inline_spirv_requirements(self, function_node)
         return_semantic = self.semantic_from_node(function_node)
+        if return_semantic is None and is_entry_point:
+            return_semantic = self.default_entry_return_semantic(
+                execution_model_hint, return_type
+            )
         has_direct_return_semantic = is_entry_point and return_semantic is not None
         if return_semantic is not None:
             self.validate_spirv_return_semantic(

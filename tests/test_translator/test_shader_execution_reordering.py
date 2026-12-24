@@ -1,4 +1,4 @@
-"""HLSL Shader Model 6.9 shader execution reordering: kept for Direct3D, refused for every other target.
+"""HLSL Shader Model 6.9 shader execution reordering: kept for Direct3D, lowered for GLSL, refused elsewhere.
 
 ``dx::MaybeReorderThread(hint, bits)`` is the reorder overload that takes no hit object, so it names neither
 ``dx::HitObject`` nor a ``dx::HitObject::`` method, and a hit object refusal would not cover it. The Metal, GLSL,
@@ -10,7 +10,6 @@ rejects it: ``xcrun metal`` reports ``error: use of undeclared identifier 'dx'``
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.lowering_refusals import LoweringRefused
 from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 from crosstl.translator.semantics.shader_execution_reordering import (
     ShaderExecutionReorderingUnsupportedError,
@@ -60,10 +59,12 @@ void main() {
 """
 
 TARGETS = ["metal", "opengl", "vulkan", "slang", "cuda", "hip", "rust", "mojo"]
+# GLSL lowers the (hint, bits) overload to reorderThreadEXT (test_glsl_invocation_reorder.py).
+HINT_REFUSING_TARGETS = [target for target in TARGETS if target != "opengl"]
 KERNEL_ONLY_TARGETS = {"cuda", "hip"}
 
 
-@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("target", HINT_REFUSING_TARGETS)
 @pytest.mark.parametrize(
     ("name", "source"),
     [("reorder.hlsl", RAYGEN_REORDER), ("reorder.cgl", CROSSGL_REORDER)],
@@ -112,13 +113,6 @@ def test_a_ray_stage_without_reordering_still_translates(tmp_path):
         if target in KERNEL_ONLY_TARGETS:
             # CUDA and HIP have no ray-tracing pipeline to run a ray generation entry.
             with pytest.raises(StageUnsupportedError):
-                crosstl.translate(str(path), backend=target)
-            continue
-        if target == "rust":
-            # The rust-gpu output does not lower ray tracing entry points yet, and refuses them by name.
-            with pytest.raises(
-                LoweringRefused, match="ray_generation entry points are not lowered"
-            ):
                 crosstl.translate(str(path), backend=target)
             continue
         assert crosstl.translate(str(path), backend=target).strip()

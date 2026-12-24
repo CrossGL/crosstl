@@ -21,9 +21,13 @@ from .array_parameters import copy_written_array_parameters
 from .array_values import ArrayConstructorUnsupportedError, hoist_array_constructors
 from .atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from .binding_constants import BindingIndexUnresolvedError, fold_binding_constants
+from .bit_fields import BitFieldUnsupportedError, lower_bit_fields
 from .bit_functions import legalize_bit_functions
+from .block_buffers import declare_blocks_as_buffers
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
+from .bool_number_conversions import write_bool_number_conversions
 from .boolean_reductions import lower_boolean_reductions
+from .brace_initializers import type_brace_initializers
 from .buffer_strides import materialize_buffer_strides
 from .builtin_input_reads import pass_builtin_inputs
 from .builtin_names import resolve_builtin_names
@@ -41,6 +45,10 @@ from .compute_entry_resources import (
     hoist_compute_entry_resources,
 )
 from .compute_entry_values import ComputeEntryValueNameError, lower_compute_entry_values
+from .compute_input_parameters import (
+    ComputeInputParameterError,
+    lower_compute_input_parameters,
+)
 from .constant_buffer_layouts import hoist_constant_buffer_layouts
 from .constant_buffer_size import (
     ConstantBufferTooLargeError,
@@ -129,6 +137,7 @@ from .initializer_shapes import (
     InitializerShapeMismatchError,
     refuse_initializer_shape_mismatches,
 )
+from .integer_dots import lower_integer_dots
 from .integer_math import IntegerMathError, lower_integer_math
 from .interface_block_instances import (
     InterfaceBlockInstanceUnsupportedError,
@@ -150,15 +159,14 @@ from .matrix_spellings import (
     refuse_ambiguous_matrix_spellings,
 )
 from .member_placements import refuse_unplaced_member_offsets
+from .memory_pointers import lower_memory_pointers
+from .metal_argument_buffers import legalize_metal_resource_types
 from .metal_math_spellings import lower_metal_math_spellings
 from .metal_ray_dispatch import (
     MetalRayDispatchUnsupportedError,
     lower_metal_ray_dispatch,
 )
-from .metal_runtime_types import (
-    MetalRuntimeTypeUnsupportedError,
-    refuse_metal_runtime_types,
-)
+from .metal_runtime_types import MetalRuntimeTypeUnsupportedError
 from .metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from .module_stage_outputs import adopt_module_stage_outputs
 from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
@@ -277,6 +285,7 @@ from .vertex_input_positions import (
 )
 from .void_casts import VoidCastError, lower_void_casts
 from .void_values import VoidValueError, refuse_void_values
+from .vulkan_slots import bind_vulkan_slots
 from .warp import CudaWarpIntrinsicUnsupportedError, legalize_cuda_warp_intrinsics
 from .work_graph_nodes import (
     WorkGraphNodeError,
@@ -303,10 +312,12 @@ __all__ = [
     "ArrayConstructorUnsupportedError",
     "Binary64MathError",
     "BindingIndexUnresolvedError",
+    "BitFieldUnsupportedError",
     "BlockMatrixOrderError",
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
     "ComputeEntryValueNameError",
+    "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
     "PackedMemberLayoutError",
@@ -420,6 +431,52 @@ class RuleReport:
         }
 
 
+def _place_builtin_inputs(program, target, entry_point):
+    """Read the compute inputs ``target`` takes no parameter for, then pass helpers the built-ins they read."""
+    lower_compute_input_parameters(program, target)
+    pass_builtin_inputs(program, target, entry_point)
+
+
+def _shape_initializers(program, report):
+    """Give initializer lists the shape of the type they initialize, and refuse vectors and matrices of another."""
+    zero_empty_scalar_initializers(program, report.target)
+    type_brace_initializers(program, report.source, report.target)
+    refuse_initializer_shape_mismatches(program, report.source, report.target)
+
+
+def _lower_boolean_operations(program, target):
+    """Vector ``&&``/``||``, then ``any``/``all``, then the conversions between ``bool`` and numbers."""
+    lower_vector_logic(program, target)
+    lower_boolean_reductions(program, target)
+    write_bool_number_conversions(program, target)
+
+
+def _lower_math_calls(program, target):
+    """Built-in math calls ``target`` lacks: C's functions, ``dot`` of integers and Metal's spellings."""
+    lower_portable_math(program, target)
+    lower_integer_dots(program, target)
+    lower_metal_math_spellings(program, target)
+
+
+def _place_compute_memory(program, target):
+    """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
+    lower_compute_entry_values(program, target)
+    hoist_compute_entry_resources(program, target)
+    lower_memory_pointers(program, target)
+
+
+def _settle_storage_blocks(program, report):
+    """SPIR-V's storage blocks in GLSL's forms, and as structured buffers where the target has only those."""
+    normalize_spirv_storage_blocks(program, report.source, report.target)
+    declare_blocks_as_buffers(program, report.target)
+
+
+def _settle_bindings(program, target):
+    """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
+    fold_binding_constants(program, target)
+    bind_vulkan_slots(program, target)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -447,7 +504,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     Index attributes that name enumerators or integer constants (``@buffer(BufferIndexVertices)``,
     ``@location(BASE + 1)``) first become integer literals, and one that names anything else is refused with
     :class:`BindingIndexUnresolvedError`; WGSL output keeps a name the program does not declare, for the host to
-    declare (:mod:`.binding_constants`).
+    declare (:mod:`.binding_constants`). Vulkan-only slots bind Rust and WGSL output (:mod:`.vulkan_slots`).
     User functions named like texture or image built-ins are then renamed, with the calls that resolve to them
     (:mod:`.intrinsic_named_functions`), so no later pass or generator reads such a call as the built-in. Calls of
     CrossGL's integer combinatorics functions (``gcd``, ``lcm``, ``factorial``, ``comb``, ``perm``) become calls of
@@ -465,7 +522,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     structures and arrays, ``==`` and ``!=`` on them compare member by member (:mod:`.aggregate_equality`).
     ``&&``/``||`` on boolean vectors become ``and``/``or`` for HLSL and GLSL, and both forms ``&``/``|`` for WGSL (:mod:`.vector_logic`). For GLSL, WGSL and MSL, ``any``
     and ``all`` of a numeric vector reduce its conversion to a boolean vector, and of a scalar become the scalar
-    converted to ``bool`` (:mod:`.boolean_reductions`). For OpenGL, SPIR-V,
+    converted to ``bool`` (:mod:`.boolean_reductions`). WGSL, Rust, Mojo and SPIR-V get the implicit conversions
+    between ``bool`` and numbers written out (:mod:`.bool_number_conversions`). For OpenGL, SPIR-V,
     Metal, CUDA and HIP, HLSL-style atomic calls that return the previous value through an ``out`` argument become the
     value-returning forms, and for HLSL value-returning atomics on group-shared and other non-buffer destinations take
     HLSL's ``out`` argument (:mod:`.atomic_forms`). Fragment outputs with a ``COLORn`` semantic become colour
@@ -475,12 +533,13 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     target cannot express being refused with :class:`BuiltinValueUnsupportedError` (:mod:`.builtin_values`). So is an
     ``SV_`` semantic Direct3D does not define or an index its kind does not take (:mod:`.system_values`). For HLSL, MSL,
     SPIR-V and Slang, the plain-value parameters of ``@ compute fn`` entries move into one constant block per entry
-    (:mod:`.compute_entry_values`). For MSL and
-    HLSL, a vertex or fragment stage's stage-level interface variables become the entry point's input and output
-    structures (:mod:`.stage_interface_structs`). A structure an
-    HLSL or Slang program converts from one scalar, ``(S)0``, is written member by member (:mod:`.struct_scalar_splats`).
-    A structure constructor argument whose type converts implicitly to its member's type is converted explicitly
-    (:mod:`.struct_constructor_conversions`).
+    (:mod:`.compute_entry_values`), and compute inputs in a structure or of another type than their own become locals
+    (:mod:`.compute_input_parameters`). Slang, WGSL and Rust get functions that name the memory their pointer
+    parameters point into (:mod:`.memory_pointers`). For MSL and HLSL, a vertex or fragment stage's stage-level
+    interface variables become the entry point's input and output structures (:mod:`.stage_interface_structs`). A
+    structure an HLSL or Slang program converts from one scalar, ``(S)0``, is written member by member
+    (:mod:`.struct_scalar_splats`). A structure constructor argument whose type converts implicitly to its member's
+    type is converted explicitly (:mod:`.struct_constructor_conversions`).
     For GLSL and SPIR-V, an HLSL-style geometry stage's input primitive and output stream become GLSL's per-vertex
     inputs, stage outputs and ``EmitVertex()`` (:mod:`.geometry_streams`); for HLSL a GLSL-style geometry stage
     becomes the stream form (:mod:`.hlsl_geometry_streams`), and for HLSL and MSL a GLSL-style mesh or task stage's
@@ -488,9 +547,10 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     module-scope ``groupshared`` task payload is declared in task-payload storage (:mod:`.task_payload_storage`).
     HLSL-style hull and domain stages become GLSL tessellation stages that exchange per-vertex arrays, patch variables and tessellation levels, the
     hull's patch-constant function running in invocation 0 after a barrier (:mod:`.tessellation_patches`).
-    SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), and
-    ``buffer T name[]`` declarations into structured buffers or buffer blocks, any other unsized array of values
-    being refused with :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
+    SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), std430
+    blocks into structured buffers for Rust and Mojo (:mod:`.block_buffers`), and ``buffer T name[]`` declarations
+    into structured buffers or buffer blocks, any other unsized array of values being refused with
+    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
     layout the target lays out differently become buffers of words (:mod:`.structured_layouts`), a
     ``buffer_dimensions`` stride output the target cannot query becomes the element stride as a constant
     (:mod:`.buffer_strides`), ``ConstantBuffer<T>`` declarations with a layout the target's constant buffers do not
@@ -541,8 +601,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     Implicit-LOD samples reached from vertex, geometry, tessellation and ray stages take an explicit base level for
     targets that sample implicitly only in fragment shaders, and bias, derivative and LOD-query operations there are
     refused (:mod:`.implicit_lod`).
-    Structs holding samplers,
-    textures or images are flattened into separate resources for SPIR-V, or refused with
+    Structs holding samplers, textures or images are flattened into separate resources for SPIR-V, or refused with
     :class:`OpaqueStructUnsupportedError` (:mod:`.opaque_structs`), and arrays of arrays of resources become
     one-dimensional descriptor arrays (:mod:`.descriptor_arrays`).
     CUDA warp shuffles are then emulated or refused for targets without CUDA warps (:mod:`.warp`), and partitioned
@@ -553,22 +612,23 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     ``uint`` results on targets without them, and bit counts, bit reversals and signed ``abs`` of 8- and 16-bit
     integers are spelled on 32-bit operands, so 32-bit carriers compute them at the value's width
     (:mod:`.bit_functions`). Calls of CrossGL's ``powi`` and ``powif`` become calls of CrossGL helpers on targets
-    other than CUDA and HIP, or are refused with :class:`PowiUnsupportedError` (:mod:`.powi_helpers`). Binary16 values
+    other than CUDA and HIP, or are refused with :class:`PowiUnsupportedError` (:mod:`.powi_helpers`), and ``dot`` of
+    integer vectors calls of helpers for targets with a floating-point ``dot`` only (:mod:`.integer_dots`). Binary16 values
     (:mod:`.half`) and narrow integers (:mod:`.narrow`) are then legalized for targets that compute them in 32-bit
     registers; on Metal, DirectX, CUDA and HIP, which compute them with integer promotion, the narrow results of a
     non-promoting source's arithmetic are converted back to their types (:mod:`.narrow_arithmetic`). A SPIR-V
     operation the importer kept as a call is then refused with :class:`SpirvOperationUnsupportedError` for every
     target but CrossGL (:mod:`.spirv_instructions`). After the rule intrinsics are lowered, binary64 ``exp``,
     ``exp2``, ``log``, ``log2`` and ``pow`` calls become calls of CrossGL helpers on the targets whose built-ins
-    take binary32 at most (:mod:`.libm_binary64`). Families a target meets for the whole program, such as
-    ``fp_ieee``, are discharged last (:mod:`.program_families`). The AST is
-    rewritten in place. Raises :class:`RuleInexpressibleError` when the target
+    take binary32 at most (:mod:`.libm_binary64`). Bit-field members are packed into unsigned words
+    (:mod:`.bit_fields`). Families a target meets for the whole program, such as ``fp_ieee``, are discharged last
+    (:mod:`.program_families`). The AST is rewritten in place. Raises :class:`RuleInexpressibleError` when the target
     cannot express a rule, :class:`HalfFloatUnsupportedError` for a binary16 construct the target cannot compute
     exactly, :class:`NarrowIntegerUnsupportedError` for a narrow-integer construct it cannot carry, and
     :class:`CudaWarpIntrinsicUnsupportedError` for a CUDA warp intrinsic it cannot compute with CUDA's lanes.
     The report's JSON form is also stored in ``program.annotations["rule_carrying"]``.
-    ``entry_point`` names the one entry a translation writes, when it selects one: the undeclared-name checks then
-    skip the functions no stage entry reaches, which that translation drops (:mod:`.declared_types`).
+    ``entry_point`` names the entry a translation selects, or the sequence of entries it writes one artifact each
+    for: the undeclared-name checks then skip the functions no such entry reaches (:mod:`.declared_types`).
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     declared_families = take_declared_families(program, report.target)
@@ -600,10 +660,10 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_ambiguous_matrix_spellings(program, report.target)
     refuse_hit_objects(program, report.target)
     refuse_shader_execution_reordering(program, report.target)
-    refuse_metal_runtime_types(program, report.target)
+    legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)
     fold_constant_calls(program, report.target)
-    fold_binding_constants(program, report.target)
+    _settle_bindings(program, report.target)
     fold_constant_extents(program, report.target)
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
@@ -614,20 +674,19 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_device_private_globals(program, report.target)
     lower_workgroup_uniform_loads(program, report.target)
     orient_row_major_buffer_struct_members(program, report.target)
-    store_row_major_members_transposed(program, report.target)
+    store_row_major_members_transposed(program, report.target, report.source)
     store_row_major_constant_members_transposed(program, report.target)
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
     lower_uniform_variables(program, report.target)
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
-    zero_empty_scalar_initializers(program, report.target)
-    refuse_initializer_shape_mismatches(program, report.source, report.target)
-    lower_portable_math(program, report.target)
-    lower_metal_math_spellings(program, report.target)
+    _shape_initializers(program, report)
+    _lower_math_calls(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
@@ -637,8 +696,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)
     lower_aggregate_equality(program, report.target)
-    lower_vector_logic(program, report.target)
-    lower_boolean_reductions(program, report.target)
+    _lower_boolean_operations(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
     canonicalize_atomic_calls(program, report.target)
@@ -647,13 +705,12 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_mixed_metal_barycentrics(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
-    pass_builtin_inputs(program, report.target)
+    _place_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     deliver_unsigned_system_values(program, report.target)
-    lower_compute_entry_values(program, report.target)
-    hoist_compute_entry_resources(program, report.target)
+    _place_compute_memory(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
@@ -669,7 +726,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_dxr_ray_interfaces(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
-    normalize_spirv_storage_blocks(program, report.source, report.target)
+    _settle_storage_blocks(program, report)
     legalize_unsized_arrays(program, report.target)
     mark_default_buffer_layouts(program, report.target)
     legalize_structured_layouts(program, report.target)
@@ -702,7 +759,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     flatten_descriptor_arrays(program, report.target)
     legalize_shadow_samples(program, report.target)
     legalize_implicit_lod(program, report.target)
-    legalize_cuda_warp_intrinsics(program, report.target)
+    legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
     legalize_half_floats(program, report.source, report.target)

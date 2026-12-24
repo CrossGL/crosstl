@@ -11,6 +11,19 @@ from .array_utils import prepend_array_dimension
 from .rust_gpu_constants import fold_array_size
 from .union_layout import UnionLayoutCollector
 
+# HLSL's vector names, which CrossGL also accepts, by the names the generator's type tables read.
+_VECTOR_TYPE_NAMES = {
+    f"{hlsl}{size}": f"{glsl}{size}"
+    for hlsl, glsl in (
+        ("bool", "bvec"),
+        ("double", "dvec"),
+        ("float", "vec"),
+        ("int", "ivec"),
+        ("uint", "uvec"),
+    )
+    for size in (2, 3, 4)
+}
+
 
 class RustTypeDefinitionMixin:
     """Type-definition members of ``RustCodeGen``."""
@@ -136,9 +149,10 @@ class RustTypeDefinitionMixin:
     def generate_struct(self, node):
         if UnionLayoutCollector.attribute(node, "union_layout") is not None:
             # A Rust struct gives every field its own storage, so writing one member of a union and reading
-            # another would read a field that was never written.
+            # another would read a field that was never written. generate() lowers the union to one storage
+            # word first; a structure that still carries the contract here was never lowered.
             raise RustRefusal(
-                f"Rust struct '{node.name}' has a @union_layout: the Rust generator has no union lowering, "
+                f"Rust struct '{node.name}' has a @union_layout that was not lowered to union storage, "
                 "and a struct would give its overlapping members separate storage"
             )
         wrapper_enum = self.struct_enum_wrapper(node)
@@ -513,7 +527,7 @@ class RustTypeDefinitionMixin:
                     self.convert_type_node_to_string(arg) for arg in generic_args
                 )
                 return f"{type_node.name}<{args}>"
-            return type_node.name
+            return _VECTOR_TYPE_NAMES.get(type_node.name) or type_node.name
         elif hasattr(type_node, "element_type") and hasattr(type_node, "size"):
             element_type = self.convert_type_node_to_string(type_node.element_type)
             size = type_node.size

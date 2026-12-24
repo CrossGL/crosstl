@@ -405,7 +405,9 @@ def hlsl_profile(stage: str, target: str = "") -> str:
 # (crosstl/translator/codegen/host_workgroup_size_ids.py). Such a translation is compiled as its host compiles it,
 # with a size of one in each dimension, as the conformance harness does (tests/conformance/validators.py).
 HOST_WORKGROUP_SIZE = "1"
-
+_HOST_WORKGROUP_OVERRIDE = re.compile(
+    r"@id\((\d+)\)\s*override\s+crossgl_workgroup_size_[xyz]\s*:\s*u32\s*;"
+)
 
 _GLSL_VERSION_LINE = re.compile(r"^[ \t]*#[ \t]*version\b[^\n]*\n", re.M)
 
@@ -429,6 +431,19 @@ def host_workgroup_defines(source: str) -> list[str]:
     ]
 
 
+def host_workgroup_overrides(source: str) -> list[str]:
+    """naga's arguments that size a WGSL translation whose host chooses its workgroup size, or none for any other.
+
+    WGSL declares the size as override constants without a value
+    (crosstl/translator/codegen/wgsl_specialized_workgroup_size.py), and naga names a constant by its ``@id``.
+    """
+    return [
+        argument
+        for found in _HOST_WORKGROUP_OVERRIDE.finditer(source)
+        for argument in ("--override", f"{found[1]}={HOST_WORKGROUP_SIZE}")
+    ]
+
+
 def host_sized_glsl(source: str) -> str:
     """``source`` as an OpenGL host compiles it: with the size macros defined after ``#version``, and a ``#line``
     that keeps the log's line numbers those of ``source``. glslang takes ``-D`` only when it links.
@@ -441,6 +456,26 @@ def host_sized_glsl(source: str) -> str:
     defines = "".join(f"#define {macro} {HOST_WORKGROUP_SIZE}\n" for macro in macros)
     end = version.end()
     return f"{source[:end]}{defines}#line {following}\n{source[end:]}"
+
+
+def host_sized_rust(source: str) -> str:
+    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after
+    ``#![no_std]``, on the same line, so that the log's line numbers are those of ``source``
+    (crosstl/translator/codegen/rust_gpu_workgroup_size.py).
+    """
+    from crosstl.translator.codegen.rust_gpu_workgroup_size import (
+        HOST_WORKGROUP_SIZE_MACRO,
+    )
+
+    crate = "#![no_std]"
+    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate not in source:
+        return source
+    size = ", ".join([HOST_WORKGROUP_SIZE] * 3)
+    macro = (
+        f"macro_rules! {HOST_WORKGROUP_SIZE_MACRO} "
+        f"{{ ($entry:ident) => {{ $entry!({size}); }}; }}"
+    )
+    return source.replace(crate, f"{crate} {macro}", 1)
 
 
 def _dxc(
@@ -673,6 +708,7 @@ def validate(
         if language == "metal":
             return _metal(name, stage, scratch)
         if language == "rust":
+            Path(scratch, name).write_text(host_sized_rust(source))
             compiler = rustgpu.command(rustgpu.target(stage))
             return run([*compiler, name, "--out-dir", "."], scratch)
         if language == "slang":

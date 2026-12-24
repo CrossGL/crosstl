@@ -13,6 +13,7 @@ from ..templates.abstractions import FAMILY as ABSTRACTIONS
 from ..templates.abstractions import GENERIC, SPAN, TWICE, WEIGH, scoped_enum
 from ..templates.aggregates import ABSORB
 from ..templates.aggregates import FAMILY as AGGREGATES
+from ..templates.atomics import CROSSGL as ATOMICS
 from ..templates.bindings import CROSSGL as BINDINGS
 from ..templates.blocks import CROSSGL as BLOCKS_CROSSGL
 from ..templates.booleans import CROSSGL as BOOLEANS_CROSSGL
@@ -59,6 +60,7 @@ from ..templates.lexical import FILL, SPREAD4, reserved
 from ..templates.memory import CROSSGL as MEMORY
 from ..templates.meshes import CROSSGL as MESHES
 from ..templates.meshes import METAL_CROSSGL as METAL_MESHES
+from ..templates.natural import CROSSGL as NATURAL
 from ..templates.orientation import CROSSGL as ORIENTATION_CROSSGL
 from ..templates.packing import CROSSGL as PACKING_CROSSGL
 from ..templates.pipeline import CROSSGL as PIPELINE
@@ -279,12 +281,14 @@ CONSTRUCTS: dict[str, Template] = {
     **ELEMENTS_CROSSGL,
     **BLOCKS_CROSSGL,
     **WORKGROUPS_CROSSGL,
+    **ATOMICS,
     **RECORDS_CROSSGL,
     **IDENTIFIERS_CROSSGL,
     **INTEGERS_CROSSGL,
     **COLUMNS_CROSSGL,
     **BOOLEANS_CROSSGL,
     **PACKING_CROSSGL,
+    **NATURAL,
     **ORIENTATION_CROSSGL,
     **ROWS_CROSSGL,
     **VECTORS,

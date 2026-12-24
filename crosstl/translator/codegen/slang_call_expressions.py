@@ -7,6 +7,7 @@ from ..ast import (
     MemberAccessNode,
     UnaryOpNode,
 )
+from ..semantics.hub_types import call_name
 from .enum_utils import (
     generate_enum_constructor_call,
 )
@@ -14,6 +15,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
 from .slang_binary64_math import slang_binary64_math_refusal
@@ -37,6 +39,27 @@ from .slang_wave_shuffles import (
 
 class SlangCallExpressionMixin:
     """Function-call member of ``SlangCodeGen.generate_expression``."""
+
+    def slang_matrix_select_value_has_side_effects(self, value):
+        """Whether lowering ``value`` to a conditional arm could skip an effect.
+
+        Every call counts as side-effecting except a call to a user function
+        with no side effects; its arguments are still walked, so a side effect
+        nested inside them still refuses.
+        """
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        return any(
+            (
+                isinstance(item, FunctionCallNode)
+                and call_name(item) not in pure_user_functions
+            )
+            or isinstance(item, AssignmentNode)
+            or (
+                isinstance(item, UnaryOpNode)
+                and str(getattr(item, "op", "")) in {"++", "--"}
+            )
+            for item in self.walk_ast(value)
+        )
 
     def generate_slang_function_call_expression(
         self,
@@ -102,14 +125,7 @@ class SlangCallExpressionMixin:
                     self.generate_expression(false_value),
                 )
             if any(
-                any(
-                    isinstance(item, (FunctionCallNode, AssignmentNode))
-                    or (
-                        isinstance(item, UnaryOpNode)
-                        and str(getattr(item, "op", "")) in {"++", "--"}
-                    )
-                    for item in self.walk_ast(value)
-                )
+                self.slang_matrix_select_value_has_side_effects(value)
                 for value in (false_value, true_value)
             ):
                 return self.refuse_lowering(
@@ -133,7 +149,10 @@ class SlangCallExpressionMixin:
         if static_generic_call is not None:
             return static_generic_call
         specialized_callee = generic_function_call_name(self, callee, node.args)
+        user_call_args = node.args
         if specialized_callee is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            user_call_args = generic_function_value_arguments(self, callee, node.args)
             callee = specialized_callee
         else:
             reject_unresolved_generic_function_call(self, callee, "Slang")
@@ -251,7 +270,7 @@ class SlangCallExpressionMixin:
             buffer_argument_refusal = slang_buffer_out_argument_refusal(self, node)
             if buffer_argument_refusal is not None:
                 return buffer_argument_refusal
-            args = self.generate_user_function_arguments(callee, node.args)
+            args = self.generate_user_function_arguments(callee, user_call_args)
         elif bitcast_callee is not None:
             args = ", ".join(
                 [self.generate_expression_without_expected(arg) for arg in node.args]

@@ -143,7 +143,7 @@ class MojoResultTypeMixin:
                 return false_type
             if false_type is None:
                 return true_type
-            return None
+            return self.mojo_binary_common_type("?:", true_type, false_type)
         return UNHANDLED
 
     def mojo_function_call_result_type(
@@ -196,8 +196,9 @@ class MojoResultTypeMixin:
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name == "roundEven" and len(expr.args) == 1:
                 return self.round_even_result_type(expr.args[0])
-            if func_name in {"inverse", "transpose"} and expr.args:
-                return self.expression_result_type(expr.args[0])
+            matrix_type = self.matrix_function_result_type(func_name, expr.args)
+            if matrix_type is not None:
+                return matrix_type
             if func_name in {"length", "dot"}:
                 return "float"
             if func_name == "normalize" and expr.args:
