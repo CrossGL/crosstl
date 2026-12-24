@@ -1311,3 +1311,23 @@ class OpenGLTableMixin:
 
     # GL_EXT_texture_shadow_lod (glsl_shadow_lod); WebGL 2 has no such extension.
     GLSL_SHADOW_LOD_EXTENSION_SUPPORTED = True
+
+    # Calls whose result has the sampled type of their first operand.
+    GLSL_SAMPLED_RESULT_FUNCTIONS = frozenset(
+        {
+            "texture",
+            "textureLod",
+            "textureGrad",
+            "textureProj",
+            "textureProjLod",
+            "textureProjGrad",
+            "textureOffset",
+            "textureLodOffset",
+            "textureGradOffset",
+            "texelFetch",
+            "texelFetchOffset",
+            "textureGather",
+            "textureGatherOffset",
+            "textureGatherOffsets",
+        }
+    )

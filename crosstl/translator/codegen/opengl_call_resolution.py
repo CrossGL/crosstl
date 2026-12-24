@@ -8,6 +8,7 @@ from .generic_function_utils import (
 from .glsl_exact_lookups import (
     glsl_note_call_target,
 )
+from .glsl_narrow_float_results import narrow_float_builtin_result
 from .opengl_values import (
     OpenGLStoragePointerError,
     OpenGLTemplateTypeError,
@@ -221,7 +222,7 @@ class OpenGLCallResolutionMixin:
             # logical half result must be rounded before any further use.
             result_type = self.glsl_componentwise_unary_result_type(
                 original_func_name, expr.args
-            )
+            ) or narrow_float_builtin_result(self, emitted_call_name, expr.args)
             return self.glsl_apply_narrow_float_contract(
                 generated_call, result_type, expr
             )

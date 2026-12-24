@@ -2,7 +2,7 @@
 
 WGSL output wrote ``c ? a : b`` as ``select(b, a, c)``, and ``select`` evaluates both value arguments (WGSL section
 17.3). ``int x = c ? bump() : 7;`` therefore called ``bump()`` even when ``c`` was false. Conditionals whose branches
-have side effects are now lowered to ``if``/``else`` where they are a whole statement value, and refused elsewhere.
+have side effects are now lowered to ``if``/``else``: in place where they are a whole statement value, through a temporary elsewhere.
 WGSL expression statements other than calls and updates are written as phony assignments (WGSL section 9.2.1).
 """
 
@@ -122,9 +122,11 @@ def test_output_validates_with_naga(effects, tmp_path):
         "if (c ? bump() > 0 : false) { data[2] = 1; }",
     ],
 )
-def test_conditional_inside_a_larger_expression_is_refused(tmp_path, statement):
+def test_conditional_inside_a_larger_expression_evaluates_one_branch(
+    tmp_path, statement
+):
     source = f"""
-shader Refused {{
+shader Larger {{
     compute {{
         buffer int data[];
         int counter;
@@ -137,8 +139,10 @@ shader Refused {{
     }}
 }}
 """
-    with pytest.raises(ValueError, match="select evaluates both branches"):
-        _translate(tmp_path, source)
+    generated = _translate(tmp_path, source)
+    assert re.search(r"{ _crosstl_chosen_0 = \(?bump\(\)", _flat(generated)), generated
+    assert "select(" not in generated
+    _naga(generated, tmp_path)
 
 
 def test_buffer_store_builtin_is_a_side_effect(tmp_path):
@@ -178,7 +182,7 @@ def test_builtin_effect_classification(name, effectful):
     assert is_effectful_builtin(name) is effectful
 
 
-def test_initializer_reading_its_own_name_is_refused(tmp_path):
+def test_initializer_reading_its_own_name_reads_the_outer_one(tmp_path):
     source = """
 shader Shadow {
     compute {
@@ -197,8 +201,10 @@ shader Shadow {
     }
 }
 """
-    with pytest.raises(ValueError, match="reads a variable named x"):
-        _translate(tmp_path, source)
+    generated = _translate(tmp_path, source)
+    flat = _flat(generated)
+    assert "else { _crosstl_chosen_0 = x; } var x: i32 = _crosstl_chosen_0;" in flat
+    _naga(generated, tmp_path)
 
 
 @pytest.mark.parametrize(
