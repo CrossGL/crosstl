@@ -348,6 +348,21 @@ class _Namespaces:
                 self.resolve(item, context, scopes)
 
     def resolve_function(self, function, class_scope=frozenset()):
+        """Resolve the names in ``function``; a ``using`` directive in its body holds for the whole body."""
+        context = tuple(getattr(function, "hlsl_namespace", ()) or ())
+        file_directives = self.directives
+        self.directives = file_directives + [
+            (context, kind, tuple(target))
+            for _scope, kind, target in (
+                getattr(function, "using_directives", None) or []
+            )
+        ]
+        try:
+            self._resolve_function(function, class_scope)
+        finally:
+            self.directives = file_directives
+
+    def _resolve_function(self, function, class_scope):
         context = tuple(getattr(function, "hlsl_namespace", ()) or ())
         params = list(getattr(function, "params", None) or [])
         function.return_type = self.resolve_text(function.return_type, context, set())
