@@ -7,6 +7,7 @@ parameter, with its uses in its scope, a name of its own. An entry point's param
 part of the stage's interface.
 
 The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
+WGSL output lets a local hide a resource as its source does.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ _RESOURCE = re.compile(
     r"|Sampler\w*|accelerationStructure\w*|RaytracingAccelerationStructure"
 )
 
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "wgsl"})
 _BUFFER = re.compile(
     r"(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?Buffer\w*"
 )
@@ -58,7 +60,7 @@ def _resource_names(program, buffers):
 def rename_resource_shadows(program, target) -> None:
     """Rename the locals and parameters of ``program`` that hide one of its global resources."""
     target = str(target or "").lower()
-    if target in ("", "cgl", "crossgl") or not isinstance(program, A.ShaderNode):
+    if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
         return
     names = _resource_names(program, buffers=target != "metal")
     if not names:
