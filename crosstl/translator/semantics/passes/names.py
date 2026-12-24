@@ -12,6 +12,7 @@ from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..resource_shadows import rename_resource_shadows
 from ..stage_bound_functions import bind_stage_functions
@@ -44,6 +45,7 @@ def run(program, report, entry_point=None) -> None:
     resolve_template_assertions(program, report.target)
     refuse_work_graph_nodes(program, report.target)
     check_work_graph_nodes(program, report.target)
+    name_leading_type_arguments(program)
     # These three passes only read the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
         refuse_undeclared_types(program, report.target, entry_point)

@@ -102,6 +102,13 @@ class SlangEntryBindings:
             ]
             if nodes:
                 yield nodes
+        blocks = [
+            block
+            for block in getattr(ast, "cbuffers", None) or []
+            if _attribute(block, ARGUMENT_TABLE_ORDER) is not None
+        ]
+        if blocks:
+            yield blocks
 
     @staticmethod
     def at_module_scope(node) -> bool:

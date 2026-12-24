@@ -256,6 +256,10 @@ from .opengl_structured_buffers import OpenGLStructuredBufferMixin
 from .opengl_subgroup_control_flow import OpenGLSubgroupControlFlowMixin
 from .opengl_tables import OpenGLTableMixin
 from .opengl_texture_calls import OpenGLTextureCallMixin
+from .opengl_unbounded_arrays import (
+    OpenGLResourceArraySizeMixin,
+    UnboundedResourceArrays,
+)
 from .opengl_values import (  # noqa: F401  (also imported from this module)
     GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES,
     GLSL_FLOAT_TO_INTEGER_RULE_HELPERS,
@@ -306,9 +310,7 @@ from .pointer_reinterpret import PointerReinterpretationError, scalar_storage_la
 from .private_vector_views import lower_private_vector_views
 from .reference_aliases import lower_reference_aliases
 from .resource_aggregates import lower_resource_aggregates
-from .resource_array_bounds import DynamicIndexSizes
 from .resource_arrays import (
-    collect_resource_array_size_hints,
     is_private_pointer_parameter,
 )
 from .sampler_pairs import COMBINED_SAMPLER_PAIRS, lower_combined_sampler_pairs
@@ -348,6 +350,7 @@ class GLSLCodeGen(
     OpenGLProgramStructureMixin,
     OpenGLFunctionIntervalMixin,
     OpenGLResourceSpecializationMixin,
+    OpenGLResourceArraySizeMixin,
     OpenGLFixedArrayParameterMixin,
     OpenGLSpecializationConstantMixin,
     OpenGLMeshLayoutMixin,
@@ -570,6 +573,7 @@ class GLSLCodeGen(
         self.emitted_glsl_resource_specialization_names = set()
         self.unsupported_structured_buffer_array_functions = {}
         self.resource_array_size_hints = {}
+        self.unbounded_resource_arrays = UnboundedResourceArrays()
         self.function_resource_array_size_hints = {}
         self.function_private_pointer_array_size_hints = {}
         self.function_private_pointer_required_spans = {}
@@ -11157,45 +11161,6 @@ class GLSLCodeGen(
             self.generate_expression(arg) for arg in extra_args
         ]
         return f"{func_name}({', '.join(mapped_args)})"
-
-    def collect_resource_array_size_hints(self, ast):
-        texture_globals = self.collect_unsized_sampled_texture_globals(ast)
-        texture_parameters = self.collect_unsized_sampled_texture_parameters(ast)
-        buffer_globals = self.collect_unsized_structured_buffer_globals(ast)
-        functions = self.collect_functions(ast)
-        dynamic_sizes = DynamicIndexSizes(
-            global_arrays=set(texture_globals) | set(buffer_globals),
-            shared_globals=texture_globals,
-            function_arrays=texture_parameters,
-            functions=functions,
-            constants=self.visible_literal_int_constants,
-            target="opengl",
-        )
-        global_hints, function_hints = collect_resource_array_size_hints(
-            global_arrays=texture_globals,
-            function_arrays=texture_parameters,
-            fixed_global_array_sizes=self.collect_fixed_resource_global_sizes(ast),
-            fixed_function_array_sizes=self.collect_fixed_resource_parameter_sizes(ast),
-            functions=functions,
-            walk_nodes=self.walk_ast,
-            expression_name=self.expression_name,
-            literal_int_value=self.literal_int_value,
-            visible_literal_int_constants=self.visible_literal_int_constants,
-            function_call_name=self.function_call_name,
-            initial_size=0,
-            format_size=lambda size: str(size) if size > 1 else "",
-            initial_literal_int_constants=self.initial_literal_int_constants,
-            required_sizes=dynamic_sizes,
-        )
-        global_hints.update(
-            self.collect_structured_buffer_global_array_size_hints(ast, function_hints)
-        )
-        buffer_sizes = dynamic_sizes.result()
-        for name in sorted(set(buffer_globals) & set(buffer_sizes)):
-            hint = str(global_hints.get(name) or "")
-            if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
-                global_hints[name] = str(buffer_sizes[name])
-        return global_hints, function_hints
 
     def collect_private_pointer_array_size_hints(self, ast):
         functions = []

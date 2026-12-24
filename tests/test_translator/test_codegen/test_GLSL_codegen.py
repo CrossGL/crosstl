@@ -50198,15 +50198,21 @@ def test_opengl_stage_block_texture_array_is_sized_from_its_indices(tmp_path, bo
     )
 
 
-def test_opengl_stage_block_texture_array_refuses_an_unbounded_index():
+def test_opengl_stage_block_texture_array_takes_every_unit_for_an_unbounded_index(
+    tmp_path,
+):
     shader = stage_block_texture_array_shader(
         "int k = int(fin[0]);"
         " outp[i] = textureLod(tex[k], vec2(fin[i], 0.5), 0.0).x;"
     )
 
     # As for a shader-scope array, no bound reaches the index.
-    with pytest.raises(ResourceArrayIndexUnboundedError, match="tex"):
-        GLSLCodeGen().generate(crosstl.translator.parse(shader))
+    code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+
+    assert "tex[gl_MaxComputeTextureImageUnits];" in code
+    assert_glsl_compute_validates_if_available(
+        code, tmp_path, "stage_block_texture_array_unbounded"
+    )
 
 
 def test_glsl_shader_clock_builtins_request_their_extensions(tmp_path):
