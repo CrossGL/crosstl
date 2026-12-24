@@ -1,0 +1,270 @@
+"""The functions of Mojo's ``std.math`` whose CrossGL form depends on their operands' type.
+
+``std.math`` (Mojo 1.2, ``stdlib/std/math/math.mojo``) defines them on scalars and vectors:
+
+- ``//``, ``%``, ``divmod``, ``align_down`` and ``align_up`` round the quotient towards negative infinity, whereas a
+  CrossGL integer division truncates it (GLSL 4.60 section 5.9). For signed operands the quotient is corrected by one
+  when the remainder is not zero and its sign differs from the divisor's. ``ceildiv`` rounds up.
+- ``isclose(a, b, atol, rtol)`` is ``a == b`` or, for finite operands, ``|a - b| <= max(atol, rtol * max(|a|, |b|))``;
+  ``symmetrical=False`` uses ``atol + rtol * |b|``, and ``equal_nan=True`` makes two NaNs close.
+- ``ulp(x)`` is the distance from ``|x|`` to the next value of the type, and to the previous one for the largest.
+- ``mulwide(a, b)`` is the 64-bit product of two 32-bit integers.
+- ``recip(x)`` is ``1 / x``, of which the GPU instructions MAX uses are approximations.
+
+CrossGL has no gamma function, and ``scalb`` takes a floating-point exponent that may be fractional or infinite, which
+no CrossGL function does, so both are refused.
+"""
+
+from __future__ import annotations
+
+from .mojo_value_types import (
+    FLOAT_SCALARS,
+    SIGNED_SCALARS,
+    UNSIGNED_SCALARS,
+    scalar_and_width,
+    vector_type,
+)
+
+__all__ = ["MATH_RULES", "floor_quotient", "floor_remainder"]
+
+_TWICE = (
+    "its CrossGL form reads an operand more than once, and the operand calls a function"
+)
+
+
+def floor_quotient(text, divisor, scalar, width):
+    """``text // divisor`` of two scalars or vectors, or ``None`` when CrossGL has no single expression for it."""
+    if scalar in UNSIGNED_SCALARS:
+        return f"({text} / {divisor})"
+    if scalar in FLOAT_SCALARS:
+        return f"floor({text} / {divisor})"
+    if width != 1:
+        return None
+    return (
+        f"(({text} / {divisor}) - (((({text} % {divisor}) != 0) && "
+        f"(({text} < 0) != ({divisor} < 0))) ? 1 : 0))"
+    )
+
+
+def floor_remainder(text, divisor, scalar, width):
+    """``text % divisor``, whose sign is the divisor's, or ``None`` when CrossGL has no single expression for it."""
+    if scalar in UNSIGNED_SCALARS:
+        return f"({text} % {divisor})"
+    if scalar in FLOAT_SCALARS:
+        # Mojo corrects the exact remainder of the truncated quotient, as this does.
+        return f"({text} - ({divisor} * floor({text} / {divisor})))"
+    if width != 1:
+        return None
+    remainder = f"({text} % {divisor})"
+    return (
+        f"({remainder} + ((({remainder} != 0) && "
+        f"(({text} < 0) != ({divisor} < 0))) ? {divisor} : 0))"
+    )
+
+
+def _operands(converter, call, names):
+    """``(texts, scalar, width)`` of operands that share one type, or a reason they have none."""
+    nodes = [call.argument(index, name) for index, name in enumerate(names)]
+    if any(node is None for node in nodes):
+        return "an operand is missing"
+    types = [converter.expression_type(node) for node in nodes]
+    typed = [kind for kind in types if kind not in {"int literal", "float literal"}]
+    shapes = {scalar_and_width(kind) for kind in typed or types}
+    if None in shapes or len(shapes) != 1:
+        return "the type of its operands is not known"
+    return ([converter.generate_expression(node) for node in nodes], *shapes.pop())
+
+
+def _rule(names, write, scalars=None, repeats=True, result=None):
+    """A rule for ``write(texts, scalar, width)``, which returns the text or ``None`` for an operand it has none for."""
+
+    def rule(converter, call):
+        operands = _operands(converter, call, names)
+        if isinstance(operands, str):
+            return converter.refuse_library_call(call, operands)
+        texts, scalar, width = operands
+        if scalars is not None and scalar not in scalars:
+            return converter.refuse_library_call(call, f"its operands are {scalar}")
+        if repeats and not converter.repeatable(*call.arguments):
+            return converter.refuse_library_call(call, _TWICE)
+        text = write(texts, scalar, width)
+        if text is None:
+            return converter.refuse_library_call(
+                call, f"CrossGL has no expression for it on {width} {scalar} values"
+            )
+        return text, vector_type(result or scalar, width)
+
+    return rule
+
+
+_INTEGERS = {**SIGNED_SCALARS, **UNSIGNED_SCALARS}
+_NUMBERS = {**_INTEGERS, **FLOAT_SCALARS}
+
+
+def _align_down(texts, scalar, width):
+    quotient = floor_quotient(*texts, scalar, width)
+    return quotient and f"({quotient} * {texts[1]})"
+
+
+def _ceiling_quotient(texts, scalar, width):
+    text, divisor = texts
+    if scalar in FLOAT_SCALARS:
+        # Mojo negates the floor of the quotient by the negated divisor, which is the ceiling.
+        return f"ceil({text} / {divisor})"
+    if width != 1:
+        return None
+    if scalar in UNSIGNED_SCALARS:
+        return f"(({text} / {divisor}) + ((({text} % {divisor}) != 0u) ? 1u : 0u))"
+    return (
+        f"(({text} / {divisor}) + (((({text} % {divisor}) != 0) && "
+        f"(({text} < 0) == ({divisor} < 0))) ? 1 : 0))"
+    )
+
+
+def _align_up(texts, scalar, width):
+    quotient = _ceiling_quotient(texts, scalar, width)
+    return quotient and f"({quotient} * {texts[1]})"
+
+
+def _divmod(converter, call):
+    operands = _operands(converter, call, ("numerator", "denominator"))
+    if isinstance(operands, str):
+        return converter.refuse_library_call(call, operands)
+    texts, scalar, width = operands
+    if not converter.repeatable(*call.arguments):
+        return converter.refuse_library_call(call, _TWICE)
+    pair = (
+        floor_quotient(*texts, scalar, width),
+        floor_remainder(*texts, scalar, width),
+    )
+    if None in pair:
+        return converter.refuse_library_call(
+            call, f"CrossGL has no expression for it on {width} {scalar} values"
+        )
+    kind = vector_type(scalar, width)
+    return pair, (kind, kind)
+
+
+def _is_close(converter, call):
+    operands = _operands(converter, call, ("a", "b"))
+    if isinstance(operands, str):
+        return converter.refuse_library_call(call, operands)
+    (left, right), scalar, width = operands
+    if scalar not in {"float", "double"} or width != 1:
+        return converter.refuse_library_call(
+            call, f"CrossGL has no expression for it on {width} {scalar} values"
+        )
+    if not converter.repeatable(*call.arguments[:2]):
+        return converter.refuse_library_call(call, _TWICE)
+    symmetrical = converter.compile_time_bool(
+        call.named_parameters.get("symmetrical"), True
+    )
+    equal_nan = converter.compile_time_bool(
+        call.named_arguments.get("equal_nan"), False
+    )
+    if symmetrical is None or equal_nan is None:
+        return converter.refuse_library_call(
+            call, "its 'symmetrical' or 'equal_nan' is not a literal"
+        )
+    absolute, relative = (
+        converter.generate_expression(call.named_arguments.get(name, default))
+        for name, default in (("atol", "1e-08"), ("rtol", "1e-05"))
+    )
+    absolute, relative = f"{scalar}({absolute})", f"{scalar}({relative})"
+    if symmetrical:
+        bound = f"max({absolute}, ({relative} * max(abs({left}), abs({right}))))"
+        finite = [left, right]
+    else:
+        bound = f"({absolute} + ({relative} * abs({right})))"
+        finite = [right]
+    # An infinite or NaN operand is close only to its equal; a comparison with NaN is false.
+    is_finite = " && ".join(f"!isinf({text}) && !isnan({text})" for text in finite)
+    close = (
+        f"({left} == {right}) || ({is_finite} && (abs({left} - {right}) <= {bound}))"
+    )
+    if equal_nan:
+        close += f" || (isnan({left}) && isnan({right}))"
+    return f"({close})", "bool"
+
+
+def _ulp(texts, scalar, width):
+    if scalar != "float" or width != 1:
+        return None
+    value = texts[0]
+    bits = f"floatBitsToUint(abs({value}))"
+    return (
+        f"(({bits} >= 0x7F800000u) ? abs({value}) : (({bits} == 0x7F7FFFFFu) ? "
+        f"uintBitsToFloat(0x73800000u) : (uintBitsToFloat({bits} + 1u) - abs({value}))))"
+    )
+
+
+def _wide_product(texts, scalar, width):
+    if width != 1:
+        return None
+    wide = "int64_t" if scalar == "int" else "uint64_t"
+    return f"({wide}({texts[0]}) * {wide}({texts[1]}))"
+
+
+def _mulwide(converter, call):
+    value = _rule(("a", "b"), _wide_product, {"int", "uint"}, repeats=False)(
+        converter, call
+    )
+    return value[0], {"int": "int64_t", "uint": "uint64_t"}.get(value[1])
+
+
+def _constant(bits, name):
+    def rule(converter, call):
+        scalar = converter.compile_time_dtype(call.parameter(0, "dtype"))
+        if scalar != "float":
+            return converter.refuse_library_call(
+                call, f"CrossGL writes {name} from the bits of a 32-bit float only"
+            )
+        return f"uintBitsToFloat({bits})", "float"
+
+    return rule
+
+
+def _iota(converter, call):
+    scalar = converter.compile_time_dtype(call.parameter(0, "dtype"))
+    width = converter.compile_time_integer(call.parameter(1, "width"))
+    kind = vector_type(scalar, width) if scalar and width else None
+    if kind is None or len(call.arguments) > 1:
+        return converter.refuse_library_call(
+            call, "it is not a vector of up to four components"
+        )
+    offset = call.argument(0, "offset")
+    if not converter.repeatable(offset):
+        return converter.refuse_library_call(call, _TWICE)
+    base = (
+        f"{scalar}({'0' if offset is None else converter.generate_expression(offset)})"
+    )
+    if width == 1:
+        return base, kind
+    lanes = ", ".join(f"({base} + {scalar}({lane}))" for lane in range(width))
+    return f"{kind}({lanes})", kind
+
+
+def _no_form(reason):
+    return lambda converter, call: converter.refuse_library_call(call, reason)
+
+
+MATH_RULES = {
+    "align_down": _rule(("value", "alignment"), _align_down, _INTEGERS),
+    "align_up": _rule(("value", "alignment"), _align_up, _INTEGERS),
+    "ceildiv": _rule(("numerator", "denominator"), _ceiling_quotient, _NUMBERS),
+    "divmod": _divmod,
+    "gamma": _no_form("CrossGL has no gamma function"),
+    "inf": _constant("0x7F800000u", "an infinity"),
+    "iota": _iota,
+    "isclose": _is_close,
+    "mulwide": _mulwide,
+    "nan": _constant("0x7FC00000u", "a NaN"),
+    "recip": _rule(
+        ("x",),
+        lambda texts, scalar, width: f"(1.0 / {texts[0]})",
+        FLOAT_SCALARS,
+        repeats=False,
+    ),
+    "scalb": _no_form("CrossGL scales by an integer exponent only"),
+    "ulp": _rule(("x",), _ulp, FLOAT_SCALARS),
+}

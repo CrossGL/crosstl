@@ -19,6 +19,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
+from .compute_quad_groups import compute_quad_group_layout
 from .crossgl_codegen.call_expressions import CallExpressionMixin
 from .crossgl_codegen.control_flow import ControlFlowMixin
 from .crossgl_codegen.function_statements import FunctionStatementMixin
@@ -79,6 +80,7 @@ from .texel_buffers import HLSLTexelBufferMixin
 from .trigonometric_reduction import HLSLTrigonometricReductionMixin
 from .unorm_store_rounding import HLSLUnormStoreRoundingMixin
 from .value_shapes import HLSLValueShapeMixin
+from .vk_constant_ids import has_vk_constant_id
 from .work_graph_import import NODE_STAGE, crossgl_work_graph_record_attribute
 
 # Namespaced HLSL types that CrossGL keeps under the same scoped spelling.
@@ -801,6 +803,9 @@ class HLSLToCrossGLConverter(
         self.current_resource_array_dims = {}
         self.integer_constant_values = self.collect_integer_constant_values(ast)
         self.collect_named_constants(ast)
+        self.specialization_constant_names = {
+            node.name for node in ast.global_variables if has_vk_constant_id(node)
+        }
         self.revolution_reduction_types = set()
         self.warp_trigonometric_uses = set()
         self.reset_precise_arithmetic()
@@ -930,6 +935,7 @@ class HLSLToCrossGLConverter(
             if stage_name:
                 code += f"    // {stage_name} Shader\n"
                 code += f"    {stage_name} {{\n"
+                code += compute_quad_group_layout(self, stage_name, func, ast.functions)
                 if stage_name == "tessellation_control":
                     code += self.generate_patch_constant_interface_outputs(
                         func, functions_by_name, self.structs_by_name
