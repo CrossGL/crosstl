@@ -1,0 +1,1 @@
+GLSL output now backs a Metal kernel threadgroup memory argument with a shared array whose element count the host defines with a macro after `#version`, named in the generated source. It used to refuse the kernel because the source gives no concrete extent (#5495).
