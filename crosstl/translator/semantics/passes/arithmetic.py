@@ -19,6 +19,7 @@ from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..warp import legalize_cuda_warp_intrinsics
+from ..wide_integers import legalize_wide_integers
 
 __all__ = ["run"]
 
@@ -39,3 +40,4 @@ def run(program, report, entry_point=None) -> None:
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    legalize_wide_integers(program, report.target)
