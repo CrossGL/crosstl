@@ -126,13 +126,15 @@ class Binding(NamedTuple):
     is one local object, ``array`` a local array and an index into it, ``buffer`` a storage buffer and an index, and
     ``view`` a whole storage buffer.
     ``shared`` is a pointer into a local variable that another pointer argument points into too: the parameter
-    ``root`` holds the variable, and each of them passes its indices.
+    ``root`` holds the variable, and each of them passes its indices. A pointer into a ``constant`` argument that is
+    no buffer takes the object, or its array, by value.
     """
 
     kind: str
     root: str = ""
     shape: tuple = ()
     type_key: object = None
+    constant: bool = False
 
 
 class Instance:
@@ -253,8 +255,9 @@ class PointerLowering:
 
     def _parameter_place(self, instance, name, binding):
         value_type = instance.types[name]
+        own = "constant" if binding.constant else "local"
         if binding.kind == "inout":
-            return Place(name, "local", (), value_type, True)
+            return Place(name, own, (), value_type, True)
         if binding.kind == "view":
             return Place(name, "entry", (), value_type)
         if binding.kind in ("global", "shared"):
@@ -263,7 +266,7 @@ class PointerLowering:
                 value_type = instance.info.pointers[name]
             place = Place(binding.root, space, binding.shape, value_type, True)
         else:
-            space = "entry" if binding.kind == "buffer" else "local"
+            space = "entry" if binding.kind == "buffer" else own
             element = self.types.element(value_type)
             place = Place(name, space, ((INDEX, None),), element, True)
         return self._with_slots(instance, name, place)
@@ -464,13 +467,14 @@ class PointerLowering:
             return None
         if place.viewed:
             raise _Unlowerable(name)
-        if not self.moves(callee, name):
-            pointee = callee.pointers[name]
-            return Binding("inout", type_key=self.types.key(pointee)), pointee, place
-        array = self._local_array(instance, place)
-        if array is None:
-            raise _Unlowerable(name)
-        return Binding("array", type_key=self.types.key(array)), array, place
+        kind, declared = "inout", callee.pointers[name]
+        if self.moves(callee, name):
+            kind, declared = "array", self._local_array(instance, place)
+            if declared is None:
+                raise _Unlowerable(name)
+        key = self.types.key(declared)
+        constant = place.space == "constant"
+        return Binding(kind, type_key=key, constant=constant), declared, place
 
     def _bind_shared(self, instance, callee, name, place, holders):
         """Bind one of several pointers into one local variable: the first passes the variable, each its indices."""
@@ -1007,6 +1011,33 @@ def _index_pointer_parameters(program):
                 _index_buffer_calls(function.body, parameter.name)
 
 
+_HOLDERS = {
+    A.MemberAccessNode: "object_expr",
+    A.ArrayAccessNode: "array_expr",
+    A.SwizzleNode: "vector_expr",
+}
+
+
+def _index_addressed_loads(program):
+    """Write ``&buffer_load(b, i).member`` as ``&b[i].member``: the address of the element, not of a copy."""
+    for function in program_function_nodes(program):
+        if not isinstance(getattr(function, "body", None), A.BlockNode):
+            continue
+        for node in list(function_body_nodes(function)):
+            if not (isinstance(node, A.UnaryOpNode) and node.operator == "&"):
+                continue
+            holder, field = node, "operand"
+            while type(getattr(holder, field)) in _HOLDERS:
+                holder = getattr(holder, field)
+                field = _HOLDERS[type(holder)]
+            load = getattr(holder, field)
+            if (
+                isinstance(load, A.FunctionCallNode)
+                and call_name(load) == "buffer_load"
+            ):
+                set_child(holder, field, None, A.ArrayAccessNode(*load.arguments[:2]))
+
+
 def _point_moved_buffers(program):
     """Give every buffer parameter that an entry point moves a pointer local, which is moved instead."""
     for function in program_function_nodes(program):
@@ -1106,6 +1137,7 @@ def _lowered(work, target, source):
     separate_pointer_names(work)
     _point_references(work)
     _index_pointer_parameters(work)
+    _index_addressed_loads(work)
     _point_moved_buffers(work)
     pass_buffers = target in _PASSES_BUFFERS
     viewed, words = set(), set()

@@ -1,9 +1,10 @@
-"""A second form for the HLSL and GLSL output of programs with reinterpreted pointers.
+"""A second form for the HLSL, GLSL and SPIR-V output of programs with pointers that the generators refuse.
 
 The HLSL and GLSL generators write some pointers to another element type than their buffer's themselves
 (``((device float*)words)[i]`` as ``asfloat(words[i])``) and refuse the others. A program they refuse is imported
 again with those pointers written on the 32-bit words of the buffers (:mod:`.memory_pointers`), which leaves no such
-pointer to the generator. A program they accept keeps its output.
+pointer to the generator. A program they accept keeps its output. SPIR-V output always reads reinterpreted pointers
+that way; its generator refuses a pointer to a part of a buffer's element, which the second form names by its index.
 
 The two forms bind a buffer of 8- or 16-bit elements differently. The generators' own form holds each element in a
 32-bit slot, as in programs without such pointers. In the second form the buffer holds the bytes of the source
@@ -26,6 +27,8 @@ from ..codegen.opengl_values import (
     OpenGLWorkgroupPointerError,
 )
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
+from ..codegen.spirv_refusals import SpirvLoweringRefused
+from ..codegen.spirv_values import UnsupportedSPIRVFeatureError
 from .memory_pointers import WORD_VIEWS
 
 __all__ = ["generate_or_view_words", "request_word_views"]
@@ -43,6 +46,8 @@ _POINTER_REFUSALS = (
 )
 # The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
 _PROGRAM_FAULT = re.compile(r"out-of-bounds|read-?only")
+_SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
+_SPIRV_POINTER_REFUSAL = re.compile("requires a storage buffer argument for parameter")
 
 
 def request_word_views(program):
@@ -51,6 +56,10 @@ def request_word_views(program):
 
 
 def _refuses_a_pointer(error):
+    if isinstance(error, SpirvLoweringRefused):
+        return any(map(_SPIRV_POINTER_REFUSAL.search, error.reasons))
+    if isinstance(error, UnsupportedSPIRVFeatureError):
+        return error.feature in _SPIRV_POINTER_FEATURES
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(
         str(getattr(error, "reason", ""))
     )

@@ -109,7 +109,8 @@ class InstanceWriter(ViewWriter):
             layout = list(value_type.layout)
             declared.append(A.ParameterNode(name, buffer, attributes=layout))
         elif binding.kind != "global" and binding.root in ("", name):
-            declared.append(A.ParameterNode(name, value_type, qualifiers=["inout"]))
+            qualifiers = [] if binding.constant else ["inout"]
+            declared.append(A.ParameterNode(name, value_type, qualifiers=qualifiers))
         for terms in self.instance.places[name].indices:
             slot = terms[0][1]
             if slot in self.slot_names:

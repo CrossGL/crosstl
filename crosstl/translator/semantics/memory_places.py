@@ -117,7 +117,8 @@ class Place:
     """The part of the variable ``root`` that ``path`` designates.
 
     ``space`` is ``global`` for a variable every function can name, ``entry`` for a buffer parameter or a workgroup
-    variable of an entry point, and ``local`` for a function's own storage. ``path`` holds ``(INDEX, terms)``,
+    variable of an entry point, ``constant`` for the object of a ``constant T&`` parameter, and ``local`` for a
+    function's own storage. ``path`` holds ``(INDEX, terms)``,
     ``(MEMBER, name)`` and ``(SWIZZLE, components)`` steps; ``terms`` are ``(sign, term)`` pairs whose sum is the
     index, each term an expression, a :class:`Slot`, a :class:`Step`, a :class:`Choice` or a :class:`Scaled` sum.
     Memory that a pointer to another type reaches (:mod:`.memory_views`) has the path ``(VIEW, view)``, the index of
@@ -320,6 +321,14 @@ def memory_parameter_kind(parameter, structured_parameters):
     return None
 
 
+def _is_constant_reference(declared):
+    """Whether ``declared`` is ``constant T&``, a uniform object or an element of a buffer."""
+    return (
+        isinstance(declared, A.ReferenceType)
+        and str(declared.address_space or "").lower() == "constant"
+    )
+
+
 def root_name(node):
     """The variable the l-value ``node`` designates part of, or ``None``."""
     while not isinstance(node, A.IdentifierNode):
@@ -408,7 +417,8 @@ class FunctionMemory:
         address = declarations[0].initial_value
         if not (isinstance(address, A.UnaryOpNode) and address.operator == "&"):
             return False
-        if self.storage.get(root_name(address.operand), ("",))[0] == "entry":
+        space, _type = self.storage.get(root_name(address.operand), ("", None))
+        if space in ("entry", "constant"):
             return False
         return all(
             isinstance(parent, A.UnaryOpNode) and parent.operator == "*"
@@ -422,6 +432,9 @@ class FunctionMemory:
     def _declare_parameter(self, index, parameter, structured_parameters):
         name, declared = parameter.name, parameter.param_type
         buffer = storage_buffer(parameter, "param_type", self.entry)
+        if _is_constant_reference(declared):
+            self.storage[name] = ("constant", declared.referenced_type)
+            return
         if self.entry:
             self.storage[name] = (
                 ("value", None) if buffer is None else ("entry", buffer)
