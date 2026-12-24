@@ -1,0 +1,1 @@
+Slang, SPIR-V and WGSL output accept Metal's SIMD-group matrices, `simdgroup_float8x8` with `simdgroup_load`, `simdgroup_store`, `simdgroup_multiply` and `simdgroup_multiply_accumulate`. Every lane holds and computes the whole matrix, so the results are Metal's on any subgroup size, without the speed of matrix hardware.

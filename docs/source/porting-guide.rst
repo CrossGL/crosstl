@@ -927,6 +927,12 @@ profile automatically. Unknown, incomplete, or shape-incompatible profiles
 fail before target emission, and selected profile metadata is retained in
 project diagnostics.
 
+SPIR-V, WGSL and Slang output need no mapping for a kernel that only loads,
+stores and computes with ``simdgroup_float8x8`` and its relatives. Every lane
+holds the whole matrix there and computes it, so the results are Metal's on any
+subgroup size. That costs more work than matrix hardware: an 8x8 product is 512
+multiplications in every lane.
+
 Direct ``translate()`` calls from Metal to template-hostile targets use the
 same reachable-specialization preparation as one-unit project translation.
 Explicit instantiations, ``host_name`` attributes, template defaults, include
