@@ -70,6 +70,24 @@ def test_arrays_are_passed_as_their_first_element(tmp_path):
     assert "pick(&table[0][0], i)" in output
 
 
+@pytest.mark.parametrize(
+    "argument, expected",
+    [("o + 1", "o + 4"), ("&o[i]", "o + i * 4"), ("&(o + 1)[i]", "o + 4 + i * 4")],
+)
+def test_moved_arguments_are_scaled_once(tmp_path, argument, expected):
+    output = _translate(
+        tmp_path,
+        f"fill({argument}, i);",
+        before="void fill(device float (*r)[4], uint j) { r[j][1] = 1.0f; }\n",
+    )
+    assert f"fill({expected}, i);" in output
+
+
+def test_member_pointers_are_refused(tmp_path):
+    with pytest.raises(MetalArrayPointerError, match="member 'rows'"):
+        _translate(tmp_path, "", before="struct Args { device float (*rows)[4]; };\n")
+
+
 def test_buffer_parameter_with_several_extents(tmp_path):
     source = tmp_path / "shader.metal"
     source.write_text(

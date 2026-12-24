@@ -44,15 +44,15 @@ _NOT_CHILDREN = frozenset({"parent", "source_location", "declaration_source_loca
 
 
 class MetalArrayPointerError(ValueError):
-    """A use of a Metal pointer to an array that has no element pointer form."""
+    """A use of a Metal pointer to an array that has no element pointer form, in a function or as a member."""
 
     project_diagnostic_code = "project.translate.metal-array-pointer"
     missing_capabilities = ("crossgl.array-pointer",)
 
-    def __init__(self, function, reason):
-        self.function = function
+    def __init__(self, owner, reason):
+        self.owner = owner
         super().__init__(
-            f"Metal function '{function}' uses a pointer to an array in a way that cannot be represented: {reason}"
+            f"Metal declaration '{owner}' uses a pointer to an array in a way that cannot be represented: {reason}"
         )
 
 
@@ -271,7 +271,9 @@ class _FunctionRows:
 
     def visit(self, node):
         if isinstance(node, VariableNode) and not _is_declaration(node):
-            return self.rows.get(node.name, node)
+            rows = self.rows.get(node.name)
+            # The base of a rewritten expression already counts elements, also when its call visits it again.
+            return node if rows is None or rows.base is node else rows
         if isinstance(node, (list, tuple, dict)):
             return self.container(node)
         if not hasattr(node, "__dict__") or isinstance(node, type):
@@ -565,6 +567,12 @@ def _uses_array_pointers(function, signatures):
 
 def lower_array_pointers(ast):
     """Write the pointers to arrays of every function in ``ast`` as pointers to elements."""
+    for struct in getattr(ast, "structs", None) or []:
+        for member in getattr(struct, "members", None) or []:
+            if _grouped(member, "*"):
+                raise MetalArrayPointerError(
+                    struct.name, f"it is the type of the member '{member.name}'"
+                )
     functions = [node for node in _nodes(ast) if isinstance(node, FunctionNode)]
     signatures = _signatures(functions)
     selected = [
