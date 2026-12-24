@@ -64,6 +64,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import call_name, iter_functions, iter_structs, type_from_node
 from .member_placements import refuse_unplaced_storage_member_offsets
 from .rewrite import call, child_slots, clone, get_child, is_pure, set_child
+from .stored_value_types import declared_types, stored_value_types, word_value
 
 __all__ = [
     "TARGETS",
@@ -671,6 +672,7 @@ class _Rewriter:
         self.target = target
         # Function name -> the plan of each parameter of each overload (a :class:`_Buffer` where lowered).
         self.parameter_plans = parameter_plans or {}
+        self.value_types = {}  # id of an assigned value -> its type
         self.helpers = {}
         self.owners = {}  # helper name -> the stage that declares its buffer, or None
         self.functions = {
@@ -827,12 +829,16 @@ class _Rewriter:
             return self.inline_read(place, base)
         return call(self.load_helper(place), self.helper_arguments(place, base))
 
-    def write(self, place, value):
-        """The assignment, helper call or (for a parameter) block statement that stores ``value``."""
+    def write(self, place, value, value_type=None, operand=False):
+        """The assignment, helper call or (for a parameter) block statement that stores ``value``.
+
+        ``value_type`` and ``operand`` are those of :func:`.stored_value_types.word_value`.
+        """
         base = self.place_base(place)
         if place.shape.form == "scalar" and place.swizzle is None:
             if place.buffer.readonly:
                 self.refuse(f"{place.buffer.name} is a read-only structured buffer")
+            value = word_value(place.shape.kind, value, value_type, operand)
             return A.AssignmentNode(
                 self.word(place, base), _to_word(place.shape.kind, value)
             )
@@ -1013,10 +1019,11 @@ class _Rewriter:
             if place is None:
                 self.children(node)
                 return node
+            value_type = self.value_types.get(id(node.value))
             value = self.expression(node.value)
             if node.operator == "=":
-                return self.write(place, value)
-            return self.update(place, node.operator[:-1], value)
+                return self.write(place, value, value_type)
+            return self.update(place, node.operator[:-1], value, value_type)
         if isinstance(node, A.UnaryOpNode) and node.operator in ("++", "--"):
             place = self.access(node.operand)
             if place is not None:
@@ -1029,13 +1036,14 @@ class _Rewriter:
             return self.function_call(node)
         return self.expression(node)
 
-    def update(self, place, operator, value):
+    def update(self, place, operator, value, value_type=None):
         if not all(is_pure(expression) for expression in place.dynamic()):
             self.refuse(
                 f"a compound assignment to {place.buffer.name} whose index has side effects is not supported"
             )
         current = self.read(place)
-        return self.write(place, A.BinaryOpNode(current, operator, value))
+        result = A.BinaryOpNode(current, operator, value)
+        return self.write(place, result, value_type, operand=True)
 
     def function_call(self, node):
         name = call_name(node)
@@ -1672,6 +1680,7 @@ def legalize_structured_layouts(program, target) -> int:
         source: _Shapes(program, source)
         for source in sorted(set(_SOURCE_RULES.values()))
     }
+    declared = declared_types(program)
     buffers, scopes, canonical = _lowered_buffers(program, shapes, target)
     if not canonical and not any(entry[0] for entry in scopes.values()):
         return 0
@@ -1686,6 +1695,7 @@ def legalize_structured_layouts(program, target) -> int:
         )
     _add_words_structs(program, buffers, scopes, target)
     rewriter = _Rewriter(program, {}, target, parameter_plans)
+    rewriter.value_types = stored_value_types(program, declared)
     count = sum(len(group) for group in buffers.values())
     for function in list(iter_functions(program)):
         parameters, names, stage = scopes.get(id(function), ({}, set(), None))
