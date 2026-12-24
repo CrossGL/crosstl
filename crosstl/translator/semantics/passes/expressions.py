@@ -13,6 +13,7 @@ from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
+from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..portable_math import lower_portable_math
@@ -53,6 +54,7 @@ def run(program, report, entry_point=None) -> None:
     lower_vector_selections(program, report.target)
     lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
+    convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
     canonicalize_atomic_calls(program, report.target)

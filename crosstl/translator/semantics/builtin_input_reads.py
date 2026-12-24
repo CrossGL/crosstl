@@ -73,6 +73,7 @@ from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
 from .hub_types import call_name
 from .rewrite import child_slots, get_child, set_child
 from .warp import inline_cuda_warp_helpers
+from .wave_lane_inputs import name_wave_lane_inputs
 
 __all__ = ["pass_builtin_inputs"]
 
@@ -148,7 +149,8 @@ _INPUT_TYPES = {
 # WGSL delivers the subgroup values only as entry-point parameters as well (``@builtin(subgroup_size)``,
 # ``subgroup_invocation_id``, ``subgroup_id``, ``num_subgroups``; WGSL section 13.3.1.1), and the WGSL generator binds
 # the ones the entry point reads. It has no workgroup-size value: the entry point reads ``@gl_WorkGroupSize`` as its
-# ``@workgroup_size`` literal (``codegen.wgsl_workgroup_size_inputs``), and passes that on.
+# ``@workgroup_size`` (``codegen.wgsl_workgroup_size_inputs``), and passes that on. A helper's wave operations that read
+# the lane number or count read them by name first (:mod:`.wave_lane_inputs`).
 _WGSL_COMPUTE_INPUTS = dict(_METAL_COMPUTE_INPUTS)
 
 
@@ -500,6 +502,10 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
         inputs = _stage_inputs(target, kind)
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
+        if target == "wgsl" and kind == "compute":
+            for helper in helpers:
+                if name_wave_lane_inputs(helper):
+                    index.clear()
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)
