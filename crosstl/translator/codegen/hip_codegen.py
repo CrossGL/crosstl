@@ -102,6 +102,7 @@ from .resource_diagnostics import ResourceDiagnosticMixin
 from .resource_query import ResourceQueryMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_utils import is_fragment_output_parameter
+from .type_query_memo import scoped_type_query
 from .value_array_parameters import (
     collect_function_parameters_by_name,
     collect_struct_names,
@@ -881,6 +882,7 @@ class HipCodeGen(
             return self.sampled_texture_value_type(resource_type)
         return super().resource_call_result_type(func_name, raw_args)
 
+    @scoped_type_query
     def expression_result_type(self, node):
         """Infer expression result types with HIP buffer operations."""
         if is_comma_expression(node):

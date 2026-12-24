@@ -372,7 +372,13 @@ def _is_relaxed_block(shape, offset=0, element=True):
     if offset % required:
         return False
     if shape.form == "array":
-        return _is_relaxed_block(shape.element, offset)
+        size, alignment, _leaves = _layout(shape.element, shape.source)
+        stride = _round(size, alignment)
+        # The offsets repeat modulo 16 bytes, which is all a vector's position depends on, after at most four.
+        return all(
+            _is_relaxed_block(shape.element, offset + index * stride)
+            for index in range(min(shape.count, 4))
+        )
     if shape.form == "struct":
         return all(
             _is_relaxed_block(member, offset + 4 * word, False)

@@ -84,7 +84,9 @@ def store(buffer, first, rows, columns, by_row, value):
 
 
 def product(a, b):
-    return [[sum(x * y for x, y in zip(row, column)) for column in zip(*b)] for row in a]
+    return [
+        [sum(x * y for x, y in zip(row, column)) for column in zip(*b)] for row in a
+    ]
 
 
 def transform(a, v):

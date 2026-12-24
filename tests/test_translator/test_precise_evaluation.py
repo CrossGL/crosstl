@@ -2,7 +2,9 @@
 
 CUDA emits every floating multiply of a precisely evaluated function as ``__fmul_rn``, ``__dmul_rn`` or
 ``__hmul_rn``, which nvcc never merges into a multiply-add. HIP starts the function, and each vector helper it calls,
-with ``#pragma clang fp contract(off)``. WGSL, Rust and Mojo cannot keep the evaluation order and refuse.
+with ``#pragma clang fp contract(off)``. Rust writes each operation as a SPIR-V instruction with the ``NoContraction``
+decoration (crosstl/translator/codegen/rust_precise_arithmetic.py). WGSL and Mojo cannot keep the evaluation order and
+refuse.
 """
 
 import re
@@ -15,6 +17,7 @@ import crosstl
 from crosstl.translator.codegen.precise_evaluation import (
     PreciseEvaluationUnsupportedError,
 )
+from tools.coverage import execution, lowering
 
 PRECISE_KERNEL = """@compute
 @precise
@@ -208,7 +211,6 @@ def test_hip_function_that_is_not_precise_is_unchanged(tmp_path):
     ("backend", "label", "reason"),
     [
         ("wgsl", "WGSL", "WGSL section 15.7.5"),
-        ("rust", "Rust", "NoContraction"),
         ("mojo", "Mojo", "no control over floating-point contraction"),
     ],
 )
@@ -223,6 +225,47 @@ def test_targets_without_precise_evaluation_refuse_it(tmp_path, backend, label, 
     assert reason in str(error)
     # Without the marker the same program translates.
     assert translate(tmp_path, SCALAR_KERNEL.replace("@precise\n", ""), backend)
+
+
+def test_rust_precise_operations_call_the_decorated_instructions(tmp_path):
+    rust = translate(tmp_path, PRECISE_KERNEL, "rust")
+    kernel = function_text(rust, "k")
+    assert "__cgl_precise_add_f32(acc, __cgl_precise_mul_f32(" in kernel
+    assert "__cgl_precise_add_f32x4(__cgl_precise_mul_f32x4(" in kernel
+    assert "Vec4::new(2.0, 2.0, 2.0, 2.0)" in kernel
+    assert "__cgl_precise_sub_f64(__cgl_precise_mul_f64(" in kernel
+    # Integer arithmetic, such as the index, has nothing to contract.
+    assert "(i + 1)" in kernel
+    assert not re.search(r"[*/-]=? |\+= ", kernel.split("{", 1)[1]), kernel
+    assert "cgl_precise" not in translate(tmp_path, CONTRACTED_KERNEL, "rust")
+
+
+@pytest.mark.skipif(not lowering.can_lower("rust"), reason="rust-gpu is not installed")
+def test_rust_gpu_decorates_every_precise_operation(tmp_path):
+    assembly = execution.as_spirv("rust", translate(tmp_path, PRECISE_KERNEL, "rust"))
+    operations = re.findall(r"(%\S+) = OpF(?:Mul|Add|Sub|Div) ", assembly)
+    decorated = re.findall(r"OpDecorate (%\S+) NoContraction", assembly)
+    assert len(operations) == 10
+    assert sorted(operations) == sorted(decorated)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "var m: mat2 = mat2(1.0f); o[i] = (m * m)[0].x;",
+        "var h: f16 = f16(a[i]); o[i] = f32(h * h);",
+        "o[i] = a[i] % 2.0f;",
+        "o[i] = a[i]; o[i]++;",
+        "a[i++] *= 2.0f;",
+    ],
+)
+def test_rust_refuses_a_precise_operation_without_a_decorated_instruction(
+    tmp_path, statement
+):
+    source = SCALAR_KERNEL.replace("o[i] = a[i] * a[i] - acc;", statement)
+    with pytest.raises(PreciseEvaluationUnsupportedError) as caught:
+        translate(tmp_path, source, "rust")
+    assert caught.value.missing_capabilities == ("rust.precise-evaluation",)
 
 
 def test_precise_local_is_refused_on_wgsl(tmp_path):

@@ -1,4 +1,4 @@
-"""Plain-value parameters of ``@ compute fn`` entries reach HLSL, MSL, SPIR-V and Slang as one constant block."""
+"""Plain-value parameters of ``@ compute fn`` entries reach HLSL, MSL, SPIR-V, Slang and Rust as one constant block."""
 
 import re
 import shutil
@@ -8,6 +8,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.semantics import ComputeEntryValueNameError
+from tools.coverage import validators
 
 KERNEL = """
 {globals}
@@ -206,3 +207,30 @@ def test_metal_compiles(tmp_path, source):
     path.write_text(_translate(tmp_path, source, "metal"))
     result = _metal_compiles(path)
     assert result.returncode == 0, result.stderr
+
+
+CUDA_VALUES = """struct Extent { int count; float3 scale; };
+extern "C" __global__ void scale(const float* in, float* out, float s, unsigned int start, bool twice, Extent extent) {
+    unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (twice) { s *= 2.0f; }
+    if ((int)i < extent.count) { out[i + start] = in[i] * s + extent.scale.y; }
+}
+"""
+
+
+def test_rust_reads_the_values_of_a_kernel_from_a_uniform_block(tmp_path):
+    path = tmp_path / "kernel.cu"
+    path.write_text(CUDA_VALUES)
+    code = crosstl.translate(str(path), backend="rust", format_output=False)
+    flat = " ".join(code.split())
+    assert (
+        "#[spirv(uniform, descriptor_set = 0, binding = 2)] scale_args: &scale_Args"
+        in flat
+    )
+    assert "pub s: f32, pub start: u32, pub twice: u32," in flat
+    # The body writes the value, so it works on a copy.
+    assert "let mut s_value: f32 = scale_args.s;" in flat
+    assert "scale_args.extent.scale.y" in flat
+    if validators.available("rust"):
+        verdict = validators.validate("rust", code, "compute")
+        assert verdict.accepted, verdict.log
