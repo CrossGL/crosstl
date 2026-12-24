@@ -37,6 +37,12 @@ def signature_config(root, output_dir, target, info):
     """``project_config`` for the launch a ``fft_layout.signature`` describes."""
     source = info["source"]
     opengl = target == "opengl"
+    # Direct3D lets sin and cos be off by 0.0008, more than a twiddle factor can be for mlx's test tolerances.
+    accurate_twiddles = (
+        {"binary32_trigonometric_accuracy_profile": "portable"}
+        if target == "directx"
+        else {}
+    )
     # generate_bluestein_twiddles is no template, so no host-named
     # instantiation carries its threadgroup.
     workgroup = (
@@ -70,6 +76,7 @@ def signature_config(root, output_dir, target, info):
                 "preserve_resource_origins": True,
                 "max_template_specializations": 4096,
                 "max_template_materialization_work": 2097152,
+                **accurate_twiddles,
             }
         },
     )
