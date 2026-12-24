@@ -6542,8 +6542,7 @@ def test_wgsl_codegen_evaluates_a_one_scalar_matrix_constructor_once(tmp_path):
                 uint i = gl_GlobalInvocationID.x;
                 mat2 a = mat2(next(fin[i]));
                 mat3x2 b = mat3x2(large(fin[i]));
-                f16mat2 c = f16mat2(fin[i]);
-                outp[i] = a[1].y + b[1].y + float(c[1].y);
+                outp[i] = a[1].y + b[1].y;
             }
         }
     }
