@@ -46,6 +46,11 @@ _VALUE_TYPE_RE = re.compile(
 _BOOLEAN_OPERATORS = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 
 
+def inner_dimensions(array_suffix):
+    """The dimensions of an element of an array whose dimensions are ``array_suffix``: ``[3]`` for ``[2][3]``."""
+    return re.sub(r"^\[[^\[\]]*\]", "", array_suffix.strip())
+
+
 def walk_nodes(value, inside_loop=False):
     """``(node, inside_loop)`` of every node below ``value``, in source order; the flag tells of an inner loop."""
     if isinstance(value, (list, tuple)):
@@ -1344,12 +1349,12 @@ class RustValueTypeMixin:
         normalized = self.normalize_receiver_type(type_name)
         array_parts = self.split_array_type(normalized)
         if array_parts:
-            return array_parts[0]
+            return array_parts[0] + inner_dimensions(array_parts[1])
 
         mapped = self.map_type(normalized)
         array_parts = self.split_array_type(mapped)
         if array_parts:
-            return array_parts[0]
+            return array_parts[0] + inner_dimensions(array_parts[1])
 
         # A storage-buffer slice parameter, which the importer types as a structured buffer.
         for candidate in (normalized, mapped):

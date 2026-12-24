@@ -10,6 +10,7 @@ from .control_flow import RustControlFlowMixin
 from .core_functions import RustCoreFunctionMixin
 from .declarations import RustDeclarationMixin
 from .default_values import RustDefaultValueMixin
+from .element_loops import RustElementLoopMixin
 from .entry_resources import RustEntryResourceMixin
 from .enums import RustEnumMixin
 from .exact_methods import RustExactMethodMixin
@@ -72,6 +73,7 @@ class RustToCrossGLConverter(
     RustCoreFunctionMixin,
     RustGlamLibraryMixin,
     RustReferenceLocalMixin,
+    RustElementLoopMixin,
     RustCallMixin,
     RustControlFlowMixin,
     RustMatchMixin,

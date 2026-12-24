@@ -11,7 +11,6 @@ from .RustAst import (
     MemberAccessNode,
     RangeNode,
     TryNode,
-    TupleNode,
 )
 
 
@@ -360,28 +359,43 @@ class RustControlFlowMixin:
 
         # Convert Rust for-in loop to C-style for loop
         code = self.generate_labeled_control_declarations(loop_context, indent)
-        enumerate_loop = self.generate_enumerate_for_loop(
-            node,
-            indent,
-            loop_contexts,
-            nested_contexts,
-        )
-        if enumerate_loop is not None:
-            return code + enumerate_loop
+        if self.parse_for_range_iterable(node.iterable)[0] is None:
+            element_loop = self.generate_element_loop(
+                node, indent, loop_contexts, nested_contexts
+            )
+            if element_loop is not None:
+                return code + element_loop
 
         pattern = self.generate_for_loop_pattern(node.pattern)
+        # The bounds are written while the pattern's name still means what it did before the loop.
+        name = self.local_alias(pattern) if self.local_aliasing_enabled() else pattern
         code += self.generate_for_loop_header(
-            pattern,
-            node.iterable,
-            indent,
-            loop_contexts,
+            name, node.iterable, indent, loop_contexts
         )
-        code += self.generate_scoped_function_body(
-            node.body, indent + 1, nested_contexts
-        )
+        self.push_name_alias_scope({pattern: name})
+        self.push_value_type_scope([(pattern, self.range_item_type(node.iterable))])
+        try:
+            code += self.generate_scoped_function_body(
+                node.body, indent + 1, nested_contexts
+            )
+        finally:
+            self.pop_value_type_scope()
+            self.pop_name_alias_scope()
         code += f"{indent_str}}}\n"
 
         return code
+
+    def range_item_type(self, iterable):
+        """The type of the integers of the range that ``iterable`` visits, or ``None`` when its bounds do not tell."""
+        range_node = self.parse_for_range_iterable(iterable)[0]
+        if range_node is None:
+            return None
+        for bound in (range_node.start, range_node.end):
+            if bound is not None and not self.is_typed_by_literals(bound):
+                bound_type = self.infer_value_type(bound)
+                if bound_type:
+                    return bound_type
+        return None
 
     def generate_for_loop_pattern(self, pattern):
         if isinstance(pattern, str) and not self.is_discard_pattern(pattern):
@@ -407,68 +421,6 @@ class RustControlFlowMixin:
         name = f"_for_iterable_{self.for_loop_iterable_counter}"
         self.for_loop_iterable_counter += 1
         return name
-
-    def generate_enumerate_for_loop(
-        self,
-        node,
-        indent,
-        loop_contexts=None,
-        nested_contexts=None,
-    ):
-        enumerate_parts = self.parse_for_enumerate_iterable(node.pattern, node.iterable)
-        if enumerate_parts is None:
-            return None
-
-        index_pattern, value_pattern, collection = enumerate_parts
-        indent_str = "    " * indent
-
-        collection_setup, collection_expr = self.generate_for_loop_iterable_expression(
-            collection,
-            indent,
-            loop_contexts,
-        )
-        index_name = self.generate_enumerate_index_name(index_pattern)
-
-        code = collection_setup
-        code += (
-            f"{indent_str}for (int {index_name} = 0; "
-            f"{index_name} < {collection_expr}.length(); {index_name}++) {{\n"
-        )
-        code += self.generate_enumerate_value_binding(
-            value_pattern,
-            collection_expr,
-            index_name,
-            indent + 1,
-        )
-        code += self.generate_scoped_function_body(
-            node.body,
-            indent + 1,
-            nested_contexts,
-        )
-        code += f"{indent_str}}}\n"
-        return code
-
-    def parse_for_enumerate_iterable(self, pattern, iterable):
-        if not (
-            isinstance(pattern, TupleNode)
-            and len(pattern.elements) == 2
-            and isinstance(iterable, FunctionCallNode)
-            and isinstance(iterable.name, MemberAccessNode)
-            and iterable.name.member == "enumerate"
-            and not iterable.args
-        ):
-            return None
-
-        iterator = iterable.name.object
-        if not (
-            isinstance(iterator, FunctionCallNode)
-            and isinstance(iterator.name, MemberAccessNode)
-            and iterator.name.member in {"iter", "iter_mut", "into_iter"}
-            and not iterator.args
-        ):
-            return None
-
-        return pattern.elements[0], pattern.elements[1], iterator.name.object
 
     def generate_for_loop_iterable_expression(
         self,
@@ -501,20 +453,6 @@ class RustControlFlowMixin:
         ):
             return index_pattern
         return self.next_for_loop_index_name()
-
-    def generate_enumerate_value_binding(
-        self,
-        value_pattern,
-        collection_expr,
-        index_name,
-        indent,
-    ):
-        if self.is_discard_pattern(value_pattern):
-            return ""
-        value = f"{collection_expr}[{index_name}]"
-        return self.generate_pattern_binding(
-            value_pattern, value, indent, type_name=self.lookup_value_type(value)
-        )
 
     def generate_for_loop_header(self, pattern, iterable, indent, loop_contexts=None):
         indent_str = "    " * indent
