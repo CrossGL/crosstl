@@ -44,6 +44,7 @@ from ..ast import (
     WaveOpNode,
     WhileNode,
 )
+from ..ray_query_vocabulary import RAY_QUERY_CONSTANTS
 from ..refusals import MetalRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
@@ -114,6 +115,7 @@ from .metal_program_entries import MetalProgramEntryMixin
 from .metal_program_scope_variables import MetalProgramScopeVariableMixin
 from .metal_program_sections import MetalProgramSectionMixin
 from .metal_program_state import MetalProgramStateMixin
+from .metal_ray_queries import METAL_RAY_QUERY_RETURN_TYPES, MetalRayQueryMixin
 from .metal_ray_tracing import MetalRayTracingMixin
 from .metal_reference_argument_conditions import generate_header_writeback_statement
 from .metal_reference_argument_order import generate_ordered_writeback_statement
@@ -222,6 +224,7 @@ class MetalCodeGen(
     MetalLocalDeclarationMixin,
     MetalStatementMixin,
     MetalWaveOperationMixin,
+    MetalRayQueryMixin,
     MetalRayTracingMixin,
     MetalCallLoweringMixin,
     MetalParameterAddressSpaceMixin,
@@ -615,60 +618,13 @@ class MetalCodeGen(
             "uint",
         ),
     }
+    # Ray flags and intersection kinds, in their DXR and GLSL spellings.
     METAL_RAY_FLAG_VALUES = {
-        "RAY_FLAG_NONE": 0x00,
-        "RAY_FLAG_FORCE_OPAQUE": 0x01,
-        "RAY_FLAG_FORCE_NON_OPAQUE": 0x02,
-        "RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH": 0x04,
-        "RAY_FLAG_SKIP_CLOSEST_HIT_SHADER": 0x08,
-        "RAY_FLAG_CULL_BACK_FACING_TRIANGLES": 0x10,
-        "RAY_FLAG_CULL_FRONT_FACING_TRIANGLES": 0x20,
-        "RAY_FLAG_CULL_OPAQUE": 0x40,
-        "RAY_FLAG_CULL_NON_OPAQUE": 0x80,
-        "RAY_FLAG_SKIP_TRIANGLES": 0x100,
-        "RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES": 0x200,
+        name: constant.value
+        for constant in RAY_QUERY_CONSTANTS
+        for name in (constant.hlsl, constant.glsl)
     }
-    METAL_RAY_QUERY_RETURN_TYPES = {
-        "Proceed": "bool",
-        "Abort": "void",
-        "CommitNonOpaqueTriangleHit": "void",
-        "CommitProceduralPrimitiveHit": "void",
-        "TraceRayInline": "void",
-        "CandidateType": "uint",
-        "CommittedStatus": "uint",
-        "CandidatePrimitiveIndex": "uint",
-        "CommittedPrimitiveIndex": "uint",
-        "CandidateInstanceID": "uint",
-        "CommittedInstanceID": "uint",
-        "CandidateInstanceIndex": "uint",
-        "CommittedInstanceIndex": "uint",
-        "CandidateGeometryIndex": "uint",
-        "CommittedGeometryIndex": "uint",
-        "CandidateInstanceContributionToHitGroupIndex": "uint",
-        "CommittedInstanceContributionToHitGroupIndex": "uint",
-        "RayFlags": "uint",
-        "CandidateObjectRayOrigin": "float3",
-        "CandidateObjectRayDirection": "float3",
-        "CommittedObjectRayOrigin": "float3",
-        "CommittedObjectRayDirection": "float3",
-        "WorldRayOrigin": "float3",
-        "WorldRayDirection": "float3",
-        "CandidateTriangleRayT": "float",
-        "CommittedRayT": "float",
-        "CandidateObjectRayTMin": "float",
-        "RayTMin": "float",
-        "CandidateTriangleBarycentrics": "float2",
-        "CommittedTriangleBarycentrics": "float2",
-        "CandidateTriangleFrontFace": "bool",
-        "CommittedTriangleFrontFace": "bool",
-        "CandidateProceduralPrimitiveNonOpaque": "bool",
-        "CandidateObjectToWorld3x4": "float3x4",
-        "CandidateWorldToObject3x4": "float3x4",
-        "CommittedObjectToWorld3x4": "float3x4",
-        "CommittedWorldToObject3x4": "float3x4",
-        "CandidateTriangleVertexPositions": "void",
-        "CommittedTriangleVertexPositions": "void",
-    }
+    METAL_RAY_QUERY_RETURN_TYPES = METAL_RAY_QUERY_RETURN_TYPES
 
     def __init__(self):
         """Initialize Metal type maps and per-generation resource state."""

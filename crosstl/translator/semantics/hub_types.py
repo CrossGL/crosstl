@@ -210,23 +210,28 @@ _SAME_AS_ARGUMENTS = frozenset(
         "copysign",
     }
 )
-# Calls whose result has the first operand's type: ldexp(x, exponent) and frexp(x, out exponent).
+# Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
+# the vector functions, the bit fields and the derivatives.
 _SAME_AS_FIRST = frozenset(
-    {
-        "ldexp",
-        "frexp",
-        *(
-            f"{name}{detail}"
-            for name in ("dFdx", "dFdy", "fwidth")
-            for detail in ("", "Fine", "Coarse")
-        ),
-        *(
-            f"{name}{detail}"
-            for name in ("ddx", "ddy")
-            for detail in ("", "_fine", "_coarse")
-        ),
+    {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
+    | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {
+        f"{name}{detail}"
+        for name in ("dFdx", "dFdy", "fwidth")
+        for detail in ("", "Fine", "Coarse")
+    }
+    | {
+        f"{name}{detail}"
+        for name in ("ddx", "ddy")
+        for detail in ("", "_fine", "_coarse")
     }
 )
+# GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
+_VECTOR_RELATIONS = frozenset(
+    {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual"}
+    | {"equal", "notEqual", "not"}
+)
+_BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -258,8 +263,8 @@ _NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
 
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
-    if node is None:
-        return None
+    if node is None or isinstance(node, HubType):
+        return node
     if isinstance(node, str):
         return type_from_name(node)
     if isinstance(node, A.PrimitiveType):
@@ -612,6 +617,10 @@ class TypeScope:
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first
+        if name in _VECTOR_RELATIONS and name not in self.functions:
+            return BOOL.with_lanes(lanes) if first is not None else None
+        if name in _BIT_COUNTS and name not in self.functions:
+            return INT32.with_lanes(lanes) if first is not None else None
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
         if name == "select" and len(arguments) == 3 and name not in self.functions:
@@ -661,13 +670,14 @@ class TypeScope:
         return _TEXEL_KINDS[match.group(1)].with_lanes(4)
 
 
-# The ``x++``/``--x`` helpers (``step_values.STEP_HELPER_PREFIX``) write their operand.
-_WRITING_RULE_PREFIX = "cgl_rule_wrap_"
+# The ``x++``/``--x`` helpers (``step_values.STEP_HELPER_PREFIX``) write their operand,
+# and so do the definitions of the built-in functions with an ``out`` parameter (:mod:`.builtin_definitions`).
+_WRITING_RULE_PREFIXES = ("cgl_rule_wrap_", "cgl_rule_builtin_out_")
 
 
 def is_pure_callee(name: str) -> bool:
     """Value constructors, bit casts, rule intrinsics and math built-ins that neither write nor read memory."""
-    if name.startswith(_WRITING_RULE_PREFIX):
+    if name.startswith(_WRITING_RULE_PREFIXES):
         return False
     return (
         type_from_name(name) is not None

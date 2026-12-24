@@ -13,6 +13,8 @@ from ..device_references import lower_device_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
 from ..glsl_implicit_conversions import write_glsl_conversions
+from ..hlsl_call_forms import rewrite_hlsl_call_forms
+from ..hlsl_intrinsic_helpers import lower_hlsl_intrinsics
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
@@ -50,6 +52,8 @@ def run(program, report, entry_point=None) -> None:
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
+    lower_hlsl_intrinsics(program, report.target)
+    rewrite_hlsl_call_forms(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)

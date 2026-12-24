@@ -44,6 +44,35 @@ METAL_LIBRARY_STRUCTS = {
         ("uint", "threadsPerGrid", 3),
         ("uint", "threadsPerThreadgroup", 3),
     ),
+    # What an instance acceleration structure is built from (<metal_raytracing>).
+    "MTLAccelerationStructureInstanceDescriptor": (
+        ("packed_float3", "transformationMatrix", 4),
+        ("uint", "options", None),
+        ("uint", "mask", None),
+        ("uint", "intersectionFunctionTableOffset", None),
+        ("uint", "accelerationStructureIndex", None),
+    ),
+    "MTLAccelerationStructureUserIDInstanceDescriptor": (
+        ("packed_float3", "transformationMatrix", 4),
+        ("uint", "options", None),
+        ("uint", "mask", None),
+        ("uint", "intersectionFunctionTableOffset", None),
+        ("uint", "accelerationStructureIndex", None),
+        ("uint", "userID", None),
+    ),
+    "MTLAccelerationStructureMotionInstanceDescriptor": (
+        ("uint", "options", None),
+        ("uint", "mask", None),
+        ("uint", "intersectionFunctionTableOffset", None),
+        ("uint", "accelerationStructureIndex", None),
+        ("uint", "userID", None),
+        ("uint", "motionTransformsStartIndex", None),
+        ("uint", "motionTransformsCount", None),
+        ("uint", "motionStartBorderMode", None),
+        ("uint", "motionEndBorderMode", None),
+        ("float", "motionStartTime", None),
+        ("float", "motionEndTime", None),
+    ),
     # The range of commands an indirect command buffer executes, which a kernel writes after encoding them.
     "MTLIndirectCommandBufferExecutionRange": (
         ("uint", "location", None),
@@ -51,7 +80,8 @@ METAL_LIBRARY_STRUCTS = {
     ),
 }
 
-# CrossGL spellings of each element type.
+# CrossGL spellings of each element type. The instance descriptors have other types too: Metal declares some of
+# their members with enumeration types, so the generated code declares its own structure of the same layout.
 _CROSSGL_ELEMENT_SPELLINGS = {
     "half": frozenset({"half", "float16", "float16_t"}),
     "uint": frozenset({"uint", "uint32", "uint32_t"}),
@@ -86,7 +116,7 @@ def _member_matches(member, expected):
         element = getattr(member_type, "element_type", None)
         if element is None or _array_length(member_type) != length:
             return False
-    return _type_name(element) in _CROSSGL_ELEMENT_SPELLINGS[element_type]
+    return _type_name(element) in _CROSSGL_ELEMENT_SPELLINGS.get(element_type, ())
 
 
 def is_metal_library_struct(node):
