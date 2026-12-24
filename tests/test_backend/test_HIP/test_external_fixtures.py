@@ -230,14 +230,12 @@ shader MatrixConstructorComputeShader {
 
 
 def assert_hip_fixture_reverse_codegen_prunes_generated_matrix_helpers(source):
-    return assert_hip_reverse_codegen_prunes_generated_matrix_helpers(
-        generate_hip_from_crossgl(source)
-    )
+    hip_code = generate_hip_from_crossgl(source)
+    assert "struct float2x2" in hip_code
+    return assert_hip_reverse_codegen_prunes_generated_matrix_helpers(hip_code)
 
 
 def assert_hip_reverse_codegen_prunes_generated_matrix_helpers(hip_code):
-    assert "struct float2x2" in hip_code
-
     _, crossgl = generate_crossgl_from_hip(hip_code)
 
     assert "struct float2x2" not in crossgl
@@ -256,6 +254,8 @@ def test_compiler_manual_sampler_fixture_refuses_hip_depth_compare_and_prunes_he
     ).parse()
     hip_code, refusal = hip_partial_output(HipCodeGen().generate, program)
     assert "HIP shadow resource call: textureCompare on sampler2DShadow" in refusal
+    # The program has no matrices, so the output defines none.
+    assert "struct float2x2" not in hip_code
 
     crossgl = assert_hip_reverse_codegen_prunes_generated_matrix_helpers(hip_code)
 

@@ -38,6 +38,8 @@ from .cuda_componentwise_math import componentwise_math_result_type
 from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
+from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
+from .cuda_matrix_types import matrix_expression_type
 from .cuda_reserved_names import rename_reserved_program_names
 from .cuda_subscripts import matrix_column_type
 from .cuda_surface_texels import CudaSurfaceTexelMixin
@@ -100,6 +102,7 @@ from .resource_diagnostics import ResourceDiagnosticMixin
 from .resource_query import ResourceQueryMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_utils import is_fragment_output_parameter
+from .type_query_memo import scoped_type_query
 from .value_array_parameters import (
     collect_function_parameters_by_name,
     collect_struct_names,
@@ -408,7 +411,7 @@ class HipCodeGen(
         self.reserve_explicit_hip_resource_bindings(node)
 
         self.add_includes()
-        self.add_generated_code(self.generate_hip_matrix_type_helpers())
+        self.add_line(MATRIX_HELPERS_MARKER)
         self.add_line()
         if self.has_geometry_stage(node):
             self.add_generated_code(self.generate_hip_geometry_stream_helpers())
@@ -422,7 +425,7 @@ class HipCodeGen(
         self.visit(node)
         self.insert_helper_functions()
 
-        return "\n".join(self.code_lines)
+        return insert_matrix_helpers("\n".join(self.code_lines))
 
     def visit(self, node: ASTNode) -> str:
         """Dispatch an AST node to its HIP visitor method."""
@@ -879,10 +882,14 @@ class HipCodeGen(
             return self.sampled_texture_value_type(resource_type)
         return super().resource_call_result_type(func_name, raw_args)
 
+    @scoped_type_query
     def expression_result_type(self, node):
         """Infer expression result types with HIP buffer operations."""
         if is_comma_expression(node):
             return self.expression_result_type(comma_result_operand(node))
+        matrix_type = matrix_expression_type(self, node)
+        if matrix_type is not None:
+            return matrix_type
         if isinstance(node, (IdentifierNode, VariableNode)):
             name = getattr(node, "name", None)
             if not self.source_identifier_shadows_builtin(name):
