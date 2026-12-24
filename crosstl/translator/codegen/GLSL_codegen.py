@@ -615,7 +615,6 @@ class GLSLCodeGen(
         self.stage_parameter_output_aliases = {}
         self.stage_entry_functions_by_stage = {}
         self.stage_entry_resource_parameter_aliases = {}
-        self.stage_entry_storage_pointer_bindings = {}
         self.reset_stage_entry_workgroup_pointer_state()
         self.stage_entry_constant_value_parameter_aliases = {}
         self.stage_entry_resource_declaration_names = set()
@@ -3097,7 +3096,6 @@ class GLSLCodeGen(
         self.current_stage_parameter_aliases = {}
         self.stage_entry_functions_by_stage = {}
         self.stage_entry_resource_parameter_aliases = {}
-        self.stage_entry_storage_pointer_bindings = {}
         self.reset_stage_entry_workgroup_pointer_state()
         self.stage_entry_constant_value_parameter_aliases = {}
         self.stage_entry_resource_declaration_names = set()
