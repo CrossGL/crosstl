@@ -275,10 +275,10 @@ def _resolve_name(generator, name: str):
     return None
 
 
-def spirv_fold_constant(generator, expr):
+def spirv_fold_constant(generator, expr, resolve_name=_resolve_name):
     """Fold *expr* to a scalar, vector or matrix constant, or return ``None``."""
     folder = AggregateConstantFolder(
-        lambda name: _resolve_name(generator, name),
+        lambda name: resolve_name(generator, name),
         lambda type_value: spirv_scalar_kind(generator, type_value),
         lambda type_value: spirv_vector_shape(generator, type_value),
         lambda type_value: spirv_matrix_shape(generator, type_value),
@@ -471,11 +471,37 @@ def spirv_folded_constant(
     return generator.register_constant(_python_value(folded), type_id)
 
 
+def _resolve_name_in_function(generator, name: str):
+    """Return the value of the constant *name*, unless a local shadows it."""
+    if name in generator.local_variables:
+        return None
+    constant_id = generator.named_constants.get(name)
+    return (
+        None if constant_id is None else _constant_value_of(generator, constant_id.id)
+    )
+
+
+def spirv_folded_texel_offset(generator, expr) -> object | None:
+    """Return a constant id for a constant integer texel offset, or ``None``."""
+    if not isinstance(expr, _EVALUATED_NODES):
+        return None
+    folded = spirv_fold_constant(generator, expr, _resolve_name_in_function)
+    if getattr(folded, "kind", None) not in {"int", "uint"}:
+        return None
+    if isinstance(folded, VectorConstant):
+        return _register_vector(generator, folded, None)
+    if not isinstance(folded, ScalarConstant):
+        return None
+    type_id = generator.register_primitive_type(folded.kind)
+    return generator.register_constant(folded.value, type_id)
+
+
 __all__ = (
     "spirv_evaluated_scalar_initializer",
     "spirv_fold_constant",
     "spirv_fold_scalar",
     "spirv_folded_constant",
+    "spirv_folded_texel_offset",
     "spirv_matrix_shape",
     "spirv_scalar_kind",
     "spirv_vector_shape",

@@ -16,6 +16,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from .spirv_atomic_load_store import SPIRV_ATOMIC_LOAD_STORE_FUNCTIONS
+from .spirv_constant_folding import spirv_folded_texel_offset
 from .spirv_literal_context import is_literal_operand
 from .spirv_ray_locations import ray_location_variable
 from .spirv_values import (
@@ -354,7 +355,9 @@ class SpirvRayTracingMixin:
         allow_array_temporary=False,
     ):
         if arg_index in self.resource_offset_argument_indices(function_name):
-            offset_constant = self.literal_integer_vector_constant(arg)
+            offset_constant = self.literal_integer_vector_constant(
+                arg
+            ) or spirv_folded_texel_offset(self, arg)
             if offset_constant is not None:
                 return offset_constant
 

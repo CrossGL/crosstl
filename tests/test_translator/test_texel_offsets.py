@@ -14,6 +14,7 @@ import pytest
 
 import crosstl
 from crosstl.translator import ast as A
+from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.semantics.texel_offsets import legalize_texel_offsets
@@ -315,3 +316,76 @@ def test_gathers_do_not_unroll(tmp_path):
 def test_spirv_refuses_non_constant_offsets_outside_gathers(tmp_path, call):
     with pytest.raises(Exception, match=SPIRV_REFUSAL):
         _translate(tmp_path, _fragment(f"sum += {call};"), "vulkan")
+
+
+# SPIR-V constant expressions ------------------------------------------------------------------------------------
+def _spirv_const_offsets(code):
+    """The components of each ``ConstOffset`` operand, in call order."""
+    scalars = {
+        name: int(value)
+        for name, value in re.findall(r"(%\w+) = OpConstant %\w+ (-?\d+)\n", code)
+    }
+    vectors = {
+        name: tuple(scalars.get(part) for part in parts.split())
+        for name, parts in re.findall(r"(%\w+) = OpConstantComposite %\w+ (.+)", code)
+    }
+    operands = re.findall(r"ConstOffset(?: %\w+)* (%\w+)\n", code)
+    return [vectors.get(name) or (scalars[name],) for name in operands]
+
+
+OFFSET_DECLARATIONS = "const int STEP = -2; sampler1D line;"
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("textureOffset(line, uv.x, -1)", (-1,)),
+        ("textureLodOffset(line, uv.x, 0.0, 1 - 3)", (-2,)),
+        ("textureOffset(line, uv.x, int(-1))", (-1,)),
+        ("textureOffset(line, uv.x, STEP + 1)", (-1,)),
+        ("textureOffset(colorMap, uv, -ivec2(1, 0))", (-1, 0)),
+        ("textureOffset(colorMap, uv, -(ivec2(3, -4)))", (-3, 4)),
+        ("textureOffset(colorMap, uv, ivec2(1 - 2, STEP))", (-1, -2)),
+    ],
+)
+def test_spirv_folds_constant_offset_expressions(tmp_path, call, expected):
+    source = _fragment(f"sum += {call};", OFFSET_DECLARATIONS)
+    code = _translate(tmp_path, source, "vulkan")
+    assert _spirv_const_offsets(code) == [expected]
+    _validate_spirv(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "line.Sample(state, u, -1)",
+        "shadow.SampleCmp(compare, u, 0.5, -1).xxxx",
+        "layers.SampleCmpLevelZero(compare, float2(u, 0), 0.5, -1).xxxx",
+    ],
+)
+def test_spirv_folds_negative_1d_offsets_of_hlsl(tmp_path, call):
+    source = f"""
+Texture1D<float4> line : register(t0);
+Texture1D<float> shadow : register(t1);
+Texture1DArray<float> layers : register(t2);
+SamplerState state : register(s0);
+SamplerComparisonState compare : register(s1);
+float4 main(float u : TEXCOORD0) : SV_Target {{ return {call}; }}
+"""
+    code = _translate(tmp_path, source, "vulkan", suffix="hlsl")
+    assert _spirv_const_offsets(code) == [(-1,)]
+    _validate_spirv(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "sum += textureOffset(line, uv.x, -k);",
+        "sum += textureOffset(colorMap, uv, ivec2(-k, 0));",
+        # The local hides the constant of the same name
+        "int STEP = k; sum += textureOffset(line, uv.x, STEP + 1);",
+    ],
+)
+def test_spirv_refuses_non_constant_offset_expressions(tmp_path, body):
+    with pytest.raises(SpirvLoweringRefused, match=SPIRV_REFUSAL):
+        _translate(tmp_path, _fragment(body, OFFSET_DECLARATIONS), "vulkan")
