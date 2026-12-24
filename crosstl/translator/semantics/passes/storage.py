@@ -9,6 +9,7 @@ from ..array_values import hoist_array_constructors
 from ..block_buffers import declare_blocks_as_buffers
 from ..buffer_strides import materialize_buffer_strides
 from ..constant_buffer_layouts import hoist_constant_buffer_layouts
+from ..constant_reference_buffers import declare_constant_references_as_buffers
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..glsl_buffer_array_parameters import bind_buffer_array_parameters
@@ -60,6 +61,7 @@ def run(program, report, entry_point=None) -> None:
     bind_buffer_array_parameters(program, report.target)
     legalize_narrow_storage(program, report.source, report.target)
     mark_default_buffer_layouts(program, report.target)
+    declare_constant_references_as_buffers(program, report.target)
     _lay_out_structures(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     refuse_unplaced_member_offsets(program, report.target)

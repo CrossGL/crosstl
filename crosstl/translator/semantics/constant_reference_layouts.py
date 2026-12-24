@@ -23,6 +23,9 @@ declares the other entries' resources at module level too, so there a block is r
 name. A block of one
 compute entry is marked with it, so that generators let another entry use its slot. A marked reference parameter of a function that is not a stage entry, and a marked parameter
 the function writes through, raise :class:`ConstantReferenceLayoutError`.
+
+Rust output reads a reference without a layout as std140 through the target's own structure, whose vectors of two and
+three components are aligned to their component. One whose members that moves is marked ``std140`` and becomes a block.
 """
 
 from __future__ import annotations
@@ -35,11 +38,17 @@ from ..codegen.hlsl_entry_arguments import (
 )
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import iter_functions
+from .structured_layouts import (
+    RUST_TARGETS,
+    StructuredLayoutUnsupportedError,
+    layouts_agree,
+)
 
 __all__ = [
     "TARGETS",
     "ConstantReferenceLayoutError",
     "hoist_constant_reference_layouts",
+    "is_constant_reference",
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
@@ -52,6 +61,7 @@ TARGETS = HLSL_TARGETS | {
     "spirv",
     "wgsl",
     "slang",
+    "rust",
 }
 
 
@@ -61,7 +71,7 @@ class ConstantReferenceLayoutError(TranslationDiagnostic):
     code = f"{CODE_PREFIX}constant-reference-layout-unsupported"
 
 
-def _is_constant_reference(parameter):
+def is_constant_reference(parameter):
     param_type = getattr(parameter, "param_type", None)
     return (
         isinstance(param_type, A.ReferenceType)
@@ -134,14 +144,35 @@ def _unused_name(base, taken):
     return name
 
 
+def _mark_std140(program, parameter, function, entries, cache):
+    """Mark a constant reference without a layout, which holds std140, where a Rust structure places it otherwise."""
+    if not is_constant_reference(parameter) or not _is_stage_entry(function, entries):
+        return None
+    element = parameter.param_type.referenced_type
+    context = f"constant reference '{parameter.name}' of '{function.name}'"
+    try:
+        # std140 and std430 differ in arrays, matrices and nested structures, which the generator checks.
+        if layouts_agree(program, element, "std430", "rust", context, cache):
+            return None
+    except StructuredLayoutUnsupportedError:
+        return None
+    parameter.attributes = [
+        *(getattr(parameter, "attributes", None) or []),
+        A.AttributeNode("buffer_layout", [A.IdentifierNode("std140")]),
+    ]
+    return "std140"
+
+
 def _hoisted_parameters(program, target):
     """``[(function, parameter, layout)]`` for every marked constant reference, refusing the ones no block holds."""
     entries = _stage_entries(program)
-    found = []
+    found, cache = [], {}
     for function in iter_functions(program):
         for parameter in getattr(function, "parameters", None) or []:
             layout = declared_buffer_layout(getattr(parameter, "attributes", None))
-            if layout is None or not _is_constant_reference(parameter):
+            if layout is None and target in RUST_TARGETS:
+                layout = _mark_std140(program, parameter, function, entries, cache)
+            if layout is None or not is_constant_reference(parameter):
                 continue
             if not _is_stage_entry(function, entries):
                 raise ConstantReferenceLayoutError(
