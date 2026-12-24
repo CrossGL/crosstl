@@ -2418,8 +2418,9 @@ class GLSLParser:
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             return ContinueNode()
-        if self.current_token[0] == "DISCARD":
-            self.eat("DISCARD")
+        if self.current_token[0] == "DISCARD" or self.is_invocation_end_statement():
+            # CrossGL's discard stands for both ways to drop a fragment, as HLSL's does.
+            self.eat(self.current_token[0])
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             return DiscardNode()
@@ -2451,6 +2452,14 @@ class GLSLParser:
             return expr
         raise OpenGLSyntaxError(
             f"Expected ';' after expression, got {self.current_token}"
+        )
+
+    def is_invocation_end_statement(self):
+        """Whether ``demote;`` (GL_EXT_demote_to_helper_invocation) or ``terminateInvocation;`` starts here."""
+        return (
+            self.current_token[0] == "IDENTIFIER"
+            and self.current_token[1] in {"demote", "terminateInvocation"}
+            and self.peek_non_newline()[0] == "SEMICOLON"
         )
 
     def parse_if_statement(self):
