@@ -205,7 +205,9 @@ class MojoLibraryCalls:
     def library_name(self, name):
         """The rule name of the dotted source ``name``: its last part, with its module's when that is a namespace."""
         root, _, rest = name.partition(".")
-        path = self.library_imports.get(root, root) + (f".{rest}" if rest else "")
+        path = f"{root}.{rest}" if rest else root
+        if root in self.library_imports:
+            path = self.library_imports[root] + path[len(root) :]
         parts = path.split(".")
         if len(parts) > 1 and parts[-2] in _QUALIFYING_MODULES:
             return ".".join(parts[-2:])

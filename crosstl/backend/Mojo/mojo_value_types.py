@@ -61,7 +61,8 @@ def scalar_and_width(type_name) -> tuple[str, int] | None:
     """``(scalar, number of components)`` of a CrossGL scalar or vector type, else ``None``."""
     if not isinstance(type_name, str):
         return None
-    type_name = _LITERAL_TYPES.get(type_name, type_name)
+    if type_name in _LITERAL_TYPES:
+        type_name = _LITERAL_TYPES[type_name]
     if type_name in _SCALARS:
         return type_name, 1
     match = _VECTOR.match(type_name)
@@ -202,7 +203,7 @@ class MojoValueTypes:
     def declared_value_type(self, value):
         """The type ``var name = value`` gives ``name``."""
         type_name = self.expression_type(value)
-        return _LITERAL_TYPES.get(type_name, type_name)
+        return _LITERAL_TYPES[type_name] if type_name in _LITERAL_TYPES else type_name
 
     def value_type_of(self, mojo_type):
         """The CrossGL type of a value of the Mojo type ``mojo_type``, with ``ptr<T>`` for a pointer."""
