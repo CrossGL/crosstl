@@ -1467,9 +1467,7 @@ def test_project_config_rejects_invalid_entry_point_lists(
         "wgsl",
     ),
 )
-def test_translate_project_reports_entry_selection_for_unsupported_target(
-    tmp_path, target
-):
+def test_translate_project_selects_an_entry_for_every_target(tmp_path, target):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "multi.cgl").write_text(
@@ -1487,15 +1485,13 @@ def test_translate_project_reports_entry_selection_for_unsupported_target(
     payload = translate_project(config, format_output=False).to_json()
     artifact = payload["artifacts"][0]
 
-    assert artifact["status"] == "failed"
+    assert artifact["status"] == "translated", payload["diagnostics"]
     assert artifact["path"].startswith(f"out/{target}/multi/second")
-    assert artifact["entryPoint"] == {"source": "second", "target": "second"}
-    diagnostic = next(
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.entry-point-target-unsupported"
-    )
-    assert diagnostic["missingCapabilities"] == ["artifact.entry-point-selection"]
+    entry = artifact["entryPoint"]
+    assert entry["source"] == "second"
+    code = (repo / artifact["path"]).read_text(encoding="utf-8")
+    assert re.search(rf"\b{entry['target']}\(", code)
+    assert "unrelated_helper" not in code
 
 
 def test_validate_project_report_requires_configured_entry_point_metadata(tmp_path):

@@ -59,7 +59,7 @@ CLI_PROG = "crosstl"
 
 
 class EntryPointSelectionUnsupportedError(ValueError):
-    """Raised when a target cannot emit an independently loadable entry."""
+    """Raised when an entry is selected for CrossGL output, which carries the whole program."""
 
     project_diagnostic_code = "project.translate.entry-point-target-unsupported"
     missing_capabilities = ("artifact.entry-point-selection",)
@@ -523,14 +523,7 @@ def _generate_target_code(codegen, ast, entry_point, backend=None, program=None)
         if entry_point is None:
             code = codegen.generate(ast)
         else:
-            generate_entry = getattr(codegen, "generate_entry", None)
-            if not callable(generate_entry):
-                raise EntryPointSelectionUnsupportedError(
-                    "Entry-scoped artifact generation is not supported for the requested "
-                    "target backend",
-                    entry_point=entry_point,
-                )
-            code = generate_entry(ast, entry_point)
+            code = codegen.generate_entry(ast, entry_point)
         refuse_ast_text(code, backend)
         return code
 
