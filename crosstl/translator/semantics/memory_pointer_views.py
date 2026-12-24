@@ -6,7 +6,7 @@ import copy
 
 from .. import ast as A
 from ..renames import renamed
-from .hub_types import call_name, is_pure_callee
+from .hub_types import call_name, is_pure_callee, type_from_node
 from .memory_places import (
     NULL,
     Buffer,
@@ -15,6 +15,7 @@ from .memory_places import (
     Scaled,
     Slot,
     _NeedsGlobal,
+    array_elements,
     literal_int,
 )
 from .memory_views import (
@@ -203,7 +204,12 @@ class ViewWriter:
         """The declared type of the memory ``place`` is in."""
         if place.space == "global":
             return self.lowering.globals[place.root]
-        return self.info.storage[place.root][1]
+        declared = self.info.storage[place.root][1]
+        if place.space != "local" or word_kind(declared) is not None:
+            return declared
+        if any(parameter.name == place.root for parameter in self.info.parameters):
+            raise _PointerFormError(place.root)
+        return self._words(place.root, declared)
 
     def _kind(self, place):
         if place.space == "entry":
@@ -211,11 +217,50 @@ class ViewWriter:
             raise _NeedsGlobal(self.info, place.root)
         memory = self._memory(place)
         if place.space == "local":
-            kind = word_kind(memory)
-            if kind is None:
-                raise _PointerFormError(place.root)
-            return kind
+            return word_kind(memory)
         return self.lowering.word_kind(place.root, memory)
+
+    def _words(self, name, declared):
+        """The array of 32-bit words that holds the local variable ``name`` of type ``declared``."""
+        types, element, count = self.lowering.types, declared, 1
+        if types.is_array(declared):
+            element = types.element(declared)
+            count = literal_int(declared.size)
+        scalar = type_from_node(element)
+        if count is None or scalar is None:
+            raise _PointerFormError(name)
+        views = self.lowering.views
+        size = count * views.stride(views.shape(element))
+        word = {"f": "float", "i": "int"}.get(scalar.kind if scalar.bits == 32 else "")
+        return A.ArrayType(A.PrimitiveType(word or "uint"), _int(-(-size // 4)))
+
+    def declared_words(self, node):
+        """The statements that declare a viewed variable whose elements are no words, or ``None`` for another."""
+        if (id(self.info.function), node.name) not in self.lowering.viewed:
+            return None
+        if word_kind(node.var_type) is not None:
+            return None
+        variable = A.IdentifierNode(node.name)
+        words = self._memory(self.lowering.place(self.instance, variable))
+        declared = [
+            A.VariableNode(renamed(self.renames, node.name), words, None),
+        ]
+        if node.initial_value is None:
+            return declared
+        given = [(variable, node.initial_value)]
+        if self.lowering.types.is_array(node.var_type):
+            count = literal_int(node.var_type.size)
+            values = array_elements(node.initial_value)
+            if len(values) != count:
+                raise _PointerFormError(node.name)
+            given = [
+                (A.ArrayAccessNode(variable, _int(index)), value)
+                for index, value in enumerate(values)
+            ]
+        for element, value in given:
+            written = A.AssignmentNode(element, value, "=")
+            declared += self.stored(A.ExpressionStatementNode(written))
+        return declared
 
     def _helper(self, action, place, kind, shape):
         if place.space != "global":
@@ -275,8 +320,10 @@ class ViewWriter:
         return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
 
     def _lane_names(self, leaf):
-        """The components of the vector ``leaf`` at a constant address, or ``""``."""
-        if leaf.shape.form not in ("vector", "opaque") or leaf.terms:
+        """The components of the vector ``leaf`` at an address that may be written several times, or ``""``."""
+        if leaf.shape.form not in ("vector", "opaque"):
+            return ""
+        if not all(_repeatable(term) for _factor, term in leaf.terms):
             return ""
         return "xyzw"[: lanes_of(leaf.shape) or 0]
 

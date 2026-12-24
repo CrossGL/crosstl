@@ -931,3 +931,108 @@ kernel void run(device float* values [[buffer(0)]]) {
 """
     ((product,),) = _results(tmp_path, target, source, ".metal", [[0x40000000]])
     assert product == 0x3FB504F3
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_pointer_to_a_member_moves_from_record_to_record(tmp_path, target):
+    """llama.cpp reads the scale of each block of a row through one pointer that it steps by the row's bytes."""
+    source = """#include <metal_stdlib>
+using namespace metal;
+typedef half scale_t;
+struct Block {
+    uchar low[2];
+    uchar bits[2];
+    union {
+        struct { scale_t d; scale_t m; };
+        half2 both;
+    };
+};
+kernel void run(device const char* rows [[buffer(0)]], device float* out [[buffer(1)]]) {
+    device const Block* blocks = (device const Block*)rows + 1;
+    device const half* scale = &blocks[0].d;
+    device const uchar* bits = blocks[0].bits + 1;
+    out[0] = scale[0] + float(bits[0]);
+    out[1] = blocks[0].m;
+    scale += 4;
+    bits += 8;
+    out[2] = scale[0] + float(bits[0]);
+    out[3] = scale[1];
+    out[4] = *(&blocks[0].m + 4);
+}
+"""
+    one, two, three, four = 0x3C00, 0x4000, 0x4200, 0x4400
+    words = [0, 0, 5 << 24, two << 16 | one, 9 << 24, four << 16 | three]
+    _, out = _results(tmp_path, target, source, ".metal", [words, [0] * 5])
+    assert out == [
+        struct.unpack("<I", struct.pack("<f", value))[0]
+        for value in (6.0, 2.0, 12.0, 4.0, 4.0)
+    ]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_private_array_of_small_elements_is_read_as_another_type(tmp_path, target):
+    """llama.cpp packs scales into four private shorts and reads them as eight bytes."""
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const uint* in [[buffer(0)]], device uint* out [[buffer(1)]],
+                device float* sums [[buffer(2)]]) {
+    ushort scales[4];
+    thread const uchar* bytes = (thread const uchar*)scales;
+    for (int k = 0; k < 4; ++k) {
+        scales[k] = in[k] & 0x3f3f;
+    }
+    out[0] = bytes[0] + 256 * bytes[1] + bytes[in[4]] * bytes[7];
+    uchar given[6] = {1, 2, 3, 4, 5, uchar(in[4])};
+    out[1] = *(thread const uint*)given;
+    given[5] += 1;
+    out[2] = ((thread const ushort*)given)[2];
+    float4 values = float4(1.0, 2.0, 3.0, 4.0);
+    thread float* lanes = (thread float*)&values;
+    lanes[in[4] - 1] = 10.0;
+    sums[0] = dot(values, float4(1.0));
+    uint4 pairs[2] = {uint4(1, 2, 3, 4), uint4(5, 6, 7, 8)};
+    thread uint* flat = (thread uint*)pairs;
+    flat[in[4] + 2] = 20;
+    out[3] = pairs[in[4] - 2].x + pairs[1].y;
+}
+"""
+    words = [0xFFC4, 0xFF05, 0xFF03, 0x0A07, 3]
+    _, out, sums = _results(tmp_path, target, source, ".metal", [words, [0] * 4, [0]])
+    packed = struct.pack("<4H", *(word & 0x3F3F for word in words[:4]))
+    assert out == [
+        packed[0] + 256 * packed[1] + packed[3] * packed[7],
+        0x04030201,
+        5 | 4 << 8,
+        5 + 20,
+    ]
+    assert struct.unpack("<f", struct.pack("<I", sums[0])) == (17.0,)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_pointer_to_a_component_reaches_the_next_ones(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Record { float4 color; float2 uv; };
+kernel void run(device Record* data [[buffer(0)]], device float* out [[buffer(1)]]) {
+    device float* green = &data[1].color.y;
+    *green = 2.0f;
+    out[0] = green[1] + green[2] * 10.0f;
+    thread float4 kept = data[1].color;
+    thread float* lane = &kept.x;
+    *lane += 1.0f;
+    lane[3] = 5.0f;
+    out[1] = kept.x + kept.y * 10.0f + kept.w * 100.0f;
+}
+"""
+
+    def words(*values):
+        return list(
+            struct.unpack(f"<{len(values)}I", struct.pack(f"<{len(values)}f", *values))
+        )
+
+    record = words(1.0, 0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0)
+    data, out = _results(
+        tmp_path, target, source, ".metal", [[0] * 8 + record, [0] * 2]
+    )
+    assert data[8:12] == words(1.0, 2.0, 3.0, 4.0)
+    assert out == words(43.0, 522.0)

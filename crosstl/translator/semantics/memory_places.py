@@ -306,6 +306,17 @@ def storage_buffer(declaration, type_field, entry_parameter=False):
     return None
 
 
+_SCALAR_NAMES = {
+    ("f", 16): "float16",
+    ("f", 32): "float",
+    ("f", 64): "double",
+    **{("i", bits): f"int{bits}" for bits in (8, 16, 64)},
+    **{("u", bits): f"uint{bits}" for bits in (8, 16, 64)},
+    ("i", 32): "int",
+    ("u", 32): "uint",
+}
+
+
 class TypeTable:
     """Types of members and elements of ``program``'s values."""
 
@@ -324,7 +335,14 @@ class TypeTable:
             )
 
     def member(self, value_type, name):
-        return self.structs.get(getattr(value_type, "name", None), {}).get(name)
+        members = self.structs.get(getattr(value_type, "name", None))
+        if members is not None:
+            return members.get(name)
+        vector = type_from_node(value_type)
+        if vector is None or vector.lanes == 1 or len(str(name)) != 1:
+            return None
+        scalar = _SCALAR_NAMES.get((vector.kind, vector.bits))
+        return A.PrimitiveType(scalar) if scalar else None
 
     @staticmethod
     def element(value_type):

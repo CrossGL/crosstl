@@ -457,7 +457,12 @@ class PointerLowering:
                 self._point_at_several(instance, name, [*_members(known), None])
             return self._null(known)
         place = self.pointer(instance, value)
-        members = self.several.get((id(instance.info.function), name))
+        info = instance.info
+        if place is not None and (
+            name in info.stepped or place.viewed and self.moves(info, name)
+        ):
+            place = self.movable(instance, place)
+        members = self.several.get((id(info.function), name))
         if members is None or place is None:
             return place
         return self._one_of(instance, place, members)
@@ -915,6 +920,23 @@ class PointerLowering:
             raise self._needs_view(instance, place)
         return self._view_from(place, pointee)
 
+    def movable(self, instance, place):
+        """``place`` as an element of the memory around it, so that a pointer to it can move.
+
+        ``&block->scale`` is a pointer to one member. A program that steps it from block to block needs its bytes.
+        """
+        if (
+            not place.path
+            or place.path[-1][0] in (INDEX, SWIZZLE)
+            or place.type is None
+            or self.target not in _VIEW_TARGETS
+            or place.space not in ("global", "entry", "local")
+        ):
+            return place
+        if not place.viewed:
+            raise self._needs_view(instance, place)
+        return self._view_from(place, place.type)
+
     def _view_from(self, place, pointee):
         """The pointer to ``pointee`` that starts at the viewed ``place``."""
         if place.path[-1][0] == INDEX and len(place.path) == 3:
@@ -999,7 +1021,7 @@ class PointerLowering:
             pointer, step, sign = right, node.left, "+"
         else:
             return None
-        return pointer.advanced(((sign, step),))
+        return self.movable(instance, pointer).advanced(((sign, step),))
 
     def _choice(self, instance, node):
         values = (node.true_expr, node.false_expr)
@@ -1592,7 +1614,7 @@ def _refuse_views(program, target):
         if isinstance(getattr(function, "body", None), A.BlockNode):
             for node in function_body_nodes(function):
                 if _is_view(node):
-                    _refuse_view(node, "SPIR-V", target)
+                    _refuse_view(node, _LANGUAGES.get(target, "GLSL"), target)
 
 
 def _refuse_reference(parameter, target):

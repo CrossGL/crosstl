@@ -295,6 +295,10 @@ class InstanceWriter(ViewWriter):
         """The statements that define a pointer's indices in place of ``node``, or ``None`` for another node."""
         if isinstance(node, A.VariableNode) and node.name in self.info.pointers:
             return self._declarations(node)
+        if isinstance(node, A.VariableNode):
+            words = self.declared_words(node)
+            if words is not None:
+                return words
         stored = self.stored(node)
         if stored is not None:
             return stored
@@ -470,6 +474,8 @@ class InstanceWriter(ViewWriter):
                 return None  # The generator writes these as elements itself.
         accessed = self.lowering.place(self.instance, node)
         if accessed is None:
+            # ``p[1]`` next to a component or member that ``p`` points at is found by its bytes.
+            self.lowering.movable(self.instance, place)
             raise _PointerFormError("an index into a pointer to one value")
         if accessed.space == NULL:
             return self._null_value(node, accessed)
