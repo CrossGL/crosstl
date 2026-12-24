@@ -38,6 +38,8 @@ from .spirv_texel_buffers import texel_buffer_type_info
 from .spirv_unavailable_inputs import unread_unavailable_builtin_input
 from .spirv_values import SpirvId
 
+_DISTANCES = frozenset({"gl_ClipDistance", "gl_CullDistance"})
+
 
 class SpirvEntryPointParameterMixin:
     """Entry point parameter members of ``VulkanSPIRVCodeGen``."""
@@ -1039,6 +1041,16 @@ class SpirvEntryPointParameterMixin:
             ],
             execution_model,
         )
+        # Parameters that are clip or cull distances share the stage's one array, as the members of a structure do.
+        self.entry_parameter_distances = entry_point_distance_layout(
+            self,
+            [
+                (value_type, param.name)
+                for param, _param_type, value_type in runtime_parameters
+                if value_type.type.base_type not in self.current_struct_members
+            ],
+            {param.name: {"node": param} for param, _t, _v in runtime_parameters},
+        )
         for param, _param_type, param_value_type in runtime_parameters:
             param_name = getattr(param, "name", None) or "param"
             if self.is_mesh_payload_entry_parameter(param, execution_model):
@@ -1280,6 +1292,14 @@ class SpirvEntryPointParameterMixin:
                 )
             return self.composite_construct(param_value_type, components)
 
+        distances = self.entry_parameter_distances
+        distance = distances.slot(getattr(param, "name", None))
+        if distance is not None:
+            array = entry_point_distance_variable(
+                self, distance.builtin, distances.size(distance.builtin), "Input"
+            )
+            return load_entry_point_distance(self, array, distance, param_value_type)
+
         variable = self.register_entry_point_interface_variable(
             execution_model,
             "Input",
@@ -1403,6 +1423,11 @@ class SpirvEntryPointParameterMixin:
         if builtin is not None:
             decorate_invariant_builtin_output(self, builtin, node, storage_class)
             return builtin
+        distances = self.array_type_info_from_type(type_id)
+        if storage_class == "Output" and distances and semantic in _DISTANCES:
+            return entry_point_distance_variable(
+                self, semantic, distances[1], storage_class
+            )
         unmapped = unmapped_builtin_reason(semantic, storage_class, execution_model)
         if unmapped is not None:
             self.refuse_lowering(unmapped)

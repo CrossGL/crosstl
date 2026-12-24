@@ -9,6 +9,7 @@ from typing import (
     Tuple,
 )
 
+from ..array_element_receivers import array_rank_at
 from ..receiver_visibility import visible_receiver_declaration
 from .support import (
     IDENTIFIER_RE,
@@ -301,7 +302,25 @@ class MetalCallRewriteMixin:
 
         receiver_end = ident_end
         cursor = ident_end
+        if (
+            receiver_declaration is not None
+            and required_access == "."
+            and not re.search(r"[*&]", receiver_declaration.raw_type_text)
+        ):
+            # An array of structs denotes a struct once every dimension is indexed.
+            rank = array_rank_at(code, receiver_declaration.declaration_end)
+            for _ in range(rank):
+                subscript_end = self._subscript_end(code, cursor)
+                if subscript_end is None:
+                    return None
+                receiver_end = cursor = subscript_end
         while True:
+            if required_access == "->":
+                # `p[i]` is the pointed-to object `*(p + i)` ([expr.sub]).
+                subscript_end = self._subscript_end(code, cursor)
+                if subscript_end is not None:
+                    receiver_end = cursor = subscript_end
+                    required_access = "."
             while cursor < len(code) and code[cursor].isspace():
                 cursor += 1
             if code.startswith("->", cursor):
@@ -310,6 +329,13 @@ class MetalCallRewriteMixin:
             elif cursor < len(code) and code[cursor] == ".":
                 access = "."
                 cursor += 1
+            elif (
+                receiver_end != ident_end
+                and code.startswith("(", cursor)
+                and current_struct_name in operator_call_structs
+            ):
+                # `ops[i](x)` and `state.op(x)` call the object's operator().
+                access = "."
             else:
                 return None
             if access != required_access:
@@ -317,7 +343,10 @@ class MetalCallRewriteMixin:
 
             while cursor < len(code) and code[cursor].isspace():
                 cursor += 1
-            member, consumed = self._read_identifier(code, cursor)
+            if code[cursor] == "(":
+                member, consumed = "operator()", 0
+            else:
+                member, consumed = self._read_identifier(code, cursor)
             if not member:
                 return None
             cursor += consumed
@@ -331,9 +360,16 @@ class MetalCallRewriteMixin:
                 cursor += consumed
 
             call_suffix = self._member_template_call_suffix(code, cursor)
+            holder = field_structs_by_name.get(current_struct_name)
+            if holder is not None and member in holder.data_member_types:
+                call_suffix = None
             if call_suffix is not None:
                 arg_open, explicit_template_arguments = call_suffix
-                receiver = code[ident_start:receiver_end].strip()
+                receiver = self._receiver_expression_text(
+                    code, ident_start, receiver_end
+                )
+                if receiver is None:
+                    return None
                 if access == "->":
                     receiver = f"{receiver}[0]"
                 owner_struct = structs_by_name.get(current_struct_name)
@@ -347,7 +383,11 @@ class MetalCallRewriteMixin:
                 if (
                     reference_methods
                     and explicit_template_arguments is None
-                    and re.fullmatch(r"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*", receiver)
+                    and re.fullmatch(
+                        r"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*|\s*\[[\w\s+*-]*\])*",
+                        receiver,
+                    )
+                    and not re.search(r"\+\+|--", receiver)
                     and access == "."
                 ):
                     method = self._select_direct_reference_method(
@@ -485,6 +525,45 @@ class MetalCallRewriteMixin:
             )
             current_struct_name = next_struct_name
             receiver_end = cursor
+
+    def _subscript_end(self, code: str, cursor: int) -> Optional[int]:
+        """End of the subscript that starts at ``cursor`` after optional white space."""
+        cursor = self._skip_cpp_trivia(code, cursor)
+        if cursor >= len(code) or code[cursor] != "[":
+            return None
+        closing = self._find_matching_delimiter(code, cursor, "[", "]")
+        return None if closing is None else closing + 1
+
+    def _receiver_expression_text(
+        self, code: str, start: int, end: int
+    ) -> Optional[str]:
+        """The receiver ``code[start:end]`` with the member calls inside its subscripts rewritten.
+
+        The receiver moves into the argument list and the call scan does not come back to it, so a subscript such as
+        ``slots[table.find(key)]`` is rewritten here. ``None`` when that is needed and no scan of ``code`` is active.
+        """
+        text = code[start:end].strip()
+        if "[" not in text or "(" not in text:
+            return text
+        rewriters = self._call_argument_rewriters
+        scanned = bool(rewriters) and rewriters[-1][0] is code
+        parts = []
+        cursor = start
+        while cursor < end:
+            if code[cursor] != "[":
+                parts.append(code[cursor])
+                cursor += 1
+                continue
+            closing = self._find_matching_delimiter(code, cursor, "[", "]")
+            if closing is None or closing >= end:
+                return None
+            subscript = code[cursor + 1 : closing]
+            rewritten = self._rewritten_call_arguments(code, cursor, closing)
+            if not scanned and re.search(r"(?:\.|->)\s*\w+\s*[(<]", subscript):
+                return None
+            parts.append(f"[{subscript if rewritten is None else rewritten}]")
+            cursor = closing + 1
+        return "".join(parts).strip()
 
     def _nested_member_receiver_info(
         self,

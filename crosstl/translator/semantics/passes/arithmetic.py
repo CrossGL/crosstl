@@ -8,8 +8,10 @@ from __future__ import annotations
 
 from ..annotate import Annotator
 from ..bit_functions import legalize_bit_functions
+from ..bool_storage import legalize_bool_storage
 from ..compound_conversions import write_compound_conversions
 from ..half import legalize_half_floats
+from ..half_matrix_rounding import round_half_matrices
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
 from ..narrow import legalize_narrow_integers
@@ -20,6 +22,7 @@ from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..warp import legalize_cuda_warp_intrinsics
+from ..webgl_bit_functions import lower_webgl_bit_functions
 
 __all__ = ["run"]
 
@@ -31,6 +34,7 @@ def run(program, report, entry_point=None) -> None:
     lower_wave_rotations(program, report.target)
     write_compound_conversions(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
+    round_half_matrices(program, report.target)
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
     wrap_narrow_arithmetic(program, report.source, report.target)
@@ -38,6 +42,8 @@ def run(program, report, entry_point=None) -> None:
     Annotator(program, report.source, report, report.declared_families).run()
     Lowerer(program, report.target, report).run()
     lower_binary64_math(program, report.target)
+    lower_webgl_bit_functions(program, report.target)
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
+    legalize_bool_storage(program, report.source, report.target)

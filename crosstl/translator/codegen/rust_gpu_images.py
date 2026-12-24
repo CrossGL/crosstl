@@ -988,13 +988,16 @@ _SCALAR_TYPES = frozenset({"float", "int", "uint", "f32", "i32", "u32"})
 
 def _narrowed_texel(generator, argument, value, shape):
     """The components of ``value`` that ``shape`` stores, or ``None`` when it has fewer: a CUDA or HIP surface write
-    passes no more than the surface element has."""
+    passes no more than the surface element has. A scalar is repeated, as HLSL and MSL do.
+    """
     count = shape.components
     type_name = generator.expression_result_type(argument)
     vector = generator.vector_type_info(type_name)
     lanes = vector["size"] if vector else 1 if type_name in _SCALAR_TYPES else 4
     if lanes == count:
         return value
+    if lanes == 1:
+        return f"{_GLAM_VECTORS[shape.scalar]}{count}::splat({value})"
     if lanes < count:
         return None
     return f"({value}).x" if count == 1 else f"({value}).{_LANES[:count]}()"
@@ -1129,7 +1132,7 @@ def _instruction_call(generator, name, arguments):
         sampler = _sampler_operand(generator, rest[0])
         rest = rest[1:]
     if name == "imageStore" and len(rest) == 2 and not shape.sampled:
-        return _inline_write(generator, reference, rest)
+        return _inline_write(generator, shape, reference, rest)
     parts = _instruction_operands(generator, name, shape, rest)
     if parts is None or (parts[1] and sampler is None):
         return _refuse(
@@ -1179,8 +1182,9 @@ def _instruction_call(generator, name, arguments):
     )
 
 
-def _inline_write(generator, reference, rest):
+def _inline_write(generator, shape, reference, rest):
     coordinate, texel = (generator.generate_expression(arg) for arg in rest)
+    texel = _narrowed_texel(generator, rest[1], texel, shape) or texel
     return (
         f"{{ let __coordinate = {coordinate}; let __texel = {texel}; unsafe {{ asm!("
         '"%image = OpLoad _ {image}", "%coordinate = OpLoad _ {coordinate}", "%texel = OpLoad _ {texel}", '

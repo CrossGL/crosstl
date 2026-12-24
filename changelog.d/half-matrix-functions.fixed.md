@@ -1,2 +1,1 @@
-Slang output writes half-precision matrices and their `outerProduct`, `matrixCompMult` and `inverse`, which it
-refused. SPIR-V, WGSL and GLSL output round the `outerProduct` and `matrixCompMult` of half operands.
+- Slang output writes half-precision matrices and `outerProduct`, `matrixCompMult`, `inverse` and scaled identities of them, and SPIR-V, WGSL and GLSL output round `outerProduct` and `matrixCompMult` of half operands.

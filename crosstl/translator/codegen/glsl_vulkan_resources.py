@@ -87,7 +87,7 @@ _SAMPLED_TYPES = {
 }
 _SAMPLER_TYPES = frozenset({"sampler", "SamplerState"})
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-_SINGLE_EXTENT = re.compile(r"^\[\s*\d+\s*\]$")
+_SINGLE_EXTENT = re.compile(r"^\[\s*\w+\s*\]$")
 _GUARD = "#ifdef VULKAN\n"
 
 

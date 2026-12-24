@@ -3,6 +3,7 @@
 import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
 from ..MetalAst import (
     EnumNode,
     FunctionCallNode,
@@ -148,6 +149,9 @@ class MetalIdentifierMixin:
         ):
             # E::A of a declared enum is CrossGL's own spelling.
             return f"{scoped[0]}::{self.sanitize_identifier(scoped[1])}"
+        runtime_enumerator = str(name).removeprefix("metal::")
+        if runtime_enumerator in METAL_RUNTIME_ENUMERATORS:
+            return runtime_enumerator
         narrow_constant = narrow_float_constant(name)
         if narrow_constant is not None and not self.unscoped_enumerator_is_shadowed(
             name

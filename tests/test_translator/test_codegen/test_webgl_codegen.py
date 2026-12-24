@@ -1149,7 +1149,7 @@ def test_webgl_codegen_rejects_storage_buffer_resources(buffer_type):
 
         fragment {{
             vec4 main() @ gl_FragColor {{
-                return vec4(1.0);
+                return vec4(float(values[0]));
             }}
         }}
     }}
@@ -1198,7 +1198,7 @@ def test_webgl_codegen_rejects_glsl_buffer_blocks():
 
         fragment {
             vec4 main() @ gl_FragColor {
-                return vec4(1.0);
+                return vec4(data.values[0]);
             }
         }
     }
@@ -1218,7 +1218,7 @@ def test_webgl_codegen_rejects_storage_image_resources():
 
         fragment {
             vec4 main() @ gl_FragColor {
-                return vec4(1.0);
+                return imageLoad(target, ivec2(0));
             }
         }
     }
@@ -1226,10 +1226,7 @@ def test_webgl_codegen_rejects_storage_image_resources():
 
     with pytest.raises(
         WebGLLoweringRefused,
-        match=(
-            "WebGL target does not support storage image resource "
-            r"'target' \(image2D\)"
-        ),
+        match=("WebGL target does not support storage image intrinsic 'imageLoad'"),
     ):
         WebGLCodeGen().generate(parse_shader(shader))
 
@@ -1256,7 +1253,7 @@ def test_webgl_codegen_rejects_sampled_resource_types_outside_glsl_es300(
 
         fragment {{
             vec4 main() @ gl_FragColor {{
-                return vec4(1.0);
+                return vec4(float(textureSize(colorTex, 0).x));
             }}
         }}
     }}
