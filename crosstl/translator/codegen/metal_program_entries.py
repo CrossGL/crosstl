@@ -8,6 +8,7 @@ from ..ast import (
     CooperativeMatrixOpNode,
     CooperativeMatrixType,
     FunctionCallNode,
+    FunctionNode,
     IdentifierNode,
     PointerType,
     PreprocessorNode,
@@ -15,7 +16,6 @@ from ..ast import (
     StructNode,
     VariableNode,
 )
-from ..explicit_specializations import functions_by_called_name
 from ..refusals import MetalRefusal
 from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..semantics.constant_buffers import lower_constant_buffer_resources
@@ -30,17 +30,11 @@ from ..validation import (
     collect_cbuffer_member_global_conflicts,
     collect_duplicate_cbuffer_names,
 )
-from .array_utils import (
-    format_c_style_array_declaration,
-    split_array_type_suffix,
-)
+from .array_utils import format_c_style_array_declaration, split_array_type_suffix
 from .barrier_peephole import merge_adjacent_metal_barriers
 from .call_graph import validate_recursion_free
-from .entry_selection import entry_type_references
-from .enum_utils import (
-    enum_struct_fields,
-    generic_enum_specialized_fields,
-)
+from .entry_selection import entry_function_names, entry_type_references
+from .enum_utils import enum_struct_fields, generic_enum_specialized_fields
 from .generic_pointer_spaces import (
     assign_generic_pointer_spaces,
     refuse_written_generic_pointers,
@@ -336,34 +330,16 @@ class MetalProgramEntryMixin:
         return names
 
     def entry_reachable_function_names(self, ast, entry_function):
-        functions = list(getattr(ast, "functions", []) or [])
-        for _stage_type, stage in getattr(ast, "stages", {}).items():
-            functions.extend(getattr(stage, "local_functions", []) or [])
-        functions_by_name = functions_by_called_name(functions)
+        return entry_function_names(
+            ast, [entry_function], self.function_call_name, self.entry_code_nodes
+        )
 
-        reachable_names = set()
-        pending = [entry_function]
-        visited = set()
-        while pending:
-            function = pending.pop()
-            if id(function) in visited:
-                continue
-            visited.add(id(function))
-            for node in self.metal_render_walks.body_nodes_of_type(
-                function, FunctionCallNode
-            ):
-                name = self.function_call_name(node)
-                if not name or name in reachable_names:
-                    continue
-                candidates = functions_by_name.get(name, ())
-                if not candidates:
-                    continue
-                reachable_names.add(name)
-                reachable_names.update(
-                    candidate.name for candidate in candidates if candidate.name
-                )
-                pending.extend(candidates)
-        return reachable_names
+    def entry_code_nodes(self, root):
+        if isinstance(root, FunctionNode):
+            return self.metal_render_walks.body_nodes_of_type(
+                root, (FunctionCallNode, IdentifierNode)
+            )
+        return self.entry_ast_nodes(root)
 
     def generate_stage(self, ast, shader_type):
         """Generate Metal source for a single requested shader stage."""
