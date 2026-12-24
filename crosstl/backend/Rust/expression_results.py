@@ -1191,7 +1191,7 @@ class RustExpressionResultMixin:
             )
             if expression_call is not None:
                 return args_code, expression_call
-            func_name = self.map_function(expression.name)
+            func_name = self.call_function_name(expression)
             return args_code, f"{func_name}({', '.join(args)})"
 
         name_code, func_name = self.generate_materialized_expression(

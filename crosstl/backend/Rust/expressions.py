@@ -343,7 +343,7 @@ class RustExpressionMixin:
                 return method_call
 
             if isinstance(expr.name, str) and expr.name.endswith("!"):
-                func_name = self.map_function(expr.name)
+                func_name = self.call_function_name(expr)
                 special_macro = self.generate_reparseable_macro_call(func_name, expr)
                 if special_macro is not None:
                     return special_macro
@@ -397,7 +397,7 @@ class RustExpressionMixin:
                 )
                 if unresolved_associated_call is not None:
                     return unresolved_associated_call
-                func_name = self.map_function(expr.name)
+                func_name = self.call_function_name(expr)
                 self.refuse_workgroup_helper_arguments(func_name, expr.args)
                 args = ", ".join(arg_values)
             else:

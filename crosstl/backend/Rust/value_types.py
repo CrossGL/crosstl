@@ -13,6 +13,7 @@ from .RustAst import (
     BreakNode,
     CastNode,
     ContinueNode,
+    DereferenceNode,
     ForNode,
     FunctionCallNode,
     FunctionNode,
@@ -23,6 +24,7 @@ from .RustAst import (
     MatchesMacroNode,
     MatchNode,
     MemberAccessNode,
+    ReferenceNode,
     ReturnNode,
     StructInitializationNode,
     StructNode,
@@ -337,6 +339,9 @@ class RustValueTypeMixin:
             return self.infer_binary_expression_value_type(expression)
         if isinstance(expression, UnaryOpNode):
             return self.infer_value_type(expression.operand)
+        if isinstance(expression, (ReferenceNode, DereferenceNode)):
+            # A reference is imported as the value it refers to.
+            return self.infer_value_type(expression.expression)
         if isinstance(expression, CastNode):
             target_type = getattr(expression, "target_type", None)
             return target_type if isinstance(target_type, str) else None
@@ -900,9 +905,21 @@ class RustValueTypeMixin:
         if not generic_names:
             return return_type
 
+        substitutions = self.generic_call_substitutions(
+            signature, args, explicit_type_args
+        )
+        if substitutions:
+            return self.apply_type_substitutions(return_type, substitutions)
+        return return_type
+
+    def generic_call_substitutions(self, signature, args, explicit_type_args=None):
+        """The type or constant that each generic parameter of ``signature`` has in a call with ``args``."""
+        generic_names = signature.get("generic_names") or []
+        # A call may leave out the lifetimes, which come first.
+        named = [name for name in generic_names if not str(name).startswith("'")]
         substitutions = {}
         conflicts = set()
-        for generic_name, type_arg in zip(generic_names, explicit_type_args or []):
+        for generic_name, type_arg in zip(named, explicit_type_args or []):
             self.bind_generic_type_substitution(
                 generic_name,
                 type_arg,
@@ -924,13 +941,9 @@ class RustValueTypeMixin:
 
         for generic_name in conflicts:
             substitutions.pop(generic_name, None)
-        if substitutions:
-            return self.apply_type_substitutions(return_type, substitutions)
-        return return_type
+        return substitutions
 
     def infer_call_argument_type(self, arg):
-        if isinstance(arg, str):
-            return self.lookup_value_type(arg)
         inferred_type = self.infer_value_type(arg)
         if inferred_type is not None:
             return inferred_type
@@ -968,6 +981,14 @@ class RustValueTypeMixin:
                 substitutions,
                 conflicts,
             )
+            for size, actual_size in zip(
+                re.findall(r"\[([^\]]*)\]", pattern_array[1]),
+                re.findall(r"\[([^\]]*)\]", actual_array[1]),
+            ):
+                if size.strip() in generic_names and actual_size.strip():
+                    self.bind_generic_type_substitution(
+                        size.strip(), actual_size.strip(), substitutions, conflicts
+                    )
             return
 
         for pattern_candidate in self.generic_type_match_candidates(pattern_type):

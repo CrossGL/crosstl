@@ -1002,7 +1002,8 @@ class RustTypeMappingMixin:
         return result
 
     def generic_parameter_name(self, generic):
-        return generic.split(":", 1)[0].strip()
+        name = generic.split(":", 1)[0].strip()
+        return name[len("const ") :].strip() if name.startswith("const ") else name
 
     def replace_type_identifier(self, text, name, replacement):
         result = []

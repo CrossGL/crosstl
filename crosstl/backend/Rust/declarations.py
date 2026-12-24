@@ -175,7 +175,10 @@ class RustDeclarationMixin:
             )
             helper_code = "".join(self.current_closure_helpers)
             code += helper_code
-            code += f"{indent_str}{return_type} {func_name}({params_str}) {{\n"
+            generics = self.generic_parameter_list(func.generics)
+            code += (
+                f"{indent_str}{generics}{return_type} {func_name}({params_str}) {{\n"
+            )
             code += pattern_binding_code
             code += body_code
             code += f"{indent_str}}}\n\n"

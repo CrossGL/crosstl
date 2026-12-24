@@ -457,7 +457,10 @@ class RustTryOperatorMixin:
             )
             if unresolved_associated_call is not None:
                 return args_code, unresolved_associated_call
-            return args_code, f"{self.map_function(expression.name)}({', '.join(args)})"
+            return (
+                args_code,
+                f"{self.call_function_name(expression)}({', '.join(args)})",
+            )
 
         name_code, name = self.generate_try_expression(
             expression.name,

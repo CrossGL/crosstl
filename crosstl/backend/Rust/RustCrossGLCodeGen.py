@@ -15,6 +15,7 @@ from .exact_methods import RustExactMethodMixin
 from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
+from .generic_instances import RustGenericInstanceMixin, generic_parameter_names
 from .glam_api import RustGlamApiMixin
 from .image_texels import RustImageTexelMixin
 from .import_tables import (
@@ -62,6 +63,7 @@ class RustToCrossGLConverter(
     RustCallMixin,
     RustControlFlowMixin,
     RustMatchMixin,
+    RustGenericInstanceMixin,
     RustLoopControlMixin,
     RustSpirvArchCallMixin,
     RustExpressionMixin,
@@ -440,6 +442,7 @@ class RustToCrossGLConverter(
         self.local_callable_scopes = []
         self.entry_program_constants = {}
         self.reset_entry_resource_declarations()
+        self.start_generic_instances()
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -505,9 +508,12 @@ class RustToCrossGLConverter(
                 code += f"    // Associated constants for {impl_block.struct_name}\n"
                 code += consts_code
 
+        generic_functions = []
         for func in ast.functions:
             shader_type = self.get_shader_type_from_attributes(func.attributes)
-            if shader_type:
+            if generic_parameter_names(func.generics) and not shader_type:
+                generic_functions.append(func)
+            elif shader_type:
                 code += f"    // {shader_type.title()} Shader\n"
                 code += self.generate_shader_stage_function(func, shader_type)
             else:
@@ -526,6 +532,13 @@ class RustToCrossGLConverter(
                     func, indent=1, struct_name=impl_block.struct_name
                 )
 
+        code += self.generate_generic_functions(
+            generic_functions,
+            has_entry_points=any(
+                self.get_shader_type_from_attributes(func.attributes)
+                for func in ast.functions
+            ),
+        )
         code += self.generate_option_unwrap_or_helpers(indent=1)
         code += "}\n"
         return code

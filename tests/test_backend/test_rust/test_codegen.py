@@ -6883,14 +6883,14 @@ def test_gpu_resource_method_calls_convert_on_generic_function_returned_receiver
 
     result = parse_and_generate(code)
 
-    assert "T pick(T value)" in result
-    assert "T choose(T left, T right)" in result
-    assert "T unwrap_holder(Holder<T> holder)" in result
-    assert "let local_tex = pick(tex);" in result
-    assert "let explicit_tex = pick(tex);" in result
-    assert "let local_shadow = pick(shadow);" in result
-    assert "let local_values = choose(values, values);" in result
-    assert "let holder_tex = unwrap_holder(holder);" in result
+    assert "ColorTexture pick_ColorTexture(ColorTexture value)" in result
+    assert "RWStructuredBuffer<int> choose_RWStructuredBuffer_int(" in result
+    assert "sampler2D unwrap_holder_sampler2D(" in result
+    assert "let local_tex = pick_ColorTexture(tex);" in result
+    assert "let explicit_tex = pick_ColorTexture(tex);" in result
+    assert "let local_shadow = pick_sampler2DShadow(shadow);" in result
+    assert "let local_values = choose_RWStructuredBuffer_int(values, values);" in result
+    assert "let holder_tex = unwrap_holder_sampler2D(holder);" in result
     assert "base = texture(local_tex, sampler_state, uv);" in result
     assert "explicit_base = texture(explicit_tex, sampler_state, uv);" in result
     assert "lit = textureCompare(local_shadow, uv, 0.5);" in result
