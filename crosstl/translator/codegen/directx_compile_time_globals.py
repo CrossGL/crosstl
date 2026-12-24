@@ -71,12 +71,12 @@ from .glsl_block_layout import (
 from .hlsl_buffer_layout import (
     HlslLayoutError,
     cbuffer_placement,
+    with_byte_booleans,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
     hlsl_cbuffer_register_plan,
     hlsl_members_hold_struct_placements,
-    with_byte_booleans,
 )
 from .hlsl_host_workgroup_size import hlsl_host_numthreads
 from .hlsl_push_constants import (

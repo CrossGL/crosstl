@@ -20,7 +20,7 @@ the copy is never shared between threads.
 """
 
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import List
 
 from ..ast import ArrayType, FunctionNode, NamedType
@@ -93,27 +93,6 @@ def _without_placements(layout_type):
         struct_name=layout_type.struct_name,
         members=tuple(
             (name, _without_placements(member)) for name, member in layout_type.members
-        ),
-    )
-
-
-def with_byte_booleans(layout_type):
-    """``layout_type`` with MSL's one-byte booleans, or ``None`` when it holds no boolean."""
-    if layout_type.scalar == "bool":
-        return replace(layout_type, scalar=BYTE_BOOL)
-    if layout_type.kind == "array":
-        element = with_byte_booleans(layout_type.element)
-        return None if element is None else replace(layout_type, element=element)
-    changed = [
-        (name, with_byte_booleans(member)) for name, member in layout_type.members
-    ]
-    if not any(member for _name, member in changed):
-        return None
-    return replace(
-        layout_type,
-        members=tuple(
-            (name, new or old)
-            for (name, new), (_name, old) in zip(changed, layout_type.members)
         ),
     )
 
@@ -485,5 +464,4 @@ __all__ = [
     "hlsl_members_hold_struct_placements",
     "hlsl_value_from_words",
     "hlsl_value_from_word_pair",
-    "with_byte_booleans",
 ]
