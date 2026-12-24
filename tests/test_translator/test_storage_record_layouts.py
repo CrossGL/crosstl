@@ -555,3 +555,157 @@ def test_native_preparation_revalidates_mixed_records(target, fault):
         assert prepared.byte_length == 24
         if target == "directx":
             assert prepared.stride == 24
+
+
+INNER = [("int64_t", "offset"), ("int", "value")]
+NESTED = [
+    ("int", "before"),
+    ("Inner", "one", None, INNER),
+    ("int", "middle"),
+    ("Inner", "many", 2, INNER),
+    ("int", "after"),
+]
+NESTED_DECLARATION = (
+    "struct Inner { int64_t offset; int value; };\n"
+    "struct Metadata { int before; Inner one; int middle; Inner many[2]; int after; };"
+)
+
+
+def _reflect_source(root, target, declarations):
+    """Reflect a buffer of ``Metadata`` whose struct declarations are ``declarations``."""
+    path = (
+        root
+        / {
+            "metal": "nested.metal",
+            "directx": "nested.hlsl",
+            "opengl": "nested.comp",
+        }[target]
+    )
+    path.write_text(
+        {
+            "metal": (
+                "#include <metal_stdlib>\nusing namespace metal;\n"
+                f"{declarations}\n"
+                "kernel void run(const device Metadata* params [[buffer(0)]]) {}"
+            ),
+            "directx": (
+                f"{declarations}\nStructuredBuffer<Metadata> params : register(t0);\n"
+                "[numthreads(1,1,1)] void CSMain() {}"
+            ),
+            "opengl": (
+                "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : require\n"
+                f"{declarations}\n"
+                "layout(std430,binding=0) readonly buffer Params { Metadata params[]; };\n"
+                "layout(local_size_x=1) in;\nvoid main() {}"
+            ),
+        }[target]
+    )
+    return reflect_target_host_interface(path, target=target, stage="compute")[
+        "resources"
+    ][0]
+
+
+@pytest.mark.parametrize("target", STORAGE)
+def test_nested_record_reflection(tmp_path, target):
+    layout = _reflect_source(tmp_path, target, NESTED_DECLARATION)["scalarLayout"]
+
+    expected = _layout(target, NESTED)
+    if target == "opengl":
+        expected["memberName"] = "params"
+    assert layout == expected
+    # The offsets DXC and glslang give the same declarations.
+    members = {member["name"]: member for member in layout["structMembers"]}
+    assert [m["offsetBytes"] for m in members.values()] == [0, 8, 24, 32, 64]
+    assert members["many"]["arrayStrideBytes"] == 16
+    assert [m["offsetBytes"] for m in members["one"]["structMembers"]] == [0, 8]
+    assert layout["elementStrideBytes"] == 72
+    assert validate_storage_record_layout(layout) == 72
+
+
+@pytest.mark.parametrize("target", STORAGE)
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "struct Inner { float3x3 value; };",
+        "struct Inner { int value[]; };",
+        "struct Inner { int value[2][2]; };",
+        "struct Inner { short value; };",
+        "",
+    ],
+)
+def test_records_that_nest_an_unproven_record_stay_unavailable(tmp_path, target, inner):
+    declarations = f"{inner}\nstruct Metadata {{ int before; Inner one; }};"
+
+    assert "scalarLayout" not in _reflect_source(tmp_path, target, declarations)
+
+
+def test_records_that_expand_to_too_many_fields_stay_unavailable(tmp_path):
+    chain = ["struct L0 { int a; int b; };"]
+    chain += [f"struct L{i} {{ L{i - 1} a; L{i - 1} b; }};" for i in range(1, 60)]
+    chain.append("struct Metadata { L59 all; };")
+
+    assert "scalarLayout" not in _reflect_source(tmp_path, "opengl", "\n".join(chain))
+
+
+def _nested_record():
+    return {
+        "before": 1,
+        "one": {"offset": -2, "value": 3},
+        "middle": 4,
+        "many": [{"offset": 5, "value": 6}, {"offset": 7, "value": 8}],
+        "after": 9,
+    }
+
+
+@pytest.mark.parametrize("target", STORAGE)
+def test_nested_record_packing(target):
+    words = pack_storage_records(_layout(target, NESTED), [_nested_record()])
+
+    assert struct.pack("<18I", *words) == struct.pack(
+        "<i4xqi4xi4xqi4xqi4xi4x", 1, -2, 3, 4, 5, 6, 7, 8, 9
+    )
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("one", {"offset": 1}),
+        ("one", {"offset": 1, "value": 2, "extra": 3}),
+        ("one", {"offset": 1, "value": 2.5}),
+        ("one", 3),
+        ("many", [{"offset": 1, "value": 2}]),
+        ("many", {"offset": 1, "value": 2}),
+    ],
+)
+def test_nested_record_packing_rejects_invalid_values(field, value):
+    record = {**_nested_record(), field: value}
+
+    with pytest.raises(ValueError, match="Storage field"):
+        pack_storage_records(_layout(fields=NESTED), [record])
+
+
+@pytest.mark.parametrize(
+    "member, key, value",
+    [
+        ("one", "offsetBytes", 4),
+        ("one", "sizeBytes", 12),
+        ("one", "structMembers", []),
+        ("one", "structMembers", "offset"),
+        ("many", "arrayStrideBytes", 12),
+        ("many", "elementType", "int32"),
+    ],
+)
+def test_record_validator_rejects_forged_nested_fields(member, key, value):
+    layout = _layout(fields=NESTED)
+    next(m for m in layout["structMembers"] if m["name"] == member)[key] = value
+
+    with pytest.raises(ValueError):
+        validate_storage_record_layout(layout)
+
+
+def test_record_validator_rejects_forged_offsets_inside_a_nested_record():
+    layout = _layout(fields=NESTED)
+    layout["structMembers"][1]["structMembers"][1]["offsetBytes"] = 12
+
+    with pytest.raises(ValueError, match="target scalar packing"):
+        validate_storage_record_layout(layout)

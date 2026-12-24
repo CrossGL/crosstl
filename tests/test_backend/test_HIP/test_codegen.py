@@ -17128,7 +17128,7 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert "(value * scale);" in result
-        assert "var x: auto = h[0];" in result
+        assert "var x: auto& = h[0];" in result
         assert "var p: ptr<auto> = data;" in result
         assert "var cp: ptr<auto> = data;" in result
         assert "var q: ptr<auto> = data;" in result
@@ -17240,9 +17240,9 @@ class TestHipCodeGen:
         result = codegen.generate(ast)
 
         assert "void consume(f32 value, f32 other)" in result
-        assert "var ref: auto = value;" in result
-        assert "var cref: auto = other;" in result
-        assert "var local: f32 = value;" in result
+        assert "var ref: auto& = value;" in result
+        assert "var cref: auto& = other;" in result
+        assert "var local: f32& = value;" in result
         assert "var ok: bool = (true && false);" in result
         assert "for x in h {" in result
         assert "&&" not in result.replace("(true && false)", "")
@@ -19414,7 +19414,7 @@ class TestHipCodeGen:
         assert "state.inner.value" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
 
-    def test_native_valid_union_reference_alias_fails_closed(self, tmp_path):
+    def test_native_valid_union_reference_alias_names_the_union(self, tmp_path):
         source_path = tmp_path / "union-reference-alias.hip"
         source_path.write_text(
             "union Bits { int value; unsigned bits; }; "
@@ -19422,13 +19422,13 @@ class TestHipCodeGen:
             "alias.value=1; output[0]=int(value.bits); }",
             encoding="utf-8",
         )
-        with pytest.raises(HipRecordSemanticError, match="non-const record reference"):
-            translate(
-                str(source_path),
-                backend="directx",
-                source_backend="hip",
-                format_output=False,
-            )
+        hlsl = translate(
+            str(source_path),
+            backend="directx",
+            source_backend="hip",
+            format_output=False,
+        )
+        assert "alias" not in hlsl
 
     @pytest.mark.parametrize(
         ("name", "source"),
@@ -19524,7 +19524,7 @@ class TestHipCodeGen:
                     "State state{input[0]}; State& alias=state; "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "function-reference-mutation",
@@ -19793,7 +19793,7 @@ class TestHipCodeGen:
                     "State state{input[0]}; Ref alias=state; "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "using-reference-parameter",
@@ -19823,7 +19823,7 @@ class TestHipCodeGen:
                     "State state{input[0]}; Ref alias=state; "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "using-kernel-record-reference",
@@ -19841,7 +19841,7 @@ class TestHipCodeGen:
                     "Ref alias=static_cast<State&&>(state); "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "recursive-using-record-reference",
@@ -19852,7 +19852,7 @@ class TestHipCodeGen:
                     "State state{input[0]}; Alias alias=state; "
                     "alias.value+=input[1]; output[0]=state.value;",
                 ),
-                "non-const record reference",
+                None,
             ),
             (
                 "external-char-record",
