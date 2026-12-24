@@ -13,7 +13,10 @@ from ..namespaced_functions import (
     declared_in_several_namespaces,
 )
 from ..portable_builtins import renamed_metal_function
-from ..using_declared_library_names import using_declared_library_names
+from ..using_declared_library_names import (
+    source_library_names,
+    using_declared_library_names,
+)
 from .support import (
     _PLAIN_TYPE_NAME,
     MetalAliasTemplateResolutionError,
@@ -597,6 +600,11 @@ class MetalSourceOverloadMixin:
         builtin_names = qualified_math_calls | {"asfloat", "asint", "asuint"}
         self.metal_using_declared_library_names = using_declared_library_names(
             ast, self.metal_library_function_names()
+        ) | source_library_names(
+            ast,
+            # `map_metal_wave_function_name` tells the SIMD-group functions apart.
+            self.metal_library_function_names() - set(self.metal_wave_intrinsics),
+            self.user_function_overloads_by_name,
         )
         builtin_names |= self.metal_using_declared_library_names
         used_names = set(self.wide_vector_reserved_names)

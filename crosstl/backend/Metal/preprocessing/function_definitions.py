@@ -940,6 +940,14 @@ class MetalFunctionDefinitionMixin:
                 match.start(),
                 body_end,
             )
+            result_type = " ".join(header[: name_match.start(1)].split())
+            if not arguments and specializations.get(key, {}).get("result") not in (
+                None,
+                result_type,
+            ):
+                # ``template <> float2 from_bool(bool)`` beside ``template <> float from_bool(bool)``: the results
+                # tell the omitted arguments apart ([temp.deduct.decl]).
+                key = (*key[:2], (*parameter_types, result_type))
             if key in specializations:
                 requested_signature = self._template_specialization_signature(
                     function_name,
@@ -965,6 +973,7 @@ class MetalFunctionDefinitionMixin:
                 "templateArgumentsExplicit": bool(arguments),
                 "parameterTypes": parameter_types,
                 "header": header,
+                "result": result_type,
                 "span": (match.start(), body_end),
                 "sourceLocation": source_location,
                 "source": source,
@@ -1030,7 +1039,12 @@ class MetalFunctionDefinitionMixin:
                 before_params[angle_start + 1 : angle_end]
             )
             keys.add(self._template_specialization_key(function_name, args))
-        return keys
+        # The materializer gives a call of these the specialization's body (namespaced_specialization_bodies.py).
+        return keys - {
+            (specialization["name"], specialization["arguments"])
+            for specializations in self._namespaced_specializations.values()
+            for specialization in specializations
+        }
 
     def _containing_span(
         self, position: int, spans: List[Tuple[int, int]]
