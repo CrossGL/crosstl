@@ -23,6 +23,7 @@ from ..ast import (
 )
 from ..refusals import HipRefusal
 from ..semantics.declared_types import declared_type_names
+from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -258,6 +259,7 @@ class HipCodeGen(
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
@@ -330,6 +332,8 @@ class HipCodeGen(
         node = rename_reserved_program_names(node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(node)
+        # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
+        type_double_literals(node)
         # HIP has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
         node = materialize_structured_buffer_counters(node, _refuse_buffer_counter)
         self.code_lines = []
@@ -354,6 +358,7 @@ class HipCodeGen(
         )
         self.value_array_struct_names = collect_struct_names(node)
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
         self.folded_constants = {}
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).

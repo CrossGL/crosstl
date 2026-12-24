@@ -15,9 +15,9 @@ reads zero outside the buffer, but Metal leaves such a fetch undefined, and so d
 access. The float input is negative half the time, so the probe masks the index into the first 8 texels, and every
 runtime that binds the probe's texture binds at least 8.
 
-Metal has no level of detail for a 1D texture, and WGSL samples no 1D texture, so those probes read it without one
-and with ``textureLoad``. WGSL has no buffer textures or 1D array textures, OpenCL C no cube images, GLSL ES 3.00
-none of 1D, 1D-array, cube-array or buffer textures, and Mojo's kernels take no textures.
+Metal has no level of detail for a 1D texture, so its probe reads one without it. WGSL has no buffer textures or
+1D array textures, OpenCL C no cube images, GLSL ES 3.00 none of 1D, 1D-array, cube-array or buffer textures, and
+Mojo's kernels take no textures.
 """
 
 from __future__ import annotations
@@ -124,16 +124,13 @@ METAL = {
 _WGSL_SAMPLER = "\n@group(0) @binding(5) var smp: sampler;"
 # Each WGSL probe's texture type and the arguments of its textureSampleLevel call after the sampler.
 _WGSL_SHAPES = {
+    "texture-1d": ("texture_1d", "fin[i], 0.0"),
     "texture-3d": ("texture_3d", "vec3<f32>(fin[i], 0.5, 0.5), 0.0"),
     "texture-cube": ("texture_cube", "vec3<f32>(fin[i], 0.5, 1.0), 0.0"),
     "texture-2d-array": ("texture_2d_array", "vec2<f32>(fin[i], 0.5), 1, 0.0"),
     "texture-cube-array": ("texture_cube_array", "vec3<f32>(fin[i], 0.5, 1.0), 1, 0.0"),
 }
 WGSL = {
-    "texture-1d": Template(
-        "outp[i] = textureLoad(tex, i32(fin[i]), 0).x;",
-        "@group(0) @binding(4) var tex: texture_1d<f32>;",
-    ),
     "texture-1d-array": ABSENT,
     **{
         name: Template(

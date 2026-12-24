@@ -1,5 +1,7 @@
 """Statements in the CrossGL parser: blocks, local declarations, control flow, match arms and patterns, returns and switch statements."""
 
+import copy
+
 from ..ast import (
     BlockNode,
     BreakNode,
@@ -11,6 +13,7 @@ from ..ast import (
     ExpressionStatementNode,
     ForInNode,
     ForNode,
+    FunctionCallNode,
     IdentifierPatternNode,
     IfNode,
     LiteralPatternNode,
@@ -18,6 +21,7 @@ from ..ast import (
     MatchArmNode,
     MatchNode,
     NamedType,
+    PrimitiveType,
     ReturnNode,
     StructNode,
     StructPatternNode,
@@ -30,6 +34,10 @@ from ..refusals import CrossGLSyntaxError
 from ..static_assertion_syntax import (
     parse_static_assertion,
     starts_static_assertion,
+)
+
+_NUMBER_TOKENS = frozenset(
+    {"NUMBER", "FLOAT_NUMBER", "HEX_NUMBER", "BIN_NUMBER", "OCT_NUMBER"}
 )
 
 
@@ -446,7 +454,13 @@ class ParserStatementMixin:
     def parse_while_statement(self):
         """Parse a while loop statement."""
         self.eat("WHILE")
-        condition = self.parse_expression()
+        previous_suppression = getattr(self, "suppress_braced_constructor", False)
+        # In ``while running { ... }`` the brace opens the body.
+        self.suppress_braced_constructor = self.current_token[0] != "LPAREN"
+        try:
+            condition = self.parse_expression()
+        finally:
+            self.suppress_braced_constructor = previous_suppression
         body = self.parse_substatement()
 
         return WhileNode(condition=condition, body=body)
@@ -482,16 +496,22 @@ class ParserStatementMixin:
         arms = []
 
         while self.current_token[0] != "RBRACE":
-            arm = self.parse_match_arm()
-            arms.append(arm)
+            arms.extend(self.parse_match_arm())
 
         self.eat("RBRACE")
 
         return MatchNode(expression=expression, arms=arms)
 
     def parse_match_arm(self):
-        """Parse a single match arm."""
-        pattern = self.parse_pattern()
+        """Parse a match arm: a list of one arm per alternative of its pattern.
+
+        ``1 | 2 => body`` is the arms ``1 => body`` and ``2 => body``: a value takes the first arm it matches, so
+        the body runs once.
+        """
+        patterns = [self.parse_pattern()]
+        while self.current_token[0] == "BITWISE_OR":
+            self.eat("BITWISE_OR")
+            patterns.append(self.parse_pattern())
 
         guard = None
         if self.current_token[0] == "IF":
@@ -504,7 +524,11 @@ class ParserStatementMixin:
         if self.current_token[0] == "COMMA":
             self.eat("COMMA")
 
-        return MatchArmNode(pattern=pattern, guard=guard, body=body)
+        arms = [MatchArmNode(pattern=patterns[0], guard=guard, body=body)]
+        for pattern in patterns[1:]:
+            guard, body = copy.deepcopy((guard, body))
+            arms.append(MatchArmNode(pattern=pattern, guard=guard, body=body))
+        return arms
 
     def parse_match_arm_body(self):
         """Parse a match arm body, including expression arms without semicolons."""
@@ -542,9 +566,11 @@ class ParserStatementMixin:
             self.eat("RANGE")
             return IdentifierPatternNode("..")
 
-        if self.is_pattern_literal_token(self.current_token[0]):
-            literal = self.parse_literal()
-            return LiteralPatternNode(literal)
+        negative = self.current_token[0] == "MINUS"
+        if negative:
+            self.eat("MINUS")
+        if negative or self.is_pattern_literal_token(self.current_token[0]):
+            return LiteralPatternNode(self.parse_pattern_literal(negative))
 
         if self.is_pattern_path_token(self.current_token[0]):
             path = self.parse_pattern_path()
@@ -556,6 +582,20 @@ class ParserStatementMixin:
 
         literal = self.parse_literal()
         return LiteralPatternNode(literal)
+
+    def parse_pattern_literal(self, negative):
+        """Parse the literal of a pattern, after its minus sign if it is ``negative``."""
+        if negative and self.current_token[0] not in _NUMBER_TOKENS:
+            self.reject_unexpected_token("a match pattern after '-'")
+        literal = self.parse_literal()
+        if isinstance(literal, FunctionCallNode):
+            # ``1.0h``: the matched value's type is the pattern's.
+            literal = literal.arguments[0]
+        if negative:
+            literal.value = -literal.value
+            if literal.value == -(2**31):
+                literal.literal_type = PrimitiveType("int")
+        return literal
 
     def is_pattern_literal_token(self, token_type):
         return token_type in [
