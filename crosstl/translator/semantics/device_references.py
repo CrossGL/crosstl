@@ -1,20 +1,20 @@
-"""Device-memory references to structures, bound as entry-point buffers.
+"""Device-memory references bound as entry-point buffers.
 
 MSL binds a buffer to an entry-point argument declared as a reference, ``device T& p [[buffer(n)]]`` or ``const
 device T& p [[buffer(n)]]``. The argument is the single ``T`` at the start of the buffer, which the shader reads and,
 without ``const``, writes (MSL 4.1 section 4.1, "device Address Space", and section 5.2.1). The CrossGL importer
-keeps the reference. The generators lower a reference to a scalar or vector into element 0 of a buffer, but they took
-a reference to a structure for a stage input. HLSL declared ``const Params p`` with ``TEXCOORD`` semantics and
-``inout Params q``, GLSL declared the members as vertex inputs, and SPIR-V declared them as ``Input`` variables. The
-shader then read vertex attributes, or nothing, instead of the buffer.
+keeps the reference. The generators took a reference to a structure for a stage input: HLSL declared ``const Params
+p`` with ``TEXCOORD`` semantics and ``inout Params q``, GLSL declared the members as vertex inputs, and SPIR-V
+declared them as ``Input`` variables. They read a reference to a scalar, a vector, a matrix or an atomic from a buffer
+of their own, or refused it, each in its own way.
 
-:func:`lower_device_struct_references` rewrites each such parameter of a stage entry into the structured buffer that a
+:func:`lower_device_references` rewrites each such parameter of a stage entry into the structured buffer that a
 pointer argument ``device T* p`` imports as (``RWStructuredBuffer<T>``, or ``StructuredBuffer<T>`` for a ``const``
 reference), and every use of it in the entry into the buffer's element 0. Every generator lowers element accesses
-of structured buffers, writes included. Metal output keeps the reference. Only structures of plain data qualify: a
-structure with resource members (``texture2d``, ``sampler``, pointers) or ``[[id(n)]]`` members is an argument buffer
-(MSL 4.1 section 2.13), which the generators flatten or refuse themselves. An entry that also declares a local of the
-parameter's name is refused with :class:`DeviceReferenceUnsupportedError`, because a use could then name either.
+of structured buffers, writes included. Metal output keeps the reference. Only values and structures of plain data
+qualify: a structure with resource members (``texture2d``, ``sampler``, pointers) or ``[[id(n)]]`` members is an
+argument buffer (MSL 4.1 section 2.13), which the generators flatten or refuse themselves. A reference to an array
+stays too. A local that hides the argument in part of the entry gets another name first.
 """
 
 from __future__ import annotations
@@ -22,28 +22,15 @@ from __future__ import annotations
 import re
 
 from .. import ast as A
-from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .declaration_scopes import ScopedRenamer
 from .hub_types import type_from_node
 from .rewrite import child_slots, get_child, set_child
 from .storage_blocks import _walk
 
-__all__ = ["DeviceReferenceUnsupportedError", "lower_device_struct_references"]
+__all__ = ["lower_device_references"]
 
 _KEEPING = frozenset({"metal", "cgl", "crossgl", ""})
 _BUFFER_ATTRIBUTES = frozenset({"buffer", "binding"})
-
-
-class DeviceReferenceUnsupportedError(TranslationDiagnostic):
-    """A device reference argument that the pass cannot rewrite into a buffer element unambiguously."""
-
-    def __init__(self, target, name, *, source_location=None):
-        self.source_location = source_location
-        super().__init__(
-            f"the device reference argument '{name}' is also the name of a local in its entry point, so its uses "
-            "cannot be rewritten into the buffer's element",
-            target=target,
-            code=f"{CODE_PREFIX}{target}-device-reference-unsupported",
-        )
 
 
 def _structs(program):
@@ -94,16 +81,14 @@ def _stages(program):
     return list(stages.values()) if hasattr(stages, "values") else list(stages)
 
 
-def _device_struct_reference(parameter, structs):
+def _device_reference(parameter, structs):
     declared = getattr(parameter, "param_type", None)
     if not isinstance(declared, A.ReferenceType):
         return None
     if str(getattr(declared, "address_space", "") or "").lower() != "device":
         return None
     element = declared.referenced_type
-    if not isinstance(element, A.NamedType) or element.generic_args:
-        return None
-    if not _plain_struct(element.name, structs):
+    if isinstance(element, A.ArrayType) or not _plain_type(element, structs, set()):
         return None
     attributes = {
         str(getattr(attribute, "name", attribute)).lower()
@@ -124,7 +109,7 @@ def _element_uses(body, name):
                 and not (isinstance(node, A.FunctionCallNode) and field == "function")
             ):
                 element = A.ArrayAccessNode(
-                    A.IdentifierNode(name), A.LiteralNode(0, A.PrimitiveType("uint"))
+                    A.IdentifierNode(name), A.LiteralNode(0, A.PrimitiveType("int"))
                 )
                 element.source_location = child.source_location
                 set_child(node, field, key, element)
@@ -134,8 +119,24 @@ def _element_uses(body, name):
     visit(body)
 
 
-def lower_device_struct_references(program, target) -> int:
-    """Bind ``device T&`` structure arguments of stage entries as structured buffers; returns how many."""
+def _rename_locals(body, name):
+    """Give the locals under ``body`` that hide the argument ``name`` other names."""
+    nodes = list(_walk(body))
+    if not any(
+        isinstance(node, A.VariableNode) and node.name == name for node in nodes
+    ):
+        return
+    taken = {
+        node.name
+        for node in nodes
+        if isinstance(node, (A.VariableNode, A.IdentifierNode))
+    }
+    renamer = ScopedRenamer(taken, lambda node: node.name == name)
+    renamer.statements(body.statements or [], {})
+
+
+def lower_device_references(program, target) -> int:
+    """Bind the ``device T&`` arguments of stage entries as structured buffers; returns how many there were."""
     target = str(target or "").lower()
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
         return 0
@@ -148,20 +149,10 @@ def lower_device_struct_references(program, target) -> int:
         for parameter in entry.parameters or []:
             if structs is None:
                 structs = _structs(program)
-            reference = _device_struct_reference(parameter, structs)
+            reference = _device_reference(parameter, structs)
             if reference is None:
                 continue
-            locals_ = {
-                node.name
-                for node in _walk(entry.body)
-                if isinstance(node, A.VariableNode)
-            }
-            if parameter.name in locals_:
-                raise DeviceReferenceUnsupportedError(
-                    target,
-                    parameter.name,
-                    source_location=getattr(parameter, "source_location", None),
-                )
+            _rename_locals(entry.body, parameter.name)
             qualifiers = [str(q) for q in getattr(parameter, "qualifiers", None) or []]
             read_only = not reference.is_mutable or "const" in qualifiers
             buffer = "StructuredBuffer" if read_only else "RWStructuredBuffer"
