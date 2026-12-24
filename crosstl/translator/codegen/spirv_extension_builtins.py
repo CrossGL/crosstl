@@ -16,6 +16,9 @@ tables did not list, such as a fragment input ``@gl_HelperInvocation``, therefor
   ``BaseInstance`` and ``DrawIndex`` with the ``DrawParameters`` capability, ``SPV_KHR_shader_draw_parameters``),
   also under their ``ARB`` and HLSL ``SV_StartVertexLocation``/``SV_StartInstanceLocation`` spellings.
 
+``gl_FragStencilRefARB`` (GL_ARB_shader_stencil_export) is the stage table's ``gl_FragStencilRefEXT``
+(``FragStencilRefEXT``, ``SPV_EXT_shader_stencil_export``), which a fragment body may write without declaring.
+
 ``gl_BaryCoordNV`` and ``gl_BaryCoordNoPerspNV`` take the ``SPV_KHR_fragment_shader_barycentric`` built-ins: the
 NV extension's ``BaryCoordNV`` and ``BaryCoordNoPerspNV`` are the same enumerants (5286 and 5287) with the same
 meaning (SPIR-V 1.6 section 3.21, ``BuiltIn``).
@@ -100,6 +103,8 @@ BUILTIN_ALIASES = {
     "GL_DRAWIDARB": "gl_DrawID",
     "SV_STARTVERTEXLOCATION": "gl_BaseVertex",
     "SV_STARTINSTANCELOCATION": "gl_BaseInstance",
+    # GL_ARB_shader_stencil_export names the output GL_EXT_shader_stencil_export calls gl_FragStencilRefEXT.
+    "GL_FRAGSTENCILREFARB": "gl_FragStencilRefEXT",
 }
 
 # BuiltIn -> (capability or None, extension).

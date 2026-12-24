@@ -28,13 +28,14 @@ the members of a block, of the structs it holds at any depth and of the ``T`` of
 of them at the bytes they declare (:mod:`..codegen.spirv_placed_blocks`), and refuses a placement its layout rules
 reject with its own typed diagnostic.
 
-No generator reproduces placements in storage: every one declares the element struct of a storage buffer
-(``StructuredBuffer<S>``, ``buffer S* b``, a ``device S*`` parameter) and the struct of a buffer block
-(``S b @glsl_buffer_block(std430)``) by the buffer's rules alone, so HLSL ``[[vk::offset(16)]]`` on a structured-buffer
-member, or GLSL ``layout(offset = 16)`` in a buffer block, was read 12 bytes early on every target. For every target
-but CrossGL, :func:`refuse_unplaced_member_offsets` raises :class:`MemberPlacementError` when a storage struct's
-placements, at any depth, move a scalar of one element, or of the element after it, from where the buffer's rules
-put it: its ``@ buffer_layout``, else its ``@ glsl_buffer_block`` layout, else std430 (ADR 0005). An HLSL structured
+In storage, SPIR-V output writes the ``@ offset(N)`` of a member under std430 rules, and no other generator reproduces
+a placement: every one declares the element struct of a storage buffer (``StructuredBuffer<S>``, ``buffer S* b``, a
+``device S*`` parameter) and the struct of a buffer block (``S b @glsl_buffer_block(std430)``) by the buffer's rules
+alone, so HLSL ``[[vk::offset(16)]]`` on a structured-buffer member, or GLSL ``layout(offset = 16)`` in a buffer block,
+was read 12 bytes early. For every target but CrossGL, :func:`refuse_unplaced_member_offsets` raises
+:class:`MemberPlacementError` when a storage struct's placements, at any depth, move a scalar of one element, or of the
+element after it, from where the target puts it: by its ``@ buffer_layout``, else its ``@ glsl_buffer_block`` layout,
+else std430 (ADR 0005), and for SPIR-V by the std430 offsets its members declare. An HLSL structured
 buffer aligns every value to its scalar and packs arrays and structs without padding (D3D11.3 functional
 specification section 5.3.7), which are the scalar block layout's rules (GL_EXT_scalar_block_layout), so its
 placements are measured under those.
@@ -119,13 +120,14 @@ class _Structs:
                 self.structs.setdefault(name, struct)
 
     def tuples(self, members, placed):
+        """The members to lay out, with every placement (``True``), offsets alone (``"offset"``) or none."""
         return [
             (
                 member.name,
                 member.member_type,
                 member_is_row_major(member),
                 member_explicit_offset(member) if placed else None,
-                member_explicit_alignment(member) if placed else None,
+                member_explicit_alignment(member) if placed is True else None,
             )
             for member in members
             if isinstance(member, A.StructMemberNode)
@@ -170,8 +172,10 @@ class _Structs:
             return True
         return placed != plain
 
-    def storage_placements_move(self, name, members, layout, block):
-        """Whether the placements in a storage struct put a scalar where ``layout`` alone would not.
+    def storage_placements_move(self, name, members, layout, block, written=False):
+        """Whether the placements in a storage struct put a scalar where the target would not.
+
+        The target places members by ``layout`` and the placements it writes: none, or ``"offset"``.
 
         An element of a buffer is compared with the element after it, so a placement that changes the stride
         counts; a buffer block's struct is one value. A trailing runtime-sized array is measured by its first
@@ -179,7 +183,7 @@ class _Structs:
         """
         try:
             offsets = []
-            for placed in (True, False):
+            for placed in (True, written):
                 value = crossgl_struct_layout_type(
                     name,
                     [
@@ -466,10 +470,13 @@ def _check_storage_elements(structs, program, target):
         checked.add((name, layout, block))
         # A structured buffer places its elements like a scalar block, and a GLSL block by its own layout.
         rules = SCALAR_BLOCK_LAYOUT if layout == HLSL_STRUCTURED_LAYOUT else layout
-        if structs.storage_placements_move(name, struct.members, rules, block):
+        writes_offsets = target in SPIRV_TARGETS and layout == STD430_LAYOUT
+        written = "offset" if writes_offsets else False
+        if structs.storage_placements_move(name, struct.members, rules, block, written):
+            dropped = "@align" if writes_offsets else "@offset or @align"
             raise MemberPlacementError(
                 f"storage buffer '{getattr(declaration, 'name', '')}': the members of struct '{name}' carry "
-                f"@offset or @align that place them where the {layout} layout does not, and {target} output "
+                f"{dropped} that place them where the {layout} layout does not, and {target} output "
                 f"declares '{name}' by that layout without them",
                 target=target,
             )
@@ -571,7 +578,7 @@ def _check_slang(structs, program, target):
 
 
 def refuse_unplaced_storage_member_offsets(program, target) -> None:
-    """Raise :class:`MemberPlacementError` for placements in a storage struct, which no target reproduces.
+    """Raise :class:`MemberPlacementError` for placements in a storage struct that the target would drop.
 
     :func:`.structured_layouts.legalize_structured_layouts` calls this before it stores buffers as words, at
     offsets its own planner computes without placements; :func:`refuse_unplaced_member_offsets` calls it for the
