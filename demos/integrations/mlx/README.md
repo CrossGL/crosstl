@@ -2671,6 +2671,10 @@ translated with the host's recipe (`fft_packages.signature_config`) and runs
 the Rader and Bluestein tables, both directions of complex transforms and
 Bluestein's first and last convolved length; four-step units run one pass,
 step 1 from the float32 rounding of the double-precision step 0 temporary.
+On DirectX the recipe computes the twiddle factors' sines and cosines with
+the portable implementation (`binary32_trigonometric_accuracy_profile`):
+Direct3D lets its own be off by 0.0008, and WARP's exceed the tolerances in
+five units.
 Every float output must stay within `test_fft`'s tolerances of numpy's
 double-precision transform. `test_fft` cannot run complex32_t, so the 50
 complex32_t units take test_fft's inputs halved and rounded to binary16, and
