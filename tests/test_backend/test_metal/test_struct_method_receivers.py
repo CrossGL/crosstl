@@ -122,6 +122,19 @@ def test_mutating_call_on_a_value_is_refused(tmp_path):
         translate("make(3.0f).reset(2.0f);", tmp_path)
 
 
+def test_call_in_a_function_no_entry_calls_is_not_refused(tmp_path):
+    path = tmp_path / "uncalled.metal"
+    path.write_text(f"""
+    #include <metal_stdlib>
+    using namespace metal;
+    {CELL}
+    static void uncalled(Cell value) {{ value.reset(2.0f); make(3.0f).reset(2.0f); }}
+    kernel void run(device float* output [[buffer(0)]]) {{ output[0] = 1.0f; }}
+    """)
+    output = crosstl.translate(str(path), "metal", format_output=False)
+    assert "output[0] = 1.0;" in output
+
+
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
