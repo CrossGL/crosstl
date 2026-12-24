@@ -52,7 +52,7 @@ from .memory_places import (
     pointee_type,
     storage_buffer,
 )
-from .memory_pointer_rewrite import InstanceWriter, PointerFormError
+from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 
 __all__ = ["TARGETS", "lower_memory_pointers"]
 
@@ -68,7 +68,7 @@ class _Unlowerable(Exception):
     """A pointer of the program has no form as memory and indices."""
 
 
-class _Unsettled(Exception):
+class _Unsettled(_Unlowerable):
     """A pointer expression reads a pointer variable whose memory is not known yet."""
 
 
@@ -754,6 +754,6 @@ def lower_memory_pointers(program, target) -> None:
                     return
             except _Unlowerable:
                 return
-        except (_Unlowerable, PointerFormError):
+        except (_Unlowerable, _PointerFormError):
             return
     vars(program).update(vars(work))

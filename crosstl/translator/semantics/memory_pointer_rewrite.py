@@ -10,14 +10,14 @@ from .hub_types import INT32, call_name, type_from_node
 from .memory_places import INDEX, MEMBER, Choice, Slot, Step
 from .rewrite import SKIPPED_FIELDS
 
-__all__ = ["InstanceWriter", "PointerFormError"]
+__all__ = ["InstanceWriter", "_PointerFormError"]
 
 _COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
 # Built-in functions whose pointer arguments C kernels pass on, and CrossGL writes as the variables they change.
 _WRITING_BUILTINS = frozenset({"modf", "frexp", "sincos", "fract", "remquo"})
 
 
-class PointerFormError(Exception):
+class _PointerFormError(Exception):
     """A use of a pointer that has no form as memory and indices."""
 
 
@@ -217,7 +217,7 @@ class InstanceWriter:
             return statements[0]
         if isinstance(node, A.ForNode) and field != "body":
             if statements or field != "init":
-                raise PointerFormError(field)
+                raise _PointerFormError(field)
             return None
         return A.BlockNode(statements)
 
@@ -277,14 +277,14 @@ class InstanceWriter:
             step = self.integer((("+", node.value),))
             return [A.AssignmentNode(index, step, node.operator)]
         if node.operator != "=":
-            raise PointerFormError(name)
+            raise _PointerFormError(name)
         value = self.lowering.pointer(self.instance, node.value)
         written, changed = [], set()
         for ((_, slot),), terms in zip(place.indices, value.indices):
             if slot not in self.slot_names or terms == (("+", slot),):
                 continue
             if changed & {term for _, term in terms if isinstance(term, Slot)}:
-                raise PointerFormError(name)
+                raise _PointerFormError(name)
             changed.add(slot)
             index = A.IdentifierNode(self.slot_names[slot])
             written.append(A.AssignmentNode(index, self.integer(terms)))
@@ -293,7 +293,7 @@ class InstanceWriter:
     def _write_IdentifierNode(self, node):
         name = node.name
         if name in self.info.pointers:
-            raise PointerFormError(name)
+            raise _PointerFormError(name)
         if name in self.instance.places:
             return self.memory(self.instance.places[name])
         if name in self.renames:
@@ -338,7 +338,7 @@ class InstanceWriter:
         if None in sides or not any(side.derived for side in sides):
             return None
         if not sides[0].same_memory(sides[1]) or len(sides[0].indices) != 1:
-            raise PointerFormError("a comparison of pointers into two memories")
+            raise _PointerFormError("a comparison of pointers into two memories")
         left, right = (self.integer(side.indices[0]) for side in sides)
         return A.BinaryOpNode(left, node.operator, right)
 
