@@ -1,0 +1,1 @@
+The OpenGL runtime now resolves `glSpecializeShaderARB` from the platform when PyOpenGL reports it missing for a context that advertises `GL_ARB_gl_spirv`. A false first extension lookup in PyOpenGL stayed cached for that context and made specialization fail on Mesa even though the driver provided the entry point (#5492).

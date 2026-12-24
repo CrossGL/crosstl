@@ -98,6 +98,8 @@ _NATIVE_POINTERS = frozenset({"wgsl"})
 _GLSL_TARGETS = frozenset({"opengl", "glsl", "gles", "essl", "webgl"})
 _VIEW_TARGETS = frozenset({"slang", "wgsl", "vulkan", "spirv"}) | _GLSL_TARGETS
 _VIEWS_ONLY = frozenset({"vulkan", "spirv"}) | _GLSL_TARGETS
+# A Slang pointer has no address space, so the generators that write other pointers cannot tell what one points into.
+_INDEXED_FROM_SLANG = _GLSL_TARGETS | {"directx", "hlsl", "metal"}
 _MAX_INSTANCES = 512
 
 
@@ -1194,6 +1196,9 @@ def lower_memory_pointers(program, target, source="") -> None:
 
     ``source`` is the language whose rules lay out the types of reinterpreted pointers.
     """
+    if source == "slang" and target in _INDEXED_FROM_SLANG:
+        index_struct_pointers(program, target, source)
+        return
     views_only = target in _VIEWS_ONLY
     if target not in TARGETS | _VIEWS_ONLY or not isinstance(program, A.ShaderNode):
         return

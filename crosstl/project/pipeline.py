@@ -70,6 +70,9 @@ from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
+from crosstl.backend.Metal.post_member_helpers import (
+    lower_members_before_post_member_helpers,
+)
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
 from crosstl.backend.Metal.template_overloads import (
     declared_type_names,
@@ -177,7 +180,10 @@ from crosstl.translator.codegen import (
 )
 from crosstl.translator.codegen.array_utils import prepend_array_dimension
 from crosstl.translator.codegen.directx_codegen import DirectXSoftwareSubgroupError
-from crosstl.translator.codegen.entry_selection import prepare_entry_scoped_target
+from crosstl.translator.codegen.entry_selection import (
+    prepare_entry_scoped_target,
+    wgsl_entry_points,
+)
 from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
@@ -20247,6 +20253,61 @@ def _canonicalize_relocated_metal_template_aliases(
     return working
 
 
+def _lower_metal_members_before_post_member_helpers(
+    preprocessor: Any,
+    source: str,
+    *,
+    work_budget: Any,
+    decay_local_array_arguments: bool,
+    known_materializations: Mapping[tuple[str, tuple[str, ...], tuple[str, ...]], str],
+) -> tuple[
+    str,
+    list[dict[str, Any]],
+    set[str],
+    dict[tuple[str, tuple[str, ...], tuple[str, ...]], str],
+]:
+    """Lower struct members, then materialize the helpers lowered bodies call."""
+    from crosstl.backend.Metal.preprocessor import MetalStructMethodError
+
+    def lower(text: str) -> str:
+        lowered = _lower_metal_struct_members_with_generated_aliases(
+            preprocessor,
+            text,
+            work_budget=work_budget,
+            rematerialize=True,
+        )
+        return preprocessor._materialize_inferred_constrained_template_function_calls(
+            lowered
+        )
+
+    def materialize_helpers(text: str, known: Mapping[Any, str]) -> Any:
+        return _materialize_plain_template_helper_calls(
+            preprocessor,
+            text,
+            work_budget=work_budget,
+            include_struct_members=True,
+            decay_local_array_arguments=decay_local_array_arguments,
+            known_materializations=known,
+        )
+
+    def materialize(text: str) -> str:
+        return preprocessor._materialize_explicit_template_struct_instantiations(
+            text,
+            work_budget=work_budget,
+            allow_partial_object_specializations=True,
+        )
+
+    return lower_members_before_post_member_helpers(
+        preprocessor,
+        source,
+        lower=lower,
+        materialize_helpers=materialize_helpers,
+        materialize=materialize,
+        known=known_materializations,
+        error_type=MetalStructMethodError,
+    )
+
+
 def _lower_metal_struct_members_with_generated_aliases(
     preprocessor: Any,
     source: str,
@@ -22885,27 +22946,18 @@ def _project_template_materialization_for_artifact(
         # also relocate namespace aliases such as `Int<(Stride)>` into generated
         # global free functions. Resolve only those provenance-backed aliases,
         # then materialize the resulting concrete structs before helper discovery.
-        materialized = _lower_metal_struct_members_with_generated_aliases(
-            preprocessor,
-            materialized,
-            work_budget=explicit_work_budget,
-            rematerialize=True,
-        )
-        materialized = (
-            preprocessor._materialize_inferred_constrained_template_function_calls(
-                materialized
-            )
-        )
+        # Helpers that only lowered member bodies call are materialized after
+        # member lowering; one that calls a lowered struct's member is lowered
+        # with that struct instead (see the helper's module).
         (
             materialized,
             struct_field_specializations,
             struct_field_template_names,
             post_member_materialized_names,
-        ) = _materialize_plain_template_helper_calls(
+        ) = _lower_metal_members_before_post_member_helpers(
             preprocessor,
             materialized,
             work_budget=explicit_work_budget,
-            include_struct_members=True,
             decay_local_array_arguments=target in _METAL_ARRAY_DECAY_TEMPLATE_TARGETS,
             known_materializations=inferred_plain_materialized_names,
         )
@@ -28736,18 +28788,22 @@ def _finalize_project_generated_artifact(
 
     if source_entry_point is not None:
         reflected = reflect_target_host_interface(output_path, target=target)
-        reflected_entries = reflected.get("entryPoints", [])
-        if len(reflected_entries) != 1:
-            raise ValueError(
-                "Entry-scoped target artifact must expose exactly one reflected "
-                "entry point"
-            )
-        reflected_entry = reflected_entries[0]
-        artifact["entryPoint"] = {
-            "source": source_entry_point,
-            "target": reflected_entry.get("name"),
-            "stage": reflected_entry.get("stage"),
-        }
+        # Without an interface reader the artifact keeps its planned names. WGSL output names an entry itself.
+        if target == "wgsl":
+            reflected = {"entryPoints": wgsl_entry_points(generated_source)}
+        if reflected is not None:
+            reflected_entries = reflected.get("entryPoints", [])
+            if len(reflected_entries) != 1:
+                raise ValueError(
+                    "Entry-scoped target artifact must expose exactly one reflected "
+                    "entry point"
+                )
+            reflected_entry = reflected_entries[0]
+            artifact["entryPoint"] = {
+                "source": source_entry_point,
+                "target": reflected_entry.get("name"),
+                "stage": reflected_entry.get("stage"),
+            }
     if target == "directx":
         uses_native_16bit_storage = hlsl_requires_native_16bit_types(generated_source)
         if "// CrossGL exact bfloat16 lowering:" in generated_source:

@@ -171,6 +171,11 @@ def generate_typed_array_for_in(generator, node, indent, *, target):
         aliases = getattr(generator, attribute, None)
         if aliases is not None:
             aliases.pop(pattern, None)
+    implicit_builtin_aliases = getattr(
+        generator, "current_hlsl_implicit_builtin_aliases", None
+    )
+    if implicit_builtin_aliases is not None:
+        implicit_builtin_aliases.discard(pattern)
 
     index = fresh("index")
     initializer = f"{container_text}[{index}]"
