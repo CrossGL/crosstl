@@ -1,0 +1,1 @@
+HIP output now names the generated structure in a pointer to a generic one, so `buffer Box<float>* boxes` becomes `__device__ Box_float* boxes;`. It used to write `Box<float>*`, which clang rejected with "no template named 'Box'".
