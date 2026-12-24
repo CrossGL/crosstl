@@ -260,7 +260,9 @@ def test_length_and_get_dimensions_methods_validate_on_spirv(tmp_path):
     _run(["spirv-val", "--target-env", "vulkan1.1", str(binary)])
 
 
-def test_get_dimensions_method_on_a_padded_hlsl_buffer_reports_std430_elements(tmp_path):
+def test_get_dimensions_method_on_a_padded_hlsl_buffer_reports_std430_elements(
+    tmp_path,
+):
     # Unmarked, the buffer has CrossGL's std430 layout: a vec3 element takes 16 bytes, which HLSL output
     # declares, so the buffer reports its own elements and stride.
     source = METHODS.replace("@buffer_layout(hlsl_structured) ", "")

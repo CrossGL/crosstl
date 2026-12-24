@@ -4,3 +4,7 @@
   unions translate now; they were refused.
 - Compound assignments to `half` members of structured buffers translate in HLSL output when the index is a conversion,
   such as `items[uint(i)].x *= 2.0h`.
+- The host interface of a project package describes such elements, and other HLSL structured-buffer elements with
+  vectors, matrices, nested structures, doubles or 16-bit members, with the offset of every member.
+- Arrays of `StructuredBuffer<vec3>` and similar CrossGL buffers have the std430 stride in HLSL output, like single
+  buffers.

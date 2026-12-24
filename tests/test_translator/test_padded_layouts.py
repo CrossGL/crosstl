@@ -160,7 +160,9 @@ def test_a_host_finds_the_source_layout_in_the_reflected_record(tmp_path, rules)
                 continue
             count = member.get("arrayLength", 1)
             stride = member["sizeBytes"] // count
-            found += [(member["offsetBytes"] + i * stride, stride) for i in range(count)]
+            found += [
+                (member["offsetBytes"] + i * stride, stride) for i in range(count)
+            ]
         assert found == wanted, code
     assert described > 80
 
@@ -174,11 +176,13 @@ kernel void k(device Light* lights [[buffer(0)]], uint i [[thread_position_in_gr
 """
     path = tmp_path / "program.hlsl"
     path.write_text(translate(tmp_path, source), encoding="utf-8")
-    (resource,) = [
+    (resource,) = (
         resource
-        for resource in reflect_target_host_interface(path, target="directx", stage="compute")["resources"]
+        for resource in reflect_target_host_interface(
+            path, target="directx", stage="compute"
+        )["resources"]
         if resource["name"] == "lights"
-    ]
+    )
     # The output declares the halves by their bits.
     halves = [0x3800, 0x4000]
     record = {"color": [1.0, 2.0, 3.0], "padding0": 0, "range": halves}

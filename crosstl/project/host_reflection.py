@@ -14,11 +14,11 @@ from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
 )
+from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
 )
-from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.storage_record_layout import (
     MAX_STORAGE_RECORD_ARRAY_LENGTH,
     storage_record_layout,

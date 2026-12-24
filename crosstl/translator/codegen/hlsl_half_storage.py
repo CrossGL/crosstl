@@ -14,8 +14,8 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
-from ..semantics.hub_types import is_pure_callee
 from ..resource_storage import BINARY16_STORAGE, resource_storage_header
+from ..semantics.hub_types import is_pure_callee
 from .union_layout import UnionLayoutCollector
 
 

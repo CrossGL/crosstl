@@ -79,9 +79,7 @@ def test_padded_vector_member_is_read_at_its_std430_offset(tmp_path):
     code = _translate(ITEMS, "directx", tmp_path)
     compact = _compact(code)
     # std430: a at byte 0, b at byte 16 (16-byte aligned vec3), a 32-byte element.
-    assert (
-        "structItem_layout{floata;uintpadding0[3];float3b;uintpadding1;};" in compact
-    )
+    assert "structItem_layout{floata;uintpadding0[3];float3b;uintpadding1;};" in compact
     assert "RWStructuredBuffer<Item_layout>items" in compact
     assert "items[i].b=(items[i].b*items[i].a);" in compact
     _dxc(code, tmp_path)
