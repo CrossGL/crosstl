@@ -39,7 +39,9 @@ def _translate(backend, tmp_path):
 
 def test_slang_loads_the_value_of_a_depth_texture(tmp_path):
     slang = _translate("slang", tmp_path)
-    assert "float4(depth.Load(int3(int2(id.xy), 0)), 0.0, 0.0, 1.0)" in slang
+    # Nothing compares these textures, so they are declared with the four components that a load returns.
+    assert "Sampler2D<float4> depth" in slang
+    assert "float4 texel = depth.Load(int3(int2(id.xy), 0));" in slang
     assert "layers.Load(int4(int3(id), 0))" in slang
     # A texture sampled through its own sampler is a Texture2DArray, and its query takes one.
     assert "(Texture2DArray<float4> tex)" in slang
