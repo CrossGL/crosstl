@@ -31,6 +31,8 @@ __all__ = [
     "ENTRY_ARGUMENT_ANNOTATION",
     "drop_other_entry_arguments",
     "entry_argument_owner",
+    "rename_entry_arguments",
+    "rename_module_references",
     "rename_references",
     "separate_entry_argument_names",
 ]
@@ -245,8 +247,13 @@ class _References:
         self.visit(getattr(function, "body", None), scope)
 
 
+def rename_module_references(function, renames):
+    """Spell the module names ``function`` refers to by ``renames``, leaving names its declarations shadow alone."""
+    _References().function(function, dict(renames))
+
+
 def rename_references(function, renames):
-    """Spell the module names ``function`` refers to by ``renames``, leaving names its locals shadow alone."""
+    """Spell the parameters of ``function`` in its body by ``renames``, leaving names its locals shadow alone."""
     _References().visit(getattr(function, "body", None), dict(renames))
 
 
@@ -260,26 +267,46 @@ def _kernel_functions(program, kernel):
             yield function
 
 
-def separate_entry_argument_names(program):
-    """Return ``program``, or a copy in which no two kernels' hoisted arguments share a global name."""
-    if not any(
+def _is_separate(program) -> bool:
+    return not any(
         entry_argument_owner(declaration) is not None
         for attribute in _DECLARATION_GROUPS
         for declaration in getattr(program, attribute, []) or []
-    ):
+    )
+
+
+def _apply_plan(program, plan) -> None:
+    """Rename the declarations of ``plan``, nodes of ``program``, with their kernels' references to them."""
+    references = _References()
+    for kernel, declarations in plan.items():
+        renames = {}
+        for node, fresh in declarations:
+            renames[node.name] = fresh
+            node.name = fresh
+        for function in _kernel_functions(program, kernel):
+            references.function(function, renames)
+
+
+def separate_entry_argument_names(program):
+    """Return ``program``, or a copy in which no two kernels' hoisted arguments share a global name."""
+    if _is_separate(program):
         return program
     plan = _rename_plan(program)
     if not plan:
         return program
     memo = {}
     renamed = deepcopy(program, memo)
-    references = _References()
-    for kernel, declarations in plan.items():
-        renames = {}
-        for node, fresh in declarations:
-            copied = memo[id(node)]
-            renames[copied.name] = fresh
-            copied.name = fresh
-        for function in _kernel_functions(renamed, kernel):
-            references.function(function, renames)
+    _apply_plan(
+        renamed,
+        {
+            kernel: [(memo[id(node)], fresh) for node, fresh in declarations]
+            for kernel, declarations in plan.items()
+        },
+    )
     return renamed
+
+
+def rename_entry_arguments(program) -> None:
+    """Give the kernels' hoisted arguments in ``program`` separate global names, in place."""
+    if not _is_separate(program):
+        _apply_plan(program, _rename_plan(program))

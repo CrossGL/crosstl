@@ -1,0 +1,191 @@
+"""The pipelines that bind each resource of a program with several entry points.
+
+Metal, CUDA, HIP and OpenCL C number the resources of each kernel from 0, and the kernels of one file often reuse a
+parameter name. Targets that bind resources at module scope declare those parameters as globals, which raises two
+questions this module answers for them:
+
+- **Names.** A resource that two entry points declare alike is one global. Another one of the same name is renamed to
+  ``<entry>_<name>``, together with that entry's references to it.
+- **Slots.** Each compute entry point is a pipeline of its own, so two of them may bind different resources to one
+  slot: a WGSL or SPIR-V module may declare several resources with one binding, as long as no entry point uses two of
+  them (WGSL, "Resource Interface of a Shader"). The entry points of the other stages belong to one pipeline and share
+  its slots. A resource declared at module scope may be bound by every pipeline.
+
+The importers and passes that declare a kernel's parameters at module scope mark each with the kernel it came from
+(:mod:`.hlsl_entry_arguments`). :func:`separate_entry_resources` reads those marks, the entry points' own parameters
+and the variables of their stages, and records the pipelines of each resource on its node, where :func:`resources_meet` finds them.
+"""
+
+from __future__ import annotations
+
+from .ast_walk import walk_ast_values
+from .hlsl_entry_arguments import (
+    entry_argument_owner,
+    rename_module_references,
+    rename_references,
+    separate_entry_argument_names,
+)
+from .stage_utils import declaration_signature
+
+__all__ = [
+    "EntryResources",
+    "pipeline_of",
+    "resources_meet",
+    "resources_of_different_entries",
+    "separate_entry_resources",
+]
+
+_GRAPHICS = ("graphics",)
+_PIPELINES_ANNOTATION = "entry_pipelines"
+_ENTRIES_ANNOTATION = "entry_names"
+
+
+class EntryResources:
+    """The module declarations made from entry-point parameters, and the pipelines that bind each, by name."""
+
+    def __init__(self, ast):
+        self.ast = ast
+        self.pipelines = {}
+        self.used = None
+
+    def _program_names(self) -> set:
+        """Every name the program spells, which a renamed resource must not be mistaken for."""
+        if self.used is None:
+            self.used = {
+                name
+                for node in walk_ast_values(self.ast)
+                for name in (getattr(node, "name", None), getattr(node, "member", None))
+                if isinstance(name, str)
+            }
+        return self.used
+
+    def rename(self, entry, node, helpers=None) -> None:
+        """Give ``node``, declared for ``entry``, a name no other declaration has.
+
+        ``node`` stands for a parameter of ``entry``, or for a variable of its stage, whose functions ``helpers`` may
+        name it too.
+        """
+        base = candidate = f"{entry.name}_{node.name}"
+        used, suffix = self._program_names(), 1
+        while candidate in used:
+            candidate, suffix = f"{base}_{suffix}", suffix + 1
+        used.add(candidate)
+        old, node.name = node.name, candidate
+        if helpers is None:
+            rename_references(entry, {old: candidate})
+            return
+        for function in (entry, *helpers):
+            rename_module_references(function, {old: candidate})
+
+    def add_marked(self, blocks) -> None:
+        """Record the module declarations marked with the kernel they belong to, and keep one of each."""
+        kept, names = [], set()
+        variables = getattr(self.ast, "global_variables", None) or []
+        for node in variables:
+            owner = entry_argument_owner(node)
+            if owner is not None:
+                self.pipelines.setdefault(node.name, set()).add(owner)
+                if node.name in names:
+                    continue
+                names.add(node.name)
+            kept.append(node)
+        if len(kept) != len(variables):
+            self.ast.global_variables = kept
+        for block in blocks:
+            owner = entry_argument_owner(block)
+            if owner is not None:
+                self.pipelines.setdefault(block.name, set()).add(owner)
+
+    def bind(self, pipeline, node) -> None:
+        """Record that an entry point of ``pipeline`` binds ``node``."""
+        self.pipelines.setdefault(node.name, set()).add(pipeline)
+
+    def annotate(self, node) -> None:
+        """Record on ``node`` the pipelines that bind it, for :func:`resources_meet`."""
+        pipelines = self.pipelines.get(getattr(node, "name", None))
+        if pipelines is not None:
+            node.add_annotation(_PIPELINES_ANNOTATION, frozenset(pipelines))
+
+    def meet(self, first, second) -> bool:
+        """Whether one pipeline may bind both of the resources named, which then need two slots."""
+        first, second = self.pipelines.get(first), self.pipelines.get(second)
+        return first is None or second is None or bool(first & second)
+
+
+def pipeline_of(stage_name, entry):
+    """The pipeline of an entry point: its own for a compute shader, and one for all stages of a graphics program."""
+    return entry.name if stage_name == "compute" else _GRAPHICS
+
+
+def _module_signatures(ast) -> dict:
+    """The signature of each module variable by name, and ``None`` for the other names of the module."""
+    names = {}
+    for block in getattr(ast, "cbuffers", None) or []:
+        for node in (block, *(getattr(block, "members", None) or [])):
+            names[getattr(node, "name", None)] = None
+    for constant in getattr(ast, "constants", None) or []:
+        names[getattr(constant, "name", None)] = None
+    for variable in getattr(ast, "global_variables", None) or []:
+        names[getattr(variable, "name", None)] = declaration_signature(variable)
+    return names
+
+
+def separate_entry_resources(ast, entries=None, is_resource=None):
+    """``(ast, resources)``: ``ast``, or a copy, in which every resource has one name, and its :class:`EntryResources`.
+
+    ``entries(ast)`` gives the ``(stage name, stage)`` pairs of the entry points whose parameters, and whose stage's
+    own variables, the target declares at module scope, and ``is_resource`` tells which of those are resources.
+    """
+    ast = separate_entry_argument_names(ast)
+    resources = EntryResources(ast)
+    bound = [
+        (stage_name, stage.entry_point, helpers, node)
+        for stage_name, stage in (entries(ast) if entries is not None else ())
+        if stage.entry_point is not None
+        for helpers, declarations in (
+            (None, getattr(stage.entry_point, "parameters", None)),
+            (
+                getattr(stage, "local_functions", None) or [],
+                getattr(stage, "local_variables", None),
+            ),
+        )
+        for node in declarations or []
+        if is_resource(node)
+    ]
+    declared = _module_signatures(ast) if bound else {}
+    entry_names = {}
+    for stage_name, entry, helpers, node in bound:
+        signature = declaration_signature(node)
+        if declared.get(node.name, signature) != signature:
+            resources.rename(entry, node, helpers)
+        declared[node.name] = signature
+        resources.bind(pipeline_of(stage_name, entry), node)
+        entry_names.setdefault(node.name, set()).add(entry.name)
+
+    blocks = list(getattr(ast, "cbuffers", None) or [])
+    resources.add_marked(blocks)
+    for node in (*(getattr(ast, "global_variables", None) or []), *blocks):
+        resources.annotate(node)
+    for _stage_name, _entry, _helpers, node in bound:
+        resources.annotate(node)
+        node.add_annotation(_ENTRIES_ANNOTATION, frozenset(entry_names[node.name]))
+    return ast, resources
+
+
+def _annotation(node, key):
+    get_annotation = getattr(node, "get_annotation", None)
+    return get_annotation(key) if callable(get_annotation) else None
+
+
+def resources_meet(first, second) -> bool:
+    """Whether one pipeline may bind both resources, which then need two slots."""
+    first = _annotation(first, _PIPELINES_ANNOTATION)
+    second = _annotation(second, _PIPELINES_ANNOTATION)
+    return first is None or second is None or bool(first & second)
+
+
+def resources_of_different_entries(first, second) -> bool:
+    """Whether the resources are parameters of entry points that share none, such as a vertex and a fragment one."""
+    first = _annotation(first, _ENTRIES_ANNOTATION)
+    second = _annotation(second, _ENTRIES_ANNOTATION)
+    return first is not None and second is not None and not first & second

@@ -13,26 +13,42 @@ attributes, and removes it from the entry's parameter list, so the body's refere
   a binding, which naga rejects, and Slang made it an entry-point uniform, away from the binding the host sets;
 - a texture, sampler or buffer parameter with an ``@ binding`` keeps its type.
 
-Two entries may share a resource only when they declare it identically. A resource whose name or binding another
-declaration already uses, and a storage parameter that is not a runtime-sized array, are refused with
-:class:`ComputeEntryResourceError` rather than rebound silently.
+Each global carries the name of its entry (the ``entry_argument`` annotation), and the generator keeps one of those that
+two entries declare alike, renames the others and lets two entries use one binding for different resources
+(:mod:`..codegen.entry_resources`). A parameter whose name the module already uses is renamed to ``<entry>_<name>``. A
+parameter at the binding of a module declaration, which its entry may use too, and a storage parameter that is not a
+runtime-sized array are refused with :class:`ComputeEntryResourceError` rather than rebound silently.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    entry_argument_owner,
+    rename_entry_arguments,
+    rename_references,
+)
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .compute_entry_values import (
     _binding_of,
+    _declared_names,
     _global_names,
     _is_compute_entry,
+    _unique,
 )
 from .opaque_structs import _is_opaque
 from .uniform_variables import lower_uniform_variables
 
-__all__ = ["ComputeEntryResourceError", "TARGETS", "hoist_compute_entry_resources"]
+__all__ = [
+    "ComputeEntryResourceError",
+    "TARGETS",
+    "hoist_compute_entry_resources",
+    "separate_compute_entry_resources",
+]
 
 TARGETS = frozenset({"slang", "wgsl"})
+_NAMED_APART = TARGETS | {"rust"}
 
 
 class ComputeEntryResourceError(TranslationDiagnostic):
@@ -72,12 +88,7 @@ def _global_type(function, parameter, target):
     return None
 
 
-def _signature(variable) -> tuple:
-    """What makes two hoisted declarations the same resource: name, type and binding."""
-    return (variable.name, repr(variable.var_type), _binding_of(variable))
-
-
-def _hoist_entry(program, function, declared, global_names, taken, target) -> None:
+def _hoist_entry(program, function, global_names, used, taken, target) -> None:
     kept = []
     for parameter in getattr(function, "parameters", None) or []:
         resource_type = _global_type(function, parameter, target)
@@ -93,28 +104,19 @@ def _hoist_entry(program, function, declared, global_names, taken, target) -> No
         variable.vtype = resource_type
         # Declared as ``var<uniform>`` would be, so the targets that bind uniforms as blocks lower it the same way.
         variable.is_var_address_space = bool(variable.qualifiers)
-        signature = _signature(variable)
-        if parameter.name in declared:
-            if declared[parameter.name] != signature:
-                raise ComputeEntryResourceError(
-                    f"compute entry {function.name} declares resource {parameter.name} differently from another "
-                    "entry; one module global cannot be both",
-                    target=target,
-                )
-            continue
-        binding = _binding_of(variable)
+        group, binding = _binding_of(variable)
         # An unbound resource takes the generator's next free binding, so only explicit bindings can collide.
-        if parameter.name in global_names or (
-            binding[1] is not None and binding in taken
-        ):
+        if binding is not None and (group, binding) in taken:
             raise ComputeEntryResourceError(
-                f"compute entry {function.name} binds {parameter.name} at group {binding[0]}, binding "
-                f"{binding[1]}, but a module declaration already uses that name or binding",
+                f"compute entry {function.name} binds {parameter.name} at group {group}, binding {binding}, but a "
+                "module declaration already uses that binding",
                 target=target,
             )
-        declared[parameter.name] = signature
-        if binding[1] is not None:
-            taken.add(binding)
+        if variable.name in global_names:
+            fresh = _unique(f"{function.name}_{variable.name}", used)
+            rename_references(function, {variable.name: fresh})
+            variable.name = fresh
+        variable.add_annotation(ENTRY_ARGUMENT_ANNOTATION, function.name)
         program.global_variables.append(variable)
     function.parameters = kept
 
@@ -133,16 +135,28 @@ def hoist_compute_entry_resources(program, target) -> None:
     if getattr(program, "global_variables", None) is None:
         program.global_variables = []
     global_names = _global_names(program)
-    # Bindings of the module's own declarations; the entries' parameters are what this pass places.
+    # Bindings of the module's own declarations, which every entry may use.
     taken = set()
     for declaration in list(program.global_variables) + list(
         getattr(program, "cbuffers", None) or []
     ):
+        if entry_argument_owner(declaration) is not None:
+            continue
         group, binding = _binding_of(declaration)
         if binding is not None:
             taken.add((group, binding))
-    declared: dict = {}
     for function in entries:
-        _hoist_entry(program, function, declared, global_names, taken, target)
+        used = global_names | _declared_names(function)
+        _hoist_entry(program, function, global_names, used, taken, target)
     # The module's own ``var<uniform>`` declarations are already blocks; this declares the hoisted ones the same way.
     lower_uniform_variables(program, target)
+
+
+def separate_compute_entry_resources(program, target) -> None:
+    """Name the module globals of each compute entry's parameters apart, for targets with one global per resource.
+
+    This comes before a helper's pointer parameter becomes the buffer it points into (:mod:`.memory_pointers`): the
+    helper is written once per buffer, told apart by name, so ``src`` of two kernels has to be two names by then.
+    """
+    if target in _NAMED_APART and isinstance(program, A.ShaderNode):
+        rename_entry_arguments(program)

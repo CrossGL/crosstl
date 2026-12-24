@@ -45,8 +45,9 @@ from ..ast import (
 )
 from ..semantics.opaque_structs import _is_opaque
 from ..semantics.rewrite import child_slots, get_child, set_child
+from .entry_resources import pipeline_of
 from .rust_gpu_buffer_blocks import lower_rust_gpu_buffer_blocks
-from .rust_gpu_entry_resources import RustEntryResources, pipeline_of
+from .rust_gpu_entry_resources import RustEntryResources
 from .stage_utils import normalize_stage_name
 
 __all__ = [
@@ -245,7 +246,7 @@ def normalize_rust_gpu_buffers(generator, ast) -> None:
     if getattr(ast, "global_variables", None) is None:
         ast.global_variables = []
     resources = generator.rust_entry_resources = RustEntryResources(generator, ast)
-    resources.add_marked()
+    resources.add_marked(generator.get_cbuffer_nodes(ast))
     declared = _declared_names(ast)
     for function, pipeline in list(_entries(ast)):
         resources.entry_pipelines[function.name] = pipeline
