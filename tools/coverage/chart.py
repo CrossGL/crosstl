@@ -28,7 +28,8 @@ NAMES = {
     ir.LANGUAGE: "CrossGL IR",
 }
 
-WIDTH = 880
+# Wide enough for the longest execution text ("491 executed, 74 linked") and legend line.
+WIDTH = 940
 ROW = 24
 TOP = 58
 BAR_X = 190
@@ -36,11 +37,12 @@ BAR_WIDTH = 340
 BAR_HEIGHT = 12
 # Where a row says how many of its probes ran, past the longest count ("1333 of 1497, 24 untested").
 EXECUTION_X = 770
-# The two lines of the legend under the rows.
+# The lines of the legend under the rows.
 LEGEND = (
     "Score = supported / (supported + refused + wrong), per generated probe validated by the reference tool.",
-    "Executed compute probes also ran on the GPU or Mesa's software drivers, linked ones linked in Mesa's OpenGL; "
-    "a compile-only language has neither.",
+    "Executed compute probes also ran on a GPU, Mesa's software drivers or Direct3D 12 WARP; linked ones linked in "
+    "Mesa's OpenGL or OpenGL ES.",
+    "A compile-only language has neither.",
 )
 
 STYLE = """\
