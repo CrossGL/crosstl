@@ -791,7 +791,12 @@ class SpirvFunctionPrepassMixin:
             return False
 
         type_name = str(type_name).strip()
-        return type_name.startswith("&") or type_name.endswith("&")
+        # SPIR-V cannot load a ray query: every operation takes a pointer to it, so a callee uses the caller's.
+        return (
+            type_name.startswith("&")
+            or type_name.endswith("&")
+            or self.is_ray_query_type_name(type_name)
+        )
 
     def function_parameter_requires_pointer_alias(self, param) -> bool:
         return self.function_parameter_is_reference_like(
