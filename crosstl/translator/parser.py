@@ -96,6 +96,10 @@ class Parser(
         self.anonymous_buffer_blocks = []
         # static_assert declarations outside blocks, attached to the ShaderNode by finalize_shader.
         self.static_assertions = []
+        # The member names of every structure, by its name, and the braced constructors with a field shorthand, as
+        # (node, values in order).
+        self.structure_members = {}
+        self.shorthand_constructors = []
         self.active_generic_parameter_names = set()
         self.value_type_scopes = [{}]
         # Declared values with their own parameters, which `name[...]` specializes.
@@ -199,6 +203,7 @@ class Parser(
 
     def finalize_shader(self, shader):
         bind_anonymous_buffer_block_members(shader, self.anonymous_buffer_blocks)
+        self.settle_shorthand_constructors()
         shader.static_assertions = list(self.static_assertions)
         return resolve_host_workgroup_sizes(
             validate_shader_cbuffers(shader), self.layout_argument_to_string

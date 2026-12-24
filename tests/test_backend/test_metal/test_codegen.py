@@ -11727,14 +11727,59 @@ def test_metal_target_preserves_homogeneous_scalar_array_struct_storage_read(
 
 
 @pytest.mark.parametrize(
-    ("members", "parameter", "body", "reason"),
+    ("members", "parameter", "body", "view"),
     [
         (
             "uint[2] values;",
             "const device float* source",
             "Pair local; local = *((device Pair*)source);",
-            "source-element-layout-mismatch",
+            "local = *reinterpret_cast<const device Pair*>(source);",
         ),
+        (
+            "uint first; uint second;",
+            "const device uint* source",
+            "Pair local; local = *((device Pair*)source);",
+            "local = *reinterpret_cast<const device Pair*>(source);",
+        ),
+        (
+            "uint[2] values;",
+            "device uint* source, Pair local",
+            "*((device Pair*)source) = local;",
+            "*reinterpret_cast<device Pair*>(source) = local;",
+        ),
+        (
+            "uint[2] values;",
+            "const device uint* source",
+            "const device Pair* view = (const device Pair*)source;",
+            "const device Pair* view = reinterpret_cast<const device Pair*>(source);",
+        ),
+    ],
+    ids=(
+        "same-width-different-scalar-kind",
+        "mixed-member-record",
+        "writable-dereference",
+        "pointer-escape",
+    ),
+)
+def test_metal_target_keeps_aggregate_storage_pointer_views(
+    members, parameter, body, view, tmp_path
+):
+    metal = MetalCodeGen().generate(parse_crossgl(f"""
+        shader main {{
+            struct Pair {{ {members} }}
+            void view_storage({parameter}) {{ {body} }}
+        }}
+        """))
+
+    assert view in normalize(metal)
+    assert_metal_compute_validates_if_available(
+        metal, tmp_path, "metal-aggregate-storage-pointer-view"
+    )
+
+
+@pytest.mark.parametrize(
+    ("members", "parameter", "body", "reason"),
+    [
         (
             "uint[2] values;",
             "const threadgroup uint* source",
@@ -11742,31 +11787,13 @@ def test_metal_target_preserves_homogeneous_scalar_array_struct_storage_read(
             "address-space-mismatch",
         ),
         (
-            "uint first; uint second;",
-            "const device uint* source",
-            "Pair local; local = *((device Pair*)source);",
-            "target-lowering-unavailable",
-        ),
-        (
             "uint[2] values;",
-            "device uint* source, Pair local",
+            "const device uint* source, Pair local",
             "*((device Pair*)source) = local;",
-            "target-lowering-unavailable",
-        ),
-        (
-            "uint[2] values;",
-            "const device uint* source",
-            "const device Pair* view = (const device Pair*)source;",
-            "target-lowering-unavailable",
+            "const-removal",
         ),
     ],
-    ids=(
-        "same-width-different-scalar-kind",
-        "address-space-change",
-        "mixed-member-record",
-        "writable-dereference",
-        "pointer-escape",
-    ),
+    ids=("address-space-change", "write-through-const"),
 )
 def test_metal_target_rejects_unproven_aggregate_storage_pointer_views(
     members, parameter, body, reason
@@ -11784,7 +11811,7 @@ def test_metal_target_rejects_unproven_aggregate_storage_pointer_views(
     assert error.target_backend == "metal"
     assert error.target_type == "Pair"
     assert error.reason == reason
-    if reason in {"source-element-layout-mismatch", "address-space-mismatch"}:
+    if reason == "address-space-mismatch":
         assert error.access == "read"
 
 
@@ -11811,10 +11838,6 @@ def test_metal_target_lowers_local_single_field_parameter_reinterpret_read(tmp_p
     ("members", "body"),
     [
         (
-            "uint8 bits;",
-            "uint8 local = value; return *((thread ByteView*)(&local));",
-        ),
-        (
             "uint8 bits; uint8 tag;",
             "return *((thread ByteView*)(&value));",
         ),
@@ -11827,7 +11850,7 @@ def test_metal_target_lowers_local_single_field_parameter_reinterpret_read(tmp_p
             "auto pointer = (thread ByteView*)(&value); return *pointer;",
         ),
     ],
-    ids=("local-storage", "multiple-fields", "mismatched-field", "pointer-escape"),
+    ids=("multiple-fields", "mismatched-field", "pointer-escape"),
 )
 def test_metal_target_rejects_unproven_local_single_field_reinterpret_views(
     members, body
@@ -11843,7 +11866,26 @@ def test_metal_target_rejects_unproven_local_single_field_reinterpret_views(
     error = exc_info.value
     assert error.target_backend == "metal"
     assert error.target_type == "ByteView"
-    assert error.reason == "target-lowering-unavailable"
+    # ``value`` is a ``uint`` parameter in Metal output, so its bytes are not the source's.
+    assert error.reason == "source-storage-widened"
+
+
+def test_metal_target_views_narrow_local_through_a_record(tmp_path):
+    metal = MetalCodeGen().generate(parse_crossgl("""
+            shader main {
+                struct ByteView { uint8 bits; }
+                ByteView read(uint8 value) {
+                    uint8 local = value;
+                    return *((thread ByteView*)(&local));
+                }
+            }
+            """))
+
+    assert "uchar local = " in metal
+    assert "return *reinterpret_cast<thread ByteView*>(&local);" in metal
+    assert_metal_compute_validates_if_available(
+        metal, tmp_path, "metal-narrow-local-record-view"
+    )
 
 
 def test_metal_target_emits_static_struct_constants_without_pseudo_attributes(

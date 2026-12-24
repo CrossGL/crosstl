@@ -416,6 +416,12 @@ class WGSLCodeGen(
         "uintBitsToFloat": "f32",
         "intBitsToFloat": "f32",
     }
+    # The component type of the functions that keep their operand's lanes and reinterpret its bits.
+    REINTERPRETED_COMPONENTS = {
+        **BIT_CAST_FUNCTIONS,
+        "f16tof32": "f32",
+        "f32tof16": "u32",
+    }
     DERIVATIVE_FUNCTION_NAME_MAP = {
         "dfdx": "dpdx",
         "ddx": "dpdx",
@@ -952,7 +958,6 @@ class WGSLCodeGen(
         self._separate_texture_names = set()
         self._omitted_companion_samplers = set()
         self._explicit_binding_owners = {}
-        self._explicit_binding_register_classes = {}
         self._hlsl_register_binding_allocations = {}
         self._hlsl_register_source_owners = {}
         self._stage_output_lowerings = {}
@@ -982,6 +987,7 @@ class WGSLCodeGen(
         refuse_rasterizer_ordered_resources(ast)
         ast = lower_union_storage(ast, "wgsl")
         target_stage = requested_stage_name(target_stage)
+        ast = self.separate_stage_resources(ast, target_stage)
         # WGSL textures are separate objects: a separate CrossGL texture (texture2DShadow, utexture2D,
         # texture2DMS) declares the same texture as its combined spelling, with its explicit samplers kept.
         separate_textures = separate_texture_names(ast)
@@ -2036,20 +2042,14 @@ class WGSLCodeGen(
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
                 return "int" if vector is None else f"vec{vector[1]}<i32>"
+            component = self.REINTERPRETED_COMPONENTS.get(function_name)
             if (
-                function_name == "f32tof16"
+                component is not None
                 and len(expr.arguments) == 1
                 and not self.is_user_function_name(function_name)
             ):
                 vector = self.vector_shape(self.expression_type(expr.arguments[0]))
-                return "u32" if vector is None else f"vec{vector[1]}<u32>"
-            if (
-                function_name == "f16tof32"
-                and len(expr.arguments) == 1
-                and not self.is_user_function_name(function_name)
-            ):
-                vector = self.vector_shape(self.expression_type(expr.arguments[0]))
-                return "f32" if vector is None else f"vec{vector[1]}<f32>"
+                return component if vector is None else f"vec{vector[1]}<{component}>"
             if (
                 isinstance(expr.function, MemberAccessNode)
                 and expr.function.member == "length"
