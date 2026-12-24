@@ -2414,8 +2414,8 @@ def test_llama_cpp_dp4a_integer_dot_product_codegen_reparse():
 
     assert body[0].value.name == "__dp4a"
     assert_crossgl_reparse(crossgl)
-    assert "return (dot4I8Packed(a, b) + c);" in crossgl
-    assert "__dp4a" not in crossgl
+    # The operand types choose the signed or the unsigned form, which the semantic passes do.
+    assert "return __dp4a(a, b, c);" in crossgl
 
 
 def test_cuda_samples_box_filter_saturatef_codegen_reparse():
