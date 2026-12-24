@@ -1761,15 +1761,15 @@ class SlangToCrossGLConverter(
             elif isinstance(stmt, UnaryOpNode):
                 code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, ForNode):
-                code += self.generate_for_loop(
+                code += stmt.loop_attribute + self.generate_for_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, WhileNode):
-                code += self.generate_while_loop(
+                code += stmt.loop_attribute + self.generate_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, DoWhileNode):
-                code += self.generate_do_while_loop(
+                code += stmt.loop_attribute + self.generate_do_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, SwitchNode):
