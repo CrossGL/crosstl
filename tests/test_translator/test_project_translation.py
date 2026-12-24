@@ -16914,7 +16914,7 @@ def test_translate_project_opengl_materializes_decltype_static_member_extent(
     assert artifact["status"] == "translated"
     output = (repo / artifact["path"]).read_text(encoding="utf-8")
     assert "const int values_per_tile = 2;" in output
-    assert "float values[values_per_tile] = float[2](0.0, 0.0);" in output
+    assert "float values[2] = float[2](0.0, 0.0);" in output
     assert "decltype" not in output
     assert "_u3a_u3a" not in output
     assert_compute_glsl_validates_if_available(output, tmp_path)

@@ -101,7 +101,6 @@ from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
 from .rust_gpu_subset import program_stage_names
 from .sampler_pairs import canonicalize_separate_textures
-from .slang_array_size_locals import slang_array_size_locals
 from .slang_block_registers import SlangBlockRegisters
 from .slang_bound_uniforms import bind_uniform_structures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
@@ -319,7 +318,6 @@ class SlangCodeGen(
     def __init__(self):
         """Initialize Slang generation state and helper caches."""
         self.indent_level = 0
-        self.slang_array_size_locals = frozenset()
         self.workgroup_atomics = SlangWorkgroupAtomics(self, ())
         self.indent_str = "    "
         self.variable_types = {}
@@ -523,7 +521,6 @@ class SlangCodeGen(
         # [require(hlsl)]), so the counter is an explicit buffer, as DXC binds it for SPIR-V.
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
         self.slang_foreign_type_names = set()
-        self.slang_array_size_locals = slang_array_size_locals(ast)
         try:
             code = self.generate_program(ast)
             refuse_written_slang_foreign_types(self, code)

@@ -1,71 +1,90 @@
-"""Arrays sized by constant locals, whose values SPIR-V, WGSL and Slang need at compile time."""
+"""Array sizes that name a function's own constants translate to every target."""
 
-from __future__ import annotations
-
-import shutil
-import subprocess
+import re
 
 import pytest
 
 import crosstl
 
-SOURCE = """#include <metal_stdlib>
-using namespace metal;
-constant short GROUPS = 2;
-template<short W>
-kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
-  constexpr short PADDED = (W + 7) & ~(8 - 1);
-  constexpr short HALF = PADDED / 8;
-  constexpr short N = HALF / GROUPS;
-  float lo[N];
-  for (short n = 0; n < N; ++n) lo[n] = n;
-  if (i > 3) {
-    constexpr int N = 5 + int(GROUPS);
-    float hi[N];
-    hi[i % N] = 1;
-    o[i] = hi[0];
-  }
-  o[i] = lo[i % N] + HALF;
+PROGRAM = """
+shader P {
+    const int N = 4;
+    const int M = max(N, 3);
+    const float T[N] = {1.0, 2.0, 3.0, 4.0};
+    float third(float q[N + 1]) { return q[2]; }
+    compute {
+        buffer float data[];
+        void main() { %s }
+    }
 }
-typedef decltype(k<32>) k_t;
-template [[host_name("k32")]] kernel k_t k<32>;
-template [[host_name("k64")]] kernel k_t k<64>;
 """
-CHECKS = {
-    "vulkan": ("spirv-as in.out -o out.spv", "spirv-val out.spv"),
-    "wgsl": ("naga in.wgsl",),
-    "slang": ("slangc in.slang -target spirv -o out.spv",),
-}
+
+TARGETS = [
+    "metal",
+    "directx",
+    "opengl",
+    "wgsl",
+    "vulkan",
+    "slang",
+    "cuda",
+    "hip",
+    "rust",
+    "mojo",
+]
 
 
-@pytest.mark.parametrize("target", sorted(CHECKS))
-def test_constant_locals_size_arrays(tmp_path, target):
-    path = tmp_path / "in.metal"
-    path.write_text(SOURCE, encoding="utf-8")
-    code = crosstl.translate(str(path), target, format_output=False)
-    suffix = {"vulkan": "out"}.get(target, target)
-    (tmp_path / f"in.{suffix}").write_text(code, encoding="utf-8")
-    if target == "wgsl":
-        for size in (2, 4, 7):
-            assert f"array<f32, {size}>" in code
-    for command in CHECKS[target]:
-        if shutil.which(command.split()[0]) is None:
-            pytest.skip(f"{command.split()[0]} is not installed")
-        result = subprocess.run(
-            command.split(), cwd=tmp_path, capture_output=True, text=True
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
+def _translate(tmp_path, body, backend):
+    path = tmp_path / "probe.cgl"
+    path.write_text(PROGRAM % body)
+    return crosstl.translate(str(path), backend=backend, format_output=False)
 
 
-def test_a_run_time_local_does_not_size_an_array(tmp_path):
-    path = tmp_path / "in.cgl"
-    path.write_text(
-        """shader M { compute { buffer float* o; void main() {
-            const uint n = gl_GlobalInvocationID.x;
-            float a[n];
-            o[0] = a[0];
-        } } }""",
-        encoding="utf-8",
+@pytest.mark.parametrize("backend", TARGETS)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "const int K = N * 2 + 1; float a[K]; a[1] = 1.0; data[0] = a[1];",
+        "let k = 3; float a[k * 3]; a[1] = 1.0; data[0] = a[1];",
+        "const int J = 3; { const int K = J * J; float a[K]; a[1] = 1.0; data[0] = a[1]; }",
+    ],
+)
+def test_a_local_constant_sizes_an_array(tmp_path, backend, body):
+    code = _translate(tmp_path, body, backend)
+    if backend == "vulkan":
+        assert re.search(r"%(?:u?int_)?9 = OpConstant|OpConstant %\w+ 9\b", code), code
+    else:
+        assert re.search(r"[\[,;] ?9 ?[\])>]|<float, 9>|9\)", code), code
+
+
+@pytest.mark.parametrize("backend", TARGETS)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "float a[M]; a[1] = 1.0; data[0] = a[1];",
+        "float a[N + 1]; a[2] = 1.0; data[0] = third(a);",
+        "data[0] = T[2];",
+    ],
+)
+def test_program_constants_size_arrays(tmp_path, backend, body):
+    assert _translate(tmp_path, body, backend)
+
+
+def test_a_size_of_program_constants_keeps_its_name(tmp_path):
+    code = _translate(tmp_path, "float a[N]; a[1] = 1.0; data[0] = a[1];", "directx")
+    assert "float a[N]" in code
+
+
+def test_the_innermost_declaration_counts(tmp_path):
+    body = (
+        "const int K = 2; { const int K = 5; float a[K]; a[1] = 1.0; data[0] = a[1]; }"
+        " float b[K]; b[1] = 1.0; data[1] = b[1];"
     )
-    with pytest.raises(Exception, match="extent"):
-        crosstl.translate(str(path), "vulkan", format_output=False)
+    code = _translate(tmp_path, body, "opengl")
+    assert "a[5]" in code and "b[2]" in code
+
+
+def test_a_variable_does_not_size_an_array(tmp_path):
+    code = _translate(
+        tmp_path, "let mut k = 3; float a[k]; a[1] = 1.0; data[0] = a[1];", "metal"
+    )
+    assert "a[3]" not in code

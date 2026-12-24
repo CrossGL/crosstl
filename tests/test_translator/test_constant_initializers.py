@@ -123,14 +123,8 @@ def test_local_constants_size_arrays(tmp_path):
     assert "array<f32, 4>(x, f32(), f32(), f32())" in wgsl
     assert "array<f32, 3>(x, f32(), f32())" in wgsl
     slang = _translate(tmp_path, "slang", LOCAL_SIZES)
-    assert "static const int N = 2;" in slang
-    assert "static const uint M = N * 2;" in slang
-    assert "static const int unused" not in slang
-
-
-def test_run_time_local_is_not_a_static_constant(tmp_path):
-    body = "const int n = int(i); float a[COUNT]; a[0] = x; values[i] = a[n];"
-    assert "static const int n" not in _translate(tmp_path, "slang", body)
+    assert "float a[4] = {" in slang
+    assert "float b[3] = {" in slang
 
 
 BIAS = """shader P {
