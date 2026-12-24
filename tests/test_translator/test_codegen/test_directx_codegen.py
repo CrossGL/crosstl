@@ -9380,7 +9380,7 @@ def test_hlsl_byte_buffer_offsets_keep_logical_element_stride(tmp_path, scalar, 
         str(shader_path), backend="directx", format_output=False
     )
     assert "StructuredBuffer<" in generated
-    assert re.search(r"values(\.Load)?[\[(](uint\(|\(i \+ 3\))", generated)
+    assert re.search(r"values(\.Load)?[\[(](uint\(|\((i \+ 3|3 \+ i)\))", generated)
     assert "/ 4" not in generated and "% 4" not in generated
     HLSLParser(HLSLLexer(generated).tokenize()).parse()
     assert_directx_compute_validates_if_available(generated, tmp_path)
