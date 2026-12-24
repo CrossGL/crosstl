@@ -7,7 +7,8 @@ constructor ``float[3](a, b, c)``, which takes one argument for each element and
 importer writes every element.
 
 Each element repeats the operand, so an operand with side effects is refused, as is an array cast of a value whose
-elements the importer cannot tell. ``(T)0`` keeps the zero value that the plain constructor already gives.
+elements the importer cannot tell. ``(T)0`` keeps the zero value that the plain constructor already gives, except for
+an instance of a struct template.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from ..common_ast import (
     MemberAccessNode,
     VariableNode,
 )
+from .struct_templates import struct_template_parameters
 
 __all__ = ["HLSLAggregateCastMixin"]
 
@@ -41,12 +43,43 @@ class HLSLAggregateCastMixin:
         """The CrossGL value of the cast ``node``, or ``None`` when the plain constructor already says it."""
         target = str(node.target_type or "").strip()
         value = node.expression
-        if isinstance(value, InitializerListNode) or _is_zero(value):
+        if isinstance(value, InitializerListNode) or (
+            _is_zero(value) and not self._holds_struct_template(target)
+        ):
             return None
         array = _ARRAY_TYPE.fullmatch(target)
         if array is None:
             return self._struct_cast(target, value, is_main)
         return self._array_cast(target, array[1], array[2], value, is_main)
+
+    def _holds_struct_template(self, type_name, depth=0):
+        """Whether ``type_name`` is ``R<float>`` of a struct template, or a struct with such a member.
+
+        Targets have no zero constructor for those, so ``(R<float>)0`` writes every member.
+        """
+        struct = getattr(self, "structs_by_name", {}).get(self.raw_type_base(type_name))
+        if struct is None or depth > _MAXIMUM_DEPTH:
+            return False
+        return "<" in type_name or any(
+            self._holds_struct_template(str(member.vtype), depth + 1)
+            for member in getattr(struct, "members", None) or []
+            if isinstance(member, VariableNode)
+        )
+
+    def _template_bindings(self, struct, type_name):
+        """The arguments of the struct template instance ``type_name`` by parameter name; ``None`` when they don't fit."""
+        parameters = struct_template_parameters(struct)
+        if parameters is None:
+            return {}
+        arguments = self.split_generic_arguments(
+            type_name[type_name.index("<") + 1 : -1]
+        )
+        if not parameters or len(arguments) != len(parameters):
+            return None
+        return {
+            parameter.name: argument
+            for parameter, argument in zip(parameters, arguments)
+        }
 
     def _struct_cast(self, target, value, is_main):
         if self.raw_type_base(target) not in getattr(self, "structs_by_name", {}):
@@ -140,25 +173,39 @@ class HLSLAggregateCastMixin:
         type_name = str(type_name or "").strip()
         struct = getattr(self, "structs_by_name", {}).get(self.raw_type_base(type_name))
         if struct is not None:
+            bindings = self._template_bindings(struct, type_name)
+            if bindings is None:
+                return None
             members = []
             for member in getattr(struct, "members", None) or []:
                 if not isinstance(member, VariableNode):
                     return None
                 member_sizes = [
-                    self.evaluate_integer_constant_expression_text(size)
+                    self.evaluate_integer_constant_expression_text(
+                        bindings.get(str(getattr(size, "name", size)), size)
+                    )
                     for size in getattr(member, "array_sizes", None) or []
                 ]
                 if any(size is None or size <= 0 for size in member_sizes):
                     return None
+                member_type = re.sub(
+                    r"[A-Za-z_]\w*",
+                    lambda match: bindings.get(match.group(), match.group()),
+                    str(member.vtype),
+                )
                 text = self._splat(
-                    member.vtype, member_sizes, value, rendered, depth + 1
+                    member_type, member_sizes, value, rendered, depth + 1
                 )
                 if text is None:
                     return None
                 members.append(text)
             if not members:
                 return None
-            name = self.render_type_identifier(self.raw_type_base(type_name))
+            name = (
+                self.map_type(type_name)
+                if "<" in type_name
+                else self.render_type_identifier(self.raw_type_base(type_name))
+            )
             return f"{name}({', '.join(members)})"
 
         shape = self.hlsl_matrix_shape(type_name)
