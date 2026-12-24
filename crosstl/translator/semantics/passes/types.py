@@ -5,6 +5,7 @@ Type aliases are resolved here, so the passes after :func:`~..type_aliases.resol
 
 from __future__ import annotations
 
+from ..array_element_loops import index_array_element_loops
 from ..bit_fields import lower_bit_fields
 from ..intersection_results import lower_intersection_results
 from ..memory_dereferences import index_memory_dereferences
@@ -34,6 +35,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    index_array_element_loops(program, report.target)
     index_memory_dereferences(program, report.target)
     lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)
