@@ -152,7 +152,7 @@ def refuse_initializer_shape_mismatches(
 
 
 class _ShapeWalker(ScopedWalker):
-    def __init__(self, program, target, imported):
+    def __init__(self, program, target, imported=False):
         super().__init__(program)
         self.target = target
         self.imported = imported
