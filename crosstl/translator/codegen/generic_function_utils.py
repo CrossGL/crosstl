@@ -1197,6 +1197,14 @@ def _bracketed_array_type(type_name):
     return element + "".join(sizes) if sizes else type_name
 
 
+def array_type_spelling(type_name):
+    """``(element, sizes)`` of an array type in either spelling, such as ``("float", "[3]")``, or ``None``."""
+    match = _ARRAY_SPELLING.fullmatch(_bracketed_array_type(str(type_name)).strip())
+    return (
+        None if match is None else (match.group(1), re.sub(r"\s+", "", match.group(2)))
+    )
+
+
 def _collect_type_parameter_bindings(
     expected_type,
     actual_type,
