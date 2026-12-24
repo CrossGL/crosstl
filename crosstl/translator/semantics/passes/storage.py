@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 from ..array_parameters import copy_written_array_parameters
 from ..array_values import hoist_array_constructors
 from ..block_buffers import declare_blocks_as_buffers
@@ -10,15 +12,42 @@ from ..constant_buffer_layouts import hoist_constant_buffer_layouts
 from ..constant_reference_layouts import hoist_constant_reference_layouts
 from ..default_buffer_layouts import mark_default_buffer_layouts
 from ..member_placements import refuse_unplaced_member_offsets
+from ..memory_pointers import has_struct_pointers, index_struct_pointers
 from ..packed_members import refuse_unplaced_packed_members
 from ..push_constant_layouts import mark_push_constant_layouts
 from ..stage_io_arrays import refuse_per_vertex_inputs
 from ..storage_blocks import normalize_spirv_storage_blocks
-from ..structured_layouts import legalize_structured_layouts
+from ..structured_layouts import (
+    StructuredLayoutUnsupportedError,
+    legalize_structured_layouts,
+)
 from ..unsized_arrays import legalize_unsized_arrays
 from ..written_stage_inputs import copy_written_stage_inputs
 
 __all__ = ["run"]
+
+
+def _lay_out_structures(program, source, target):
+    """Store buffers as words where ``target`` lays their elements out differently.
+
+    A pointer to such an element, as a helper function takes one, points at words then, so the pointers of a program
+    that has one become the buffer and the element's index first.
+    """
+    if not has_struct_pointers(program):
+        legalize_structured_layouts(program, target)
+        return
+    original = copy.deepcopy(program)
+    try:
+        rewritten, refusal = legalize_structured_layouts(program, target), None
+    except StructuredLayoutUnsupportedError as error:
+        rewritten, refusal = 0, error
+    if not rewritten and refusal is None:
+        return
+    if index_struct_pointers(original, target, source):
+        vars(program).update(vars(original))
+        legalize_structured_layouts(program, target)
+    elif refusal is not None:
+        raise refusal
 
 
 def run(program, report, entry_point=None) -> None:
@@ -27,7 +56,7 @@ def run(program, report, entry_point=None) -> None:
     declare_blocks_as_buffers(program, report.target)
     legalize_unsized_arrays(program, report.target)
     mark_default_buffer_layouts(program, report.target)
-    legalize_structured_layouts(program, report.target)
+    _lay_out_structures(program, report.source, report.target)
     materialize_buffer_strides(program, report.target)
     refuse_unplaced_member_offsets(program, report.target)
     mark_push_constant_layouts(program, report.target)
