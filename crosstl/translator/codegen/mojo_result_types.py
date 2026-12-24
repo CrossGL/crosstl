@@ -62,6 +62,11 @@ _PER_LANE_SAME_TYPE_BUILTINS = frozenset(
     }
 )
 
+# Geometric functions whose result has the type of their first argument.
+_FIRST_ARGUMENT_RESULTS = frozenset(
+    {"normalize", "reflect", "refract", "faceforward", "cross"}
+)
+
 
 class MojoResultTypeMixin:
     """Result-type members of ``MojoCodeGen.expression_result_type``."""
@@ -200,10 +205,16 @@ class MojoResultTypeMixin:
             matrix_type = self.matrix_function_result_type(func_name, expr.args)
             if matrix_type is not None:
                 return matrix_type
-            if func_name in {"length", "dot"}:
-                return "float"
-            if func_name == "normalize" and expr.args:
+            if func_name in {"length", "dot", "distance"}:
+                info = expr.args and self.vector_type_info(
+                    self.expression_result_type(expr.args[0])
+                )
+                return MOJO_DTYPE_INFO[info[0]][0] if info else "float"
+            if func_name in _FIRST_ARGUMENT_RESULTS and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
+            if func_name in {"step", "smoothstep"} and expr.args:
+                # The edges may be scalars.
+                return self.expression_result_type(expr.args[-1]) or "float"
             if func_name in {"inversesqrt", "inverseSqrt", "rsqrt"} and expr.args:
                 return self.expression_result_type(expr.args[0]) or "float"
             if func_name in {"mix", "lerp"} and expr.args:

@@ -11,6 +11,28 @@ from .mojo_tables import (
 class MojoResourceHelperMixin:
     """Resource-helper members of ``MojoCodeGen``."""
 
+    def require_math_helper(self, name, arguments):
+        """Emit the helper ``name``, and its ``Float64`` or ``Float16`` form when an argument has those elements."""
+        self.required_math_helpers.add(name)
+        for argument in arguments:
+            info = self.vector_type_info(self.expression_result_type(argument))
+            bits = info[0][-2:] if info is not None and "float" in info[0] else "32"
+            if bits != "32":
+                self.required_math_helper_bits.setdefault(bits, set()).add(name)
+
+    def generate_math_helpers(self):
+        """The required helpers for ``Float32``, then for the other element types they are called with."""
+        code = "".join(
+            map(self.generate_math_helper, sorted(self.required_math_helpers))
+        )
+        for bits, names in sorted(self.required_math_helper_bits.items()):
+            names = sorted(self.expanded_math_helpers(names) - {"round_even"})
+            text = "".join(map(self.generate_math_helper, names))
+            code += text.replace("Float32", f"Float{bits}").replace(
+                "float32", f"float{bits}"
+            )
+        return code
+
     def expanded_math_helpers(self, helpers):
         expanded = set(helpers)
         if {"magnitude", "normalize", "reflect", "refract"} & expanded:

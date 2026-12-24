@@ -12,6 +12,7 @@ from ..ast import (
     ConstructorNode,
     EnumNode,
     FunctionCallNode,
+    IdentifierNode,
     MatchNode,
     MemberAccessNode,
     MeshOpNode,
@@ -68,7 +69,7 @@ from .mojo_resource_types import MojoResourceTypeMixin
 from .mojo_result_types import MojoResultTypeMixin
 from .mojo_return_aliases import MojoReturnAliasMixin
 from .mojo_semantics import MojoSemanticMixin
-from .mojo_shared_memory import MojoSharedMemoryMixin
+from .mojo_shared_memory import SHARED_ARRAY, MojoSharedMemoryMixin
 from .mojo_split_builtins import MojoSplitBuiltinMixin
 from .mojo_stage_contracts import MojoStageContractMixin
 from .mojo_statements import MojoStatementMixin
@@ -354,6 +355,7 @@ class MojoCodeGen(
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
+        self.required_math_helper_bits = {}
         self.required_fract_helpers = set()
         self.required_mod_helpers = set()
         self.required_saturate_helpers = set()
@@ -583,6 +585,7 @@ class MojoCodeGen(
         ast = canonicalize_separate_textures(ast)
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
+        self.mark_mojo_shared_array_values(ast)
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
@@ -669,6 +672,7 @@ class MojoCodeGen(
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
+        self.required_math_helper_bits = {}
         self.required_fract_helpers = set()
         self.required_mod_helpers = set()
         self.required_saturate_helpers = set()
@@ -914,6 +918,9 @@ class MojoCodeGen(
         """Render a CrossGL expression as Mojo expression syntax in its own type."""
         if is_comma_expression(expr):
             return refuse_comma_expression("Mojo", expr)
+        shared_array = self.mojo_shared_array_value(expr)
+        if shared_array is not None:
+            return shared_array
         if isinstance(expr, str):
             return self.generate_mojo_string_expression(expr, target_type)
         elif isinstance(expr, (int, float, bool)):
@@ -1176,8 +1183,7 @@ class MojoCodeGen(
             or non_matrix_saturate_helpers
         ):
             code += "# CrossGL math helpers\n"
-            for helper_name in sorted(self.required_math_helpers):
-                code += self.generate_math_helper(helper_name)
+            code += self.generate_math_helpers()
             for key in sorted(self.required_fract_helpers):
                 code += self.generate_fract_helper(key)
             for key in sorted(self.required_mod_helpers):
@@ -1239,6 +1245,8 @@ class MojoCodeGen(
         self.variable_types = value
 
     def expression_result_type(self, expr):
+        if isinstance(expr, IdentifierNode) and SHARED_ARRAY in expr.annotations:
+            return expr.annotations[SHARED_ARRAY]
         handled = self.mojo_pointer_expression_result_type(expr)
         if handled is not UNHANDLED:
             return handled

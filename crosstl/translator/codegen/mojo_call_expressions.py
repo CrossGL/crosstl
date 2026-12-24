@@ -270,7 +270,7 @@ class MojoCallExpressionMixin:
         # Otherwise a program function or a Mojo library function, spelled as it is; a built-in function of
         # another language left in the output is refused by generate.
         if func_name in MOJO_MATH_HELPERS:
-            self.required_math_helpers.add(func_name)
+            self.require_math_helper(func_name, expr.args)
         if func_name in self.scalar_constructor_map:
             scalar_constructor_name = func_name
             mapped_constructor_name = self.scalar_constructor_map[func_name]
