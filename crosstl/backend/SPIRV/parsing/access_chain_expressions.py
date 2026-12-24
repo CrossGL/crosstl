@@ -380,6 +380,19 @@ class VulkanAccessChainMixin:
                 types,
                 constants,
             )
+        if array_element is not None and storage_class == "Uniform":
+            # ``blocks[k].member``, the element of an array of uniform blocks.
+            return self.spirv_assembly_typed_access_chain(
+                base_operand,
+                struct_type_id,
+                index_operands,
+                expressions,
+                names,
+                decorations,
+                member_names,
+                types,
+                constants,
+            )
         if struct_type.get("kind") != "struct":
             return None
 

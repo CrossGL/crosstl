@@ -997,6 +997,31 @@ class VulkanToCrossGLConverter:
                 generated_name
             )
 
+    def generate_block_array(self, node, buffer_type, memory_attributes):
+        """Declare a block as a structure and a ``buffer_type`` of it, or an array of them."""
+        block_name = self.storage_buffer_block_type_name(node)
+        variable_name = node.variable_name or block_name[0].lower() + block_name[1:]
+        attributes = self.uniform_block_attribute_suffix(node) + memory_attributes
+        code = ""
+        if block_name not in self.emitted_storage_buffer_type_names:
+            code += f"    struct {block_name} {{\n"
+            member_offsets = getattr(node, "member_offsets", None) or ()
+            for index, (field_type, field_name) in enumerate(node.struct_fields):
+                offset = member_offsets[index] if index < len(member_offsets) else None
+                placement = "" if offset is None else f" @offset({offset})"
+                code += (
+                    f"        {self.map_type(field_type)} {field_name}"
+                    f"{placement}{row_major_field_suffix(node, index)};\n"
+                )
+            code += "    };\n\n"
+            self.emitted_storage_buffer_type_names.add(block_name)
+        code += (
+            f"    {buffer_type}<{block_name}> {variable_name}"
+            f"{getattr(node, 'instance_array_suffix', '')}{attributes};\n\n"
+        )
+        self.reserve_global_declaration_name(variable_name)
+        return code
+
     def generate_layout(
         self,
         node,
@@ -1012,7 +1037,9 @@ class VulkanToCrossGLConverter:
         layout_type = node.layout_type.lower() if node.layout_type else ""
 
         if layout_type == "uniform":
-            if node.struct_fields:
+            if node.struct_fields and getattr(node, "instance_array_suffix", ""):
+                code += self.generate_block_array(node, "ConstantBuffer", "")
+            elif node.struct_fields:
                 block_name = self.unique_global_declaration_name(
                     node.block_name or node.variable_name or "UniformBuffer",
                     node.variable_name or node.spirv_id or "block",
@@ -1044,42 +1071,14 @@ class VulkanToCrossGLConverter:
                 self.reserve_global_declaration_name(node.variable_name)
         elif layout_type == "buffer":
             if node.struct_fields:
-                block_name = self.storage_buffer_block_type_name(node)
-                variable_name = (
-                    node.variable_name or block_name[0].lower() + block_name[1:]
-                )
                 buffer_type = (
                     "StructuredBuffer"
                     if "readonly" in getattr(node, "declaration_qualifiers", [])
                     else "RWStructuredBuffer"
                 )
-                attributes = self.uniform_block_attribute_suffix(
-                    node
-                ) + storage_buffer_memory_attribute_suffix(node)
-                if block_name not in self.emitted_storage_buffer_type_names:
-                    code += f"    struct {block_name} {{\n"
-                    member_offsets = getattr(node, "member_offsets", None) or ()
-                    for index, (field_type, field_name) in enumerate(
-                        node.struct_fields
-                    ):
-                        offset = (
-                            member_offsets[index]
-                            if index < len(member_offsets)
-                            else None
-                        )
-                        placement = "" if offset is None else f" @offset({offset})"
-                        code += (
-                            f"        {self.map_type(field_type)} {field_name}"
-                            f"{placement}{row_major_field_suffix(node, index)};\n"
-                        )
-                    code += "    };\n\n"
-                    self.emitted_storage_buffer_type_names.add(block_name)
-                instance_suffix = getattr(node, "instance_array_suffix", "")
-                code += (
-                    f"    {buffer_type}<{block_name}> {variable_name}"
-                    f"{instance_suffix}{attributes};\n\n"
+                code += self.generate_block_array(
+                    node, buffer_type, storage_buffer_memory_attribute_suffix(node)
                 )
-                self.reserve_global_declaration_name(variable_name)
         elif layout_type == "shader_record":
             code += self.generate_shader_record_layout(node)
         elif layout_type == "in" or layout_type == "out":
