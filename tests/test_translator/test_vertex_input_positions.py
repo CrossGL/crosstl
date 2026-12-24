@@ -190,10 +190,18 @@ def test_structure_that_is_also_an_output_is_declared_for_each_role(tmp_path):
     assert "float4 pos [[position]];" in metal
 
 
-@pytest.mark.parametrize("backend", ["wgsl", "vulkan", "slang"])
-def test_structure_that_is_also_an_output_is_refused(tmp_path, backend):
-    with pytest.raises(VertexInputPositionUnsupportedError, match="Structure 'V'"):
-        _translate(tmp_path, SHARED_STRUCT, backend)
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [
+        ("wgsl", ["@builtin(position) pos: vec4<f32>", "@location(0) pos: vec4<f32>"]),
+        ("vulkan", ["BuiltIn Position", "Location 0"]),
+        ("slang", ["float4 pos : SV_Position;", "float4 pos : Position;"]),
+    ],
+)
+def test_its_position_is_an_attribute_and_a_built_in(tmp_path, backend, expected):
+    flat = _flat(_translate(tmp_path, SHARED_STRUCT, backend))
+    for text in expected:
+        assert text in flat, flat
 
 
 @pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])

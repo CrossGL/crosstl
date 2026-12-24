@@ -70,7 +70,6 @@ def run(program, report, entry_point=None) -> None:
     lower_compute_input_parameters(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
-    flatten_nested_vertex_inputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     split_inout_stage_parameters(program, report.target)
