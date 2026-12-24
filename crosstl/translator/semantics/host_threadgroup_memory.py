@@ -1,8 +1,8 @@
 """Threadgroup memory whose size the host sets, on targets that fix it in the shader.
 
 A Metal kernel takes threadgroup memory as an argument, ``threadgroup float* scratch [[threadgroup(0)]]``, and the host
-gives its size in bytes with ``setThreadgroupMemoryLength:atIndex:``. Vulkan, WebGPU and Slang declare workgroup memory
-in the shader. A specialization constant may size it there, so the host still chooses:
+gives its size in bytes with ``setThreadgroupMemoryLength:atIndex:``. Vulkan, WebGPU, Slang and Direct3D declare
+workgroup memory in the shader. A specialization constant may size it there, so the host still chooses:
 
 .. code-block:: c
 
@@ -10,7 +10,8 @@ in the shader. A specialization constant may size it there, so the host still ch
     void sort() { threadgroup float scratch[sort_scratch_bytes / 4]; ... }
 
 The constant is named after the kernel and the argument, and counts bytes as Metal does. By default the arguments of a
-kernel share the 16,384 bytes that every Vulkan and WebGPU device has.
+kernel share the 16,384 bytes that every Vulkan and WebGPU device has. HLSL has no specialization constants: its output
+declares each one as a ``static const``, whose value the host replaces when it compiles a variant.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from .memory_views import ViewWords, _ViewError, layout_rules
 
 __all__ = ["TARGETS", "declare_host_threadgroup_memory"]
 
-TARGETS = frozenset({"slang", "vulkan", "spirv", "wgsl"})
+TARGETS = frozenset({"directx", "hlsl", "slang", "vulkan", "spirv", "wgsl"})
 _WORKGROUP = frozenset({"threadgroup", "workgroup", "groupshared", "shared"})
 _DEVICE_BYTES = 16384
 
