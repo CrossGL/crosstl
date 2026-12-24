@@ -61,7 +61,7 @@ _PACKS = (
     "unpackSnorm2x16 unpackUnorm2x16 unpackSnorm4x8 unpackUnorm4x8"
 )
 _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual"
-_CUDA = f"degrees radians rcp smoothstep.v {_FIELDS} {_EXTENDED} {_PACKS}"
+_CUDA = f"degrees radians rcp smoothstep.v isfinite.v {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
