@@ -17,6 +17,7 @@ from ..ast import (
     ReturnNode,
     VariableNode,
 )
+from ..loop_controls import writes_loop_control
 from .array_utils import (
     evaluate_literal_int_expression,
     format_c_style_array_declaration,
@@ -818,6 +819,7 @@ class DirectXStatementMixin:
         code += "\n"
         return code
 
+    @writes_loop_control("directx")
     def generate_for(self, node, indent):
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
@@ -983,6 +985,7 @@ class DirectXStatementMixin:
             return step
         return self.generate_discarded_expression(expression).strip().rstrip(";")
 
+    @writes_loop_control("directx")
     def generate_for_in(self, node, indent):
         indent_str = "    " * indent
         pattern = getattr(node, "pattern", "item")
@@ -1294,6 +1297,7 @@ class DirectXStatementMixin:
             or getattr(getattr(node, "iterable", None), "source_location", None),
         )
 
+    @writes_loop_control("directx")
     def generate_while(self, node, indent):
         atomic_loop = generate_hlsl_atomic_condition_while(self, node, indent)
         if atomic_loop is not None:
@@ -1311,6 +1315,7 @@ class DirectXStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @writes_loop_control("directx")
     def generate_do_while(self, node, indent):
         atomic_loop = generate_hlsl_atomic_condition_do_while(self, node, indent)
         if atomic_loop is not None:

@@ -2,6 +2,7 @@
 
 import re
 
+from crosstl.translator.loop_controls import hinted_loop, words_loop_attribute
 from crosstl.translator.refusals import OpenGLSyntaxError
 
 from ..switch_clauses import record_default_position
@@ -2379,7 +2380,15 @@ class GLSLParser:
 
     def parse_statement(self):
         self.skip_newlines()
+        start = self.index
         self.skip_statement_attributes()
+        hint = words_loop_attribute(
+            [text for _, text in self.tokens[start : self.index]]
+        )
+        statement = self.parse_statement_after_attributes()
+        return hinted_loop(hint, statement) if hint else statement
+
+    def parse_statement_after_attributes(self):
         if self.current_token[0] in ("RBRACE", "EOF"):
             return None
         if self.current_token[0] == "SEMICOLON":

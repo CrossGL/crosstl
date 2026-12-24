@@ -369,7 +369,7 @@ def _convert_at(codegen, position: int, value, result_type):
 
 
 def evaluate_loop_condition(
-    codegen, condition_expr, header_label, merge_label, continue_label
+    codegen, condition_expr, header_label, merge_label, continue_label, control="None"
 ):
     """Evaluate a ``for``/``while`` condition and close the loop header with ``OpLoopMerge``.
 
@@ -384,7 +384,7 @@ def evaluate_loop_condition(
         condition = codegen.register_constant(True, codegen.primitive_types["bool"])
     condition = codegen.ensure_bool_value(condition)
 
-    loop_merge = f"OpLoopMerge %{merge_label.id} %{continue_label.id} None"
+    loop_merge = f"OpLoopMerge %{merge_label.id} %{continue_label.id} {control}"
     if codegen.current_label == header_label.id:
         codegen.emit(loop_merge)
         return condition
