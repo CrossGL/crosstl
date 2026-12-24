@@ -1211,7 +1211,7 @@ class DirectXTypedBufferAtomicMixin:
                         )
                         or (
                             allow_bfloat_constructors
-                            and self.is_hlsl_bfloat16_type(name)
+                            and self.hlsl_bfloat16_lanes(name) is not None
                         )
                     )
                 ):

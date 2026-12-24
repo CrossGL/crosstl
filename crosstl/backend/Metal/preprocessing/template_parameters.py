@@ -11,6 +11,7 @@ from typing import (
 )
 
 from ..source_analysis_cache import memoized
+from ..template_argument_text import unfolded_template_argument_text
 from ..template_function_parameters import template_function_pointer_parameter
 from ..text_scanners import next_template_head, strip_comments_outside_strings
 from .support import (
@@ -741,7 +742,11 @@ class MetalTemplateParameterMixin:
         """
 
         text = str(value)
-        normalized = self._normalize_template_argument_text(text)
+        normalized = unfolded_template_argument_text(
+            text,
+            self._strip_template_argument_comments,
+            self._find_matching_delimiter,
+        )
         candidate = normalized
         while candidate.startswith("(") and candidate.endswith(")"):
             closing = self._find_matching_delimiter(candidate, 0, "(", ")")

@@ -25,6 +25,7 @@ block themselves, so there such a structure stays.
 from __future__ import annotations
 
 import re
+from functools import cached_property
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
@@ -129,11 +130,19 @@ class _Interfaces:
             if not _names(parameter) & _OUTPUT_QUALIFIERS
             and getattr(parameter.param_type, "name", None) in structs
         }
-        self.called = {
-            call_name(node)
-            for function, functions, _structs in _entries(program)
+
+    @cached_property
+    def called(self):
+        """The functions that something in the program calls. Entry points share most of theirs: each is read once."""
+        functions = {
+            id(candidate): candidate
+            for function, functions, _structs in _entries(self.program)
             for candidate in [function, *functions]
-            for node in _walk(candidate.body)
+        }
+        return {
+            call_name(node)
+            for function in functions.values()
+            for node in _walk(function.body)
             if isinstance(node, A.FunctionCallNode)
         }
 
