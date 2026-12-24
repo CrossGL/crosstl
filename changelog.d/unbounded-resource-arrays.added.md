@@ -1,0 +1,1 @@
+A texture or image array without a length (`Texture2D t[]`, `uniform sampler2D t[]`) that a shader indexes with an unbounded value now translates to GLSL. The array takes every texture unit the stage has left in OpenGL and stays unsized in Vulkan. In a program with ray queries or ray tracing, buffer arrays stay unsized too.

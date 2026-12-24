@@ -765,9 +765,15 @@ class HLSLMatrixImportMixin:
         return "scalar"
 
     def scalar_matrix_assignment_value(self, node, is_main):
-        """The splat for ``m = scalar;``, or ``None`` when ``node`` is anything else."""
+        """The splat for ``m = scalar;`` or the base value for ``base = derived;``, otherwise ``None``."""
         if node.operator != "=":
             return None
+        if getattr(self, "structs_by_name", None):
+            base_value = self.base_struct_value(
+                self.expression_value_raw_type(node.left), node.right, is_main
+            )
+            if base_value is not None:
+                return base_value
         target = node.left
         if isinstance(target, MemberAccessNode) and self.matrix_element_members(
             target.member
