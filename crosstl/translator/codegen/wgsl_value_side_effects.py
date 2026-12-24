@@ -59,6 +59,7 @@ from ..ast import (
     iter_ast_child_nodes,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.hub_types import call_name, type_from_name
 
 INCREMENT_OPERATORS = ("++", "--")
 SHORT_CIRCUIT_OPERATORS = ("&&", "||")
@@ -381,6 +382,11 @@ class WGSLValueSideEffectsMixin:
                 node
             ):
                 continue
+            if (
+                isinstance(node, FunctionCallNode)
+                and type_from_name(call_name(node)) is not None
+            ):
+                continue  # a conversion such as uint(i)
             raise WGSLRefusal(
                 f"WGSL target cannot lower {context} used as a value: its l-value "
                 f"contains {describe(node)}, which the lowering would evaluate twice"
