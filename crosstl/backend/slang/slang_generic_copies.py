@@ -206,6 +206,14 @@ class GenericCopies:
         made.methods = [
             method for method in made.methods if self.copy_has_method(method)
         ]
+        for wanted, extension in self.special_extensions.get(struct.name, []):
+            if list(arguments) == wanted:
+                made.methods.extend(copy.deepcopy(extension.methods or []))
+                made.conformances = [
+                    *(getattr(made, "conformances", None) or []),
+                    *(extension.conformances or []),
+                ]
+                self.add_interface_methods(made)
         self.structs[name] = made
         self.write_struct(made)
         return name
@@ -259,6 +267,9 @@ class GenericCopies:
                 for item in getattr(function, "generic_constraints", None) or []
             ]
             wanted = {*self.generic_structs, OPTIONAL, "Tuple"}
+            if generic_parameters_of(function):
+                # A generic argument decides the assertion.
+                wanted.add("static_assert")
             function.needs_copies = any(
                 name in self.interfaces for name in bounds
             ) or any(

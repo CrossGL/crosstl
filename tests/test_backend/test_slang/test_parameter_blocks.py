@@ -119,6 +119,26 @@ def test_the_blocks_of_an_entry_point_are_module_parameters(tmp_path):
     assert "u.w + u_e[3]" in _translated(tmp_path, source, "slang")
 
 
+def test_entry_point_parameters_keep_their_bindings(tmp_path):
+    source = (
+        "cbuffer Empty { }\nRWStructuredBuffer<int> o;"
+        + MAIN
+        + "[[vk::binding(9, 2)]] uniform StructuredBuffer<int> a, uniform StructuredBuffer<int> b)"
+        " { o[0] = a[0] + b[0]; }"
+    )
+    written = _translated(tmp_path, source, "vulkan")
+    slots = {
+        (
+            names,
+            *re.findall(
+                rf"OpDecorate {identifier} (?:DescriptorSet|Binding) (\d+)", written
+            ),
+        )
+        for identifier, names in re.findall(r'OpName (%\d+) "([abo]|Empty)"', written)
+    }
+    assert slots == {("o", "0", "0"), ("a", "2", "9"), ("b", "0", "1")}
+
+
 REFUSED = {
     "an_array_of_blocks": (
         "struct S { StructuredBuffer<int> a; } ParameterBlock<S> g[2]; RWStructuredBuffer<int> o;"

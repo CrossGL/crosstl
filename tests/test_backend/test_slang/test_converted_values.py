@@ -89,6 +89,23 @@ Optional<float> widen(Optional<int> v) { return v; }
         [4, 5, 7, 30, 0, 10, 0],
         ("vulkan", "slang", "wgsl"),
     ),
+    "an_extension_of_one_copy_and_a_checked_argument": (
+        """interface ICase<int N> { static int apply(int v[N]); }
+struct Case<int N> { }
+extension Case<1> : ICase<1> { static int apply(int v[1]) { return v[0]; } }
+extension Case<2> : ICase<2> { static int apply(int v[2]) { return v[0] - v[1]; } }
+int chosen<int N>(int v[N]) where Case<N> : ICase<N> { return Case<N>.apply(v); }
+int sum<int N>(int v[N]) {
+    static_assert(N >= 1 && N <= 3, "one to three values");
+    int s = 0; for (int i = 0; i < N; ++i) s += v[i]; return s;
+}
+RWStructuredBuffer<int> o;
+"""
+        + MAIN
+        + "{ int a[2] = { 7, 2 }; int b[1] = { 4 }; o[0] = chosen<2>(a); o[1] = chosen<1>(b); o[2] = sum<2>(a); }",
+        [5, 4, 9],
+        ("vulkan", "slang", "wgsl"),
+    ),
     "number_methods_and_named_case_labels": (
         """RWStructuredBuffer<int> o; static const int LOW = 7; static const int HIGH = LOW * 6;
 struct S { static const int Q = 9; };
@@ -124,3 +141,16 @@ def test_a_reference_argument_of_another_type_goes_through_a_variable(tmp_path, 
     written = crosstl.translate(str(path), backend=target, format_output=False)
     assert "int next_v = int(c);" in written
     assert "c = uint(next_v);" in written
+
+
+def test_vectors_of_small_integers_have_crossgl_names(tmp_path):
+    path = tmp_path / "program.slang"
+    path.write_text(
+        "StructuredBuffer<vector<int16_t, 2>> a; StructuredBuffer<uint8_t4> b; RWStructuredBuffer<int> o;"
+        + MAIN
+        + "{ vector<int8_t, 3> v = vector<int8_t, 3>(1, 2, 3); o[0] = a[0].y + b[0].z + v.z; }"
+    )
+    written = crosstl.translate(str(path), backend="cgl", format_output=False)
+    assert "StructuredBuffer<i16vec2> a" in written
+    assert "StructuredBuffer<u8vec4> b" in written
+    assert "i8vec3 v" in written

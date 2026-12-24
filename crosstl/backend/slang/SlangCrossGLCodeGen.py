@@ -814,6 +814,8 @@ class SlangToCrossGLConverter(
 
     def generate(self, ast):
         resolve_target_switches(ast, self.target)
+        # slangc gives a block without members no binding.
+        ast.cbuffers[:] = [block for block in ast.cbuffers if block.members]
         lift_member_types(ast)
         convert_number_methods(ast)
         split_resource_structures(ast)
@@ -1677,6 +1679,22 @@ class SlangToCrossGLConverter(
         return parameter
 
     def format_parameter_metadata(self, param):
+        metadata = self.format_register_parameter_metadata(param)
+        qualifiers = {str(item).lower() for item in param.qualifiers or []}
+        if "uniform" in qualifiers:
+            for attribute in getattr(param, "attributes", None) or []:
+                arguments = attribute.get("arguments") or []
+                if (
+                    str(attribute.get("name", "")).lower() == "vk::binding"
+                    and arguments
+                ):
+                    # ``[[vk::binding(3, 1)]] uniform StructuredBuffer<int> values`` of an entry point.
+                    if len(arguments) > 1:
+                        metadata += f" @set({arguments[1]})"
+                    metadata += f" @binding({arguments[0]})"
+        return metadata
+
+    def format_register_parameter_metadata(self, param):
         register_name = getattr(param, "register", None)
         if not self.should_emit_register_metadata(register_name, param):
             return ""
@@ -3093,7 +3111,8 @@ class SlangToCrossGLConverter(
             matrix_type = self.map_slang_matrix_type(slang_type)
             if matrix_type:
                 return f"{matrix_type}{pointer_suffix}"
-            slang_type = sized_vector_names(slang_type)
+            if not slang_type.startswith("vector<"):
+                slang_type = sized_vector_names(slang_type)
             generic_vector_or_matrix = self.map_generic_vector_or_matrix_type(
                 slang_type
             )

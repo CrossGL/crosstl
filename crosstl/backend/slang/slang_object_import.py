@@ -171,6 +171,12 @@ def _uses_objects(ast) -> bool:
     if uses_interface_values(ast, declarations):
         return True
     found = set(texts(declarations, set()))
+    if any(
+        getattr(function, "generic_parameters", None)
+        and "static_assert" in set(texts(function.body, set()))
+        for function in _items(ast, FunctionNode, "functions")
+    ):
+        return True
     return any(wanted.search(text) for text in found) or (
         any("ByteAddressBuffer" in text for text in found)
         and any(typed_access.match(text) for text in found)
@@ -221,6 +227,7 @@ class _Importer(
         self.replaced_functions = set()
         self.kept_alive = []
         self.statics = []
+        self.special_extensions = {}  # generic structure -> (arguments, extension)
         self.lambdas = {}  # function -> the names of the values it captures
 
     # ------------------------------------------------------------ declarations
@@ -388,6 +395,17 @@ class _Importer(
                         method.requirements = copy.deepcopy(
                             extension.generic_constraints
                         )
+            if (
+                struct is None
+                and arguments is not None
+                and base in self.generic_structs
+                and not own
+            ):
+                # ``extension Pair<int, 2>`` belongs to the copies with these arguments alone.
+                self.special_extensions.setdefault(base, []).append(
+                    ([self.resolved(item) for item in arguments], extension)
+                )
+                continue
             if struct is not None:
                 struct.methods.extend(extension.methods or [])
                 struct.members.extend(getattr(extension, "members", None) or [])

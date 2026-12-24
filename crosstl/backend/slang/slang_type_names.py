@@ -117,9 +117,19 @@ _GENERIC_VECTOR = re.compile(
 )
 
 
+_SIZED_VECTOR = re.compile(r"\b(u?int)(8|16|64)_t([2-4])\b")
+
+
 def sized_vector_names(name) -> str:
-    """``name`` with ``float3`` for ``vector<float, 3>``, as in ``StructuredBuffer<vector<float, 3>>``."""
-    return _GENERIC_VECTOR.sub(r"\1\2", str(name))
+    """``name`` with ``float3`` for ``vector<float, 3>``, as in ``StructuredBuffer<vector<float, 3>>``.
+
+    The vectors of 8-, 16- and 64-bit integers get CrossGL's names: ``u8vec4`` for ``uint8_t4``.
+    """
+    text = _GENERIC_VECTOR.sub(r"\1\2", str(name))
+    return _SIZED_VECTOR.sub(
+        lambda found: f"{'u' if found[1] == 'uint' else 'i'}{found[2]}vec{found[3]}",
+        text,
+    )
 
 
 def literal_type(text) -> str | None:
