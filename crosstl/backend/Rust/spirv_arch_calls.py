@@ -502,7 +502,7 @@ class RustSpirvArchCallMixin:
         if len(args) != expected:
             return self.refuse_spirv_arch_call(name, "it takes a location and a value")
         location_type = self.spirv_atomic_location_type(arg_nodes)
-        if location_type not in ("int", "uint"):
+        if location_type is None:
             return self.refuse_spirv_arch_call(
                 name, "its location is not a 32-bit integer CrossGL can type"
             )
@@ -516,6 +516,7 @@ class RustSpirvArchCallMixin:
         return f"atomicAdd({args[0]}, {minus_one})"
 
     def spirv_atomic_location_type(self, arg_nodes):
+        """``int`` or ``uint``, the type of the location an atomic updates, or ``None`` for any other type."""
         if not arg_nodes:
             return None
         location = arg_nodes[0]
@@ -527,7 +528,8 @@ class RustSpirvArchCallMixin:
         location_type = (
             location_type.strip().removeprefix("&").removeprefix("mut ").strip()
         )
-        return {"u32": "uint", "i32": "int"}.get(location_type, location_type)
+        integer_types = {"u32": "uint", "uint": "uint", "i32": "int", "int": "int"}
+        return integer_types.get(location_type)
 
     def format_spirv_barrier_call(self, name, generic_args, args):
         """OpMemoryBarrier and OpControlBarrier as the CrossGL barrier SPIR-V's importer gives them."""
