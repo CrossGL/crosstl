@@ -531,6 +531,17 @@ class MetalTextureAccessMixin:
     def array_size_component(self, mapped_type):
         return "y" if mapped_type and "1DArray" in str(mapped_type) else "z"
 
+    def resource_size_component_count(self, mapped_type):
+        """How many components the size query of a texture type returns."""
+        mapped_type = str(self.resource_classification_type(mapped_type) or "")
+        if self.scalar_size_resource_type(mapped_type):
+            return 1
+        if "3D" in mapped_type:
+            return 3
+        if "Array" in mapped_type and "1DArray" not in mapped_type:
+            return 3
+        return 2
+
     def resource_size_query_info(self, expr, is_main=False):
         if not isinstance(expr, MethodCallNode):
             return None
@@ -565,6 +576,7 @@ class MetalTextureAccessMixin:
             "object": obj,
             "function": query_function,
             "component": components[method],
+            "component_count": self.resource_size_component_count(mapped_type),
             "lod": lod,
             "multisample": multisample,
         }
@@ -584,6 +596,12 @@ class MetalTextureAccessMixin:
         return f"{size_call}.{component}" if component else size_call
 
     def texture_size_constructor_expression(self, expr, is_main=False):
+        """Render a vector made of one texture's size queries as one query.
+
+        The query returns a signed vector with every size of the texture, so
+        the components that the source left out are dropped and the result is
+        converted to the type that the source built.
+        """
         infos = [
             self.resource_size_query_info(arg, is_main)
             for arg in getattr(expr, "args", [])
@@ -608,7 +626,15 @@ class MetalTextureAccessMixin:
         if len(lods) > 1:
             return None
         lod = next(iter(lods), None)
-        return self.resource_size_query_call(first, lod)
+        size_call = self.resource_size_query_call(first, lod)
+        if len(components) > first["component_count"]:
+            return None
+        if len(components) < first["component_count"]:
+            size_call = f"{size_call}.{''.join(components)}"
+        constructed_type = self.map_type(expr.type_name)
+        if constructed_type == f"ivec{len(components)}":
+            return size_call
+        return f"{constructed_type}({size_call})"
 
     def is_storage_image_expression(self, expr):
         mapped_type = self.expression_mapped_type(expr)

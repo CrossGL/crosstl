@@ -109,7 +109,7 @@ class MetalTemplateInstantiationMixin:
             template.name: template for template in self._find_template_functions(code)
         }
         for match in re.finditer(
-            r"(?:^|[;\n])\s*(?P<declaration>(?:template\s+)?\[\[|template\s+(?!<))",
+            r"(?:^|[;\n])\s*(?P<declaration>(?:template\s*)?\[\[|template\s+(?!<))",
             code,
         ):
             # The declaration starts at its first token, after the separator and blank space before it.
