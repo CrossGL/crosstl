@@ -8,7 +8,8 @@ elements, and one without a runtime array a buffer of one element.
 import pytest
 
 import crosstl
-from crosstl.translator.refusals import MojoRefusal, RustRefusal
+from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
+from crosstl.translator.refusals import MojoRefusal
 from tests.test_translator.test_codegen.test_mojo_codegen import find_mojo_compiler
 from tools.coverage import execution, lowering, validators
 
@@ -95,6 +96,21 @@ def test_a_mojo_kernel_receives_a_storage_block_as_a_pointer(tmp_path, source, n
 
 
 @pytest.mark.parametrize("target", ["rust", "mojo"])
+def test_two_blocks_may_have_one_type(tmp_path, target):
+    source = """shader main {
+    struct Block { vec4 v[]; };
+    RWStructuredBuffer<Block> a @set(0) @binding(0);
+    RWStructuredBuffer<Block> b @set(0) @binding(1);
+    compute {
+        void main() { a[0].v[1] = b[0].v[2]; }
+    }
+}
+"""
+    code = _translate(tmp_path, source, target, "probe.cgl")
+    assert "a[1] = b[2]" in code.replace("[Int(1)]", "[1]")
+
+
+@pytest.mark.parametrize("target", ["rust", "mojo"])
 def test_a_runtime_arrays_length_is_the_buffers(tmp_path, target):
     source = BLOCK % (
         "layout(std430, binding = 0) buffer In { vec4 v[]; } i;",
@@ -105,7 +121,7 @@ def test_a_runtime_arrays_length_is_the_buffers(tmp_path, target):
 
 
 @pytest.mark.parametrize(
-    "target, error", [("rust", RustRefusal), ("mojo", MojoRefusal)]
+    "target, error", [("rust", RustLoweringRefused), ("mojo", MojoRefusal)]
 )
 @pytest.mark.parametrize(
     "block, value",
@@ -118,7 +134,7 @@ def test_a_runtime_arrays_length_is_the_buffers(tmp_path, target):
     ids=["header", "std140", "std140-runtime-array", "array"],
 )
 def test_other_storage_blocks_are_refused(tmp_path, block, value, target, error):
-    with pytest.raises((error, ValueError)):
+    with pytest.raises(error):
         _translate(tmp_path, BLOCK % (block, value), target)
 
 
@@ -132,14 +148,22 @@ def test_a_block_whose_elements_mojo_places_elsewhere_is_refused(tmp_path):
         _translate(tmp_path, source, "mojo")
 
 
-@pytest.mark.parametrize("matrix, columns", [("mat4", 4), ("mat3", 3), ("mat2", 2)])
-def test_mojo_reads_the_matrices_of_a_block(tmp_path, matrix, columns):
+@pytest.mark.parametrize(
+    "matrix, element",
+    [
+        ("mat4", "CrossGLMatrixF32C4R4"),
+        ("mat3", "CrossGLMatrixF32C3R3"),
+        ("mat2", "CrossGLMatrixF32C2R2"),
+    ],
+)
+def test_mojo_reads_the_matrices_of_a_block(tmp_path, matrix, element):
     source = BLOCK % (
         f"layout(std430, binding = 0) buffer In {{ {matrix} v[]; }} i;",
         "i.v[1][1].y",
     )
     code = _translate(tmp_path, source, "mojo")
-    assert "i: UnsafePointer[" in code
+    assert f"i: UnsafePointer[{element}, MutAnyOrigin]" in code
+    assert "i[1].c1[1]" in code
     if find_mojo_compiler() is None:
         pytest.skip("Mojo is not installed")
     verdict = validators.validate("mojo", code, "compute")
