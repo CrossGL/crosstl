@@ -12,6 +12,7 @@ from .slang_rasterizer_order import (
 from .slang_resource_memory import (
     slang_resource_parameter_memory_prefix,
 )
+from .slang_scalar_buffers import slang_scalar_buffer_type
 from .slang_varying_locations import (
     entry_parameter_location_prefix,
 )
@@ -167,7 +168,7 @@ class SlangFunctionPartsMixin:
                         )
                     if intrinsic_alias is None:
                         intrinsic_alias = slang_subgroup_parameter_alias(
-                            self, param, param_type, semantic
+                            self, param, param_type, semantic, shader_type
                         )
                     if intrinsic_alias is not None:
                         local_alias_declarations.append(intrinsic_alias)
@@ -186,8 +187,11 @@ class SlangFunctionPartsMixin:
 
                     declaration = format_c_style_array_declaration(
                         self.slang_storage_array_elements.wrapped_resource_type(
-                            slang_rasterizer_ordered_parameter_type(
-                                self, getattr(node, "name", None), param_type, param
+                            slang_scalar_buffer_type(
+                                slang_rasterizer_ordered_parameter_type(
+                                    self, getattr(node, "name", None), param_type, param
+                                ),
+                                param,
                             )
                         ),
                         param.name,

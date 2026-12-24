@@ -36,6 +36,11 @@ from .translator.semantics import (
     apply_rule_carrying,
     generate_refusing_undeclared_identifiers,
 )
+from .translator.semantics.narrow_storage import LAYOUTS as NARROW_BUFFER_LAYOUTS
+from .translator.semantics.narrow_storage import (
+    check_narrow_buffer_layout,
+    request_narrow_buffer_layout,
+)
 from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
@@ -165,6 +170,7 @@ def translate_with_metadata(
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
     entry_point: Optional[str] = None,
+    narrow_buffer_layout: str = "widened",
 ) -> TranslationResult:
     """Translate a shader file and return the code with its binding table.
 
@@ -181,6 +187,7 @@ def translate_with_metadata(
         defines=defines,
         source_options=source_options,
         entry_point=entry_point,
+        narrow_buffer_layout=narrow_buffer_layout,
     )
     records = ()
     reporter = getattr(codegen, "resource_binding_records", None)
@@ -204,6 +211,7 @@ def translate(
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
     entry_point: Optional[str] = None,
+    narrow_buffer_layout: str = "widened",
 ) -> str:
     """Translate a shader file to another language.
 
@@ -222,6 +230,9 @@ def translate(
             reverse code generator options. Defaults to None.
         entry_point (str, optional): Emit one independently loadable source entry
             when the target backend supports entry-scoped generation.
+        narrow_buffer_layout (str, optional): How a target without 8- and 16-bit storage
+            holds such values in storage buffers: "widened" gives each one 32 bits,
+            "source" keeps the source's byte offsets (OpenGL). Defaults to "widened".
 
     Returns:
         str: The translated shader code
@@ -236,6 +247,7 @@ def translate(
         defines=defines,
         source_options=source_options,
         entry_point=entry_point,
+        narrow_buffer_layout=narrow_buffer_layout,
     )
     return generated_code
 
@@ -261,6 +273,7 @@ def _target_program(
     source_options,
     entry_point,
     entry_points=None,
+    narrow_buffer_layout="widened",
 ):
     """Read, import and lower the source once, for the artifact of ``entry_point`` or those of ``entry_points``."""
     file_path = os.fspath(file_path)
@@ -275,6 +288,7 @@ def _target_program(
     backend = (backend or "cgl").strip().lower()
     requested_backend = backend
     normalized_backend = normalize_backend_name(requested_backend) or requested_backend
+    check_narrow_buffer_layout(narrow_buffer_layout, normalized_backend)
 
     source_spec = (
         SOURCE_REGISTRY.get(source_backend)
@@ -385,7 +399,9 @@ def _target_program(
             raise ValueError("CrossGL parser not available for intermediate step")
         cgl_ast = cgl_spec.parse(intermediate_code)
         if source_spec.name == "opencl" and normalized_backend != "webgl":
-            cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
+            cgl_ast = normalize_opencl_intermediate_for_target(
+                cgl_ast, normalized_backend
+            )
             validate_opencl_intermediate_for_target(cgl_ast, normalized_backend)
         if source_spec.name == "cuda" and normalized_backend in {
             "directx",
@@ -396,6 +412,7 @@ def _target_program(
         if source_spec.name == "hip" and normalized_backend == "directx":
             cgl_ast = normalize_opencl_intermediate_for_target(cgl_ast)
         program = cgl_ast
+    request_narrow_buffer_layout(program, narrow_buffer_layout, normalized_backend)
     apply_rule_carrying(
         program, source_spec.name, normalized_backend, entry_points or entry_point
     )
@@ -448,6 +465,7 @@ def _translate_with_codegen(
     defines=None,
     source_options=None,
     entry_point=None,
+    narrow_buffer_layout="widened",
 ):
     target = _target_program(
         file_path,
@@ -457,6 +475,7 @@ def _translate_with_codegen(
         defines=defines,
         source_options=source_options,
         entry_point=entry_point,
+        narrow_buffer_layout=narrow_buffer_layout,
     )
     codegen = None
     if target.code is not None:
@@ -479,6 +498,7 @@ def translate_entries(
     include_paths: Optional[Sequence[str]] = None,
     defines: Optional[Mapping[str, str]] = None,
     source_options: Optional[Mapping[str, Any]] = None,
+    narrow_buffer_layout: str = "widened",
 ) -> dict:
     """Translate each of ``entry_points`` to its own artifact, reading and importing the source once.
 
@@ -496,6 +516,7 @@ def translate_entries(
         source_options=source_options,
         entry_point=names[0] if names else None,
         entry_points=names,
+        narrow_buffer_layout=narrow_buffer_layout,
     )
     artifacts = {}
     for name in names:
@@ -577,6 +598,8 @@ def _run_single_file(args):
     output_path = args.output or _derive_single_file_output(args.input, backend)
     write_stdout = _is_stdout_output(output_path)
     defines = _parse_project_define_overrides(getattr(args, "define", None))
+    layout = args.narrow_buffer_layout
+    options = {} if layout == "widened" else {"narrow_buffer_layout": layout}
     try:
         generated = translate(
             args.input,
@@ -586,6 +609,7 @@ def _run_single_file(args):
             source_backend=getattr(args, "source_backend", None),
             include_paths=getattr(args, "include_dir", None),
             defines=defines or None,
+            **options,
         )
     except SourceSyntaxError as exc:
         if getattr(args, "diagnostics_format", "text") == "json":
@@ -634,6 +658,13 @@ def _legacy_parser():
         action="append",
         type=_project_define_arg,
         help="Source parser preprocessor define as NAME or NAME=VALUE; repeatable",
+    )
+    parser.add_argument(
+        "--narrow-buffer-layout",
+        choices=NARROW_BUFFER_LAYOUTS,
+        default="widened",
+        help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL only)",
     )
     parser.set_defaults(func=_run_single_file)
     return parser
@@ -7256,6 +7287,13 @@ def _build_parser():
         action="append",
         type=_project_define_arg,
         help="Source parser preprocessor define as NAME or NAME=VALUE; repeatable",
+    )
+    translate_parser.add_argument(
+        "--narrow-buffer-layout",
+        choices=NARROW_BUFFER_LAYOUTS,
+        default="widened",
+        help="How storage buffers hold 8- and 16-bit values where the target has no storage of that size: "
+        "32 bits each (widened, the default) or at the source's byte offsets (source; OpenGL only)",
     )
     translate_parser.set_defaults(func=_run_single_file)
 
