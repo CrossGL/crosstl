@@ -12,6 +12,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import WGSLRefusal
+from .wgsl_abstract_integers import is_negative_abstract_integer
 from .wgsl_array_constructors import wgsl_array_element
 
 
@@ -19,17 +20,16 @@ class WGSLExpressionValueMixin:
     """Expression value members of ``WGSLCodeGen``."""
 
     def concrete_negative_integer_literal(self, expr, rendered):
-        """``-1i`` for a negative integer literal ``expr`` rendered as ``-1``, else ``rendered``.
+        """An ``i32`` spelling of a negative constant ``expr`` made of integer literals, else ``rendered``.
 
         WGSL reads ``-1`` as an abstract integer, and ``u32(-1)`` converts its value, which ``u32`` cannot
         represent, so naga rejects it. ``u32(-1i)`` converts an ``i32`` and keeps its bits, 4294967295, as GLSL's
-        ``uint(-1)`` does.
+        ``uint(-1)`` does. An expression such as ``1 - 2``, ``~0`` or ``true ? -1 : 2`` is abstract too, and
+        becomes ``i32(1 - 2)``.
         """
         operand = expr
         if isinstance(expr, UnaryOpNode) and expr.operator == "-":
             operand = expr.operand
-        elif not isinstance(expr, LiteralNode):
-            return rendered
         value = getattr(operand, "value", None)
         if (
             isinstance(operand, LiteralNode)
@@ -39,6 +39,8 @@ class WGSLExpressionValueMixin:
             and re.fullmatch(r"\(?-\d+\)?", rendered)
         ):
             return f"{rendered.strip('()')}i"
+        if is_negative_abstract_integer(expr):
+            return f"i32({rendered})"
         return rendered
 
     def generate_matrix_array_literal(self, expr, target_type):

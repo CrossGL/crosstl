@@ -1,4 +1,4 @@
-"""WGSL output converts a negative integer literal to ``u32`` as an ``i32``, keeping its bits (#3686).
+"""WGSL output converts a negative integer constant to ``u32`` as an ``i32``, keeping its bits (#3686, #3712).
 
 WGSL reads ``-1`` as an abstract integer, and ``u32(-1)`` converts its value, which ``u32`` cannot represent,
 so naga rejects it. GLSL output's ``uint(-1)`` is 4294967295, as ``u32(-1i)`` is.
@@ -7,6 +7,8 @@ so naga rejects it. GLSL output's ``uint(-1)`` is 4294967295, as ``u32(-1i)`` is
 import shutil
 import subprocess
 import textwrap
+
+import pytest
 
 import crosstl
 
@@ -96,3 +98,62 @@ def test_non_negative_literal_splat_to_a_uint_vector_is_unchanged(tmp_path):
     )
     assert "var u: vec2<u32> = vec2<u32>(u32(3));" in output
     assert "var s: vec2<i32> = vec2<i32>(-1);" in output
+
+
+@pytest.mark.parametrize(
+    "expression, expected",
+    [
+        ("1 - 2", "u32(i32((1 - 2)))"),
+        ("uint(-1 + 0)", "u32(i32((-1 + 0)))"),
+        ("~0", "u32(i32(~0))"),
+        ("-(1 + 2)", "u32(i32(-(1 + 2)))"),
+        ("3 * -2", "u32(i32((3 * -2)))"),
+        ("-7 / 2", "u32(i32((-7 / 2)))"),
+        ("-7 % 3", "u32(i32((-7 % 3)))"),
+        ("-2147483647 - 1", "u32(i32((-2147483647 - 1)))"),
+        ("i & ~3", "(i & u32(i32(~3)))"),
+        ("i + (1 - 2)", "(i + u32(i32((1 - 2))))"),
+        ("min(i, 1 - 2)", "min(i, u32(i32((1 - 2))))"),
+        ("uvec2(1 - 2, 3).x", "vec2<u32>(u32(i32((1 - 2))), u32(3)).x"),
+    ],
+)
+def test_negative_constant_expression_is_converted_as_an_i32(
+    tmp_path, expression, expected
+):
+    output = translate(tmp_path, f"uint u = {expression}; values[i] = float(u);")
+    assert f"var u: u32 = {expected};" in output
+
+
+@pytest.mark.parametrize(
+    "conditional, expected",
+    [
+        ("true ? -1 : 2", "select(2, -1, true)"),
+        ("1 < 2 ? 3 : 1 - 2", "select((1 - 2), 3, (1 < 2))"),
+        ("(true ? -1 : 2) + 0", "(select(2, -1, true) + 0)"),
+    ],
+)
+def test_constant_conditional_with_a_negative_branch_is_converted_as_an_i32(
+    tmp_path, conditional, expected
+):
+    output = translate(
+        tmp_path,
+        f"uint u = {conditional}; uvec3 v = {conditional}; values[i] = float(u + v.x);",
+    )
+    assert f"var u: u32 = u32(i32({expected}));" in output
+    assert f"var v: vec3<u32> = vec3<u32>(u32(i32({expected})));" in output
+
+
+def test_constant_expressions_that_u32_can_represent_are_unchanged(tmp_path):
+    # 2147483647 + 1 fits u32 but not i32, so an i32 conversion would be rejected.
+    output = translate(
+        tmp_path,
+        "uint a = 3 + 4; uint b = -(-5); uint c = 2147483647 + 1; "
+        "uint d = true ? 1 : 2; uint e = uint(5u - 2u); int k = 1; uint f = k - 2; "
+        "values[i] = float(a + b + c + d + e + f);",
+    )
+    assert "var a: u32 = u32((3 + 4));" in output
+    assert "var b: u32 = u32(-(-5));" in output
+    assert "var c: u32 = u32((2147483647 + 1));" in output
+    assert "var d: u32 = u32(select(2, 1, true));" in output
+    assert "var e: u32 = u32((5u - 2u));" in output
+    assert "var f: u32 = u32((k - 2));" in output
