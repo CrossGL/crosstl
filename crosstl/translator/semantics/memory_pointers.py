@@ -1129,7 +1129,12 @@ def lower_memory_pointers(program, target, source="") -> None:
     ):
         return
     misread = None
-    if target in _ON_REQUEST and not program.annotations.get(WORD_VIEWS):
+    # Buffers that keep the source's bytes can hold the words of the views too.
+    requested = (
+        program.annotations.get(WORD_VIEWS)
+        or program.annotations.get("narrow_buffer_layout") == "source"
+    )
+    if target in _ON_REQUEST and not requested:
         misread = _misread(program, target, source)
         if misread is None:
             program.annotations[WORD_VIEWS] = False
