@@ -443,7 +443,7 @@ def test_marked_constant_reference_of_a_helper_is_refused():
         hoist_constant_reference_layouts(_program(source), "opengl")
 
 
-def test_conflicting_constant_references_of_two_entries_are_refused():
+def test_different_constant_references_of_two_entries_get_a_block_each():
     source = """shader main {
         struct P { vec3 a; float b; }
         struct Q { vec3 a; float c; }
@@ -457,8 +457,10 @@ def test_conflicting_constant_references_of_two_entries_are_refused():
         }
     }
     """
-    with pytest.raises(ConstantReferenceLayoutError, match="differs in type"):
-        hoist_constant_reference_layouts(_program(source), "directx")
+    program = _program(source)
+    assert hoist_constant_reference_layouts(program, "directx") == 2
+    names = [[member.name for member in block.members] for block in program.cbuffers]
+    assert names == [["p"], ["fs_p"]]
 
 
 def test_metal_and_other_targets_keep_the_parameter():
