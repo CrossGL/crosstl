@@ -162,6 +162,10 @@ from .slang_structured_atomics import structured_buffer_atomic_location
 from .slang_structured_buffers import SlangStructuredBuffersMixin
 from .slang_texture_queries import SlangTextureQueriesMixin
 from .slang_texture_sampling import SlangTextureSamplingMixin
+from .slang_unbound_builtins import (
+    declared_builtin_names,
+    slang_unbound_builtin_refusal,
+)
 from .slang_value_types import SlangValueTypesMixin
 from .slang_varying_locations import (
     fragment_output_location_node_ids,
@@ -531,6 +535,7 @@ class SlangCodeGen(
             self.workgroup_size_constants = SlangWorkgroupSizeConstants(ast)
             self.helper_name_aliases = {}
             self.user_symbol_names = self.collect_user_symbol_names(ast)
+            self.slang_declared_builtin_names = declared_builtin_names(ast)
             self.current_function_return_type = None
             self.current_shader_type = None
             self.current_expression_expected_type = None
@@ -1701,7 +1706,12 @@ class SlangCodeGen(
                 if enum_value is not None:
                     return enum_value
             # ``identifier_aliases`` holds the stage system values an entry renames; other names keep theirs.
-            return renamed(self.identifier_aliases, node.name)
+            name = renamed(self.identifier_aliases, node.name)
+            if name == node.name:
+                refusal = slang_unbound_builtin_refusal(self, name)
+                if refusal is not None:
+                    return refusal
+            return name
         elif isinstance(node, LiteralNode):
             return self.generate_literal(node)
         elif isinstance(node, ExpressionStatementNode):

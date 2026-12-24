@@ -151,6 +151,7 @@ from .wgsl_subgroup_operations import wgsl_wave_operation, wgsl_wave_result_type
 from .wgsl_texture_calls import WGSLTextureCallMixin
 from .wgsl_texture_gather import GATHER_OPERATIONS, WGSLTextureGatherMixin
 from .wgsl_type_names import WGSLTypeNameMixin
+from .wgsl_unbound_builtins import refuse_unbound_wgsl_builtin
 from .wgsl_uniform_registers import wgsl_uniform_register_load
 from .wgsl_unsigned_builtin_members import is_int_builtin_member
 from .wgsl_unsigned_negation import wgsl_unsigned_negation
@@ -1375,6 +1376,7 @@ class WGSLCodeGen(
                         cbuffer_access, self._cbuffer_member_types.get(expr.name)
                     )
                     return bool_value or cbuffer_access
+            refuse_unbound_wgsl_builtin(self, expr.name)
             return self.identifier_name(expr.name)
         if isinstance(expr, BinaryOpNode):
             option_none_comparison = self.generate_builtin_option_none_comparison(

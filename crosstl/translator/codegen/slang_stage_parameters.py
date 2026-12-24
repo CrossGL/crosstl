@@ -712,6 +712,13 @@ class SlangStageParametersMixin:
         return {
             "gl_HitKindEXT": ("uint", "HitKind()"),
             "gl_HitTEXT": ("float", "RayTCurrent()"),
+            "gl_IncomingRayFlagsEXT": ("uint", "RayFlags()"),
+            # GLSL's mat4x3 (four columns of three) is the 3x4 matrix Slang returns as a float3x4, and the
+            # 3x4EXT spelling (mat3x4) its transpose, float4x3 (slangc writes ObjectToWorldKHR and transposes).
+            "gl_ObjectToWorldEXT": ("mat4x3", "ObjectToWorld3x4()"),
+            "gl_ObjectToWorld3x4EXT": ("mat3x4", "ObjectToWorld4x3()"),
+            "gl_WorldToObjectEXT": ("mat4x3", "WorldToObject3x4()"),
+            "gl_WorldToObject3x4EXT": ("mat3x4", "WorldToObject4x3()"),
             # In ray tracing stages gl_InstanceID is the instance's index and
             # gl_InstanceCustomIndexEXT its application-defined custom index.
             "gl_InstanceCustomIndexEXT": ("uint", "InstanceID()"),
