@@ -163,7 +163,7 @@ def _conditional(tokens, position):
     if position < len(tokens) and tokens[position] == "?":
         first, position = _conditional(tokens, position + 1)
         if tokens[position] != ":":
-            raise ValueError("a conditional expression without its second value")
+            raise ArithmeticError("a conditional expression without its second value")
         second, position = _conditional(tokens, position + 1)
         value = first if value else second
     return value, position
@@ -186,7 +186,7 @@ def _unary(tokens, position):
     if token == "(":
         value, position = _conditional(tokens, position + 1)
         if tokens[position] != ")":
-            raise ValueError("an open parenthesis")
+            raise ArithmeticError("an open parenthesis")
         return value, position + 1
     if token in _UNARY_OPERATIONS:
         value, position = _unary(tokens, position + 1)
