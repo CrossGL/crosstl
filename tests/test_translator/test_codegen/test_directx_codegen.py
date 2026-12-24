@@ -14572,7 +14572,7 @@ def test_hlsl_glsl_buffer_block_fixed_width_aliases_lower_to_byteaddressbuffer()
     assert "size_t" not in generated_code
 
 
-def test_directx_glsl_buffer_block_scalar_layout_is_refused():
+def test_directx_glsl_buffer_block_unknown_layout_is_refused():
     shader = """
     shader ScalarLayoutGlslBufferBlockHLSL {
         struct ScalarLayoutBlock {
@@ -14581,14 +14581,14 @@ def test_directx_glsl_buffer_block_scalar_layout_is_refused():
             float values[];
         };
 
-        ScalarLayoutBlock block @glsl_buffer_block(scalar) @binding(12);
+        ScalarLayoutBlock block @glsl_buffer_block(shared) @binding(12);
 
         float readScalar(uint index) {
             return block.scale + block.normal.x + block.values[index];
         }
 
         float readParam(
-            ScalarLayoutBlock localBlock @glsl_buffer_block(scalar),
+            ScalarLayoutBlock localBlock @glsl_buffer_block(shared),
             uint index
         ) {
             return localBlock.values[index];
@@ -14598,8 +14598,8 @@ def test_directx_glsl_buffer_block_scalar_layout_is_refused():
 
     with pytest.raises(
         BufferBlockUnsupportedError,
-        match=r"unsupported layout scalar: DirectX ByteAddressBuffer lowering "
-        r"currently supports std140 and std430 only",
+        match=r"unsupported layout shared: DirectX ByteAddressBuffer lowering "
+        r"currently supports std140, std430 and scalar only",
     ):
         generate_code(parse_code(tokenize_code(shader)))
 

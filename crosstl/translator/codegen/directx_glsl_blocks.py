@@ -28,6 +28,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_whole_array_reason,
 )
 from .glsl_buffer_layout import (
+    GLSL_BUFFER_LAYOUTS,
     byte_offset_add,
     collect_lowered_glsl_buffer_blocks,
     glsl_buffer_block_node_type,
@@ -455,6 +456,7 @@ class DirectXGlslBlockMixin:
             component_refusal=lambda info: hlsl_byteaddress_component_refusal(
                 self, info
             ),
+            layouts=GLSL_BUFFER_LAYOUTS,
         )
         self.record_unsupported_glsl_buffer_block_layout_failures(
             parameters, blocks, var_failures, struct_failures
@@ -473,12 +475,12 @@ class DirectXGlslBlockMixin:
                 continue
             layout = self.glsl_buffer_block_layout(node)
             layout_key = str(layout).lower()
-            if layout_key in {"std140", "std430"}:
+            if layout_key in GLSL_BUFFER_LAYOUTS:
                 continue
             type_name = str(self.resource_base_type(node_type))
             reason = (
                 f"unsupported layout {layout}: DirectX ByteAddressBuffer lowering "
-                "currently supports std140 and std430 only"
+                "currently supports std140, std430 and scalar only"
             )
             var_failures[var_name] = reason
             struct_failures.setdefault(type_name, reason)
