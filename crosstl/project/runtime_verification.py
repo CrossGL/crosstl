@@ -2246,6 +2246,10 @@ def native_runtime_parity_adapter(
             "timeout_seconds is the deadline of the default runtime; wrap a runtime of your own in "
             "IsolatedComputeRuntime."
         )
+    if runtime is None and normalized == "wgsl":
+        from .webgpu_runtime import WebGPUComputeRuntime
+
+        runtime = WebGPUComputeRuntime()
     return adapter_class(runtime=runtime, **kwargs)
 
 

@@ -81,6 +81,7 @@ from .metal_stage_input_builtins import (
 )
 from .metal_tessellation_control import lower_metal_tessellation_control
 from .metal_typed_buffers import lower_metal_typed_buffers
+from .metal_unbounded_arrays import lower_unbounded_resource_arrays
 from .metal_union_abi import NATIVE_UNION_ABIS, verify_foreign_union_layout
 from .metal_vertex_input_builtins import refuse_unbound_metal_vertex_inputs
 from .pointer_reinterpret import (
@@ -88,6 +89,7 @@ from .pointer_reinterpret import (
     validate_pointer_reinterpretation_target,
 )
 from .relational_builtins import lower_relational_builtins
+from .resource_array_bounds import ResourceArrayIndexUnboundedError
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_utils import requested_stage_name
 from .workgroup_size_extents import fold_workgroup_size_extents
@@ -376,9 +378,17 @@ class MetalProgramEntryMixin:
         """
         lower_relational_builtins(ast)
         select_narrowing_constructor_components(ast)
-        return merge_adjacent_metal_barriers(
-            self.refusals.run(self.render_checked_program, ast, target_stage)
-        )
+        self.unbounded_resource_arrays = frozenset()
+        while True:
+            try:
+                return merge_adjacent_metal_barriers(
+                    self.refusals.run(self.render_checked_program, ast, target_stage)
+                )
+            except ResourceArrayIndexUnboundedError as error:
+                # An argument buffer holds the array, whose length the host then decides, where its uses allow it.
+                if error.array is None or error.array in self.unbounded_resource_arrays:
+                    raise
+                self.unbounded_resource_arrays |= {error.array}
 
     def render_checked_program(self, ast, target_stage=None):
         """Render the program and refuse the types the Metal language does not have."""
@@ -423,6 +433,7 @@ class MetalProgramEntryMixin:
         ast = lower_metal_typed_buffers(ast, self.refuse_lowering)
         ast = materialize_structured_buffer_counters(ast, self.refuse_lowering)
         ast = lower_runtime_texture_arrays(ast)
+        ast = lower_unbounded_resource_arrays(ast, self.unbounded_resource_arrays)
         ast = canonicalize_separate_textures(ast, "Metal", depth_for_compares=True)
         ast = bind_combined_samplers(ast)
         validate_pointer_reinterpretation_target(ast, "metal")
