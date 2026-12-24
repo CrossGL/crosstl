@@ -275,6 +275,30 @@ float cgl_half_from_bits(uint x0) {
 }
 """
 
+# bfloat16 (1 sign, 8 exponent and 7 fraction bits) is the high half of a binary32 value, so one integer addition
+# rounds it, ties to even, subnormals and the overflow to infinity included. A NaN stays one and becomes quiet.
+_BFLOAT_ROUND = """
+float cgl_bfloat_round(float x0) {
+    uint bits = asuint(x0);
+    if ((bits & 0x7fffffffu) > 0x7f800000u) {
+        return asfloat((bits & 0xffff0000u) | 0x00400000u);
+    }
+    return asfloat((bits + 0x7fffu + ((bits >> 16u) & 1u)) & 0xffff0000u);
+}
+"""
+
+_BFLOAT_TO_BITS = """
+uint cgl_bfloat_to_bits(float x0) {
+    return asuint(x0) >> 16u;
+}
+"""
+
+_BFLOAT_FROM_BITS = """
+float cgl_bfloat_from_bits(uint x0) {
+    return asfloat(x0 << 16u);
+}
+"""
+
 # name: (source, arity, helpers it calls). The order is the definition order in the output.
 SCALAR_HELPERS = {
     "cgl_half_round": (_ROUND, 1, ()),
@@ -295,6 +319,9 @@ SCALAR_HELPERS = {
     "cgl_half_fmod": (_FMOD, 2, ("cgl_half_index",)),
     "cgl_half_to_bits": (_TO_BITS, 1, ("cgl_half_index",)),
     "cgl_half_from_bits": (_FROM_BITS, 1, ("cgl_half_value",)),
+    "cgl_bfloat_round": (_BFLOAT_ROUND, 1, ()),
+    "cgl_bfloat_to_bits": (_BFLOAT_TO_BITS, 1, ()),
+    "cgl_bfloat_from_bits": (_BFLOAT_FROM_BITS, 1, ()),
 }
 # Helpers with a per-lane vector form; their operands and results are floats.
 LANE_HELPERS = (
@@ -303,6 +330,7 @@ LANE_HELPERS = (
     "cgl_half_sqrt",
     "cgl_half_fma",
     "cgl_half_fmod",
+    "cgl_bfloat_round",
 )
 # Helpers with a per-column matrix form.
 MATRIX_HELPERS = ("cgl_half_round",)
