@@ -126,9 +126,12 @@ class MetalStructScopedAliasMixin:
                 member_prototype_names=member_prototype_names,
             )
             # An alignas stricter than the natural alignment changes the layout.
-            layout_supported = layout_supported and alignment_is_natural(
-                head_alignments
+            natural_alignment = alignment_is_natural(head_alignments)
+            nested = any("{" in member.type_text for member in ordered_members)
+            layout_text = (
+                body if natural_alignment and (nested or not layout_supported) else ""
             )
+            layout_supported = layout_supported and natural_alignment
             definitions.append(
                 _MetalStructDefinition(
                     name=name,
@@ -147,6 +150,7 @@ class MetalStructScopedAliasMixin:
                     base_clause=stripped_between,
                     aggregate_kind=match.group("aggregate_kind"),
                     layout_supported=layout_supported,
+                    layout_text=layout_text,
                     member_prototype_names=member_prototype_names,
                     type_aliases=self._collect_struct_scope_type_aliases(body),
                     type_alias_templates=self._collect_struct_scope_type_alias_templates(
