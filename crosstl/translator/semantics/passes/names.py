@@ -11,6 +11,7 @@ from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
 from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..inferred_locals import type_inferred_locals
 from ..local_structs import hoist_local_structs
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
@@ -44,6 +45,7 @@ def run(program, report, entry_point=None) -> None:
         refuse_undeclared_types(program, report.target, entry_point)
         record_undeclared_identifiers(program, report.target, entry_point)
         refuse_undeclared_functions(program, report.target, entry_point)
+    type_inferred_locals(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)
