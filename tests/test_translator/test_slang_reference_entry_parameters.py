@@ -50,7 +50,7 @@ def test_device_references_become_structured_buffers(tmp_path):
     slang = _translate(tmp_path, source)
 
     assert "RWStructuredBuffer<float> offset" in slang
-    assert "out_[index] = offset[0u] + range.start + index * range.step;" in slang
+    assert "out_[index] = offset[0] + range.start + index * range.step;" in slang
 
 
 def _metal():

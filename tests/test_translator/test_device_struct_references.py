@@ -55,7 +55,7 @@ def test_hlsl_binds_structure_references_as_structured_buffers(tmp_path):
     # The buffers are words, because Metal puts `index` after 16 bytes of `color` and HLSL after 12.
     assert "StructuredBuffer<uint> params : register(t1);" in hlsl
     assert "RWStructuredBuffer<uint> state : register(u1);" in hlsl
-    assert "state[((uint(0u) * 24u) + 20u)] = uint(3u);" in hlsl
+    assert "state[((uint(0) * 24u) + 20u)] = uint(3u);" in hlsl
     # The references used to be stage inputs: `const Params params` and `inout Params state`.
     assert "const Params params" not in hlsl and "inout Params" not in hlsl
     if shutil.which("dxc"):
@@ -67,7 +67,7 @@ def test_hlsl_binds_structure_references_as_structured_buffers(tmp_path):
 def test_glsl_binds_structure_references_as_storage_blocks(tmp_path):
     glsl = translate(tmp_path, GRAPHICS, "opengl")
     assert "readonly buffer paramsBuffer { uint params[]; };" in glsl
-    assert "state[((uint(0u) * 24u) + 20u)] = uint(3u);" in glsl
+    assert "state[((uint(0) * 24u) + 20u)] = uint(3u);" in glsl
     # The members used to be vertex inputs, and `state.color` read the varying.
     assert "in mat4 transform;" not in glsl
     assert "(color * vec3(uintBitsToFloat(state[" in glsl
@@ -108,7 +108,7 @@ def test_spirv_reads_structure_references_from_storage_buffers(tmp_path, source)
 def test_helpers_receive_the_buffer_element(tmp_path):
     hlsl = translate(tmp_path, COMPUTE, "directx")
     assert "RWStructuredBuffer<Params> params : register(u1);" in hlsl
-    assert "accumulate(params[0u], 1.0)" in hlsl
+    assert "accumulate(params[0], 1.0)" in hlsl
     # Scalar references keep their existing lowering.
     assert "RWStructuredBuffer<float> total : register(u0);" in hlsl
 
@@ -131,10 +131,10 @@ kernel void k(device uint& count [[buffer(0)]], device uint* out [[buffer(1)]], 
 }
 """
     hlsl = translate(tmp_path, source, "directx")
-    assert "count[0u] = i;" in hlsl
+    assert "count[0] = i;" in hlsl
     assert "uint count_1 = (j * 2);" in hlsl
     assert "out_[i] += count_1;" in hlsl
-    assert "out_[i] += count[0u];" in hlsl
+    assert "out_[i] += count[0];" in hlsl
     if shutil.which("dxc"):
         (tmp_path / "out.hlsl").write_text(hlsl)
         _run(["dxc", "-T", "cs_6_0", "-E", "CSMain", "out.hlsl"], tmp_path)
