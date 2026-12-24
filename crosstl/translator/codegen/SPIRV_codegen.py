@@ -586,7 +586,7 @@ class VulkanSPIRVCodeGen(
         )
 
         self.declare_spirv_function_parameters(
-            entry_point_uses_void_signature, signature
+            function_node, entry_point_uses_void_signature, signature
         )
 
         previous_execution_model = self.current_execution_model

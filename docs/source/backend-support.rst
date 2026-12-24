@@ -108,6 +108,12 @@ Built-in targets
      - n/a
      - n/a
      - ``.slang``
+   * - OpenCL C (compute kernels only)
+     - ``opencl``
+     - ``cl``, ``opencl-c``
+     - n/a
+     - n/a
+     - ``.cl``
 
 Built-in sources
 ----------------

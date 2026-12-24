@@ -36,7 +36,6 @@ from .rewrite import (
     pure_user_function_names,
     set_child,
 )
-
 from .written_stage_inputs import INTRINSIC_OUTPUT_ARGUMENTS
 
 __all__ = ["ElementArgumentCopies"]
@@ -295,7 +294,9 @@ class ElementArgumentCopies:
 
     def result_type(self, node, positions):
         functions = self.candidates(node)
-        types = {str(function.return_type): function.return_type for function in functions}
+        types = {
+            str(function.return_type): function.return_type for function in functions
+        }
         kind = None if functions else _RESULT_KINDS.get(call_name(node))
         if kind:
             shape = self.access(node.arguments[positions[0]]).shape
@@ -384,13 +385,9 @@ class ElementArgumentCopies:
                 not _qualifiers(function.parameters[index]) & _WRITABLE
                 for function in functions
             ):
-                self.unsupported(
-                    node, "of some of its overloads only is not supported"
-                )
+                self.unsupported(node, "of some of its overloads only is not supported")
             if any(self.has_atomic(function, index, set()) for function in functions):
-                self.unsupported(
-                    node, "that it updates atomically would update a copy"
-                )
+                self.unsupported(node, "that it updates atomically would update a copy")
 
     def has_atomic(self, function, index, seen):
         """Whether ``function`` or a function it passes the parameter on to operates atomically on it."""

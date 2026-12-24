@@ -1,4 +1,4 @@
-"""The OpenCL C dialect. CrossTL imports OpenCL C but has no OpenCL C generator, so only input probes use it."""
+"""The OpenCL C dialect. Only input probes use it: OpenCL C output has none yet."""
 
 from __future__ import annotations
 
