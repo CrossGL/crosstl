@@ -353,7 +353,7 @@ EXTERNAL_FIXTURES = [
         ),
         "roundtrip": True,
         "contains": [
-            "f16vec4[kNumLayers] colors @raster_order_group(0);",
+            "f16vec4[kNumLayers] colors @raster_order_group(0) @pixel_format(rgba8unorm);",
             "f16vec4 layerColor = fragmentValues.colors[0];",
         ],
         "not_contains": ["rgba8unorm<half4>"],
