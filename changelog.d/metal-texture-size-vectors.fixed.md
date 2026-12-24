@@ -1,0 +1,1 @@
+Metal input: a vector built from one texture's size queries, such as `float2(volume.get_width(), volume.get_height())`, keeps its element type and its number of components. It became the whole signed size, so a 3D or array texture gave a vector that was too long and a division by the size used integers.

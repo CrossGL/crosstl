@@ -178,6 +178,11 @@ kernel void load_values(const device uchar* values [[buffer(0)]],
 @pytest.mark.parametrize("members", _RECORD_LOAD_MEMBERS)
 def test_unproven_wrapper_layouts_remain_diagnostics(tmp_path, target, members):
     path = _record_load_source(tmp_path, members)
+    if target == "opengl" and "[" not in members:
+        # The bytes of the record are read from the words of the buffer.
+        glsl = translate(path, backend=target, format_output=False)
+        assert "uint values[];" in glsl and "cgl_load_Wrapper_values(" in glsl
+        return
     with pytest.raises(PointerReinterpretationError):
         translate(path, backend=target, format_output=False)
 
