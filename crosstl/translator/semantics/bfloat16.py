@@ -119,7 +119,7 @@ class _Legalizer(HalfLegalizer):
 
     @staticmethod
     def widen(node):
-        return widened_half(node, _type_of)
+        return widened_half(node, _type_of, _nothing)
 
     def refuse(self, what, reason_code, node=None):
         raise Bfloat16UnsupportedError(

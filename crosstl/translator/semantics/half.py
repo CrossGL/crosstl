@@ -280,11 +280,12 @@ def _into_registers(node) -> bool:
     )
 
 
-def widened(node, type_of=half_of):
+def widened(node, type_of=half_of, widened_matrix=widened_matrix):
     """``node`` with its half scalar, vector or element type replaced by ``float``; ``None`` if nothing is half.
 
     Arrays and pointers or references into register space are widened through; device, constant and unqualified
-    pointees and buffer element types keep their half element, which the emitters lay out as 32-bit words. ``type_of`` reads the format's types.
+    pointees and buffer element types keep their half element, which the emitters lay out as 32-bit words.
+    ``type_of`` and ``widened_matrix`` read the types of the format.
     """
     if isinstance(node, str):
         half = type_of(node)
@@ -297,7 +298,7 @@ def widened(node, type_of=half_of):
     if field is not None:
         if field != "element_type" and not _into_registers(node):
             return None
-        inner = widened(getattr(node, field), type_of)
+        inner = widened(getattr(node, field), type_of, widened_matrix)
         if inner is None:
             return None
         duplicate = copy.copy(node)
