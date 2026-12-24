@@ -106,7 +106,7 @@ def test_hlsl_scalar_then_float3_is_bound(tmp_path):
             "float a;",
             "items[id.x].y",
             "float3",
-            "'float3' has the array stride 12, which Vulkan accepts only with scalarBlockLayout",
+            "'vec3' has the array stride 12, which Vulkan accepts only with scalarBlockLayout",
         ),
         (
             "float3x3 m; float3 a;",
