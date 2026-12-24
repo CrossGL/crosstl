@@ -32,6 +32,7 @@ from ..common_ast import (
 )
 
 __all__ = [
+    "TYPE_FIELDS",
     "declared_variable_names",
     "qualify_namespace_declarations",
     "resolve_namespaces",
@@ -74,7 +75,7 @@ _SKIPPED_FIELDS = frozenset(
 # Fields that hold a type spelling.
 # ``Limits<Real>::largest`` in an expression.
 _TEMPLATE_ID = re.compile(r"\s*[A-Za-z_][\w:\s]*<.*>")
-_TYPE_FIELDS = frozenset(
+TYPE_FIELDS = frozenset(
     {"vtype", "return_type", "target_type", "alias_type", "type_name", "vector_type"}
 )
 
@@ -359,7 +360,7 @@ class _Namespaces:
                     continue
             if isinstance(item, str):
                 if (
-                    field in _TYPE_FIELDS
+                    field in TYPE_FIELDS
                     or _QUALIFIED_NAME.fullmatch(item.strip())
                     or _TEMPLATE_ID.match(item)
                 ):

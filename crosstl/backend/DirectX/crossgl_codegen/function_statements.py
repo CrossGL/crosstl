@@ -91,6 +91,7 @@ class FunctionStatementMixin:
         self.current_template_type_names = template_type_parameter_names(func)
         code += "    " * indent + template_function_generic_prefix(self, func)
         previous_variable_types = self.current_variable_types
+        previous_aliases = self.source_type_aliases, self.type_alias_array_sizes
         previous_resource_array_dims = self.current_resource_array_dims
         previous_identifier_renames = self.current_identifier_renames
         previous_stage_struct_parameter_member_aliases = (
@@ -157,6 +158,7 @@ class FunctionStatementMixin:
         self.current_source_function = previous_source_function
         code += "    " * indent + "}\n\n"
         self.current_variable_types = previous_variable_types
+        self.source_type_aliases, self.type_alias_array_sizes = previous_aliases
         self.current_resource_array_dims = previous_resource_array_dims
         self.current_identifier_renames = previous_identifier_renames
         self.current_template_type_names = previous_template_type_names
@@ -358,6 +360,7 @@ class FunctionStatementMixin:
         elif isinstance(stmt, str):
             code += f"{stmt};\n"
         elif isinstance(stmt, TypeAliasNode):
+            self.declare_local_type_alias(stmt)
             code += f"{self.generate_type_alias_declaration(stmt)}\n"
         elif isinstance(stmt, StructNode):
             code += self.generate_local_struct(stmt, indent, is_main)

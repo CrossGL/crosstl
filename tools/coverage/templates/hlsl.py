@@ -187,7 +187,7 @@ HLSL = {
     "read-only-buffer": Template("outp[i] = fin[i];", read_only=True),
     "sampled-texture": Template(
         "outp[i] = tex.SampleLevel(smp, float2(fin[i], 0.5), 0.0).x;",
-        "Texture2D<float4> tex : register(t1);\nSamplerState smp : register(s0);",
+        "Texture2D<float4> tex : register(t4);\nSamplerState smp : register(s0);",
     ),
     "storage-image": Template(
         "img[uint2(0, 0)] = float4(fin[i], fin[i], fin[i], fin[i]);\noutp[i] = 0.0;",
