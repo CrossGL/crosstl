@@ -673,7 +673,10 @@ class DirectXTableMixin:
         "nonuniformEXT",
     }
     HLSL_GLSL_BUILTIN_INT_CONSTANTS = GLSL_BUILTIN_INT_LIMITS
-    HLSL_SPECIALIZATION_CONSTANT_TYPES = frozenset({"bool", "int", "uint", "float"})
+    HLSL_SPECIALIZATION_CONSTANT_TYPES = frozenset(
+        {"bool", "int", "uint", "float", "double", "int64_t", "uint64_t"}
+        | {"int16_t", "uint16_t", "float16_t"}
+    )
     HLSL_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_POLICIES = frozenset({"undefined", "self"})
     HLSL_SOFTWARE_SUBGROUP_SUPPORTED_WIDTH = 32
     HLSL_SOFTWARE_SUBGROUP_REDUCTIONS = {
