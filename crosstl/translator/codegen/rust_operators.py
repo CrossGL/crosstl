@@ -54,6 +54,12 @@ class RustOperatorMixin:
         if matrix_multiply is not None:
             return matrix_multiply
 
+        componentwise_matrix = self.generate_componentwise_matrix_expression(
+            left_expr, right_expr, left_type, right_type, mapped_op
+        )
+        if componentwise_matrix is not None:
+            return componentwise_matrix
+
         matrix_vector_plan = self.binary_matrix_vector_plan(
             left_type, right_type, mapped_op, target_type
         )
@@ -852,6 +858,12 @@ class RustOperatorMixin:
         )
         if vector_compound_assignment is not None:
             return vector_compound_assignment
+
+        matrix_compound_assignment = self.generate_matrix_compound_assignment(
+            target_expr, value_expr, op
+        )
+        if matrix_compound_assignment is not None:
+            return matrix_compound_assignment
 
         if hasattr(node, "target") and hasattr(node, "value"):
             # New AST structure

@@ -5544,7 +5544,7 @@ def test_wgsl_codegen_rejects_matrix_compound_assignment_it_cannot_lower():
             buffer float* outp;
             void main() {
                 mat2 m = mat2(1.0);
-                mat2 n = mat2(2.0);
+                mat2x3 n = mat2x3(2.0);
                 m /= n;
                 outp[0] = m[1].x;
             }
@@ -5554,7 +5554,7 @@ def test_wgsl_codegen_rejects_matrix_compound_assignment_it_cannot_lower():
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix /= only with a scalar operand",
+        match=r"WGSL target lowers matrix /= only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -5629,12 +5629,12 @@ def test_wgsl_codegen_lowers_stage_interface_matrix_compound_assignment(
     validate_wgsl_with_naga(tmp_path, matrix_added)
 
 
-def test_wgsl_codegen_refuses_stage_interface_matrix_division_by_matrix():
-    shader = WGSL_STAGE_MATRIX_COMPOUND_SHADER % "o.m /= n;"
+def test_wgsl_codegen_refuses_stage_interface_matrix_division_by_another_shape():
+    shader = WGSL_STAGE_MATRIX_COMPOUND_SHADER % "o.m /= mat2x3(n);"
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix /= only with a scalar operand",
+        match=r"WGSL target lowers matrix /= only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -5790,8 +5790,11 @@ def test_wgsl_codegen_lowers_stage_interface_matrix_with_repeatable_object(tmp_p
 
 @pytest.mark.parametrize(
     "statement, operator",
-    [("m += next_scalar();", r"\+="), ("ms[next_index()] -= 1.0;", "-=")],
-    ids=["value", "target"],
+    [
+        ("ms[next_index()] += next_scalar();", r"\+="),
+        ("ms[next_index()] -= 1.0;", "-="),
+    ],
+    ids=["both", "target"],
 )
 def test_wgsl_codegen_rejects_matrix_compound_assignment_with_side_effects(
     statement, operator
@@ -5934,7 +5937,7 @@ def test_wgsl_codegen_keeps_user_functions_named_like_matrix_builtins():
     assert "outerProduct(2.0, 3.0)" in generated
 
 
-def test_wgsl_codegen_rejects_column_lowering_of_operands_with_side_effects():
+def test_wgsl_codegen_passes_operands_with_side_effects_to_a_matrix_helper(tmp_path):
     shader = """
     shader WGSLMatrixSideEffects {
         mat2 next_matrix(float x) {
@@ -5950,14 +5953,15 @@ def test_wgsl_codegen_rejects_column_lowering_of_operands_with_side_effects():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=r"WGSL target lowers matrix-scalar / one column at a time",
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+    assert (
+        "= crosstl_matrix_divide_scalar_right_mat2x2_f32(next_matrix(1.0), 2.0);"
+        in generated
+    )
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
-@pytest.mark.parametrize("expression", ["m / n", "m + count", "m / 2u"])
+@pytest.mark.parametrize("expression", ["m / n", "m / v", "v / m"])
 def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
     shader = f"""
     shader WGSLMatrixUnsupportedOperand {{
@@ -5965,8 +5969,8 @@ def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
             buffer float* outp;
             void main() {{
                 mat2 m = mat2(1.0);
-                mat2 n = mat2(2.0);
-                int count = 2;
+                mat2x3 n = mat2x3(2.0);
+                vec2 v = vec2(2.0);
                 mat2 r = {expression};
                 outp[0] = r[1].x;
             }}
@@ -5976,7 +5980,7 @@ def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix [/+] only with a scalar operand",
+        match=r"WGSL target lowers matrix / only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 

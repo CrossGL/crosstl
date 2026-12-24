@@ -207,6 +207,31 @@ class HLSLMatrixOrientation:
             self.generator, target, value, op, discarded=statement_context
         )
 
+    def operand(self, matrix_expr):
+        """``matrix_expr`` as text that a subscript or a swizzle can follow."""
+        return _operand(self.generator.generate_expression(matrix_expr))
+
+    def stepper(self, scalar, count, operator):
+        """The function that applies ``++`` or ``--`` to ``count`` components and returns their old values."""
+        vector = f"{scalar}{count}"
+        name = f"__crossgl_{'increment' if operator == '++' else 'decrement'}_{vector}"
+        self.column_setters.setdefault(
+            name,
+            f"{vector} {name}(inout {vector} v) {{\n"
+            f"    {vector} before = v;\n    v {operator[0]}= 1;\n    return before;\n}}\n",
+        )
+        return name
+
+    def component_store(self, scalar, count):
+        """The function that stores the components of a vector in ``count`` separate places."""
+        name = f"__crossgl_store_{scalar}{count}"
+        places = ", ".join(f"out {scalar} c{i}" for i in range(count))
+        stores = " ".join(f"c{i} = v[{i}];" for i in range(count))
+        self.column_setters.setdefault(
+            name, f"void {name}({places}, {scalar}{count} v) {{ {stores} }}\n"
+        )
+        return name
+
     def column_setter(self, scalar, rows, columns):
         name = f"__crossgl_set_column_{scalar}{rows}x{columns}"
         if name not in self.column_setters:
