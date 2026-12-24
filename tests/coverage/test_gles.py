@@ -118,7 +118,7 @@ def test_gles_is_a_row_in_both_directions_with_its_own_name_and_tools():
     assert runner.OUTPUT_BACKENDS["gles"] == "gles"
     # The GLSL frontend reads a GLSL ES source under its #version 3x0 es line, so GLSL ES input is measured too.
     assert runner.INPUT_BACKENDS["gles"] == "glsl-es"
-    assert ("gles", "input") not in report.NOT_OFFERED
+    assert ("gles", "input") not in report.NOT_MEASURED
     assert chart.name("gles") == "GLSL ES"
     assert validators.TOOLS["gles"] == "glslangValidator"
     assert issues.TOOLS["gles"] == "glslang"

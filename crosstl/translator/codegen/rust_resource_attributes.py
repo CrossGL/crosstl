@@ -523,6 +523,11 @@ class RustResourceAttributeMixin:
         self.rust_resource_binding_cursors[key] = binding + count
         return binding
 
+    def rust_resources_meet(self, first, second):
+        """Whether an entry point may bind both resources, so that they need two slots."""
+        resources = getattr(self, "rust_entry_resources", None)
+        return resources is None or resources.meet(first, second)
+
     def reserve_rust_resource_binding(self, namespace, set_index, binding, count, name):
         key = (namespace, set_index)
         end = binding + count - 1
@@ -545,6 +550,8 @@ class RustResourceAttributeMixin:
                 if binding <= used_end and used_start <= end:
                     if used_start == binding and used_end == end and used_name == name:
                         return
+                    if not self.rust_resources_meet(name, used_name):
+                        continue
                     raise RustRefusal(
                         "Conflicting Rust resource binding for "
                         f"'{name}': {base_namespace} set {set_index} binding "

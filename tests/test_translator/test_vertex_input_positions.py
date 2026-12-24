@@ -2,7 +2,8 @@
 
 Direct3D binds it to the input-assembler element named SV_Position (DXC records system value NONE for it).
 GLSL used to declare it without a location, Metal put ``[[position]]`` in the ``[[stage_in]]`` structure,
-WGSL put ``@builtin(position)`` on a vertex input, and SPIR-V read the ``gl_Position`` output instead.
+WGSL put ``@builtin(position)`` on a vertex input, SPIR-V read the ``gl_Position`` output instead, and Slang
+kept ``SV_Position``, which slangc rejects on a vertex input.
 """
 
 import re
@@ -52,6 +53,13 @@ void VSMain(inout float4 p : SV_Position, float2 uv : TEXCOORD0) {
 INOUT_STRUCT = """
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 void VSMain(inout V v) { v.pos *= 2.0; }
+"""
+
+
+FLATTENED_STRUCTS = """
+struct VSIn { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+void VSMain(in VSIn i, out VSOut o) { o.pos = i.pos * 2.0; o.uv = i.uv; }
 """
 
 
@@ -114,6 +122,32 @@ def test_wgsl_vertex_input_is_a_location(tmp_path, source):
     _run([naga, "out.wgsl"], tmp_path)
 
 
+@pytest.mark.parametrize(
+    "source, declaration",
+    [
+        (STRUCT_INPUT, "struct VSIn { float4 pos : Position;"),
+        (PARAMETER_INPUT, "float4 VSMain(float4 p : Position,"),
+        (FLATTENED_STRUCTS, "void VSMain(in float4 i_pos : Position,"),
+    ],
+    ids=["struct", "parameter", "flattened"],
+)
+def test_slang_vertex_input_is_the_position_attribute(tmp_path, source, declaration):
+    code = _translate(tmp_path, source, "slang")
+    flat = _flat(code)
+    assert declaration in flat, code
+    # The output keeps the system value.
+    assert ": SV_Position" in flat, code
+    slangc = shutil.which("slangc")
+    if slangc is None:
+        return
+    (tmp_path / "out.slang").write_text(code)
+    _run(
+        [slangc, "out.slang", "-entry", "VSMain", "-stage", "vertex"]
+        + ["-target", "spirv-asm", "-o", "out.spvasm"],
+        tmp_path,
+    )
+
+
 def test_spirv_reads_an_input_variable_not_the_position_output(tmp_path):
     code = _translate(tmp_path, STRUCT_INPUT, "vulkan")
     position_input = _spirv_id(code, "CrossGL_vertex_input_i_pos")
@@ -146,13 +180,13 @@ def test_hlsl_keeps_the_sv_position_input_element(tmp_path, source):
         assert "float4 VSMain(float4 p : SV_POSITION," in flat, flat
 
 
-@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan"])
+@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])
 def test_structure_that_is_also_an_output_is_refused(tmp_path, backend):
     with pytest.raises(VertexInputPositionUnsupportedError, match="Structure 'V'"):
         _translate(tmp_path, SHARED_STRUCT, backend)
 
 
-@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan"])
+@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])
 @pytest.mark.parametrize(
     "source, name",
     [(INOUT_PARAMETER, "p"), (INOUT_STRUCT, "v_pos")],
@@ -172,7 +206,7 @@ def test_hlsl_keeps_an_inout_sv_position_parameter(tmp_path):
     assert "void VSMain(inout float4 p : SV_POSITION," in flat, flat
 
 
-@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan"])
+@pytest.mark.parametrize("backend", ["opengl", "metal", "wgsl", "vulkan", "slang"])
 def test_second_position_attribute_is_refused(tmp_path, backend):
     with pytest.raises(
         VertexInputPositionUnsupportedError, match="would all be the Position"

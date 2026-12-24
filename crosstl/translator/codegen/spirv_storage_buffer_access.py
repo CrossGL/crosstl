@@ -43,6 +43,7 @@ from .spirv_values import (
     SpirvId,
     UnsupportedSPIRVFeatureError,
 )
+from .spirv_written_parameters import store_written_value_parameters
 from .stage_utils import (
     order_functions_by_dependencies as order_functions_by_call_dependencies,
 )
@@ -1415,6 +1416,15 @@ class SpirvStorageBufferAccessMixin:
                         )
                     self.resource_alias_variables.add(param_name)
                 self.local_variables[param_name] = parameter_value
+            store_written_value_parameters(
+                self,
+                function_node,
+                [
+                    binding["name"]
+                    for binding in prepared_bindings
+                    if binding["kind"] == "value"
+                ],
+            )
 
             result = self.inline_function_body(function_node)
             write_back_swizzle_reference_bindings(self, prepared_bindings)
