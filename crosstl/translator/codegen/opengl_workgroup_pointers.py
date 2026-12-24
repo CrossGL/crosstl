@@ -17,7 +17,11 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .glsl_exact_lookups import GLSL_BITCAST_CANONICAL_NAMES
-from .glsl_shared_array_values import is_shared_array_value
+from .glsl_shared_array_values import (
+    allow_shared_array_value,
+    is_shared_array_value,
+    shared_array_value_root,
+)
 from .image_access_contracts import image_access_satisfies_requirement
 from .index_range_contracts import IntegerRange
 from .opengl_values import (
@@ -349,6 +353,28 @@ class OpenGLWorkgroupPointerMixin:
         self.local_variable_source_types[offset_name] = "int"
         return f"{'    ' * indent}int {offset_name} = int({rendered_offset});\n"
 
+    def glsl_shared_variable_name(self, node):
+        """The emitted name of the workgroup variable ``node`` names, or ``None``."""
+        if not isinstance(node, (IdentifierNode, VariableNode)):
+            return None
+        alias = self.current_identifier_aliases.get(node.name)
+        if alias in self.glsl_hoisted_shared_alias_names:
+            return alias
+        if (
+            node.name in self.glsl_module_shared_names
+            and node.name not in self.local_variable_types
+        ):
+            return self.generate_expression(node)
+        return None
+
+    def generate_glsl_shared_array_assignment(self, binding, value, indent):
+        """Assign a whole shared array, whose elements the pointer lowering addresses."""
+        array_type = self.global_variable_types.get(binding["root"])
+        source = shared_array_value_root(self, value, array_type)
+        with allow_shared_array_value(self, source):
+            rendered = self.generate_expression_with_expected(value, array_type)
+        return f"{'    ' * indent}{binding['root']} = {rendered};\n"
+
     def generate_glsl_workgroup_pointer_assignment(self, node, indent):
         target = getattr(node, "target", getattr(node, "left", None))
         if not isinstance(target, (str, IdentifierNode, VariableNode)):
@@ -363,6 +389,12 @@ class OpenGLWorkgroupPointerMixin:
         )
         right = getattr(node, "value", getattr(node, "right", None))
         offset_name = current.get("offset")
+        if (
+            operator == "="
+            and offset_name in (0, "0")
+            and current["root"] in self.global_variable_types
+        ):
+            return self.generate_glsl_shared_array_assignment(current, right, indent)
         if not isinstance(offset_name, str) or not offset_name:
             raise OpenGLWorkgroupPointerError(
                 f"OpenGL cannot reassign workgroup pointer '{target_name}'",
@@ -801,8 +833,11 @@ class OpenGLWorkgroupPointerMixin:
                     not delta_fits
                     or combined is None
                     or not combined.is_within(accepted)
-                ) and not self.glsl_asserted_complete_pointer_update(
-                    target, operator, right, proved_delta
+                ) and not (
+                    self.index_ranges == "assumed"
+                    or self.glsl_asserted_complete_pointer_update(
+                        target, operator, right, proved_delta
+                    )
                 ):
                     self.glsl_index_type_error(
                         right,
@@ -915,6 +950,17 @@ class OpenGLWorkgroupPointerMixin:
             )
             if getattr(node, "name", None)
         )
+        self.glsl_module_shared_names = {
+            node.name
+            for node in [
+                *(getattr(ast, "global_variables", None) or []),
+                *collect_stage_local_variables(
+                    ast, target_stage, self.glsl_declaration_has_shared_qualifier
+                ),
+            ]
+            if getattr(node, "name", None)
+            and self.glsl_declaration_has_shared_qualifier(node)
+        }
         declarations = []
         aliases_by_declaration = {}
         owners_by_declaration = {}

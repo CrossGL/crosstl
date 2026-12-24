@@ -740,6 +740,14 @@ size. A CrossGL
 source has no host-chosen size, so reading ``gl_WorkGroupSize`` without a
 configured size still fails with ``project.translate.workgroup-size-required``.
 
+A Metal kernel can also take threadgroup memory whose size the host sets with
+``setThreadgroupMemoryLength:atIndex:``. SPIR-V, WGSL and Slang output declare
+that memory in the shader and size it by a specialization constant in bytes,
+named after the kernel and the argument: ``sort_scratch_bytes`` for
+``threadgroup float* scratch [[threadgroup(0)]]`` of ``sort``. The host sets it
+when it creates the pipeline. By default the arguments of a kernel share 16,384
+bytes, which every Vulkan and WebGPU device has.
+
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
 source, materialized, and target entry identities. Standard OpenGL GLSL exposes
@@ -895,7 +903,8 @@ set under ``[project.source_options.<source-backend>]`` and are forwarded only
 to source frontend and reverse-codegen callables that expose matching keyword
 options. Metal source imports
 support ``max_template_specializations`` as the project-specific unique concrete
-helper specialization cap and ``max_template_materialization_work`` as the
+helper specialization cap (by default 512, and 16 more for each kernel that the
+source instantiates explicitly) and ``max_template_materialization_work`` as the
 project template materialization work budget. Materialization work is charged
 to the reachable concrete graph and the type information actually resolved. It
 counts each unique reachable source entry, concrete helper specialization, and

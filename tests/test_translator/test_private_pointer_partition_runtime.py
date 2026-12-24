@@ -7,14 +7,10 @@ from pathlib import Path
 import pytest
 
 from crosstl._crosstl import translate
-from crosstl.project.native_runtime_drivers import (
-    DirectXComputeRuntime,
-    OpenGLComputeRuntime,
-)
+from crosstl.project import IsolatedComputeRuntime
 from crosstl.project.runtime_verification import (
-    DirectXRuntimeParityAdapter,
-    OpenGLRuntimeParityAdapter,
     build_runtime_test_manifest,
+    native_runtime_parity_adapter,
     plan_runtime_test_manifest,
     verify_runtime_test_manifest,
 )
@@ -198,12 +194,10 @@ def _prepare_runtime_fixture(tmp_path: Path, target: str, proof: str):
 
 
 def _runtime_adapter(target: str):
-    if target == "directx":
-        return DirectXRuntimeParityAdapter(runtime=DirectXComputeRuntime())
-    assert target == "opengl"
-    return OpenGLRuntimeParityAdapter(
-        runtime=OpenGLComputeRuntime(context_backends=("egl",))
-    )
+    # The default runtime runs the driver in a process of its own.
+    adapter = native_runtime_parity_adapter(target)
+    assert isinstance(adapter.runtime, IsolatedComputeRuntime)
+    return adapter
 
 
 def _runtime_is_required(target: str) -> bool:

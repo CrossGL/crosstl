@@ -1,7 +1,7 @@
 """Dependent ``static_assert`` declarations of generic structures: checked in specializations, never in the template.
 
-A static assertion declared in a generic structure whose condition names one of the structure's type parameters is a
-dependent assertion. C++ checks it when the template is instantiated, once for each specialization; a template that is
+A static assertion declared in a generic structure whose condition names one of the structure's parameters, directly
+or through the initializers of the structure's own static members, is a dependent assertion. C++ checks it when the template is instantiated, once for each specialization; a template that is
 never instantiated is not checked at all (C++17 [temp.res]/8, MSL 4.1 section 1.4). The parser records the template
 and its parameters on every assertion declared in a generic structure's body (``StaticAssertNode.template`` and
 ``StaticAssertNode.generic_params``). An importer materializes each specialization the program names as a structure of
@@ -49,11 +49,36 @@ def _condition_names(condition):
     return names
 
 
-def _is_dependent(assertion):
+def _member_constant_names(program):
+    """For each generic structure, the names that the initializer of each of its members spells."""
+    constants = {}
+    for struct in getattr(program, "structs", None) or []:
+        if not isinstance(struct, A.StructNode) or not struct.generic_params:
+            continue
+        constants[struct.name] = {
+            member.name: _condition_names(member.default_value)
+            for member in struct.members
+            if getattr(member, "default_value", None) is not None
+        }
+    return constants
+
+
+def _is_dependent(assertion, member_constants):
     parameters = set(getattr(assertion, "generic_params", None) or ())
-    if not getattr(assertion, "template", None) or not parameters:
+    template = getattr(assertion, "template", None)
+    if not template or not parameters:
         return False
-    return bool(_condition_names(assertion.condition) & parameters)
+    constants = member_constants.get(template, {})
+    pending = _condition_names(assertion.condition)
+    seen = set()
+    while pending:
+        if pending & parameters:
+            return True
+        seen |= pending
+        pending = {
+            name for member in pending for name in constants.get(member, ())
+        } - seen
+    return False
 
 
 def _instantiated_template_names(program, skip):
@@ -78,7 +103,12 @@ def resolve_template_assertions(program, target) -> int:
     if not isinstance(program, A.ShaderNode):
         return 0
     declared = list(getattr(program, "static_assertions", None) or [])
-    dependent = [assertion for assertion in declared if _is_dependent(assertion)]
+    if not any(getattr(assertion, "template", None) for assertion in declared):
+        return 0
+    constants = _member_constant_names(program)
+    dependent = [
+        assertion for assertion in declared if _is_dependent(assertion, constants)
+    ]
     if not dependent:
         return 0
     # The dependent assertions are not code that instantiates anything: a template named only by them is unused.

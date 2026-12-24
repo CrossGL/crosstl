@@ -121,7 +121,7 @@ def test_cuda_atomic_names_are_refused(function):
 
 def test_opencl_atomic_functions_are_mapped():
     crossgl = to_crossgl("__kernel void k(__global int* c) { atomic_add(c, 1); }")
-    assert "atomicAdd(c, 1);" in crossgl
+    assert "atomicAdd(c[0], 1);" in crossgl
 
 
 def test_block_literal_is_refused():

@@ -35,6 +35,10 @@ from .builtin_result_types import (
     component_access_type,
     type_shape,
 )
+from .builtin_variable_types import (
+    crossgl_builtin_array_element_type,
+    crossgl_builtin_member_type,
+)
 from .for_in_utils import validate_range_reference_argument
 from .generic_function_utils import generic_function_call_name
 from .glsl_buffer_array_elements import refuse_dynamic_buffer_array_argument
@@ -140,7 +144,7 @@ class OpenGLCallArgumentMixin:
             array_type = self.glsl_source_expression_type(expression.array)
             type_name = self.type_name_string(array_type)
             if not type_name:
-                return None
+                return crossgl_builtin_array_element_type(expression.array)
             outer_array = self.glsl_outer_array_type(type_name)
             if outer_array is not None:
                 _extent, element_type = outer_array
@@ -238,6 +242,9 @@ class OpenGLCallArgumentMixin:
                 return true_type
             return self.glsl_common_arithmetic_type(true_type, false_type, "?:")
         if isinstance(expression, MemberAccessNode):
+            builtin_type = crossgl_builtin_member_type(expression)
+            if builtin_type is not None:
+                return builtin_type
             object_type = self.glsl_source_expression_type(expression.object)
             object_name = self.type_name_string(object_type)
             if object_name:
@@ -1116,7 +1123,8 @@ class OpenGLCallArgumentMixin:
                 ] += f".{self.glsl_member_access_name(target.object, target.member)}"
             return storage
         if not isinstance(target, ArrayAccessNode):
-            return None
+            shared = self.glsl_shared_variable_name(target)
+            return None if shared is None else {"target": shared, "arguments": []}
         container, index = target.array, target.index
         binding = self.glsl_workgroup_pointer_binding(
             container, self.glsl_workgroup_pointer_aliases()

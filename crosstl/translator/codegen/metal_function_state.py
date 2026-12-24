@@ -51,6 +51,7 @@ METAL_FUNCTION_STATE_ATTRIBUTES = (
 METAL_FUNCTION_BODY_STATE_ATTRIBUTES = (
     "current_metal_stage_output_return_active",
     "current_metal_native_width_local_array_declaration_ids",
+    "current_metal_native_width_names",
 )
 
 # Saved just before the body is emitted, once the texture and sampler parameter maps are known.

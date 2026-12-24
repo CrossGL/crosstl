@@ -1973,7 +1973,7 @@ def test_rust_gpu_builtin_spirv_aliases_drive_parameter_semantics():
     assert "vec4 in_frag_coord @ gl_FragCoord" in result
     assert "bool is_front_facing @ gl_FrontFacing" in result
     assert "vertex main_vs {" in result
-    assert "uint instance_index @ InstanceID" in result
+    assert "uint instance_index @ gl_InstanceIndex" in result
     assert "compute main_cs {" in result
     assert "uint local_index @ gl_LocalInvocationIndex" in result
 
@@ -2042,7 +2042,7 @@ def test_rust_gpu_all_builtins_compiletest_semantic_aliases_codegen():
     assert "bool helper_invocation @ gl_HelperInvocation" in result
     assert "uint layer @ gl_Layer @ flat" in result
     assert "uint sample_id @ gl_SampleID @ flat" in result
-    assert "uint sample_mask[1] @ gl_SampleMask @ flat" in result
+    assert "uint sample_mask[1] @ gl_SampleMaskIn @ flat" in result
     assert "vec2 sample_position @ gl_SamplePosition" in result
     assert "uint viewport_index @ gl_ViewportIndex @ flat" in result
     assert result.count("uint viewport_index @ gl_ViewportIndex") == 2
@@ -3815,7 +3815,8 @@ def test_sign_and_classification_calls_convert_to_crossgl_intrinsics():
 
     assert "float classify(vec3 value, float scale)" in result
     assert "signed_value = sign(value);" in result
-    assert "signed_scale = sign(scale);" in result
+    # Rust's signum is 1.0 or -1.0 at zero, where sign is 0.0.
+    assert "signed_scale = glam_float_signum(scale);" in result
     assert "nan_mask = isnan(value);" in result
     assert "inf_mask = isinf(value);" in result
     assert "finite_mask = isfinite(value);" in result
@@ -4798,11 +4799,11 @@ def test_rust_gpu_mouse_shader_untyped_block_expression_let_codegen():
     """
     result = parse_and_generate(code)
 
-    assert "auto background;" in result
+    assert "vec3 background;" in result
     assert "let v = (frag_coord - vec2(400.0, 300.0));" in result
     assert "background = (color * vignette);" in result
     assert "\n        background;\n" not in result
-    assert "output = background.extend(1.0);" in result
+    assert "output = vec4(background, 1.0);" in result
 
 
 def test_if_expression_result_conversion():
@@ -5561,7 +5562,7 @@ def test_match_and_loop_expression_operand_conversion():
     result = parse_and_generate(code)
 
     assert "lambda({" not in result
-    assert "auto _rust_expr_value_0;" in result
+    assert "bool _rust_expr_value_0;" in result
     assert "if (a) {" in result
     assert "_rust_expr_value_0 = true;" in result
     assert "} else {" in result

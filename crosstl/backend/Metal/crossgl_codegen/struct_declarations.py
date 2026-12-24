@@ -9,6 +9,7 @@ from ..MetalAst import (
     ConstantBufferNode,
     StructNode,
 )
+from ..nested_template_structs import is_unusable_nested_template_struct
 from .support import (
     MetalStaticConstantResolutionError,
     MetalTemplateArgumentResolutionError,
@@ -633,6 +634,9 @@ class MetalStructDeclarationMixin:
                     alias.owner_qualified_name = qualified_name
             for nested in getattr(struct_node, "nested_structs", ()) or ():
                 append_struct(nested, raw_name)
+                if is_unusable_nested_template_struct(struct_node, nested):
+                    # Each instance of the template declares its own; CrossGL has no nested generic struct.
+                    flattened.remove(nested)
                 if getattr(nested, "anonymous_member", False):
                     # The member that holds an anonymous aggregate names it by its qualified name.
                     for member in getattr(struct_node, "members", ()) or ():
@@ -669,14 +673,7 @@ class MetalStructDeclarationMixin:
             if owner in self.nested_struct_types_by_owner:
                 return owner
 
-        function_name = str(getattr(function, "name", ""))
-        for owner in sorted(self.nested_struct_types_by_owner, key=len, reverse=True):
-            mapped_owner = self.map_struct_name(owner)
-            if function_name.startswith(f"{owner}__") or function_name.startswith(
-                f"{mapped_owner}__"
-            ):
-                return owner
-        return None
+        return self.member_function_owners.nested(getattr(function, "name", ""))
 
     def resolve_contextual_nested_struct_type(self, type_name):
         candidate = self.normalize_qualified_type_name(type_name).lstrip(":")

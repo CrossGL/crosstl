@@ -124,7 +124,9 @@ def main(argv: list[str] | None = None) -> int:
 
     label = commands.add_parser("triage", help="label a new issue from its form")
     label.set_defaults(run=_triage)
-    claim = commands.add_parser("claim", help="handle a /take or /drop comment")
+    claim = commands.add_parser(
+        "claim", help="handle a comment that takes an issue or gives it back"
+    )
     claim.add_argument("--login", required=True)
     claim.add_argument("--comment", type=int, required=True)
     claim.set_defaults(run=_claim)

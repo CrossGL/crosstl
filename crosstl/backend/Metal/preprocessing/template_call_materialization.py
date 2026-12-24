@@ -10,6 +10,7 @@ from typing import (
     Tuple,
 )
 
+from ..class_argument_precedence import class_identity_template_outranks
 from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
@@ -18,6 +19,7 @@ from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
 )
+from ..overload_precedence import exact_declaration_outranks, exact_template_outranks
 from ..template_overloads import (
     declared_type_names,
     select_instantiated_overload,
@@ -28,14 +30,17 @@ from ..unreachable_constrained_callers import (
 )
 from .support import (
     COMPILER_DIAGNOSTIC_START_RE,
+    DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
     IDENTIFIER_RE,
     METAL_LIBRARY_MATRIX_TYPEDEF_RE,
     METAL_LIBRARY_MATRIX_TYPEDEFS,
     MSL_SOURCE_START_RE,
+    SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION,
     MetalTemplateSpecializationError,
     _MetalConstexprCall,
     _MetalFunctionDefinition,
     _MetalNamespaceVisibility,
+    _MetalReachabilityTypeContext,
     _MetalSourceAnalysis,
     _MetalStructDefinition,
     _MetalStructMethod,
@@ -118,12 +123,12 @@ class MetalTemplateCallMaterializationMixin:
         self,
         code: str,
         *,
-        enforce_specialization_limit: bool = True,
+        fail_closed_static_assertions: bool = False,
         host_names: Optional[Set[str]] = None,
     ) -> str:
-        if not enforce_specialization_limit:
-            # The project pipeline disables this limit only for template-hostile
-            # targets, where residual source assertions cannot be emitted.
+        if fail_closed_static_assertions:
+            # The project pipeline asks for this for template-hostile targets,
+            # where residual source assertions cannot be emitted.
             self._fail_closed_static_assertions = True
         all_instantiations = self._find_project_template_instantiations(code)
         if not all_instantiations:
@@ -137,25 +142,14 @@ class MetalTemplateCallMaterializationMixin:
                 if instantiation.host_name in host_names
             ]
         )
-        # Explicit project instantiations (`instantiate_kernel(...)` and the
-        # equivalent `template [[host_name(...)]] ... decltype(func<args>)
-        # func<args>;` declarations) are the source's own enumerated request for
-        # concrete kernels; their number is bounded by the source text rather than
-        # by combinatorial discovery. `enforce_specialization_limit` keeps the
-        # historical safety bail for template-FRIENDLY consumers (e.g. the direct
-        # MetalLexer/`preprocess` path targeting CGL, which can keep the residual
-        # templates when a source declares an unusually large instantiation
-        # family). Template-HOSTILE targets cannot emit residual templates, so the
-        # project pipeline disables the bail (`enforce_specialization_limit=False`)
-        # and materializes every explicit instantiation selected for the artifact;
-        # otherwise bailing here leaves the kernels and every helper template
-        # reachable only from them unmaterialized and mis-reported as "missing
-        # template arguments".
-        if (
-            enforce_specialization_limit
-            and len(instantiations) > self.max_template_specializations
-        ):
-            return code
+        # The source enumerates these kernels itself, so their number needs no
+        # limit. The limit is for the helper templates that they reach, which
+        # recursion can multiply; the default one grows with the kernels.
+        if not self.specialization_limit_is_configured:
+            self.max_template_specializations = (
+                DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+                + SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION * len(instantiations)
+            )
 
         templates = self._find_template_functions(code)
         if not templates or not instantiations:
@@ -683,6 +677,103 @@ class MetalTemplateCallMaterializationMixin:
             template_parameter_defaults=dict(template.template_parameter_defaults),
             template_constraints=list(template.template_constraints),
         )
+
+    def _competing_declaration_selected(
+        self,
+        code: str,
+        call: _MetalConstexprCall,
+        declarations: List[_MetalConstexprCall],
+        template: _MetalTemplateFunction,
+        bindings: Dict[str, str],
+        argument_types: List[Optional[str]],
+        context: _MetalReachabilityTypeContext,
+        template_spans: List[Tuple[int, int]],
+        associated_namespaces: Set[str],
+        namespace_visibility: _MetalNamespaceVisibility,
+        lookup_position: int,
+        instantiation_position: int,
+    ) -> bool:
+        """Whether overload resolution picks a visible non-template declaration over the enabled ``template``.
+
+        Raises when the two cannot be ranked (overload_precedence.py)."""
+        for declaration in declarations:
+            if declaration.span[0] > max(lookup_position, instantiation_position):
+                continue
+            if (
+                call.template_arguments is not None
+                and self._containing_span(declaration.span[0], template_spans) is None
+            ):
+                continue
+            if not self._callable_accepts_argument_count(
+                ", ".join(declaration.arguments), len(call.arguments)
+            ):
+                continue
+            declaration_namespace = self._metal_call_reference_namespace(
+                declaration.qualified_name
+            )
+            lexical_namespace = self._namespace_at(
+                list(namespace_visibility.namespace_spans), declaration.span[0]
+            )
+            namespaces = (
+                self._metal_namespace_reference_candidates(
+                    declaration_namespace,
+                    lexical_namespace,
+                    globally_qualified=declaration_namespace.startswith("::"),
+                )
+                if declaration_namespace is not None
+                else [lexical_namespace]
+            )
+            if any(
+                (
+                    declaration.span[0] <= lookup_position
+                    and self._metal_namespace_declaration_visible(
+                        namespace,
+                        self._metal_call_reference_namespace(call.qualified_name),
+                        lookup_position,
+                        namespace_visibility,
+                    )
+                )
+                or (
+                    declaration.span[0] <= instantiation_position
+                    and namespace in associated_namespaces
+                )
+                for namespace in namespaces
+            ):
+                if (
+                    call.template_arguments is None
+                    and self._containing_span(declaration.span[0], template_spans)
+                    is None
+                    # A declaration of an enclosing namespace is hidden, not outranked.
+                    and declaration_namespace is None
+                    and lexical_namespace == template.namespace
+                    and exact_declaration_outranks(
+                        self, argument_types, declaration.arguments
+                    )
+                ):
+                    return True
+                if exact_template_outranks(
+                    self,
+                    self._template_function_parameter_text(template),
+                    bindings,
+                    argument_types,
+                    declaration.arguments,
+                ) or class_identity_template_outranks(
+                    self,
+                    code,
+                    context,
+                    template,
+                    bindings,
+                    argument_types,
+                    declaration,
+                    call.argument_open,
+                ):
+                    continue
+                self._raise_constrained_free_function_error(
+                    code,
+                    call,
+                    "a competing free-function overload has unproven precedence",
+                )
+        return False
 
     def _raise_constrained_free_function_error(
         self,

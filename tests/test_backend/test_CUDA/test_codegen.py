@@ -919,7 +919,7 @@ class TestCudaCodeGen:
 
         assert "i32 atomicExch(i32 value)" in result
         assert "var value: i32 = atomicExch(7);" in result
-        assert "atomicCompareExchange(expected, 0, 3);" in result
+        assert "atomicCompareExchange(expected[0], 0, 3);" in result
         assert "atomicExchange(7)" not in result
 
     def test_user_defined_cuda_atomic_name_declared_later_does_not_convert_to_builtin(
@@ -946,7 +946,7 @@ class TestCudaCodeGen:
 
         assert "i32 atomicExch(i32 value)" in result
         assert "var value: i32 = atomicExch(7);" in result
-        assert "atomicCompareExchange(expected, 0, 3);" in result
+        assert "atomicCompareExchange(expected[0], 0, 3);" in result
         assert "atomicExchange(7)" not in result
 
     def test_address_taken_pointer_array_and_shared_atomics_lower_to_lvalues(self):
@@ -8057,7 +8057,7 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "(value * scale);" in result
-        assert "var x: auto = h[0];" in result
+        assert "var x: auto& = h[0];" in result
         assert "var p: ptr<auto> = data;" in result
         assert "var cp: ptr<auto> = data;" in result
         assert "var q: ptr<auto> = data;" in result
@@ -8330,9 +8330,9 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "void consume(f32 value, f32 other)" in result
-        assert "var ref: auto = value;" in result
-        assert "var cref: auto = other;" in result
-        assert "var local: f32 = value;" in result
+        assert "var ref: auto& = value;" in result
+        assert "var cref: auto& = other;" in result
+        assert "var local: f32& = value;" in result
         assert "var ok: bool = (true && false);" in result
         assert "for x in h {" in result
         assert "&&" not in result.replace("(true && false)", "")

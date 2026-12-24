@@ -1,0 +1,1 @@
+Metal function templates that share a name are told apart by the address space and `const` of their pointers, by exact parameter types, and by the type of a function given as a template argument, as in `run<add>(...)`. Calls that more than one overload could deduce used to be refused.

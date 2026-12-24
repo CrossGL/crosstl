@@ -86,8 +86,16 @@ def _climb_pointer_arithmetic(node, ancestors):
 def _is_value_read(element, parent):
     """Return whether ``element`` (an lvalue) is consumed only as a value."""
 
-    from ..ast import AssignmentNode, BinaryOpNode, UnaryOpNode, VariableNode
+    from ..ast import (
+        AssignmentNode,
+        BinaryOpNode,
+        CastNode,
+        UnaryOpNode,
+        VariableNode,
+    )
 
+    if isinstance(parent, CastNode):
+        return not _is_reference_type(getattr(parent, "target_type", None))
     if isinstance(parent, AssignmentNode):
         target = getattr(parent, "target", None)
         return (
@@ -106,6 +114,20 @@ def _is_value_read(element, parent):
             parent, "is_postfix", False
         )
     return False
+
+
+def _is_conversion_argument(arguments, call):
+    """Return whether ``arguments`` belong to a conversion or constructor of a built-in type, which takes values."""
+
+    from ..ast import ConstructorNode, FunctionCallNode
+    from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
+
+    if isinstance(call, ConstructorNode):
+        return getattr(call, "arguments", None) is arguments
+    if not isinstance(call, FunctionCallNode) or call.arguments is not arguments:
+        return False
+    name = getattr(call.function, "name", call.function)
+    return name in BUILTIN_TYPE_NAMES
 
 
 def metal_pointer_view_is_read_only_use(expression, ancestors):
@@ -140,4 +162,9 @@ def metal_pointer_view_is_read_only_use(expression, ancestors):
         return False
     if index + 1 >= len(ancestors):
         return False
-    return _is_value_read(parent, ancestors[index + 1])
+    consumer = ancestors[index + 1]
+    if isinstance(consumer, (list, tuple)):
+        return index + 2 < len(ancestors) and _is_conversion_argument(
+            consumer, ancestors[index + 2]
+        )
+    return _is_value_read(parent, consumer)

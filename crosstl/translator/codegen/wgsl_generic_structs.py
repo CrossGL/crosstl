@@ -219,6 +219,7 @@ class WGSLGenericStructMixin:
             return concrete_structs
 
         generic_parameter_names = self.generic_parameter_names(ast)
+        self._program_generic_parameter_names = generic_parameter_names
         pending = []
 
         def enqueue_specialization(base_name, generic_args):
@@ -356,7 +357,10 @@ class WGSLGenericStructMixin:
                 ),
                 is_mutable=vtype.is_mutable,
             )
-        if isinstance(vtype, GenericType) and vtype.name in substitutions:
+        # The parser keeps the element of ``vec2<T>`` as a primitive type named ``T``.
+        if isinstance(vtype, (GenericType, PrimitiveType)) and (
+            vtype.name in substitutions
+        ):
             return copy.deepcopy(substitutions[vtype.name])
         return copy.deepcopy(vtype)
 
@@ -392,7 +396,7 @@ class WGSLGenericStructMixin:
                 self.type_node_contains_generic_parameter(arg, generic_parameter_names)
                 for arg in vtype.generic_args
             )
-        if isinstance(vtype, GenericType):
+        if isinstance(vtype, (GenericType, PrimitiveType)):
             return vtype.name in generic_parameter_names
         if isinstance(vtype, VectorType):
             return self.type_node_contains_generic_parameter(
@@ -487,10 +491,40 @@ class WGSLGenericStructMixin:
                 "still generic"
             )
         key = self.generic_struct_type_key(vtype.name, vtype.generic_args)
-        if key not in self._generic_struct_specialized_names:
+        if key not in self._generic_struct_specialized_names and (
+            not self.add_requested_generic_struct(vtype, key)
+        ):
             raise WGSLRefusal(
                 "WGSL target cannot emit generic struct "
                 f"{self.generic_type_key(vtype)}; no concrete specialization was "
                 "collected before WGSL generation"
             )
         return self.type_identifier_name(self._generic_struct_specialized_names[key])
+
+    def add_requested_generic_struct(self, vtype, key):
+        """Specialize a structure only the body of a specialized function names, such as ``Result<T, int>``.
+
+        The program does not spell its concrete type, so :meth:`monomorphized_structs` cannot find it. Its
+        declaration is written after the functions: the order of WGSL's module-scope declarations is free.
+        """
+        if (
+            self._generic_function_specializer is None
+            or self.type_node_contains_generic_parameter(
+                vtype, self._program_generic_parameter_names
+            )
+        ):
+            return False
+        name = self.generic_struct_specialized_name_from_key(key)
+        if name in self._structs_by_name:
+            return False
+        self._generic_struct_specialized_names[key] = name
+        struct = self.build_generic_struct_specialization(vtype, key)
+        self._generic_struct_specializations[key] = struct
+        self._structs_by_name[name] = struct
+        for member in struct.members:
+            self._struct_member_types[(name, member.name)] = member.member_type
+        self._struct_resource_paths[name] = tuple(
+            self.resource_paths_for_type(NamedType(name))
+        )
+        self._requested_generic_structs.append(self.generate_struct(struct))
+        return True

@@ -1282,6 +1282,9 @@ class SpirvAccessChainMixin:
             )
             if arg_score is None:
                 return None
+            if actual_type is None and str(arg.type) == str(expected_type.type):
+                # The address of an array: overloads that differ in its size have pointers of different types.
+                arg_score = 14
             score += arg_score
         return score
 

@@ -22,10 +22,9 @@ FULL_BACKEND_EXAMPLES = (
     "graphics/SimpleShader.cgl",
 )
 
-# Every example except GenericPatternMatching, whose generic functions SPIR-V output refuses until they are
-# monomorphized.
 VULKAN_EXAMPLES = (
     "advanced/ArrayTest.cgl",
+    "advanced/GenericPatternMatching.cgl",
     "compute/ParticleSimulation.cgl",
     "cross_platform/UniversalPBRShader.cgl",
     "gpu_computing/MatrixMultiplication.cgl",
@@ -147,6 +146,7 @@ PRIMARY_GRAPHICS_FIXED_CASES = (
     ("advanced/GenericPatternMatching.cgl", "metal"),
     ("advanced/GenericPatternMatching.cgl", "opengl"),
     ("advanced/GenericPatternMatching.cgl", "webgl"),
+    ("advanced/GenericPatternMatching.cgl", "wgsl"),
     ("cross_platform/UniversalPBRShader.cgl", "directx"),
     ("cross_platform/UniversalPBRShader.cgl", "metal"),
     ("cross_platform/UniversalPBRShader.cgl", "opengl"),
@@ -159,7 +159,10 @@ PRIMARY_GRAPHICS_FIXED_CASES = (
     ("graphics/ComplexShader.cgl", "wgsl"),
 )
 
-ADDITIONAL_FIXED_CASES = (("cross_platform/UniversalPBRShader.cgl", "slang"),)
+ADDITIONAL_FIXED_CASES = (
+    ("advanced/GenericPatternMatching.cgl", "slang"),
+    ("cross_platform/UniversalPBRShader.cgl", "slang"),
+)
 
 GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES = (
     (
@@ -167,23 +170,9 @@ GENERIC_FUNCTION_UNSUPPORTED_BACKEND_CASES = (
         "mojo",
         "Mojo generic payload enum specializations must be concrete",
     ),
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "slang",
-        "Slang codegen cannot emit unresolved generic parameter 'T'; "
-        "specialize generic declarations before Slang generation",
-    ),
 )
 
-KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = (
-    (
-        "advanced/GenericPatternMatching.cgl",
-        "wgsl",
-        ValueError,
-        "WGSL target cannot specialize generic struct Option; "
-        "member OptionType uses unsupported EnumNode",
-    ),
-)
+KNOWN_PRIMARY_GRAPHICS_DIAGNOSTICS = ()
 
 
 def _example_path(relative_path):
