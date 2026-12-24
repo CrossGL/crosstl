@@ -10,6 +10,7 @@ from ...CUDA.array_extents import (
 )
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.local_memory_spaces import crossgl_zero_value
+from ...CUDA.local_reference_import import local_variable_type
 from ...device_globals import device_memory_declaration, is_device_memory
 from ...namespace_constants import is_c_family_namespace_constant
 from ..HipAst import (
@@ -32,14 +33,11 @@ class HipDeclarationMixin:
         referenced_record_definition = self.record_definition_from_type(raw_type)
         if self.is_nonconst_record_reference_type(
             raw_type, referenced_record_definition
-        ):
-            if self.record_contains_tracked_union_storage(referenced_record_definition):
-                feature = (
-                    "union indirect object access through non-const record "
-                    "reference alias/writeback"
-                )
-            else:
-                feature = "non-const record reference alias/writeback"
+        ) and self.record_contains_tracked_union_storage(referenced_record_definition):
+            feature = (
+                "union indirect object access through non-const record "
+                "reference alias/writeback"
+            )
             self.raise_record_semantic(
                 (feature, referenced_record_definition),
                 f"variable '{raw_name}'",
@@ -181,6 +179,9 @@ class HipDeclarationMixin:
                 self.namespace_constant_names.add(raw_name)
                 self.emit(f"const {var_type} {output_name} = {value};")
                 return
+            var_type = local_variable_type(
+                raw_type, self.resolve_type_alias, var_type, node.value
+            )
             self.emit(f"var {output_name}: {var_type} = {value};")
         else:
             self.emit(f"var {output_name}: {var_type};")
