@@ -38,12 +38,13 @@ class _StoredValues(ScopedWalker):
         if isinstance(node, A.AssignmentNode) and not isinstance(
             node.target, A.IdentifierNode
         ):
-            self.types[id(node.value)] = self.scope.infer(node.value)
+            self.types[id(node.value)] = node.value, self.scope.infer(node.value)
 
 
 def stored_value_types(program, declared) -> dict:
-    """The inferred type, or ``None``, of every value assigned to a member or an element, by ``id`` of the value.
+    """Every value assigned to a member or an element and its inferred type, or ``None``, by ``id`` of the value.
 
+    The value is kept so that its ``id`` stays its own.
     ``declared`` is the result of :func:`declared_types`.
     """
     values = _StoredValues(program, declared)
