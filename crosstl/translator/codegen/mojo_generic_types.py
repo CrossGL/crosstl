@@ -21,6 +21,7 @@ from .generic_function_utils import (
     iter_function_nodes,
     raise_unresolved_generic_function_call,
 )
+from .mojo_shared_memory import MOJO_SHARED_ADDRESS_SPACES
 from .mojo_tables import (
     MOJO_DTYPE_INFO,
     MOJO_SCALAR_DTYPES,
@@ -338,6 +339,10 @@ class MojoGenericTypeMixin:
         """Convert new AST TypeNode to string representation."""
         if hasattr(type_node, "pointee_type"):
             pointee_type = self.convert_type_node_to_string(type_node.pointee_type)
+            space = str(getattr(type_node, "address_space", None) or "").lower()
+            if space in MOJO_SHARED_ADDRESS_SPACES:
+                # A pointer into workgroup-shared memory is another Mojo type than a pointer into a buffer.
+                return f"{space} {pointee_type}*"
             return f"{pointee_type}*"
         if hasattr(type_node, "referenced_type"):
             return self.convert_type_node_to_string(type_node.referenced_type)

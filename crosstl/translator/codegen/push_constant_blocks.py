@@ -46,6 +46,7 @@ from .glsl_block_layout import (
     declared_buffer_layout,
     member_explicit_alignment,
 )
+from .glsl_buffer_references import holds_buffer_references
 from .glsl_hlsl_cbuffer import layout_scalar_offsets
 from .hlsl_buffer_layout import (
     HlslLayoutError,
@@ -254,6 +255,8 @@ def glsl_push_constant_cbuffer(codegen, node, layout, block_name):
         _glsl_members(codegen, members, name_of, node.name, offsets=True),
         "",
     )
+    if holds_buffer_references(codegen, node):
+        return vulkan  # Buffer references exist only in Vulkan GLSL.
     if not hasattr(codegen, "glsl_hlsl_cbuffer_loaders"):
         codegen.reset_glsl_hlsl_cbuffers()
     loaders_before = list(codegen.glsl_hlsl_cbuffer_loaders)

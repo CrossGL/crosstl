@@ -1,0 +1,1 @@
+OpenCL C output writes vectors of booleans as integer vectors, so `lessThan`, `any`, `all`, `not`, `isnan` of a vector and `mix` with a boolean selector translate, and calls OpenCL C's own `exp10`, `log10`, `cbrt`, `erf`, `tgamma`, `fmin`, `hypot`, `remainder` and other math functions.

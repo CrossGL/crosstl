@@ -544,7 +544,11 @@ class SlangResourceCallsMixin:
             if func_name == "texelFetchOffset":
                 offset = self.generate_expression(extra_args[1])
                 return f"{texture_name}.Load({load_coord}, {offset})"
-            return f"{texture_name}.Load({load_coord})"
+            texel = f"{texture_name}.Load({load_coord})"
+            if str(self.sampled_texture_shape_type(texture_type)).endswith("Shadow"):
+                # A depth texture holds one value; CrossGL's texelFetch returns it as the x of a vec4.
+                return f"float4({texel}, 0.0, 0.0, 1.0)"
+            return texel
 
         if func_name in {"textureSize", "imageSize"}:
             return self.generate_dimension_query(func_name, args)

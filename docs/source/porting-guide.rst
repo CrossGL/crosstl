@@ -724,13 +724,29 @@ Without either, the Metal host chooses the size at dispatch time, so the
 generated kernel leaves it to the target's host: HLSL reads the
 ``CROSSGL_WORKGROUP_SIZE_{X,Y,Z}`` macros the host defines when it compiles the
 shader, GLSL reads specialization ids or the same macros, and SPIR-V reads three
-specialization constants. The parameter then observes the size the host sets,
+specialization constants. rust-gpu takes the size as literals, so in Rust output
+the kernel is a macro that the crate sizes with a ``crossgl_workgroup_size!``
+macro of its own, defined above the generated code::
+
+    macro_rules! crossgl_workgroup_size {
+        ($entry:ident) => { $entry!(8, 8, 1); };
+    }
+
+The parameter then observes the size the host sets,
 as it does on Metal, and the artifact records no ``execution`` size. An HLSL
 file or SPIR-V module that holds several such kernels needs no shared size
 either, because each pipeline the host builds from it sets its own kernel's
 size. A CrossGL
 source has no host-chosen size, so reading ``gl_WorkGroupSize`` without a
 configured size still fails with ``project.translate.workgroup-size-required``.
+
+A Metal kernel can also take threadgroup memory whose size the host sets with
+``setThreadgroupMemoryLength:atIndex:``. SPIR-V, WGSL and Slang output declare
+that memory in the shader and size it by a specialization constant in bytes,
+named after the kernel and the argument: ``sort_scratch_bytes`` for
+``threadgroup float* scratch [[threadgroup(0)]]`` of ``sort``. The host sets it
+when it creates the pipeline. By default the arguments of a kernel share 16,384
+bytes, which every Vulkan and WebGPU device has.
 
 DirectX can package several materialized compute entries in one HLSL artifact.
 Each exported entry receives its own ``numthreads`` declaration and retains its
@@ -887,7 +903,8 @@ set under ``[project.source_options.<source-backend>]`` and are forwarded only
 to source frontend and reverse-codegen callables that expose matching keyword
 options. Metal source imports
 support ``max_template_specializations`` as the project-specific unique concrete
-helper specialization cap and ``max_template_materialization_work`` as the
+helper specialization cap (by default 512, and 16 more for each kernel that the
+source instantiates explicitly) and ``max_template_materialization_work`` as the
 project template materialization work budget. Materialization work is charged
 to the reachable concrete graph and the type information actually resolved. It
 counts each unique reachable source entry, concrete helper specialization, and

@@ -1,1 +1,0 @@
-A brace list for a `half` vector, as in `half3 v = {x, 1.0, 2.0}`, now translates to WGSL and SPIR-V, also as an element of an array. WGSL output wrote `vec3<f32>(array(x, 1.0, 2.0))`, which naga rejected, and SPIR-V output refused the list.

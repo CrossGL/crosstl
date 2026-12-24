@@ -25,7 +25,7 @@ say how far each backend is from complete, which is the question users and contr
 
 Output is CrossGL to the target through `crosstl.translate(..., backend=...)`. Input is native source to CrossGL
 through the source importers. The first languages are GLSL, HLSL, Metal, SPIR-V and WGSL; CUDA, HIP, Slang, Rust,
-Mojo and OpenCL C input follow. A direction CrossTL does not offer, such as WGSL input, is reported as "not offered" rather than 0 %.
+Mojo and OpenCL C input follow. A direction without output or input probes, such as OpenCL C output, is reported as "not measured" rather than 0 %.
 
 ### 2. Feature lists come from pinned upstream sources
 

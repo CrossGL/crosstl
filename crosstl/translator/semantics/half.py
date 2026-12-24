@@ -380,21 +380,6 @@ class _HalfScope(TypeScope):
         return super().infer(expr)
 
 
-class _HalfScope(TypeScope):
-    """A type scope that reads the binary16 type the pass carries on the expressions it has rewritten.
-
-    The rewritten operations are calls of helpers the program does not declare yet, so an enclosing expression
-    (``cgl_half_round(a + b) * f``, ``max(cgl_half_div(a, b), x)``) would otherwise have an unknown type.
-    """
-
-    def infer(self, expr) -> HubType | None:
-        if isinstance(expr, A.ASTNode):
-            carried = expr.annotations.get("cgl_half")
-            if carried is not None:
-                return carried
-        return super().infer(expr)
-
-
 # The pass -------------------------------------------------------------------------------------------------------
 class HalfLegalizer(MatrixRules):
     def __init__(self, program, source, target):
@@ -879,33 +864,13 @@ class HalfLegalizer(MatrixRules):
     def coerce(self, expr, half):
         """``expr`` as a value of ``half``: unchanged when it is a binary16 value already, rounded otherwise."""
         if isinstance(expr, A.ArrayLiteralNode) and half.lanes > 1:
-            return self._coerce_list(expr, half)
+            # A brace list gives the components of a vector, so each of them is rounded.
+            expr.elements = [self.coerce(item, half.scalar) for item in expr.elements]
+            return expr
         current = self.half_value(expr)
         if current is not None and current.lanes in (1, half.lanes):
             return expr
         return self.convert(expr, half, expr)
-
-    def _coerce_list(self, expr, half):
-        """A vector's brace list as the constructor ``vecN(...)``, rounded: a list is not a value a target can round.
-
-        Components that the list leaves out are zero. A list that does not give one scalar for each component is
-        returned unchanged, for the target to refuse as it does for a ``float`` vector.
-        """
-        kinds = [self.kind(value) for value in expr.elements]
-        if len(kinds) > half.lanes or any(
-            isinstance(value, A.ArrayLiteralNode)
-            or (kind is not None and (kind.lanes != 1 or kind.columns))
-            for value, kind in zip(expr.elements, kinds)
-        ):
-            return expr
-        if any(kind is not None and kind.name == "double" for kind in kinds):
-            self.refuse("a double converted to half", "double-rounding", expr)
-        zeros = [
-            A.LiteralNode(0.0, A.PrimitiveType("float"))
-            for _ in range(half.lanes - len(kinds))
-        ]
-        vector = call(f"vec{half.lanes}", [*expr.elements, *zeros])
-        return self.helper("cgl_half_round", half.lanes, [vector], expr)
 
     def _fold(self, expr):
         number = _number(expr)
@@ -1005,11 +970,10 @@ class HalfLegalizer(MatrixRules):
                 return column
             base = self.half_lvalue(expr.array_expr)
             return base.scalar if base is not None and base.lanes > 1 else None
-        if isinstance(expr, (A.IdentifierNode, A.MemberAccessNode)):
+        if isinstance(
+            expr, (A.IdentifierNode, A.MemberAccessNode, A.PointerAccessNode)
+        ) or (isinstance(expr, A.UnaryOpNode) and expr.op == "*"):
             return half_of(self.scope.node_type(expr))
-        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
-            pointer = self.scope.node_type(expr.operand)
-            return half_of(getattr(pointer, "pointee_type", None))
         return None
 
     def half_value(self, expr):

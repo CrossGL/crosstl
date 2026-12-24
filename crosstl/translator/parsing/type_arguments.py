@@ -20,6 +20,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import CrossGLSyntaxError
+from ..semantics.builtin_type_names import vector_type_name
 from .vocabulary import WGSL_STYLE_SCALAR_SPELLINGS
 
 
@@ -240,6 +241,7 @@ class ParserTypeArgumentMixin:
             "MOD",
             "LOGICAL_AND",
             "LOGICAL_OR",
+            "LOGICAL_XOR",
             "BITWISE_AND",
             "BITWISE_OR",
             "BITWISE_XOR",
@@ -721,17 +723,7 @@ class ParserTypeArgumentMixin:
             return type_node.name
         if hasattr(type_node, "element_type") and hasattr(type_node, "size"):
             element_type = self.format_type_argument(type_node.element_type)
-            if element_type == "float":
-                return f"vec{type_node.size}"
-            if element_type == "int":
-                return f"ivec{type_node.size}"
-            if element_type == "uint":
-                return f"uvec{type_node.size}"
-            if element_type == "double":
-                return f"dvec{type_node.size}"
-            if element_type == "bool":
-                return f"bvec{type_node.size}"
-            return f"{element_type}{type_node.size}"
+            return vector_type_name(element_type, type_node.size)
         if isinstance(type_node, ASTNode):
             raise CrossGLSyntaxError(
                 f"A {type(type_node).__name__} cannot be a type argument"

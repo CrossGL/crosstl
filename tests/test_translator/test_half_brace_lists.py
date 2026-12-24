@@ -1,7 +1,7 @@
-"""A ``half`` vector's brace list is rounded as the vector it gives (#3717).
+"""Each value of a ``half`` vector's brace list is rounded (#3717).
 
-The half lowering wrapped the list itself in a conversion, ``cgl_half_round2(vec2({x, 1.0}))``. WGSL output wrote that
-as ``vec2<f32>(array(x, 1.0))``, which naga rejects, and SPIR-V output refused it.
+The half lowering used to convert the list itself. WGSL output wrote that as ``vec2<f32>(array(x, 1.0))``, which naga
+rejects, and SPIR-V output refused it.
 """
 
 import shutil
@@ -58,21 +58,26 @@ def translate(tmp_path, body, backend):
 
 
 CASES = [
-    ("half3 v = {x, 1.0, 2.0};", "v.z", "cgl_half_round3(vec3<f32>(x, 1.0, 2.0))"),
-    ("half3 v = {x};", "v.y", "cgl_half_round3(vec3<f32>(x, 0.0, 0.0))"),
-    ("half2 v = {};", "v.y", "cgl_half_round2(vec2<f32>(0.0, 0.0))"),
-    ("half2 v = {k, h};", "v.y", "cgl_half_round2(vec2<f32>(f32(k), h))"),
-    ("half2 v; v = {x, 1.0};", "v.y", "cgl_half_round2(vec2<f32>(x, 1.0))"),
+    (
+        "half3 v = {x, 1.0, 2.0};",
+        "v.z",
+        "vec3<f32>(cgl_half_round(f32(x)), 1.0, 2.0)",
+    ),
+    ("half3 v = {x};", "v.y", "vec3<f32>(cgl_half_round(f32(x)), f32(), f32())"),
+    ("half2 v = {};", "v.y", "vec2<f32>()"),
+    ("half2 v = {k, h};", "v.y", "vec2<f32>(cgl_half_round(f32(k)), h)"),
+    ("half2 v; v = {x, 1.0};", "v.y", "vec2<f32>(cgl_half_round(f32(x)), 1.0)"),
     (
         "half2 v[2] = {{x, 1.0}, {2.0, x}};",
         "v[1].y",
-        "array(cgl_half_round2(vec2<f32>(x, 1.0)), cgl_half_round2(vec2<f32>(2.0, x)))",
+        "array<vec2<f32>, 2>(vec2<f32>(cgl_half_round(f32(x)), 1.0), "
+        "vec2<f32>(2.0, cgl_half_round(f32(x))))",
     ),
 ]
 
 
 @pytest.mark.parametrize("declaration, value, expected", CASES)
-def test_wgsl_rounds_the_vector(tmp_path, declaration, value, expected):
+def test_wgsl_rounds_each_value(tmp_path, declaration, value, expected):
     output = translate(tmp_path, f"{declaration} values[i] = float({value});", "wgsl")
     assert f" = {expected};" in output
 

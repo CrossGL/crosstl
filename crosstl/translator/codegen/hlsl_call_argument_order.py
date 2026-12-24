@@ -67,9 +67,9 @@ from .hlsl_matrix_column_writes import column_copy_back, dynamic_matrix_column
 from .wgsl_conditional_effects import (
     _callee_name,
     _nodes,
-    _parameter_writes_caller,
     _root_name,
     is_effectful_builtin,
+    parameter_writes_caller,
 )
 
 __all__ = ["hlsl_ordered_call_expression"]
@@ -214,7 +214,7 @@ class _Effects:
 
     def _body(self, function, visiting):
         parameters = list(getattr(function, "parameters", None) or [])
-        if any(_parameter_writes_caller(parameter) for parameter in parameters):
+        if any(parameter_writes_caller(parameter) for parameter in parameters):
             return True
         body = getattr(function, "body", None)
         nodes = list(_nodes(body if not isinstance(body, list) else BlockNode(body)))
@@ -288,7 +288,7 @@ class _Effects:
                 function, "parameters", getattr(function, "params", None)
             )
             for index, parameter in enumerate(parameters or []):
-                if index < len(arguments) and _parameter_writes_caller(parameter):
+                if index < len(arguments) and parameter_writes_caller(parameter):
                     roots.add(_root_name(arguments[index]))
         return roots
 
@@ -683,6 +683,8 @@ class _Sequencer:
 
     def value(self, argument):
         source_type = self.source_type(argument)
+        if source_type is None and isinstance(argument, FunctionCallNode):
+            source_type = _builtin_result_type(_callee_name(argument))
         name = self.temporary(source_type) if source_type is not None else None
         if name is None:
             return None
@@ -766,6 +768,9 @@ def hlsl_ordered_call_expression(codegen, expr):
     if name is None or _CONSTRUCTOR.match(name):
         return None
     parameters = _callee_parameters(codegen, expr, name, arguments)
+    if name == "matrixCompMult" and parameters is None:
+        # HLSL's operator *, whose operands DXC evaluates from left to right.
+        return None
     columns = _column_references(codegen, name, arguments, parameters)
     if isinstance(columns, str):
         return _Sequencer(codegen, expr).refuse(columns)

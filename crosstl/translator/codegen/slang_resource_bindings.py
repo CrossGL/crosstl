@@ -294,6 +294,7 @@ class SlangResourceBindingsMixin:
             self.reserve_explicit_slang_resource_declaration(
                 declaration, type_name, forced_prefix
             )
+        self.slang_vulkan_slots.update(self.slang_entry_bindings.place(node))
 
     def slang_resource_declarations(self, node):
         declarations = []
@@ -520,6 +521,8 @@ class SlangResourceBindingsMixin:
                 continue
             if used_start == start and used_end == end and used_name == name:
                 return
+            if not self.slang_entry_bindings.resources.meet(name, used_name):
+                continue
             raise SlangRefusal(
                 f"Conflicting Slang resource binding for '{name}': "
                 f"{self.slang_resource_range_label(register_prefix, start, end, space)} "
@@ -539,6 +542,8 @@ class SlangResourceBindingsMixin:
                 continue
             if used_start == start and used_end == end and used_name == name:
                 return
+            if not self.slang_entry_bindings.resources.meet(name, used_name):
+                continue
             raise SlangRefusal(
                 f"Conflicting Slang Vulkan resource binding for '{name}': "
                 f"{self.slang_vk_binding_range_label(start, end, descriptor_set)} "
@@ -656,6 +661,9 @@ class SlangResourceBindingsMixin:
             preferred_register_binding = (
                 explicit_binding if source_bound_sampler_register else None
             )
+            if self.slang_entry_bindings.at_module_scope(node):
+                table_index = self.slang_entry_bindings.table_index(node)
+                preferred_register_binding = table_index and table_index[1]
             register_binding = self.next_available_slang_resource_register(
                 register_prefix,
                 space_key,
@@ -802,6 +810,9 @@ class SlangResourceBindingsMixin:
             forced_register_prefix="b",
             auto_assign=True,
         )
+        registers = self.slang_block_registers.declaration(node, declaration)
+        if registers is not None:
+            return registers
         result = f"{declaration} {{\n"
         hlsl_packoffsets = slang_hlsl_cbuffer_packoffsets(self, node) or {}
         for member in node.members:

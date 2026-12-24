@@ -24,10 +24,13 @@ A storage image's format becomes part of its CrossGL type here (``image2D<rgba32
 helpers that receive the image. spirv-std's ``read`` and ``write`` take the format's component count, so a load from a
 one-, two- or three-component format is widened to the four components CrossGL's ``imageLoad`` returns (the missing
 components are 0 and alpha is 1, as GLSL 4.60 section 8.12 defines) and a store writes the leading components.
+An image without a format, as HLSL, Metal and OpenCL C declare them, becomes ``Image!(2D, type=f32, sampled=false)`` with
+four components. Reading and writing it needs the ``StorageImageReadWithoutFormat`` and
+``StorageImageWriteWithoutFormat`` capabilities, as it does in the SPIR-V output.
 
 Everything else is refused with its reason: texel offsets (spirv-std's image operands have no ``Offset``), gathers
-with a depth reference or a component that is not a constant, storage images without a format, multisampled
-storage and subpass reads, and resource arrays of more than one dimension.
+with a depth reference or a component that is not a constant, multisampled storage and subpass reads, and resource
+arrays of more than one dimension.
 """
 
 from __future__ import annotations
@@ -239,6 +242,10 @@ def formatless_image_type(type_name):
     return name.split("<", 1)[0] if shape is not None and shape.format else None
 
 
+# The format the HLSL and Slang importers spell for a typed UAV, whose declaration has none.
+_NO_FORMAT = "unknown"
+
+
 def _format_scalar(format_name):
     if format_name.endswith("ui"):
         return "u32"
@@ -268,10 +275,11 @@ def image_shape(type_name) -> ImageShape | None:
     if dim == "buffer" and (match["ms"] or match["arrayed"] or match["shadow"]):
         return None
     scalar = _SCALARS[match["sign"]]
-    if match["format"]:
-        if match["format"] not in _STORAGE_FORMATS:
+    format_name = match["format"] if match["format"] != _NO_FORMAT else None
+    if format_name:
+        if format_name not in _STORAGE_FORMATS:
             return None
-        if _format_scalar(match["format"]) != scalar:
+        if _format_scalar(format_name) != scalar:
             return None
     return ImageShape(
         dim,
@@ -280,7 +288,7 @@ def image_shape(type_name) -> ImageShape | None:
         multisampled=bool(match["ms"]),
         depth=bool(match["shadow"]),
         sampled=sampled,
-        format=match["format"],
+        format=format_name,
     )
 
 
@@ -325,11 +333,6 @@ def rust_gpu_image_declaration_refusal(generator, node, type_name):
             if not _IMAGE_TYPE.match(base) and not _SUBPASS_TYPE.match(base):
                 return None
             return f"resource: '{name}' ({base}) has no spirv-std Image! type"
-        if not shape.sampled and shape.dim != "subpass" and shape.format is None:
-            return (
-                f"resource: storage image '{name}' ({base}) has no format layout qualifier, and rust-gpu "
-                "storage images without a format need the StorageImage*WithoutFormat capabilities"
-            )
     if len(sizes) > 1:
         return f"resource: '{name}' is an array of resource arrays, which rust-gpu does not bind"
     if getattr(node, "initial_value", getattr(node, "value", None)) is not None:
@@ -600,7 +603,8 @@ def _storage_format(type_node):
     if not _STORAGE_IMAGE_TYPE.match(str(_type_base_name(type_node) or "")):
         return None
     arguments = getattr(_element_type(type_node), "generic_args", None) or []
-    return str(getattr(arguments[0], "name", arguments[0])) if arguments else ""
+    spelled = str(getattr(arguments[0], "name", arguments[0])) if arguments else ""
+    return "" if spelled == _NO_FORMAT else spelled
 
 
 def _with_format(type_node, format_name):
@@ -628,7 +632,7 @@ def _set_parameter_type(param, type_node):
 
 def _received_formats(ast, functions):
     """``{(function, parameter index): formats}``: the formats of the images each caller passes to a storage image
-    parameter that has none."""
+    parameter, with ``""`` for an image without one."""
     by_name = {}
     for function in functions:
         by_name.setdefault(function.name, []).append(function)
@@ -651,7 +655,10 @@ def _received_formats(ast, functions):
                     continue
                 for index, (param, argument) in enumerate(zip(params, arguments)):
                     format_name = scope.get(_root_identifier(argument))
-                    if _storage_format(param.param_type) == "" and format_name:
+                    if (
+                        _storage_format(param.param_type) is not None
+                        and format_name is not None
+                    ):
                         received.setdefault((callee, index), set()).add(format_name)
     return received
 
@@ -660,39 +667,33 @@ def _propagate_parameter_formats(generator, ast):
     """Give each storage image parameter of a helper the format of the images its callers pass it.
 
     rust-gpu spells the format into the ``Image!`` type, so a helper parameter has to name the format of its
-    arguments. A parameter that receives images of two formats, or none with a format, is refused.
+    arguments. A parameter that receives images of two formats, or images with and without one, is refused.
     """
     functions = list(_functions(ast))
     while True:
         received = _received_formats(ast, functions)
         settled = [
-            (key, formats) for key, formats in received.items() if len(formats) == 1
+            (param, spelled)
+            for (function, index), formats in received.items()
+            for param, spelled in [(_parameters(function)[index], formats - {""})]
+            if len(spelled) == 1 and _storage_format(param.param_type) == ""
         ]
-        for (function, index), formats in settled:
-            param = _parameters(function)[index]
+        for param, spelled in settled:
             _set_parameter_type(
-                param, _with_format(param.param_type, next(iter(formats)))
+                param, _with_format(param.param_type, next(iter(spelled)))
             )
         if not settled:
             break
     for function in functions:
         for index, param in enumerate(_parameters(function)):
-            if _storage_format(param.param_type) != "":
-                continue
-            formats = sorted(received.get((function, index), ()))
-            if formats:
-                reason = (
-                    f"receives images of the formats {', '.join(formats)}, and a rust-gpu Image! type has one "
-                    "format"
+            formats = received.get((function, index), set())
+            if formats - {_storage_format(param.param_type)}:
+                names = ", ".join(sorted(formats - {""}))
+                unspecified = ", and one without a format," if "" in formats else ","
+                generator.refuse_lowering(
+                    f"texture argument: storage image parameter '{param.name}' of '{function.name}' receives "
+                    f"images of the formats {names}{unspecified} and a rust-gpu Image! type has one format"
                 )
-            else:
-                reason = (
-                    "receives no image with a format layout qualifier, and rust-gpu storage images without a "
-                    "format need the StorageImage*WithoutFormat capabilities"
-                )
-            generator.refuse_lowering(
-                f"texture argument: storage image parameter '{param.name}' of '{function.name}' {reason}"
-            )
 
 
 def _encode_storage_formats(generator, ast):
@@ -982,10 +983,23 @@ def _widened_read(read, shape):
     return f"{{ let __t: {value_type} = {read}; {vector}4::new({', '.join(lanes)}) }}"
 
 
-def _narrowed_texel(value, shape):
+_SCALAR_TYPES = frozenset({"float", "int", "uint", "f32", "i32", "u32"})
+
+
+def _narrowed_texel(generator, argument, value, shape):
+    """The components of ``value`` that ``shape`` stores, or ``None`` when it has fewer: a CUDA or HIP surface write
+    passes no more than the surface element has. A scalar is repeated, as HLSL and MSL do.
+    """
     count = shape.components
-    if count == 4:
+    type_name = generator.expression_result_type(argument)
+    vector = generator.vector_type_info(type_name)
+    lanes = vector["size"] if vector else 1 if type_name in _SCALAR_TYPES else 4
+    if lanes == count:
         return value
+    if lanes == 1:
+        return f"{_GLAM_VECTORS[shape.scalar]}{count}::splat({value})"
+    if lanes < count:
+        return None
     return f"({value}).x" if count == 1 else f"({value}).{_LANES[:count]}()"
 
 
@@ -1036,7 +1050,7 @@ def _image_only_call(generator, name, arguments):
         if shape.multisampled and shape.sampled == (name == "textureSamples"):
             call = f"({image}.query_samples() as i32)"
     elif name in {"imageLoad", "imageStore"}:
-        call = _storage_call(generator, name, image, shape, generated)
+        call = _storage_call(generator, name, image, shape, rest, generated)
     elif name == "subpassLoad" and shape.dim == "subpass" and not rest:
         if not shape.multisampled:
             call = f"{image}.read_subpass(IVec2::ZERO)"
@@ -1049,14 +1063,15 @@ def _image_only_call(generator, name, arguments):
     return call
 
 
-def _storage_call(generator, name, image, shape, generated):
+def _storage_call(generator, name, image, shape, arguments, generated):
     if shape.sampled or shape.multisampled or shape.dim == "subpass":
         return None
     if name == "imageLoad" and len(generated) == 1:
         return _widened_read(f"{image}.read({generated[0]})", shape)
     if name == "imageStore" and len(generated) == 2:
-        texel = _narrowed_texel(generated[1], shape)
-        return f"unsafe {{ {image}.write({generated[0]}, {texel}) }}"
+        texel = _narrowed_texel(generator, arguments[1], generated[1], shape)
+        if texel is not None:
+            return f"unsafe {{ {image}.write({generated[0]}, {texel}) }}"
     return None
 
 
@@ -1117,7 +1132,7 @@ def _instruction_call(generator, name, arguments):
         sampler = _sampler_operand(generator, rest[0])
         rest = rest[1:]
     if name == "imageStore" and len(rest) == 2 and not shape.sampled:
-        return _inline_write(generator, reference, rest)
+        return _inline_write(generator, shape, reference, rest)
     parts = _instruction_operands(generator, name, shape, rest)
     if parts is None or (parts[1] and sampler is None):
         return _refuse(
@@ -1167,8 +1182,9 @@ def _instruction_call(generator, name, arguments):
     )
 
 
-def _inline_write(generator, reference, rest):
+def _inline_write(generator, shape, reference, rest):
     coordinate, texel = (generator.generate_expression(arg) for arg in rest)
+    texel = _narrowed_texel(generator, rest[1], texel, shape) or texel
     return (
         f"{{ let __coordinate = {coordinate}; let __texel = {texel}; unsafe {{ asm!("
         '"%image = OpLoad _ {image}", "%coordinate = OpLoad _ {coordinate}", "%texel = OpLoad _ {texel}", '

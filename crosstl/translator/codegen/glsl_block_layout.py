@@ -87,6 +87,14 @@ CROSSGL_SCALARS = {
     "uint": "uint",
     "bool": "bool",
     "double": "double",
+    "f32": "float",
+    "i32": "int",
+    "u32": "uint",
+    "f64": "double",
+    "int64": "long",
+    "uint64": "ulong",
+    "i64": "long",
+    "u64": "ulong",
 }
 CROSSGL_VECTOR_PREFIXES = {
     "vec": "float",
@@ -94,6 +102,8 @@ CROSSGL_VECTOR_PREFIXES = {
     "uvec": "uint",
     "bvec": "bool",
     "dvec": "double",
+    "i64vec": "long",
+    "u64vec": "ulong",
 }
 CROSSGL_MATRIX_PREFIXES = {"mat": "float", "dmat": "double"}
 
@@ -406,7 +416,9 @@ def crossgl_layout_type(
         return array_type(element, count)
     if type_name in CROSSGL_SCALARS:
         return scalar_type(CROSSGL_SCALARS[type_name])
-    vector_match = re.fullmatch(r"(vec|ivec|uvec|bvec|dvec)([234])", type_name)
+    vector_match = re.fullmatch(
+        r"(vec|ivec|uvec|bvec|dvec|i64vec|u64vec)([234])", type_name
+    )
     if vector_match is not None:
         return vector_type(
             CROSSGL_VECTOR_PREFIXES[vector_match.group(1)], int(vector_match.group(2))

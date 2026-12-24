@@ -37,9 +37,10 @@ COLUMNS = ("name", "category", "group", "outcome", "detail")
 FEATURE_FILE = re.compile(r"features/[a-z0-9]+-[a-z]+\.json")
 # Likewise for a translation matrix cell (:mod:`.pairs`), whose features are in ``features/pairs/<source>-to-<target>``.
 CELL_FILE = re.compile(r"features/pairs/[a-z0-9]+-to-[a-z0-9]+\.json")
-# Directions CrossTL does not offer at all; the report lists them so a reader can tell "not offered" from 0 %.
-NOT_OFFERED = {
-    ("opencl", "output"): "CrossTL has no OpenCL C generator",
+# Directions without a score, and why; the report lists them so a reader can tell "not measured" from 0 %. Their rows
+# have ``offered`` false, the name coverage.json has always used for a row without features.
+NOT_MEASURED = {
+    ("opencl", "output"): "the OpenCL C generator has no output probes yet",
 }
 
 
@@ -172,13 +173,13 @@ def build(
     backends = []
     for language in languages:
         for direction in directions:
-            if (language, direction) in NOT_OFFERED:
+            if (language, direction) in NOT_MEASURED:
                 backends.append(
                     {
                         "language": language,
                         "direction": direction,
                         "offered": False,
-                        "reason": NOT_OFFERED[language, direction],
+                        "reason": NOT_MEASURED[language, direction],
                     }
                 )
                 continue
@@ -550,7 +551,7 @@ def summary(report: dict) -> str:
             else f"{backend['language']} {backend['direction']}"
         )
         if not backend["offered"]:
-            lines.append(f"{label:<16}{'-':>7}  not offered: {backend['reason']}")
+            lines.append(f"{label:<16}{'-':>7}  not measured: {backend['reason']}")
             continue
         score = "n/a" if backend["score"] is None else f"{backend['score']:.1f}%"
         lines.append(

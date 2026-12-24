@@ -1,17 +1,26 @@
 """Type inference for Rust values, calls, generic substitutions and Option payloads."""
 
 import re
+from contextlib import contextmanager
 
 from .import_tables import RUST_NUMERIC_LITERAL_RE
 from .RustAst import (
     ArrayAccessNode,
     ArrayNode,
+    AssignmentNode,
+    ASTNode,
     BinaryOpNode,
+    BreakNode,
     CastNode,
+    ContinueNode,
+    ForNode,
     FunctionCallNode,
     FunctionNode,
     IfNode,
     LabeledBlockNode,
+    LetNode,
+    LoopNode,
+    MatchesMacroNode,
     MatchNode,
     MemberAccessNode,
     ReturnNode,
@@ -20,10 +29,25 @@ from .RustAst import (
     TernaryOpNode,
     UnaryOpNode,
     VariableNode,
+    WhileNode,
 )
 
 # The element type of the structured buffer a storage-buffer slice parameter imports as.
 STRUCTURED_BUFFER_ELEMENT_RE = re.compile(r"^(?:RW)?StructuredBuffer<(.+)>$")
+
+
+def _walk_nodes(value, inside_loop=False):
+    """``(node, inside_loop)`` of every node below ``value``, in source order; the flag tells of an inner loop."""
+    if isinstance(value, (list, tuple)):
+        for element in value:
+            yield from _walk_nodes(element, inside_loop)
+        return
+    if not isinstance(value, ASTNode):
+        return
+    yield value, inside_loop
+    inside_loop = inside_loop or isinstance(value, (LoopNode, WhileNode, ForNode))
+    for child in vars(value).values():
+        yield from _walk_nodes(child, inside_loop)
 
 
 class RustValueTypeMixin:
@@ -326,19 +350,17 @@ class RustValueTypeMixin:
                 ]
             )
         if isinstance(expression, IfNode):
-            return self.common_inferred_value_type(
-                [
-                    self.infer_branch_body_value_type(expression.if_body),
-                    self.infer_branch_body_value_type(expression.else_body),
-                ]
+            return self.common_branch_value_type(
+                [expression.if_body, expression.else_body]
             )
         if isinstance(expression, MatchNode):
-            return self.common_inferred_value_type(
-                [
-                    self.infer_branch_body_value_type(arm.body)
-                    for arm in getattr(expression, "arms", [])
-                ]
+            return self.common_branch_value_type(
+                [arm.body for arm in getattr(expression, "arms", [])]
             )
+        if isinstance(expression, MatchesMacroNode):
+            return "bool"
+        if isinstance(expression, LoopNode):
+            return self.common_branch_value_type(self.loop_break_values(expression))
         if self.is_block_expression_node(expression):
             return self.infer_block_expression_value_type(expression)
         if isinstance(expression, str):
@@ -452,6 +474,9 @@ class RustValueTypeMixin:
         if expression.op in {"==", "!=", "<", ">", "<=", ">=", "&&", "||"}:
             return "bool"
 
+        quaternion_type = self.infer_quaternion_binary_type(expression)
+        if quaternion_type is not None:
+            return quaternion_type
         left_type = self.infer_value_type(expression.left)
         # A shift has its left operand's type, whatever the shift amount's (core::ops::Shl, Shr).
         if expression.op in {"<<", ">>"} and left_type:
@@ -463,6 +488,9 @@ class RustValueTypeMixin:
         if right_type and _is_unsuffixed_numeric_literal(expression.left):
             return right_type
         if left_type and right_type:
+            glam_type = self.infer_glam_binary_type(left_type, right_type)
+            if glam_type is not None:
+                return glam_type
             return self.common_inferred_value_type([left_type, right_type])
         return left_type or right_type
 
@@ -472,6 +500,9 @@ class RustValueTypeMixin:
 
         path = self.resolve_imported_module_path(expression)
         type_name = path.rsplit("::", 1)[0]
+        quaternion = self.quaternion_type(type_name)
+        if quaternion is not None:
+            return quaternion
         mapped_type = self.map_type(type_name)
         if mapped_type == type_name:
             return None
@@ -488,19 +519,96 @@ class RustValueTypeMixin:
             return self.infer_branch_body_value_type(body[-1])
         return self.infer_value_type(body)
 
+    def common_branch_value_type(self, bodies):
+        """The type the values of ``bodies`` share, else ``None``.
+
+        A body that leaves the function or the loop has the type ``!``, which is any type, and an unsuffixed literal
+        takes the type of the other bodies (The Rust Reference, "Never type" and "Literal expressions").
+        """
+        literal_types, value_types = [], []
+        for body in bodies:
+            value, type_name = self.infer_branch_value(body)
+            if isinstance(value, (ReturnNode, BreakNode, ContinueNode)):
+                continue
+            literal = _is_unsuffixed_numeric_literal(value)
+            (literal_types if literal else value_types).append(type_name)
+        return self.common_inferred_value_type(value_types or literal_types)
+
+    @contextmanager
+    def inference_scope(self):
+        """A scope for the types of locals whose declarations are not written yet."""
+        self.push_value_type_scope()
+        self.push_name_alias_scope()
+        try:
+            yield
+        finally:
+            self.pop_name_alias_scope()
+            self.pop_value_type_scope()
+
+    def infer_let_type(self, node):
+        """Record the type of the local ``node`` declares in the inference scope."""
+        type_name = node.vtype or self.infer_value_type(node.value)
+        # A local of an unknown type still hides the one its name had.
+        self.current_name_alias_scope()[node.name] = f"{node.name} (inferred)"
+        self.add_value_type(f"{node.name} (inferred)", type_name)
+
+    def infer_branch_value(self, body):
+        """``(node, type)`` of the value the branch ``body`` has, after the locals it declares."""
+        with self.inference_scope():
+            while True:
+                block = (
+                    self.get_block_expression_node(body)
+                    if self.is_block_expression_node(body)
+                    else None
+                )
+                if block is None and not (isinstance(body, list) and body):
+                    return body, self.infer_branch_body_value_type(body)
+                if block is None:
+                    statements, value = body[:-1], body[-1]
+                else:
+                    statements = list(getattr(block, "statements", None) or [])
+                    value = self.get_block_expression(block)
+                    if value is None:
+                        if not statements:
+                            return body, None
+                        value = statements.pop()
+                for statement in statements:
+                    if isinstance(statement, LetNode) and isinstance(
+                        statement.name, str
+                    ):
+                        self.infer_let_type(statement)
+                body = value
+
+    def loop_break_values(self, loop):
+        """The values the ``break`` statements of ``loop`` give it."""
+        return [
+            node.value
+            for node, inside_loop in _walk_nodes(loop.body)
+            if isinstance(node, BreakNode)
+            and node.value is not None
+            and (node.label == loop.label if node.label else not inside_loop)
+        ]
+
+    def infer_deferred_local_type(self, name, statements):
+        """The type of the first value ``statements`` assign to the local ``name``, declared without one."""
+        literal_type = None
+        with self.inference_scope():
+            for node, _inside_loop in _walk_nodes(statements):
+                if isinstance(node, LetNode) and isinstance(node.name, str):
+                    if node.name == name:
+                        break
+                    self.infer_let_type(node)
+                if not isinstance(node, AssignmentNode) or node.left != name:
+                    continue
+                value_type = self.infer_value_type(node.right)
+                if _is_unsuffixed_numeric_literal(node.right):
+                    literal_type = literal_type or value_type
+                elif value_type:
+                    return value_type
+        return literal_type
+
     def infer_block_expression_value_type(self, expression):
-        block_node = self.get_block_expression_node(expression)
-        if block_node is None:
-            return None
-
-        block_expression = self.get_block_expression(block_node)
-        if block_expression is not None:
-            return self.infer_value_type(block_expression)
-
-        statements = getattr(block_node, "statements", []) or []
-        if not statements:
-            return None
-        return self.infer_branch_body_value_type(statements[-1])
+        return self.infer_branch_value(expression)[1]
 
     def common_inferred_value_type(self, type_names):
         if not type_names or any(not type_name for type_name in type_names):
@@ -508,7 +616,8 @@ class RustValueTypeMixin:
 
         first_type = self.normalize_receiver_type(type_names[0])
         if all(
-            self.normalize_receiver_type(type_name) == first_type
+            self.map_type(self.normalize_receiver_type(type_name))
+            == self.map_type(first_type)
             for type_name in type_names
         ):
             return first_type
@@ -605,6 +714,9 @@ class RustValueTypeMixin:
             return primitive_bitcast_return_type
 
         if "::" in function_name:
+            library_type = self.infer_glam_library_associated_type(function_name, args)
+            if library_type is not None:
+                return library_type
             type_name, method_name = function_name.rsplit("::", 1)
             if method_name in {"new", "splat", "from"}:
                 mapped_type = self.map_type(type_name)
@@ -621,6 +733,11 @@ class RustValueTypeMixin:
         )
 
     def infer_builtin_method_return_type(self, method_name, receiver_type, args):
+        library_type = self.infer_glam_library_method_type(
+            method_name, receiver_type, args
+        )
+        if library_type is not None:
+            return library_type
         glam_type = self.infer_glam_method_return_type(method_name, receiver_type, args)
         if glam_type is not None:
             return glam_type

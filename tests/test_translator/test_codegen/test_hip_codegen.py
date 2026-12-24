@@ -29,6 +29,7 @@ from crosstl.translator.ast import (
     WaveOpNode,
     WildcardPatternNode,
 )
+from crosstl.translator.codegen.cuda_matrix_helpers import matrix_type_helpers
 from crosstl.translator.codegen.hip_codegen import (
     HipCodeGen,
     UnsupportedHIPAstNodeError,
@@ -5131,7 +5132,7 @@ class TestHipCodeGen:
         assert " = mat2(" not in hip_code
         assert " = dmat2(" not in hip_code
         compile_matrix_helpers_if_cxx_available(
-            codegen.generate_hip_matrix_type_helpers(),
+            matrix_type_helpers(),
             tmp_path,
         )
 

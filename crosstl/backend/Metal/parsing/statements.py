@@ -471,31 +471,35 @@ class MetalStatementParsingMixin:
         return nodes
 
     def parse_if_statement(self):
+        self.local_variable_scopes.append(set())
+        try:
+            return self.parse_if_chain("IF")
+        finally:
+            self.local_variable_scopes.pop()
+
+    def parse_if_chain(self, keyword):
+        """Parse an ``if`` and its ``else`` parts; ``keyword`` is the token that starts it."""
         start_token = self.current_token
-        if_chain = []
         else_if_chain = []
-        if_constexpr = []
         else_if_constexpr = []
         else_body = None
-        self.eat("IF")
-        if_constexpr.append(self.parse_optional_if_constexpr())
-        self.eat("LPAREN")
-        condition = self.parse_expression(allow_comma=True)
-        self.eat("RPAREN")
+        self.eat(keyword)
+        if_constexpr = [self.parse_optional_if_constexpr()]
+        leading, condition = self.parse_selection_header()
         self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
-        if_chain.append((condition, body))
-        while self.current_token[0] == "ELSE_IF":
+        if_chain = [(condition, self.parse_statement_body())]
+        while self.current_token[0] == "ELSE_IF" and else_body is None:
+            if self.else_if_declares_a_variable():
+                # Its variables are in scope from here on only: `else { T x = f(); if (x) ... }`.
+                else_body = [self.parse_if_chain("ELSE_IF")]
+                break
             self.eat("ELSE_IF")
             else_if_constexpr.append(self.parse_optional_if_constexpr())
-            self.eat("LPAREN")
-            condition = self.parse_expression(allow_comma=True)
-            self.eat("RPAREN")
+            _leading, condition = self.parse_selection_header()
             self.parse_control_statement_attributes()
-            body = self.parse_statement_body()
-            else_if_chain.append((condition, body))
+            else_if_chain.append((condition, self.parse_statement_body()))
 
-        if self.current_token[0] == "ELSE":
+        if self.current_token[0] == "ELSE" and else_body is None:
             self.eat("ELSE")
             else_body = self.parse_statement_body()
 
@@ -509,7 +513,7 @@ class MetalStatementParsingMixin:
         node.source_location = self.source_span_from_tokens(
             start_token, self.tokens[self.pos - 1]
         )
-        return node
+        return self.with_leading_statements(leading, node)
 
     def parse_optional_if_constexpr(self):
         if self.current_token[0] == "CONSTEXPR":
@@ -657,10 +661,17 @@ class MetalStatementParsingMixin:
         return expr
 
     def parse_switch_statement(self):
-        self.eat("SWITCH")
-        self.eat("LPAREN")
-        expression = self.parse_expression()
-        self.eat("RPAREN")
+        self.local_variable_scopes.append(set())
+        try:
+            self.eat("SWITCH")
+            leading, expression = self.parse_selection_header()
+            return self.with_leading_statements(
+                leading, self.parse_switch_body(expression)
+            )
+        finally:
+            self.local_variable_scopes.pop()
+
+    def parse_switch_body(self, expression):
         self.eat("LBRACE")
         self.local_type_scopes.append(set())
 

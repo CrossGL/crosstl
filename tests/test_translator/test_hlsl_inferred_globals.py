@@ -34,7 +34,9 @@ def test_global_type_and_initializer_survive_translation(
     tmp_path, binding, value, typename, use
 ):
     output = translate(tmp_path, f"{binding} scale = {value};", use)
-    assert re.search(rf"\bstatic {typename} scale\s*=", output)
+    # A ``let`` cannot change, so it is a constant.
+    constant = "const " if binding == "let" else ""
+    assert re.search(rf"\bstatic {constant}{typename} scale\s*=", output)
     assert "None scale" not in output
     assert re.search(r"scale\s*=.*(?:2|true|float3)", output)
 

@@ -1390,13 +1390,33 @@ def test_wgsl_codegen_gives_unformatted_storage_image_its_texel_format():
     assert "var dstTexture: texture_storage_2d<rgba32uint, write>;" in generated
 
 
-def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+def test_wgsl_codegen_declares_unused_storage_images_with_write_access():
     shader = """
-    shader WGSLStorageImageMissingAccess {
+    shader WGSLStorageImageUnused {
         image2D outputImage @binding(2) @rgba8;
         compute {
             void main() {
                 return;
+            }
+        }
+    }
+    """
+
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert "outputImage: texture_storage_2d<rgba8unorm, write>;" in generated
+
+
+def test_wgsl_codegen_rejects_storage_image_without_access_metadata():
+    shader = """
+    shader WGSLStorageImageMissingAccess {
+        image2D outputImage @binding(2) @rgba8;
+        void keep(image2D passed) {
+            return;
+        }
+        compute {
+            void main() {
+                keep(outputImage);
             }
         }
     }
@@ -3233,20 +3253,6 @@ def test_wgsl_codegen_lowers_do_while_statement_to_loop_with_break_if():
     (
         (
             """
-            shader WGSLImageResource {
-                image2D colorImage;
-                fragment {
-                    vec4 main() @ gl_FragColor {
-                        return vec4(1.0);
-                    }
-                }
-            }
-            """,
-            "WGSL target requires storage image resource colorImage to declare "
-            "an access mode",
-        ),
-        (
-            """
             shader WGSLUnsupportedTextureCall {
                 sampler2D colorTex;
                 fragment {
@@ -3912,7 +3918,7 @@ def test_translate_hlsl_sample_bias_to_wgsl_texture_sample_bias(tmp_path):
 
     generated = crosstl.translate(str(source_path), backend="wgsl")
 
-    assert "textureSampleBias(colorMap, samp, uvw.xy, f32(1))" in generated
+    assert "textureSampleBias(colorMap, samp, uvw.xy, 1.0)" in generated
     assert (
         "textureSampleBias(layers, samp, uvw.xy, i32(floor(uvw.z + 0.5)), 0.5)"
         in generated
@@ -5544,7 +5550,7 @@ def test_wgsl_codegen_rejects_matrix_compound_assignment_it_cannot_lower():
             buffer float* outp;
             void main() {
                 mat2 m = mat2(1.0);
-                mat2 n = mat2(2.0);
+                mat2x3 n = mat2x3(2.0);
                 m /= n;
                 outp[0] = m[1].x;
             }
@@ -5554,7 +5560,7 @@ def test_wgsl_codegen_rejects_matrix_compound_assignment_it_cannot_lower():
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix /= only with a scalar operand",
+        match=r"WGSL target lowers matrix /= only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -5629,12 +5635,12 @@ def test_wgsl_codegen_lowers_stage_interface_matrix_compound_assignment(
     validate_wgsl_with_naga(tmp_path, matrix_added)
 
 
-def test_wgsl_codegen_refuses_stage_interface_matrix_division_by_matrix():
-    shader = WGSL_STAGE_MATRIX_COMPOUND_SHADER % "o.m /= n;"
+def test_wgsl_codegen_refuses_stage_interface_matrix_division_by_another_shape():
+    shader = WGSL_STAGE_MATRIX_COMPOUND_SHADER % "o.m /= mat2x3(n);"
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix /= only with a scalar operand",
+        match=r"WGSL target lowers matrix /= only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -5790,8 +5796,11 @@ def test_wgsl_codegen_lowers_stage_interface_matrix_with_repeatable_object(tmp_p
 
 @pytest.mark.parametrize(
     "statement, operator",
-    [("m += next_scalar();", r"\+="), ("ms[next_index()] -= 1.0;", "-=")],
-    ids=["value", "target"],
+    [
+        ("ms[next_index()] += next_scalar();", r"\+="),
+        ("ms[next_index()] -= 1.0;", "-="),
+    ],
+    ids=["both", "target"],
 )
 def test_wgsl_codegen_rejects_matrix_compound_assignment_with_side_effects(
     statement, operator
@@ -5934,7 +5943,7 @@ def test_wgsl_codegen_keeps_user_functions_named_like_matrix_builtins():
     assert "outerProduct(2.0, 3.0)" in generated
 
 
-def test_wgsl_codegen_rejects_column_lowering_of_operands_with_side_effects():
+def test_wgsl_codegen_passes_operands_with_side_effects_to_a_matrix_helper(tmp_path):
     shader = """
     shader WGSLMatrixSideEffects {
         mat2 next_matrix(float x) {
@@ -5950,14 +5959,15 @@ def test_wgsl_codegen_rejects_column_lowering_of_operands_with_side_effects():
     }
     """
 
-    with pytest.raises(
-        ValueError,
-        match=r"WGSL target lowers matrix-scalar / one column at a time",
-    ):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+    assert (
+        "= crosstl_matrix_divide_scalar_right_mat2x2_f32(next_matrix(1.0), 2.0);"
+        in generated
+    )
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
-@pytest.mark.parametrize("expression", ["m / n", "m + count", "m / 2u"])
+@pytest.mark.parametrize("expression", ["m / n", "m / v", "v / m"])
 def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
     shader = f"""
     shader WGSLMatrixUnsupportedOperand {{
@@ -5965,8 +5975,8 @@ def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
             buffer float* outp;
             void main() {{
                 mat2 m = mat2(1.0);
-                mat2 n = mat2(2.0);
-                int count = 2;
+                mat2x3 n = mat2x3(2.0);
+                vec2 v = vec2(2.0);
                 mat2 r = {expression};
                 outp[0] = r[1].x;
             }}
@@ -5976,7 +5986,7 @@ def test_wgsl_codegen_rejects_matrix_arithmetic_it_cannot_lower(expression):
 
     with pytest.raises(
         ValueError,
-        match=r"WGSL target lowers matrix [/+] only with a scalar operand",
+        match=r"WGSL target lowers matrix / only with a scalar or with a matrix",
     ):
         WGSLCodeGen().generate(parse_shader(shader))
 
@@ -6519,10 +6529,11 @@ def test_wgsl_codegen_expands_one_scalar_matrix_constructor_to_diagonal(tmp_path
     validate_wgsl_with_naga(tmp_path, generated)
 
 
-def test_wgsl_codegen_refuses_one_scalar_matrix_constructor_with_side_effects():
+def test_wgsl_codegen_evaluates_a_one_scalar_matrix_constructor_once(tmp_path):
     shader = """
     shader Diag {
         float next(float x) { return x * 2.0; }
+        bool large(float x) { return x > 2.0; }
         compute {
             layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
             buffer float* fin;
@@ -6530,14 +6541,21 @@ def test_wgsl_codegen_refuses_one_scalar_matrix_constructor_with_side_effects():
             void main() {
                 uint i = gl_GlobalInvocationID.x;
                 mat2 a = mat2(next(fin[i]));
-                outp[i] = a[1].y;
+                mat3x2 b = mat3x2(large(fin[i]));
+                outp[i] = a[1].y + b[1].y;
             }
         }
     }
     """
 
-    with pytest.raises(ValueError, match="one-scalar matrix constructor"):
-        WGSLCodeGen().generate(parse_shader(shader))
+    generated = WGSLCodeGen().generate(parse_shader(shader))
+
+    assert (
+        "var a: mat2x2<f32> = crosstl_diagonal_mat2x2_f32(next(fin[i]));" in generated
+    )
+    assert "return mat2x2<f32>(s, 0.0, 0.0, s);" in generated
+    assert "return mat3x2<f32>(s, 0.0, 0.0, s, 0.0, 0.0);" in generated
+    validate_wgsl_with_naga(tmp_path, generated)
 
 
 def test_wgsl_codegen_refuses_crossgl_pointer_local_with_typed_diagnostic():

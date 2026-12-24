@@ -27,6 +27,8 @@ TILE = KERNEL.replace(
                    uint count [[threads_per_threadgroup]]""",
     "",
 ).replace("(lid + 1) % count", "lid")
+# With the whole vector of the built-in input, as rust-gpu declares it.
+VECTOR_TILE = TILE.replace("uint lid", "uint3 lid").replace("tile[lid]", "tile[lid.x]")
 
 
 def _translate(tmp_path, backend, kernel=KERNEL):
@@ -55,6 +57,19 @@ def test_a_host_sized_glsl_translation_defines_the_size_after_its_version():
     )
     fixed = "#version 450 core\nlayout(local_size_x = 64) in;\n"
     assert validators.host_sized_glsl(fixed) == fixed
+
+
+def test_a_host_sized_rust_translation_defines_the_macro_that_sizes_it(tmp_path):
+    source = _translate(tmp_path, "rust", VECTOR_TILE)
+    sized = validators.host_sized_rust(source)
+    first, rest = sized.split("\n", 1)
+    assert first == (
+        "#![no_std] macro_rules! crossgl_workgroup_size "
+        "{ ($entry:ident) => { $entry!(1, 1, 1); }; }"
+    )
+    assert rest == source.split("\n", 1)[1]
+    fixed = "#![no_std]\n#[spirv(compute(threads(8, 8, 1)))]\npub fn main() {}\n"
+    assert validators.host_sized_rust(fixed) == fixed
 
 
 def test_dxc_is_given_the_size_the_host_defines(monkeypatch, tmp_path):
@@ -102,14 +117,20 @@ def test_naga_is_given_the_size_the_host_sets(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "language, backend", [("hlsl", "directx"), ("slang", "slang"), ("wgsl", "webgpu")]
+    "language, backend",
+    [
+        ("hlsl", "directx"),
+        ("slang", "slang"),
+        ("wgsl", "webgpu"),
+        ("rust", "rust"),
+    ],
 )
 def test_a_host_sized_translation_runs_as_spirv_with_one_invocation(
     tmp_path, language, backend
 ):
     if not lowering.can_lower(language):
         pytest.skip(f"the {language} compiler is not installed")
-    source = _translate(tmp_path, backend, TILE)
+    source = _translate(tmp_path, backend, VECTOR_TILE if backend == "rust" else TILE)
     assembly = execution.as_spirv(language, source)
     assert "LocalSize 1 1 1" in assembly
 

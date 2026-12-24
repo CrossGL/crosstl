@@ -205,6 +205,7 @@ class HipDeclarationMixin:
             declaration = f"const {declaration}"
 
         if "volatile" in names:
+            self.volatile_memory_names.add(name)
             if declaration.startswith("const "):
                 declaration = f"const volatile {declaration[len('const '):]}"
             elif not declaration.startswith("volatile "):

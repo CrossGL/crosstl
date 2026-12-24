@@ -65,7 +65,7 @@ def test_boolean_reductions_run_with_native_mojo(tmp_path, width):
     # compiler. Compile the unchanged generated return expressions in current
     # syntax wrappers; this validates mask semantics, not whole-module syntax.
     expressions = {
-        name: re.search(rf"fn {name}\([^\n]*\n\s+return (.+)", output).group(1)
+        name: re.search(rf"def {name}\([^\n]*\n\s+return (.+)", output).group(1)
         for name in ("either", "every")
     }
     output = f"""
@@ -225,7 +225,7 @@ shader Probe {{
     # As in the reduction test above, compile the generated return expressions
     # in current-syntax wrappers.
     expressions = {
-        name: re.search(rf"fn {name}\([^\n]*\n\s+return (.+)", output).group(1)
+        name: re.search(rf"def {name}\([^\n]*\n\s+return (.+)", output).group(1)
         for name in ("not_eq", "either", "every")
     }
     program = f"""

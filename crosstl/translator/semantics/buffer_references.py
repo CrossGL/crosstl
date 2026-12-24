@@ -1,0 +1,78 @@
+"""Buffer references (GL_EXT_buffer_reference): 64-bit addresses of blocks in device memory.
+
+.. code-block:: glsl
+
+    layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Node { vec4 v; Node next; };
+    layout(push_constant) uniform P { Node head; };
+
+A value of type ``Node`` is an address, and ``head.v`` reads the memory it points at. CrossGL marks the block's
+structure, ``@buffer_reference(8) @buffer_layout(std430) @readonly struct Node { ... }``. Vulkan GLSL output writes the
+block back. Any other output would hold the block's bytes where the host stores an address, so
+:func:`legalize_buffer_references` refuses it, and drops blocks that nothing uses.
+"""
+
+from __future__ import annotations
+
+from .. import ast as A
+from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .hub_types import call_name
+
+__all__ = [
+    "BufferReferenceUnsupportedError",
+    "is_buffer_reference",
+    "legalize_buffer_references",
+]
+
+_TARGETS = frozenset({"opengl", "glsl", "cgl", "crossgl"})
+
+
+class BufferReferenceUnsupportedError(TranslationDiagnostic):
+    """A buffer reference for a target whose generator cannot hold an address of device memory."""
+
+    def __init__(self, name, target, *, source_location=None):
+        self.source_location = source_location
+        self.missing_capabilities = (f"{target}.buffer-reference",)
+        super().__init__(
+            f"'{name}' is a buffer reference, the 64-bit address of a block in device memory "
+            f"(GL_EXT_buffer_reference), which {target} output cannot hold; only Vulkan GLSL output can",
+            target=target,
+            code=f"{CODE_PREFIX}{target}-buffer-reference-unsupported",
+        )
+
+
+def is_buffer_reference(struct) -> bool:
+    """Whether ``struct`` is the block of a buffer reference type."""
+    return isinstance(struct, A.StructNode) and any(
+        str(getattr(attribute, "name", "")).lower() == "buffer_reference"
+        for attribute in struct.attributes or []
+    )
+
+
+def legalize_buffer_references(program, target) -> None:
+    """Refuse the buffer references ``program`` uses for a ``target`` without them, and drop the unused ones."""
+    target = str(target or "").lower()
+    if target in _TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    names = {struct.name for struct in program.structs if is_buffer_reference(struct)}
+    if not names:
+        return
+    own = {
+        id(node)
+        for struct in program.structs
+        if struct.name in names
+        for node in struct.walk()
+    }
+    for node in program.walk():
+        if id(node) in own:
+            continue
+        if isinstance(node, A.NamedType):
+            name = node.name
+        elif isinstance(node, A.FunctionCallNode):
+            name = call_name(node)
+        else:
+            continue
+        if name in names:
+            raise BufferReferenceUnsupportedError(
+                name, target, source_location=getattr(node, "source_location", None)
+            )
+    program.structs = [s for s in program.structs if s.name not in names]

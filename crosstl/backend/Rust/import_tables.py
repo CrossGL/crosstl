@@ -192,7 +192,7 @@ RUST_SEMANTICS = {
     "device_index": "gl_DeviceIndex",
     "draw_index": "gl_DrawID",
     "instance_id": "InstanceID",
-    "instance_index": "InstanceID",
+    "instance_index": "gl_InstanceIndex",
     "vertex_id": "gl_VertexID",
     "vertex_index": "gl_VertexID",
     "clip_distance": "gl_ClipDistance",

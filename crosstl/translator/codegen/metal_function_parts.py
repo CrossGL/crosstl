@@ -19,6 +19,7 @@ from .metal_entry_return import (
     metal_entry_return_semantic_key,
     refuse_unreturnable_metal_entry_semantic,
 )
+from .metal_imageblocks import metal_raster_order_group_suffix
 from .metal_post_tessellation import (
     MetalPostTessellationError,
     post_tessellation_plan,
@@ -102,6 +103,7 @@ class MetalFunctionPartsMixin:
         )
         self.current_metal_value_array_names = set()
         self.current_address_space_variables = {}
+        self.current_metal_native_width_names = set()
         self.current_metal_native_width_local_array_declaration_ids = (
             self.metal_native_width_local_array_declaration_ids(func)
         )
@@ -419,6 +421,8 @@ class MetalFunctionPartsMixin:
             param_attr += metal_raster_order_group_attribute(
                 p, shader_type, declaration
             )
+            if shader_type == "fragment":
+                param_attr += metal_raster_order_group_suffix(self, p)
             stage_input = metal_stage_input_struct_parameter(
                 self, shader_type, p, param_type, param_attr
             )

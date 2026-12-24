@@ -1,0 +1,1 @@
+WGSL output passes `gl_SubgroupSize`, `gl_SubgroupInvocationID`, `gl_SubgroupID`, `gl_NumSubgroups` and `gl_WorkGroupSize` to a compute helper that reads them, as parameters of the entry point that calls it. It used to refuse the shader ("pass builtin values through entry-point parameters instead").

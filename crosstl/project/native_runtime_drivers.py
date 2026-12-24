@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from crosstl.translator.resource_storage import encoded_storage_dtype
 
+from . import vulkan_versions
 from .runtime_value_encoding import validate_value_encoding
 from .runtime_values import exact_types_within, flatten_values, scalars_fit
 from .runtime_verification import (
@@ -198,6 +199,7 @@ _INT_TYPES = frozenset({int})
 _OPENGL_SPIRV_HEADER_BYTE_LENGTH = 5 * 4
 _OPENGL_SUBGROUP_SIZE_KHR = 0x9532
 _OPENGL_SUBGROUP_EXTENSION = "GL_KHR_shader_subgroup"
+_OPENGL_VERSION = 0x1F02
 _OPENGL_REQUIRED_SUBGROUP_WIDTH_RE = re.compile(
     r"^\s*#define\s+CROSSTL_REQUIRED_SUBGROUP_WIDTH\s+" r"(?P<width>[^\s]+)\s*$",
     re.MULTILINE,
@@ -295,10 +297,12 @@ class DirectXComputeRuntime:
         module_loader: Any | None = None,
         platform_name: str | None = None,
         buffer_view_executor: Any | None = None,
+        worker_timeout_seconds: float = 120,
     ):
         self._module_loader = module_loader or importlib.import_module
         self.platform_name = platform_name or sys.platform
         self._buffer_view_executor = buffer_view_executor
+        self.worker_timeout_seconds = worker_timeout_seconds
 
     def is_available(
         self,
@@ -548,6 +552,7 @@ class DirectXComputeRuntime:
                     view_keys,
                     state,
                     device=device,
+                    timeout_seconds=self.worker_timeout_seconds,
                 )
 
             physical_resources: dict[tuple[Any, ...], _DirectXBufferResource] = {}
@@ -1506,6 +1511,7 @@ class OpenGLComputeRuntime:
         except Exception:
             gl_spirv = None
 
+        _read_opengl_version(gl)
         specialize_shader = None
         specialize_entry_point = None
         arb_specialize = getattr(gl_spirv, "glSpecializeShaderARB", None)
@@ -2092,7 +2098,7 @@ class VulkanComputeRuntime:
             applicationVersion=1,
             pEngineName="CrossTL",
             engineVersion=1,
-            apiVersion=getattr(vk, "VK_API_VERSION_1_1", vk.VK_API_VERSION_1_0),
+            apiVersion=vulkan_versions.packed(vulkan_versions.instance_version(vk)),
         )
         options: dict[str, Any] = {}
         instance_extensions = self._instance_extension_names(vk)
@@ -2206,6 +2212,9 @@ class _VulkanDispatchContext:
         )
         # Keep the properties alive: cffi frees it, and its nested limits, once unreferenced.
         properties = vk.vkGetPhysicalDeviceProperties(self.physical_device)
+        vulkan_versions.check_spirv_version(
+            self.shader_code, vulkan_versions.instance_version(vk), properties
+        )
         limits = properties.limits
         _validate_dispatch_limits(
             self.workgroup_count,
@@ -3986,6 +3995,23 @@ def _opengl_entry_point_available(function: Any) -> bool:
         return bool(function)
     except Exception:
         return False
+
+
+def _read_opengl_version(gl: Any) -> None:
+    """Resolve glGetString before the first extension lookup of a process.
+
+    PyOpenGL 4.0.0 reads the extension list with glGetString. When that call is
+    also the one that resolves the function, it reads no list, and PyOpenGL
+    keeps every extension it was asked about as missing for the context.
+    """
+    query = getattr(gl, "glGetString", None)
+    if not callable(query):
+        return
+    try:
+        query(getattr(gl, "GL_VERSION", _OPENGL_VERSION))
+    except Exception:
+        # The entry points are checked next and report what is missing.
+        return
 
 
 def _opengl_context_version_code(context: Any) -> int:
