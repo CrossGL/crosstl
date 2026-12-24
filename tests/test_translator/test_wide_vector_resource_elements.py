@@ -70,7 +70,7 @@ def test_glsl_buffer_names_the_wide_vector(name, tmp_path):
     assert CASES[name][2] in code
     path = tmp_path / "out.comp"
     path.write_text(code)
-    check(["glslangValidator", "-G", "-S", "comp", str(path)])
+    check(["glslangValidator", "-G", "-S", "comp", str(path), "-o", str(path) + ".spv"])
 
 
 @pytest.mark.parametrize("name", CASES)
