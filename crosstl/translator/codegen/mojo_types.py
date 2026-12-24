@@ -360,6 +360,9 @@ class MojoTypeMixin:
         return None
 
     def binary_expression_result_type(self, op, left_type, right_type):
+        matrix = self.matrix_binary_result_type(op, left_type, right_type)
+        if matrix is not None:
+            return matrix
         comparison = self.vector_comparison_info(op, left_type, right_type)
         if comparison is not None:
             return self.vector_type_name_for_dtype_width("DType.bool", comparison[1])

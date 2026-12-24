@@ -4,20 +4,21 @@ values become calls of the helpers.
 GLSL declares ``exp``, ``exp2``, ``log``, ``log2``, ``pow``, ``sin``, ``cos``, ``tan``, ``asin``, ``acos``,
 ``atan``, ``sinh``, ``cosh``, ``tanh``, ``asinh``, ``acosh`` and ``atanh`` for ``genFType`` only (GLSL 4.60 sections
 8.1 and 8.2), the matching GLSL.std.450 instructions take 16- and 32-bit floating-point operands only, and HLSL's
-take ``float`` (DXC converts a ``double`` operand to ``float``). A CrossGL program that calls them on ``double``
-values, as CUDA, HIP and OpenCL C programs do, therefore had no correct form on the OpenGL, Vulkan and DirectX
-targets: GLSL and HLSL output computed in binary32 or failed to compile, and SPIR-V output was refused.
+take ``float`` (DXC converts a ``double`` operand to ``float``). Slang declares them for ``double``, but slangc
+writes the instruction or intrinsic of the same name. A CrossGL program that calls them on ``double`` values, as CUDA,
+HIP and OpenCL C programs do, therefore had no correct form on the OpenGL, Vulkan, DirectX and Slang targets: GLSL and
+HLSL output computed in binary32 or failed to compile, and SPIR-V and Slang output was refused.
 :func:`lower_binary64_math` rewrites each such call on those targets into a call of the binary64 helper
 (:mod:`.exp_log`, :mod:`.power`, :mod:`.trig`, :mod:`.inverse_trig`, :mod:`.hyperbolic`), which it adds to the
 program once, ahead of the program's functions, with the support functions it calls (:mod:`.bits`, :mod:`.roots`). A
 vector operand calls a per-component lift of the helper, and GLSL's two-operand ``atan(y, x)`` is ``atan2(y, x)``.
 
-The helpers are ``precise`` (no contraction or reassociation: GLSL ``precise``, HLSL ``precise``, SPIR-V
+The helpers are ``precise`` (no contraction or reassociation: GLSL, HLSL and Slang ``precise``, SPIR-V
 ``NoContraction``) and use only binary64 addition, subtraction, multiplication, division, comparison and
 conversion, 32-bit integer arithmetic and the exact word access of ``packDouble2x32``/``unpackDouble2x32``. Their
 error bound assumes correctly rounded binary64 operations with subnormals.
 
-Targets whose math library has binary64 versions (CUDA, HIP, OpenCL C, Slang, Rust, Mojo) keep the call, and targets
+Targets whose math library has binary64 versions (CUDA, HIP, OpenCL C, Rust, Mojo) keep the call, and targets
 without ``double`` (Metal, WGSL, WebGL) refuse the program elsewhere. A call of a function the program defines
 itself under one of these names is left alone, and a program that defines a function with a helper's reserved name
 is refused with :class:`Binary64MathError`.
@@ -56,7 +57,7 @@ __all__ = [
 
 # Targets whose built-in exponential, logarithmic, inverse trigonometric and hyperbolic functions take binary32
 # operands at most.
-BINARY64_TARGETS = frozenset({"opengl", "vulkan", "directx"})
+BINARY64_TARGETS = frozenset({"opengl", "vulkan", "directx", "slang"})
 
 # CrossGL built-in -> (helper, arity).
 FUNCTIONS = {

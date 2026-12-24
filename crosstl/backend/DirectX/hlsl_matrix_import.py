@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 
 from ..common_ast import InitializerListNode, ReturnNode
+from ..matrix_component_writes import matrix_component_write
 from .DirectxAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -944,6 +945,20 @@ class HLSLMatrixImportMixin:
         return f"matrixCompMult({left}, {right})"
 
     # ------------------------------------------------------------ assignment
+
+    def matrix_component_statement(self, node, indent, is_main):
+        """The block that writes a matrix row or several matrix elements as a statement, or ``None``."""
+        return matrix_component_write(
+            self,
+            node,
+            indent,
+            is_main,
+            shape_of=self.matrix_expression_shape,
+            vector_type=self.matrix_vector_type,
+            reserved=self.integer_helper_reserved_names,
+            function_names=self.source_function_names,
+            rows_are_columns=self.hlsl_matrix_rows_are_columns(),
+        )
 
     def matrix_assignment_expression(self, node, is_main):
         """Lower assignments HLSL spells through rows: ``m[i] = v``, ``m[i].xy = v``, ``m *= n``."""

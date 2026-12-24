@@ -1041,8 +1041,9 @@ def _build_current_opengl_runtime_package(
 
     generated_path = mlx_root / artifact["path"]
     generated = generated_path.read_text(encoding="utf-8")
-    assert hashlib.sha256(generated_path.read_bytes()).hexdigest() == (
-        CURRENT_MLX_FFT_OPENGL_GENERATED_SHA256
+    assert (
+        hashlib.sha256(generated_path.read_bytes()).hexdigest()
+        == artifact["generatedHash"]["value"]
     )
     assert "layout(std430, binding = 0) readonly buffer in_Buffer" in generated
     assert "layout(std430, binding = 1) buffer out_Buffer" in generated

@@ -54,6 +54,7 @@ from .mojo_generic_types import MojoGenericTypeMixin
 from .mojo_kernel_arguments import MojoKernelArgumentMixin
 from .mojo_match_lowering import MojoMatchMixin
 from .mojo_math_helpers import MojoMathHelperMixin
+from .mojo_matrix_ops import MojoMatrixOpMixin
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
 from .mojo_private_globals import MojoPrivateGlobalMixin
@@ -254,6 +255,7 @@ class MojoCodeGen(
     MojoTargetShapeMixin,
     MojoResourceCallMixin,
     MojoVectorOpMixin,
+    MojoMatrixOpMixin,
     MojoResourceHelperMixin,
     MojoMathHelperMixin,
     MojoTypeMixin,
@@ -274,6 +276,7 @@ class MojoCodeGen(
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
+        self.function_written_parameters = {}
         self.function_overload_signatures = {}
         self.function_return_resource_aliases = {}
         self.function_return_resource_static_aliases = {}
@@ -345,6 +348,8 @@ class MojoCodeGen(
         self.required_constructor_helpers = {}
         self.required_select_helpers = set()
         self.required_matrix_types = set()
+        self.required_matrix_methods = {}
+        self.required_matrix_functions = set()
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
@@ -580,6 +585,7 @@ class MojoCodeGen(
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
+        self.function_written_parameters = {}
         self.function_overload_signatures = {}
         self.function_return_resource_aliases = {}
         self.function_return_resource_static_aliases = {}
@@ -654,6 +660,8 @@ class MojoCodeGen(
         self.required_constructor_helpers = {}
         self.required_select_helpers = set()
         self.required_matrix_types = set()
+        self.required_matrix_methods = {}
+        self.required_matrix_functions = set()
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
@@ -951,6 +959,10 @@ class MojoCodeGen(
                 if info is not None and info[0] == "DType.bool":
                     return f"(~{operand})"
                 return f"(not {operand})"
+            if op == "-":
+                matrix_negation = self.generate_matrix_negation(expr, operand)
+                if matrix_negation is not None:
+                    return matrix_negation
             return f"({op}{operand})"
         elif (
             isinstance(expr, ArrayAccessNode)
@@ -1264,6 +1276,8 @@ class MojoCodeGen(
             code += "# CrossGL matrix types\n"
             for key in sorted(self.required_matrix_types):
                 code += self.generate_matrix_type(key)
+            for key in sorted(self.required_matrix_functions):
+                code += self.generate_matrix_function(key)
             code += "\n"
 
         if matrix_saturate_helpers:

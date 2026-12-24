@@ -13,9 +13,11 @@ from ..ast import (
     ForNode,
     FunctionCallNode,
     IfNode,
+    LiteralNode,
     LoopNode,
     MatchNode,
     MemberAccessNode,
+    PrimitiveType,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -36,10 +38,15 @@ from .wgsl_integer_operands import (
     wgsl_shift_amount,
 )
 from .wgsl_loop_continuing import WGSLContinuingLoopNode
+from .wgsl_matrix_operators import wgsl_matrix_operator_call
 from .wgsl_must_use import wgsl_call_statement
 from .wgsl_pointer_locals import (
     generate_pointer_local,
     is_pointer_local_declaration,
+)
+from .wgsl_stage_member_writes import (
+    wgsl_stage_member_write,
+    writes_stage_member_element,
 )
 from .wgsl_switch_clauses import (
     is_discard_statement,
@@ -103,6 +110,9 @@ class WGSLStatementMixin:
         if isinstance(stmt, ExpressionStatementNode):
             if isinstance(stmt.expression, AssignmentNode):
                 return self.generate_assignment_statement(stmt.expression, indent)
+            assignment = self.increment_assignment(stmt.expression)
+            if assignment is not None:
+                return self.generate_assignment_statement(assignment, indent)
             if is_discard_statement(stmt):
                 return f"{pad}discard;"
             expression = self.generate_statement_expression(stmt.expression)
@@ -231,11 +241,33 @@ class WGSLStatementMixin:
             return self.generate_statement_expression(init.expression)
         return self.generate_statement_expression(init)
 
+    def increment_assignment(self, expr):
+        """``target += 1`` for a ``target++`` that WGSL output writes as an assignment, else ``None``.
+
+        WGSL adds an abstract 1 to every component of a vector, but it has no matrix plus scalar, does not assign to a
+        swizzle, and an element that a run-time index selects from a split stage member is written through a copy.
+        """
+        if not is_increment(expr):
+            return None
+        target = expr.operand
+        if (
+            self.matrix_shape(self.expression_type(target)) is None
+            and self.swizzle_assignment_target_info(target) is None
+            and not writes_stage_member_element(self, target)
+        ):
+            return None
+        refuse_int_builtin_member_write(self, target)
+        one = LiteralNode(1, PrimitiveType("int"))
+        return AssignmentNode(target, one, "+=" if expr.operator == "++" else "-=")
+
     def generate_statement_expression(self, expr):
         """An expression in statement position, where WGSL allows updates."""
         if isinstance(expr, AssignmentNode):
             return self.generate_assignment(expr)
         if is_increment(expr):
+            assignment = self.increment_assignment(expr)
+            if assignment is not None:
+                return self.generate_assignment(assignment)
             refuse_int_builtin_member_write(self, expr.operand)
             operator = "+=" if expr.operator == "++" else "-="
             return f"{self.generate_expression(expr.operand)} {operator} 1"
@@ -271,6 +303,11 @@ class WGSLStatementMixin:
         matrix_scalar = self.generate_matrix_scalar_compound_assignment(node)
         if matrix_scalar is not None:
             return matrix_scalar
+        if writes_stage_member_element(self, node.target):
+            raise WGSLRefusal(
+                "WGSL target writes an element that a run-time index selects from a split stage-interface member in "
+                "a statement of its own only; move the assignment out of the loop header"
+            )
         target_type = self.expression_type(node.target)
         stage_matrix = self.stage_interface_matrix_access(node.target)
         if stage_matrix is not None:
@@ -308,6 +345,9 @@ class WGSLStatementMixin:
         )
         if stage_matrix_assignment is not None:
             return stage_matrix_assignment
+        stage_member_write = wgsl_stage_member_write(self, node, indent)
+        if stage_member_write is not None:
+            return stage_member_write
         swizzle_assignment = generate_swizzle_assignment_statement(self, node, indent)
         if swizzle_assignment is not None:
             return swizzle_assignment
@@ -318,7 +358,7 @@ class WGSLStatementMixin:
         return f"{pad}{self.generate_assignment(node)};"
 
     def generate_matrix_scalar_compound_assignment(self, node):
-        """``m = matCxR<T>(m[0] + s, ...)`` for ``m += s``, ``-=`` or ``/=``, else ``None``.
+        """``m = matCxR<T>(m[0] + s, ...)`` for ``m += s``, ``-=`` or ``/=``, and ``m /= n``, else ``None``.
 
         generate_assignment calls it after the target's write checks, so a statement
         and a for-loop update are lowered alike.
@@ -331,25 +371,35 @@ class WGSLStatementMixin:
         if matrix_shape is None:
             return None
         element, columns, rows = matrix_shape
-        if self.matrix_shape(self.expression_type(node.value)) is not None:
+        value_shape = self.matrix_shape(self.expression_type(node.value))
+        if value_shape is not None:
             # WGSL applies `+=` and `-=` to two matrices component by component,
             # but has no `/` on matrices at all.
-            if binary_operator == "/":
+            if binary_operator != "/":
+                return None
+            if value_shape != matrix_shape:
                 self.refuse_matrix_scalar_binary(node)
-            return None
-        if not self.is_matrix_scalar_operand(node.value, element):
-            # WGSL has no `/` on matrices, and a scalar of another type does not
-            # convert to the matrix element type.
-            if binary_operator == "/" or self.scalar_type_name(
-                self.expression_type(node.value)
-            ):
-                self.refuse_matrix_scalar_binary(node)
-            return None
+        else:
+            scalar = self.matrix_scalar_operand(node.value, element)
+            if scalar is None:
+                if binary_operator == "/" or self.scalar_type_name(
+                    self.expression_type(node.value)
+                ):
+                    self.refuse_matrix_scalar_binary(node)
+                return None
         self.require_repeatable_matrix_operands(
-            f"matrix-scalar {operator}", (node.target, node.value)
+            f"matrix-scalar {operator}", (node.target,)
         )
         target = self.generate_expression(node.target)
-        scalar = self.generate_expression(node.value)
+        if value_shape is not None:
+            divisor = self.generate_expression(node.value)
+            call = wgsl_matrix_operator_call(self, "/", matrix_shape, target, divisor)
+            return f"{target} = {call}"
+        if not self.is_repeatable_matrix_operand(node.value):
+            call = wgsl_matrix_operator_call(
+                self, binary_operator, matrix_shape, target, scalar, scalar="right"
+            )
+            return f"{target} = {call}"
         parts = [
             f"{self.matrix_column_expression(target, index)} {binary_operator} {scalar}"
             for index in range(columns)
@@ -451,11 +501,10 @@ class WGSLStatementMixin:
         element = target_shape[0]
         value_type = self.expression_type(node.value)
         if self.matrix_shape(value_type) is not None:
-            if operator == "/=":
-                # WGSL has no division on matrices, as for other targets.
+            if operator == "/=" and self.matrix_shape(value_type) != target_shape:
                 self.refuse_matrix_scalar_binary(node)
             if operator != "*=":
-                # WGSL applies `+=` and `-=` to two matrices component by
+                # `+=`, `-=` and `/=` apply to two matrices component by
                 # component, so the column-wise lowering stays correct.
                 return None
             value = self.generate_expression_for_target(node.value, target_type)
@@ -477,12 +526,12 @@ class WGSLStatementMixin:
             return "\n".join(lines)
         if self.scalar_type_name(value_type) is None:
             return None
-        if not self.is_matrix_scalar_operand(node.value, element):
+        scalar = self.matrix_scalar_operand(node.value, element)
+        if scalar is None:
             self.refuse_matrix_scalar_binary(node)
         # Apply the scalar to each column directly: WGSL has vector-scalar
         # forms of all four operators, and the value is evaluated once into
         # a scalar temporary instead of a matrix temporary.
-        scalar = self.generate_expression(node.value)
         temp_name = self.declare_synthetic_local_identifier(
             self.swizzle_base_name(access["member_name"])
         )

@@ -22,6 +22,7 @@ from .wgsl_integer_operands import (
     mixed_integer_call_is_unsigned,
     wgsl_mixed_integer_call_arguments,
 )
+from .wgsl_matrix_operators import wgsl_matrix_operator_call, wgsl_outer_product_call
 from .wgsl_parameter_lowering import reference_parameter_qualifier
 
 
@@ -147,65 +148,78 @@ class WGSLMathCallMixin:
     VECTOR_COMPONENT_NAMES = "xyzw"
 
     def generate_matrix_scalar_binary(self, expr):
-        if expr.operator not in {"+", "-", "/"}:
+        """``m / n``, and ``+``, ``-`` or ``/`` between a matrix and a scalar, none of which WGSL has."""
+        operator = expr.operator
+        if operator not in {"+", "-", "/"}:
             return None
-        left_type = self.expression_type(expr.left)
-        right_type = self.expression_type(expr.right)
-        left_matrix = self.matrix_shape(left_type)
-        right_matrix = self.matrix_shape(right_type)
-        if left_matrix is not None and right_matrix is None:
-            matrix_shape, scalar = left_matrix, expr.right
-        elif right_matrix is not None and left_matrix is None:
-            matrix_shape, scalar = right_matrix, expr.left
-        else:
-            if expr.operator == "/" and left_matrix is not None:
+        left_matrix = self.matrix_shape(self.expression_type(expr.left))
+        right_matrix = self.matrix_shape(self.expression_type(expr.right))
+        if left_matrix is None and right_matrix is None:
+            return None
+        if left_matrix is not None and right_matrix is not None:
+            if operator != "/":
+                return None
+            if left_matrix != right_matrix:
                 self.refuse_matrix_scalar_binary(expr)
-            return None
-        if not self.is_matrix_scalar_operand(scalar, matrix_shape[0]):
-            # WGSL has no `/` on matrices at all, and a scalar of another type
-            # does not convert to the matrix element type.
-            if expr.operator == "/" or self.scalar_type_name(
-                self.expression_type(scalar)
+            left = self.generate_expression(expr.left)
+            right = self.generate_expression(expr.right)
+            return wgsl_matrix_operator_call(self, "/", left_matrix, left, right)
+        scalar_side = "right" if right_matrix is None else "left"
+        shape = left_matrix or right_matrix
+        element, columns, rows = shape
+        scalar = self.matrix_scalar_operand(getattr(expr, scalar_side), element)
+        if scalar is None:
+            # WGSL has no operator between a matrix and a vector, a boolean or a value of unknown type.
+            if operator == "/" or self.scalar_type_name(
+                self.expression_type(getattr(expr, scalar_side))
             ):
                 self.refuse_matrix_scalar_binary(expr)
             return None
-        self.require_repeatable_matrix_operands(
-            f"matrix-scalar {expr.operator}", (expr.left, expr.right)
-        )
-        left = self.generate_expression(expr.left)
-        right = self.generate_expression(expr.right)
-        element, columns, rows = matrix_shape
+        if scalar_side == "right":
+            left, right = self.generate_expression(expr.left), scalar
+        else:
+            left, right = scalar, self.generate_expression(expr.right)
+        if not (
+            self.is_repeatable_matrix_operand(expr.left)
+            and self.is_repeatable_matrix_operand(expr.right)
+        ):
+            return wgsl_matrix_operator_call(
+                self, operator, shape, left, right, scalar=scalar_side
+            )
         parts = []
         for index in range(columns):
             column_left = (
-                self.matrix_column_expression(left, index)
-                if left_matrix is not None
-                else left
+                left
+                if scalar_side == "left"
+                else self.matrix_column_expression(left, index)
             )
             column_right = (
-                self.matrix_column_expression(right, index)
-                if right_matrix is not None
-                else right
+                right
+                if scalar_side == "right"
+                else self.matrix_column_expression(right, index)
             )
-            parts.append(f"{column_left} {expr.operator} {column_right}")
+            parts.append(f"{column_left} {operator} {column_right}")
         return f"mat{columns}x{rows}<{element}>({', '.join(parts)})"
 
     def refuse_matrix_scalar_binary(self, expr):
         raise WGSLRefusal(
-            f"WGSL target lowers matrix {expr.operator} only with a scalar operand "
-            "of the matrix element type or an integer literal; convert the operand "
-            "first"
+            f"WGSL target lowers matrix {expr.operator} only with a scalar or with a "
+            "matrix of the same type; convert the operand first"
         )
 
-    def is_matrix_scalar_operand(self, expr, element_type):
+    def matrix_scalar_operand(self, expr, element_type):
+        """The scalar ``expr`` as WGSL of the matrix element type, or ``None`` when it does not convert to it."""
         scalar_type = self.scalar_type_name(self.expression_type(expr))
         if scalar_type is None or scalar_type == "bool":
-            return False
-        if scalar_type == element_type:
-            return True
+            return None
+        rendered = self.generate_expression(expr)
         # An integer literal is an abstract integer in WGSL and converts to the
         # matrix element type.
-        return isinstance(expr, LiteralNode) and scalar_type == "i32"
+        if scalar_type == element_type or (
+            isinstance(expr, LiteralNode) and scalar_type == "i32"
+        ):
+            return rendered
+        return f"{element_type}({rendered})"
 
     def generate_columnwise_matrix_builtin_call(self, node, function_name):
         if len(node.arguments) != 2:
@@ -223,10 +237,13 @@ class WGSLMathCallMixin:
             raise WGSLRefusal(
                 f"WGSL target requires {function_name}() operands to be {requirement}"
             )
-        self.require_repeatable_matrix_operands(function_name, node.arguments)
         left = self.generate_expression(first)
         right = self.generate_expression(second)
-        element, columns, rows = self.matrix_shape(result_type)
+        shape = element, columns, rows = self.matrix_shape(result_type)
+        if not all(map(self.is_repeatable_matrix_operand, node.arguments)):
+            if function_name == "matrixCompMult":
+                return wgsl_matrix_operator_call(self, "*", shape, left, right)
+            return wgsl_outer_product_call(self, shape, left, right)
         if function_name == "matrixCompMult":
             parts = [
                 f"{self.matrix_column_expression(left, index)} * "

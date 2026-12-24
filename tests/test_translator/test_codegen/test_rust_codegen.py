@@ -11709,7 +11709,7 @@ def test_basic_sampled_texture_calls_map_to_rust_helpers_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11794,7 +11794,7 @@ def test_hlsl_texture_member_helpers_map_to_rust_placeholders_and_compile(tmp_pa
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11848,7 +11848,7 @@ def test_rust_texture_helper_diagnostics_reject_invalid_resources():
     """
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(unsupported_member)))
 
@@ -15477,23 +15477,29 @@ def test_mixed_vector_and_matrix_scalar_binary_operands_cast_to_components():
         in generated_code
     )
     assert (
-        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
     assert (
-        "let inferredMatReverse: DMat2 = (precise + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
+        "let inferredMatReverse: DMat2 = (DMat2::from_cols_array(&[precise; 4]) + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
         in generated_code
     )
     assert (
-        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
-    assert "let indexedMat: Mat2 = (transform + (index as f32));" in generated_code
+    assert (
+        "let indexedMat: Mat2 = (transform + Mat2::from_cols_array(&[(index as f32); 4]));"
+        in generated_code
+    )
     assert (
         "let sameVec: Vec2 = Vec2::new((amount.x + weight), (amount.y + weight));"
         in generated_code
     )
-    assert "let sameMat: DMat2 = (preciseInput + precise);" in generated_code
+    assert (
+        "let sameMat: DMat2 = (preciseInput + DMat2::from_cols_array(&[precise; 4]));"
+        in generated_code
+    )
     assert "(pixel + weight)" not in generated_code
     assert "(transform + precise)" not in generated_code
     assert "{ let __cgl_vec_arg_" not in generated_code
