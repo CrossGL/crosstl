@@ -70,6 +70,11 @@ class RustOperatorSpellingMixin:
     def format_crossgl_binary(self, expression, left, right):
         """``(left op right)``, reduced with ``all``/``any`` when the operation compares two whole vectors."""
         op = getattr(expression, "op", None)
+        rotation = self.format_quaternion_binary(
+            op, expression.left, expression.right, left, right
+        )
+        if rotation is not None:
+            return rotation
         code = f"({left} {op} {right})"
         if op in _WRAPPING_BINARY_OPERATORS:
             return self.wrap_narrow_integer_result(
