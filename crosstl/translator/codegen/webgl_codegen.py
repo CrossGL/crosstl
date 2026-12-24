@@ -10,6 +10,7 @@ from ..ast import (
     StageMap,
     TernaryOpNode,
 )
+from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from .array_utils import format_c_style_array_declaration
 from .GLSL_codegen import (
     GLSLCodeGen,
@@ -731,6 +732,7 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         target_stage = requested_stage_name(target_stage)
         self.webgl_program_identifier_names = program_identifier_names(ast)
         self.validate_webgl_stage_support(ast, target_stage)
+        widen_one_dimensional_textures(ast)
         if target_stage is not None:
             ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)
         supported_ast = self.webgl_supported_stage_ast(ast, target_stage)
