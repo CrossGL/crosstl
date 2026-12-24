@@ -33,6 +33,11 @@ _DECLARATOR = re.compile(
     r"(?:(?:=|\{|\().*)?",
     re.DOTALL,
 )
+# The specifiers of a declaration, up to its first declarator.
+_LIST_HEAD = re.compile(
+    rf"\s*(?:{_SPECIFIER}\s+)*(?:(?:unsigned|signed)\s+)?[A-Za-z_][\w:]*"
+    rf"(?:\s*<[^;=(){{}}]*>)?(?:\s+{_SPECIFIER}\b)*(?=\s*[*&]|\s+[A-Za-z_])"
+)
 _OPENERS = {"(": ")", "[": "]", "{": "}"}
 _CLOSERS = {")", "]", "}"}
 
@@ -115,6 +120,24 @@ def plain_declarators_after(code: str, start: int) -> List[Tuple[int, str]]:
             names.append((offset + match.start(1), match.group(1)))
         offset += len(piece) + 1
     return names
+
+
+def declarator_statements(statement: str) -> List[str]:
+    """``["T a = x", "T *b"]`` for the declaration ``T a = x, *b;``.
+
+    A statement that is not a plain declarator list is returned unchanged as the only element.
+    """
+    if "," not in statement:
+        return [statement]
+    head = _LIST_HEAD.match(statement)
+    if head is None:
+        return [statement]
+    declarators = _top_level_declarators(statement[head.end() :].rstrip("; \t\r\n"))
+    if len(declarators) < 2 or not all(
+        _DECLARATOR.fullmatch(piece) for piece in declarators
+    ):
+        return [statement]
+    return [f"{head.group().strip()} {piece.strip()}" for piece in declarators]
 
 
 def _overlaps(start: int, end: int, spans: Sequence[Tuple[int, int]]) -> bool:

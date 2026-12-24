@@ -15,6 +15,7 @@ import re
 __all__ = [
     "next_identifier_scan_stop",
     "next_statement_scan_stop",
+    "read_metal_string",
 ]
 
 # An identifier scan acts on a quote that opens a literal, a slash that may open a comment, and a character that may
@@ -36,3 +37,17 @@ def next_statement_scan_stop(source: str, start: int, end: int) -> int:
     """The first position in ``source[start:end]`` a statement scan acts on, or ``end``."""
     match = _STATEMENT_SCAN_STOP.search(source, start, end)
     return end if match is None else match.start()
+
+
+def read_metal_string(source: str, start: int) -> tuple[str, int]:
+    """The quoted literal at ``start`` and its length."""
+    quote = source[start]
+    i = start + 1
+    while i < len(source):
+        if source[i] == "\\":
+            i += 2
+            continue
+        if source[i] == quote:
+            return source[start : i + 1], i + 1 - start
+        i += 1
+    return source[start:], len(source) - start
