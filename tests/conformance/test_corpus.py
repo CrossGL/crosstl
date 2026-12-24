@@ -308,6 +308,14 @@ def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     assert checks.glsl_environment(["mesh", "fragment"]) == []
 
 
+def test_glsl_environment_checks_buffer_references_with_vulkan_rules():
+    # GL_EXT_buffer_reference is defined for Vulkan alone.
+    block = "layout(buffer_reference, std430) buffer Node { vec4 value; };"
+    assert checks.glsl_environment(["vertex"], block) == ["--target-env", "vulkan1.2"]
+    plain = "layout(std430, binding = 0) buffer Node { vec4 value; };"
+    assert checks.glsl_environment(["vertex"], plain) == []
+
+
 def test_glsl_specialization_macros_are_defined_after_version(tmp_path):
     artifact = tmp_path / "unit.glsl"
     text = (

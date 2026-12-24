@@ -1,0 +1,1 @@
+Metal function constants reach CUDA and HIP output as `__constant__` variables and Mojo output as kernel arguments, and the constants computed from one, also in Rust output, are computed where they are read. Program-scope `constant` values of Metal are Mojo constants instead of being refused.

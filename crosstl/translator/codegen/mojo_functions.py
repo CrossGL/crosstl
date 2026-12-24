@@ -476,14 +476,15 @@ class MojoFunctionMixin:
         return candidate
 
     def collect_mutated_parameters(self, body, param_names):
-        """The parameters that ``body`` assigns or passes to an out or inout parameter."""
+        """The parameters that ``body`` assigns, takes the address of or passes to an out or inout parameter."""
         written = set()
         for node in walk_nodes(body):
             targets = ()
             if isinstance(node, AssignmentNode):
                 targets = (node.left,)
             elif isinstance(node, UnaryOpNode):
-                if self.map_operator(node.op) in ("++", "--"):
+                # Mojo passes a parameter by an immutable reference, so its address can be written only as a var.
+                if self.map_operator(node.op) in ("++", "--", "&"):
                     targets = (node.operand,)
             elif isinstance(node, FunctionCallNode):
                 targets = self.written_call_arguments(node)

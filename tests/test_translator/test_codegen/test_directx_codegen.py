@@ -1351,7 +1351,7 @@ def test_hlsl_metal_union_bool4_uint_alias_preserves_packed_bytes(tmp_path):
             "member-size-mismatch",
         ),
         (
-            "struct Pair { uint2 words; }; union Nested { uint2 words; Pair pair; };",
+            "struct Turn { float2x2 rows; }; union Nested { uint4 words; Turn turn; };",
             "member-shape-unsupported",
         ),
         (
@@ -13217,7 +13217,7 @@ def test_hlsl_metal_private_pointer_local_alias_fails_closed(tmp_path):
     assert excinfo.value.reason == "local-pointer-declaration-unsupported"
 
 
-def test_hlsl_metal_private_reference_local_alias_fails_closed(tmp_path):
+def test_hlsl_metal_private_reference_local_alias_names_its_variable(tmp_path):
     shader = """
     #include <metal_stdlib>
     using namespace metal;
@@ -13254,17 +13254,15 @@ def test_hlsl_metal_private_reference_local_alias_fails_closed(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
         assert air_path.stat().st_size > 0
 
-    with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
-        crosstl.translate(
-            str(shader_path),
-            backend="directx",
-            format_output=False,
-            source_backend="metal",
-        )
+    hlsl = crosstl.translate(
+        str(shader_path),
+        backend="directx",
+        format_output=False,
+        source_backend="metal",
+    )
 
-    assert excinfo.value.function_name == "local_reference_alias"
-    assert excinfo.value.parameter_name == "alias"
-    assert excinfo.value.reason == "local-reference-declaration-unsupported"
+    assert "value += 1.0;" in hlsl and "output[0] = value;" in hlsl
+    assert not re.search(r"\balias\b", hlsl)
 
 
 @pytest.mark.parametrize(
@@ -13279,13 +13277,13 @@ def test_hlsl_metal_private_reference_local_alias_fails_closed(tmp_path):
             "",
             "thread auto& alias = value;",
             "alias += 1.0f;",
-            "local-reference-declaration-unsupported",
+            None,
         ),
         (
             "",
             "thread decltype((value)) alias = value;",
             "alias += 1.0f;",
-            "local-reference-declaration-unsupported",
+            None,
         ),
         (
             "typedef thread float* FloatAlias;",
@@ -13303,13 +13301,13 @@ def test_hlsl_metal_private_reference_local_alias_fails_closed(tmp_path):
             "typedef thread float& FloatAlias;",
             "FloatAlias alias = value;",
             "alias += 1.0f;",
-            "local-reference-declaration-unsupported",
+            None,
         ),
         (
             "using FloatAlias = thread float&;",
             "FloatAlias alias = value;",
             "alias += 1.0f;",
-            "local-reference-declaration-unsupported",
+            None,
         ),
     ],
     ids=(
@@ -13321,7 +13319,7 @@ def test_hlsl_metal_private_reference_local_alias_fails_closed(tmp_path):
         "using-thread-reference",
     ),
 )
-def test_hlsl_metal_inferred_or_aliased_private_local_fails_closed(
+def test_hlsl_metal_inferred_or_aliased_private_locals(
     tmp_path,
     alias_definition,
     alias_declaration,
@@ -13365,6 +13363,18 @@ def test_hlsl_metal_inferred_or_aliased_private_local_fails_closed(
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert air_path.stat().st_size > 0
+
+    if expected_reason is None:
+        # A reference is another name of its variable.
+        hlsl = crosstl.translate(
+            str(shader_path),
+            backend="directx",
+            format_output=False,
+            source_backend="metal",
+        )
+        assert "value += 1.0;" in hlsl
+        assert not re.search(r"\balias\b", hlsl)
+        return
 
     with pytest.raises(DirectXPrivatePointerParameterError) as excinfo:
         crosstl.translate(

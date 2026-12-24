@@ -379,6 +379,10 @@ class RustValueMixin:
         logical_ops = {"&&", "||"}
         if operator in comparison_ops or operator in logical_ops:
             return "bool"
+        if operator in {"<<", ">>"}:
+            # A shift has the type of its left operand, whatever counts its bits (GLSL 4.60 section 5.9).
+            left = self.normalize_scalar_type(left_type)
+            return left and promoted_operand_type(left, operator)
 
         return self.promoted_binary_operand_type(left_type, right_type, operator)
 
@@ -400,7 +404,9 @@ class RustValueMixin:
 
     def binary_composite_operand_type(self, left_type, right_type, operator=None):
         arithmetic_ops = {"+", "-", "*", "/", "%"}
-        bitwise_ops = {"&", "|", "^", "<<", ">>"}
+        bitwise_ops = {"&", "|", "^"}
+        if operator in {"<<", ">>"}:
+            return left_type if self.vector_type_info(left_type) is not None else None
 
         vector_type = self.promoted_vector_type(left_type, right_type)
         if vector_type is not None:

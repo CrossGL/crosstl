@@ -1,0 +1,47 @@
+"""Types and the variables that hold them: matrix orders, sizes, aliases, bit-fields and storage variables.
+
+Type aliases are resolved here, so the passes after :func:`~..type_aliases.resolve_type_aliases` never read one.
+"""
+
+from __future__ import annotations
+
+from ..bit_fields import lower_bit_fields
+from ..intersection_results import lower_intersection_results
+from ..memory_dereferences import index_memory_dereferences
+from ..returned_pointers import inline_pointer_functions
+from ..row_major_constant_members import store_row_major_constant_members_transposed
+from ..row_major_members import store_row_major_members_transposed
+from ..row_major_struct_members import (
+    orient_row_major_buffer_struct_members,
+    orient_row_major_struct_members,
+)
+from ..sizeof_values import fold_sizeof_values
+from ..static_assertions import resolve_static_assertions
+from ..storage_variables import lower_storage_variables
+from ..texel_offsets import legalize_texel_offsets
+from ..type_aliases import resolve_type_aliases
+from ..uniform_variables import lower_uniform_variables
+from ..workgroup_uniform_load import lower_workgroup_uniform_loads
+from ..written_globals import declare_written_globals
+
+__all__ = ["run"]
+
+
+def run(program, report, entry_point=None) -> None:
+    """Run this group's passes on ``program``, in order."""
+    lower_workgroup_uniform_loads(program, report.target)
+    orient_row_major_buffer_struct_members(program, report.target)
+    store_row_major_members_transposed(program, report.target, report.source)
+    store_row_major_constant_members_transposed(program, report.target)
+    legalize_texel_offsets(program, report.target)
+    fold_sizeof_values(program, report.target)
+    resolve_type_aliases(program, report.target)
+    inline_pointer_functions(program, report.target)
+    index_memory_dereferences(program, report.target)
+    lower_bit_fields(program, report.target)
+    lower_intersection_results(program, report.target)
+    lower_storage_variables(program, report.target)
+    lower_uniform_variables(program, report.target)
+    declare_written_globals(program, report.target)
+    orient_row_major_struct_members(program, report.target)
+    resolve_static_assertions(program, report.target)

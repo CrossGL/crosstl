@@ -1,0 +1,63 @@
+"""Names and declarations: every name a program uses is declared, once, where every target can read it.
+
+The passes here run first. Later ones may assume that a structure is declared at module scope, that a method is a
+free function, and that each type, function and identifier a body names exists.
+"""
+
+from __future__ import annotations
+
+from ..block_matrix_orders import distribute_block_matrix_orders
+from ..block_parameters import specialize_block_parameters
+from ..declared_functions import refuse_undeclared_functions
+from ..declared_identifiers import record_undeclared_identifiers
+from ..declared_types import refuse_undeclared_types, shared_dead_functions
+from ..external_functions import resolve_external_functions
+from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..inferred_locals import type_inferred_locals
+from ..leading_type_arguments import name_leading_type_arguments
+from ..local_structs import hoist_local_structs
+from ..resource_shadows import rename_resource_shadows
+from ..stage_bound_functions import bind_stage_functions
+from ..stage_constant_blocks import hoist_stage_constant_blocks
+from ..struct_declarations import refuse_conflicting_structs
+from ..struct_methods import lower_struct_methods
+from ..subgroup_matrices import lower_subgroup_matrices
+from ..template_assertions import resolve_template_assertions
+from ..tuple_fields import refuse_tuple_fields
+from ..untyped_declarations import type_untyped_declarations
+from ..void_casts import lower_void_casts
+from ..void_values import refuse_void_values
+from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
+from ..workgroup_collectives import lower_workgroup_collectives
+
+__all__ = ["run"]
+
+
+def run(program, report, entry_point=None) -> None:
+    """Run this group's passes on ``program``, in order."""
+    hoist_local_structs(program, report.target)
+    refuse_conflicting_structs(program, report.target)
+    fill_generic_struct_defaults(program, report.target)
+    lower_workgroup_collectives(program, report.target)
+    bind_stage_functions(program)
+    lower_struct_methods(program, report.target)
+    lower_subgroup_matrices(program, report.target)
+    specialize_block_parameters(program, report.target)
+    rename_resource_shadows(program, report.target)
+    hoist_stage_constant_blocks(program, report.target)
+    distribute_block_matrix_orders(program, report.target)
+    resolve_template_assertions(program, report.target)
+    refuse_work_graph_nodes(program, report.target)
+    check_work_graph_nodes(program, report.target)
+    name_leading_type_arguments(program)
+    # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
+    with shared_dead_functions():
+        refuse_undeclared_types(program, report.target, entry_point)
+        record_undeclared_identifiers(program, report.target, entry_point)
+        refuse_undeclared_functions(program, report.target, entry_point)
+        resolve_external_functions(program, report.target, entry_point)
+    type_untyped_declarations(program, report.target)
+    type_inferred_locals(program, report.target)
+    lower_void_casts(program, report.target)
+    refuse_void_values(program, report.target)
+    refuse_tuple_fields(program, report.target)

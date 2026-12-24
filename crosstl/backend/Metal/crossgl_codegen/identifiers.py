@@ -3,6 +3,7 @@
 import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
 from ..MetalAst import (
     EnumNode,
     FunctionCallNode,
@@ -148,6 +149,9 @@ class MetalIdentifierMixin:
         ):
             # E::A of a declared enum is CrossGL's own spelling.
             return f"{scoped[0]}::{self.sanitize_identifier(scoped[1])}"
+        runtime_enumerator = str(name).removeprefix("metal::")
+        if runtime_enumerator in METAL_RUNTIME_ENUMERATORS:
+            return runtime_enumerator
         narrow_constant = narrow_float_constant(name)
         if narrow_constant is not None and not self.unscoped_enumerator_is_shadowed(
             name
@@ -490,7 +494,9 @@ class MetalIdentifierMixin:
             }
             if "static" in qualifiers:
                 continue
-            member_layout = self.metal_struct_member_layout(member, resolving)
+            member_layout = self.metal_struct_member_layout(
+                member, resolving, struct_name
+            )
             if member_layout is None:
                 return None
             member_size, member_alignment = member_layout
@@ -509,7 +515,15 @@ class MetalIdentifierMixin:
             return None
         return aggregate_size, aggregate_alignment
 
-    def metal_struct_member_layout(self, member, resolving):
+    def metal_nested_member_type(self, owner, member_type):
+        """``member_type`` as :attr:`struct_declarations` names it from a member of the structure ``owner``.
+
+        A structure declared inside ``owner`` is recorded as ``owner::name``, and the members name it unqualified.
+        """
+        nested = f"{owner}::{str(member_type).strip()}"
+        return nested if owner and nested in self.struct_declarations else member_type
+
+    def metal_struct_member_layout(self, member, resolving, owner=None):
         if (
             getattr(member, "alignas", None)
             or getattr(member, "bitfield_width", None) is not None
@@ -526,7 +540,9 @@ class MetalIdentifierMixin:
         ):
             return None
 
-        layout = self.metal_concrete_type_layout(member_type, resolving)
+        layout = self.metal_concrete_type_layout(
+            self.metal_nested_member_type(owner, member_type), resolving
+        )
         if layout is None:
             return None
         member_size, member_alignment = layout
@@ -563,6 +579,7 @@ class MetalIdentifierMixin:
             member_layouts[id(member)] = self.metal_struct_member_layout(
                 member,
                 {union_name} if union_name else set(),
+                union_name,
             ) or (0, 0)
         return {
             "size": aggregate_size,

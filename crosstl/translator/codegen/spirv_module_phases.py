@@ -391,7 +391,7 @@ class SpirvModulePhaseMixin:
                     break
 
         for func in self.order_functions_by_dependencies(helper_functions):
-            if self.function_has_storage_buffer_parameters(func):
+            if self.function_is_only_inlined(func):
                 continue
             self.process_function_node(func)
         return top_level_entries
@@ -444,7 +444,7 @@ class SpirvModulePhaseMixin:
                                 )
                             processed_local_functions.add(id(func))
                             continue
-                        if self.function_has_storage_buffer_parameters(func):
+                        if self.function_is_only_inlined(func):
                             processed_local_functions.add(id(func))
                             continue
                         self.process_function_node(func, stage=stage)

@@ -15,11 +15,13 @@ program's functions) is refused; a resource nothing refers to has no value to lo
 
 from __future__ import annotations
 
-from ..ast import FunctionCallNode, IdentifierNode, ParameterNode
+from ..ast import FunctionCallNode, FunctionNode, IdentifierNode, ParameterNode
+from ..semantics.helpers import is_helper
 from .ast_walk import walk_ast_values
 
 __all__ = [
     "PROMOTABLE_RESOURCE_KINDS",
+    "free_identifier_names",
     "referenced_identifier_names",
     "refuse_module_stage_interface",
     "refuse_unbound_rust_resource",
@@ -76,10 +78,42 @@ def _parameter_names(function):
 
 
 def _used_names(function):
-    """The names ``function`` refers to that are not its parameters, counting a shadowed name as used."""
+    """The names ``function`` refers to that are not its parameters, counting a name a local shadows as used.
+
+    A helper function a semantic pass added reads no resource, whatever its locals are called.
+    """
+    if is_helper(function):
+        return frozenset()
     return referenced_identifier_names(
         getattr(function, "body", None)
     ) - _parameter_names(function)
+
+
+def free_identifier_names(ast):
+    """The names ``ast`` spells outside the functions that have a parameter of that name."""
+    functions = [
+        value for value in walk_ast_values(ast) if isinstance(value, FunctionNode)
+    ]
+    hidden = set()
+    free = set()
+    for function in functions:
+        names = referenced_identifier_names(getattr(function, "body", None))
+        used = _used_names(function)
+        free |= used
+        hidden |= names - used
+    if not hidden - free:
+        return referenced_identifier_names(ast)
+    inside = {
+        id(value)
+        for function in functions
+        for value in walk_ast_values(getattr(function, "body", None))
+    }
+    outside = {
+        value.name
+        for value in walk_ast_values(ast)
+        if isinstance(value, IdentifierNode) and id(value) not in inside
+    }
+    return frozenset(free | outside)
 
 
 def resource_parameters(entries, helpers, resources, owners):
@@ -171,7 +205,7 @@ def refuse_unbound_rust_resource(generator, node, type_name):
     resource_kind = generator.rust_resource_kind(type_name, node=node)
     if not name or resource_kind is None:
         return ""
-    if name not in generator.rust_referenced_names:
+    if name not in generator.rust_free_names:
         return ""
     return generator.refuse_lowering(_reason(generator, node, type_name, resource_kind))
 
@@ -193,7 +227,7 @@ def refuse_module_stage_interface(generator, node):
         for attribute in getattr(node, "attributes", None) or []
     }
     directions = [d for d in _STAGE_INTERFACE_ATTRIBUTES if d in attributes]
-    if not name or not directions or name not in generator.rust_referenced_names:
+    if not name or not directions or name not in generator.rust_free_names:
         return ""
     return generator.refuse_lowering(
         f"stage interface: module-scope {directions[0]} '{name}' is not passed to an entry point; "

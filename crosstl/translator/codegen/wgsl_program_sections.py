@@ -90,6 +90,7 @@ class WGSLProgramSectionMixin:
         self._parameter_plan_stack = []
         self._value_type_scopes = []
         self._local_mutability_scopes = []
+        self._local_constant_scopes = []
         self._resource_alias_scopes = []
         self._function_return_types = {}
         self._function_return_types_by_signature = {}
@@ -107,6 +108,8 @@ class WGSLProgramSectionMixin:
         self._generic_struct_definitions = {}
         self._generic_struct_specializations = {}
         self._generic_struct_specialized_names = {}
+        self._program_generic_parameter_names = set()
+        self._requested_generic_structs = []
         self._cbuffer_member_types = {}
         self._struct_resource_paths = {}
         self._glsl_buffer_block_struct_names = set()
@@ -143,7 +146,6 @@ class WGSLProgramSectionMixin:
         self._separate_texture_names = set()
         self._omitted_companion_samplers = set()
         self._explicit_binding_owners = {}
-        self._explicit_binding_register_classes = {}
         self._hlsl_register_binding_allocations = {}
         self._hlsl_register_source_owners = {}
         self._stage_output_lowerings = {}
@@ -493,6 +495,10 @@ class WGSLProgramSectionMixin:
             emitted_sections.insert(
                 helper_section_index + (1 if helper_functions else 0),
                 "\n\n".join(specialized_functions),
+            )
+        if self._requested_generic_structs:
+            emitted_sections.insert(
+                helper_section_index, "\n\n".join(self._requested_generic_structs)
             )
         if stage_functions:
             emitted_sections.append("\n\n".join(stage_functions))

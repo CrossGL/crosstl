@@ -14,6 +14,7 @@ from ..ast import (
 )
 from ..refusals import CudaRefusal
 from ..semantics.declared_types import declared_type_names
+from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -242,6 +243,7 @@ class CudaCodeGen(
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
@@ -370,6 +372,8 @@ class CudaCodeGen(
         ast_node = rename_reserved_program_names(ast_node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
+        # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
+        type_double_literals(ast_node)
         # CUDA has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
         ast_node = materialize_structured_buffer_counters(
             ast_node, _refuse_buffer_counter
@@ -419,6 +423,7 @@ class CudaCodeGen(
         )
         self.reject_unsupported_generic_functions(ast_node)
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
         self.folded_constants = {}
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).
@@ -1496,7 +1501,7 @@ class CudaCodeGen(
             if func_name in self.CUDA_SHADER_CLOCK_RESULT_TYPES:
                 return self.CUDA_SHADER_CLOCK_RESULT_TYPES[func_name]
             if (
-                func_name in {"inverseSqrt", "rsqrt"}
+                func_name in {"inverseSqrt", "rsqrt", "modf", "frexp", "ldexp"}
                 and raw_args
                 and not self.is_user_defined_function(func_name)
             ):

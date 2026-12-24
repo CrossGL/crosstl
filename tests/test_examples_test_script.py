@@ -74,13 +74,6 @@ def test_generic_pattern_matching_cli_reports_documented_generic_gaps():
         "cuda": "CUDA target does not support shader stage(s): fragment, vertex",
         "hip": "HIP target does not support shader stage(s): fragment, vertex",
         "mojo": "generic payload enum specializations must be concrete",
-        "slang": "Slang codegen cannot emit unresolved generic parameter 'T'",
-        # SPIR-V specializes the generic helper; the trait method `T::zero()` has no
-        # implementation, so its call is refused instead of lowered to a default value.
-        "vulkan": (
-            "Cannot lower call to 'T::zero' to SPIR-V: it is neither a declared "
-            "function nor a built-in with a SPIR-V lowering"
-        ),
     }
 
     for backend, diagnostic in expected_diagnostics.items():

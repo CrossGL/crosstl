@@ -124,7 +124,7 @@ def test_native_hip_atomic_barrier_smoke_parses_and_compiles_if_available(tmp_pa
     assert "var lane: i32 = gl_LocalInvocationID.x;" in crossgl
     assert "scratch[lane] = lane;" in crossgl
     assert "workgroupBarrier();" in crossgl
-    assert "var old: i32 = atomicAdd(counter, 1);" in crossgl
+    assert "var old: i32 = atomicAdd(counter[0], 1);" in crossgl
     assert "memoryBarrier();" in crossgl
     assert "out[lane] = (old + scratch[lane]);" in crossgl
 

@@ -1,0 +1,1 @@
+Metal input: `__attribute__((packed))` and `#pragma pack` were dropped, so buffers of such structures were read at the wrong offsets. Their vectors now become packed vectors, and a packed layout CrossGL cannot declare is refused. Attributes that only guide the compiler, such as `__attribute__((always_inline))` and `[[nodiscard]]`, no longer stop a translation.

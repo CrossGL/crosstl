@@ -1,0 +1,106 @@
+"""Locals and parameters that share a name with a global texture, sampler, image or buffer.
+
+Every source language lets an inner declaration hide a global one: a ``float t`` next to ``Texture2D t``. Several
+generators look resources up by name, so the GLSL and Metal ones refused such a program, and the SPIR-V and Slang ones
+sampled the wrong ``t`` after the block that hid it. :func:`rename_resource_shadows` gives each such local or
+parameter, with its uses in its scope, a name of its own. An entry point's parameters keep their names, which are
+part of the stage's interface, and so do pointer parameters, which stand for the buffer they are called with.
+
+The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
+WGSL output lets a local hide a resource as its source does.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .. import ast as A
+from .declaration_scopes import ScopedRenamer, declared_names, read_names
+from .hub_types import element_type_node, iter_functions
+from .scoped_walk import program_stages
+
+__all__ = ["rename_resource_shadows"]
+
+_RESOURCE = re.compile(
+    r"[iu]?(image|sampler|texture|subpassInput)\w*|comparison_sampler"
+    r"|(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?(Buffer|Texture)\w*"
+    r"|Sampler\w*|accelerationStructure\w*|RaytracingAccelerationStructure"
+)
+
+_KEEPING_TARGETS = frozenset({"", "cgl", "crossgl", "wgsl"})
+_BUFFER = re.compile(
+    r"(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?Buffer\w*"
+)
+
+
+def _is_resource(type_node, buffers=True):
+    while type_node is not None and not isinstance(type_node, str):
+        name = getattr(type_node, "name", None)
+        if isinstance(name, str):
+            name = name.split("<")[0]
+            return _RESOURCE.fullmatch(name) is not None and (
+                buffers or not _BUFFER.fullmatch(name)
+            )
+        type_node = element_type_node(type_node)
+    return False
+
+
+def _is_pointer(type_node):
+    """Whether a parameter is a pointer or a reference; the OpenCL reader names pointers ``ptr<T>``."""
+    return isinstance(type_node, (A.PointerType, A.ReferenceType)) or (
+        getattr(type_node, "name", None) == "ptr"
+    )
+
+
+def _resource_names(program, buffers):
+    variables = list(getattr(program, "global_variables", None) or [])
+    for stage in program_stages(program):
+        variables += getattr(stage, "local_variables", None) or []
+    return {
+        variable.name
+        for variable in variables
+        if isinstance(getattr(variable, "name", None), str)
+        and _is_resource(getattr(variable, "var_type", None), buffers)
+    }
+
+
+def rename_resource_shadows(program, target) -> None:
+    """Rename the locals and parameters of ``program`` that hide one of its global resources."""
+    target = str(target or "").lower()
+    if target in _KEEPING_TARGETS or not isinstance(program, A.ShaderNode):
+        return
+    names = _resource_names(program, buffers=target != "metal")
+    if not names:
+        return
+    entries = {
+        id(getattr(stage, "entry_point", None)) for stage in program_stages(program)
+    }
+
+    def hides(node):
+        return node.name in names and not _is_resource(node.var_type)
+
+    renamer = None
+    for function in iter_functions(program):
+        body = getattr(function, "body", None)
+        if not isinstance(body, A.BlockNode):
+            continue
+        parameters = [
+            parameter
+            for parameter in function.parameters or []
+            if id(function) not in entries
+            and parameter.name in names
+            and not _is_pointer(parameter.param_type)
+            and not _is_resource(parameter.param_type)
+        ]
+        if not parameters and not any(
+            isinstance(node, A.VariableNode) and hides(node) for node in body.walk()
+        ):
+            continue
+        if renamer is None:
+            taken = read_names(program) | declared_names(program)
+            taken |= {str(known.name) for known in iter_functions(program)}
+            renamer = ScopedRenamer(taken, hides)
+        renames = {}
+        for parameter in parameters:
+            renames[parameter.name] = parameter.name = renamer.fresh(parameter.name)
+        renamer.statements(body.statements or [], renames)

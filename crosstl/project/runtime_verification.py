@@ -1841,7 +1841,7 @@ class NativeRuntimeParityAdapter(RuntimeParityAdapter):
                     allocation_value.encoding if allocation_value is not None else None
                 ),
             )
-            if self.target in {"metal", "directx", "opengl", "vulkan"}:
+            if self.target in {"metal", "directx", "opengl", "vulkan", "wgsl"}:
                 bindings[key] = _snapshot_native_buffer_binding(
                     bindings[key], target=self.target
                 )
@@ -2197,12 +2197,29 @@ class MetalRuntimeParityAdapter(NativeRuntimeParityAdapter):
         )
 
 
+class WebGPURuntimeParityAdapter(NativeRuntimeParityAdapter):
+    """Native WebGPU parity adapter for generated WGSL compute artifacts.
+
+    The WebGPU device validates the shader when it creates the pipeline, so no other tool is needed.
+    """
+
+    name = "webgpu-native-runtime"
+    target = "wgsl"
+    targets = ("wgsl",)
+
+
 def native_runtime_parity_adapter(
     target: str,
     runtime: Any | None = None,
+    *,
+    timeout_seconds: float | None = None,
     **kwargs: Any,
 ) -> NativeRuntimeParityAdapter:
-    """Create a native runtime parity adapter for a supported target."""
+    """Create a native runtime parity adapter for a supported target.
+
+    ``timeout_seconds`` (120 by default) is the deadline of each operation of the default runtime, which runs Direct3D,
+    OpenGL, Vulkan and WebGPU artifacts in a process of their own (:mod:`.isolated_runtime`).
+    """
 
     normalized = _normalize_target(target)
     adapter_classes = {
@@ -2210,20 +2227,29 @@ def native_runtime_parity_adapter(
         "directx": DirectXRuntimeParityAdapter,
         "opengl": OpenGLRuntimeParityAdapter,
         "vulkan": VulkanRuntimeParityAdapter,
+        "wgsl": WebGPURuntimeParityAdapter,
     }
     adapter_class = adapter_classes.get(normalized)
     if adapter_class is None:
         raise RuntimeVerificationError(
             f"Native runtime parity adapter is not available for {target}."
         )
-    if runtime is None and normalized in {"directx", "opengl"}:
-        from .native_runtime_drivers import DirectXComputeRuntime, OpenGLComputeRuntime
+    if normalized == "metal":
+        if timeout_seconds is not None:
+            kwargs["timeout_seconds"] = timeout_seconds
+    elif runtime is None:
+        from .isolated_runtime import isolated_default_runtime
 
-        runtime = (
-            DirectXComputeRuntime()
-            if normalized == "directx"
-            else OpenGLComputeRuntime()
+        runtime = isolated_default_runtime(normalized, timeout_seconds)
+    elif timeout_seconds is not None:
+        raise ValueError(
+            "timeout_seconds is the deadline of the default runtime; wrap a runtime of your own in "
+            "IsolatedComputeRuntime."
         )
+    if runtime is None and normalized == "wgsl":
+        from .webgpu_runtime import WebGPUComputeRuntime
+
+        runtime = WebGPUComputeRuntime()
     return adapter_class(runtime=runtime, **kwargs)
 
 
@@ -2244,7 +2270,7 @@ def native_runtime_parity_adapters(
             runtime=runtime_by_target.get(target),
             **kwargs,
         )
-        for target in ("directx", "opengl", "vulkan", "metal")
+        for target in ("directx", "opengl", "vulkan", "metal", "wgsl")
     }
 
 
@@ -5259,36 +5285,13 @@ def _verify_runtime_fixture(
         execution_plan=execution_plan,
     )
     executor_name = getattr(executor, "name", executor.__class__.__name__)
-    availability = _executor_availability(executor, request)
-    if not availability.available:
-        return _fixture_result(
-            fixture,
-            status=UNAVAILABLE,
-            failure_phase="runtime",
-            artifact=artifact,
-            adapter_contract=adapter_contract,
-            runtime_execution=execution_plan,
-            executor={
-                "key": executor_key,
-                "name": executor_name,
-                "status": UNAVAILABLE,
-                "message": availability.reason,
-                "details": dict(availability.details),
-            },
-            diagnostics=setup_diagnostics
-            + [
-                _diagnostic(
-                    "note",
-                    "project.runtime-verification.executor-unavailable",
-                    availability.reason
-                    or f"Runtime executor is unavailable for {target}.",
-                    target=target,
-                )
-            ],
-        )
-
     try:
-        execution = _normalize_executor_result(executor.run(request))
+        availability = _executor_availability(executor, request)
+        execution = (
+            _normalize_executor_result(executor.run(request))
+            if availability.available
+            else None
+        )
     except RuntimeExecutorUnavailable as exc:
         return _fixture_result(
             fixture,
@@ -5390,6 +5393,33 @@ def _verify_runtime_fixture(
                     "error",
                     "project.runtime-verification.executor-exception",
                     f"Runtime executor raised {exc.__class__.__name__}: {exc}",
+                    target=target,
+                )
+            ],
+        )
+
+    if execution is None:
+        return _fixture_result(
+            fixture,
+            status=UNAVAILABLE,
+            failure_phase="runtime",
+            artifact=artifact,
+            adapter_contract=adapter_contract,
+            runtime_execution=execution_plan,
+            executor={
+                "key": executor_key,
+                "name": executor_name,
+                "status": UNAVAILABLE,
+                "message": availability.reason,
+                "details": dict(availability.details),
+            },
+            diagnostics=setup_diagnostics
+            + [
+                _diagnostic(
+                    "note",
+                    "project.runtime-verification.executor-unavailable",
+                    availability.reason
+                    or f"Runtime executor is unavailable for {target}.",
                     target=target,
                 )
             ],
