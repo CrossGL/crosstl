@@ -305,6 +305,7 @@ from .workgroup_uniform_load import (
     WorkgroupUniformLoadError,
     lower_workgroup_uniform_loads,
 )
+from .written_globals import declare_written_globals
 from .written_stage_inputs import copy_written_stage_inputs
 
 __all__ = [
@@ -684,6 +685,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
     lower_uniform_variables(program, report.target)
+    declare_written_globals(program, report.target)
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
     _shape_initializers(program, report)
