@@ -13,7 +13,7 @@ matrix order on a matrix only:
   no matrix.
 
 Buffer blocks, which HLSL and Slang read through byte-address buffers, read every nested matrix column-major on all
-four targets.
+four targets, and WGSL, CUDA, HIP, Rust and Mojo, which have no matrix order either, did so in both kinds of block.
 
 All of them already lay out a structure member declared ``@row_major``: HLSL and Slang ``row_major`` in constant
 blocks, a transposed declaration read through ``transpose`` in buffer blocks (:mod:`.row_major_members`), MSL a
@@ -53,6 +53,11 @@ TARGETS = frozenset(
         "vulkan",
         "spirv",
     }
+)
+# Targets without a matrix order of their own: every row-major member is stored transposed, constant blocks included,
+# so both kinds of block get their copies before :mod:`.row_major_members` runs.
+_TRANSPOSING_TARGETS = frozenset(
+    {"wgsl", "webgpu", "cuda", "hip", "opencl", "rust", "mojo"}
 )
 _ORIENTATIONS = ("row_major", "column_major")
 
@@ -284,9 +289,15 @@ def orient_row_major_buffer_struct_members(program, target) -> int:
     """The same for GLSL buffer blocks, before :mod:`.row_major_members` stores the copies' matrices transposed.
 
     HLSL, Slang and Metal read a buffer block's bytes through their own lowerings and SPIR-V transposes a row-major
-    struct member, so a copy's ``@ row_major`` matrices reach each of them through that pass.
+    struct member, so a copy's ``@ row_major`` matrices reach each of them through that pass. It stores the matrices
+    of constant blocks transposed for ``_TRANSPOSING_TARGETS`` too, so those blocks' copies are made here as well.
     """
     target = str(target or "").lower()
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return 0
+    if target in _TRANSPOSING_TARGETS:
+        orientation = _Orientation(program, target)
+        return orientation.run(buffers=True) + orientation.run()
+    if target not in TARGETS:
         return 0
     return _Orientation(program, target).run(buffers=True)

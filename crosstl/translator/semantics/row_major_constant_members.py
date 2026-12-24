@@ -1,14 +1,15 @@
-"""Row-major members of constant blocks that Metal declares in its own layout.
+"""Row-major members of constant blocks on targets that declare them in their own layout.
 
 A ``@ row_major`` member of a constant block (``cbuffer`` or ``uniform`` block) stores its matrix row by row. A block
 marked ``@ buffer_layout(std140)``, ``std430``, ``scalar`` or ``hlsl_cbuffer`` gets Metal storage that reproduces that
 layout, and the Metal generator reads its row-major matrices through ``transpose``. A block without a layout marker
 keeps the target's own layout (ADR 0005), and the Metal generator declared its row-major members as column-major
 ``floatCxR`` matrices: every read used the matrix's transpose, and a non-square matrix took the size of the wrong
-shape, which moved the members after it.
+shape, which moved the members after it. CUDA, HIP and Mojo output declares every member of a block as a value of its
+own, in the target's column-major matrix type whatever the block's marker, and read row-major members the same way.
 
 MSL has no row-major matrices. A row-major ``matCxR`` is laid out as ``R`` row vectors of ``C`` components, which is
-the layout of its column-major transpose ``matRxC``, so for Metal :func:`store_row_major_constant_members_transposed`
+the layout of its column-major transpose ``matRxC``, so for these targets :func:`store_row_major_constant_members_transposed`
 declares such a member of an unmarked block as its transpose and rewrites every read with the rules of
 :mod:`.row_major_members`: ``m`` becomes ``transpose(m)``, a column ``m[i]`` ``transpose(m)[i]``, and an element
 ``m[i][j]`` ``m[j][i]`` when neither index has side effects. An array of matrices used without selecting one matrix
@@ -32,7 +33,9 @@ from .scoped_walk import ScopedWalker
 
 __all__ = ["TARGETS", "store_row_major_constant_members_transposed"]
 
-TARGETS = frozenset({"metal"})
+# Targets that declare the members of every block, marked or not, as plain values.
+_PLAIN_VALUE_TARGETS = frozenset({"cuda", "hip", "mojo"})
+TARGETS = _PLAIN_VALUE_TARGETS | {"metal"}
 
 _LAYOUT_ATTRIBUTES = frozenset({"row_major", "column_major"})
 
@@ -49,18 +52,20 @@ def _set_member_type(member, member_type):
         member.var_type = member_type
 
 
-def _unmarked_blocks(program):
+def _plain_blocks(program, target):
+    """The constant blocks whose members ``target`` declares in its own layout."""
     return [
         cbuffer
         for cbuffer in getattr(program, "cbuffers", None) or []
-        if declared_buffer_layout(getattr(cbuffer, "attributes", None)) is None
+        if target in _PLAIN_VALUE_TARGETS
+        or declared_buffer_layout(getattr(cbuffer, "attributes", None)) is None
     ]
 
 
-def _collect_members(program):
-    """Declare each row-major matrix member of an unmarked block transposed; returns ``{name: (type, _Member)}``."""
+def _collect_members(program, target):
+    """Declare each row-major matrix member of a plain block transposed; returns ``{name: (type, _Member)}``."""
     found = {}
-    for cbuffer in _unmarked_blocks(program):
+    for cbuffer in _plain_blocks(program, target):
         for member in getattr(cbuffer, "members", None) or []:
             if not member_is_row_major(member):
                 continue
@@ -95,11 +100,11 @@ class _Sites(ScopedWalker):
 
 
 def store_row_major_constant_members_transposed(program, target) -> int:
-    """Store the row-major members of unmarked constant blocks transposed for ``target``; returns how many changed."""
+    """Store the row-major members of plain constant blocks transposed for ``target``; returns how many changed."""
     target = str(target or "").lower()
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
-    members = _collect_members(program)
+    members = _collect_members(program, target)
     if not members:
         return 0
     walker = _Sites(program, members)
