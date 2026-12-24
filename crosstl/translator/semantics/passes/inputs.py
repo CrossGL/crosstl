@@ -1,0 +1,32 @@
+"""Built-in values and constructs a program may not use as written, before their bodies are rewritten."""
+
+from __future__ import annotations
+
+from ..builtin_names import resolve_builtin_names
+from ..builtin_stage_functions import refuse_misplaced_builtin_functions
+from ..builtin_stage_identifiers import refuse_misplaced_builtin_identifiers
+from ..builtin_stages import refuse_misplaced_builtins
+from ..device_variables import refuse_device_variables
+from ..hit_objects import refuse_hit_objects
+from ..matrix_spellings import refuse_ambiguous_matrix_spellings
+from ..metal_argument_buffers import legalize_metal_resource_types
+from ..relative_vertex_ids import lower_relative_vertex_ids
+from ..shader_execution_reordering import refuse_shader_execution_reordering
+from ..spirv_instance_ids import lower_spirv_instance_ids
+
+__all__ = ["run"]
+
+
+def run(program, report, entry_point=None) -> None:
+    """Run this group's passes on ``program``, in order."""
+    resolve_builtin_names(program, report.target)
+    refuse_misplaced_builtins(program, report.target)
+    refuse_misplaced_builtin_identifiers(program, report.target)
+    refuse_misplaced_builtin_functions(program, report.target)
+    lower_relative_vertex_ids(program, report.target)
+    lower_spirv_instance_ids(program, report.target)
+    refuse_ambiguous_matrix_spellings(program, report.target)
+    refuse_hit_objects(program, report.target)
+    refuse_shader_execution_reordering(program, report.target)
+    legalize_metal_resource_types(program, report.target)
+    refuse_device_variables(program, report.target)
