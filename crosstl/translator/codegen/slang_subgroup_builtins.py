@@ -14,6 +14,7 @@ counterparts do, so another entry point that reads them is refused.
 from __future__ import annotations
 
 __all__ = [
+    "COMPUTE_CLASS_STAGES",
     "SLANG_SUBGROUP_LANE_BUILTINS",
     "SLANG_SUBGROUP_WORKGROUP_BUILTINS",
     "slang_subgroup_builtin_candidates",
@@ -36,7 +37,7 @@ SLANG_SUBGROUP_WORKGROUP_BUILTINS = {
     "gl_SubgroupID": ("uint", "WaveGetWaveIndex()"),
 }
 
-_COMPUTE_CLASS_STAGES = frozenset({"compute", "mesh", "amplification"})
+COMPUTE_CLASS_STAGES = frozenset({"compute", "mesh", "amplification"})
 
 
 def slang_subgroup_builtin_candidates(shader_stage):
@@ -45,6 +46,6 @@ def slang_subgroup_builtin_candidates(shader_stage):
     ``shader_stage`` is ``None`` for a helper function: slangc checks the stage of each entry point that calls it.
     """
     candidates = dict(SLANG_SUBGROUP_LANE_BUILTINS)
-    if shader_stage is None or shader_stage in _COMPUTE_CLASS_STAGES:
+    if shader_stage is None or shader_stage in COMPUTE_CLASS_STAGES:
         candidates.update(SLANG_SUBGROUP_WORKGROUP_BUILTINS)
     return candidates
