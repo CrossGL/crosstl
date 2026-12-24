@@ -3983,10 +3983,99 @@ def test_opengl_workgroup_pointer_synthetic_offset_name_is_hygienic(tmp_path):
     )
 
 
-def test_opengl_unsized_stage_threadgroup_pointer_reports_structured_error():
+def test_opengl_host_sized_stage_threadgroup_pointer_uses_shared_array(tmp_path):
+    shader = """
+    shader HostSizedWorkgroupPointer {
+        void fill(threadgroup float* values, uint index) {
+            values[index] = 2.0;
+        }
+
+        compute {
+            layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+            void main(threadgroup float* scratch) {
+                uint index = gl_LocalInvocationID.x;
+                scratch[index] = 1.0;
+                threadgroup float* view = scratch;
+                fill(view, index);
+                scratch[0] = view[index];
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+
+    macro = "CROSSGL_THREADGROUP_MAIN_SCRATCH_EXTENT"
+    assert f"shared float main_scratch[{macro}];" in generated
+    assert f"source_macro={macro}" in generated
+    assert f"#ifndef {macro}" in generated
+    assert "main_scratch[index] = 1.0;" in generated
+    assert "_None" not in generated
+    assert re.search(r"\bscratch\[", generated) is None
+    assert "threadgroup float" not in generated
+    defined = re.sub(
+        r"(#version[^\n]*\n)",
+        rf"\1#define {macro} 64\n",
+        generated,
+        count=1,
+    )
+    assert_glsl_compute_validates_if_available(
+        defined, tmp_path, "host_sized_stage_threadgroup_pointer"
+    )
+
+
+@pytest.mark.parametrize(
+    "stage,stage_layout",
+    [
+        (
+            "mesh",
+            "layout(triangles, max_vertices = 64, max_primitives = 126) out;",
+        ),
+        ("task", ""),
+    ],
+)
+def test_opengl_host_sized_mesh_task_threadgroup_pointer_uses_shared_array(
+    stage, stage_layout
+):
+    shader = f"""
+    shader HostSizedWorkgroupPointer {{
+        void fill(threadgroup float* values, uint index) {{
+            values[index] = 2.0;
+        }}
+
+        {stage} {{
+            layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+            {stage_layout}
+
+            void main(threadgroup float* scratch) {{
+                uint index = gl_LocalInvocationID.x;
+                scratch[index] = 1.0;
+                threadgroup float* view = scratch;
+                fill(view, index);
+                scratch[0] = view[index];
+            }}
+        }}
+    }}
+    """
+
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+
+    macro = "CROSSGL_THREADGROUP_MAIN_SCRATCH_EXTENT"
+    assert "#extension GL_EXT_mesh_shader : require" in generated
+    assert f"shared float main_scratch[{macro}];" in generated
+    assert f"#ifndef {macro}" in generated
+    assert "main_scratch[index] = 1.0;" in generated
+    assert "shared in" not in generated
+    assert "float* scratch" not in generated
+    assert re.search(r"\bscratch\[", generated) is None
+    assert "threadgroup float" not in generated
+
+
+def test_opengl_unsized_stage_threadgroup_pointer_outside_compute_refuses():
     shader = """
     shader UnsizedWorkgroupPointer {
-        compute {
+        fragment {
             void main(threadgroup float* scratch) {
                 scratch[0] = 1.0;
             }
