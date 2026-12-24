@@ -50,11 +50,12 @@ def run(program, report, entry_point=None) -> None:
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
+    # The helpers these calls become have declared result types, which the conversions read.
+    lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
-    lower_hlsl_intrinsics(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
