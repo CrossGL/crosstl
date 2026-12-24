@@ -137,7 +137,10 @@ _SELECTED = "selected"
 
 def combined_texture_type(name):
     """The combined type (``sampler2D``) of the separate texture type ``name`` (``texture2D``); others as they are."""
-    return _SEPARATE_TO_COMBINED.get(name, name)
+    if name in _SEPARATE_TO_COMBINED:
+        return _SEPARATE_TO_COMBINED[name]
+    # Combined samplers, images and buffers have no separate form.
+    return name
 
 
 def _type_of(node):
