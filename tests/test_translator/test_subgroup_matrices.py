@@ -125,7 +125,7 @@ def test_metal_keeps_its_matrices(tmp_path):
 
 def test_a_lane_computes_only_the_elements_it_stores(tmp_path):
     code = _translate(tmp_path, KERNEL, "directx")
-    lanes, lane = "WaveActiveCountBits(true)", "WavePrefixCountBits(true)"
+    lanes, lane = "WaveActiveSum(1u)", "WavePrefixSum(1u)"
     assert code.count(lanes) == code.count(lane) >= 1
 
 

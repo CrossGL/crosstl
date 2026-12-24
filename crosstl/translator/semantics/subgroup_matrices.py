@@ -39,7 +39,15 @@ from .memory_places import literal_int
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import parameter_type, program_stages
 
-__all__ = ["SubgroupMatrixUnsupportedError", "lower_subgroup_matrices"]
+__all__ = [
+    "SubgroupMatrixUnsupportedError",
+    "keep_native_matrices",
+    "lower_subgroup_matrices",
+]
+
+# The target profiles whose generator declares the matrices themselves.
+_NATIVE_PROFILES = frozenset({"vulkan-khr-cooperative-matrix"})
+_NATIVE = "native_subgroup_matrices"
 
 _PREFIX = "cgl_matrix_"
 _ELEMENTWISE = {
@@ -289,7 +297,7 @@ class _Function:
             operation.block.statements[:] = self.loops(operation, shared)
         if shares:
             self.function.body.statements[:0] = _statements(
-                "uint $lanes = WaveActiveCountBits(true); uint $lane = WavePrefixCountBits(true);"
+                "uint $lanes = WaveActiveSum(1u); uint $lane = WavePrefixSum(1u);"
             )
 
     # Taking the operations out of the statements
@@ -752,9 +760,15 @@ def _store_mixed_products(program):
         statements[:] = written
 
 
+def keep_native_matrices(program, backend) -> None:
+    """Leave the matrices of ``program`` to the generator where the requested ``backend`` profile has them."""
+    if str(backend).strip().lower().replace("_", "-") in _NATIVE_PROFILES:
+        program.annotations[_NATIVE] = True
+
+
 def lower_subgroup_matrices(program, target) -> None:
     """Write the subgroup matrices of ``program`` as structures that hold every element."""
     if target == "metal":
         _store_mixed_products(program)
-    elif _applies(program):
+    elif not program.annotations.get(_NATIVE) and _applies(program):
         _Matrices(program, target).run()
