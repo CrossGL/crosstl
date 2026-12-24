@@ -60,6 +60,23 @@ class HipFunctionCallMixin:
             return func_expr, func_expr, func_expr
         return func_expr, None, self.visit(func_expr)
 
+    def hip_user_function_call(self, callee, func_name, raw_args, args):
+        """A call of a function of the program, with temporaries for output arguments references cannot bind to."""
+
+        def call(passed, texts):
+            texts = self.hip_user_function_call_arguments(func_name, passed, texts)
+            return f"{callee}({', '.join(texts)})"
+
+        copied = copied_output_call(
+            self,
+            func_name,
+            raw_args,
+            lambda passed: call(passed, [self.visit(arg) for arg in passed]),
+            self.hip_output_parameter_type,
+            self.hip_output_argument_type,
+        )
+        return call(raw_args, args) if copied is None else copied
+
     def visit_FunctionCallNode(self, node) -> str:
         func_expr, func_name, callee = self._hip_call_target(node)
         raw_args = getattr(node, "args", getattr(node, "arguments", []))
@@ -180,26 +197,7 @@ class HipFunctionCallMixin:
                 return shader_clock_call
 
         if is_user_function:
-            copied_call = copied_output_call(
-                self,
-                func_name,
-                raw_args,
-                lambda passed: (
-                    f"{callee}("
-                    + ", ".join(
-                        self.hip_user_function_call_arguments(
-                            func_name, passed, [self.visit(arg) for arg in passed]
-                        )
-                    )
-                    + ")"
-                ),
-                self.hip_output_parameter_type,
-                self.hip_output_argument_type,
-            )
-            if copied_call is not None:
-                return copied_call
-            args = self.hip_user_function_call_arguments(func_name, raw_args, args)
-            return f"{callee}({', '.join(args)})"
+            return self.hip_user_function_call(callee, func_name, raw_args, args)
 
         pointer_math_call = generate_pointer_math_call(
             self, HipLoweringRefused, func_name, raw_args, args

@@ -36,6 +36,23 @@ from .generic_function_utils import (
 class CudaFunctionCallMixin:
     """Function call members of ``CudaCodeGen``."""
 
+    def cuda_user_function_call(self, func_name, raw_args, args):
+        """A call of a function of the program, with temporaries for output arguments references cannot bind to."""
+
+        def call(passed, texts):
+            texts = self.cuda_user_function_call_arguments(func_name, passed, texts)
+            return f"{func_name}({', '.join(texts)})"
+
+        copied = copied_output_call(
+            self,
+            func_name,
+            raw_args,
+            lambda passed: call(passed, [self.visit(arg) for arg in passed]),
+            self.cuda_output_parameter_type,
+            self.cuda_output_argument_type,
+        )
+        return call(raw_args, args) if copied is None else copied
+
     def visit_FunctionCallNode(self, node):
         """Visit function call"""
         function_expr = getattr(node, "function", getattr(node, "name", None))
@@ -166,27 +183,8 @@ class CudaFunctionCallMixin:
                 return shader_clock_call
 
         if is_user_function:
-            copied_call = copied_output_call(
-                self,
-                func_name,
-                raw_args,
-                lambda passed: (
-                    f"{func_name}("
-                    + ", ".join(
-                        self.cuda_user_function_call_arguments(
-                            func_name, passed, [self.visit(arg) for arg in passed]
-                        )
-                    )
-                    + ")"
-                ),
-                self.cuda_output_parameter_type,
-                self.cuda_output_argument_type,
-            )
-            if copied_call is not None:
-                return copied_call
+            return self.cuda_user_function_call(func_name, raw_args, args)
         args = self.cuda_user_function_call_arguments(func_name, raw_args, args)
-        if is_user_function:
-            return f"{func_name}({', '.join(args)})"
 
         if func_name in self.synchronization_builtins and raw_args:
             raise CudaRefusal(
