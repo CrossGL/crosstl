@@ -21,6 +21,7 @@ declaration already uses, and a storage parameter that is not a runtime-sized ar
 from __future__ import annotations
 
 from .. import ast as A
+from ..codegen.hlsl_entry_arguments import rename_entry_arguments
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .compute_entry_values import (
     _binding_of,
@@ -30,9 +31,15 @@ from .compute_entry_values import (
 from .opaque_structs import _is_opaque
 from .uniform_variables import lower_uniform_variables
 
-__all__ = ["ComputeEntryResourceError", "TARGETS", "hoist_compute_entry_resources"]
+__all__ = [
+    "ComputeEntryResourceError",
+    "TARGETS",
+    "hoist_compute_entry_resources",
+    "separate_compute_entry_resources",
+]
 
 TARGETS = frozenset({"slang", "wgsl"})
+_NAMED_APART = frozenset({"rust"})
 
 
 class ComputeEntryResourceError(TranslationDiagnostic):
@@ -146,3 +153,13 @@ def hoist_compute_entry_resources(program, target) -> None:
         _hoist_entry(program, function, declared, global_names, taken, target)
     # The module's own ``var<uniform>`` declarations are already blocks; this declares the hoisted ones the same way.
     lower_uniform_variables(program, target)
+
+
+def separate_compute_entry_resources(program, target) -> None:
+    """Name the module globals of each compute entry's parameters apart, for targets with one global per resource.
+
+    This comes before a helper's pointer parameter becomes the buffer it points into (:mod:`.memory_pointers`): the
+    helper is written once per buffer, told apart by name, so ``src`` of two kernels has to be two names by then.
+    """
+    if target in _NAMED_APART and isinstance(program, A.ShaderNode):
+        rename_entry_arguments(program)
