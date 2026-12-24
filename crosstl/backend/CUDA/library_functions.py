@@ -1,0 +1,72 @@
+"""Definitions of the CUDA library functions that no other language has, for the ones a program calls.
+
+NVIDIA's headers declare many small functions on packed integers and half-precision values. The importers write the
+common ones as CrossGL expressions. The definition of each other one is CUDA source (:mod:`.packed_integers`,
+:mod:`.half_functions`), and :func:`define_library_functions` reads it with the program: ``__vsubss4(a, b)`` calls the
+function ``cgl_vsubss4``, because GLSL and C++ reserve names with two underscores. A function that the program defines
+itself stays the one it calls.
+"""
+
+from __future__ import annotations
+
+from ..common_ast import FunctionCallNode, FunctionNode
+from .half_functions import half_definition
+from .minifloats import _PROGRAM_LISTS, _walk
+from .packed_integers import packed_integer_definition
+
+__all__ = ["define_library_functions"]
+
+
+def _portable(name):
+    return name if name.startswith("cgl_") else "cgl_" + name.lstrip("_")
+
+
+def _calls(functions):
+    for function in functions:
+        for node in _walk(function):
+            if isinstance(node, FunctionCallNode) and isinstance(node.name, str):
+                yield function, node
+
+
+def define_library_functions(program, type_of, parse) -> None:
+    """Add the definitions of the library functions that ``program`` calls, in place.
+
+    ``type_of(expression, function)`` gives the source type of an operand in ``function``, or ``None``, and ``parse(source)`` the functions of a
+    source text.
+    """
+    items = [
+        item for field in _PROGRAM_LISTS for item in getattr(program, field, None) or []
+    ]
+    defined = {item.name for item in items if isinstance(item, FunctionNode)}
+    made, added, pending = {}, [], items
+    while pending:
+        sources = []
+        for caller, node in _calls(pending):
+            name = node.name.removeprefix("::")
+            if name in defined:
+                continue
+            operands = [
+                getattr(item, "name", None) if known is None else known
+                for item in node.args or []
+                for known in [type_of(item, caller)]
+            ]
+            key = name, any("bfloat16" in str(item) for item in operands)
+            if key not in made:
+                source = packed_integer_definition(name) or half_definition(*key)
+                made[key] = source and _portable(name) + ("_bf16" if key[1] else "")
+                if source:
+                    sources.append(source.replace(f"{name}(", f"{made[key]}(", 1))
+            if made[key]:
+                node.name = made[key]
+        pending = parse("".join(sources)) if sources else []
+        added = [*pending, *added]
+    if not added:
+        return
+    functions = getattr(program, "functions", None)
+    if not isinstance(functions, list):
+        functions = program.statements
+    first = next(
+        (i for i, item in enumerate(functions) if isinstance(item, FunctionNode)),
+        len(functions),
+    )
+    functions[first:first] = added

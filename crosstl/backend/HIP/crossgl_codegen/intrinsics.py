@@ -10,6 +10,10 @@ from ...CUDA.function_templates import generic_call_name
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.half_intrinsics import format_half_intrinsic
 from ...CUDA.pointer_math_import import format_pointer_output_call
+from ...CUDA.value_conversions import (
+    format_conversion_call,
+    format_half_conversion_call,
+)
 from ..HipAst import FunctionCallNode, MemberAccessNode, UnaryOpNode
 
 
@@ -266,7 +270,7 @@ class HipIntrinsicMixin:
             if directed_rounding is not None:
                 return directed_rounding
         refuse_directed_rounding(function_name)
-        fp16_intrinsic = self.format_hip_fp16_intrinsic_call(function_name, args)
+        fp16_intrinsic = format_half_conversion_call(self, function_name, args)
         if fp16_intrinsic is not None:
             return fp16_intrinsic
 
@@ -274,9 +278,7 @@ class HipIntrinsicMixin:
         if complex_intrinsic is not None:
             return complex_intrinsic
 
-        type_cast_intrinsic = self.format_hip_type_cast_intrinsic_call(
-            function_name, args
-        )
+        type_cast_intrinsic = format_conversion_call(function_name, args)
         if type_cast_intrinsic is not None:
             return type_cast_intrinsic
 

@@ -1,6 +1,6 @@
 """Concrete functions for the CUDA and HIP templates that CrossGL's generic functions cannot stand for.
 
-An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Five kinds
+An importer writes a device function template as a CrossGL generic function (:mod:`.function_templates`). Six kinds
 of template have no such form, and a program that used one was refused:
 
 * a kernel template, ``template <typename T> __global__ void scale(T* d)``: CrossGL has no generic entry point. The
@@ -8,6 +8,7 @@ of template have no such form, and a program that used one was refused:
   pass on, and in explicit instantiations, ``template __global__ void scale<float>(float*);`` ([temp.explicit]);
 * a template with explicit specializations, ``template <> constexpr uint32_t limit<uint32_t>()`` ([temp.expl.spec]);
 * a template that takes a function, ``template <int N, load_t load>``, or a value parameter with a default;
+* a template that names a limit of its parameter, ``std::numeric_limits<T>::max()``;
 * a template that calls one of those with its own parameters, and one whose argument is an 8-bit floating-point type,
   which :mod:`.minifloats` rewrites by its uses.
 
@@ -39,6 +40,7 @@ from .array_extents import _UNSIGNED_WORDS, IntegerConstants, fold_integer_const
 from .function_templates import _split_top_level, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
 from .minifloats import MINIFLOAT
+from .numeric_limits import NUMERIC_LIMITS
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
 
@@ -211,6 +213,8 @@ class _Instances:
                 for function in functions
             ):
                 needed.add(name)
+            elif any(self.reads_limits(function) for function in functions):
+                needed.add(name)
         calls = {
             name: {
                 _base(callee)
@@ -226,6 +230,19 @@ class _Instances:
             size = len(needed)
             needed |= {name for name, names in calls.items() if names & needed}
         return needed
+
+    @staticmethod
+    def reads_limits(function):
+        """Whether ``function`` names a limit of one of its own parameters, such as ``numeric_limits<T>::max()``."""
+        names = {item.name for item in template_parameters(function)}
+        return any(
+            names & set(re.findall(r"\w+", match["type"]))
+            for node in _walk(function.body)
+            for value in vars(node).values()
+            for text in (value if isinstance(value, list) else [value])
+            if isinstance(text, str) and "numeric_limits" in text
+            for match in NUMERIC_LIMITS.finditer(text)
+        )
 
     def run(self):
         if not self.templates:
@@ -457,10 +474,10 @@ class TypeReader:
         found = {
             vtype
             for known, vtype in [
-                *map(_parameter, caller.params or []),
+                *map(_parameter, getattr(caller, "params", None) or []),
                 *(
                     _parameter(item)
-                    for item in _walk(caller.body)
+                    for item in _walk(getattr(caller, "body", None))
                     if hasattr(item, "vtype")
                 ),
             ]

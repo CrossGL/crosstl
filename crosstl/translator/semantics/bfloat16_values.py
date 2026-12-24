@@ -243,6 +243,23 @@ def _lanes_of_name(name):
     return int(match[1] or match[2]) if match else 0
 
 
+# The operations with a node class of their own, and the fields that hold their operands.
+_OPERATIONS = (A.WaveOpNode, A.AtomicOpNode, A.TextureOpNode, A.CooperativeMatrixOpNode)
+_OPERAND_FIELDS = ("arguments", "target", "value", "compare_value", "coordinates")
+# The ones that only move a value from one lane to another.
+_MOVES = frozenset(
+    {
+        "WaveReadLaneFirst",
+        "WaveReadLaneAt",
+        "WaveShuffle",
+        "QuadReadLaneAt",
+        "QuadReadAcrossX",
+        "QuadReadAcrossY",
+        "QuadReadAcrossDiagonal",
+    }
+)
+
+
 def _lanes_of(node) -> int:
     """The lanes of the bfloat16 value type ``node`` denotes; 0 for any other type."""
     if isinstance(node, str):
@@ -712,6 +729,8 @@ class _Lowering:
                 return self.word(node.expression, lanes)
             set_child(node, "expression", None, self.number(node.expression))
             return node
+        if isinstance(node, _OPERATIONS):
+            return self.operation(node)
         if isinstance(node, A.UnaryOpNode) and self.lanes(node.operand):
             lanes = self.lanes(node.operand)
             if node.op == "+":
@@ -734,6 +753,23 @@ class _Lowering:
                     if given:
                         set_child(node, field, None, self.number(getattr(node, field)))
         return node
+
+    def operation(self, node):
+        """An operation of its own node class: only one that moves values between lanes takes the words."""
+        operands = [getattr(node, field, None) for field in _OPERAND_FIELDS]
+        operands = [
+            item
+            for operand in operands
+            for item in (operand if isinstance(operand, list) else [operand])
+            if isinstance(item, A.ExpressionNode)
+        ]
+        given = [self.lanes(item) for item in operands]
+        if not any(given):
+            return node
+        name = str(node.operation)
+        if name in _MOVES and given[0] and not any(given[1:]):
+            return _marked(node, given[0])
+        self.refuse(f"'{name}'", node)
 
     def integral(self, expr):
         hub = self.infer(expr)

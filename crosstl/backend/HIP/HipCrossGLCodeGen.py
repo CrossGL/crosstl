@@ -24,7 +24,9 @@ from ..CUDA.function_templates import (
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
+from ..CUDA.library_functions import define_library_functions
 from ..CUDA.minifloats import lower_minifloats
+from ..CUDA.numeric_limits import resolve_numeric_limits
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
@@ -681,7 +683,11 @@ class HipToCrossGLConverter(
         self.indent_level = 0
         instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
+        resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        define_library_functions(
+            ast_node, TypeReader(ast_node).type_of, self.parsed_functions
+        )
         self.host_functions = host_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals_of_statements(ast_node, self.refuse_import)

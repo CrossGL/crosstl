@@ -2,6 +2,7 @@
 
 from crosstl.translator.refusals import CudaSyntaxError
 
+from .comparison_tokens import mark_comparisons
 from .CudaAst import (
     BreakNode,
     ContinueNode,
@@ -375,6 +376,9 @@ class CudaParser(
         # CrossGL has no namespaces: members of the program's own namespaces are named unqualified.
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
+        )
+        tokens = mark_comparisons(
+            tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
         )
         self.tokens = tokens
         self.current_index = 0

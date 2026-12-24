@@ -7,9 +7,9 @@ languages it targets, has only the operations that round to nearest, so the impo
 ``float`` or ``double`` result as a call of a CrossGL function that computes the directed result exactly in integer
 arithmetic (:mod:`.directed_rounding_helpers`), and add the functions the program needs at its top.
 
-The conversions to ``half`` and ``bfloat16`` (``__float2half_rd``, ``__double2bfloat16_ru``, ``__ushort2half_rz``
-and so on) have no such function yet and are refused with :class:`DirectedRoundingUnsupportedError`. The
-round-to-nearest variants (``_rn``) are the plain operations.
+The conversions to ``half`` and ``bfloat16`` are defined in :mod:`.half_functions`, except those of 32 and 64-bit
+integers to ``bfloat16`` (``__int2bfloat16_rd``), which are refused with :class:`DirectedRoundingUnsupportedError`.
+The round-to-nearest variants (``_rn``) are the plain operations.
 """
 
 from __future__ import annotations

@@ -53,7 +53,9 @@ from .function_templates import (
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from .keyword_renames import source_identifier_names
+from .library_functions import define_library_functions
 from .minifloats import lower_minifloats
+from .numeric_limits import resolve_numeric_limits
 from .parameter_defaults import parameter_default_suffix
 from .pointer_casts import crossgl_cast, referenced_type
 from .static_local_memory import hoist_static_locals
@@ -330,7 +332,11 @@ class CudaToCrossGLConverter(
         self.indent_level = 0
         instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
+        resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        define_library_functions(
+            ast_node, TypeReader(ast_node).type_of, self.parsed_functions
+        )
         self.host_functions = host_functions(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals(

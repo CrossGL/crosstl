@@ -132,6 +132,18 @@ class ConcreteLowering(Lowering):
                     result.function = result.name = A.IdentifierNode(concrete)
         return result
 
+    def type_of(self, expr):
+        """The type of ``expr``, also of an element of a ``ptr<T>``."""
+        place = None
+        if isinstance(expr, A.ArrayAccessNode):
+            place = expr.array_expr
+        elif isinstance(expr, A.UnaryOpNode) and expr.operator == "*":
+            place = expr.operand
+        declared = None if place is None else self.type_of(place)
+        if getattr(declared, "name", None) == "ptr" and declared.generic_args:
+            return declared.generic_args[0]
+        return super().type_of(expr)
+
     def has_own_overload(self, name, arguments):
         """Whether a function that is not generic takes exactly the types of ``arguments``."""
         types = [self.type_of(argument) for argument in arguments]

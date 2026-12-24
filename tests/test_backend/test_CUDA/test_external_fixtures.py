@@ -2696,8 +2696,8 @@ def test_cuda_math_api_rounding_single_precision_intrinsics_codegen_reparse():
 
     with pytest.raises(DirectedRoundingUnsupportedError):
         cuda_to_crossgl(
-            "#include <cuda_fp16.h>\n"
-            "__device__ __half f(float x) { return __float2half_rz(x); }"
+            "#include <cuda_bf16.h>\n"
+            "__device__ __nv_bfloat16 f(long long x) { return __ll2bfloat16_rz(x); }"
         )
 
 
