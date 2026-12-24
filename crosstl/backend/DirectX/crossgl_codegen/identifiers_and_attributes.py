@@ -8,6 +8,7 @@ from crosstl.translator.codegen.hlsl_buffer_layout import (
 )
 
 from ...common_ast import ArrayAccessNode
+from ..compute_quad_groups import thread_group_size_arguments
 from ..DirectxAst import (
     EnumNode,
     FunctionNode,
@@ -219,6 +220,8 @@ class IdentifierAttributeMixin:
             args = getattr(attr, "args", getattr(attr, "arguments", []))
             if args:
                 rendered_args = ", ".join(self.generate_expression(arg) for arg in args)
+                if attr_name.lower() == "numthreads":
+                    rendered_args = ", ".join(thread_group_size_arguments(self, args))
                 lines += "    " * indent + f"{prefix}{attr_name}({rendered_args})\n"
             else:
                 lines += "    " * indent + f"{prefix}{attr_name}\n"
