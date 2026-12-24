@@ -14,7 +14,7 @@ import functools
 
 from .rewrite import clone
 
-__all__ = ["PREFIX", "closure", "helper_function", "HELPERS"]
+__all__ = ["PREFIX", "closure", "helper_function", "vector_structure", "HELPERS"]
 
 PREFIX = "cgl_wide_"
 
@@ -414,24 +414,40 @@ uvec2 cgl_wide_rounded(float value) {
 @functools.lru_cache(maxsize=None)
 def _parsed(name):
     from ..source_registry import SOURCE_REGISTRY, register_default_sources
+    from .wide_integer_vectors import lane_source, structure_source
 
     register_default_sources()
-    text = "shader __cgl_wide_helpers {\n" + HELPERS[name][1] + "\n}\n"
-    (function,) = SOURCE_REGISTRY.get("cgl").parse(text).functions
-    return function
+    if isinstance(name, int):
+        source = structure_source(name)
+    else:
+        source = HELPERS[name][1] if isinstance(name, str) else lane_source(name)
+    text = "shader __cgl_wide_helpers {\n" + source + "\n}\n"
+    program = SOURCE_REGISTRY.get("cgl").parse(text)
+    (parsed,) = program.structs if isinstance(name, int) else program.functions
+    return parsed
 
 
 def helper_function(name):
-    """A fresh copy of a helper's ``FunctionNode``."""
+    """A fresh copy of a helper's ``FunctionNode``; a tuple names a lane helper of :mod:`.wide_integer_vectors`."""
     return clone(_parsed(name))
 
 
+def vector_structure(lanes):
+    """A fresh copy of the structure that holds a vector of ``lanes`` 64-bit integers."""
+    return clone(_parsed(lanes))
+
+
 def closure(names):
-    """``names`` and every helper they call, in the order of :data:`HELPERS`, which defines a callee first."""
-    needed, pending = set(), list(names)
+    """``names`` and every helper they call, a callee before its callers."""
+    from .wide_integer_vectors import lane_dependencies
+
+    needed = set()
+    lanes = sorted((name for name in names if isinstance(name, tuple)), key=str)
+    pending = [name for name in names if isinstance(name, str)]
+    pending += [name for key in lanes for name in lane_dependencies(key)]
     while pending:
         name = pending.pop()
         if name not in needed:
             needed.add(name)
             pending.extend(HELPERS[name][0])
-    return [name for name in HELPERS if name in needed]
+    return [name for name in HELPERS if name in needed] + lanes
