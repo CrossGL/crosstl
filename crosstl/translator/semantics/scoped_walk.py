@@ -36,10 +36,14 @@ class ScopedWalker:
             # Layout declarations share the list and declare no value.
             if getattr(variable, "name", None) is None:
                 continue
-            self.scope.declare(variable.name, variable.var_type)
+            self.scope.declare(variable.name, self.declared_type(variable))
             self.scope.declare_block_members(variable)
         for cbuffer in getattr(program, "cbuffers", None) or []:
             self.scope.declare_cbuffer(cbuffer)
+
+    def declared_type(self, declaration):
+        """The type a parameter or a variable is declared with; a subclass may read more from the declaration."""
+        return parameter_type(declaration)
 
     def run_program(self):
         for function in getattr(self.program, "functions", None) or []:
@@ -62,13 +66,15 @@ class ScopedWalker:
             for variable in getattr(stage, "local_variables", None) or []:
                 if getattr(variable, "name", None) is None:
                     continue
-                scope.declare(variable.name, variable.var_type)
+                scope.declare(variable.name, self.declared_type(variable))
                 scope.declare_block_members(variable)
             for cbuffer in getattr(stage, "local_cbuffers", None) or []:
                 scope.declare_cbuffer(cbuffer)
         scope.push()
         for parameter in function.parameters or []:
-            scope.declare(getattr(parameter, "name", None), parameter_type(parameter))
+            scope.declare(
+                getattr(parameter, "name", None), self.declared_type(parameter)
+            )
         self._walk(function.body)
         scope.pop()
         scope.pop()
