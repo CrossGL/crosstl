@@ -3815,7 +3815,8 @@ def test_sign_and_classification_calls_convert_to_crossgl_intrinsics():
 
     assert "float classify(vec3 value, float scale)" in result
     assert "signed_value = sign(value);" in result
-    assert "signed_scale = sign(scale);" in result
+    # Rust's signum is 1.0 or -1.0 at zero, where sign is 0.0.
+    assert "signed_scale = glam_float_signum(scale);" in result
     assert "nan_mask = isnan(value);" in result
     assert "inf_mask = isinf(value);" in result
     assert "finite_mask = isfinite(value);" in result
