@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from .entry_discovery import SourceEntryDiscovery
+from .keyword_type_names import rename_keyword_types
 from .lexer import Lexer as CglLexer
 from .parser import Parser as CglParser
 from .refusals import RegistryRefusal, TranslatorArgumentError
@@ -116,6 +117,8 @@ class SourceSpec:
             lexer_kwargs["defines"] = dict(defines)
         lexer = lexer_cls(code, **lexer_kwargs)
         tokens = _extract_tokens(lexer)
+        if self.name not in {"cgl", "wgsl"}:
+            tokens = rename_keyword_types(tokens)
         parser_kwargs = {}
         if _accepts_keyword(parser_cls, "source"):
             # The lexer's text is the preprocessed text the token lines refer to.

@@ -155,6 +155,7 @@ from .struct_packing import mark_pragma_packed_structs
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
+from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
     prune_unreferenced_constrained_templates,
@@ -366,6 +367,7 @@ class MetalPreprocessor(
         code = expand_simd_type_aliases(self, code)
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
+        code = normalize_typedef_declarators(code)
         return distinct_struct_homonyms(code)
 
     def preprocess(self, code: str, file_path: Optional[str] = None) -> str:

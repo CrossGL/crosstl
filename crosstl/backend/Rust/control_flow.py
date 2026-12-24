@@ -26,6 +26,12 @@ class RustControlFlowMixin:
     def generate_assignment(self, node):
         left = self.generate_expression(node.left)
         right = self.generate_reparseable_expression(node.right)
+        if node.operator == "*=":
+            product = self.format_quaternion_binary(
+                "*", node.left, node.right, left, right
+            )
+            if product is not None:
+                return f"{left} = {product}"
         return f"{left} {node.operator} {right}"
 
     def generate_if_statement(self, node, indent, loop_contexts=None):

@@ -12,6 +12,7 @@ from ..MetalAst import (
 )
 from ..unused_generic_definitions import STAGE_QUALIFIERS
 from .support import (
+    MetalIndexedComponentTypeResolutionError,
     MetalOutOfLineCallOperatorLoweringError,
     MetalStructMethodCallResolutionError,
 )
@@ -745,7 +746,11 @@ class MetalStructMethodMixin:
         if getattr(expression, "is_pointer", False):
             is_lvalue = True
             receiver_value = UnaryOpNode("*", receiver_value)
-        owner = self.expression_metal_type(receiver_value)
+        try:
+            owner = self.expression_metal_type(receiver_value)
+        except MetalIndexedComponentTypeResolutionError:
+            # An element of an array of library objects, which no struct of the program is.
+            return None
         owner = self.normalized_metal_type(self.resolve_type_alias(owner))
         if not owner or owner not in self.struct_declarations:
             return None
