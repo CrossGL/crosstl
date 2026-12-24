@@ -1466,10 +1466,10 @@ class WGSLCodeGen(
             member_name = self.member_access_identifier_name(expr)
             uniform_bool_type = self.uniform_bool_member_type(expr)
             if uniform_bool_type is not None:
-                access = f"{self.generate_expression(expr.object_expr)}.{member_name}"
+                access = f"{self.postfix_operand(expr.object_expr)}.{member_name}"
                 return self.uniform_bool_value(access, uniform_bool_type)
             if is_int_builtin_member(self, expr):
-                access = f"{self.generate_expression(expr.object_expr)}.{member_name}"
+                access = f"{self.postfix_operand(expr.object_expr)}.{member_name}"
                 return f"i32({access})"
             if is_scalar_clip_distance_access(self, expr):
                 # A float clip distance is the only element of array<f32, 1>.
@@ -1479,9 +1479,9 @@ class WGSLCodeGen(
             ) and self.is_pointer_identifier(expr.object_expr.name):
                 pointer_name = self.identifier_name(expr.object_expr.name)
                 return f"(*{pointer_name}).{member_name}"
-            return f"{self.generate_expression(expr.object_expr)}." f"{member_name}"
+            return f"{self.postfix_operand(expr.object_expr)}.{member_name}"
         if isinstance(expr, SwizzleNode):
-            return f"{self.generate_expression(expr.vector_expr)}." f"{expr.components}"
+            return f"{self.postfix_operand(expr.vector_expr)}.{expr.components}"
         if isinstance(expr, ArrayAccessNode):
             array_binding = self.sampled_texture_array_element_binding(expr)
             if array_binding is not None:
@@ -1501,7 +1501,7 @@ class WGSLCodeGen(
                     f"[{self.generate_expression(expr.index_expr)}]"
                 )
             access = (
-                f"{self.generate_expression(expr.array_expr)}"
+                f"{self.postfix_operand(expr.array_expr)}"
                 f"[{self.generate_expression(expr.index_expr)}]"
             )
             if self.is_uniform_scalar_array_access(expr.array_expr):
@@ -1537,6 +1537,13 @@ class WGSLCodeGen(
         raise WGSLRefusal(
             f"WGSL target does not support expression {type(expr).__name__}"
         )
+
+    def postfix_operand(self, expr):
+        """The text of ``expr`` where ``[i]`` or ``.member`` follows; they bind tighter than a prefix operator."""
+        text = self.generate_expression(expr)
+        if text.startswith(("*", "&", "-", "!", "~")):
+            return f"({text})"
+        return text
 
     def generate_function_call(self, node, expected_type=None):
         node = self.specialize_generic_function_call(node)
