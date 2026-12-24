@@ -11709,7 +11709,7 @@ def test_basic_sampled_texture_calls_map_to_rust_helpers_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11794,7 +11794,7 @@ def test_hlsl_texture_member_helpers_map_to_rust_placeholders_and_compile(tmp_pa
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11848,7 +11848,7 @@ def test_rust_texture_helper_diagnostics_reject_invalid_resources():
     """
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(unsupported_member)))
 

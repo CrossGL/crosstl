@@ -23,6 +23,7 @@ from .atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from .binding_constants import BindingIndexUnresolvedError, fold_binding_constants
 from .bit_fields import BitFieldUnsupportedError, lower_bit_fields
 from .bit_functions import legalize_bit_functions
+from .block_buffers import declare_blocks_as_buffers
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
 from .bool_number_conversions import write_bool_number_conversions
 from .boolean_reductions import lower_boolean_reductions
@@ -44,6 +45,10 @@ from .compute_entry_resources import (
     hoist_compute_entry_resources,
 )
 from .compute_entry_values import ComputeEntryValueNameError, lower_compute_entry_values
+from .compute_input_parameters import (
+    ComputeInputParameterError,
+    lower_compute_input_parameters,
+)
 from .constant_buffer_layouts import hoist_constant_buffer_layouts
 from .constant_buffer_size import (
     ConstantBufferTooLargeError,
@@ -311,6 +316,7 @@ __all__ = [
     "BuiltinValueUnsupportedError",
     "ComputeEntryResourceError",
     "ComputeEntryValueNameError",
+    "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
     "PackedMemberLayoutError",
@@ -424,6 +430,12 @@ class RuleReport:
         }
 
 
+def _place_builtin_inputs(program, target, entry_point):
+    """Read the compute inputs ``target`` takes no parameter for, then pass helpers the built-ins they read."""
+    lower_compute_input_parameters(program, target)
+    pass_builtin_inputs(program, target, entry_point)
+
+
 def _shape_initializers(program, report):
     """Give initializer lists the shape of the type they initialize, and refuse vectors and matrices of another."""
     zero_empty_scalar_initializers(program, report.target)
@@ -443,6 +455,12 @@ def _lower_math_calls(program, target):
     lower_portable_math(program, target)
     lower_integer_dots(program, target)
     lower_metal_math_spellings(program, target)
+
+
+def _settle_storage_blocks(program, report):
+    """SPIR-V's storage blocks in GLSL's forms, and as structured buffers where the target has only those."""
+    normalize_spirv_storage_blocks(program, report.source, report.target)
+    declare_blocks_as_buffers(program, report.target)
 
 
 def _settle_bindings(program, target):
@@ -507,11 +525,11 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     target cannot express being refused with :class:`BuiltinValueUnsupportedError` (:mod:`.builtin_values`). So is an
     ``SV_`` semantic Direct3D does not define or an index its kind does not take (:mod:`.system_values`). For HLSL, MSL,
     SPIR-V and Slang, the plain-value parameters of ``@ compute fn`` entries move into one constant block per entry
-    (:mod:`.compute_entry_values`). For MSL and
-    HLSL, a vertex or fragment stage's stage-level interface variables become the entry point's input and output
-    structures (:mod:`.stage_interface_structs`). A structure an
-    HLSL or Slang program converts from one scalar, ``(S)0``, is written member by member (:mod:`.struct_scalar_splats`).
-    A structure constructor argument whose type converts implicitly to its member's type is converted explicitly
+    (:mod:`.compute_entry_values`), and compute inputs in a structure or of another type than their own become locals
+    (:mod:`.compute_input_parameters`). For MSL and HLSL, a vertex or fragment stage's stage-level interface variables
+    become the entry point's input and output structures (:mod:`.stage_interface_structs`). A structure an HLSL or Slang
+    program converts from one scalar, ``(S)0``, is written member by member (:mod:`.struct_scalar_splats`). A structure
+    constructor argument whose type converts implicitly to its member's type is converted explicitly
     (:mod:`.struct_constructor_conversions`).
     For GLSL and SPIR-V, an HLSL-style geometry stage's input primitive and output stream become GLSL's per-vertex
     inputs, stage outputs and ``EmitVertex()`` (:mod:`.geometry_streams`); for HLSL a GLSL-style geometry stage
@@ -520,9 +538,10 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     module-scope ``groupshared`` task payload is declared in task-payload storage (:mod:`.task_payload_storage`).
     HLSL-style hull and domain stages become GLSL tessellation stages that exchange per-vertex arrays, patch variables and tessellation levels, the
     hull's patch-constant function running in invocation 0 after a barrier (:mod:`.tessellation_patches`).
-    SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), and
-    ``buffer T name[]`` declarations into structured buffers or buffer blocks, any other unsized array of values
-    being refused with :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
+    SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), std430
+    blocks into structured buffers for Rust and Mojo (:mod:`.block_buffers`), and ``buffer T name[]`` declarations
+    into structured buffers or buffer blocks, any other unsized array of values being refused with
+    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
     layout the target lays out differently become buffers of words (:mod:`.structured_layouts`), a
     ``buffer_dimensions`` stride output the target cannot query becomes the element stride as a constant
     (:mod:`.buffer_strides`), ``ConstantBuffer<T>`` declarations with a layout the target's constant buffers do not
@@ -677,7 +696,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     refuse_mixed_metal_barycentrics(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
-    pass_builtin_inputs(program, report.target, entry_point)
+    _place_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
@@ -699,7 +718,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_dxr_ray_interfaces(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
-    normalize_spirv_storage_blocks(program, report.source, report.target)
+    _settle_storage_blocks(program, report)
     legalize_unsized_arrays(program, report.target)
     mark_default_buffer_layouts(program, report.target)
     legalize_structured_layouts(program, report.target)
