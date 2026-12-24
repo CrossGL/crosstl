@@ -180,7 +180,7 @@ void main() {
 
 @pytest.mark.parametrize("target", ("directx", "slang"))
 def test_vectors_of_short_integers_keep_their_width(tmp_path, target):
-    """HLSL output added ``uint(a + b)``, one component of the sum, to the third vector."""
+    """Only scalars are promoted to ``int``: a sum of 16-bit vectors is a 16-bit vector."""
     path = tmp_path / "vectors.comp"
     path.write_text(SHORT_VECTORS)
     code = crosstl.translate(str(path), backend=target, format_output=False)
