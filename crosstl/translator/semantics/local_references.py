@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .declaration_scopes import ScopedRenamer, _declared, _names, _repeats
+from .declaration_scopes import ScopedRenamer, _repeats, declared_names, read_names
 from .hub_types import (
     INT32,
     UINT32,
@@ -340,14 +340,14 @@ def lower_local_references(program, target) -> None:
         if not references:
             continue
         if renamer is None:
-            renamer = ScopedRenamer(_names(program) | _declared(program), None)
+            renamer = ScopedRenamer(read_names(program) | declared_names(program), None)
             writable = _writable_positions(functions)
             scope = TypeScope(program)
             module = _module_variables(program)
             for name, declared in module:
                 scope.declare(name, declared)
         names = {node.name for node in references}.union(
-            *(_names(node.initial_value) for node in references)
+            *(read_names(node.initial_value) for node in references)
         )
         parameters = [parameter.name for parameter in function.parameters or []]
         renamer.is_renamed = _repeats(

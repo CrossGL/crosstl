@@ -51,6 +51,18 @@ shader Atomic {
 }
 """
 
+KERNEL = """
+extern "C" __global__ void probe(float* o, cudaSurfaceObject_t img) {
+    int i = threadIdx.x;
+    float4 v = surf2Dread<float4>(img, i * 16, 0);
+    surf2Dwrite(v, img, i * 16, 0);
+    o[i] = v.x;
+}
+"""
+
+# The host chooses the workgroup size of a CUDA kernel.
+WORKGROUP_SIZE = "".join(f"#define CROSSGL_WORKGROUP_SIZE_{axis} 1\n" for axis in "XYZ")
+
 
 def translate(tmp_path, source, suffix="hlsl"):
     path = tmp_path / f"probe.{suffix}"
@@ -59,7 +71,8 @@ def translate(tmp_path, source, suffix="hlsl"):
     validator = shutil.which("glslangValidator")
     if validator:
         shader = tmp_path / "probe.comp"
-        shader.write_text(code)
+        version, _newline, rest = code.partition("\n")
+        shader.write_text(f"{version}\n{WORKGROUP_SIZE}{rest}")
         result = subprocess.run(
             [validator, str(shader)], capture_output=True, text=True, check=False
         )
@@ -125,3 +138,11 @@ def test_helpers_read_and_write_the_images_they_are_called_with(tmp_path):
 def test_atomic_operations_need_a_32_bit_channel(tmp_path):
     with pytest.raises(OpenGLRefusal, match="atomic operations only on r32f"):
         translate(tmp_path, ATOMIC, "cgl")
+
+
+def test_the_image_parameters_of_a_kernel_are_resources(tmp_path):
+    code = translate(tmp_path, KERNEL, "cu")
+    assert "readonly uniform image2D img_read;" in code
+    assert "imageLoad(img_read, " in code
+    assert "imageStore(img, " in code
+    assert "void main()" in code

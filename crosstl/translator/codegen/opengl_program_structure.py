@@ -1399,8 +1399,9 @@ class OpenGLProgramStructureMixin:
         if normalize_stage_name(qualifier):
             return False
 
+        # A CUDA kernel is a stage by its attribute, and its image parameters are resources.
         return self.function_signature_has_unresolved_type(func) or bool(
-            self.glsl_es_image_parameters(func)
+            not function_stage_name(func) and self.glsl_es_image_parameters(func)
         )
 
     def function_signature_has_unresolved_type(self, func):

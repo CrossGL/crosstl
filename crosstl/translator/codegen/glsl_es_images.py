@@ -100,10 +100,13 @@ class GLSLESImageMixin:
         return code
 
     def glsl_loaded_image_name(self, image):
-        """The expression an ``imageLoad`` of ``image`` reads from."""
+        """The expression an ``imageLoad`` of ``image`` reads from.
+
+        No local variable has the name of an image here (see ``semantics/resource_shadows.py``).
+        """
         rendered = self.generate_expression(image)
         name = re.match(r"\w*", rendered).group()
         read_name = self.glsl_es_read_images.get(name)
-        if read_name is None or name in self.local_variable_types:
+        if read_name is None:
             return rendered
         return read_name + rendered[len(name) :]

@@ -5,6 +5,8 @@ generators look resources up by name, so the GLSL and Metal ones refused such a 
 sampled the wrong ``t`` after the block that hid it. :func:`rename_resource_shadows` gives each such local or
 parameter, with its uses in its scope, a name of its own. An entry point's parameters keep their names, which are
 part of the stage's interface.
+
+The Metal generator names the locals that hide a buffer itself, so for Metal only the other resources are considered.
 """
 
 from __future__ import annotations
@@ -24,17 +26,24 @@ _RESOURCE = re.compile(
     r"|Sampler\w*|accelerationStructure\w*|RaytracingAccelerationStructure"
 )
 
+_BUFFER = re.compile(
+    r"(RW|RasterizerOrdered|Append|Consume)?(Structured|ByteAddress)?Buffer\w*"
+)
 
-def _is_resource(type_node):
+
+def _is_resource(type_node, buffers=True):
     while type_node is not None and not isinstance(type_node, str):
         name = getattr(type_node, "name", None)
         if isinstance(name, str):
-            return _RESOURCE.fullmatch(name.split("<")[0]) is not None
+            name = name.split("<")[0]
+            return _RESOURCE.fullmatch(name) is not None and (
+                buffers or not _BUFFER.fullmatch(name)
+            )
         type_node = element_type_node(type_node)
     return False
 
 
-def _resource_names(program):
+def _resource_names(program, buffers):
     variables = list(getattr(program, "global_variables", None) or [])
     for stage in program_stages(program):
         variables += getattr(stage, "local_variables", None) or []
@@ -42,17 +51,16 @@ def _resource_names(program):
         variable.name
         for variable in variables
         if isinstance(getattr(variable, "name", None), str)
-        and _is_resource(getattr(variable, "var_type", None))
+        and _is_resource(getattr(variable, "var_type", None), buffers)
     }
 
 
 def rename_resource_shadows(program, target) -> None:
     """Rename the locals and parameters of ``program`` that hide one of its global resources."""
-    if str(target or "").lower() in ("", "cgl", "crossgl") or not isinstance(
-        program, A.ShaderNode
-    ):
+    target = str(target or "").lower()
+    if target in ("", "cgl", "crossgl") or not isinstance(program, A.ShaderNode):
         return
-    names = _resource_names(program)
+    names = _resource_names(program, buffers=target != "metal")
     if not names:
         return
     entries = {
