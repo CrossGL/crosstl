@@ -92,6 +92,7 @@ from .spirv_values import (  # noqa: F401  (also imported from this module)
     SpirvType,
     UnsupportedSPIRVFeatureError,
 )
+from .spirv_wave_size import required_subgroup_size
 
 
 class VulkanSPIRVCodeGen(
@@ -568,6 +569,11 @@ class VulkanSPIRVCodeGen(
             self.validate_spirv_return_semantic(
                 execution_model_hint, function_node.return_type, return_semantic
             )
+        subgroup_size = required_subgroup_size(
+            self,
+            function_node,
+            is_entry_point and execution_model_hint == "GLCompute",
+        )
         entry_point_uses_void_signature = is_entry_point
         function_return_type = (
             self.register_primitive_type("void")
@@ -605,7 +611,9 @@ class VulkanSPIRVCodeGen(
         )
 
         # A precise function evaluates all of its floating-point arithmetic as written.
-        self.emit_spirv_function_body(function_node, entry_point_uses_void_signature)
+        self.emit_spirv_function_body(
+            function_node, entry_point_uses_void_signature, subgroup_size
+        )
 
         self.current_execution_model = previous_execution_model
         self.current_function_id = previous_function_id

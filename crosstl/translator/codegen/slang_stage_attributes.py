@@ -8,6 +8,9 @@ from .stage_utils import function_stage_name
 class SlangStageAttributesMixin:
     """Stage-attribute members of ``SlangCodeGen``."""
 
+    # The wave sizes slangc accepts in [WaveSize(N)].
+    SLANG_WAVE_SIZE_LANE_COUNTS = frozenset({4, 8, 16, 32, 64, 128})
+
     def get_stage_name(self, stage_type):
         if hasattr(stage_type, "value"):
             return stage_type.value
@@ -257,6 +260,7 @@ class SlangStageAttributesMixin:
             "outputtopology",
             "partitioning",
             "patchconstantfunc",
+            "wavesize",
         }
         if normalized in valid_names:
             return normalized
@@ -355,7 +359,7 @@ class SlangStageAttributesMixin:
     def validate_slang_stage_attribute_applicability(self, func, stage_name):
         shader_stage = self.slang_shader_stage_name(stage_name)
         allowed_by_stage = {
-            "compute": {"numthreads"},
+            "compute": {"numthreads", "wavesize"},
             # [instance(N)] runs the geometry stage N times per primitive, as GLSL's invocations = N.
             "geometry": {"maxvertexcount", "instance"},
             "hull": {
@@ -561,6 +565,32 @@ class SlangStageAttributesMixin:
                 raise SlangRefusal(
                     f"Slang {stage_name} stage numthreads values must be positive"
                 )
+
+    def slang_wave_size(self, func, stage_name):
+        """The lane count of a compute entry's ``[WaveSize(N)]``, or ``None`` without the attribute.
+
+        slangc parses the range forms ``[WaveSize(min, max)]`` and ``[WaveSize(min, max, preferred)]`` but keeps
+        only the first argument, so its HLSL output would require exactly the minimum. They are refused.
+        """
+        if "wavesize" not in self.slang_stage_attribute_names(func):
+            return None
+        if self.slang_shader_stage_name(stage_name) != "compute":
+            raise SlangRefusal(
+                "Slang WaveSize attribute is only valid on compute shader entry points"
+            )
+        arguments = self.slang_stage_attribute_arguments(func, "wavesize")
+        if len(arguments) != 1:
+            raise SlangRefusal(
+                "Slang WaveSize attribute requires exactly one lane count; "
+                "slangc does not keep a range of wave sizes"
+            )
+        lane_count = self.slang_int_literal_value(arguments[0])
+        if lane_count not in self.SLANG_WAVE_SIZE_LANE_COUNTS:
+            raise SlangRefusal(
+                "Slang WaveSize attribute lane count must be an integer literal: "
+                "4, 8, 16, 32, 64, or 128"
+            )
+        return lane_count
 
     def validate_slang_stage_attributes(self, func, stage_name):
         if stage_name is None:

@@ -9,6 +9,7 @@ from .spirv_entry_bindings import reserve_entry_buffer_bindings
 from .spirv_fragment_interlock import begin_entry_interlock
 from .spirv_function_parameters import SpirvFunctionParameterContext
 from .spirv_mesh_builtins import glsl_mesh_builtin_output_infos
+from .spirv_wave_size import emit_required_subgroup_size_guard
 from .spirv_written_parameters import store_written_value_parameters
 
 
@@ -285,6 +286,7 @@ class SpirvFunctionPhaseMixin:
         self,
         function_node,
         entry_point_uses_void_signature,
+        subgroup_size=None,
     ):
         """Emit the function body (precise functions evaluate their floating-point arithmetic as written), the tessellation patch-constant call and a final return or unreachable, and close the function."""
         precise_function = self.has_attribute(
@@ -309,6 +311,7 @@ class SpirvFunctionPhaseMixin:
         )
         if entry_point_uses_void_signature:
             begin_entry_interlock(self, function_node)
+            emit_required_subgroup_size_guard(self, subgroup_size)
         try:
             self.process_statements(function_node.body)
         finally:

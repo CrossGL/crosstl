@@ -324,11 +324,14 @@ class SlangFunctionPartsMixin:
         ):
             result += self.generate_slang_builtin_output_struct(builtin_return_rewrite)
             result += "\n\n"
+        wave_size = self.slang_wave_size(node, shader_type)
         if shader_type and emit_stage_decorations:
             self.validate_slang_stage_attributes(node, shader_type)
             result += self.generate_slang_stage_numthreads(
                 node, shader_type, execution_config
             )
+            if wave_size is not None:
+                result += f"[WaveSize({wave_size})]\n"
             result += self.generate_slang_stage_attributes(node, shader_type)
             shader_stage = self.slang_shader_stage_name(shader_type)
             if shader_stage == "fragment" and requests_early_fragment_tests(

@@ -37,6 +37,7 @@ from .spirv_struct_varyings import (
 from .spirv_texel_buffers import texel_buffer_type_info
 from .spirv_unavailable_inputs import unread_unavailable_builtin_input
 from .spirv_values import SpirvId
+from .spirv_wave_size import WAVE_SIZE_ATTRIBUTE_NAMES
 
 
 class SpirvEntryPointParameterMixin:
@@ -704,6 +705,8 @@ class SpirvEntryPointParameterMixin:
             *INTERFACE_QUALIFIER_ATTRIBUTES,
             # So does a conservative depth layout (spirv_conservative_depth).
             *DEPTH_LAYOUT_ATTRIBUTES,
+            # WaveSize constrains the entry point's subgroups (spirv_wave_size).
+            *WAVE_SIZE_ATTRIBUTE_NAMES,
         }
         for attr in getattr(node, "attributes", []) or []:
             attr_name = getattr(attr, "name", None)
