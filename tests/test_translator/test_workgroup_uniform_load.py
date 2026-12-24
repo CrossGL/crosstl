@@ -277,7 +277,8 @@ def test_a_wgsl_loop_condition_with_the_call_is_refused(tmp_path):
 
 
 def test_wgsl_refuses_the_call_on_other_memory(tmp_path):
-    body = "outp[lane] = workgroupUniformLoad(outp[0]);"
+    source = _program("values[lane] = workgroupUniformLoad(values[0]);")
+    source = source.replace("buffer float* outp;", "RWStructuredBuffer<float> values;")
 
     with pytest.raises(WorkgroupUniformLoadError, match="not a shared variable"):
-        _translate(tmp_path, _program(body), "wgsl")
+        _translate(tmp_path, source, "wgsl")
