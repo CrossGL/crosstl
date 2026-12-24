@@ -89,6 +89,7 @@ class MetalRecordParsingMixin:
             alias.owner_name = name
             alias.owner_qualified_name = struct_node.qualified_name
         self.eat("RBRACE")
+        struct_attributes.extend(self.parse_attributes())
         struct_node.trailing_declarations = self.parse_trailing_aggregate_declarations(
             name
         )
@@ -204,6 +205,7 @@ class MetalRecordParsingMixin:
         start_token = self.current_token
         self.skip_gnu_extension_prefix_tokens()
         self.eat("IDENTIFIER")
+        union_attributes = self.parse_attributes()
         name = self.current_token[1] if self.is_current_name_token() else None
         if name:
             self.eat(self.current_token[0])
@@ -243,6 +245,8 @@ class MetalRecordParsingMixin:
             alias.owner_name = name
             alias.owner_qualified_name = union_node.qualified_name
         self.eat("RBRACE")
+        union_attributes.extend(self.parse_attributes())
+        union_node.attributes = union_attributes
         union_node.trailing_declarations = self.parse_trailing_aggregate_declarations(
             name
         )

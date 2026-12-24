@@ -253,11 +253,15 @@ class HLSLMatrixOrientation:
         ``render(arg)`` renders one argument. A one-matrix argument is handled by the resize constructor, or is a
         copy when the shapes match.
         """
-        shape = crossgl_matrix_shape(constructor_type)
+        spelling = str(constructor_type or "").strip()
+        half = spelling.startswith("f16mat") and getattr(
+            self.generator, "has_half_matrices", False
+        )
+        shape = crossgl_matrix_shape(spelling[3:] if half else spelling)
         if shape is None or not args:
             return None
         scalar_kind, columns, rows = shape
-        scalar = "double" if scalar_kind == "double" else "float"
+        scalar = "half" if half else scalar_kind
         generator = self.generator
         if len(args) == 1:
             if self.expression_dimensions(args[0]) is not None:

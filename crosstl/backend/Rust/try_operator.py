@@ -571,14 +571,13 @@ class RustTryOperatorMixin:
         return "\n".join(rewritten) + ("\n" if code.endswith("\n") else "")
 
     def generate_try_block_body_code(self, block_node, indent=0):
-        self.push_local_callable_scope()
-        try:
-            code = self.generate_function_body(block_node.statements, indent=indent)
+        with self.block_scope():
+            code = self.generate_function_body(
+                block_node.statements, indent=indent, shares_block_scope=True
+            )
             expression = self.get_block_expression(block_node)
             code += self.generate_try_block_success_return(expression, indent)
             return code
-        finally:
-            self.pop_local_callable_scope()
 
     def generate_try_block_success_return(self, expression, indent):
         indent_str = "    " * indent

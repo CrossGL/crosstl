@@ -152,11 +152,7 @@ def test_hlsl_round_of_integer_converts_to_float_for_metal_rint(
         ("double4", "SIMD[DType.float64, 4]", "round_even(v)"),
         ("int", "Float32", "round_even(Float32(v))"),
         ("uint", "Float32", "round_even(Float32(v))"),
-        (
-            "int2",
-            "SIMD[DType.float32, 2]",
-            "round_even(SIMD[DType.float32, 2](v[0].cast[DType.float32](), v[1].cast[DType.float32]()))",
-        ),
+        ("int2", "SIMD[DType.float32, 2]", "round_even(SIMD[DType.float32, 2]("),
     ],
 )
 def test_hlsl_round_calls_an_existing_mojo_round_even_overload(

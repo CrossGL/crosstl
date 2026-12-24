@@ -14,6 +14,7 @@ from crosstl.project.buffer_requirements import (
     MAX_BINDING_SIZE,
     source_buffer_minimum_elements,
 )
+from crosstl.project.hlsl_record_layout import hlsl_record_layout
 from crosstl.project.integral_literals import (
     CFamilyIntegralLiteralError,
     parse_c_family_integral_literal,
@@ -1301,6 +1302,8 @@ def _reflect_hlsl_source(
                     struct_declarations,
                     storage_layout="hlsl-structured-buffer",
                 )
+                if scalar_layout is None:
+                    scalar_layout = hlsl_record_layout(struct_match.group(1), source)
         if scalar_layout is None:
             constant_match = re.fullmatch(
                 r"ConstantBuffer\s*<\s*([A-Za-z_]\w*)\s*>", type_name
@@ -1374,6 +1377,15 @@ def _reflect_hlsl_source(
         for match in HLSL_CONSTANT_RE.finditer(source)
         if not any(start <= match.start() < end for start, end in specialization_spans)
     ]
+    # A thread-group dimension can name a constant, as one that a specialization constant sets does.
+    values = {constant["name"]: constant["value"] for constant in constants}
+    for entry in entry_points:
+        operands = entry["executionConfig"].get("numthreads")
+        if operands:
+            entry["executionConfig"]["numthreads"] = [
+                values.get(operand, operand) if isinstance(operand, str) else operand
+                for operand in operands
+            ]
     return _finalize_reflection(
         parser="directx-reflection",
         artifact_format=artifact_format,
@@ -1579,6 +1591,7 @@ def _struct_array_extent(text: str) -> int | None:
     return value
 
 
+MAX_RECORD_FIELDS = 1024
 STRUCT_DATA_MEMBER_RE = re.compile(
     r"\s*([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*(?:\[([^\[\]{};]*)\])?\s*;"
 )
@@ -1621,7 +1634,7 @@ def _scalar_struct_declarations(
     *,
     member_functions: bool = False,
 ) -> dict[str, list[tuple[str, str, int | None]]]:
-    """Structs whose bodies are plain scalar data members.
+    """Structs whose bodies are plain data members, scalar or of a struct declared before them.
 
     With ``member_functions`` (Metal), member function definitions between the
     data members are skipped: they do not change the layout.
@@ -1662,12 +1675,33 @@ def _scalar_struct_declarations(
             continue
         types = {member[0] for member in members}
         names = {member[1] for member in members}
-        if not types <= SCALAR_PHYSICAL_TYPES.keys() | {"bool"}:
+        if not types <= SCALAR_PHYSICAL_TYPES.keys() | {"bool"} | declarations.keys():
             continue
         if len(names) != len(members):
             continue
         declarations[name] = members
     return declarations
+
+
+def _record_field_declarations(
+    members: Sequence[tuple[str, str, int | None]],
+    declarations: Mapping[str, list[tuple[str, str, int | None]]],
+    remaining: list[int] | None = None,
+) -> list[tuple]:
+    """``members`` with the fields of each nested struct spelled out, at most ``MAX_RECORD_FIELDS`` in all."""
+    remaining = [MAX_RECORD_FIELDS] if remaining is None else remaining
+    remaining[0] -= len(members)
+    if remaining[0] < 0:
+        raise ValueError("Storage record has too many nested fields.")
+    fields = []
+    for base, name, extent in members:
+        nested = declarations.get(base)
+        if nested is None:
+            fields.append((base, name, extent))
+        else:
+            nested = _record_field_declarations(nested, declarations, remaining)
+            fields.append((base, name, extent, nested))
+    return fields
 
 
 def _struct_buffer_layout(
@@ -1681,11 +1715,14 @@ def _struct_buffer_layout(
     if members is None:
         return None
     if len({base for base, _, _ in members}) != 1 or any(
-        base == "bool" or extent is not None for base, _, extent in members
+        base == "bool" or base in declarations or extent is not None
+        for base, _, extent in members
     ):
         try:
             layout = storage_record_layout(
-                type_name, members, storage_layout=storage_layout
+                type_name,
+                _record_field_declarations(members, declarations),
+                storage_layout=storage_layout,
             )
         except ValueError:
             return None

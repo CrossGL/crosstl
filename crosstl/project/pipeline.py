@@ -50,6 +50,7 @@ from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
+from crosstl.backend.Metal.free_template_overloads import select_template_matches
 from crosstl.backend.Metal.function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
     _metal_declared_type_and_name,
@@ -181,6 +182,7 @@ from crosstl.translator.codegen.GLSL_codegen import OpenGLSoftwareSubgroupError
 from crosstl.translator.codegen.host_workgroup_size_ids import is_host_sized_workgroup
 from crosstl.translator.codegen.index_range_contracts import (
     IndexRangeAssertion,
+    check_index_ranges,
     parse_index_range_assertions,
 )
 from crosstl.translator.codegen.pointer_reinterpret import (
@@ -1681,6 +1683,7 @@ DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION = (
 )
 DIRECTX_WIDEN_NATIVE_FLOAT16_SOURCE_OPTION = "widen_native_float16"
 DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION = "groupshared_bool_storage"
+INDEX_RANGES_SOURCE_OPTION = "index_ranges"
 NARROW_BUFFER_LAYOUT_SOURCE_OPTION = "narrow_buffer_layout"
 METAL_PRESERVE_POINTER_POINTEE_CONST_SOURCE_OPTION = "preserve_pointer_pointee_const"
 METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION = "keep_target_constant_layouts"
@@ -6271,6 +6274,7 @@ FRONTEND_EXCLUDED_SOURCE_OPTIONS = frozenset(
         PRIVATE_POINTER_OUT_OF_BOUNDS_READ_SOURCE_OPTION,
         DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION,
         DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION,
+        INDEX_RANGES_SOURCE_OPTION,
         NARROW_BUFFER_LAYOUT_SOURCE_OPTION,
         METAL_TEMPLATE_SPECIALIZATION_LIMIT_SOURCE_OPTION,
         METAL_TEMPLATE_MATERIALIZATION_WORK_LIMIT_SOURCE_OPTION,
@@ -16156,6 +16160,13 @@ def _collect_metal_template_type_bindings(
 
     expected_pointee = _metal_pointer_pointee_type(expected)
     actual_pointee = _metal_pointer_pointee_type(actual)
+    if (
+        expected_pointee is not None
+        and _strip_metal_type_qualifiers(expected_pointee) == "void"
+        and (actual_pointee or _metal_array_element_type(actual)) is not None
+    ):
+        # Any object pointer converts to a pointer to void ([conv.ptr]/2).
+        return True
     if expected_pointee is not None and actual_pointee is not None:
         return _collect_metal_template_type_bindings(
             preprocessor,
@@ -18449,6 +18460,21 @@ def _infer_plain_template_helper_matches(
             _metal_template_header(template),
         )
         matches.append((template, arguments, parameter_declarations))
+    if len(matches) > 1 and template_argument_alias_contexts:
+        argument_types = [
+            _metal_expression_type(
+                preprocessor, argument, type_environment, return_types
+            )
+            for argument in call_arguments
+        ]
+        return select_template_matches(
+            preprocessor,
+            matches,
+            call_arguments,
+            argument_types,
+            type_environment,
+            template_argument_alias_contexts[-1][2],
+        )
     return matches
 
 
@@ -27796,6 +27822,16 @@ def _project_directx_widen_native_float16(
     return enabled
 
 
+def _project_index_ranges(target: str, source_options: Mapping[str, Any]) -> str | None:
+    """The policy for 64-bit indexes: ``proved`` unless the project assumes them, ``None`` for other targets."""
+    policy = source_options.get(INDEX_RANGES_SOURCE_OPTION)
+    if policy is not None:
+        check_index_ranges(policy)
+        if target != "opengl":
+            raise ValueError("index_ranges is supported only by the OpenGL target")
+    return (policy or "proved") if target == "opengl" else None
+
+
 def _project_narrow_buffer_layout(
     target: str, source_options: Mapping[str, Any]
 ) -> str:
@@ -27877,8 +27913,11 @@ def _generate_project_target_from_crossgl_ast(
     directx_groupshared_bool_storage: Any | None = None,
     dispatch_region: DispatchRegion | None = None,
     provenance: dict[str, Any] | None = None,
+    index_ranges: str | None = None,
 ) -> str:
     codegen = get_codegen(target)
+    if index_ranges is not None:
+        codegen.set_index_ranges(index_ranges)
     if cooperative_matrix_software_lowering is not None:
         configure_cooperative_matrix = getattr(
             codegen, "set_cooperative_matrix_software_lowering", None
@@ -29420,6 +29459,7 @@ def _translate_project_impl(
                             source_options,
                         )
                     )
+                    index_ranges = _project_index_ranges(target, source_options)
                     narrow_buffer_layout = _project_narrow_buffer_layout(
                         target, source_options
                     )
@@ -29683,6 +29723,8 @@ def _translate_project_impl(
                         "include_paths": translation_include_paths,
                         "defines": translation_defines,
                     }
+                    if index_ranges is not None:
+                        translate_kwargs["index_ranges"] = index_ranges
                     if narrow_buffer_layout != "widened":
                         translate_kwargs["narrow_buffer_layout"] = narrow_buffer_layout
                     if selected_entry_point is not None:
@@ -29911,6 +29953,7 @@ def _translate_project_impl(
                                         split_source = _generate_project_target_from_crossgl_ast(
                                             dispatch_region=dispatch_region,
                                             provenance=split_artifact["provenance"],
+                                            index_ranges=index_ranges,
                                             ast=crossgl_ast,
                                             target=target,
                                             output_path=split_output_path,
@@ -30012,6 +30055,7 @@ def _translate_project_impl(
                                     generated_source = _generate_project_target_from_crossgl_ast(
                                         dispatch_region=dispatch_region,
                                         provenance=artifact["provenance"],
+                                        index_ranges=index_ranges,
                                         ast=crossgl_ast,
                                         target=target,
                                         output_path=output_path,
@@ -30106,6 +30150,7 @@ def _translate_project_impl(
                         generated_source = _generate_project_target_from_crossgl_ast(
                             dispatch_region=dispatch_region,
                             provenance=artifact["provenance"],
+                            index_ranges=index_ranges,
                             ast=crossgl_ast,
                             target=target,
                             output_path=output_path,

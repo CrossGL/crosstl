@@ -1,0 +1,1 @@
+GLSL output rounds half matrices (`half2x2`, `min16float3x3`) and the half results of `dot`, `length`, `distance`, `mix`, `normalize`, `reflect` and `determinant` to 16-bit values, as it does for half vectors and operators. They kept 32-bit precision.

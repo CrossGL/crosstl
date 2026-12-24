@@ -2,8 +2,8 @@
 
 A helper with a ``device`` or ``constant`` pointer parameter reads and writes the buffer its caller passes, so the
 parameter has that buffer's element layout (MSL 3.2 section 4.2). The Metal importer marks such parameters with the
-buffer's ``@buffer_layout``; the Metal generator gives the pointee the same storage as the buffer, and targets that
-address the buffer in 32-bit words pass the word buffer to the helper with the element offset scaled to words.
+buffer's ``@buffer_layout``; the Metal generator gives the pointee the same storage as the buffer, HLSL output gives it
+the padded element type, and targets that address the buffer in 32-bit words pass the word buffer to the helper with the element offset scaled to words.
 Execution is covered by the ``m_packed_helper`` and ``m_float3_helper`` conformance cases.
 """
 
@@ -98,19 +98,21 @@ def test_metal_gives_helper_pointees_the_buffer_storage(tmp_path):
     assert "buffer_layout" not in natural + packed
 
 
-def test_hlsl_passes_word_buffers_with_word_offsets(tmp_path):
+def test_hlsl_passes_padded_buffers_with_element_offsets(tmp_path):
     code = _flat(_translate(tmp_path, "directx", NATURAL))
-    assert "StructuredBuffer<uint> src : register(t0);" in code
-    assert "RWStructuredBuffer<uint> dst : register(u1);" in code
-    assert re.search(
-        r"float sum\(StructuredBuffer<uint> p, \w+ p_offset, uint i\)", code
+    # b is at byte 16 of a 32-byte element.
+    assert (
+        "struct S_layout { float3 a; uint padding0; float b; uint padding1[3]; };"
+        in code
     )
-    assert re.search(r"void put\(RWStructuredBuffer<uint> q, \w+ q_offset", code)
-    # b is word 4 of an 8-word element, and one element of offset moves 8 words.
-    assert "asfloat(p[uint((p_offset + ((uint(i) * 8u) + 4u)))])" in code
-    assert code.count("(uint(odd) * 8u)") == 2
-    # Padding words 3 and 5-7 are never written.
-    assert not re.search(r"q\[uint\(\(q_offset \+ \(__cgl_base \+ [3-7]u\)\)\)\]", code)
+    assert "StructuredBuffer<S_layout> src : register(t0);" in code
+    assert "RWStructuredBuffer<S_layout> dst : register(u1);" in code
+    assert re.search(
+        r"float sum\(StructuredBuffer<S_layout> p, \w+ p_offset, uint i\)", code
+    )
+    assert re.search(r"void put\(RWStructuredBuffer<S_layout> q, \w+ q_offset", code)
+    assert "p[uint((p_offset + i))].b" in code
+    assert code.count("int64_t(odd)") == 2
     assert "buffer_layout" not in code
 
 
@@ -180,8 +182,8 @@ shader main {
 def test_global_buffers_passed_to_helpers_are_lowered(tmp_path, backend):
     code = _flat(_translate(tmp_path, backend, GLOBALS, suffix="cgl"))
     if backend == "directx":
-        assert "StructuredBuffer<uint> s" in code
-        assert "float get(StructuredBuffer<uint> b, uint i)" in code
+        assert "StructuredBuffer<T_layout> s" in code
+        assert "float get(StructuredBuffer<T_layout> b, uint i)" in code
         assert "put(t, id, (get(s, id) + get(t, id)));" in code
     else:
         # GLSL cannot pass buffers, so each call site gets a copy of the helper bound to its buffer.

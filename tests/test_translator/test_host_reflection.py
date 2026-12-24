@@ -588,7 +588,11 @@ def test_source_reflection_does_not_guess_aggregate_or_implicit_layouts(tmp_path
         [numthreads(1, 1, 1)] void CSMain() {}
         """,
     )
-    assert all("scalarLayout" not in resource for resource in hlsl["resources"])
+    layouts = {r["name"]: r.get("scalarLayout") for r in hlsl["resources"]}
+    # A structured buffer has no implicit layout: vectors are aligned to their component.
+    pairs = layouts.pop("pairs")
+    assert (pairs["elementStrideBytes"], pairs["alignmentBytes"]) == (20, 4)
+    assert not any(layouts.values()), layouts
 
     artifact = tmp_path / "unsupported.comp"
     artifact.write_text(

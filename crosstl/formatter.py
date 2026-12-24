@@ -34,6 +34,7 @@ class CodeFormatter:
 
     def __init__(self, clang_format_path=None, spirv_tools_path=None):
         self.clang_format_path = clang_format_path or shutil.which("clang-format")
+        self.rustfmt_path = shutil.which("rustfmt")
         self.spirv_as_path = spirv_tools_path or shutil.which("spirv-as")
         self.spirv_dis_path = spirv_tools_path or shutil.which("spirv-dis")
         self.spirv_val_path = spirv_tools_path or shutil.which("spirv-val")
@@ -121,7 +122,6 @@ class CodeFormatter:
             ShaderLanguage.GLSL,
             ShaderLanguage.METAL,
             ShaderLanguage.SLANG,
-            ShaderLanguage.RUST,
             ShaderLanguage.CUDA,
             ShaderLanguage.HIP,
             ShaderLanguage.OPENCL,
@@ -129,6 +129,8 @@ class CodeFormatter:
             return self._format_with_clang(code, language)
         elif language == ShaderLanguage.SPIRV:
             return self._format_spirv(code)
+        elif language == ShaderLanguage.RUST:
+            return self._format_rust(code)
         elif language in [ShaderLanguage.MOJO, ShaderLanguage.WGSL]:
             return code
         else:
@@ -145,7 +147,6 @@ class CodeFormatter:
             ShaderLanguage.GLSL: "Google",
             ShaderLanguage.METAL: "LLVM",
             ShaderLanguage.SLANG: "Microsoft",
-            ShaderLanguage.RUST: "LLVM",
             ShaderLanguage.CUDA: "Google",
             ShaderLanguage.HIP: "Google",
             ShaderLanguage.OPENCL: "Google",
@@ -156,9 +157,6 @@ class CodeFormatter:
             "BasedOnStyle": style_map.get(language, "LLVM"),
             "SortIncludes": False,
         }
-        if language == ShaderLanguage.RUST:
-            # Rust has no adjacent string literal concatenation, so a split literal (an asm! line) does not compile.
-            style_config["BreakStringLiterals"] = False
         if (
             "// crosstl-resource-origin:" in code
             or "// crosstl-resource-storage:" in code
@@ -181,7 +179,6 @@ class CodeFormatter:
                 ShaderLanguage.GLSL: ".glsl",
                 ShaderLanguage.METAL: ".metal",
                 ShaderLanguage.SLANG: ".slang",
-                ShaderLanguage.RUST: ".rs",
                 ShaderLanguage.CUDA: ".cu",
                 ShaderLanguage.HIP: ".hip",
                 ShaderLanguage.OPENCL: ".cl",
@@ -214,6 +211,29 @@ class CodeFormatter:
                     os.unlink(tmp_path)
                 except Exception:
                     pass
+
+    def _format_rust(self, code):
+        """Format with rustfmt, or leave the code as it is.
+
+        clang-format has no Rust mode. It reads an attribute as a preprocessor directive and continues a long one
+        with a backslash, which is not Rust.
+        """
+        if not self.rustfmt_path:
+            return code
+        try:
+            result = subprocess.run(
+                [self.rustfmt_path, "--edition", "2021", "--emit", "stdout"],
+                input=code,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as e:
+            logger.error(f"Error formatting with rustfmt: {e}")
+            return code
+        if result.returncode != 0:
+            logger.warning(f"rustfmt left the code unformatted: {result.stderr}")
+            return code
+        return result.stdout
 
     def _format_spirv(self, code):
         if not self.has_spirv_tools:

@@ -8,7 +8,9 @@ from ..ast import (
 from ..matrix_shape import matrix_type_spelling
 from ..refusals import RustRefusal
 from .array_utils import prepend_array_dimension
+from .c_reference_parameters import is_output_parameter
 from .rust_gpu_constants import fold_array_size
+from .rust_gpu_stage_io import GRAPHICS_STAGES
 from .union_layout import UnionLayoutCollector
 
 # HLSL's vector names, which CrossGL also accepts, by the names the generator's type tables read.
@@ -759,6 +761,11 @@ class RustTypeDefinitionMixin:
         actual_type = self.map_type(self.function_parameter_type(parameter))
         if actual_type == expected_type:
             return
+        if {actual_type, expected_type} == {"i32", "u32"} and (
+            self.current_shader_type in GRAPHICS_STAGES
+        ):
+            # rust-gpu takes the graphics built-ins as either integer type.
+            return
         semantic_key = self.rust_stage_parameter_semantic_key(semantic)
         if (
             expected_type == "Vec3<u32>"
@@ -779,7 +786,9 @@ class RustTypeDefinitionMixin:
         seen_system_semantics = {}
         for parameter in parameters or []:
             semantic = self.node_semantic(parameter)
-            if semantic is None:
+            if semantic is None or (
+                shader_type in GRAPHICS_STAGES and is_output_parameter(parameter)
+            ):
                 continue
 
             semantic_key = self.rust_stage_parameter_semantic_key(semantic)
