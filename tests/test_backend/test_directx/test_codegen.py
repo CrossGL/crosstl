@@ -660,7 +660,9 @@ def test_wide_integer_switch_cases_share_a_lexical_scope():
             return a / v;
         }
     """)
-    assert "return uint64(a) / uint64(v);" in output
+    # The `uint v` of the first case hides the parameter in the second one too.
+    assert output.index("uint v_1;") < output.index("switch")
+    assert "return uint64(a) / uint64(v_1);" in output
     assert "return a / v;" in output
     parse_crossgl(output)
 
