@@ -121,30 +121,79 @@ def _normalized(generator, type_name):
     return _canonical_vector_spelling(str(rendered).replace(" ", ""))
 
 
+def _specialized_ordinals(generator, function, definitions, arguments):
+    """Positions of the generic ``definitions`` whose parameters, for these arguments, are those of ``function``.
+
+    Several generics may share a name, and each may be specialized for the same arguments. As in C++, the concrete
+    parameter types say which one a specialization belongs to ([temp.deduct.decl]).
+    """
+    from .codegen.generic_function_utils import (
+        generic_function_parameters,
+        substituted_generic_type,
+    )
+
+    def types(declaration, substitutions):
+        parameters = getattr(declaration, "parameters", None) or []
+        return [
+            _normalized(
+                generator,
+                substituted_generic_type(
+                    generator,
+                    getattr(parameter, "param_type", getattr(parameter, "vtype", None)),
+                    substitutions,
+                ),
+            )
+            for parameter in parameters
+        ]
+
+    concrete = types(function, {})
+    matches = []
+    for ordinal, definition in enumerate(definitions):
+        names = generic_function_parameters(definition)
+        if len(names) != len(arguments):
+            continue
+        if types(definition, dict(zip(names, arguments))) == concrete:
+            matches.append(ordinal)
+    return matches
+
+
 def explicit_specialization_index(generator, functions):
-    """Map ``(primary name, normalized template arguments)`` to the specialization that replaces it."""
+    """Map each instantiation key of the monomorphizer to the specialization that replaces it.
+
+    Keys are ``(primary name, normalized template arguments)``, with the position of the primary added when several
+    generics have the name. A specialization that fits none or several of them maps from position ``None``.
+    """
+    definitions = getattr(generator, "generic_function_definitions", None) or {}
     index = {}
     for function, primary, arguments in explicit_specializations(functions):
         normalized = tuple(_normalized(generator, argument) for argument in arguments)
         if None in normalized:
             continue
-        index[(primary, normalized)] = function
+        overloads = definitions.get(primary, ())
+        if len(overloads) < 2:
+            index[(primary, normalized)] = function
+            continue
+        matches = _specialized_ordinals(generator, function, overloads, arguments)
+        ordinal = matches[0] if len(matches) == 1 else None
+        index[(primary, normalized, ordinal)] = function
     return index
 
 
 def explicit_specialization_for(generator, key):
-    """The specialization an instantiation ``key`` of the monomorphizer selects, or ``None``.
-
-    A key with an overload ordinal names one of several generic primaries of the same name; the attribute does
-    not say which, so such instantiations keep the primary's body.
-    """
+    """The specialization an instantiation ``key`` of the monomorphizer selects, or ``None``."""
     index = getattr(generator, "explicit_generic_specializations", None)
-    if not index or len(key) != 2:
+    if not index:
         return None
     normalized = tuple(_normalized(generator, argument) for argument in key[1])
     if None in normalized:
         return None
-    return index.get((key[0], normalized))
+    unplaced = index.get((key[0], normalized, None))
+    if unplaced is not None:
+        raise CrossGLSyntaxError(
+            f"explicit specialization {unplaced.name} fits none or several of the generic functions named {key[0]}, "
+            "so the call's body is not known"
+        )
+    return index.get((key[0], normalized, *key[2:]))
 
 
 def explicit_specialization_refusals(generator, ast, label):

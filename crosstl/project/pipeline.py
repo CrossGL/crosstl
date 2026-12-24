@@ -17994,15 +17994,23 @@ def _plain_template_helper_call_sites(
                 continue
             if source[i].isalpha() or source[i] == "_":
                 ident, consumed = preprocessor._read_identifier(source, i)
-                if (
-                    ident not in templates_by_name
-                    or preprocessor._is_member_identifier_context(
-                        source,
-                        i,
-                    )
-                ):
+                if ident not in templates_by_name:
                     i += consumed
                     continue
+                if preprocessor._is_member_identifier_context(source, i):
+                    qualified_start = preprocessor._scoped_identifier_start(source, i)
+                    qualified_name = re.sub(
+                        r"\s+", "", source[qualified_start : i + consumed]
+                    ).removeprefix("::")
+                    if (
+                        qualified_name == ident
+                        or qualified_name not in templates_by_name
+                    ):
+                        i += consumed
+                        continue
+                    name = qualified_name
+                else:
+                    name = ident
                 j = i + consumed
                 while j < scan_end and source[j].isspace():
                     j += 1
@@ -18032,7 +18040,7 @@ def _plain_template_helper_call_sites(
                 )
                 calls.append(
                     (
-                        ident,
+                        name,
                         arguments,
                         (
                             preprocessor._scoped_identifier_start(source, i),
@@ -18522,6 +18530,38 @@ def _metal_reachable_function_return_types(
     }
 
 
+def _qualified_template_names(template: Any) -> list[str]:
+    """``a::b::f`` and ``b::f`` for ``f`` of namespace ``a::b``. ``metal::f`` names the library's function."""
+    scopes = template.namespace.split("::") if template.namespace else []
+    return [
+        "::".join((*scopes[start:], template.name))
+        for start in range(len(scopes))
+        if scopes[start:] != ["metal"]
+    ]
+
+
+def _template_names_with_qualified_calls(
+    preprocessor: Any, source: str, templates: Sequence[Any]
+) -> set[str]:
+    """The names of ``templates`` that a call without template arguments, such as ``lib::conj(x)``, still uses.
+
+    An explicit call of the same template (``lib::conj<float2>(x)``) may have its concrete copy already.
+    """
+    qualified = {
+        name: template.name
+        for template in templates
+        for name in _qualified_template_names(template)
+    }
+    if not qualified:
+        return set()
+    calls = re.finditer(
+        r"(?<![\w:])(?:::\s*)?((?:[A-Za-z_]\w*\s*::\s*)+[A-Za-z_]\w*)\s*\(",
+        preprocessor._mask_comments_and_literals(source),
+    )
+    names = {re.sub(r"\s+", "", match.group(1)) for match in calls}
+    return {template_name for name, template_name in qualified.items() if name in names}
+
+
 def _materialize_plain_template_helper_calls(
     preprocessor: Any,
     source: str,
@@ -18585,7 +18625,8 @@ def _materialize_plain_template_helper_calls(
         )
         templates_by_name: dict[str, list[Any]] = {}
         for template in templates:
-            templates_by_name.setdefault(template.name, []).append(template)
+            for name in (template.name, *_qualified_template_names(template)):
+                templates_by_name.setdefault(name, []).append(template)
         template_spans = preprocessor._find_template_declaration_spans(working)
         reachable_function_spans = preprocessor._reachable_function_spans(
             working,
@@ -18595,7 +18636,10 @@ def _materialize_plain_template_helper_calls(
             return (
                 working,
                 specialization_records,
-                materialized_template_names,
+                materialized_template_names
+                - _template_names_with_qualified_calls(
+                    preprocessor, working, templates
+                ),
                 materialized_names,
             )
 
@@ -18874,7 +18918,7 @@ def _materialize_plain_template_helper_calls(
                             child_parameter_declarations,
                         ) = inferred_matches[0]
                         child_materialized_name = ensure_plain_helper(
-                            child_name,
+                            child_template.name,
                             child_template,
                             child_arguments,
                             child_parameter_declarations,
@@ -18953,7 +18997,7 @@ def _materialize_plain_template_helper_calls(
                     continue
                 template, arguments, parameter_declarations = inferred_matches[0]
                 materialized_name = ensure_plain_helper(
-                    function_name,
+                    template.name,
                     template,
                     arguments,
                     parameter_declarations,
@@ -18965,7 +19009,11 @@ def _materialize_plain_template_helper_calls(
             return (
                 working,
                 specialization_records,
-                materialized_template_names - unresolved_template_names,
+                materialized_template_names
+                - unresolved_template_names
+                - _template_names_with_qualified_calls(
+                    preprocessor, working, templates
+                ),
                 materialized_names,
             )
 
@@ -21658,6 +21706,9 @@ def _unresolved_metal_standalone_template_type_records(
             getattr(preprocessor, "_materialized_struct_specializations", None),
             lambda name: declared_type_names.declares(name, offset),
         )
+        missing = [
+            name for name in missing if not declared_type_names.declares_constant(name)
+        ]
         if not missing:
             return
         # Suppress false positives where the "missing" tokens are actually local
@@ -22953,6 +23004,13 @@ def _project_template_materialization_for_artifact(
         current_template_spans,
         current_reachable_function_spans,
     )
+    qualified_call_names = _template_names_with_qualified_calls(
+        preprocessor, materialized, remaining_templates
+    )
+    explicitly_materialized_names = {
+        *explicit_template_names,
+        *inferred_plain_template_names,
+    } - qualified_call_names
     for template in remaining_templates:
         if _metal_template_is_struct_member(
             preprocessor,
@@ -22967,10 +23025,7 @@ def _project_template_materialization_for_artifact(
             # spurious `complex64_t<T>` / `operator<T>` records from MLX complex.h
             # and the binary-op functors).
             continue
-        if (
-            template.name in explicit_template_names
-            or template.name in inferred_plain_template_names
-        ):
+        if template.name in explicitly_materialized_names:
             body_start = preprocessor._find_next_top_level_char(
                 template.source,
                 0,
@@ -22993,6 +23048,7 @@ def _project_template_materialization_for_artifact(
         if (
             current_reachable_function_spans
             and template.name not in reachable_template_names
+            and template.name not in qualified_call_names
         ):
             replacements.append((template.span[0], template.span[1], ""))
             continue
