@@ -452,6 +452,20 @@ class MojoTextureHelperMixin:
         if code:
             self.mojo_image_formats[name] = code
 
+    def mojo_formatted_images(self, param_infos, extra_param_infos):
+        """The storage images of a kernel that have a format, which it sets before it uses them."""
+        for parameter, param_type in param_infos:
+            self.register_mojo_image_format(parameter, param_type)
+        parameters = [
+            (getattr(parameter, "name", None), param_type)
+            for parameter, param_type in param_infos
+        ]
+        return [
+            (name, type_name)
+            for name, type_name in (*parameters, *extra_param_infos)
+            if name in self.mojo_image_formats
+        ]
+
     def mojo_image_format_statements(self, parameters, indent):
         """The statements that give the images among a kernel's parameters their formats."""
         code = ""

@@ -133,18 +133,8 @@ class MojoFunctionMixin:
             getattr(func, "body", []), param_names
         )
         if shader_type is not None:
-            # A kernel gives its storage images their formats before it uses them.
-            for p, param_type in param_infos:
-                self.register_mojo_image_format(p, param_type)
-            formatted_images = [
-                (name, type_name)
-                for name, type_name in (
-                    *((getattr(p, "name", None), kind) for p, kind in param_infos),
-                    *extra_param_infos,
-                )
-                if name in self.mojo_image_formats
-            ]
-            mutated_params = mutated_params | {name for name, _ in formatted_images}
+            images = self.mojo_formatted_images(param_infos, extra_param_infos)
+            mutated_params = mutated_params | {name for name, _ in images}
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
@@ -284,7 +274,7 @@ class MojoFunctionMixin:
                 stage_node, indent + 1
             )
         if shader_type is not None:
-            code += self.mojo_image_format_statements(formatted_images, indent + 1)
+            code += self.mojo_image_format_statements(images, indent + 1)
             code += self.mojo_private_global_declarations(indent + 1)
         if fragment_output_info is not None:
             output_param, output_type, _semantic = fragment_output_info
