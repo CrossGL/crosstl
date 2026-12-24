@@ -297,7 +297,7 @@ def test_operand_types_follow_overloads_and_float_intrinsics():
         floating_point_contraction="off",
     )
     assert "crosstl_hlsl_dot_vec2(Tri(" in crossgl
-    assert "crosstl_hlsl_dot_vec2(pow(p, 3), vec2(1))" in crossgl
+    assert "crosstl_hlsl_dot_vec2(pow(p, vec2(3)), vec2(1))" in crossgl
     assert "dot(" not in crossgl.replace("crosstl_hlsl_dot_vec2(", "")
 
 
