@@ -274,7 +274,15 @@ class HLSLStructMethodCallMixin:
                 return None
         else:
             return None
-        args = [self.generate_expression(arg, is_main) for arg in expr.args]
+        parameters = getattr(method.definition, "params", None) or []
+        defaults = [
+            parameter.value
+            for parameter in parameters[len(expr.args) :]
+            if getattr(parameter, "value", None) is not None
+        ]
+        args = [
+            self.generate_expression(arg, is_main) for arg in [*expr.args, *defaults]
+        ]
         if receiver is not None:
             args.insert(0, receiver)
         callee = self.render_function_identifier(method.qualified_name)

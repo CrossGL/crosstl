@@ -16,6 +16,7 @@ struct Shape
     float first() { return edges[0]; }
     float scaled() { return first() * SCALE; }
     float area(float k);
+    float widened(float by = 4.0) { return edges[0] + by; }
 };
 float Shape::area(float k) { return edges[1] * k + this.first(); }
 
@@ -66,6 +67,9 @@ CASES = {
     "r = prism.grow(1.0) + prism.grow(float2(1, 2));": [
         "Prism_grow(in Prism __this, float by)",
         "Prism_grow(in Prism __this, vec2 by)",
+    ],
+    "r = prism.widened() + prism.widened(5.0);": [
+        "Prism_widened(prism, 4.0) + Prism_widened(prism, 5.0)"
     ],
     "r = Shape::SIDES + Prism::SIDES + prism.SIDES;": [
         "static const int Shape_SIDES = 3;",
