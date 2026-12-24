@@ -375,21 +375,22 @@ def test_metal_device_barrier_lowers_to_hlsl_device_barrier_with_group_sync(tmp_
     assert _barrier_lines(hlsl) == ["DeviceMemoryBarrierWithGroupSync();"]
 
 
-def test_metal_simdgroup_barrier_is_refused_for_hlsl(tmp_path):
-    # HLSL has no wave-scope barrier, and a group barrier needs every thread of the group.
-    with pytest.raises(Exception, match="subgroup execution barriers"):
-        _translate(tmp_path, METAL_DEVICE_BARRIER, "directx", "k.metal")
-
-
-def test_metal_simdgroup_barrier_without_memory_reaches_hlsl(tmp_path):
-    # It orders no memory, so no program can observe the wait HLSL lacks.
+@pytest.mark.parametrize(
+    ("flags", "fence"),
+    [
+        ("mem_flags::mem_none", "GroupMemoryBarrier();"),
+        ("mem_flags::mem_threadgroup", "AllMemoryBarrier();"),
+        ("mem_flags::mem_device", "AllMemoryBarrier();"),
+    ],
+)
+def test_metal_simdgroup_barrier_is_a_fence_in_hlsl(tmp_path, flags, fence):
+    """Direct3D runs the lanes of a wave simultaneously, and a group barrier would need every thread of the group."""
     source = METAL_DEVICE_BARRIER.replace(
-        "simdgroup_barrier(mem_flags::mem_threadgroup)",
-        "simdgroup_barrier(mem_flags::mem_none)",
+        "simdgroup_barrier(mem_flags::mem_threadgroup)", f"simdgroup_barrier({flags})"
     )
     hlsl = _translate(tmp_path, source, "directx", "k.metal")
 
-    assert "GroupMemoryBarrier();" in _barrier_lines(hlsl)
+    assert _barrier_lines(hlsl) == ["DeviceMemoryBarrierWithGroupSync();", fence]
 
 
 def test_metal_imageblock_barrier_is_refused(tmp_path):
