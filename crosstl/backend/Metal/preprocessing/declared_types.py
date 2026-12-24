@@ -17,7 +17,6 @@ from ..array_element_receivers import (
 from ..auto_placeholders import deduced_auto_type
 from ..declarator_lists import plain_declarators_after
 from ..text_scanners import declares_function, find_named_type_declarations
-from .lazy_type_views import LazyTypeView
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
