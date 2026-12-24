@@ -602,6 +602,8 @@ class WGSLMathCallMixin:
         """Return the result type of a GLSL math built-in call, or None if unknown."""
         if not arguments or self.is_user_function_name(function_name):
             return None
+        if function_name == "select" and len(arguments) == 3:
+            return self.ternary_result_type(*map(self.expression_type, arguments[:2]))
         if function_name == "ldexp":
             # The exponent's type does not take part; an integer value is left untyped (wgsl_ldexp).
             value_type = self.expression_type(arguments[0])

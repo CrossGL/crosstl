@@ -122,11 +122,6 @@ def _convert(type_node, expression):
     return A.FunctionCallNode(A.IdentifierNode(_type_name(type_node)), [expression])
 
 
-def _rebased(type_node, index, base):
-    """``index - T(base)`` for an ``index`` of type ``T``."""
-    return A.BinaryOpNode(index, "-", _convert(type_node, A.IdentifierNode(base)))
-
-
 def _respell_reads(node, spelling, name=RELATIVE_VERTEX_ID):
     """Replace every read of the built-in ``name`` by name below ``node`` with ``spelling()``."""
     for field, key in list(child_slots(node)):
@@ -146,6 +141,7 @@ class _Lowering:
     index = _VERTEX_INDEX
     base = _BASE_VERTEX
     base_stem = "cgl_base_vertex"
+    operator = "-"
 
     def __init__(self, program, target):
         self.program = program
@@ -164,6 +160,12 @@ class _Lowering:
 
     def unsupported(self, detail):
         return RelativeVertexIdUnsupportedError(detail, self.target)
+
+    def rebased(self, type_node, index, base):
+        """``index - T(base)`` for an ``index`` of type ``T``."""
+        return A.BinaryOpNode(
+            index, self.operator, _convert(type_node, A.IdentifierNode(base))
+        )
 
     def member(self, struct):
         """The member of ``struct`` carrying the value, refusing one in a nested structure."""
@@ -216,7 +218,7 @@ class _Lowering:
                 A.VariableNode(
                     parameter.name,
                     copy.deepcopy(parameter.param_type),
-                    initial_value=_rebased(
+                    initial_value=self.rebased(
                         parameter.param_type, A.IdentifierNode(index), base
                     ),
                 )
@@ -236,7 +238,7 @@ class _Lowering:
             prologue.append(
                 A.AssignmentNode(
                     field,
-                    _rebased(member.member_type, copy.deepcopy(field), base),
+                    self.rebased(member.member_type, copy.deepcopy(field), base),
                 )
             )
             parameter.name = value
@@ -259,7 +261,7 @@ class _Lowering:
     def read_by_name(self, function):
         self.refuse_missing_base(f"function '{function.name}'")
         return A.BinaryOpNode(
-            A.IdentifierNode(self.index), "-", A.IdentifierNode(self.base)
+            A.IdentifierNode(self.index), self.operator, A.IdentifierNode(self.base)
         )
 
 

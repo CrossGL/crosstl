@@ -233,6 +233,7 @@ _VECTOR_RELATIONS = frozenset(
     | {"equal", "notEqual", "not"}
 )
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+_PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -259,6 +260,9 @@ def type_from_name(name) -> HubType | None:
     return None
 
 
+_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
     if node is None or isinstance(node, HubType):
@@ -278,6 +282,14 @@ def type_from_node(node) -> HubType | None:
     if isinstance(node, A.ReferenceType):
         return type_from_node(node.referenced_type)
     return None
+
+
+def buffer_value_type(node) -> HubType | None:
+    """:func:`type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
+    match = _NARROW_VECTOR.fullmatch(str(getattr(node, "name", "") or ""))
+    if match is None or getattr(node, "generic_args", None):
+        return type_from_node(node)
+    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
 
 
 def element_type_node(node):
@@ -614,6 +626,8 @@ class TypeScope:
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None
+        if name in _PACKED_DOTS and name not in self.functions:
+            return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
         if name == "select" and len(arguments) == 3 and name not in self.functions:

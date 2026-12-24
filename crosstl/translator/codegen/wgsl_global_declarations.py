@@ -434,6 +434,8 @@ class WGSLGlobalDeclarationMixin:
         self.require_atomic_address_space(
             None, node.name, node.var_type, "storage", access
         )
+        # WGSL storage buffers are read-only or read-write, never write-only.
+        access = "read" if access == "read" else "read_write"
         return (
             f"{attributes}\nvar<storage, {access}> "
             f"{self.module_identifier_name(node.name)}: "

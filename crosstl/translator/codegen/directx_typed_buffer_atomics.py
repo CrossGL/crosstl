@@ -18,6 +18,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import DirectXRefusal
+from ..semantics.hub_types import is_pure_callee
 from ..validation import expression_debug_name
 from .array_utils import format_c_style_array_declaration
 from .directx_values import (
@@ -1185,11 +1186,13 @@ class DirectXTypedBufferAtomicMixin:
                     continue
                 if (
                     allow_buffer_loads
-                    and name == "buffer_load"
-                    and len(arguments) == 2
+                    and (
+                        (name == "buffer_load" and len(arguments) == 2)
+                        or is_pure_callee(str(name))
+                    )
                     and not self.hlsl_function_name_is_shadowed(name)
                 ):
-                    # A buffer load reads one element and writes nothing. The
+                    # A buffer load or a math call writes nothing. The
                     # walk still checks the buffer and index expressions.
                     continue
                 if allow_buffer_loads and name in self.pure_user_function_names:

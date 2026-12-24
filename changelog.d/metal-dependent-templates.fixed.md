@@ -1,0 +1,1 @@
+Metal input instantiates function templates that define a local union or structure over their parameters, that size a vector by one, or that name a member type of a specialized trait structure through an alias template, instead of refusing them. A struct template used with its default arguments no longer clashes with its own primary template.
