@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from .. import ast as A
 from ..codegen.ast_walk import walk_ast_values
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .declaration_scopes import ScopedRenamer, _declared, _names, _repeats
 from .hub_types import call_name
 from .memory_places import literal_int
 from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
@@ -182,6 +183,21 @@ class _Matrices:
     def refuse(self, detail):
         raise SubgroupMatrixUnsupportedError(detail, self.target)
 
+    def separate(self, function, renamer):
+        """Give a matrix, and any variable that shares its name with one of another type, a name of its own."""
+        types = {parameter.name: {None} for parameter in function.parameters or []}
+        for node in walk_ast_values(function.body):
+            if isinstance(node, A.VariableNode):
+                matrix = _matrix_of(node.var_type) is not None
+                types.setdefault(node.name, set()).add(
+                    node if matrix else str(node.var_type)
+                )
+        renamer.is_renamed = _repeats(
+            {name for name, declared in types.items() if len(declared) > 1},
+            [parameter.name for parameter in function.parameters or []],
+        )
+        renamer.statements(function.body.statements or [], {})
+
     def structure(self, matrix):
         """The name of the structure that stands for ``matrix``."""
         rows, columns = literal_int(matrix.rows), literal_int(matrix.cols)
@@ -191,8 +207,10 @@ class _Matrices:
         return name
 
     def run(self):
+        renamer = ScopedRenamer(_names(self.program) | _declared(self.program), None)
         for function in _functions(self.program):
-            if getattr(function, "body", None) is not None:
+            if _operations_in(function.body):
+                self.separate(function, renamer)
                 _Function(self, function).run()
         self.replace_types()
         for name, (element, count) in self.structures.items():

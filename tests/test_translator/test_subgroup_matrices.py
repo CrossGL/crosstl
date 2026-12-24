@@ -44,6 +44,7 @@ kernel void run(device const float* a [[buffer(0)]], device const float* b [[buf
   simdgroup_store(mc[0], c, 8);
   simdgroup_multiply(mb, ma, mb);
   simdgroup_store(mb, c + 64, 8);
+  for (short i = 0; i < 1; i++) { simdgroup_float8x8 twice[2]; simdgroup_load(twice[1], b, 8); }
   simdgroup_float8x8 twice = simdgroup_float8x8(2.0f);
   simdgroup_store(ma * twice + mc[1] - ma, c + 128, 9, ulong2(0, 0), true);
   scale(ma, twice);
