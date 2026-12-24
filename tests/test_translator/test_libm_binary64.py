@@ -1,7 +1,7 @@
 """Binary64 exponential, logarithmic, trigonometric, inverse trigonometric, hyperbolic and rounding functions on
 targets whose built-ins take binary32 at most.
 
-The OpenGL, Vulkan and DirectX outputs call the CrossGL helpers of crosstl/translator/semantics/libm_binary64 instead
+The OpenGL, Vulkan, DirectX and Slang outputs call the CrossGL helpers of crosstl/translator/semantics/libm_binary64 instead
 of the built-ins, which have no binary64 form there; targets with binary64 math libraries keep the call. The helpers'
 accuracy and special values are measured on their CrossGL text by tests/conformance/libm64_accuracy.py.
 """
@@ -17,8 +17,9 @@ import crosstl
 from crosstl.translator.semantics import Binary64MathError
 from crosstl.translator.semantics.libm_binary64 import FUNCTIONS
 from tests.conformance import libm64_accuracy
+from tools.coverage import validators
 
-TARGETS = ("opengl", "vulkan", "directx")
+TARGETS = ("opengl", "vulkan", "directx", "slang")
 
 CUDA = """extern "C" __global__ void probe(const double* a, const double* b, double* o) {
     unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -401,8 +402,8 @@ def _calls(text, name):
     return re.findall(rf"(?<![\w.]){name}\s*\(", text)
 
 
-@pytest.mark.parametrize("backend", ["opengl", "directx"])
-def test_cuda_binary64_math_calls_the_helpers_on_glsl_and_hlsl(tmp_path, backend):
+@pytest.mark.parametrize("backend", ["opengl", "directx", "slang"])
+def test_cuda_binary64_math_calls_the_helpers(tmp_path, backend):
     code = translate(tmp_path, CUDA, backend, ".cu")
     for function, (helper, _) in FUNCTIONS.items():
         assert _calls(code, helper), (function, backend)
@@ -459,6 +460,15 @@ def test_cuda_binary64_math_compiles_with_glslang(tmp_path):
     assert result.returncode == 0, result.stdout[-2000:]
 
 
+@pytest.mark.skipif(not validators.available("slang"), reason="slangc is not installed")
+def test_cuda_binary64_math_compiles_with_slangc(tmp_path):
+    # slangc writes the built-ins as GLSL.std.450 instructions, which take no binary64 operand.
+    verdict = validators.validate(
+        "slang", translate(tmp_path, CUDA, "slang", ".cu"), "compute"
+    )
+    assert verdict.accepted, verdict.log
+
+
 def test_trigonometric_tables_are_pi():
     # The 24-bit chunks of 2/pi and of pi/2 the reductions use, recomputed from pi to 1700 bits.
     from crosstl.translator.semantics.libm_binary64 import trig
@@ -495,7 +505,7 @@ def test_trigonometric_reduction_keeps_the_hardest_cancellations():
         assert worst < 1.0, (function, worst, where)
 
 
-@pytest.mark.parametrize("backend", ["opengl", "directx"])
+@pytest.mark.parametrize("backend", ["opengl", "directx", "slang"])
 def test_trigonometric_lifts_and_libm_spellings_call_the_helpers(tmp_path, backend):
     body = (
         "var v: vec2<f64> = vec2<f64>(x, x * 3.0);\n"
@@ -525,7 +535,7 @@ def test_binary32_math_keeps_the_built_ins(tmp_path, backend):
     assert "cgl_rule_libm64" not in code
 
 
-@pytest.mark.parametrize("backend", ["opengl", "directx"])
+@pytest.mark.parametrize("backend", ["opengl", "directx", "slang"])
 def test_vector_operands_call_a_per_component_lift(tmp_path, backend):
     body = (
         "var v: vec3<f64> = vec3<f64>(x, x + 1.0, x + 2.0);\n"
@@ -538,7 +548,7 @@ def test_vector_operands_call_a_per_component_lift(tmp_path, backend):
     assert not _calls(code, "log") and not _calls(code, "pow")
 
 
-@pytest.mark.parametrize("backend", ["opengl", "directx"])
+@pytest.mark.parametrize("backend", ["opengl", "directx", "slang"])
 def test_two_operand_atan_is_atan2(tmp_path, backend):
     # GLSL's atan(y, x) is the two-argument arc tangent (GLSL 4.60 section 8.1).
     code = crossgl(tmp_path, "data[i] = atan(x, x + 1.0) + atan(x);", backend)

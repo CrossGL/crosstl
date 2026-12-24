@@ -766,6 +766,9 @@ def hlsl_ordered_call_expression(codegen, expr):
     if name is None or _CONSTRUCTOR.match(name):
         return None
     parameters = _callee_parameters(codegen, expr, name, arguments)
+    if name == "matrixCompMult" and parameters is None:
+        # HLSL's operator *, whose operands DXC evaluates from left to right.
+        return None
     columns = _column_references(codegen, name, arguments, parameters)
     if isinstance(columns, str):
         return _Sequencer(codegen, expr).refuse(columns)

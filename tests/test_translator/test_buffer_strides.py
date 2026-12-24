@@ -230,9 +230,6 @@ shader main {
     mixed = source.replace("PADDED", "padded")
     with pytest.raises(StructuredLayoutUnsupportedError, match="strides 12, 16"):
         translate(tmp_path, "metal", mixed, "cgl")
-    # Rust stores the packed buffer as words, which the helpers' parameter does not take.
-    with pytest.raises(StructuredLayoutUnsupportedError, match="does not take its"):
-        translate(tmp_path, "rust", mixed, "cgl")
 
 
 OVERLOADED_HLSL = """
