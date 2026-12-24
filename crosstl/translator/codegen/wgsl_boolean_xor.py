@@ -48,11 +48,17 @@ def _is_boolean(codegen, expr):
 
 
 def wgsl_condition_type(codegen, expr):
-    """The type of a comparison, ``&&`` or ``||``: ``bool``, or ``vecN<bool>`` where an operand is a vector."""
+    """The type of a comparison, ``&&`` or ``||``: ``bool``, or ``vecN<bool>`` where an operand is a vector.
+
+    A comparison of matrices has no type in WGSL.
+    """
     if expr.operator not in _BOOLEAN_RESULT_OPERATORS:
         return None
     for operand in (expr.left, expr.right):
-        shape = codegen.vector_shape(codegen.expression_type(operand))
+        operand_type = codegen.expression_type(operand)
+        if codegen.matrix_shape(operand_type) is not None:
+            return None
+        shape = codegen.vector_shape(operand_type)
         if shape is not None:
             return f"vec{shape[1]}<bool>"
     return "bool"
