@@ -42,7 +42,7 @@ __all__ = ["WGSLSpecializationPlan", "plan_wgsl_specialization_constants"]
 _TARGET = "WGSL"
 _MAX_WGSL_ID = 65535
 _OVERRIDE_TYPES = frozenset({"bool", "i32", "u32", "f32", "f16"})
-_WORKGROUP_QUALIFIERS = frozenset({"workgroup", "shared"})
+_WORKGROUP_QUALIFIERS = frozenset({"workgroup", "shared", "groupshared", "threadgroup"})
 
 
 class WGSLSpecializationPlan:
@@ -100,9 +100,9 @@ def _workgroup_array_types(ast) -> list[ArrayType]:
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
         }
-        var_type = getattr(node, "var_type", None)
-        if qualifiers & _WORKGROUP_QUALIFIERS and isinstance(var_type, ArrayType):
-            arrays.append(var_type)
+        if qualifiers & _WORKGROUP_QUALIFIERS:
+            types = (getattr(node, field, None) for field in ("var_type", "vtype"))
+            arrays.extend(t for t in types if isinstance(t, ArrayType))
     return arrays
 
 

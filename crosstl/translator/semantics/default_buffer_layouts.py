@@ -19,8 +19,8 @@ diagnostic for an element it cannot reproduce.
 An HLSL structured buffer aligns a vector to its scalar (D3D11.3 functional specification, section 5.3.7), so
 ``struct { float a; vec3 b; }`` puts ``b`` at byte 4 where std430 puts it at byte 16, and ``vec3 v[]`` has a
 12-byte stride where std430 has 16. For the HLSL targets the marker adds the same attribute where the HLSL layout
-differs, and :func:`.structured_layouts.legalize_structured_layouts` stores the buffer as 32-bit words at the std430
-offsets. The same holds for Mojo, whose vectors are aligned to their size, and for Rust, whose glam vectors are mostly
+differs, to arrays of buffers as well, and :func:`.padded_layouts.legalize_buffer_layouts` declares the element with
+explicit padding, or stores the buffer as 32-bit words, at the std430 offsets. The same holds for Mojo, whose vectors are aligned to their size, and for Rust, whose glam vectors are mostly
 aligned to their component.
 
 A buffer whose element type has no computable layout is left to the generator unchanged, and so is one that holds a
@@ -79,7 +79,7 @@ def _qualifiers(declaration):
     }
 
 
-def _element_type(declaration):
+def _element_type(declaration, rules):
     """The element type of a storage-buffer declaration, or ``None`` for any other declaration."""
     type_node = getattr(declaration, "var_type", None) or getattr(
         declaration, "param_type", None
@@ -89,6 +89,8 @@ def _element_type(declaration):
         if "buffer" in _qualifiers(declaration) or space == "device":
             return type_node.pointee_type
         return None
+    if rules == "hlsl" and isinstance(type_node, A.ArrayType):
+        type_node = type_node.element_type
     if isinstance(type_node, A.NamedType) and type_node.name in _WRAPPERS:
         arguments = list(getattr(type_node, "generic_args", None) or [])
         return arguments[0] if len(arguments) == 1 else None
@@ -114,7 +116,7 @@ def mark_default_buffer_layouts(program, target) -> int:
     for declaration in _declarations(program):
         if _marked(declaration):
             continue
-        element = _element_type(declaration)
+        element = _element_type(declaration, rules)
         if element is None:
             continue
         context = f"buffer {getattr(declaration, 'name', '')}"

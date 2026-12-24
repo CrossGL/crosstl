@@ -7,6 +7,15 @@ from .array_utils import (
 )
 from .c_family_operands import postfix_operand
 
+_COMPARABLE = frozenset(
+    {"sampler2D", "sampler2DArray", "samplerCube", "samplerCubeArray"}
+)
+
+
+def shadow_texture_type(resource_type):
+    """The depth texture of ``resource_type``'s shape, whose comparisons Slang's color texture has too."""
+    return f"{resource_type}Shadow" if resource_type in _COMPARABLE else resource_type
+
 
 class SlangTextureSamplingMixin:
     """Texture-sampling members of ``SlangCodeGen``."""
@@ -566,7 +575,7 @@ class SlangTextureSamplingMixin:
             )
 
         texture_name, coord, compare, extra_args = compare_args
-        if not self.is_shadow_compare_resource(args[0]):
+        if not self.is_shadow_compare_resource(args):
             return self.unsupported_texture_compare_call(
                 func_name, "requires a shadow sampler resource"
             )
@@ -676,7 +685,7 @@ class SlangTextureSamplingMixin:
             )
 
         texture_name, coord, compare, extra_args = compare_args
-        if not self.is_shadow_compare_resource(args[0]):
+        if not self.is_shadow_compare_resource(args):
             return self.unsupported_texture_gather_compare_call(
                 func_name, "requires a shadow sampler resource"
             )
@@ -1007,7 +1016,7 @@ class SlangTextureSamplingMixin:
         }.get(resource_type)
 
     def texel_fetch_coordinate_rank(self, resource_type):
-        resource_type = self.sampled_texture_shape_type(resource_type)
+        resource_type = self.texel_fetch_shape_type(resource_type)
         return {
             "sampler1D": 1,
             "sampler1DArray": 2,
@@ -1053,13 +1062,13 @@ class SlangTextureSamplingMixin:
             "sampler2DArrayShadow": 3,
             "samplerCubeShadow": 3,
             "samplerCubeArrayShadow": 4,
-        }.get(resource_type)
+        }.get(shadow_texture_type(resource_type))
 
     def shadow_compare_offset_rank(self, resource_type):
         return {
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 2,
-        }.get(resource_type)
+        }.get(shadow_texture_type(resource_type))
 
     def shadow_compare_gradient_rank(self, resource_type):
         return {
@@ -1067,10 +1076,13 @@ class SlangTextureSamplingMixin:
             "sampler2DArrayShadow": 2,
             "samplerCubeShadow": 3,
             "samplerCubeArrayShadow": 3,
-        }.get(resource_type)
+        }.get(shadow_texture_type(resource_type))
 
-    def is_shadow_compare_resource(self, node):
-        resource_type = self.resource_base_type(self.get_expression_type(node))
+    def is_shadow_compare_resource(self, args):
+        """Whether the texture ``args[0]`` can be compared: a Slang ``Texture2D`` can, with a comparison sampler."""
+        resource_type = self.resource_base_type(self.get_expression_type(args[0]))
+        if self.is_explicit_sampler_argument(args):
+            resource_type = shadow_texture_type(resource_type)
         return resource_type is None or resource_type in {
             "sampler2DShadow",
             "sampler2DArrayShadow",

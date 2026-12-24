@@ -226,6 +226,16 @@ class HLSLStructMethodCallMixin:
             return static[1]
         return self.struct_member_types.get(method.owner, {}).get(name)
 
+    def struct_method_context_array_dims(self, name):
+        """How many array dimensions a member named without ``this`` has, ``None`` for any other name."""
+        if self.struct_method_context_name_type(name) is None or name == "this":
+            return None
+        owner = self.current_struct_method.owner
+        static = self.struct_static_member_names(owner).get(name)
+        if static is not None:
+            return self.global_resource_array_dims.get(static[0], 0)
+        return self.struct_member_array_dims.get(owner, {}).get(name, 0)
+
     def struct_method_call_expression(self, expr, is_main):
         """Lower calls of struct member functions to free-function calls."""
         table = getattr(self, "struct_methods", None)
@@ -325,5 +335,11 @@ class HLSLStructMethodCallMixin:
             else None
         )
         if context_type is not None:
-            return context_type
-        return self.expression_value_raw_type(expr)
+            return self.unaliased_struct_type(context_type)
+        return self.unaliased_struct_type(self.expression_value_raw_type(expr))
+
+    def unaliased_struct_type(self, raw_type):
+        """The structure that a ``typedef`` or ``using`` name stands for; any other type unchanged."""
+        if str(raw_type or "").strip() in getattr(self, "source_type_aliases", {}):
+            return self.resolve_type_alias(raw_type)
+        return raw_type

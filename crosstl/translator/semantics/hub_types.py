@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
+from .builtin_results import builtin_result, matrix_vector_product
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -88,7 +89,7 @@ _SCALARS = {
     "uint64": HubType("u", 64),
     "uint64_t": HubType("u", 64),
 }
-_GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+_GLSL_VECTOR = re.compile(r"([biud]?vec|[iu](?:8|16|64)vec|f16vec)([234])")
 # Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
 # ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
 # columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
@@ -100,6 +101,10 @@ _GLSL_VECTOR_KIND = {
     "vec": FLOAT32,
     "bvec": BOOL,
     "dvec": HubType("f", 64),
+    "i8vec": HubType("i", 8),
+    "u8vec": HubType("u", 8),
+    "i16vec": HubType("i", 16),
+    "u16vec": HubType("u", 16),
     "i64vec": HubType("i", 64),
     "u64vec": HubType("u", 64),
     "f16vec": HubType("f", 16),
@@ -144,6 +149,8 @@ _BUILTIN_VARIABLES = {
     "gl_RayTmaxEXT": FLOAT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
+# The boolean calls whose result has the lanes of their operands.
+_OPERAND_LANE_CALLS = frozenset({"isnan", "isinf", "isfinite", "and", "or"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
 _SAME_AS_ARGUMENTS = frozenset(
     {
@@ -203,23 +210,28 @@ _SAME_AS_ARGUMENTS = frozenset(
         "copysign",
     }
 )
-# Calls whose result has the first operand's type: ldexp(x, exponent) and frexp(x, out exponent).
+# Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
+# the vector functions, the bit fields and the derivatives.
 _SAME_AS_FIRST = frozenset(
-    {
-        "ldexp",
-        "frexp",
-        *(
-            f"{name}{detail}"
-            for name in ("dFdx", "dFdy", "fwidth")
-            for detail in ("", "Fine", "Coarse")
-        ),
-        *(
-            f"{name}{detail}"
-            for name in ("ddx", "ddy")
-            for detail in ("", "_fine", "_coarse")
-        ),
+    {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
+    | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {
+        f"{name}{detail}"
+        for name in ("dFdx", "dFdy", "fwidth")
+        for detail in ("", "Fine", "Coarse")
+    }
+    | {
+        f"{name}{detail}"
+        for name in ("ddx", "ddy")
+        for detail in ("", "_fine", "_coarse")
     }
 )
+# GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
+_VECTOR_RELATIONS = frozenset(
+    {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual"}
+    | {"equal", "notEqual", "not"}
+)
+_BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -248,8 +260,8 @@ def type_from_name(name) -> HubType | None:
 
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
-    if node is None:
-        return None
+    if node is None or isinstance(node, HubType):
+        return node
     if isinstance(node, str):
         return type_from_name(node)
     if isinstance(node, A.PrimitiveType):
@@ -450,7 +462,9 @@ class TypeScope:
                 return type_from_node(self.node_type(expr))
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
-            return _common_type(self.infer(expr.true_expr), self.infer(expr.false_expr))
+            return self._infer_selection(
+                expr.condition, expr.true_expr, expr.false_expr
+            )
         if isinstance(expr, A.ArrayAccessNode):
             return self._infer_index(expr)
         if isinstance(expr, A.MemberAccessNode):
@@ -468,6 +482,36 @@ class TypeScope:
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
+
+    def infer_certain(self, expr) -> HubType | None:
+        """:meth:`infer`, or ``None`` where it takes the lanes of a boolean result from an operand it cannot type."""
+        value = self.infer(expr)
+        if value is None or value.kind != "b" or self._lanes_are_known(expr):
+            return value
+        return None
+
+    def _lanes_are_known(self, expr) -> bool:
+        if isinstance(expr, A.BinaryOpNode):
+            operands = [expr.left, expr.right]
+        elif isinstance(expr, A.UnaryOpNode):
+            operands = [expr.operand]
+        elif isinstance(expr, A.TernaryOpNode):
+            operands = [expr.true_expr, expr.false_expr]
+        elif isinstance(expr, A.FunctionCallNode):
+            name = call_name(expr)
+            if name in self.functions or name not in _OPERAND_LANE_CALLS:
+                return True
+            operands = expr.arguments or []
+        else:
+            return True
+        return all(self.infer_certain(operand) is not None for operand in operands)
+
+    def _infer_selection(self, condition, first, second):
+        """The values' common type; a vector condition selects by component and repeats scalar values."""
+        value, mask = _common_type(self.infer(first), self.infer(second)), None
+        if value is not None and value.lanes == 1:
+            mask = self.infer(condition)
+        return value.with_lanes(mask.lanes) if mask is not None else value
 
     def _infer_binary(self, expr):
         op = expr.op
@@ -489,6 +533,8 @@ class TypeScope:
             return promoted
         if op in ("&", "|", "^"):
             return _common_type(left, right)
+        if op == "*" and (left is None) != (right is None):
+            return matrix_vector_product(self, expr.left, expr.right)
         if op in ("+", "-", "*", "/", "%"):
             return arithmetic_result(left, right)
         return None
@@ -560,13 +606,22 @@ class TypeScope:
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first
+        if name in _VECTOR_RELATIONS and name not in self.functions:
+            return BOOL.with_lanes(lanes) if first is not None else None
+        if name in _BIT_COUNTS and name not in self.functions:
+            return INT32.with_lanes(lanes) if first is not None else None
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
+        if name == "select" and len(arguments) == 3 and name not in self.functions:
+            return self._infer_selection(arguments[2], *arguments[:2])
         if name in _SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name.startswith("textureCompare") and name not in self.functions:
+            # A depth comparison returns how much of the footprint passed.
+            return FLOAT32
         if name == "textureSamplePosition" and name not in self.functions:
             # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
             return FLOAT32.with_lanes(2)
@@ -579,7 +634,7 @@ class TypeScope:
             return type_from_node(element) if element is not None else None
         if name in self.functions:
             return type_from_node(self.functions[name])
-        return None
+        return builtin_result(name, self, arguments)
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.
@@ -604,13 +659,14 @@ class TypeScope:
         return _TEXEL_KINDS[match.group(1)].with_lanes(4)
 
 
-# The ``x++``/``--x`` helpers (``step_values.STEP_HELPER_PREFIX``) write their operand.
-_WRITING_RULE_PREFIX = "cgl_rule_wrap_"
+# The ``x++``/``--x`` helpers (``step_values.STEP_HELPER_PREFIX``) write their operand,
+# and so do the definitions of the built-in functions with an ``out`` parameter (:mod:`.builtin_definitions`).
+_WRITING_RULE_PREFIXES = ("cgl_rule_wrap_", "cgl_rule_builtin_out_")
 
 
 def is_pure_callee(name: str) -> bool:
     """Value constructors, bit casts, rule intrinsics and math built-ins that neither write nor read memory."""
-    if name.startswith(_WRITING_RULE_PREFIX):
+    if name.startswith(_WRITING_RULE_PREFIXES):
         return False
     return (
         type_from_name(name) is not None

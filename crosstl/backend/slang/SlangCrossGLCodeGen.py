@@ -593,6 +593,9 @@ class SlangToCrossGLConverter(
             "frac": "fract",
             "fmod": "fmod",
             "lerp": "mix",
+            # Slang's ReorderThread is HLSL's dx::MaybeReorderThread; both take (hint, bits).
+            "ReorderThread": "dx::MaybeReorderThread",
+            "MaybeReorderThread": "dx::MaybeReorderThread",
             "reversebits": "bitfieldReverse",
             "rsqrt": "inversesqrt",
             "atan2": "atan",

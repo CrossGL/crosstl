@@ -9,8 +9,8 @@ integer constant from 0 to 3 is refused rather than written.
 A gather on a shadow sampler with a ``refZ`` operand, and CrossGL's ``textureGatherCompare`` and
 ``textureGatherCompareOffset``, compare each texel with the reference: WGSL writes them as
 ``textureGatherCompare(t, s_cmp, coords [, array_index], depth_ref [, offset])`` (WGSL section 17.7.7). A gather on a
-depth texture without a reference is refused, because the texture's split sampler is a ``sampler_comparison`` and
-WGSL's ``textureGather`` on a depth texture takes a filtering ``sampler``.
+depth texture without a reference takes the plain sampler the call names, and no component. With the split sampler of
+a combined shadow sampler, a ``sampler_comparison``, it is refused.
 
 WGSL takes a gather offset only for 2D and 2D array textures, as GLSL does, so an offset gather on a cube texture is
 refused. ``textureGatherOffsets`` has no WGSL counterpart: :mod:`..semantics.offset_gathers` writes it as one gather
@@ -116,14 +116,20 @@ class WGSLTextureGatherMixin:
             )
         coords, *rest = operands
         offset_form = normalized.endswith("offset")
-        compare = normalized.startswith("texturegathercompare") or (
+        plain_depth = (
             texture_type in _GATHER_COMPARE_TEXTURES
+            and not normalized.startswith("texturegathercompare")
+            and explicit
+            and not self.is_comparison_sampler_type(self.expression_type(args[1]))
+        )
+        compare = normalized.startswith("texturegathercompare") or (
+            texture_type in _GATHER_COMPARE_TEXTURES and not plain_depth
         )
         if compare:
             return self._texture_gather_compare_call(
                 function_name, texture, texture_type, args, explicit, coords, rest
             )
-        if texture_type not in _GATHER_TEXTURES:
+        if texture_type not in _GATHER_TEXTURES and not plain_depth:
             raise WGSLRefusal(
                 f"WGSL target cannot lower {function_name}() on "
                 f"{self.generate_expression(texture)}: WGSL's textureGather takes a "
@@ -147,8 +153,13 @@ class WGSLTextureGatherMixin:
                 f"component operand; got {len(rest)} trailing operands"
             )
         component = self._gather_component(function_name, rest[0] if rest else None)
+        if plain_depth and component != 0:
+            raise WGSLRefusal(
+                f"WGSL target cannot lower {function_name}() of component {component} on the depth texture "
+                f"{self.generate_expression(texture)}, which has one component (WGSL section 17.7.6)"
+            )
         call_args = [
-            str(component),
+            *([] if plain_depth else [str(component)]),
             self.generate_expression(texture),
             (
                 self.generate_expression(args[1])

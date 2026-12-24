@@ -259,51 +259,29 @@ def test_webgl_splits_pairs_without_a_leading_header(tmp_path):
     [
         (
             """
-            Texture2D albedo : register(t0);
+            Texture2D albedo[2] : register(t0);
             SamplerState pointSampler : register(s0);
             SamplerState linearSampler : register(s1);
+            int next(inout int i) { return i++; }
             float4 both(Texture2D t, float2 uv) {
                 return t.Sample(pointSampler, uv) + t.Sample(linearSampler, uv);
             }
-            float4 main(float2 uv : TEXCOORD0) : SV_Target { return both(albedo, uv); }
+            float4 main(float2 uv : TEXCOORD0) : SV_Target {
+                int i = 0;
+                return both(albedo[next(i)], uv);
+            }
             """,
             "texture parameter 't' of 'both' is sampled through 2 sampler states",
         ),
         (
             """
             Texture2D albedo : register(t0);
-            SamplerState pointSampler : register(s0);
-            SamplerState linearSampler : register(s1);
-            float4 viaGlobal(SamplerState s, float2 uv) { return albedo.Sample(s, uv); }
-            float4 main(float2 uv : TEXCOORD0) : SV_Target {
-                return viaGlobal(pointSampler, uv) + viaGlobal(linearSampler, uv);
-            }
-            """,
-            "sampler parameter 's' of 'viaGlobal', which its callers bind to several samplers",
-        ),
-        (
-            """
-            Texture2D albedo : register(t0);
             SamplerState samplers[2] : register(s0);
             int index;
-            float4 viaParameter(SamplerState s, float2 uv) { return albedo.Sample(s, uv); }
-            float4 main(float2 uv : TEXCOORD0) : SV_Target {
-                return viaParameter(samplers[index], uv);
-            }
+            float4 pick(Texture2D t, float2 uv) { return t.Sample(samplers[index], uv); }
+            float4 main(float2 uv : TEXCOORD0) : SV_Target { return pick(albedo, uv); }
             """,
-            "texture 'albedo' is sampled through a sampler selected at run time",
-        ),
-        (
-            """
-            Texture2D albedo[2] : register(t0);
-            SamplerState samplers[2] : register(s0);
-            int layer;
-            int index;
-            float4 main(float2 uv : TEXCOORD0) : SV_Target {
-                return albedo[layer].Sample(samplers[index], uv);
-            }
-            """,
-            "texture 'albedo' is sampled through a sampler selected at run time",
+            "texture parameter 't' of 'pick' is sampled through a sampler selected at run time",
         ),
     ],
 )

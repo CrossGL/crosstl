@@ -187,10 +187,9 @@ class RustExpressionMixin:
         self, block_node, indent, loop_contexts=None
     ):
         block_node = self.get_block_expression_node(block_node)
-        self.push_local_callable_scope()
-        try:
+        with self.block_scope():
             code = self.generate_function_body(
-                block_node.statements, indent, loop_contexts
+                block_node.statements, indent, loop_contexts, shares_block_scope=True
             )
             expression = self.get_block_expression(block_node)
             if expression is not None:
@@ -200,8 +199,6 @@ class RustExpressionMixin:
                     loop_contexts,
                 )
             return code
-        finally:
-            self.pop_local_callable_scope()
 
     def expression_has_side_effects(self, expression):
         if isinstance(expression, FunctionCallNode):
