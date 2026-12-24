@@ -1402,28 +1402,12 @@ class MetalReferenceAliasMixin:
         name: str,
         position: int,
     ) -> Optional[_MetalTypeAliasBinding]:
-        # Bindings are recorded in declaration order. The visible binding is
-        # the latest declaration at or before ``position`` whose scope holds
-        # it, so search backwards from that declaration instead of scanning
-        # every earlier binding of the name: a unit that materializes many
-        # instantiations records thousands of bindings for one alias name
-        # and resolves it at every use.
-        bindings = type_aliases.get(name, [])
-        low, high = 0, len(bindings)
-        while low < high:
-            middle = (low + high) // 2
-            if bindings[middle].declaration_position <= position:
-                low = middle + 1
-            else:
-                high = middle
         best: Optional[_MetalTypeAliasBinding] = None
-        for index in range(low - 1, -1, -1):
-            binding = bindings[index]
-            if (
-                best is not None
-                and binding.declaration_position < best.declaration_position
-            ):
+        for binding in type_aliases.get(name, []):
+            if binding.declaration_position > position:
                 break
-            if binding.scope_start <= position < binding.scope_end:
+            if not (binding.scope_start <= position < binding.scope_end):
+                continue
+            if best is None or binding.declaration_position > best.declaration_position:
                 best = binding
         return best

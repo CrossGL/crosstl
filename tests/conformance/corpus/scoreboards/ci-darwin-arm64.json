@@ -13,7 +13,7 @@
    "metal": "RRRRRRRRRRRRRRRRRRRRRRRRUURURIURRRUU"
   },
   "mlx": {
-   "metal": "RRRRRRRRURRRRRRRURRRRTRRRRRRRRRRRRRRRRTRRRRRRTRRR"
+   "metal": "RRRRRRRRURRRRRRRURRRRTRRRRRRRRRRRRRRRRRRRRRRRRRRR"
   },
   "pytorch-mps": {
    "metal": "RIRRTUURRRRIRRRRURRRRRIRRRRRRRRRRRUURRRRRRRRRIRRUR"
@@ -78,8 +78,8 @@
    "feasible": 237,
    "outcomes": {
     "invalid": 8,
-    "refused": 143,
-    "timeout": 4,
+    "refused": 145,
+    "timeout": 2,
     "usable": 82
    },
    "usableShare": 0.346

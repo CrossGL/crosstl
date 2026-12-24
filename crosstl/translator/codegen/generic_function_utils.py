@@ -135,24 +135,26 @@ RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES = (
 
 # Words that qualify a whole type spelling without naming part of the type a
 # parameter deduces: address spaces and top level qualifiers.
-_TYPE_QUALIFIER_PREFIXES = frozenset({
-    "const",
-    "volatile",
-    "restrict",
-    "constant",
-    "device",
-    "thread",
-    "threadgroup",
-    "threadgroup_imageblock",
-    "object_data",
-    "ray_data",
-    "global",
-    "shared",
-    "local",
-    "private",
-    "workgroup",
-    "groupshared",
-})
+_TYPE_QUALIFIER_PREFIXES = frozenset(
+    {
+        "const",
+        "volatile",
+        "restrict",
+        "constant",
+        "device",
+        "thread",
+        "threadgroup",
+        "threadgroup_imageblock",
+        "object_data",
+        "ray_data",
+        "global",
+        "shared",
+        "local",
+        "private",
+        "workgroup",
+        "groupshared",
+    }
+)
 
 
 class GenericMemberCallSpecializationError(ValueError):
@@ -1014,9 +1016,8 @@ def _declared_address_space(generator, node, type_value, initial_value=None):
         return str(address_space).strip().lower() or None
     qualifiers = {
         str(qualifier).lower()
-        for qualifier in (
-            list(getattr(node, "qualifiers", []) or [])
-            + list(getattr(type_value, "qualifiers", []) or [])
+        for qualifier in list(getattr(node, "qualifiers", []) or []) + list(
+            getattr(type_value, "qualifiers", []) or []
         )
     }
     for space in (
