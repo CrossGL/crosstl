@@ -334,7 +334,31 @@ class InstanceWriter(ViewWriter):
         )
         if place is None or (indexed and not place.derived):
             return None
+        if not place.derived:
+            self._check_offset(place.indices[-1])
+            unary = isinstance(node, A.UnaryOpNode)
+            if (unary, place.space, self.lowering.target) == (True, "global", "wgsl"):
+                return None  # The generator writes these as elements itself.
         return self.memory(self.lowering.place(self.instance, node))
+
+    def _check_offset(self, terms):
+        """Raise for an offset into a buffer that is no integer, or a constant that points before its start."""
+        total = 0
+        for sign, term in terms:
+            negated = isinstance(term, A.UnaryOpNode) and term.operator == "-"
+            value = getattr(term.operand if negated else term, "value", None)
+            place = isinstance(term, A.ASTNode) and self.lowering.place(
+                self.instance, term
+            )
+            held = place and type_from_node(place.type)
+            if isinstance(value, float) or (held and held.kind not in "iu"):
+                raise _PointerFormError("an offset that is no integer")
+            if total is not None and isinstance(value, int):
+                total += value if (sign == "+") != negated else -value
+            else:
+                total = None
+        if total is not None and total < 0:
+            raise _PointerFormError("an offset before the buffer")
 
     def _write_ArrayAccessNode(self, node):
         return self._accessed(node, node.array_expr)
