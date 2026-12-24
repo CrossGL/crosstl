@@ -254,6 +254,13 @@ def reference_find_static_constexpr_calls(self, expression, function_names):
             end = expression.find("*/", i + 2)
             i = len(expression) if end == -1 else end + 2
             continue
+        if expression[i].isdigit():
+            # `1g` is one token, a number with a suffix, so it does not name `g`.
+            while i < len(expression) and (
+                expression[i].isalnum() or expression[i] == "_"
+            ):
+                i += 1
+            continue
         if not (expression[i].isalpha() or expression[i] == "_"):
             i += 1
             continue

@@ -10,7 +10,6 @@ import pytest
 
 import crosstl
 from tests.test_translator.test_memory_views import (
-    TARGETS,
     _assembly,
     _run,
     _vulkan_runtime,
@@ -51,7 +50,7 @@ def _code(tmp_path, request):
 
 
 @pytest.mark.parametrize(
-    ("target", "code"), [(target, target) for target in TARGETS], indirect=["code"]
+    ("target", "code"), [(target, target) for target in DECLARED], indirect=["code"]
 )
 def test_the_host_sizes_the_memory(tmp_path, target, code):
     for pattern in DECLARED[target]:

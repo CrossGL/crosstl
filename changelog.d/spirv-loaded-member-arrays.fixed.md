@@ -1,0 +1,1 @@
+SPIR-V output reads an array member of a structure that comes from a storage buffer, such as `items[1].counts[1]`, at the array's own element type. Unsigned elements gave a module that the validator rejects, and vector and structure elements refused the shader.
