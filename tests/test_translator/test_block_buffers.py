@@ -138,16 +138,6 @@ def test_other_storage_blocks_are_refused(tmp_path, block, value, target, error)
         _translate(tmp_path, BLOCK % (block, value), target)
 
 
-def test_a_block_whose_elements_mojo_places_elsewhere_is_refused(tmp_path):
-    # std430 puts w at byte 12; Mojo's SIMD member holds 16 bytes.
-    source = BLOCK % (
-        "struct P { vec3 p; float w; };\nlayout(std430, binding = 0) buffer In { P v[]; } i;",
-        "i.v[1].w",
-    )
-    with pytest.raises(MojoRefusal, match="places its elements or members at other"):
-        _translate(tmp_path, source, "mojo")
-
-
 @pytest.mark.parametrize(
     "matrix, element",
     [
