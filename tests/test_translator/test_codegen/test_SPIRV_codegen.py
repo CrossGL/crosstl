@@ -3511,6 +3511,88 @@ __global__ void k(const float* x, float* y) {
         assert "WARNING" not in spv_code
         assert_spirv_module_validates(spv_code, tmp_path)
 
+    def test_thread_pointer_passed_on_to_helper_chains_copy_in_out(self, tmp_path):
+        source = tmp_path / "chain.metal"
+        source.write_text("""#include <metal_stdlib>
+using namespace metal;
+inline void in1(thread float* a) { *a += 1.0f; }
+inline void outer(thread float* a) { in1(a); *a *= 2.0f; }
+kernel void k(device float* o [[buffer(0)]],
+              uint lid [[thread_position_in_grid]]) {
+  float z = o[lid];
+  outer(&z);
+  o[lid] = z;
+}
+""")
+        spv_code = crosstl.translate(str(source), backend="vulkan", format_output=False)
+
+        # outer(&z) must compute (z + 1) * 2: the inner call copies in from
+        # outer's own parameter variable and copies back to it, rather than
+        # starting from a fresh zero-initialized variable whose write is lost.
+        assert not re.search(r"OpVariable %\d+ Function %\d+", spv_code)
+        z = spirv_named_variable(spv_code, "z", storage_class="Function")
+        copies = spirv_whole_copies(spv_code)
+        copy_in_outer = next(c for c in copies if c[2] == z and c[1] != z)
+        outer = copy_in_outer[1]
+        copy_in_inner = next(
+            c for c in copies if c[2] == outer and c[1] not in (z, outer)
+        )
+        inner = copy_in_inner[1]
+        copy_out_inner = next(
+            c
+            for c in copies
+            if (c[1], c[2]) == (outer, inner) and c[0] > copy_in_inner[0]
+        )
+        copy_out_outer = next(
+            c for c in copies if (c[1], c[2]) == (z, outer) and c[0] > copy_out_inner[0]
+        )
+        lines = spv_code.splitlines()
+        add = next(i for i, line in enumerate(lines) if "OpFAdd" in line)
+        multiply = next(i for i, line in enumerate(lines) if "OpFMul" in line)
+        assert copy_in_outer[0] < copy_in_inner[0] < add < copy_out_inner[0]
+        assert copy_out_inner[0] < multiply < copy_out_outer[0]
+        assert "OpFunctionCall" not in spv_code
+        assert "WARNING" not in spv_code
+        assert_spirv_module_validates(spv_code, tmp_path)
+
+    def test_same_local_scalar_passed_to_two_thread_pointers_is_refused(self, tmp_path):
+        # Each parameter would get its own copy, so both(&m, &m) would add 1
+        # instead of 2; HLSL and GLSL output already refuse this call.
+        source = tmp_path / "twice.metal"
+        source.write_text("""#include <metal_stdlib>
+using namespace metal;
+inline void both(thread float* a, thread float* b) { *a += 1.0f; *b += 1.0f; }
+kernel void k(device float* o [[buffer(0)]],
+              uint lid [[thread_position_in_grid]]) {
+  float m = o[lid];
+  both(&m, &m);
+  o[lid] = m;
+}
+""")
+        with pytest.raises(SpirvLoweringRefused) as refusal:
+            crosstl.translate(str(source), backend="vulkan", format_output=False)
+        assert "binds parameters 'a' and 'b' to the same backing object 'm'" in str(
+            refusal.value
+        )
+        assert "aliased" in str(refusal.value)
+
+        # The same aliasing through a pointer parameter passed on twice.
+        chained = tmp_path / "twice_chained.metal"
+        chained.write_text("""#include <metal_stdlib>
+using namespace metal;
+inline void both(thread float* a, thread float* b) { *a += 1.0f; *b += 1.0f; }
+inline void outer(thread float* a) { both(a, a); }
+kernel void k(device float* o [[buffer(0)]],
+              uint lid [[thread_position_in_grid]]) {
+  float m = o[lid];
+  outer(&m);
+  o[lid] = m;
+}
+""")
+        with pytest.raises(SpirvLoweringRefused) as refusal:
+            crosstl.translate(str(chained), backend="vulkan", format_output=False)
+        assert "same backing object 'a'" in str(refusal.value)
+
     def test_inout_parameter_rejects_non_addressable_argument(self):
         source_code = """
         shader NonAddressableReferenceArgument {

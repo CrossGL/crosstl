@@ -20,7 +20,12 @@ from ..ast import (
 from ..refusals import VulkanRefusal
 from .array_utils import evaluate_literal_int_expression
 from .buffer_length import BufferLengthUnsupportedError
-from .spirv_local_scalar_pointers import prepare_local_scalar_pointer_binding
+from .spirv_local_scalar_pointers import (
+    chained_local_scalar_pointer,
+    duplicate_local_scalar_pointer_binding,
+    local_scalar_pointer_argument_name,
+    prepare_local_scalar_pointer_binding,
+)
 from .spirv_swizzle_reference_arguments import prepare_swizzle_reference_binding
 from .spirv_value_result_arguments import (
     prepare_value_result_binding,
@@ -37,6 +42,27 @@ from .spirv_values import (
 
 class SpirvPointerParameterMixin:
     """Pointer parameter members of ``VulkanSPIRVCodeGen``."""
+
+    def append_local_scalar_pointer_binding(
+        self, prepared, binding, func_name, param_name, arg
+    ) -> bool:
+        """Append a lowered pointer-parameter binding, refusing an aliased second parameter.
+
+        Two parameters lowered from the same variable would each copy in and out of their own
+        variable, so the second copy-out would discard the first parameter's write. Returns
+        False after recording the refusal, matching the HLSL/GLSL diagnostic for this call.
+        """
+        earlier = duplicate_local_scalar_pointer_binding(prepared, binding)
+        if earlier is not None:
+            self.refuse_lowering(
+                f"SPIR-V pointer call to '{func_name}' binds parameters "
+                f"'{earlier['name']}' and '{param_name}' to the same backing "
+                f"object '{local_scalar_pointer_argument_name(arg)}'; "
+                "SPIR-V inout copy-out cannot preserve aliased views"
+            )
+            return False
+        prepared.append(binding)
+        return True
 
     def prepare_pointer_preserving_inline_bindings(
         self,
@@ -71,6 +97,34 @@ class SpirvPointerParameterMixin:
                     )
                 if self.pointer_ternary_statically_selects_null(arg):
                     raise self.unsupported_null_pointer_argument_error(arg)
+                if chained_local_scalar_pointer(self, arg):
+                    # A lowered pointer parameter passed on to another helper:
+                    # copy in from and back to its own Function variable. The
+                    # storage-buffer path below would bind a fresh zero variable
+                    # and silently drop the inner call's write, so a pointee or
+                    # const mismatch here is a refusal, never a fall-through.
+                    local_scalar_binding = prepare_local_scalar_pointer_binding(
+                        self,
+                        func_name,
+                        param,
+                        param_name,
+                        arg,
+                        storage_buffer_type_name,
+                    )
+                    if local_scalar_binding is None:
+                        self.refuse_lowering(
+                            "SPIR-V cannot pass pointer parameter "
+                            f"'{local_scalar_pointer_argument_name(arg)}' on to "
+                            f"parameter {param_name} of '{func_name}': the "
+                            "pointee type does not match or the parameter "
+                            "is const"
+                        )
+                        return None
+                    if not self.append_local_scalar_pointer_binding(
+                        prepared, local_scalar_binding, func_name, param_name, arg
+                    ):
+                        return None
+                    continue
                 pointer_arg = self.variable_pointer_from_expression(arg)
                 if pointer_arg is None:
                     local_scalar_binding = prepare_local_scalar_pointer_binding(
@@ -82,7 +136,14 @@ class SpirvPointerParameterMixin:
                         storage_buffer_type_name,
                     )
                     if local_scalar_binding is not None:
-                        prepared.append(local_scalar_binding)
+                        if not self.append_local_scalar_pointer_binding(
+                            prepared,
+                            local_scalar_binding,
+                            func_name,
+                            param_name,
+                            arg,
+                        ):
+                            return None
                         continue
                     self.refuse_lowering(
                         f"function call '{func_name}' requires a "
