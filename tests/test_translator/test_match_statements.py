@@ -55,6 +55,15 @@ CASES = {
         "_ => { s = 9.0; } }",
         [9, 8, 7, 8, 8, 10],
     ),
+    "guards that call functions": (
+        "int m = k; match m { n if is_even(n) => { s = float(n) + 1.0; } _ if bumps(m) => { s = float(m) + 0.25; } "
+        "1 => { s = 5.0; } _ => { s = 7.0; } }",
+        [1, 5, 3, 4.25, 5, 6.25],
+    ),
+    "a name for a computed value": (
+        "match k + 1 { 1 => { s = 0.5; } n => { s = float(n); } }",
+        [0.5, 2, 3, 4, 5, 6],
+    ),
     "a binding named like the value": (
         "match k { 0 => { s = 1.0; } k => { s = float(k) + 0.5; } }",
         [1, 1.5, 2.5, 3.5, 4.5, 5.5],
@@ -80,10 +89,15 @@ CASES = {
 }
 
 
+HELPERS = """int sign_of(int v) { return match v { 0 => 0, n if n > 0 => 1, _ => -1 }; }
+    bool is_even(int v) { return v % 2 == 0; }
+    bool bumps(inout int v) { v += 1; return v > 3; }"""
+
+
 def _source(body):
     return f"""shader Matches {{
     struct P {{ int x; float y; }}
-    int sign_of(int v) {{ return match v {{ 0 => 0, n if n > 0 => 1, _ => -1 }}; }}
+    {HELPERS}
     compute {{
         layout(local_size_x = 6) in;
         RWStructuredBuffer<float> o @binding(0);
@@ -129,7 +143,7 @@ def test_values_in_host_cpp(tmp_path, case, backend):
     body, expected = CASES[case]
     source = f"""shader Matches {{
     struct P {{ int x; float y; }}
-    int sign_of(int v) {{ return match v {{ 0 => 0, n if n > 0 => 1, _ => -1 }}; }}
+    {HELPERS}
     float probe(int k) {{ float s = 0.0; {body} return s; }}
     compute {{
         layout(local_size_x = 1) in;
@@ -200,6 +214,7 @@ def test_enumerators(tmp_path, backend):
         ("s = k > 1 ? (match k { 0 => 1.0, _ => 2.0 }) : 0.0;", "branch of"),
         ("int n = k++ + (match k { 0 => 1, _ => 2 });", "order of evaluation"),
         ("do { k++; } while ((match k { 9 => 0, _ => 1 }) > 0);", "do-while"),
+        ("match k { n if bumps(n) => { s = 1.0; } _ => { s = 2.0; } }", "a guard that"),
     ],
 )
 @pytest.mark.parametrize("backend", ("metal", "directx", "wgsl", "cuda"))

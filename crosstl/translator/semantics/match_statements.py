@@ -33,6 +33,7 @@ from .rewrite import (
     clone,
     get_child,
     is_pure,
+    pure_user_function_names,
     replace_identifier,
     set_child,
 )
@@ -121,6 +122,7 @@ class _Matches(ScopedWalker):
         self.names = FreshNames(program)
         self.enums = _enumerations(program)
         self.return_type = None
+        self.pure = pure_user_function_names(iter_functions(program))
 
     def refuse(self, reason):
         raise MatchLoweringError(self.target, reason)
@@ -451,7 +453,13 @@ class _Matches(ScopedWalker):
 
     def chain(self, match, complete=False):
         subject, before = match.expression, []
-        if not isinstance(subject, (A.IdentifierNode, A.LiteralNode)):
+        # A function that a guard calls can change the variable that the match goes over.
+        held = any(
+            arm.guard and not is_pure(arm.guard, self.pure) for arm in match.arms
+        )
+        if not isinstance(subject, A.LiteralNode) and (
+            held or not isinstance(subject, A.IdentifierNode)
+        ):
             declared = self.scope.node_type(subject)
             if declared is None:
                 value = self.scope.infer(subject)
@@ -460,6 +468,7 @@ class _Matches(ScopedWalker):
                 declared = type_node(value)
             name = self.names.fresh("match_subject")
             before.append(A.VariableNode(name, declared, subject))
+            self.scope.declare(name, declared)
             subject = A.IdentifierNode(name)
         rest = self.arms(match.arms, subject, complete)
         if before:
@@ -476,10 +485,10 @@ class _Matches(ScopedWalker):
         body = self.block(arm.body)
         if arm.guard is not None:
             guard = A.ExpressionStatementNode(arm.guard)
+            if self.changes_variable(arm.guard, {name for name, _ in bindings}):
+                self.refuse("has a guard that changes a variable")
             for name, value in bindings:
                 replace_identifier(guard, name, value)
-            if not is_pure(guard.expression):
-                self.refuse("has a guard that calls a function or changes a variable")
             tests.append(guard.expression)
         if bindings:
             for index, (name, value) in enumerate(bindings):
@@ -502,6 +511,20 @@ class _Matches(ScopedWalker):
         elif rest:
             later = A.BlockNode(rest)
         return [A.IfNode(_all(tests), body, later)]
+
+    def changes_variable(self, guard, bound):
+        """Whether ``guard`` assigns a variable, or gives a name of its pattern to a call that may write it."""
+        for node in guard.walk():
+            if isinstance(node, A.AssignmentNode):
+                return True
+            if isinstance(node, A.UnaryOpNode) and node.op in ("++", "--"):
+                return True
+            if isinstance(node, A.FunctionCallNode) and any(
+                read_names(argument) & bound for argument in node.arguments or []
+            ):
+                if not is_pure(node, self.pure):
+                    return True
+        return False
 
     def binding(self, name, value):
         declared = self.scope.node_type(value)
