@@ -218,7 +218,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 """
     crossgl = to_crossgl(tmp_path, source)
     text = squash(crossgl)
-    assert "@ buffer_layout(hlsl_cbuffer) cbuffer Params {" in text
+    assert "@ buffer_layout(hlsl_cbuffer) cbuffer Params @vk_binding(3, 0) {" in text
     assert "@ packoffset(c0.y) vec3 b;" in text
     slang = to_slang(tmp_path, crossgl)
     assert "float3 b : packoffset(c0.y);" in slang

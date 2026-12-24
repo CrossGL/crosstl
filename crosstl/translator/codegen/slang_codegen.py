@@ -376,6 +376,7 @@ class SlangCodeGen(
         self.slang_source_sampler_register_assignments = {}
         self.slang_vk_binding_cursors = {}
         self.slang_used_vk_bindings = {}
+        self.slang_vulkan_slots = {}
         self.slang_global_declaration_signatures = {}
         self.function_stage_parameter_dependencies = {}
         self.expression_prelude_stack = []
@@ -712,6 +713,7 @@ class SlangCodeGen(
             self.slang_source_sampler_register_assignments = {}
             self.slang_vk_binding_cursors = {}
             self.slang_used_vk_bindings = {}
+            self.slang_vulkan_slots = {}
             self.slang_global_declaration_signatures = {}
             self.function_stage_parameter_dependencies = (
                 self.collect_slang_function_stage_parameter_dependencies(ast)

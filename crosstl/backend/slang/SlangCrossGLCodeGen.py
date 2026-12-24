@@ -27,6 +27,10 @@ from .slang_core_function_import import (
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
+from .slang_parameter_bindings import (
+    VULKAN_SLOT_ATTRIBUTE,
+    bind_parameters_in_order,
+)
 from .slang_rasterizer_ordered_import import (
     import_rasterizer_ordered_views,
     is_rasterizer_ordered_declaration,
@@ -771,6 +775,7 @@ class SlangToCrossGLConverter(
     def generate(self, ast):
         self.raise_for_unsupported_conformance_constructs(ast)
         refuse_bit_field_initializer_lists(ast)
+        bind_parameters_in_order(ast)
         exported_functions = [
             exp.item
             for exp in getattr(ast, "exports", [])
@@ -2385,6 +2390,8 @@ class SlangToCrossGLConverter(
                 if len(arguments) > 1:
                     append_metadata("set", f"@set({arguments[1]})")
                 append_metadata("binding", f"@binding({arguments[0]})")
+            elif name == VULKAN_SLOT_ATTRIBUTE:
+                append_metadata("vk_binding", f"@vk_binding({', '.join(arguments)})")
             elif name == "vk::location" and arguments:
                 append_metadata("location", f"@location({arguments[0]})")
             elif name == "vk::index" and arguments:

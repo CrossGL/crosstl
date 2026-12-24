@@ -278,6 +278,7 @@ from .vertex_input_positions import (
 )
 from .void_casts import VoidCastError, lower_void_casts
 from .void_values import VoidValueError, refuse_void_values
+from .vulkan_slots import bind_vulkan_slots
 from .warp import CudaWarpIntrinsicUnsupportedError, legalize_cuda_warp_intrinsics
 from .work_graph_nodes import (
     WorkGraphNodeError,
@@ -436,6 +437,12 @@ def _lower_math_calls(program, target):
     lower_metal_math_spellings(program, target)
 
 
+def _settle_bindings(program, target):
+    """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
+    fold_binding_constants(program, target)
+    bind_vulkan_slots(program, target)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -463,7 +470,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     Index attributes that name enumerators or integer constants (``@buffer(BufferIndexVertices)``,
     ``@location(BASE + 1)``) first become integer literals, and one that names anything else is refused with
     :class:`BindingIndexUnresolvedError`; WGSL output keeps a name the program does not declare, for the host to
-    declare (:mod:`.binding_constants`).
+    declare (:mod:`.binding_constants`). Vulkan-only slots bind Rust and WGSL output (:mod:`.vulkan_slots`).
     User functions named like texture or image built-ins are then renamed, with the calls that resolve to them
     (:mod:`.intrinsic_named_functions`), so no later pass or generator reads such a call as the built-in. Calls of
     CrossGL's integer combinatorics functions (``gcd``, ``lcm``, ``factorial``, ``comb``, ``perm``) become calls of
@@ -620,7 +627,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)
     fold_constant_calls(program, report.target)
-    fold_binding_constants(program, report.target)
+    _settle_bindings(program, report.target)
     fold_constant_extents(program, report.target)
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
