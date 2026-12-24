@@ -93,11 +93,13 @@ def _declaration_counts(program):
     )
 
 
-def _name_apart(program, entry):
-    """Give the workgroup variables in the body of ``entry`` names that nothing else in the program has."""
-    counts = _declaration_counts(program)
+def _name_apart(program, entry, counts):
+    """Give the workgroup variables in the body of ``entry`` names that nothing else in the program has.
+
+    ``counts`` has how often the program declared each name before any was changed.
+    """
     renamer = ScopedRenamer(
-        set(counts)
+        set(_declaration_counts(program))
         | {node.name for node in _walk(program) if isinstance(node, A.IdentifierNode)},
         lambda node: _is_workgroup_variable(node) and counts[node.name] > 1,
     )
@@ -128,10 +130,10 @@ def _mark_shared(entry):
     return len(variables)
 
 
-def _move_to_stage(program, stage, entry):
+def _move_to_stage(program, stage, entry, counts):
     if not _mark_shared(entry):
         return 0
-    _name_apart(program, entry)
+    _name_apart(program, entry, counts)
     variables = _take_workgroup_variables(entry.body)
     stage.local_variables = [*(stage.local_variables or []), *variables]
     return len(variables)
@@ -151,9 +153,9 @@ def _index_uses(node, names):
             _index_uses(child, names)
 
 
-def _values_to_arrays(program, stage, entry):
+def _values_to_arrays(program, stage, entry, counts):
     """Declare the single workgroup values of ``stage`` as arrays of one element."""
-    _name_apart(program, entry)
+    _name_apart(program, entry, counts)
     counts = _declaration_counts(program)
     names = set()
     declared = [*(stage.local_variables or []), *_walk(entry.body)]
@@ -179,6 +181,7 @@ def place_threadgroup_memory(program, target) -> int:
     if target in _KEEPING or not isinstance(program, A.ShaderNode):
         return 0
     stages = getattr(program, "stages", None) or {}
+    counts = _declaration_counts(program)
     count = 0
     for stage in stages.values() if hasattr(stages, "values") else stages:
         entry = getattr(stage, "entry_point", None)
@@ -190,9 +193,9 @@ def place_threadgroup_memory(program, target) -> int:
         if target in ("cuda", "hip"):
             count += _mark_shared(entry)
         elif target == "rust":
-            count += _move_to_stage(program, stage, entry)
+            count += _move_to_stage(program, stage, entry, counts)
         elif target == "wgsl":
-            _name_apart(program, entry)
+            _name_apart(program, entry, counts)
         elif target == "mojo":
-            count += _values_to_arrays(program, stage, entry)
+            count += _values_to_arrays(program, stage, entry, counts)
     return count
