@@ -1,0 +1,1 @@
+Native compute runs of Direct3D, OpenGL, Vulkan and WebGPU artifacts have a deadline of 120 seconds for each operation, set with `--native-runtime-timeout` or `timeout_seconds`. A blocked or crashed driver now fails its fixture with a report instead of stopping the caller; `IsolatedComputeRuntime` gives a driver of your own the same protection.

@@ -1,0 +1,242 @@
+"""Native runtimes run in a process of their own with a deadline, so that no driver can block the caller (issue #1938)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+import types
+
+import pytest
+
+from crosstl._crosstl import _load_project_runtime_executors
+from crosstl.project import (
+    DirectXComputeRuntime,
+    IsolatedComputeRuntime,
+    WebGPURuntimeParityAdapter,
+    native_runtime_parity_adapter,
+)
+from crosstl.project.runtime_verification import (
+    RuntimeAdapterDispatchError,
+    RuntimeAdapterSetupError,
+    RuntimeExecutorAvailability,
+)
+from tests.test_translator.test_webgpu_native_runtime import _verify
+
+OUTPUT = {"b": {"values": [9.5, 11.5, 13.5], "dtype": "float32", "shape": [3]}}
+
+
+class _Runtime:
+    """A runtime whose driver waits, fails or ends the process in one phase, which a file next to it names."""
+
+    name = "test-runtime"
+
+    def __init__(self, phase_file):
+        self.phase_file = phase_file
+
+    def is_available(self, adapter, request):
+        self.availability()
+        return RuntimeExecutorAvailability(True, details={"process": os.getpid()})
+
+    def dispatch(self, adapter, state, request):
+        assert adapter.target == "wgsl"
+        assert request.buffers["a"].value == [1.0, 2.0, 3.0]
+        self.setup()
+        state.details["process"] = os.getpid()
+        state.record_step("dispatch", "test-dispatch")
+        self.execution()
+        return self.readback()
+
+    def driver(self, phase):
+        action = self.phase_file.read_text().split()
+        if action[:1] != [phase]:
+            return None
+        if action[1] == "waits":
+            time.sleep(60)
+        if action[1] == "exits":
+            print("the driver is lost", flush=True)
+            os._exit(7)
+        if action[1] == "refuses":
+            raise RuntimeAdapterSetupError("no queue", details={"reasonKind": "queue"})
+        if action[1] == "opens":
+            return (value for value in ())
+        if action[1] == "starts":
+            child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=-1)
+            print(child.pid, flush=True)
+            time.sleep(60)
+        raise ZeroDivisionError("driver bug")
+
+    def availability(self):
+        self.driver("availability")
+
+    def setup(self):
+        self.driver("setup")
+
+    def execution(self):
+        self.driver("execution")
+
+    def readback(self):
+        return self.driver("readback") or OUTPUT
+
+
+@pytest.fixture(scope="module")
+def isolated(tmp_path_factory):
+    """One isolated runtime for all tests, so that the process starts once per failure."""
+    runtime = _Runtime(tmp_path_factory.mktemp("isolated") / "phase")
+    runtime.phase_file.write_text("")
+    isolated = IsolatedComputeRuntime(runtime)
+    yield isolated
+    isolated.close()
+
+
+def _run(isolated, tmp_path, action="", timeout=120):
+    isolated.runtime.phase_file.write_text(action)
+    isolated.timeout_seconds = timeout
+    return _verify(tmp_path, WebGPURuntimeParityAdapter(isolated))
+
+
+def test_a_runtime_gives_its_outputs_and_records(isolated, tmp_path):
+    result = _run(isolated, tmp_path)
+    assert result["status"] == "passed", result
+    details = result["executor"]["details"]
+    assert details["process"] not in (None, os.getpid())
+    assert "test-dispatch" in str(result)
+    # The process stays for the next operation.
+    again = isolated.is_available(WebGPURuntimeParityAdapter(), None)
+    assert again.details["process"] == details["process"]
+
+
+@pytest.mark.parametrize("phase", ("setup", "execution", "readback"))
+def test_a_blocked_operation_meets_its_deadline(isolated, tmp_path, phase):
+    started = time.monotonic()
+    result = _run(isolated, tmp_path, f"{phase} waits", timeout=1)
+    assert time.monotonic() - started < 50
+    assert result["status"] == "runtime-failed", result
+    details = result["executor"]["details"]
+    assert details["reasonKind"] == "operation-timeout"
+    assert details["target"] == "wgsl"
+    assert details["runtime"] == "test-runtime"
+    assert details["operation"] == "dispatch"
+    assert details["timeoutSeconds"] == 1
+    [dispatch] = details["dispatches"]
+    assert dispatch["entryPoint"] == "compute_main"
+    assert dispatch["artifactPath"].endswith("run.wgsl")
+    # The stack tells which phase was waiting.
+    assert f" in {phase}\n" in details["stack"]
+    # The report keeps the inputs, the bindings and the dispatch under test.
+    assert details["nativeRuntimeDispatch"]["modulePath"] == dispatch["modulePath"]
+    [snapshot] = [
+        buffer["uploadSnapshot"]
+        for buffer in details["nativeRuntimeDispatch"]["buffers"].values()
+        if buffer["name"] == "a"
+    ]
+    assert snapshot["sizeBytes"] == 12 and snapshot["sha256"]
+    assert len(details["runtimeExecution"]["resourceBindings"]) == 3
+    assert "bind" in [step["phase"] for step in details["adapterSteps"]]
+
+
+def test_a_blocked_availability_check_is_no_missing_runtime(isolated, tmp_path):
+    result = _run(isolated, tmp_path, "availability waits", timeout=1)
+    assert result["status"] == "runtime-failed", result
+    details = result["executor"]["details"]
+    assert details["reasonKind"] == "operation-timeout"
+    assert details["operation"] == "is_available"
+    assert " in availability\n" in details["stack"]
+
+
+def test_a_crash_ends_only_the_process_of_the_runtime(isolated, tmp_path):
+    result = _run(isolated, tmp_path, "execution exits")
+    assert result["status"] == "runtime-failed", result
+    details = result["executor"]["details"]
+    assert details["reasonKind"] == "worker-exited"
+    assert details["returnCode"] == 7
+    assert "the driver is lost" in details["output"]
+    (tmp_path / "next").mkdir()
+    assert _run(isolated, tmp_path / "next")["status"] == "passed"
+
+
+@pytest.mark.parametrize(
+    "action,expected", [("refuses", "queue"), ("fails", "ZeroDivisionError")]
+)
+def test_errors_of_the_runtime_reach_the_caller(isolated, tmp_path, action, expected):
+    result = _run(isolated, tmp_path, f"setup {action}")
+    assert result["status"] == "runtime-failed", result
+    assert expected in str(result["executor"]["details"])
+
+
+def test_what_cannot_be_sent_is_refused(isolated, tmp_path, monkeypatch):
+    result = _run(isolated, tmp_path, "readback opens")
+    details = result["executor"]["details"]
+    assert details["reasonKind"] == "runtime-not-transferable", result
+
+    module = types.ModuleType("only_in_this_process")
+    module.Runtime = type("Runtime", (), {"__module__": module.__name__})
+    module.Runtime.is_available = lambda *arguments: True
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    for runtime in (_Runtime(lambda: None), module.Runtime()):
+        isolated = IsolatedComputeRuntime(runtime)
+        with pytest.raises(
+            RuntimeAdapterDispatchError, match="cannot be sent"
+        ) as error:
+            isolated.is_available(WebGPURuntimeParityAdapter(), None)
+        isolated.close()
+        assert error.value.details["reasonKind"] == "runtime-not-transferable"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses the number of a process")
+def test_the_processes_of_a_driver_end_with_it(isolated, tmp_path):
+    result = _run(isolated, tmp_path, "execution starts", timeout=5)
+    details = result["executor"]["details"]
+    assert details["reasonKind"] == "operation-timeout", result
+    child = int(details["output"].split()[-1])
+    for _ in range(100):
+        # A process that has ended but still has an entry is a zombie.
+        status = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True
+        ).stdout.strip()
+        if not status or status.startswith("Z"):
+            break
+        time.sleep(0.1)
+    assert not status or status.startswith("Z")
+
+
+@pytest.mark.parametrize("timeout", (0, -1, float("inf"), float("nan"), True, "2"))
+def test_a_deadline_is_positive_and_finite(timeout):
+    with pytest.raises(ValueError, match="positive and finite"):
+        IsolatedComputeRuntime(None, timeout_seconds=timeout)
+
+
+def test_default_runtimes_are_isolated():
+    for target in ("directx", "opengl", "vulkan", "webgpu"):
+        runtime = native_runtime_parity_adapter(target).runtime
+        assert isinstance(runtime, IsolatedComputeRuntime)
+        assert runtime.timeout_seconds >= 120
+    assert (
+        native_runtime_parity_adapter(
+            "opengl", timeout_seconds=5
+        ).runtime.timeout_seconds
+        == 5
+    )
+    directx = native_runtime_parity_adapter("directx", timeout_seconds=5).runtime
+    # Direct3D has a worker of its own for buffer views, whose report comes first.
+    assert directx.runtime.worker_timeout_seconds == 5 < directx.timeout_seconds
+    metal = native_runtime_parity_adapter("metal", timeout_seconds=5).runtime
+    assert metal.timeout_seconds == 5
+    with pytest.raises(ValueError, match="IsolatedComputeRuntime"):
+        native_runtime_parity_adapter(
+            "directx", DirectXComputeRuntime(), timeout_seconds=5
+        )
+
+
+def test_the_command_line_sets_the_deadline_of_built_in_runtimes():
+    executors = _load_project_runtime_executors(
+        (),
+        native_adapter_specs=(
+            "opengl",
+            f"webgpu={__name__}:OUTPUT",
+        ),
+        native_timeout_seconds=7.5,
+    )
+    assert executors["opengl"].runtime.timeout_seconds == 7.5
+    assert executors["wgsl"].runtime is OUTPUT
