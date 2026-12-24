@@ -7333,10 +7333,14 @@ def test_hlsl_float16_matrix_ir_aliases_map_to_native_matrices():
 
     assert "float16_t2x3 passMatrix(float16_t2x3 input)" in generated_code
     assert (
-        "float16_t2x3 m = float16_t2x3(1.0, 0.0, 0.0, 1.0, 2.0, 3.0);" in generated_code
+        "float16_t2x3 m = transpose(float16_t3x2(1.0, 0.0, 0.0, 1.0, 2.0, 3.0));"
+        in generated_code
     )
     assert "float16_t3x3 passSquare(float16_t3x3 input)" in generated_code
-    assert "float16_t3x3 m = float16_t3x3(1.0);" in generated_code
+    assert (
+        "float16_t3x3 m = float16_t3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);"
+        in generated_code
+    )
     assert "return mul(input, m);" in generated_code
     assert "f16mat3x2" not in generated_code
     assert "f16mat3" not in generated_code
