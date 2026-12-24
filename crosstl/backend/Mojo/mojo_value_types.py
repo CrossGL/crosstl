@@ -142,12 +142,16 @@ _CONVERSIONS = {
 def pointer_type(converter, mojo_type) -> str | None:
     """``ptr<T>`` for the type ``UnsafePointer[T, ...]``, else ``None``.
 
-    The pointer's address space is left out: CrossGL gives a function's pointer parameter that of its argument.
+    One in ``AddressSpace.SHARED`` is ``threadgroup T*``. Any other is left out: CrossGL gives a function's pointer
+    parameter that of its argument.
     """
     arguments = unsafe_pointer_arguments(mojo_type)
     if arguments is None or not arguments[0]:
         return None
-    return f"ptr<{converter.map_type(arguments[0])}>"
+    element = converter.map_type(arguments[0])
+    if arguments[2].rpartition(".")[2] == "SHARED":
+        return f"threadgroup {element}*"
+    return f"ptr<{element}>"
 
 
 class MojoValueTypes:

@@ -233,7 +233,7 @@ def test_helpers_take_pointers_and_generic_values(tmp_path):
     imported = _import(tmp_path, body, prelude)
     assert "void scale(ptr<int> p, int k)" in imported
     assert "p[0] = (p[0] * k);" in imported
-    assert "int first(ptr<int> t)" in imported
+    assert "int first(threadgroup int* t)" in imported
     assert "generic<T> T twice(T w)" in imported
     assert "generic<T> T total(T p, T q)" in imported
     for backend in ("cuda", "opengl"):
