@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ..annotate import Annotator
 from ..bit_functions import legalize_bit_functions
+from ..compound_conversions import write_compound_conversions
 from ..half import legalize_half_floats
 from ..libm_binary64 import lower_binary64_math
 from ..lower import Lowerer
@@ -28,6 +29,7 @@ def run(program, report, entry_point=None) -> None:
     legalize_cuda_warp_intrinsics(program, report.target, entry_point)
     lower_partitioned_wave_operations(program, report.target)
     lower_wave_rotations(program, report.target)
+    write_compound_conversions(program, report.source, report.target)
     legalize_half_floats(program, report.source, report.target)
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
