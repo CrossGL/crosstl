@@ -160,3 +160,36 @@ def test_an_effect_that_cannot_be_moved_is_refused(tmp_path, target):
 def test_targets_with_the_same_rule_keep_the_operator(tmp_path, target):
     code = _translate(tmp_path, ["int x = -7; x *= 1.5f; x /= u; r = x;"], target)
     assert "x /= u" in code
+
+
+SHORT_VECTORS = """#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Data { i16vec4 a; u16vec4 b; } data;
+layout(std430, binding = 1) buffer Out { int result[4]; } outputs;
+void main() {
+    i16vec2 x = data.a.xy + data.a.zw + i16vec2(1);
+    u16vec2 y = data.b.xy * data.b.zw + u16vec2(1);
+    outputs.result[0] = int(x.x);
+    outputs.result[1] = int(x.y);
+    outputs.result[2] = int(y.x);
+    outputs.result[3] = int(y.y);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ("directx", "slang"))
+def test_vectors_of_short_integers_keep_their_width(tmp_path, target):
+    """HLSL output added ``uint(a + b)``, one component of the sum, to the third vector."""
+    path = tmp_path / "vectors.comp"
+    path.write_text(SHORT_VECTORS)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    shorts = struct.pack("<4h4H", 100, 200, 32667, 5, 3, 300, 7, 300)
+    language = TARGETS[target]
+    env = _vulkan_runtime()
+    if env is None or not lowering.can_lower(language) or not shutil.which("spirv-as"):
+        pytest.skip("requires the compiler, spirv-as and a Vulkan driver")
+    assembly = execution.as_spirv(language, code)
+    assert assembly, code
+    output = _run(tmp_path, env, assembly, [shorts, bytes(16)])[1]
+    assert struct.unpack("<4i", output) == (-32768, 206, 22, 300 * 300 % 65536 + 1)
