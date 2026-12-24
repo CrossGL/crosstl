@@ -67,6 +67,7 @@ from .memory_places import (
     storage_buffer,
 )
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
+from .memory_view_constants import constant_words
 from .memory_views import (
     ViewWords,
     _ViewError,
@@ -964,8 +965,18 @@ def _declare_words(lowering):
             element = lowering.types.element(memory)
             if element is None:
                 raise _ViewError(declaration.name)
-            stride = lowering.views.stride(lowering.views.shape(element))
-            declare_words(declaration, stride)
+            shape = lowering.views.shape(element)
+            value = getattr(declaration, "initial_value", None)
+            if value is not None:
+                count = literal_int(getattr(declaration.var_type, "size", None))
+                if count is None:
+                    raise _ViewError(declaration.name)
+                uint = A.PrimitiveType("uint")
+                words = constant_words(lowering.views, shape, count, value)
+                declaration.initial_value = A.ArrayLiteralNode(
+                    [A.LiteralNode(word, uint) for word in words]
+                )
+            declare_words(declaration, lowering.views.stride(shape))
     for block in getattr(program, "cbuffers", None) or []:
         if block.members and block.members[0].name in lowering.views.blocks:
             declare_block_words(block, lowering.views)
