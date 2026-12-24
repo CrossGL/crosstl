@@ -24,8 +24,11 @@ class ScopedWalker:
 
     Program constants, globals and constant buffers are in scope everywhere; a stage's variables and constant
     buffers within the functions of that stage; parameters and block-local declarations as they appear. Subclasses
-    override :meth:`visit`.
+    override :meth:`visit`. With :attr:`infers_locals` a local declared without a type (``let x = f(y)``) has the
+    type its initializer is inferred to have.
     """
+
+    infers_locals = False
 
     def __init__(self, program):
         self.program = program
@@ -88,7 +91,12 @@ class ScopedWalker:
         for field, key in child_slot_list(node):
             self._walk(get_child(node, field, key))
         if isinstance(node, A.VariableNode):
-            self.scope.declare(node.name, node.var_type)
+            declared = node.var_type
+            if self.infers_locals and (
+                declared is None or getattr(declared, "name", None) == "auto"
+            ):
+                declared = self.scope.infer(node.initial_value) or declared
+            self.scope.declare(node.name, declared)
         else:
             self.visit(node)
         if scoped:

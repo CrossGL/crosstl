@@ -318,6 +318,8 @@ def _parsed(text):
 class _Calls(ScopedWalker):
     """Rewrites the calls in place and records the helpers they need, each after the ones it calls."""
 
+    infers_locals = True
+
     def __init__(self, program, target, user_names):
         super().__init__(program)
         self.user_names = user_names

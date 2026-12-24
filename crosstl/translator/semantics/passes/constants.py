@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..binding_constants import fold_binding_constants
+from ..builtin_definitions import define_builtin_functions
 from ..constant_calls import fold_constant_calls
 from ..constant_extents import fold_constant_extents, fold_stage_layout_counts
 from ..device_private_globals import lower_device_private_globals
@@ -26,6 +27,7 @@ def run(program, report, entry_point=None) -> None:
     fold_stage_layout_counts(program, report.target)
     resolve_intrinsic_named_functions(program)
     rename_colliding_functions(program)
+    define_builtin_functions(program, report.target)
     lower_integer_math(program, report.target)
     lower_fixed_width_math(program, report.target)
     hoist_stage_private_variables(program, report.target)

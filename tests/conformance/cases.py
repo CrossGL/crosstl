@@ -21,6 +21,7 @@ from . import (
     bit_field_cases,
     bool_number_cases,
     brace_list_cases,
+    builtin_definition_cases,
     constants_cases,
     control_flow_cases,
     conversion_cases,
@@ -2562,6 +2563,15 @@ CASES = [
         integer_cases.integer_pair_inputs(),
         np.uint32,
         fixed_width_cases.wide_reference,
+    ),
+    Case(
+        "g_builtin_definitions",
+        "integer",
+        "bit fields, extended arithmetic, packing, frexp, ldexp, modf and roundEven, which not every target has",
+        "GLSL 4.60 §8.3, §8.4 and §8.8, on operands that leave no rounding to the implementation",
+        integer_cases.integer_pair_inputs(),
+        np.uint32,
+        builtin_definition_cases.builtin_definition_reference,
     ),
     Case(
         "g_bit_scans",

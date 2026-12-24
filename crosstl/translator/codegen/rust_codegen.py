@@ -97,7 +97,7 @@ from .rust_precise_arithmetic import (
 from .rust_program_analysis import RustProgramAnalysisMixin
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
-from .rust_resource_bindings import referenced_identifier_names
+from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
 from .rust_resource_calls import RustResourceCallMixin
 from .rust_result_types import RustResultTypeMixin
 from .rust_return_values import RustReturnValueMixin
@@ -385,6 +385,7 @@ class RustCodeGen(
         self.rust_entry_resource_params_by_function_id = {}
         self.rust_promoted_resource_node_ids = set()
         self.rust_referenced_names = frozenset()
+        self.rust_free_names = frozenset()
         self.rust_resource_capture_params = {}
         self.rust_spec_constant_infos = {}
         self.rust_entry_resource_infos = {}
@@ -478,6 +479,7 @@ class RustCodeGen(
         prepare_rust_gpu_ray_queries(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
         self.rust_referenced_names = referenced_identifier_names(ast)
+        self.rust_free_names = free_identifier_names(ast)
         self.struct_member_types = {}
         self.collect_rust_gpu_struct_nodes(ast)
         self.rust_stage_values = {}
@@ -551,6 +553,7 @@ class RustCodeGen(
         self.force_move_lambda_depth = 0
         self.nested_lambda_capture_preclone_depth = 0
         self.rust_referenced_names = referenced_identifier_names(ast)
+        self.rust_free_names = free_identifier_names(ast)
         self.reserve_explicit_rust_resource_bindings(ast)
         self.rust_entry_resource_params_by_function_id = (
             self.collect_rust_entry_resource_params(ast)
