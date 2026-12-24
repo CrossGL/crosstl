@@ -18,7 +18,9 @@ a stage entry into one: ``constant Params& params @buffer(2)`` becomes
 with the parameter's attributes, and the parameter is removed. The block holds exactly one ``Params`` at byte 0, so
 its bytes are the buffer's, and every ``params.member`` read in the entry and its callees reads the block member of
 the same name. Two entries share one block when they declare the same parameter. Where the parameters share a name but
-not a type or binding, the later entry's block and its references are renamed to ``<entry>_<name>``. A block of one
+not a type or binding, the later entry's block and its references are renamed to ``<entry>_<name>``. HLSL output
+declares the other entries' resources at module level too, so there a block is renamed where one of those has its
+name. A block of one
 compute entry is marked with it, so that generators let another entry use its slot. A marked reference parameter of a function that is not a stage entry, and a marked parameter
 the function writes through, raise :class:`ConstantReferenceLayoutError`.
 """
@@ -42,6 +44,7 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+_BINDING_ATTRIBUTES = frozenset({"binding", "buffer", "sampler", "texture"})
 TARGETS = HLSL_TARGETS | {
     "opengl",
     "glsl",
@@ -157,6 +160,23 @@ def _hoisted_parameters(program, target):
     return found
 
 
+def _resources_left_in_place(program, hoisted):
+    """The names of stage-entry resources that stay parameters."""
+    entries = _stage_entries(program)
+    moved = {id(parameter) for _function, parameter, _layout in hoisted}
+    return {
+        parameter.name
+        for function in iter_functions(program)
+        if _is_stage_entry(function, entries)
+        for parameter in getattr(function, "parameters", None) or []
+        if id(parameter) not in moved
+        and any(
+            _attribute_key(attribute)[0].lower() in _BINDING_ATTRIBUTES
+            for attribute in getattr(parameter, "attributes", None) or []
+        )
+    }
+
+
 def hoist_constant_reference_layouts(program, target) -> int:
     """Move marked constant-reference parameters of stage entries into module constant buffers; returns how many
     blocks were declared."""
@@ -174,6 +194,9 @@ def hoist_constant_reference_layouts(program, target) -> int:
         )
     taken = _module_names(program)
     compute = _compute_entries(program)
+    declared = (
+        _resources_left_in_place(program, hoisted) if target in HLSL_TARGETS else set()
+    )
     blocks = {}
     for function, parameter, _layout in hoisted:
         referenced = parameter.param_type.referenced_type
@@ -182,7 +205,7 @@ def hoist_constant_reference_layouts(program, target) -> int:
             _type_key(referenced),
             tuple(_attribute_key(attribute) for attribute in parameter.attributes),
         )
-        if name in blocks and blocks[name][0] != key:
+        if name in declared or (name in blocks and blocks[name][0] != key):
             name = _unused_name(f"{function.name}_{name}", taken)
             rename_references(function, {parameter.name: name})
         if name in blocks:
