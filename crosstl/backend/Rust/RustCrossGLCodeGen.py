@@ -36,6 +36,7 @@ from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
+from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
 from .type_mapping import RustTypeMappingMixin
 from .value_types import RustValueTypeMixin
@@ -49,6 +50,7 @@ class RustToCrossGLConverter(
     RustOperatorSpellingMixin,
     RustEnumMixin,
     RustExecutionModeMixin,
+    RustStageInterfaceMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
@@ -644,6 +646,7 @@ class RustToCrossGLConverter(
         aliases = {}
         declarations = []
         param_types = []
+        interface = self.stage_interface(params, shader_type)
 
         for param in params:
             forbidden = (original_names - {param.name}) | used_names | extra_forbidden
@@ -661,7 +664,9 @@ class RustToCrossGLConverter(
                 struct_name,
                 attributes=getattr(param, "attributes", []),
             )
-            if self.is_graphics_mutable_output_parameter(
+            if id(param) in interface:
+                qualifier, semantic = interface[id(param)]
+            elif self.is_graphics_mutable_output_parameter(
                 param, shader_type, qualifier, semantic
             ):
                 qualifier = "out"
