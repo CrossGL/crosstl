@@ -44,6 +44,8 @@ from ..refusals import DirectXRefusal
 from ..resource_identity import resource_identity_marker
 from ..semantics.constant_buffers import constant_buffer_element
 from ..semantics.hlsl_ray_payloads import PAYLOAD_ACCESS_ATTRIBUTES
+from ..semantics.hub_types import iter_functions
+from ..semantics.rewrite import pure_user_function_names
 from ..semantics.unsized_arrays import UnsizedArrayUnsupportedError
 from ..source_licenses import source_license_comments
 from . import hlsl_private_pointer_call_intervals
@@ -650,6 +652,7 @@ class HLSLCodeGen(
         self.generic_function_specialized_names = {}
         self.current_generic_function_substitutions = {}
         self.current_hlsl_available_functions = {}
+        self.pure_user_function_names = frozenset()
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
         self.hlsl_entry_resources = None
@@ -2551,6 +2554,7 @@ class HLSLCodeGen(
             and func.name not in self.hlsl_omitted_function_names
         }
         self.current_hlsl_available_functions = global_functions_by_name
+        self.pure_user_function_names = pure_user_function_names(iter_functions(ast))
         functions_code = ""
         function_declaration_sources = []
         ordered_functions = order_functions_by_dependencies(
@@ -4566,10 +4570,7 @@ class HLSLCodeGen(
                 )
             if dispatch_thread_id_bridge is not None:
                 declaration, local_alias = dispatch_thread_id_bridge
-                semantic_attr = self.map_semantic(semantic)
-                params.append(
-                    f"{declaration} {semantic_attr}" if semantic_attr else declaration
-                )
+                params.append(f"{declaration} {self.map_semantic(semantic)}")
                 parameter_prologue_statements.insert(narrowed_parameters, local_alias)
                 narrowed_parameters += 1
                 continue
@@ -5420,10 +5421,15 @@ class HLSLCodeGen(
                     return self.hlsl_record_generated_statement_int_constants(
                         stmt, aggregate_code
                     )
+                # The statements after the declaration write the variable.
+                assigned_declaration = (
+                    f"{self.local_variable_qualifier(stmt, omit_const=True)}"
+                    f"{base_declaration}"
+                )
                 ternary_init = (
                     self.generate_hlsl_typed_buffer_atomic_ternary_initialization(
                         initial_value,
-                        declaration,
+                        assigned_declaration,
                         stmt_name,
                         vtype,
                         indent,
@@ -5439,7 +5445,7 @@ class HLSLCodeGen(
                 if atomic_init is not None:
                     return self.hlsl_record_generated_statement_int_constants(
                         stmt,
-                        f"{indent_str}{declaration};\n"
+                        f"{indent_str}{assigned_declaration};\n"
                         f"{self.generate_statement_code(atomic_init, indent)}",
                     )
                 if self.hlsl_expression_contains_typed_buffer_atomic(initial_value):
