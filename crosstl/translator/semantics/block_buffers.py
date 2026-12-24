@@ -14,18 +14,19 @@ no buffer received.
   becomes ``v[0].n``.
 
 The buffer is marked ``@buffer_layout(std430)``, so that a target whose own layout of the element differs refuses it. A
-block that holds other members before its runtime array, an array of blocks, a block with another layout and one whose
-name a function declares again keep their form, which both generators refuse.
+block whose name a function declares again gets another name first. A block that holds other members before its runtime
+array (see :mod:`.block_tails`), an array of blocks and a block with another layout keep their form, which both
+generators refuse.
 """
 
 from __future__ import annotations
 
 from .. import ast as A
+from .device_private_globals import _make_names_unique
 from .hub_types import iter_functions, iter_structs
 from .rewrite import call, clone
 from .storage_blocks import (
     StorageBlockNormalizer,
-    _declared_names,
     _ends_in_runtime_array,
     _parents,
     _replace,
@@ -50,10 +51,14 @@ def declare_blocks_as_buffers(program, target) -> None:
         for variable in getattr(program, "global_variables", None) or []
         if _is_std430_block(variable, structs)
     }
-    for name in _declared_names(program) if blocks else ():
-        blocks.pop(name, None)
     if not blocks:
         return
+    _make_names_unique(
+        program,
+        list(iter_functions(program)),
+        [variable for variable, _struct in blocks.values()],
+    )
+    blocks = {entry[0].name: entry for entry in blocks.values()}
     parents = _parents(program)
     uses = {name: [] for name in blocks}
     for function in iter_functions(program):

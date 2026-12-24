@@ -599,6 +599,10 @@ class RustGpuStageIoMixin:
             return None
         return scalar, 0, 1
 
+    def rust_stage_io_is_rectangular(self, type_name):
+        info = self.matrix_type_info(type_name)
+        return info is not None and info["columns"] != info["rows"]
+
     def check_rust_stage_io_varying(self, value, shader_type, direction):
         base, size = self.rust_stage_io_array_parts(value.type_name)
         shape = self.rust_stage_io_scalar(base)
@@ -613,6 +617,11 @@ class RustGpuStageIoMixin:
             self.refuse_lowering(
                 f"stage: {what} has type {value.type_name}; rust-gpu user varyings are 32- or 64-bit scalars "
                 "and vectors, or arrays of them"
+            )
+        elif shape[1] == 0 and self.rust_stage_io_is_rectangular(base):
+            self.refuse_lowering(
+                f"stage: {what} is a {base}, which Rust output holds as a structure of columns; the stage at the other "
+                "end of the interface declares a matrix, and Vulkan matches neither with the other"
             )
         attributes = _attribute_names(value.node)
         unsupported = sorted(attributes & _UNSUPPORTED_INTERPOLATION)

@@ -27,7 +27,7 @@ a read through ``params``. The struct places each member at the byte the block's
   read of a member goes through the held field, and a read of the whole value builds the program's struct again.
 
 glam's ``Vec4``, ``Mat2`` and ``Mat4`` are 16-byte aligned and its other vector and matrix types are aligned to their
-component (:mod:`.rust_gpu_layouts`), and glam has no non-square matrix. A member none of these forms places at its
+component (:mod:`.rust_gpu_layouts`). A member none of these forms places at its
 offset, a ``bool`` array whose elements are not 16 bytes apart and a whole read of an array of more than
 ``_WHOLE_READ`` elements that needs converting are refused with the member named.
 """
@@ -119,7 +119,7 @@ class _Member:
     registers: int = 1
     count: int | None = None
     matrix: tuple | None = (
-        None  # (size, row_major) of a square matrix read from its registers
+        None  # (vector count, row_major) of a matrix read from its registers
     )
     boolean: bool = False  # registers that hold bool values as u32 words
     struct: str = ""  # the program's struct a held struct stands for
@@ -203,19 +203,14 @@ def _rust_shape(layout_type, path):
         align = 16 if (layout_type.scalar, count) == ("float", 4) else width
         return width * count, align, [k * width for k in range(count)]
     if kind == "matrix":
-        size = layout_type.registers
+        columns, rows = layout_type.registers, layout_type.components
         if layout_type.row_major:
             raise _Unplaced(f"'{path}' is a row-major matrix")
-        if layout_type.components != size:
-            raise _Unplaced(
-                f"'{path}' is a non-square matrix, which glam does not have"
-            )
-        align = (
-            16 if (layout_type.scalar, size) in (("float", 2), ("float", 4)) else width
-        )
-        column = size * width
-        offsets = [c * column + r * width for c in range(size) for r in range(size)]
-        return size * column, align, offsets
+        # glam's Mat2 and every matrix of Vec4 columns start on a 16-byte boundary.
+        aligned = rows == 4 or (columns, rows) == (2, 2)
+        align = 16 if layout_type.scalar == "float" and aligned else width
+        count = columns * rows
+        return count * width, align, [k * width for k in range(count)]
     if kind == "array":
         size, align, offsets = _rust_shape(layout_type.element, f"{path}[]")
         return (
@@ -293,7 +288,7 @@ def _registers(name, layout_type, offset, layout):
     registers = 1
     components = element.components
     if element.kind == "matrix":
-        if element.registers != element.components or element.scalar != "float":
+        if element.scalar != "float":
             return None
         if layout_matrix_vector_stride(element, layout) != _REGISTER:
             return None
@@ -566,7 +561,8 @@ class _Held:
 
     def matrix(self, index):
         member = self.member
-        size, row_major = member.matrix
+        count, row_major = member.matrix
+        shape = count if count == member.components else f"{count}x{member.components}"
         vectors = [
             _components(
                 self.register(_offset_index(index, member.registers, r)),
@@ -574,7 +570,7 @@ class _Held:
             )
             for r in range(member.registers)
         ]
-        matrix = FunctionCallNode(IdentifierNode(f"mat{size}"), vectors)
+        matrix = FunctionCallNode(IdentifierNode(f"mat{shape}"), vectors)
         if row_major:
             return FunctionCallNode(IdentifierNode("transpose"), [matrix])
         return matrix

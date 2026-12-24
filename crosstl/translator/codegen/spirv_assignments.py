@@ -277,6 +277,13 @@ class SpirvAssignmentMixin:
         if folded is not None:
             return folded
 
+        if isinstance(expr, ConstructorNode):
+            struct_constant = self.process_constant_struct_constructor_node(
+                expr, target_type
+            )
+            if struct_constant is not None:
+                return struct_constant
+
         if isinstance(expr, FunctionCallNode):
             callee_expr = getattr(expr, "function", getattr(expr, "name", None))
             callee_name = getattr(callee_expr, "name", callee_expr)
@@ -358,6 +365,28 @@ class SpirvAssignmentMixin:
                 return value
             return self.register_constant(int_value, target_type)
         return value
+
+    def process_constant_struct_constructor_node(
+        self, expr: ConstructorNode, target_type: Optional[SpirvId]
+    ) -> Optional[SpirvId]:
+        """The constant that ``S { a: 1, b: vec3(0) }`` is, or ``None`` when a field is not one."""
+        type_name = self.convert_type_node_to_string(expr.constructor_type)
+        struct_type = self.struct_types.get(type_name)
+        members = self.current_struct_members.get(type_name)
+        if struct_type is None or members is None:
+            return None
+        if target_type is not None and target_type.id != struct_type.id:
+            return None
+        named = dict(expr.named_arguments or {})
+        if expr.arguments or set(named) != {name for _type, name in members}:
+            return None
+        values = []
+        for member_type, name in members:
+            value = self.process_constant_expression(named[name], member_type)
+            if value is None:
+                return None
+            values.append(value)
+        return self.register_composite_constant(struct_type, values)
 
     def process_constant_struct_constructor(
         self, callee_name, expr, target_type: SpirvId

@@ -19,7 +19,9 @@ SPV_KHR_ray_query instruction, so each CrossGL method is one spirv-std call:
   with the images and samplers.
 
 The object-to-world and world-to-object matrices are 4x3 and 3x4 matrices, which glam has no type for, so they are
-refused by name, as is a query that is not a local of a function: spirv-std makes a query only with ``ray_query!``.
+refused by name, as is a query in a struct or at module scope: spirv-std makes a query only with ``ray_query!``. A
+function takes a query as ``&mut RayQuery``, the caller's query, whichever way CrossGL passes it: ``initialize`` takes
+``&mut self``, and a query cannot be copied.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ from ..ray_query_vocabulary import (
     ray_query_type_flags,
 )
 from .ast_walk import walk_ast_values
+from .c_reference_parameters import OUTPUT_QUALIFIERS
 
 # The CrossGL spellings of an acceleration structure type.
 ACCELERATION_STRUCTURE_TYPE_NAMES = frozenset(
@@ -207,7 +210,7 @@ _CONSTANT_PREFIXES = (
     "gl_RayFlags",
     "gl_RayQuery",
 )
-_RAY_QUERY_MACRO = re.compile(r"\bray_query!\(")
+_RAY_QUERY_NAME = re.compile(r"\bray_query!\(|&mut RayQuery\b")
 _ACCELERATION_STRUCTURE = re.compile(r"\bAccelerationStructure\b")
 
 
@@ -291,6 +294,19 @@ def rust_gpu_ray_query_declaration(generator, stmt, vtype):
     generator.rust_ray_query_types[stmt.name] = declared
     # ray_query! declares `name` as a `&mut RayQuery` to an OpVariable of OpTypeRayQueryKHR.
     return f"spirv_std::ray_query!(let mut {name});"
+
+
+def register_rust_gpu_ray_query_parameter(generator, parameter):
+    """Record the template flags of the ``RayQuery`` ``parameter`` of the function being written."""
+    declared = getattr(parameter, "param_type", None)
+    if is_ray_query_type(_type_spelling(generator, declared)):
+        generator.rust_ray_query_types = getattr(generator, "rust_ray_query_types", {})
+        generator.rust_ray_query_types[parameter.name] = declared
+
+
+def rust_gpu_ray_query_parameter_type(param_type):
+    """``&mut RayQuery`` for a parameter of the ray query type ``param_type``, else ``None``."""
+    return "&mut RayQuery" if is_ray_query_type(param_type) else None
 
 
 def _template_flags(generator, query):
@@ -516,10 +532,12 @@ def _refuse_queries_outside_locals(generator, ast):
             if is_ray_query_type(
                 _type_spelling(generator, getattr(parameter, "param_type", None))
             ):
-                generator.refuse_lowering(
-                    f"ray query: parameter '{parameter.name}' of '{value.name}' is a RayQuery; the rust-gpu "
-                    "output keeps each query in the function that declares it"
-                )
+                # A reference already shares the caller's query: there is nothing to copy in or out.
+                parameter.qualifiers = [
+                    qualifier
+                    for qualifier in getattr(parameter, "qualifiers", None) or []
+                    if str(qualifier).lower() not in OUTPUT_QUALIFIERS
+                ]
 
 
 def prepare_rust_gpu_ray_queries(generator, ast):
@@ -546,7 +564,7 @@ def add_rust_gpu_ray_query_imports(code):
     names = []
     if _ACCELERATION_STRUCTURE.search(code):
         names.append("AccelerationStructure")
-    if _RAY_QUERY_MACRO.search(code):
+    if _RAY_QUERY_NAME.search(code):
         names.append("RayQuery")
     anchor = "use spirv_std::spirv;\n"
     if not names or anchor not in code:

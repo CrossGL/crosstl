@@ -23,6 +23,7 @@ __all__ = (
     "hlsl_ray_query_constant",
     "ray_flag_value",
     "ray_query_constant",
+    "ray_query_result_type",
     "ray_query_type_flags",
 )
 
@@ -152,6 +153,46 @@ def _flag_value(operand) -> int | None:
     if constant is None or not text.upper().startswith(("RAY_FLAG_", "GL_RAYFLAGS")):
         return None
     return constant.value
+
+
+_HIT_RESULT_TYPES = {
+    "InstanceID": "uint",
+    "InstanceIndex": "uint",
+    "PrimitiveIndex": "uint",
+    "GeometryIndex": "uint",
+    "InstanceContributionToHitGroupIndex": "uint",
+    "ObjectRayOrigin": "vec3",
+    "ObjectRayDirection": "vec3",
+    "TriangleBarycentrics": "vec2",
+    "TriangleFrontFace": "bool",
+    "ObjectToWorld": "mat4x3",
+    "WorldToObject": "mat4x3",
+    "ObjectToWorld3x4": "mat4x3",
+    "WorldToObject3x4": "mat4x3",
+}
+_QUERY_RESULT_TYPES = {
+    "Proceed": "bool",
+    "CandidateType": "uint",
+    "CommittedStatus": "uint",
+    "CandidateProceduralPrimitiveNonOpaque": "bool",
+    "CandidateTriangleRayT": "float",
+    "CommittedRayT": "float",
+    "RayFlags": "uint",
+    "RayTMin": "float",
+    "WorldRayOrigin": "vec3",
+    "WorldRayDirection": "vec3",
+}
+
+
+def ray_query_result_type(operation) -> str | None:
+    """The CrossGL type of a ray query method's value, or ``None`` when it has none or is not known."""
+    name = str(operation)
+    if name in _QUERY_RESULT_TYPES:
+        return _QUERY_RESULT_TYPES[name]
+    for hit in ("Candidate", "Committed"):
+        if name.startswith(hit):
+            return _HIT_RESULT_TYPES.get(name[len(hit) :])
+    return None
 
 
 def canonical_ray_query_type(type_name) -> str | None:

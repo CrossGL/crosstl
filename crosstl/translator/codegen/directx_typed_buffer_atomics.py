@@ -1202,7 +1202,10 @@ class DirectXTypedBufferAtomicMixin:
                         )
                         or (
                             allow_numeric_constructors
-                            and self.value_component_count(name) is not None
+                            and (
+                                self.value_component_count(name) is not None
+                                or self.hlsl_matrix_dimensions(name) is not None
+                            )
                         )
                         or (
                             allow_bfloat_constructors
