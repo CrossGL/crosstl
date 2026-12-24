@@ -50466,9 +50466,9 @@ def test_translate_project_metal_matmul_constant_pointer_params_lower_to_resourc
     assert "StructuredBuffer<float> B : register(t2);" in directx
     assert "RWStructuredBuffer<float> X : register(u3);" in directx
     assert "void CSMain(uint3 gid : SV_DispatchThreadID)" in directx
-    assert "params[uint(0)].cols" in directx
-    assert "params[uint(0)].rows" in directx
-    assert "params[uint(0)].inner" in directx
+    assert "params[0].cols" in directx
+    assert "params[0].rows" in directx
+    assert "params[0].inner" in directx
     assert "ConstantBuffer<MatMulParams> params" not in directx
     assert "float* A" not in directx
     assert "float* B" not in directx
