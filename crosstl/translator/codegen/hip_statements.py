@@ -9,6 +9,7 @@ from ..ast import (
     ReturnNode,
     VariableNode,
 )
+from ..loop_controls import emit_loop_hint
 from ..refusals import HipRefusal
 from .assignment_values import assignment_value_expression
 from .c_float_literals import c_float_literal_text
@@ -128,6 +129,7 @@ class HipStatementMixin:
         condition = self.visit(node.condition) if node.condition else ""
         update = self.hip_for_clause(node.update)
 
+        emit_loop_hint(self.add_line, node, "cuda")
         self.add_line(f"for ({init}; {condition}; {update})")
         self.add_line("{")
         self.indent_level += 1
@@ -150,6 +152,7 @@ class HipStatementMixin:
             end = self.visit(iterable)
             comparator = "<"
 
+        emit_loop_hint(self.add_line, node, "cuda")
         self.add_line(
             f"for (int {pattern} = {start}; {pattern} {comparator} {end}; ++{pattern})"
         )
@@ -164,6 +167,7 @@ class HipStatementMixin:
     def visit_WhileNode(self, node) -> str:
         condition = self.visit(node.condition) if node.condition else ""
 
+        emit_loop_hint(self.add_line, node, "cuda")
         self.add_line(f"while ({condition})")
         self.add_line("{")
         self.indent_level += 1
@@ -176,6 +180,7 @@ class HipStatementMixin:
     def visit_DoWhileNode(self, node) -> str:
         condition = self.visit(node.condition) if node.condition else ""
 
+        emit_loop_hint(self.add_line, node, "cuda")
         self.add_line("do")
         self.add_line("{")
         self.indent_level += 1

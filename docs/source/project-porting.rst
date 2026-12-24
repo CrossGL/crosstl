@@ -4525,11 +4525,11 @@ definitions and implicit template instantiations retain repeatable linkage, and
 generated constructors and lowered member helpers remain artifact-private.
 Required native tests also link unrelated modules with identical private helper
 names, verify their distinct results and exercise exported visible callables.
-Declaration-only external functions remain a separate limitation: the Metal
-frontend currently drops those declarations, so a translated caller cannot link
-against a definition in another source file. This is tracked in
-`issue #1978 <https://github.com/CrossGL/crosstl/issues/1978>`_; the selected MLX
-library proof does not exercise or establish that capability.
+A function that one Metal file declares and another defines keeps its declaration
+in Metal output, so the translated files link like the originals. Other targets
+refuse a call to such a function, as do declarations in a namespace, of a
+template or with internal linkage; the selected MLX library proof does not
+exercise this capability.
 Eight array layouts execute three datasets with 402 retained complex readbacks,
 including both signed-zero branch cuts. Per-dataset traces must account for each
 selected entry exactly once, and the verifier recomputes references independently

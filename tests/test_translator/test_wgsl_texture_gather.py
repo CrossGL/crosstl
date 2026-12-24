@@ -178,8 +178,8 @@ def test_gather_components_must_be_constants_from_0_to_3(tmp_path, component):
         ),
         ("textureGatherCompare(colorMap, uv, 0.5)", "takes a depth texture"),
         (
-            "textureGatherOffsets(colorMap, uv, ivec2(0), ivec2(1), ivec2(2), ivec2(3))",
-            "texture function textureGatherOffsets",
+            "textureGatherOffsets(cube, c, ivec2(0), ivec2(1), ivec2(2), ivec2(3))",
+            "gather offset only for 2D and 2D array textures",
         ),
     ],
 )

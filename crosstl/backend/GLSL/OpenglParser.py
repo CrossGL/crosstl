@@ -2,6 +2,7 @@
 
 import re
 
+from crosstl.translator.loop_controls import hinted_loop, words_loop_attribute
 from crosstl.translator.refusals import OpenGLSyntaxError
 
 from ..switch_clauses import record_default_position
@@ -2379,7 +2380,15 @@ class GLSLParser:
 
     def parse_statement(self):
         self.skip_newlines()
+        start = self.index
         self.skip_statement_attributes()
+        hint = words_loop_attribute(
+            [text for _, text in self.tokens[start : self.index]]
+        )
+        statement = self.parse_statement_after_attributes()
+        return hinted_loop(hint, statement) if hint else statement
+
+    def parse_statement_after_attributes(self):
         if self.current_token[0] in ("RBRACE", "EOF"):
             return None
         if self.current_token[0] == "SEMICOLON":
@@ -2418,8 +2427,9 @@ class GLSLParser:
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             return ContinueNode()
-        if self.current_token[0] == "DISCARD":
-            self.eat("DISCARD")
+        if self.current_token[0] == "DISCARD" or self.is_invocation_end_statement():
+            # CrossGL's discard stands for both ways to drop a fragment, as HLSL's does.
+            self.eat(self.current_token[0])
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             return DiscardNode()
@@ -2451,6 +2461,14 @@ class GLSLParser:
             return expr
         raise OpenGLSyntaxError(
             f"Expected ';' after expression, got {self.current_token}"
+        )
+
+    def is_invocation_end_statement(self):
+        """Whether ``demote;`` (GL_EXT_demote_to_helper_invocation) or ``terminateInvocation;`` starts here."""
+        return (
+            self.current_token[0] == "IDENTIFIER"
+            and self.current_token[1] in {"demote", "terminateInvocation"}
+            and self.peek_non_newline()[0] == "SEMICOLON"
         )
 
     def parse_if_statement(self):

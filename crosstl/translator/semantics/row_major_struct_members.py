@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .constant_buffers import constant_buffer_element
 from .stage_varyings import slots
 from .stage_varyings import stages as _stages
 
@@ -111,6 +112,13 @@ def _retyped(type_node, name):
     if isinstance(type_node, A.ArrayType):
         return A.ArrayType(_retyped(type_node.element_type, name), type_node.size)
     return A.NamedType(name, list(getattr(type_node, "generic_args", None) or []))
+
+
+def _instance_name(node):
+    """The variable that ``node`` names, or whose element it selects, else ``None``."""
+    while isinstance(node, A.ArrayAccessNode):
+        node = node.array
+    return node.name if isinstance(node, A.IdentifierNode) else None
 
 
 class _Orientation:
@@ -205,8 +213,7 @@ class _Orientation:
                 through_instance = (
                     isinstance(node, A.MemberAccessNode)
                     and node.member == member_name
-                    and isinstance(node.object, A.IdentifierNode)
-                    and node.object.name in instances
+                    and _instance_name(node.object) in instances
                 )
                 if not (direct or through_instance):
                     continue
@@ -225,16 +232,19 @@ class _Orientation:
                     f"'{block_name}'",
                 )
 
-    def buffer_blocks(self):
-        """The structs that GLSL buffer blocks (``@ glsl_buffer_block``) are declared with, and their names."""
+    def struct_blocks(self):
+        """The structs of GLSL buffer blocks (``@ glsl_buffer_block``) and of ``ConstantBuffer<T>`` declarations,
+        such as an array of uniform blocks."""
         declarations = list(getattr(self.program, "global_variables", None) or [])
         for stage in _stages(self.program):
             declarations.extend(getattr(stage, "local_variables", None) or [])
         blocks = []
         for declaration in declarations:
-            if "glsl_buffer_block" not in _names(declaration):
+            var_type = _innermost(getattr(declaration, "var_type", None))
+            element = constant_buffer_element(var_type)
+            if element is None and "glsl_buffer_block" not in _names(declaration):
                 continue
-            name = _struct_name(getattr(declaration, "var_type", None), self.structs)
+            name = _struct_name(element or var_type, self.structs)
             if name is None:
                 continue
             if self.structs[name] not in blocks:
@@ -244,7 +254,7 @@ class _Orientation:
 
     def run(self, buffers=False):
         if buffers:
-            blocks = self.buffer_blocks()
+            blocks = self.struct_blocks()
         else:
             blocks = list(getattr(self.program, "cbuffers", None) or [])
             for stage in _stages(self.program):
@@ -286,7 +296,8 @@ def orient_row_major_struct_members(program, target) -> int:
 
 
 def orient_row_major_buffer_struct_members(program, target) -> int:
-    """The same for GLSL buffer blocks, before :mod:`.row_major_members` stores the copies' matrices transposed.
+    """The same for GLSL buffer blocks and ``ConstantBuffer<T>`` structs, before :mod:`.row_major_members` stores
+    the copies' matrices transposed.
 
     HLSL, Slang and Metal read a buffer block's bytes through their own lowerings and SPIR-V transposes a row-major
     struct member, so a copy's ``@ row_major`` matrices reach each of them through that pass. It stores the matrices

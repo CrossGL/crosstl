@@ -25,7 +25,6 @@ from __future__ import annotations
 from copy import copy
 
 from ..ast import ArrayType, NamedType, StageMap
-from .hub_types import iter_functions
 
 __all__ = [
     "BLOCK_ARRAY_FLAG",
@@ -151,6 +150,8 @@ def lower_constant_buffer_resources(ast, refuse=None, *, block_arrays=False):
 
 def declare_uniform_constant_buffers(program, target):
     """Declare the constant buffers of ``program`` as uniforms, in place, where ``target`` has no type for them."""
+    from .hub_types import iter_functions  # hub_types imports this module.
+
     target = str(target or "").lower()
     if target not in _UNIFORM_TARGETS:
         return

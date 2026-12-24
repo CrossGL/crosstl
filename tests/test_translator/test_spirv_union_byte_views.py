@@ -19,6 +19,8 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.spirv_union_storage import UnionLayoutError
+from tests.test_translator.test_memory_views import _run, _vulkan_runtime
+from tools.coverage import execution
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_UNION_BYTE_EXECUTION"
 TARGETS = ("vulkan", "wgsl", "slang")
@@ -268,7 +270,6 @@ REFUSALS = {
     "interpreted-subcomponent-write-unsupported": crossgl(
         "b.bytes[1].xy = u8vec2(1, 2);"
     ),
-    "interpreted-update-unsupported": crossgl("b.bytes[1].x++;"),
     "whole-array-view-unsupported": crossgl(
         "u8vec4 copy[2] = b.bytes; outp[idx + 1u] = uint(copy[0].x);"
     ),
@@ -292,8 +293,29 @@ def test_byte_views_without_an_exact_lowering_are_refused(backend, reason, tmp_p
     )
 
 
-def test_a_compound_lane_write_is_refused(tmp_path):
-    # The read-modify-write of one byte would need the lane's old value; narrow legalization leaves it compound.
-    with pytest.raises(UnionLayoutError) as caught:
-        translate(tmp_path, crossgl("b.bytes[1].x += uint8(1);"), "vulkan", ".cgl")
-    assert caught.value.reason == "byte-lane-write-unsupported"
+UPDATES = """
+    b.words = uvec2(0u, 0xFFF0FEFFu);
+    b.bytes[1].x++;
+    b.bytes[1].y += uint8(5);
+    b.bytes[1][idx + 2u] *= uint8(3);
+    b.bytes[1].x--;
+"""
+
+
+@pytest.mark.parametrize("backend", ["vulkan", "wgsl"])
+def test_updates_of_a_lane_wrap_and_keep_the_other_bytes(backend, tmp_path):
+    runtime = _vulkan_runtime()
+    if runtime is None:
+        pytest.skip("requires a Vulkan driver")
+    code = translate(tmp_path, crossgl(UPDATES), backend, ".cgl")
+    module = code if backend == "vulkan" else execution.as_spirv(backend, code)
+    if module is None:
+        pytest.skip(f"requires a {backend} compiler")
+    (output,) = _run(tmp_path, runtime, module, [bytes(4)])
+    assert struct.unpack("<I", output) == (0xFFD003FF,)
+
+
+@pytest.mark.parametrize("update", ["b.bytes[1].x++;", "b.bytes[1].x += uint8(1);"])
+def test_slang_refuses_updates_of_a_lane(update, tmp_path):
+    with pytest.raises(UnionLayoutError):
+        translate(tmp_path, crossgl(update), "slang", ".cgl")

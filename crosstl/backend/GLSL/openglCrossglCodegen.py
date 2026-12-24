@@ -2645,11 +2645,11 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         elif isinstance(node, IfNode):
             return self.generate_if(node)
         elif isinstance(node, ForNode):
-            return self.generate_for(node)
+            return node.loop_attribute + self.generate_for(node)
         elif isinstance(node, WhileNode):
-            return self.generate_while(node)
+            return node.loop_attribute + self.generate_while(node)
         elif isinstance(node, DoWhileNode):
-            return self.generate_do_while(node)
+            return node.loop_attribute + self.generate_do_while(node)
         elif isinstance(node, ReturnNode):
             return self.generate_return(node) + ";"
         elif isinstance(node, VariableNode):
@@ -3044,7 +3044,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         text = str(value)
         double_float_match = DOUBLE_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if double_float_match:
-            return double_float_match.group("body")
+            return f"double({double_float_match.group('body')})"
         half_float_match = HALF_FLOAT_LITERAL_SUFFIX_RE.match(text)
         if half_float_match:
             # A float16_t literal keeps its type: `h * 0.5hf` is binary16 arithmetic, `h * 0.5` binary32.
@@ -3078,6 +3078,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         ray_query_call = self.generate_ray_query_method_call(name, node.args)
         if ray_query_call is not None:
             return ray_query_call
+
+        if name == "helperInvocationEXT" and not node.args:
+            return "gl_HelperInvocation"
 
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:

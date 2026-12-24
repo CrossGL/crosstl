@@ -3350,18 +3350,18 @@ def test_texture_gather_cmp_four_offsets_codegen_from_upstream_texturegather_tes
     assert "texture2D t;" in generated_code
     assert "sampler sc;" in generated_code
     assert "sampler2DShadow combinedShadow;" in generated_code
-    assert (
-        "vec4 explicitOffsets = textureGatherCompareOffsets("
-        "t, sc, loc, cmp, off0, off1, off2, off3);" in generated_code
-    )
-    assert (
-        "vec4 redOffsets = textureGatherCompareOffsets("
-        "t, sc, loc, cmp, off0, off1, off2, off3);" in generated_code
-    )
-    assert (
-        "vec4 combinedOffsets = textureGatherCompareOffsets("
-        "combinedShadow, loc, cmp, off0, off1, off2, off3);" in generated_code
-    )
+    # Slang takes component i of the gather at offset i. CrossGL's textureGatherCompareOffsets, like GLSL's, takes
+    # the last texel at every offset, so the call is written as four gathers.
+    for name, operands in (
+        ("explicitOffsets", "t, sc, loc, cmp"),
+        ("redOffsets", "t, sc, loc, cmp"),
+        ("combinedOffsets", "combinedShadow, loc, cmp"),
+    ):
+        texels = ", ".join(
+            f"textureGatherCompareOffset({operands}, off{index}).{component}"
+            for index, component in enumerate("xyzw")
+        )
+        assert f"vec4 {name} = vec4({texels});" in generated_code
     assert ".GatherCmp" not in generated_code
     cgl_translator.parse(generated_code)
 

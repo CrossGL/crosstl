@@ -1761,15 +1761,15 @@ class SlangToCrossGLConverter(
             elif isinstance(stmt, UnaryOpNode):
                 code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, ForNode):
-                code += self.generate_for_loop(
+                code += stmt.loop_attribute + self.generate_for_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, WhileNode):
-                code += self.generate_while_loop(
+                code += stmt.loop_attribute + self.generate_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, DoWhileNode):
-                code += self.generate_do_while_loop(
+                code += stmt.loop_attribute + self.generate_do_while_loop(
                     stmt, indent, is_main, [*deferred_scopes, deferred_statements]
                 )
             elif isinstance(stmt, SwitchNode):
@@ -4027,6 +4027,10 @@ class SlangToCrossGLConverter(
         if expr.method in self.LOD_QUERY_METHOD_COMPONENTS:
             return self.generate_texture_lod_query_method_call(expr, obj, is_main)
 
+        gathers = self.crossgl_offset_gathers(expr, obj, is_main)
+        if gathers is not None:
+            return gathers
+
         call_parts = self.crossgl_texture_call_parts(expr, is_main)
         if call_parts is None:
             return None
@@ -4234,22 +4238,42 @@ class SlangToCrossGLConverter(
             args.append(component)
         return "textureGather", args
 
+    def crossgl_offset_gathers(self, expr, obj, is_main=False):
+        """A gather with four offsets as the vector of component ``i`` of the gather at offset ``i``, or ``None``.
+
+        That is HLSL's operation, which Slang shares. CrossGL's ``textureGatherOffsets`` is GLSL's: it reads texel
+        ``T_i0_j0`` at every offset.
+        """
+        if expr.method in self.GATHER_COMPARE_METHODS:
+            function, component, compared = "textureGatherCompareOffset", None, 1
+        elif expr.method in self.GATHER_METHOD_COMPONENTS:
+            function, compared = "textureGatherOffset", 0
+            component = self.GATHER_METHOD_COMPONENTS[expr.method]
+        else:
+            return None
+        prefix, coord, extra_args = self.split_texture_sample_args(expr, is_main)
+        if coord is None or len(extra_args) != compared + 4:
+            return None
+        operands = [obj, *prefix, coord, *extra_args[:compared]]
+        trailing = [] if component is None else [component]
+        texture_type = str(self.sampleable_resource_expression_type(expr.object))
+        integer = re.search(r"<\s*(?:vector\s*<\s*)?(u?)int", texture_type)
+        vector = "" if integer is None else integer.group(1) or "i"
+        texels = [
+            f"{function}({', '.join([*operands, offset, *trailing])}).{lane}"
+            for offset, lane in zip(extra_args[compared:], "xyzw")
+        ]
+        return f"{vector}vec4({', '.join(texels)})"
+
     def crossgl_texture_gather_compare_call_parts(self, expr, is_main=False):
         prefix, coord, extra_args = self.split_texture_sample_args(expr, is_main)
-        if coord is None or len(extra_args) not in {1, 2, 5}:
+        if coord is None or len(extra_args) not in {1, 2}:
             return None
 
         compare = extra_args[0]
         if len(extra_args) == 2:
             offset = extra_args[1]
             return "textureGatherCompareOffset", prefix + [coord, compare, offset]
-
-        if len(extra_args) == 5:
-            return "textureGatherCompareOffsets", prefix + [
-                coord,
-                compare,
-                *extra_args[1:],
-            ]
 
         return "textureGatherCompare", prefix + [coord, compare]
 
