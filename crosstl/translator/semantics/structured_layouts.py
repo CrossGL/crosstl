@@ -666,11 +666,11 @@ def _matrix_spelling(name):
         bits = {"f": 32, "h": 16, "d": 64}[text[0]]
         # HLSL matrices are column_major by default in buffers: rows x columns spelled, stored by column.
         return int(match.group(2)), int(match.group(1)), bits
-    match = re.fullmatch(r"(d?)mat([234])(?:x([234]))?", text)
+    match = re.fullmatch(r"(d|f16)?mat([234])(?:x([234]))?", text)
     if match:
         columns = int(match.group(2))
         rows = int(match.group(3) or match.group(2))
-        return columns, rows, 64 if match.group(1) else 32
+        return columns, rows, {"d": 64, "f16": 16}.get(match.group(1), 32)
     return None
 
 
