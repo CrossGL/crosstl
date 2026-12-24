@@ -1,4 +1,7 @@
-"""Bit-preserving storage for logical HLSL binary16 values."""
+"""Bit-preserving storage for logical HLSL binary16 and bfloat16 values.
+
+A bfloat16 value is a ``uint`` in a register and a ``uint16_t`` in a buffer.
+"""
 
 import re
 
@@ -16,6 +19,7 @@ from ..ast import (
 )
 from ..resource_storage import BINARY16_STORAGE, resource_storage_header
 from ..semantics.hub_types import is_pure_callee
+from .array_utils import split_array_type_suffix
 from .union_layout import UnionLayoutCollector
 
 
@@ -72,6 +76,23 @@ class HLSLHalfStorage:
         mapped = self.generator.map_type(value_type)
         return re.fullmatch(r"float16_t([234]?)", str(mapped))
 
+    def bfloat_lanes(self, value_type):
+        """1 for bfloat16, N for an N-lane bfloat16 vector, else ``None``."""
+        return self.generator.hlsl_bfloat16_lanes(value_type)
+
+    def bfloat_storage(self, value_type):
+        """The buffer type of a bfloat16 scalar, vector or array, else ``None``."""
+        g = self.generator
+        base, suffix = split_array_type_suffix(str(g.type_name_string(value_type)))
+        lanes = self.bfloat_lanes(base)
+        if lanes is None:
+            return None
+        g.validate_hlsl_bfloat16_storage_profile(
+            operation="storage declaration", source_type=base
+        )
+        g.requires_hlsl_bfloat16_storage = True
+        return f"uint16_t{lanes if lanes > 1 else ''}{suffix}"
+
     def member_type(self, member):
         g = self.generator
         if isinstance(member, ArrayNode):
@@ -86,6 +107,9 @@ class HLSLHalfStorage:
 
     def physical_type(self, value_type):
         g = self.generator
+        bfloat = self.bfloat_storage(value_type)
+        if bfloat is not None:
+            return bfloat
         mapped = g.map_type(value_type)
         match = re.fullmatch(r"float16_t([234]?)", str(mapped))
         if match:
@@ -141,9 +165,21 @@ class HLSLHalfStorage:
         return record["physical"]
 
     def lowered(self, value_type):
+        """Whether a buffer of these values is read and written through conversions.
+
+        Buffers of bfloat16 scalars have their own access path in the generator.
+        """
         if value_type is None:
             return False
+        base, _ = split_array_type_suffix(
+            str(self.generator.type_name_string(value_type))
+        )
+        if self.bfloat_lanes(base) == 1:
+            return False
         return self.physical_type(value_type) != self.generator.map_type(value_type)
+
+    def updatable(self, value_type):
+        return bool(self.shape(value_type)) or self.bfloat_lanes(value_type) is not None
 
     def homogeneous(self, value_type):
         if self.shape(value_type):
@@ -161,6 +197,10 @@ class HLSLHalfStorage:
 
     def convert(self, value_type, rendered, *, encode=False):
         g = self.generator
+        lanes = self.bfloat_lanes(value_type)
+        if lanes is not None:
+            base = "uint16_t" if encode else "uint"
+            return f"{base}{lanes if lanes > 1 else ''}({rendered})"
         if self.shape(value_type):
             intrinsic = "asuint16" if encode else "asfloat16"
             if (
@@ -288,17 +328,25 @@ class HLSLHalfStorage:
             if access is None:
                 return None
             raw, logical = access
-            if not self.lowered(logical):
+            if not self.updatable(logical) and not self.lowered(logical):
                 return None
             self.access(expression.operand)
-            if not self.shape(logical):
+            if not self.updatable(logical):
                 raise DirectXHalfStorageError(
                     "Half storage updates require scalar or vector values",
                     reason="update-shape-unsupported",
                     source_type=logical,
                 )
+            lanes = self.bfloat_lanes(logical)
+            if lanes is not None:
+                self.generator.hlsl_bfloat16_decode("", lanes)
+                self.generator.hlsl_bfloat16_encode("", lanes)
             key = (
-                self.generator.map_type(logical),
+                (
+                    self.generator.map_type(logical)
+                    if lanes is None
+                    else f"bfloat{lanes if lanes > 1 else ''}"
+                ),
                 expression.op,
                 bool(getattr(expression, "is_postfix", False)),
             )
@@ -330,12 +378,28 @@ class HLSLHalfStorage:
             return None
         g = self.generator
         raw, logical = access
-        if not self.lowered(logical):
+        lanes = self.bfloat_lanes(logical)
+        if lanes is None and not self.lowered(logical):
             return None
         if operator == "=":
             rhs = g.generate_expression_with_expected(
                 value, logical, source_location=getattr(node, "source_location", None)
             )
+        elif lanes is not None:
+            self.access(target)
+            if self.has_side_effects(target) or (
+                self.has_side_effects(value)
+                and not g.hlsl_minimum_precision_compound_target_is_stable(target)
+            ):
+                raise DirectXHalfStorageError(
+                    "Compound updates of bfloat16 storage require a stable index and value",
+                    reason="side-effecting-assignment-target",
+                    source_type=logical,
+                    source_location=getattr(node, "source_location", None),
+                )
+            rhs = g.generate_hlsl_bfloat16_compound_assignment(
+                node, target, value, operator, target_type=logical, lhs=raw
+            ).removeprefix(f"{raw} = ")
         else:
             self.access(target)
             binary_operator = {"+=": "+", "-=": "-", "*=": "*", "/=": "/"}.get(operator)
@@ -398,7 +462,10 @@ class HLSLHalfStorage:
             if isinstance(node, FunctionCallNode):
                 name = g.expression_name(node.function)
                 if (
-                    name == "buffer_load" or is_pure_callee(str(name))
+                    name == "buffer_load"
+                    or is_pure_callee(str(name))
+                    or g.hlsl_bfloat16_lanes(name) is not None
+                    or g.value_component_count(name) is not None
                 ) and not g.hlsl_function_name_is_shadowed(name):
                     continue
                 return True
@@ -435,6 +502,9 @@ class HLSLHalfStorage:
 
         def assignment(logical, lhs, rhs, encode, indent=1):
             mapped = g.map_type(logical)
+            base, suffix = split_array_type_suffix(str(g.type_name_string(logical)))
+            if self.bfloat_lanes(base) is not None:
+                mapped = f"{base}{suffix}"
             match = re.fullmatch(r"([^\[]+)\[([^\]]+)\](.*)", mapped)
             if match:
                 index = f"element{indent}"
@@ -475,6 +545,8 @@ class HLSLHalfStorage:
                     assignment(field_logical, f"result.{name}", f"value.{name}", encode)
                 lines.extend(["    return result;", "}"])
         for (logical, operator, postfix), name in self.updates.items():
+            if self.bfloat_lanes(logical) is not None:
+                continue
             old = self.convert(logical, "storage")
             lines.extend(
                 [
@@ -486,4 +558,26 @@ class HLSLHalfStorage:
                     "}",
                 ]
             )
+        return "\n".join(lines) + "\n" if lines else ""
+
+    def bfloat_updates(self):
+        """The increments of bfloat16 storage, which follow the conversion helpers they call."""
+        g = self.generator
+        lines = []
+        for (logical, operator, postfix), name in self.updates.items():
+            lanes = self.bfloat_lanes(logical)
+            if lanes is None:
+                continue
+            storage, value = self.physical_type(logical), g.map_type(logical)
+            following = g.hlsl_bfloat16_encode(
+                f"{g.hlsl_bfloat16_decode('previous', lanes)} {operator[0]} 1.0", lanes
+            )
+            lines += [
+                f"{value} {name}(inout {storage} storage) {{",
+                f"    {value} previous = {self.convert(logical, 'storage')};",
+                f"    {value} next = {following};",
+                f"    storage = {self.convert(logical, 'next', encode=True)};",
+                f"    return {'previous' if postfix else 'next'};",
+                "}",
+            ]
         return "\n".join(lines) + "\n" if lines else ""
