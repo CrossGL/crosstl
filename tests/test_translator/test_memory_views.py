@@ -155,7 +155,9 @@ def _run(tmp_path, env, assembly, buffers):
     files = [tmp_path / f"buffer{index}.bin" for index in range(len(buffers))]
     for path, data in zip(files, buffers):
         path.write_bytes(data)
-    entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
+    found = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
+    assert found, assembly
+    entry = found.group(1)
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],

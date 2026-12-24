@@ -275,6 +275,8 @@ class ViewWriter:
 
     def compared(self, operator, left, right):
         """The comparison or difference of two pointers into one view."""
+        if len(left.indices) != 2 or len(right.indices) != 2:
+            raise _PointerFormError("a comparison of pointers inside an element")
         stride = self.lowering.views.stride(
             self.lowering.views.shape(left.path[0][1].type)
         )

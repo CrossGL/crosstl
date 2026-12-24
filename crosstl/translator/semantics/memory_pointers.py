@@ -1038,8 +1038,12 @@ def _lowered(work, target, source):
             _declare_words(lowering)
             return work
         except _NeedsView as needed:
+            if needed.key in viewed:
+                return None
             viewed.add(needed.key)
         except _WordsNeeded as needed:
+            if needed.root in words:
+                return None
             words.add(needed.root)
         except _NeedsGlobal as needed:
             try:
@@ -1067,8 +1071,10 @@ def lower_memory_pointers(program, target, source="") -> None:
         any(_is_view(node) for node in program.walk())
         or any(_moved_buffers(program, f) for f in program_function_nodes(program))
         or any(_reads_a_sum(node) for node in program.walk())
-        or not views_only
-        and _mentions_pointers(program, target not in _PASSES_BUFFERS)
+        or (
+            not views_only
+            and _mentions_pointers(program, target not in _PASSES_BUFFERS)
+        )
     ):
         return
     lowered = _lowered(copy.deepcopy(program), target, source)
