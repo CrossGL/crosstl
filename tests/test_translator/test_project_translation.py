@@ -15499,7 +15499,11 @@ workgroup_size = [1, 1, 1]
     generated = (project_root / artifact["path"]).read_text(encoding="utf-8")
     assert "StructuredBuffer<int> ndim : register(t0);" in generated
     assert "RWStructuredBuffer<int> output : register(u1);" in generated
-    assert "output[cursor++] = ndim[0];" in generated
+    # DXC may read the right side before the index, so the index is stored first, as for a read through a pointer.
+    assert (
+        "(__crossgl_argument0 = cursor++, output[__crossgl_argument0] = ndim[0]);"
+        in generated
+    )
     assert "output[++cursor]" not in generated
     assert "const int ndim" not in generated
     assert "void CSMain(uint3 gid_dispatchThreadID : SV_DispatchThreadID)" in generated
@@ -16910,7 +16914,7 @@ def test_translate_project_opengl_materializes_decltype_static_member_extent(
     assert artifact["status"] == "translated"
     output = (repo / artifact["path"]).read_text(encoding="utf-8")
     assert "const int values_per_tile = 2;" in output
-    assert "float values[values_per_tile] = float[2](0.0, 0.0);" in output
+    assert "float values[2] = float[2](0.0, 0.0);" in output
     assert "decltype" not in output
     assert "_u3a_u3a" not in output
     assert_compute_glsl_validates_if_available(output, tmp_path)
@@ -19025,8 +19029,10 @@ def test_metal_project_materialization_deduces_tile_helper_from_struct_fields(
         materialized.text,
     )
     assert "D.value = A.value + B.value + C.value;" in materialized.text
-    assert "struct Tile_float_2_3 {" not in materialized.text
-    assert "thread Tile_float_2_3_BaseFragment_float_8_8& D" in materialized.text
+    # Both spellings of the tile denote one type, named by the arguments that differ from the defaults.
+    assert materialized.text.count("struct Tile_float_2_3 {") == 1
+    assert "Tile_float_2_3_BaseFragment" not in materialized.text
+    assert "thread Tile_float_2_3& D" in materialized.text
     assert not re.search(r"\btile_matmad\s*\(", materialized.text)
 
     payload = translate_project(
@@ -22682,6 +22688,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary32DivisionProfile",
             "binary16RemainderProfile",
             "binary16WideningProfile",
+            "narrowBufferLayout",
             "binary32ComparisonProfile",
             "binary32RemainderProfile",
             "binary32AdditiveProfile",
@@ -22695,6 +22702,7 @@ def test_translate_project_emits_closed_portability_report_schema(tmp_path):
             "binary32RsqrtProfile",
             "binary32PowerOperandProfile",
             "binary32PowerAccuracyProfile",
+            "binary32TrigonometricAccuracyProfile",
         }
     )
     assert set(artifact["sourceRemap"]) == (
@@ -50466,9 +50474,9 @@ def test_translate_project_metal_matmul_constant_pointer_params_lower_to_resourc
     assert "StructuredBuffer<float> B : register(t2);" in directx
     assert "RWStructuredBuffer<float> X : register(u3);" in directx
     assert "void CSMain(uint3 gid : SV_DispatchThreadID)" in directx
-    assert "params[uint(0)].cols" in directx
-    assert "params[uint(0)].rows" in directx
-    assert "params[uint(0)].inner" in directx
+    assert "params[0].cols" in directx
+    assert "params[0].rows" in directx
+    assert "params[0].inner" in directx
     assert "ConstantBuffer<MatMulParams> params" not in directx
     assert "float* A" not in directx
     assert "float* B" not in directx
@@ -50529,9 +50537,7 @@ def test_translate_project_metal_template_member_infers_pointer_struct_field(
     )
     directx = (repo / directx_artifact["path"]).read_text(encoding="utf-8")
     assert "int Identity__apply__int(inout Identity self, int value)" in directx
-    assert (
-        "forward_value_int(Identity__apply__int(op, params[uint(0)].stride))" in directx
-    )
+    assert "forward_value_int(Identity__apply__int(op, params[0].stride))" in directx
     assert "apply_Params" not in directx
 
 
@@ -53216,13 +53222,13 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
 
     payload = translate_project(
         repo,
-        targets=["directx", "opengl", "vulkan"],
+        targets=["directx", "opengl"],
         output_dir="out",
         format_output=False,
     ).to_json()
 
     assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 3
+    assert payload["summary"]["failedCount"] == 2
     assert all(artifact["status"] == "failed" for artifact in payload["artifacts"])
     diagnostics = [
         diagnostic
@@ -53232,7 +53238,6 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
     assert {diagnostic["target"] for diagnostic in diagnostics} == {
         "directx",
         "opengl",
-        "vulkan",
     }
     for diagnostic in diagnostics:
         assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
@@ -53291,8 +53296,9 @@ def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_pa
 
 
 # WebGL refuses this compute kernel for its stage before the pointer is reached
-# (tests/test_translator/test_webgl_stage_precheck.py).
-@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "rust", "slang", "wgsl"])
+# (tests/test_translator/test_webgl_stage_precheck.py). SPIR-V, Slang and WGSL read
+# the buffer's words (tests/test_translator/test_memory_views.py).
+@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "rust"])
 def test_translate_project_rejects_pointer_reinterpretation_without_target_lowering(
     tmp_path, target
 ):
@@ -60545,7 +60551,11 @@ def test_metal_project_default_overload_does_not_duplicate_inferred_definition(
         for record in artifact["templateMaterialization"]["specializations"]
         if record["name"] == "elem_to_loc"
     ]
-    assert len(elem_specializations) == 2
+    # Both calls pass an int64_t, so the uint3 overload has no caller.
+    assert [record["parameters"] for record in elem_specializations] == [
+        {"IdxT": "int64_t"}
+    ]
+    assert "uint3 elem" not in generated
     assert_metal_validates_if_available(
         generated,
         tmp_path,

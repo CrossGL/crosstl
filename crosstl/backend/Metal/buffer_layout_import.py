@@ -283,6 +283,27 @@ class MetalBufferLayoutImport:
         )
         return None
 
+    def metal_device_reference_layout(self, parameter, context):
+        """The layout of a ``device T&`` stage-entry parameter, the one ``T`` of a buffer, or ``None``.
+
+        It is the layout of the buffer ``device T*`` (:meth:`metal_buffer_element_layout`). A scalar or a vector is at
+        byte 0 in every layout and needs no mark.
+        """
+        if "device" not in self.effective_declaration_qualifiers(parameter):
+            return None
+        raw = str(self.resolve_type_alias(getattr(parameter, "vtype", None)) or "")
+        raw = raw.strip()
+        if raw.count("&") != 1 or not raw.endswith("&") or "*" in raw:
+            return None
+        element = str(self.resolve_type_alias(raw[:-1].strip()))
+        try:
+            form = self.metal_layout_type(element, ()).form
+        except (_Unknown, _UnfoldedAlignment):
+            form = None
+        if form in ("scalar", "vector"):
+            return None
+        return self.metal_buffer_element_layout(element, context)
+
     def metal_packed_member(self, member):
         """Whether a struct member is stored as an MSL packed vector (``packed_float3``) or a one-dimensional array
         of them, the members CrossGL marks ``@ packed``; a deeper array of packed vectors is a plain array there,
@@ -383,7 +404,6 @@ class MetalBufferLayoutImport:
             struct is None
             or name in resolving
             or name in self.ambiguous_struct_names
-            or getattr(struct, "aggregate_kind", None) == "union"
             or any(
                 getattr(struct, attribute, None)
                 for attribute in (
@@ -397,6 +417,8 @@ class MetalBufferLayoutImport:
             )
         ):
             raise _Unknown(text)
+        if getattr(struct, "aggregate_kind", None) == "union":
+            return self.metal_layout_union(name)
         alignment = self.metal_alignment_specifier_value(
             getattr(struct, "alignas", None)
         )
@@ -420,7 +442,10 @@ class MetalBufferLayoutImport:
                 or any(mark in member_type + suffix for mark in "*&")
             ):
                 raise _Unknown(member_type)
-            node = self.metal_layout_type(member_type, (*resolving, name))
+            node = self.metal_layout_type(
+                str(self.metal_nested_member_type(name, member_type)),
+                (*resolving, name),
+            )
             for extent in reversed(getattr(member, "array_sizes", None) or []):
                 node = _Type(
                     "array", element=node, count=self.metal_layout_extent(extent)
@@ -429,3 +454,16 @@ class MetalBufferLayoutImport:
         if not members:
             raise _Unknown(text)
         return _Type("struct", members=tuple(members), alignment=alignment)
+
+    def metal_layout_union(self, name):
+        """A union as the 32-bit words the other targets store it in: one word, or a vector of two or four.
+
+        MSL sizes and aligns such a vector to its bytes, as it does a union whose size is its alignment. No other
+        union has a word form (:mod:`crosstl.translator.codegen.union_layout`).
+        """
+        layout = self.metal_concrete_type_layout(name)
+        if layout is None or layout[0] not in (4, 8, 16) or layout[0] != layout[1]:
+            raise _Unknown(name)
+        if layout[0] == 4:
+            return _Type("scalar", scalar="uint", size=4)
+        return _Type("vector", scalar="uint", size=4, lanes=layout[0] // 4)

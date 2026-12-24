@@ -211,23 +211,29 @@ def check_hlsl(path, scratch, stages):
 VULKAN_ONLY_STAGES = RAY_TRACING | {"mesh", "task"}
 
 
-def glsl_environment(stages):
-    """glslang options for the API a GLSL artifact's stages exist in.
+# A buffer reference block, whose pointers GLSL output writes as addresses of device memory.
+BUFFER_REFERENCE = re.compile(r"\blayout\s*\(\s*buffer_reference\b")
+
+
+def glsl_environment(stages, text=""):
+    """glslang options for the API a GLSL artifact's stages, and the features of its ``text``, exist in.
 
     Ray tracing stages exist only in Vulkan: GL_EXT_ray_tracing is defined for SPIR-V generation, and glslang
     rejects the extension under OpenGL rules. So do the mesh and task stages the GLSL generator writes with
     GL_EXT_mesh_shader, which glslang accepts only when it generates SPIR-V 1.4 or later ("not supported for current
     targeted SPIR-V version" under OpenGL rules); OpenGL has only GL_NV_mesh_shader. They are checked with Vulkan
     1.2 rules, the first Vulkan whose SPIR-V (1.5) includes the 1.4 that SPV_KHR_ray_tracing and SPV_EXT_mesh_shader
-    require. Every other stage is checked with the OpenGL or OpenGL ES rules the artifact's ``#version`` selects.
+    require. GL_EXT_buffer_reference is defined for Vulkan alone too, so an artifact that declares a buffer reference
+    is checked with the same rules. Every other artifact is checked with the OpenGL or OpenGL ES rules its
+    ``#version`` selects.
     """
-    if stages and set(stages) <= VULKAN_ONLY_STAGES:
+    if BUFFER_REFERENCE.search(text) or (stages and set(stages) <= VULKAN_ONLY_STAGES):
         return ["--target-env", "vulkan1.2"]
     return []
 
 
-def _glsl_command(path, stage, scratch):
-    environment = glsl_environment([stage])
+def _glsl_command(path, stage, scratch, text):
+    environment = glsl_environment([stage], text)
     # Vulkan rules make glslang write SPIR-V, by default to ``<stage>.spv`` in the working directory.
     output = ["-o", str(Path(scratch) / f"{stage}.spv")] if environment else []
     return [
@@ -293,7 +299,7 @@ def check_glsl(path, stages):
     with tempfile.TemporaryDirectory(prefix="crosstl-glslang-") as scratch:
         source = glsl_specialized_source(path, text, scratch)
         for stage in selected:
-            result = run(_glsl_command(source, stage, scratch), timeout=TIMEOUT)
+            result = run(_glsl_command(source, stage, scratch, text), timeout=TIMEOUT)
             results.append(result)
             if result.status != "accepted":
                 break

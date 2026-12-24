@@ -2,11 +2,14 @@
 
 WGSL takes a shift amount of type ``u32`` (or an abstract-integer literal); the
 generator converts every signed spelling of the amount, and naga rejects the
-output when one slips through (WGSL, "Bit Expressions").
+output when one slips through (WGSL, "Bit Expressions"). The shift itself has the
+type of its left operand, so its value is converted where another type is expected.
 """
 
 import shutil
 import subprocess
+
+import pytest
 
 from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
 from crosstl.translator.lexer import Lexer
@@ -83,3 +86,26 @@ def test_bitwise_scalar_operand_of_vector_is_replicated(tmp_path):
     generated = generate(tmp_path, "int4 v = int4(1, 2, 3, 4); int4 r = v & (n | 3);")
 
     assert "vec4<i32>((n | 3))" in generated
+
+
+@pytest.mark.parametrize(
+    "statement, expected",
+    [
+        ("uout[0] = n >> 1;", "uout[0] = u32((n >> 1));"),
+        ("uout[0] = n << m;", "uout[0] = u32((n << m));"),
+        ("n = m >> n;", "n = i32((m >> u32(n)));"),
+        ("n += m >> 2;", "n += i32((m >> 2));"),
+        ("float f = n >> m;", "var f: f32 = f32((n >> m));"),
+        ("bool b = (n >> 1) < m;", "(u32((n >> 1)) < m)"),
+        ("uout[0] = (n >> 1) + m;", "uout[0] = (u32((n >> 1)) + m);"),
+        ("uout[0] = m | (1 << n);", "uout[0] = (m | u32((1 << u32(n))));"),
+        (
+            "uint2 v = int2(n, 2) >> uint2(m, 1u);",
+            "vec2<u32>((vec2<i32>(n, 2) >> vec2<u32>(m, 1u)))",
+        ),
+        ("uout[0] = m >> 1;", "uout[0] = (m >> 1);"),
+        ("n = n << 3;", "n = (n << 3);"),
+    ],
+)
+def test_shift_has_the_type_of_its_left_operand(tmp_path, statement, expected):
+    assert expected in generate(tmp_path, statement)

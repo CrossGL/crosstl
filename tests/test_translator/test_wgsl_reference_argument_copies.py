@@ -230,7 +230,7 @@ def test_do_while_condition_copies_run_in_the_continuing_block():
             "cannot pass an expression to inout parameter a",
         ),
         (
-            "int arr[2];\nint r = step2(arr[0], arr[1]);",
+            "int arr[2];\nint q = 1;\nint r = step2(arr[0], arr[q]);",
             "cannot pass 'arr' to both idx and slot of step2",
         ),
     ],
@@ -273,12 +273,115 @@ outBuf.values[0] = c.count + r0 + r1 + r2 + r3 + r4 + n + v.x + q;
 """
 
 
+ENTRY_BUFFERS = """
+shader Probe {
+    struct Cell { float a; float b; };
+    void bump(inout int x) { x = x + 1; }
+    void grow(inout float x, int k) { x = x * 2.0 + float(k); }
+    void split(float v, out float whole, out float part) { whole = floor(v); part = v - floor(v); }
+    compute probe {
+        void main(uvec3 id @ gl_GlobalInvocationID, StructuredBuffer<int> given @ binding(0),
+                  RWStructuredBuffer<float> outp @ binding(1), RWStructuredBuffer<Cell> cells @ binding(2))
+                  @numthreads(1, 1, 1) {
+            uint i = id.x;
+            %s
+        }
+    }
+}
+"""
+
+
+def entry_buffers(statement):
+    source = ENTRY_BUFFERS % statement
+    return WGSLCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())
+
+
+def test_elements_of_an_entry_points_buffer_parameters_are_copied(tmp_path):
+    output = entry_buffers(
+        "grow(outp[i], given[i]); split(outp[i], cells[i].a, cells[i].b);"
+    )
+    assert main_lines(output)[1:] == [
+        "var _crosstl_ref_0: f32 = outp[i];",
+        "grow(&_crosstl_ref_0, given[i]);",
+        "outp[i] = _crosstl_ref_0;",
+        "var _crosstl_ref_1: f32;",
+        "var _crosstl_ref_2: f32;",
+        "split(outp[i], &_crosstl_ref_1, &_crosstl_ref_2);",
+        "cells[i].a = _crosstl_ref_1;",
+        "cells[i].b = _crosstl_ref_2;",
+    ]
+    validate_with_naga(tmp_path, output)
+
+
+def test_an_element_of_a_read_only_buffer_is_not_written():
+    with pytest.raises(ValueError, match="read-only .*given"):
+        entry_buffers("bump(given[i]);")
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("v.x", "v.y"),
+        ("v.xy", "v.zw"),
+        ("grid[0].x", "grid[1].x"),
+        ("grid[q].x", "grid[r].y"),
+        ("two.a.x", "two.b.x"),
+    ],
+)
+def test_separate_parts_of_one_variable_are_copied(tmp_path, first, second):
+    kind = "vec2" if first == "v.xy" else "float"
+    output = apart(kind, first, second)
+    assert "swap(&_crosstl_ref_0, &_crosstl_ref_1);" in output
+    validate_with_naga(tmp_path, output)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("v.x", "v.r"),
+        ("grid[q].x", "grid[r].x"),
+        ("grid[1].x", "grid[r].x"),
+        ("two.a.x", "two.a.x"),
+    ],
+)
+def test_parts_that_may_overlap_are_refused(first, second):
+    with pytest.raises(ValueError, match="forbids aliased pointer arguments"):
+        apart("float", first, second)
+
+
+def apart(kind, first, second):
+    source = f"""
+        shader Probe {{
+            struct Two {{ vec4 a; vec4 b; }};
+            void swap(inout {kind} a, inout {kind} b) {{ {kind} t = a; a = b; b = t; }}
+            compute {{
+                layout(std430, binding = 0) buffer Out {{ vec4 values[]; }} outBuf;
+                layout(local_size_x = 1) in;
+                void main() {{
+                    vec4 v = outBuf.values[0];
+                    vec4 grid[3];
+                    Two two;
+                    int q = 1;
+                    int r = 2;
+                    swap({first}, {second});
+                    outBuf.values[1] = v + grid[q] + two.a + two.b;
+                }}
+            }}
+        }}
+        """
+    return WGSLCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())
+
+
 def test_copied_argument_forms_validate_with_naga(tmp_path):
+    validate_with_naga(tmp_path, compute(FORMS))
+
+
+def validate_with_naga(tmp_path, output):
     naga = shutil.which("naga")
     if naga is None:
         pytest.skip("naga is not installed")
     path = tmp_path / "forms.wgsl"
-    path.write_text(compute(FORMS), encoding="utf-8")
+    path.write_text(output, encoding="utf-8")
     result = subprocess.run(
         [naga, str(path)], capture_output=True, text=True, timeout=60
     )

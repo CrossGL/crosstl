@@ -6,7 +6,9 @@ the generators would copy it into the target verbatim, where it is at best a com
 type of the same spelling. :func:`refuse_undeclared_types` raises :class:`UndeclaredTypeError` for the first such
 name, so the translation fails with a typed diagnostic instead.
 
-The element type of a vector (``foo`` in ``vec2<foo>``) is checked the same way.
+The element type of a vector (``foo`` in ``vec2<foo>``, and in the constructor and cast of one) is checked the same
+way. A declared one that is no scalar, such as a structure or another vector, is refused with
+:class:`VectorElementTypeError`; :mod:`.type_aliases` checks an element type that is a type alias.
 
 Only plain names in code a stage entry can reach are checked (every function of a program without entries), and
 trait bounds of generic parameters are not types. Neither is ``SAMPLER_FEEDBACK_MIN_MIP`` or
@@ -30,11 +32,12 @@ from contextvars import ContextVar
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
-from .builtin_type_names import BUILTIN_TYPE_NAMES
+from .builtin_type_names import BUILTIN_TYPE_NAMES, SCALAR_TYPE_NAMES
 from .feedback_textures import FEEDBACK_TEXTURE_TYPES, is_sampler_feedback_kind
 
 __all__ = [
     "UndeclaredTypeError",
+    "VectorElementTypeError",
     "dead_function_ids",
     "declared_type_names",
     "entry_dropped_function_ids",
@@ -52,6 +55,8 @@ _DEAD_FUNCTIONS: ContextVar[dict | None] = ContextVar(
 _BOOLEAN_LITERALS = frozenset({"true", "false"})
 # The sizes of an array type argument, ``[2]`` in ``pick<foo[2]>``.
 _ARRAY_SUFFIXES = re.compile(r"(?:\s*\[[^\[\]]*\])+\Z")
+# The callee of a vector constructor or cast that keeps its element type, ``vec2<foo>``.
+_VECTOR_CALLEE = re.compile(r"vec[234]<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>")
 # Built-in types whose template arguments are values rather than types.
 VALUE_TEMPLATE_TYPES = frozenset({"RayQuery"})
 # Targets whose generators emit a generic structure only through the instantiations the program names.
@@ -82,6 +87,19 @@ class UndeclaredTypeError(TranslationDiagnostic):
             "enumeration, type alias or generic parameter of the program",
             target=target,
             code=f"{CODE_PREFIX}undeclared-type",
+        )
+
+
+class VectorElementTypeError(TranslationDiagnostic):
+    """A vector whose element type is declared but is no scalar type."""
+
+    def __init__(self, target, name, *, source_location=None):
+        self.source_location = source_location
+        self.type_name = name
+        super().__init__(
+            f"a vector cannot hold '{name}' values: its element type must be a scalar type",
+            target=target,
+            code=f"{CODE_PREFIX}vector-element-type",
         )
 
 
@@ -330,10 +348,15 @@ def entry_dropped_function_ids(program, entry_point=None) -> set:
     such entries without moving them into stages, and drops the host code of a CUDA file that none of them calls.
     The module-scope resources the CUDA, HIP and OpenCL C kernel lowering hoists out of another entry's parameters
     (annotated ``entry_argument`` with that entry's name: buffers, and the blocks of its scalar parameters) are
-    dropped with it, so their ids are included as well.
+    dropped with it, so their ids are included as well. ``entry_point`` may also be a sequence of names, for a
+    program each of whose artifacts writes one of those entries (:func:`crosstl.translate_entries`): then only what
+    every artifact drops is skipped.
     """
     if entry_point is None:
         return set()
+    if isinstance(entry_point, (list, tuple)):
+        dropped = [entry_dropped_function_ids(program, name) for name in entry_point]
+        return set.intersection(*dropped) if dropped else set()
     selected = entry_point.strip() if isinstance(entry_point, str) else entry_point
     dropped = _dead_functions(program, function_entries=True, selected=selected)
     entry_names = {
@@ -482,6 +505,8 @@ def _call_type_argument_names(call, generic_functions):
     names.append(arguments[start:].strip())
     # An array type argument, such as ``foo[2]``, uses its element type.
     names = [_ARRAY_SUFFIXES.sub("", name) for name in names]
+    # A vector type argument, such as ``vec2<foo>``, uses its element type.
+    names = [_VECTOR_CALLEE.sub(r"\1", name) for name in names]
     # ``true`` and ``false`` are the values of a ``bool`` generic parameter, as in ``pick<float, true>(a, b)``.
     return [
         name
@@ -490,12 +515,48 @@ def _call_type_argument_names(call, generic_functions):
     ]
 
 
+def _vector_element_name(node):
+    """The plain element type name of a vector type, or of the constructor or cast of one; ``None`` otherwise."""
+    if isinstance(node, A.VectorType):
+        # ``vec2<foo>``: the parser keeps an element type it does not know as a primitive of that name.
+        element = node.element_type
+        name = element.name if isinstance(element, A.PrimitiveType) else None
+        return name if isinstance(name, str) and _PLAIN_NAME.fullmatch(name) else None
+    if isinstance(node, A.FunctionCallNode):
+        callee = node.function
+        name = callee.name if isinstance(callee, A.IdentifierNode) else callee
+        match = _VECTOR_CALLEE.fullmatch(name) if isinstance(name, str) else None
+        return match.group(1) if match else None
+    return None
+
+
+def _non_scalar_type_names(program):
+    """The type names that a vector cannot hold: other built-in types, and the program's structures and enumerations."""
+    names = set(BUILTIN_TYPE_NAMES - SCALAR_TYPE_NAMES - {"Self"})
+    others = set()
+    for node in _nodes(program):
+        name = getattr(node, "name", None)
+        if isinstance(node, (A.StructNode, A.EnumNode)):
+            names.add(name)
+        elif isinstance(node, A.GenericParameterNode) or (
+            isinstance(node, A.VariableNode) and getattr(node, "is_type_alias", False)
+        ):
+            others.add(name)
+    return names - others
+
+
 def undeclared_type_uses(program, target=None, entry_point=None):
-    """``(name, node)`` for each plain type name in ``program`` that is neither declared nor built in.
+    """The first list of :func:`_refused_type_uses`."""
+    return _refused_type_uses(program, target, entry_point)[0]
+
+
+def _refused_type_uses(program, target, entry_point):
+    """The undeclared type names of ``program``, and the declared or built-in vector element types that are no scalars.
+
+    The first list holds ``(name, node)`` for each plain type name in ``program`` that is neither declared nor built in.
 
     Every function body is read: no generator drops a plain function or an explicit specialization no stage entry
-    reaches, so an
-    undeclared type in such a function reaches the generated output and is refused here the same way. The
+    reaches, so an undeclared type in such a function reaches the generated output and is refused here the same way. The
     generic functions no code calls are read too, for every target — the Rust generator writes even those, and
     for the others the type pass prefers the single read-everything shape the plain functions impose. For a
     ``target`` in :data:`INSTANTIATING_TARGETS`, the generic structures nothing names are not read either,
@@ -504,12 +565,20 @@ def undeclared_type_uses(program, target=None, entry_point=None):
     """
     declared, bounds, values, declared_values = _type_use_context(program)
     uses = []
+    elements = []
     skip = bounds | values | entry_dropped_function_ids(program, entry_point)
     if str(target or "").lower() in INSTANTIATING_TARGETS:
         skip |= _uninstantiated_templates(program, skip)
     generic_functions = _generic_function_names(program)
     value_names = declared_values if generic_functions else frozenset()
     for node in _nodes(program, skip):
+        element = _vector_element_name(node)
+        if element is not None:
+            if element not in declared and element not in BUILTIN_TYPE_NAMES:
+                uses.append((element, node))
+            elif element not in SCALAR_TYPE_NAMES:
+                elements.append((element, node))
+            continue
         if isinstance(node, A.FunctionCallNode):
             uses.extend(
                 (name, node)
@@ -519,19 +588,6 @@ def undeclared_type_uses(program, target=None, entry_point=None):
                 and name not in value_names
             )
             continue
-        if isinstance(node, A.VectorType) and isinstance(
-            node.element_type, A.PrimitiveType
-        ):
-            # ``vec2<foo>``: the parser keeps an element type it does not know as a primitive of that name.
-            name = node.element_type.name
-            if (
-                isinstance(name, str)
-                and _PLAIN_NAME.fullmatch(name)
-                and name not in declared
-                and name not in BUILTIN_TYPE_NAMES
-            ):
-                uses.append((name, node))
-            continue
         if not isinstance(node, A.NamedType) or node.generic_args:
             continue
         name = node.name
@@ -540,12 +596,20 @@ def undeclared_type_uses(program, target=None, entry_point=None):
         if name in declared or name in BUILTIN_TYPE_NAMES:
             continue
         uses.append((name, node))
-    return uses
+    if elements:
+        refused = _non_scalar_type_names(program)
+        elements = [(name, node) for name, node in elements if name in refused]
+    return uses, elements
 
 
 def refuse_undeclared_types(program, target, entry_point=None):
-    """Raise :class:`UndeclaredTypeError` for the first undeclared plain type name in ``program``."""
-    for name, node in undeclared_type_uses(program, target, entry_point):
-        raise UndeclaredTypeError(
-            target, name, source_location=getattr(node, "source_location", None)
-        )
+    """Raise for the first type name in ``program`` that is not declared, or that a vector holds and is no scalar."""
+    undeclared, elements = _refused_type_uses(program, target, entry_point)
+    for error, uses in (
+        (UndeclaredTypeError, undeclared),
+        (VectorElementTypeError, elements),
+    ):
+        for name, node in uses:
+            raise error(
+                target, name, source_location=getattr(node, "source_location", None)
+            )

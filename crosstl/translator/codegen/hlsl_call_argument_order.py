@@ -683,6 +683,8 @@ class _Sequencer:
 
     def value(self, argument):
         source_type = self.source_type(argument)
+        if source_type is None and isinstance(argument, FunctionCallNode):
+            source_type = _builtin_result_type(_callee_name(argument))
         name = self.temporary(source_type) if source_type is not None else None
         if name is None:
             return None
@@ -766,6 +768,9 @@ def hlsl_ordered_call_expression(codegen, expr):
     if name is None or _CONSTRUCTOR.match(name):
         return None
     parameters = _callee_parameters(codegen, expr, name, arguments)
+    if name == "matrixCompMult" and parameters is None:
+        # HLSL's operator *, whose operands DXC evaluates from left to right.
+        return None
     columns = _column_references(codegen, name, arguments, parameters)
     if isinstance(columns, str):
         return _Sequencer(codegen, expr).refuse(columns)

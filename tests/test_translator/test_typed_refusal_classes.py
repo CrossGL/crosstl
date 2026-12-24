@@ -18,7 +18,11 @@ from crosstl.translator import refusals
 from crosstl.translator.codegen.directx_codegen import HLSLCodeGen
 from crosstl.translator.codegen.lowering_refusals import LoweringRefusals
 from crosstl.translator.codegen.metal_refusals import MetalLoweringRefused
-from crosstl.translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from crosstl.translator.diagnostics import (
+    CODE_PREFIX,
+    SourceSpan,
+    TranslationDiagnostic,
+)
 
 SITE_REFUSALS = {
     "TranslationRefusal": "refused",
@@ -112,6 +116,30 @@ def test_syntax_errors_stay_syntax_errors_and_not_value_errors(name):
     assert type(restored) is cls and str(restored) == str(error)
 
 
+@pytest.mark.parametrize("name", sorted(SYNTAX_ERRORS))
+def test_syntax_error_with_span_renders_location_and_excerpt(name):
+    cls = getattr(refusals, name)
+    error = cls(
+        "Parse error: Expected SEMICOLON, got RBRACE",
+        span=SourceSpan("bad.cl", 2, 14),
+        source_line="  x[0] = 1.0f",
+    )
+    lines = str(error).splitlines()
+    assert lines[0] == "bad.cl:2:14: Parse error: Expected SEMICOLON, got RBRACE"
+    assert lines[1] == "2 |   x[0] = 1.0f"
+    assert lines[2] == "  | " + " " * 13 + "^"
+    assert (error.lineno, error.offset) == (2, 14)
+    assert error.to_json()["span"] == {"file": "bad.cl", "line": 2, "column": 14}
+    restored = pickle.loads(pickle.dumps(error))
+    assert type(restored) is cls and str(restored) == str(error)
+
+
+def test_syntax_error_without_span_keeps_the_plain_message():
+    error = refusals.HipSyntaxError("Expected ';', got '}'")
+    assert str(error) == "Expected ';', got '}'"
+    assert error.to_json()["span"] is None
+
+
 @pytest.mark.parametrize("name", sorted(OTHER_ERRORS))
 def test_api_errors_keep_their_builtin_base(name):
     code, base = OTHER_ERRORS[name]
@@ -200,7 +228,12 @@ TRANSLATIONS = [
     ("geometry.cgl", GEOMETRY, "hip", "hip-stage-unsupported"),
     ("geometry.cgl", GEOMETRY, "mojo", "mojo-refused"),
     ("geometry.cgl", GEOMETRY, "rust", "rust-lowering-unsupported"),
-    ("control.cgl", TESSELLATION_CONTROL, "slang", "slang-refused"),
+    (
+        "control.cgl",
+        TESSELLATION_CONTROL,
+        "slang",
+        "slang-glsl-tessellation-unsupported",
+    ),
     ("mesh.cgl", MESH, "opengl", "opengl-refused"),
     ("duplicate.cgl", DUPLICATE_UNIFORM, "directx", "target-refused"),
     ("spec.cgl", DUPLICATE_SPEC_ID, "vulkan", "vulkan-refused"),

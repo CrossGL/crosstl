@@ -7,6 +7,7 @@ from ...translator.semantics.warp import ORDERED_WORKGROUP_BARRIER
 from ..common_ast import InitializerListNode
 from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
+from ..CUDA.array_parameters import adjust_array_parameters
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
@@ -726,8 +727,9 @@ class HipToCrossGLConverter(
         self.prepare_record_definitions(ast_node)
         self.refuse_incomplete_record_values(ast_node)
         self.prepare_global_resource_bindings(ast_node)
+        adjust_array_parameters(ast_node)
         self.reference_parameters = ReferenceParameters(ast_node)
-        self.emitted_buffer_layouts = EmittedBufferLayouts("HIP")
+        self.emitted_buffer_layouts = self.new_buffer_layouts()
         self.begin_union_layout_contracts()
         self.block_votes = BlockVoteLibrary(self.source_identifier_names)
         self.directed_rounding = DirectedRoundingLibrary(self.source_identifier_names)
@@ -741,6 +743,10 @@ class HipToCrossGLConverter(
             self.output, self.directed_rounding, "// HIP to CrossGL conversion"
         )
         return "\n".join(self.output)
+
+    def new_buffer_layouts(self):
+        """The record of the emitted kernel buffers, which are marked with the layout of the source language."""
+        return EmittedBufferLayouts("HIP")
 
     def refuse_incomplete_record_values(self, ast_node):
         """Refuse a by-value use of a record that is declared without a body but not yet completed.

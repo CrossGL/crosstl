@@ -15,6 +15,7 @@ from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
 from .glam_api import RustGlamApiMixin
+from .glam_library import RustGlamLibraryMixin
 from .image_texels import RustImageTexelMixin
 from .import_tables import (
     BLOCK_EXPRESSION_NODE_TYPES,
@@ -36,6 +37,8 @@ from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
+from .spirv_arch_calls import RustSpirvArchCallMixin
+from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
 from .type_mapping import RustTypeMappingMixin
 from .value_types import RustValueTypeMixin
@@ -49,16 +52,19 @@ class RustToCrossGLConverter(
     RustOperatorSpellingMixin,
     RustEnumMixin,
     RustExecutionModeMixin,
+    RustStageInterfaceMixin,
     RustDeclarationMixin,
     RustExpressionResultMixin,
     RustTryOperatorMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
+    RustGlamLibraryMixin,
     RustReferenceLocalMixin,
     RustCallMixin,
     RustControlFlowMixin,
     RustMatchMixin,
     RustLoopControlMixin,
+    RustSpirvArchCallMixin,
     RustExpressionMixin,
     RustClosureMixin,
     RustTypeMappingMixin,
@@ -349,6 +355,7 @@ class RustToCrossGLConverter(
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
         self.local_callable_scopes = []
+        self.reset_glam_library()
 
     def get_indent(self):
         return "    " * self.indentation
@@ -433,6 +440,7 @@ class RustToCrossGLConverter(
         self.local_callable_scopes = []
         self.entry_program_constants = {}
         self.reset_entry_resource_declarations()
+        self.reset_glam_library()
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -451,8 +459,14 @@ class RustToCrossGLConverter(
             if alias_code:
                 code += alias_code
 
+        self.register_spirv_memory_constants(ast)
         for global_var in ast.global_variables:
             if isinstance(global_var, ConstNode):
+                memory_constant = self.format_spirv_memory_constant(global_var)
+                if memory_constant is not None:
+                    self.add_value_type(global_var.name, "u32")
+                    code += f"    {memory_constant}\n"
+                    continue
                 self.add_value_type(global_var.name, global_var.vtype)
                 declarator = self.format_global_declarator(
                     global_var.vtype, global_var.name
@@ -492,6 +506,7 @@ class RustToCrossGLConverter(
                 code += f"    // Associated constants for {impl_block.struct_name}\n"
                 code += consts_code
 
+        functions_start = len(code)
         for func in ast.functions:
             shader_type = self.get_shader_type_from_attributes(func.attributes)
             if shader_type:
@@ -515,7 +530,8 @@ class RustToCrossGLConverter(
 
         code += self.generate_option_unwrap_or_helpers(indent=1)
         code += "}\n"
-        return code
+        library = self.generate_glam_library(indent=1)
+        return code[:functions_start] + library + code[functions_start:]
 
     def collect_user_function_names(self, ast):
         names = {getattr(func, "name", None) for func in getattr(ast, "functions", [])}
@@ -644,6 +660,7 @@ class RustToCrossGLConverter(
         aliases = {}
         declarations = []
         param_types = []
+        interface = self.stage_interface(params, shader_type)
 
         for param in params:
             forbidden = (original_names - {param.name}) | used_names | extra_forbidden
@@ -661,7 +678,9 @@ class RustToCrossGLConverter(
                 struct_name,
                 attributes=getattr(param, "attributes", []),
             )
-            if self.is_graphics_mutable_output_parameter(
+            if id(param) in interface:
+                qualifier, semantic = interface[id(param)]
+            elif self.is_graphics_mutable_output_parameter(
                 param, shader_type, qualifier, semantic
             ):
                 qualifier = "out"

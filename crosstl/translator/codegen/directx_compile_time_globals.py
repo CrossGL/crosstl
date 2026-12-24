@@ -62,6 +62,7 @@ from .enum_utils import (
 )
 from .glsl_block_layout import (
     BLOCK_LAYOUTS,
+    METAL_LAYOUT,
     crossgl_struct_layout_type,
     declared_buffer_layout,
     hlsl_packoffsets_for_block,
@@ -75,6 +76,7 @@ from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
     hlsl_cbuffer_register_plan,
     hlsl_members_hold_struct_placements,
+    with_byte_booleans,
 )
 from .hlsl_host_workgroup_size import hlsl_host_numthreads
 from .hlsl_push_constants import (
@@ -90,6 +92,7 @@ from .stage_utils import (
     collect_stage_local_variables,
     compute_local_size,
 )
+from .union_layout import union_block_members
 
 
 class DirectXCompileTimeGlobalMixin:
@@ -997,6 +1000,9 @@ class DirectXCompileTimeGlobalMixin:
             struct = structs.get(name)
             if struct is None:
                 return None
+            words = union_block_members(struct)
+            if words is not None:
+                return [(*word, False, None, None) for word in words]
             return [
                 self.hlsl_block_member(member)
                 for member in getattr(struct, "members", []) or []
@@ -1018,6 +1024,10 @@ class DirectXCompileTimeGlobalMixin:
             )
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, layout, exc) from exc
+        if layout == METAL_LAYOUT:
+            with_bytes = with_byte_booleans(layout_type)
+            if with_bytes is not None:
+                return HlslRegisterBlockPlan(layout, with_bytes)
         try:
             offsets = hlsl_packoffsets_for_block(layout_type, layout)
         except HlslLayoutError:
@@ -1060,6 +1070,9 @@ class DirectXCompileTimeGlobalMixin:
             struct = structs.get(name)
             if struct is None:
                 return None
+            words = union_block_members(struct)
+            if words is not None:
+                return [(*word, False, None, None) for word in words]
             return [
                 self.hlsl_block_member(member)
                 for member in getattr(struct, "members", []) or []

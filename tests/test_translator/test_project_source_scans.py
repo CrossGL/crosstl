@@ -6,6 +6,10 @@ import pytest
 
 from crosstl.backend.Metal.preprocessor import MetalPreprocessor
 from crosstl.project import pipeline
+from crosstl.project.metal_declaration_scopes import (
+    scoped_statement_spans,
+    statement_spans,
+)
 from crosstl.project.metal_source_scans import (
     next_identifier_scan_stop,
     next_statement_scan_stop,
@@ -76,10 +80,10 @@ def test_scoped_statement_spans_from_a_kept_scan_match_a_scan_to_each_position()
     scopes = preprocessor._find_lexical_brace_scopes(SOURCE)
     scans = {}
     for position in range(body_start, body_end + 1):
-        direct = pipeline._metal_scoped_statement_spans(
+        direct = scoped_statement_spans(
             preprocessor, SOURCE, body_start, body_end, position, scopes
         )
-        kept = pipeline._metal_scoped_statement_spans(
+        kept = scoped_statement_spans(
             preprocessor, SOURCE, body_start, body_end, position, scopes, scans
         )
         assert kept == direct, position
@@ -91,7 +95,7 @@ def test_statement_spans_split_at_top_level_semicolons_only():
     body_end = SOURCE.rindex("}")
     statements = [
         SOURCE[start:end]
-        for start, end in pipeline._metal_statement_spans(SOURCE, body_start, body_end)
+        for start, end in statement_spans(SOURCE, body_start, body_end)
     ]
     assert statements[0] == "constexpr int n = 4;"
     assert statements[2] == 'const char* label = "a ; string { with } helper(z)";'

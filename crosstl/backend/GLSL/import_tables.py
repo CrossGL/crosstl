@@ -39,6 +39,10 @@ GLSL_FUNCTION_MAP = {
     "executeCallableEXT": "CallShader",
     "terminateRayEXT": "AcceptHitAndEndSearch",
     "ignoreIntersectionEXT": "IgnoreHit",
+    # GL_EXT_shader_invocation_reorder's reorderThreadEXT(hint, bits) is HLSL Shader Model 6.9's
+    # dx::MaybeReorderThread(hint, bits), which CrossGL spells the HLSL way. The hit-object overloads map too
+    # and stay refused wherever the hit object cannot be carried.
+    "reorderThreadEXT": "dx::MaybeReorderThread",
     "SetMeshOutputsEXT": "SetMeshOutputCounts",
     "EmitMeshTasksEXT": "DispatchMesh",
     # CrossGL spells the interpolation functions as GLSL does; every other importer and generator uses

@@ -31,7 +31,7 @@ def test_score_leaves_untested_out_of_the_denominator():
     assert Score().percent is None
 
 
-def test_report_groups_results_and_marks_directions_not_offered():
+def test_report_groups_results_and_marks_directions_not_measured():
     results = [
         Result(ABS, "output", "supported", validator="glslangValidator"),
         Result(
@@ -52,7 +52,7 @@ def test_report_groups_results_and_marks_directions_not_offered():
     assert backends["opencl", "output"]["offered"] is False
     assert ("glsl", "input") not in backends
     assert backends["glsl", "output"]["validator"] == "glslangValidator"
-    assert "not offered" in report.summary(data)
+    assert "not measured" in report.summary(data)
 
 
 def test_coverage_json_stores_features_as_rows_and_each_diagnostic_once(tmp_path):

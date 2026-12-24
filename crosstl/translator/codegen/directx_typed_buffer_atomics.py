@@ -499,6 +499,15 @@ class DirectXTypedBufferAtomicMixin:
                 storage["index_types"].append(index_type)
                 storage["arguments"].append(self.generate_expression(index))
             return storage
+        if allow_workgroup and is_hlsl_groupshared_atomic_target(self, target):
+            # A group-shared variable, whole or the root of a member or element, is named inside the helper.
+            return {
+                "resource_type": None,
+                "root": self.generate_expression(target),
+                "arguments": [],
+                "index_types": [],
+                "suffix": "",
+            }
         name = self.expression_name(target)
         resource_type = self.hlsl_struct_buffer_resource_types.get(name)
         if resource_type is not None:
@@ -768,15 +777,28 @@ class DirectXTypedBufferAtomicMixin:
                 f"{min_args} or {max_args} argument(s), got {len(args)}"
             )
 
+        def atomic_scalar_kind(expr):
+            kind = self.scalar_expression_kind(expr)
+            if kind is not None:
+                return kind
+            mapped = self.map_type(self.expression_result_type(expr))
+            return mapped if mapped in {"int64_t", "uint64_t"} else None
+
         target_type = self.expression_result_type(target)
-        target_kind = self.scalar_expression_kind(target)
+        target_kind = atomic_scalar_kind(target)
         float_atomic = self.map_type(target_type) == "float" and func_name in {
             "atomicLoad",
             "atomicStore",
             "atomicAdd",
             "atomicExchange",
         }
-        if target_kind not in {"int", "uint"} and not float_atomic:
+        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
+        # uint64_t UAV element; the other 64-bit atomics stay refused.
+        wide_atomic = target_kind == "uint64_t" and func_name in {
+            "atomicMax",
+            "atomicMin",
+        }
+        if target_kind not in {"int", "uint"} and not float_atomic and not wide_atomic:
             target_label = self.type_name_string(target_type) or str(resource_type)
             raise DirectXRefusal(
                 f"DirectX typed buffer atomic '{func_name}' requires a scalar "
@@ -785,13 +807,16 @@ class DirectXTypedBufferAtomicMixin:
 
         value_args = args[1 : 1 + value_arg_count]
         for index, value_arg in enumerate(value_args, start=1):
-            value_kind = self.scalar_expression_kind(value_arg)
+            value_kind = atomic_scalar_kind(value_arg)
             if value_kind is None or value_kind == target_kind:
                 continue
-            if {value_kind, target_kind} <= {"int", "uint"}:
+            if {value_kind, target_kind} <= {"int", "uint"} or (
+                wide_atomic and value_kind in {"int", "uint"}
+            ):
                 # The memory operand fixes the operation's signedness, as in
                 # GLSL, SPIR-V and Metal; the operand is rendered as an
-                # explicit bit-preserving int/uint conversion.
+                # explicit bit-preserving int/uint conversion. A 32-bit value
+                # for a 64-bit target is likewise widened explicitly below.
                 continue
             role = "compare value" if value_arg_count == 2 and index == 1 else "value"
             if value_arg_count == 2 and index == 2:
@@ -803,7 +828,7 @@ class DirectXTypedBufferAtomicMixin:
 
         original_arg = args[min_args] if len(args) > min_args else None
         if original_arg is not None:
-            original_kind = self.scalar_expression_kind(original_arg)
+            original_kind = atomic_scalar_kind(original_arg)
             if original_kind != target_kind:
                 original_type = (
                     self.type_name_string(self.expression_result_type(original_arg))

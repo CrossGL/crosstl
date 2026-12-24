@@ -10,6 +10,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     generate_static_generic_numeric_call,
     generic_function_call_name,
+    generic_function_value_arguments,
     reject_unresolved_generic_function_call,
 )
 from .lowering_refusals import (
@@ -106,14 +107,17 @@ class MojoCallExpressionMixin:
             func_name,
             expr.args,
         )
+        call_args = expr.args
         if specialized_func_name is not None:
+            # Leading type arguments, as in bump(vec2, w, w), select the specialization; they are not passed.
+            call_args = generic_function_value_arguments(self, func_name, expr.args)
             func_name = specialized_func_name
             callee = specialized_func_name
         else:
             reject_unresolved_generic_function_call(self, func_name, "Mojo")
 
         if self.is_user_defined_function(func_name):
-            args = self.generate_user_function_call_arguments(func_name, expr.args)
+            args = self.generate_user_function_call_arguments(func_name, call_args)
             call_name = (
                 self.mojo_identifier(func_name) if func_name is not None else callee
             )
@@ -235,6 +239,9 @@ class MojoCallExpressionMixin:
             barrier = None if expr.args else self.mojo_subgroup_barrier_call(func_name)
             if barrier is not None:
                 return barrier
+        matrix_function = self.generate_matrix_function_call(func_name, expr.args)
+        if matrix_function is not None:
+            return matrix_function
         bit_function = generate_mojo_bit_function_call(self, func_name, expr.args)
         if bit_function is not None:
             return bit_function

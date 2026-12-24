@@ -7,6 +7,7 @@ from crosstl.translator.integer_literals import crossgl_legacy_octal
 from crosstl.translator.renames import renamed
 from crosstl.translator.stage_utils import requested_stage_name
 
+from ..bit_field_members import BitFieldRun
 from ..import_refusals import SlangImportRefused
 from ..storage_image_texels import (
     IMAGE_FORMAT_ATTRIBUTES,
@@ -15,6 +16,11 @@ from ..storage_image_texels import (
     texel_attribute_arguments,
 )
 from .float_literals import check_float_literal_range
+from .slang_bit_field_initializers import refuse_bit_field_initializer_lists
+from .slang_buffer_layout_import import (
+    has_scalar_elements,
+    import_structured_buffer_layouts,
+)
 from .slang_clock_import import SLANG_CLOCK_IMPORTS
 from .slang_core_function_import import (
     SLANG_CORE_FUNCTION_IMPORTS,
@@ -25,6 +31,10 @@ from .slang_core_function_import import (
 from .slang_image_format_inference import slang_inferred_image_format
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
+from .slang_parameter_bindings import (
+    VULKAN_SLOT_ATTRIBUTE,
+    bind_parameters_in_order,
+)
 from .slang_rasterizer_ordered_import import (
     import_rasterizer_ordered_views,
     is_rasterizer_ordered_declaration,
@@ -768,6 +778,8 @@ class SlangToCrossGLConverter(
 
     def generate(self, ast):
         self.raise_for_unsupported_conformance_constructs(ast)
+        refuse_bit_field_initializer_lists(ast)
+        bind_parameters_in_order(ast)
         exported_functions = [
             exp.item
             for exp in getattr(ast, "exports", [])
@@ -780,6 +792,9 @@ class SlangToCrossGLConverter(
             *exported_functions,
         ]
         import_rasterizer_ordered_views(ast, functions)
+        layout_problems = import_structured_buffer_layouts(ast, functions)
+        if layout_problems:
+            raise SlangImportRefused(layout_problems)
         self.module_has_explicit_stage_entries = any(
             self.has_explicit_stage_attribute(func) for func in functions
         )
@@ -844,6 +859,13 @@ class SlangToCrossGLConverter(
             ],
         )
         self.specialization_dependent_names = set()
+        self.source_type_aliases = {
+            alias.new_type: alias.original_type
+            for alias in getattr(ast, "typedefs", []) or []
+            if getattr(alias, "new_type", None)
+            and getattr(alias, "original_type", None)
+        }
+        self.program_generic_type_names = self.collect_generic_type_parameter_names(ast)
         self.reset_matrix_import_state(
             ast, [*ast.structs, *local_structs, *exported_structs]
         )
@@ -886,9 +908,7 @@ class SlangToCrossGLConverter(
             if isinstance(node, StructNode):
                 self.refuse_struct_subscripts(node)
                 code += f"    struct {self.format_struct_declaration_name(node)} {{\n"
-                for member in node.members:
-                    code += self.matrix_layout_attributes(member, 2)
-                    code += f"        {self.generate_struct_member(node, member)};\n"
+                code += self.generate_struct_members(node, 2)
                 code += self.generate_struct_methods(node)
                 code += "    }\n"
         for node in ast.global_vars:
@@ -1318,8 +1338,7 @@ class SlangToCrossGLConverter(
             if self.is_forward_struct_declaration(item):
                 return ""
             code = f"    struct {self.format_struct_declaration_name(item)} {{\n"
-            for member in item.members:
-                code += f"        {self.generate_struct_member(item, member)};\n"
+            code += self.generate_struct_members(item, 2)
             code += "    }\n"
             return code
         if isinstance(item, (VariableNode, AssignmentNode)):
@@ -1398,9 +1417,7 @@ class SlangToCrossGLConverter(
 
     def generate_glsl_storage_block(self, node):
         code = f"    struct {self.format_struct_declaration_name(node)} {{\n"
-        for member in node.members:
-            code += self.matrix_layout_attributes(member, 2)
-            code += f"        {self.generate_struct_member(node, member)};\n"
+        code += self.generate_struct_members(node, 2)
         code += "    }\n"
         for instance in getattr(node, "instances", []) or []:
             code += f"    {self.generate_variable_declaration(instance)};\n"
@@ -1568,6 +1585,8 @@ class SlangToCrossGLConverter(
         primitive = slang_geometry_primitive(param, function_qualifier)
         if primitive is not None:
             qualifier_prefix = f"{primitive} {qualifier_prefix}"
+        if has_scalar_elements(param):
+            qualifier_prefix = f"@ buffer_layout(hlsl_structured) {qualifier_prefix}"
         parameter_name = param.name or fallback_name or "_param"
         parameter_type = self.map_parameter_type(param.vtype, function_qualifier)
         array_suffix = self.format_array_suffixes(param)
@@ -1727,7 +1746,11 @@ class SlangToCrossGLConverter(
                     self.register_sampleable_resource(stmt.left)
                     self.register_storage_image_resource(stmt.left)
                     self.register_identifier_declaration(stmt.left)
-                code += self.generate_assignment(stmt, is_main) + ";\n"
+                matrix_write = self.matrix_component_statement(stmt, indent, is_main)
+                if matrix_write is not None:
+                    code += matrix_write
+                else:
+                    code += self.generate_assignment(stmt, is_main) + ";\n"
             elif isinstance(stmt, (FunctionCallNode, MethodCallNode, CallNode)):
                 code += f"{self.generate_expression(stmt, is_main)};\n"
             elif isinstance(stmt, BinaryOpNode):
@@ -1880,9 +1903,7 @@ class SlangToCrossGLConverter(
             )
         pad = "    " * indent
         code = f"{pad}struct {self.format_struct_declaration_name(node)} {{\n"
-        for member in node.members:
-            code += self.matrix_layout_attributes(member, indent + 1)
-            code += f"{pad}    {self.generate_struct_member(node, member)};\n"
+        code += self.generate_struct_members(node, indent + 1)
         # The semicolon keeps a following statement from reading as a declarator.
         return code + f"{pad}}};\n"
 
@@ -2266,6 +2287,25 @@ class SlangToCrossGLConverter(
         }
         return "const" in qualifiers and "static" not in qualifiers
 
+    def generate_struct_members(self, node, indent):
+        """The member lines of a structure, its bit-fields laid out as slangc lays them out."""
+        pad = "    " * indent
+        bit_fields = BitFieldRun(
+            self.map_type, self.generate_expression, splits_on_type_size=False
+        )
+        code = ""
+        for member in node.members:
+            width = getattr(member, "bit_width", None)
+            for line in bit_fields.before(member, self.map_type(member.vtype)):
+                code += f"{pad}{line}\n"
+            if width is not None and self.generate_expression(width) == "0":
+                # Slang names the bit-field of width 0 that ends a storage unit.
+                code += f"{pad}{self.map_type(member.vtype)} : 0;\n"
+                continue
+            code += self.matrix_layout_attributes(member, indent)
+            code += f"{pad}{self.generate_struct_member(node, member)};\n"
+        return code
+
     def generate_struct_member(self, struct_node, member):
         qualifiers = self.format_struct_member_qualifiers(member)
         if qualifiers:
@@ -2276,6 +2316,8 @@ class SlangToCrossGLConverter(
             f"{self.format_array_suffixes(member)}"
             f"{self.format_member_offset(member)}"
         )
+        if getattr(member, "bit_width", None) is not None:
+            declaration += f" : {self.generate_expression(member.bit_width)}"
         if getattr(member, "value", None) is not None:
             declaration += f" = {self.generate_expression(member.value)}"
         stage = "vertex" if struct_node.name in self.vertex_input_structs else None
@@ -2361,6 +2403,8 @@ class SlangToCrossGLConverter(
                 if len(arguments) > 1:
                     append_metadata("set", f"@set({arguments[1]})")
                 append_metadata("binding", f"@binding({arguments[0]})")
+            elif name == VULKAN_SLOT_ATTRIBUTE:
+                append_metadata("vk_binding", f"@vk_binding({', '.join(arguments)})")
             elif name == "vk::location" and arguments:
                 append_metadata("location", f"@location({arguments[0]})")
             elif name == "vk::index" and arguments:
@@ -2371,6 +2415,9 @@ class SlangToCrossGLConverter(
         if is_rasterizer_ordered_declaration(node):
             # HLSL's rasterizer-ordered view, as the HLSL importer writes it.
             append_metadata("rasterizer_ordered", "@rasterizer_ordered")
+
+        if has_scalar_elements(node):
+            append_metadata("buffer_layout", "@buffer_layout(hlsl_structured)")
 
         for text in self.storage_image_format_metadata(node):
             append_metadata(text.split("(", 1)[0], text)
@@ -2743,6 +2790,8 @@ class SlangToCrossGLConverter(
                     if pi_call is not None:
                         return pi_call
             generic_type_name = self.map_generic_vector_or_matrix_type(function_name)
+            if not generic_type_name:
+                self._check_unresolvable_generic_vector_or_matrix(function_name)
             if not is_hlsl_namespace_builtin and expr.name in self.user_function_names:
                 name = self.format_function_name(expr.name)
             elif generic_type_name:
@@ -2957,6 +3006,7 @@ class SlangToCrossGLConverter(
             )
             if generic_vector_or_matrix:
                 return f"{generic_vector_or_matrix}{pointer_suffix}"
+            self._check_unresolvable_generic_vector_or_matrix(slang_type)
             base_type = slang_type.split("<", 1)[0].strip()
             pointer_buffer_type = self.map_pointer_element_buffer_type(
                 slang_type, base_type
@@ -3150,6 +3200,95 @@ class SlangToCrossGLConverter(
             return None
         return self.map_type(base_type)
 
+    _BUILTIN_SCALAR_TYPES = frozenset(
+        {
+            "bool",
+            "int",
+            "uint",
+            "dword",
+            "float",
+            "half",
+            "double",
+            "fixed",
+            "min16float",
+            "min10float",
+            "min16int",
+            "min12int",
+            "min16uint",
+            "float16_t",
+            "float32_t",
+            "float64_t",
+            "int8_t",
+            "int16_t",
+            "int32_t",
+            "int64_t",
+            "uint8_t",
+            "uint16_t",
+            "uint32_t",
+            "uint64_t",
+        }
+    )
+
+    def resolve_type_alias(self, type_name):
+        """Follow ``self.source_type_aliases`` from ``type_name`` with cycle detection."""
+        name = str(type_name or "").strip()
+        aliases = getattr(self, "source_type_aliases", None) or {}
+        seen = set()
+        while name in aliases and name not in seen:
+            seen.add(name)
+            name = str(aliases[name] or "").strip()
+        return name
+
+    def collect_generic_type_parameter_names(self, ast):
+        """Collect generic type parameter names declared on functions, structs, and extensions."""
+        names = set()
+        nodes = [
+            *(getattr(ast, "functions", []) or []),
+            *(getattr(ast, "structs", []) or []),
+            *(getattr(ast, "extensions", []) or []),
+        ]
+        for struct in list(getattr(ast, "structs", []) or []) + list(
+            getattr(ast, "extensions", []) or []
+        ):
+            nodes.extend(getattr(struct, "methods", []) or [])
+        for node in nodes:
+            generic_parameters = getattr(node, "generic_parameters", None)
+            if not generic_parameters:
+                continue
+            for parameter in self.generic_type_arguments(f"_{generic_parameters}"):
+                text = parameter.strip()
+                words = text.split(None, 1)
+                if not words or words[0] in {"let", "each"}:
+                    continue
+                name = text.partition("=")[0].partition(":")[0].strip()
+                if len(name.split()) == 1 and re.fullmatch(r"[A-Za-z_]\w*", name):
+                    names.add(name)
+        return frozenset(names)
+
+    def _check_unresolvable_generic_vector_or_matrix(self, slang_type):
+        """Refuse ``vector<T, N>`` / ``matrix<T, R, C>`` with 1..4 dims and an unknown non-generic scalar."""
+        text = str(slang_type or "").strip()
+        if "<" not in text or not text.endswith(">"):
+            return
+        base_type = text.split("<", 1)[0].strip()
+        if base_type not in {"vector", "matrix"}:
+            return
+        args = self.generic_type_arguments(text)
+        dims = args[1:2] if base_type == "vector" else args[1:3]
+        expected = 2 if base_type == "vector" else 3
+        if len(args) != expected or any(
+            d.strip() not in {"1", "2", "3", "4"} for d in dims
+        ):
+            return
+        scalar = self.resolve_type_alias(args[0])
+        if not re.fullmatch(r"[A-Za-z_]\w*", scalar):
+            return
+        if scalar in getattr(self, "program_generic_type_names", ()):
+            return
+        if scalar in self._BUILTIN_SCALAR_TYPES:
+            return
+        raise SlangImportRefused([f"Slang type {text} has no CrossGL {base_type} type"])
+
     def map_generic_vector_or_matrix_type(self, slang_type):
         base_type = str(slang_type).split("<", 1)[0].strip()
         if base_type == "vector":
@@ -3176,7 +3315,7 @@ class SlangToCrossGLConverter(
         if len(args) != 2:
             return None
 
-        scalar_type = args[0].strip()
+        scalar_type = self.resolve_type_alias(args[0])
         vector_size = args[1].strip()
         if vector_size not in {"1", "2", "3", "4"}:
             return None
@@ -3206,7 +3345,7 @@ class SlangToCrossGLConverter(
         if len(args) != 3:
             return None
 
-        scalar_type = args[0].strip()
+        scalar_type = self.resolve_type_alias(args[0])
         rows = args[1].strip()
         columns = args[2].strip()
         if rows not in {"1", "2", "3", "4"} or columns not in {"1", "2", "3", "4"}:

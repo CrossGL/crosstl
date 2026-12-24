@@ -962,13 +962,18 @@ class SpirvPointerParameterMixin:
         size_text = type_name[open_bracket + 1 : close_bracket].strip()
         if not size_text:
             return element_type, None
-        if self.named_specialization_array_length(size_text) is not None:
+        named_length = self.named_constant_array_length(size_text)
+        if named_length is not None and self.is_specialization_constant_value(
+            named_length
+        ):
             return element_type, size_text
 
         literal_size = evaluate_literal_int_expression(
             size_text, self.active_literal_int_constants()
         )
-        return element_type, literal_size
+        if literal_size is not None:
+            return element_type, literal_size
+        return element_type, size_text if named_length is not None else None
 
     def array_base_type_name(self, type_name: str):
         if not type_name or "[" not in type_name:

@@ -89,6 +89,11 @@ _SCALARS = {
     "uint64_t": HubType("u", 64),
 }
 _GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+# Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
+# ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
+# columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
+# recognise the spelling itself.
+_GLSL_MATRIX = re.compile(r"[dbiu]?mat([234])(?:x[234])?")
 _GLSL_VECTOR_KIND = {
     "ivec": INT32,
     "uvec": UINT32,
@@ -132,6 +137,11 @@ _BUILTIN_VARIABLES = {
     "gl_PrimitiveID": INT32,
     "gl_FragCoord": FLOAT32.with_lanes(4),
     "gl_Position": FLOAT32.with_lanes(4),
+    "gl_PointCoord": FLOAT32.with_lanes(2),
+    "gl_TessCoord": FLOAT32.with_lanes(3),
+    "gl_HitTEXT": FLOAT32,
+    "gl_RayTminEXT": FLOAT32,
+    "gl_RayTmaxEXT": FLOAT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
@@ -398,9 +408,7 @@ class TypeScope:
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
-            return arithmetic_result(
-                self.infer(expr.true_expr), self.infer(expr.false_expr)
-            )
+            return _common_type(self.infer(expr.true_expr), self.infer(expr.false_expr))
         if isinstance(expr, A.ArrayAccessNode):
             return self._infer_index(expr)
         if isinstance(expr, A.MemberAccessNode):
@@ -435,7 +443,9 @@ class TypeScope:
             if right is not None and right.lanes > promoted.lanes:
                 return promoted.with_lanes(right.lanes)
             return promoted
-        if op in ("+", "-", "*", "/", "%", "&", "|", "^"):
+        if op in ("&", "|", "^"):
+            return _common_type(left, right)
+        if op in ("+", "-", "*", "/", "%"):
             return arithmetic_result(left, right)
         return None
 
@@ -560,6 +570,7 @@ def is_pure_callee(name: str) -> bool:
         return False
     return (
         type_from_name(name) is not None
+        or _GLSL_MATRIX.fullmatch(str(name or "")) is not None
         or name.startswith(("__cgl_", "cgl_rule_"))
         or name in ("asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint")
         or name in ("intBitsToFloat", "uintBitsToFloat", "dot", "length", "distance")
@@ -601,6 +612,16 @@ def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | 
     if unsigned.bits >= signed.bits:
         return HubType("u", unsigned.bits, lanes)
     return HubType("i", signed.bits, lanes)
+
+
+def _common_type(left: HubType | None, right: HubType | None) -> HubType | None:
+    """The type of ``?:``, ``&``, ``|`` and ``^``: ``bool`` for two ``bool`` operands, else as for arithmetic.
+
+    C++ promotes the operands of the bitwise operators to ``int``, but every target writes the ``bool`` operator.
+    """
+    if left is not None and right is not None and left.kind == right.kind == "b":
+        return BOOL.with_lanes(max(left.lanes, right.lanes))
+    return arithmetic_result(left, right)
 
 
 def _literal_type(literal):

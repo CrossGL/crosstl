@@ -263,7 +263,7 @@ CUDA_DOUBLE = """extern "C" __global__ void probe(double* fin, double* outp) {{
 """
 
 
-@pytest.mark.parametrize("call", ["acos(fin[i])", "pow(fin[i], fin[i + 1])"])
+@pytest.mark.parametrize("call", ["cbrt(fin[i])", "log10(fin[i])"])
 def test_binary64_math_that_slangc_writes_as_glsl_std_450_is_refused(tmp_path, call):
     name = call.split("(", 1)[0]
     message = refusal(tmp_path, CUDA_DOUBLE.format(call=call), ".cu")
@@ -313,11 +313,15 @@ def test_compute_samples_read_the_base_level(tmp_path):
     assert "tex.SampleLevel(smp, float2(fin.Load(i), 1), 0.0)" in output
 
 
-def test_resource_member_of_a_buffer_element_is_refused(tmp_path):
+def test_resource_member_of_a_buffer_element_becomes_a_resource_array(tmp_path):
+    # A buffer of texture structs is a Metal argument buffer, flattened into one texture array.
     source = metal(
         "    uint k = uint(fin[0]) & 1u;\n"
         "    outp[i] = slots[k].tex.sample(smp, float2(fin[i], 0.5), level(0.0)).x;",
         params=", device const Slot* slots [[buffer(2)]], sampler smp [[sampler(0)]]",
         structs="struct Slot {\n    texture2d<float> tex;\n};",
     )
-    assert "Slot.tex" in refusal(tmp_path, source, ".metal")
+    output = translate(tmp_path, source, ".metal", entry="probe", stage="compute")
+    assert "Texture2D<float4> slots_tex[]" in output
+    assert "slots_tex[NonUniformResourceIndex(k)].SampleLevel(" in output
+    assert "Slot" not in output

@@ -2,7 +2,8 @@
 
 WGSL keeps a pointer only in a ``let`` declaration initialized with an address-of expression, and it cannot take
 the address of a vector component, re-point a pointer, index one or do arithmetic on it
-(``crosstl/translator/codegen/wgsl_pointer_locals.py``). Each supported case is validated with naga when it is on
+(``crosstl/translator/codegen/wgsl_pointer_locals.py``). A pointer that moves within one variable is written as its
+index (``crosstl/translator/semantics/memory_pointers.py``). Each supported case is validated with naga when it is on
 ``PATH``.
 """
 
@@ -146,33 +147,48 @@ def test_an_indexed_vector_component_has_no_address(tmp_path):
     assert "vector component" in message
 
 
-def test_re_pointing_a_pointer_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    "body, lines",
+    [
+        (
+            """float* p = &outp[i];
+            p = &outp[i + 1u];
+            *p = 1.0;""",
+            ["var p: i32 = i32(i);", "p = i32((i + 1u));", "outp[u32(p)] = 1.0;"],
+        ),
+        (
+            """float* p = &outp[i];
+            *(p + 1) = 1.0;""",
+            ["var p: i32 = i32(i);", "outp[u32((p + 1))] = 1.0;"],
+        ),
+        (
+            """float* p = &outp[i];
+            p[1] = 1.0;""",
+            ["var p: i32 = i32(i);", "outp[u32((p + 1))] = 1.0;"],
+        ),
+        (
+            """float* p;
+            outp[i] = 1.0;""",
+            ["outp[i] = 1.0;"],
+        ),
+    ],
+    ids=["re-pointed", "arithmetic", "indexed", "unused"],
+)
+def test_a_pointer_that_moves_within_a_buffer_is_its_index(tmp_path, body, lines):
+    output = [line.strip() for line in translate(tmp_path, body).splitlines()]
+    start = output.index("var i: u32 = global_invocation_id.x;") + 1
+    assert output[start : start + len(lines) + 1] == [*lines, "}"]
+
+
+def test_re_pointing_a_pointer_to_another_variable_is_refused(tmp_path):
     message = refusal(
         tmp_path,
         """float* p = &outp[i];
-            p = &outp[i + 1u];
+            p = &tile[1];
             *p = 1.0;""",
     )
     assert "pointer local 'p'" in message
     assert "re-pointing" in message
-
-
-def test_pointer_arithmetic_is_refused(tmp_path):
-    message = refusal(
-        tmp_path,
-        """float* p = &outp[i];
-            *(p + 1) = 1.0;""",
-    )
-    assert "pointer arithmetic" in message
-
-
-def test_indexing_a_pointer_is_refused(tmp_path):
-    message = refusal(
-        tmp_path,
-        """float* p = &outp[i];
-            p[1] = 1.0;""",
-    )
-    assert "pointer local 'p'" in message
 
 
 def test_passing_a_pointer_on_is_refused(tmp_path):
@@ -189,7 +205,7 @@ def test_an_uninitialized_pointer_is_refused(tmp_path):
     message = refusal(
         tmp_path,
         """float* p;
-            outp[i] = 1.0;""",
+            *p = 1.0;""",
     )
     assert "without an address-of initializer" in message
 

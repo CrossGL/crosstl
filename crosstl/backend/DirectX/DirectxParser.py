@@ -16,6 +16,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..switch_clauses import record_default_position
+from .cast_names import value_names
 from .class_declarations import class_definitions_as_structs
 from .DirectxAst import (
     AssignmentNode,
@@ -394,9 +395,12 @@ class HLSLParser:
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else ("EOF", "")
+        self.declared_value_names = None
         self.synthetic_structs = []
         self.synthetic_cbuffer_names = set()
         self.synthetic_enum_count = 0
+        # ``(type, width)`` of the unnamed bit-fields since the last member of the structure being read.
+        self.unnamed_bit_fields = []
         self.effect_stage_entries = {}
         # The orientation the last ``#pragma pack_matrix`` set, if any.
         self.matrix_pack_orientation = None
@@ -1568,6 +1572,7 @@ class HLSLParser:
         self.eat("LBRACE")
         members = []
         methods = []
+        outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             templated = self.parse_template_declaration_prefixes()
             attributes = self.parse_attribute_list()
@@ -1625,6 +1630,8 @@ class HLSLParser:
                 members.extend(self.ensure_statement_list(declarations))
 
         self.eat("RBRACE")
+        trailing_bit_fields = self.unnamed_bit_fields
+        self.unnamed_bit_fields = outer_bit_fields
 
         variables = []
         variable_declarations = []
@@ -1648,6 +1655,7 @@ class HLSLParser:
             self.eat("SEMICOLON")
 
         struct_node = StructNode(name, members)
+        struct_node.unnamed_bit_fields = trailing_bit_fields
         struct_node.attributes = struct_attributes
         struct_node.variables = variables
         struct_node.variable_declarations = variable_declarations
@@ -1676,6 +1684,7 @@ class HLSLParser:
         self.eat("LBRACE")
         nested_members = []
         nested_methods = []
+        outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             self.parse_template_declaration_prefixes()
             member_attributes = self.parse_attribute_list()
@@ -1735,11 +1744,15 @@ class HLSLParser:
                 nested_members.extend(self.ensure_statement_list(declarations))
 
         self.eat("RBRACE")
+        trailing_bit_fields = self.unnamed_bit_fields
+        self.unnamed_bit_fields = outer_bit_fields
 
         if not self.is_declarator_identifier_token(self.current_token[0]):
             if nested_name is None:
                 if self.current_token[0] == "SEMICOLON":
                     self.eat("SEMICOLON")
+                    # The members of an anonymous structure are members of the outer one.
+                    self.unnamed_bit_fields += trailing_bit_fields
                     return nested_members
                 raise DirectXSyntaxError(
                     "Expected identifier after anonymous struct member"
@@ -1747,6 +1760,7 @@ class HLSLParser:
             if self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             nested_struct = StructNode(nested_name, nested_members)
+            nested_struct.unnamed_bit_fields = trailing_bit_fields
             nested_struct.methods = nested_methods
             self.synthetic_structs.append(nested_struct)
             return []
@@ -1756,6 +1770,7 @@ class HLSLParser:
             parent_name, first_name
         )
         nested_struct = StructNode(struct_type, nested_members)
+        nested_struct.unnamed_bit_fields = trailing_bit_fields
         nested_struct.methods = nested_methods
         self.synthetic_structs.append(nested_struct)
         return self.parse_variable_declaration_list_rest(
@@ -1925,6 +1940,7 @@ class HLSLParser:
         self.eat("LBRACE")
         members = []
         methods = []
+        outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             self.parse_template_declaration_prefixes()
             attributes = self.parse_attribute_list()
@@ -1984,6 +2000,8 @@ class HLSLParser:
                 members.extend(self.ensure_statement_list(declarations))
 
         self.eat("RBRACE")
+        trailing_bit_fields = self.unnamed_bit_fields
+        self.unnamed_bit_fields = outer_bit_fields
         alias_name = self.parse_identifier()
         array_sizes = self.parse_array_suffixes()
         self.eat("SEMICOLON")
@@ -1992,6 +2010,7 @@ class HLSLParser:
             "AnonymousStruct", alias_name
         )
         struct_node = StructNode(struct_name, members)
+        struct_node.unnamed_bit_fields = trailing_bit_fields
         struct_node.attributes = struct_attributes
         struct_node.methods = methods
         self.synthetic_structs.append(struct_node)
@@ -3209,7 +3228,7 @@ class HLSLParser:
         declarator_vtype = first_vtype or vtype
         while True:
             if name is None:
-                self.parse_anonymous_bitfield_declaration_rest()
+                self.parse_anonymous_bitfield_declaration_rest(declarator_vtype)
             else:
                 declarations.append(
                     self.parse_variable_declaration_rest(
@@ -3244,12 +3263,14 @@ class HLSLParser:
             "OCT_NUMBER",
         }
 
-    def parse_anonymous_bitfield_declaration_rest(self):
+    def parse_anonymous_bitfield_declaration_rest(self, vtype):
+        """Parse ``: width`` and keep it for the next member, whose place in the structure it moves."""
         bit_width = self.parse_bitfield_width()
         if bit_width is None:
             raise DirectXSyntaxError(
                 f"Expected anonymous bitfield width, got {self.current_token[0]}"
             )
+        self.unnamed_bit_fields.append((vtype, bit_width))
         self.parse_attribute_list()
 
     def parse_variable_declaration_rest(
@@ -3308,6 +3329,7 @@ class HLSLParser:
         )
         var.array_sizes = array_sizes
         var.bit_width = bit_width
+        var.unnamed_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         var.register = register
         var.packoffset = packoffset
         if sampler_state is not None:
@@ -3833,6 +3855,9 @@ class HLSLParser:
             return False
 
         next_token = self.tokens[idx + 1] if idx + 1 < len(self.tokens) else ("EOF", "")
+        signs = {"PLUS", "MINUS", "INCREMENT", "DECREMENT"}
+        if next_token[0] in signs and self.names_value_at(self.current_index + 1):
+            return False
         return next_token[0] in {
             "IDENTIFIER",
             "NUMBER",
@@ -3853,6 +3878,14 @@ class HLSLParser:
             "DECREMENT",
             *TYPE_TOKENS,
         }
+
+    def names_value_at(self, idx):
+        """Whether the token at ``idx`` is the name of a variable of the program, such as ``a`` in ``(a) + b``."""
+        if self.tokens[idx][0] != "IDENTIFIER":
+            return False
+        if self.declared_value_names is None:
+            self.declared_value_names = value_names(self.tokens, TYPE_TOKENS)
+        return self.tokens[idx][1] in self.declared_value_names
 
     def skip_cast_target_type_at(self, idx):
         while idx < len(self.tokens) and self.is_qualifier_token_at(idx):

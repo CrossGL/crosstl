@@ -241,7 +241,7 @@ _RECORD_VIEWS = {
 
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("case", sorted(_RECORD_VIEWS))
-def test_non_wrapper_record_views_stay_refused(tmp_path, target, case):
+def test_record_views_are_native_metal_and_refused_elsewhere(tmp_path, target, case):
     declaration, body = _RECORD_VIEWS[case]
     source = f"""#include <metal_stdlib>
 using namespace metal;
@@ -251,21 +251,23 @@ kernel void views(device uint* out [[buffer(0)]],
   {body}
 }}
 """
-    if target == "metal" and case == "whole_record":
-        # A one-scalar record view is native Metal, read whole or by member.
+    if target == "metal":
+        # Metal casts a pointer to any record it declares with the source's layout.
         generated = _translate(tmp_path, source, target)
-        assert "reinterpret_cast<device Plain*>(out_)" in generated
+        record = declaration.split()[1]
+        assert f"reinterpret_cast<device {record}*>(out_)" in generated
+        if shutil.which(TOOLS[target]):
+            _compile(generated, target, tmp_path)
+        return
+    if target == "opengl" and case == "narrow_member":
+        generated = _translate(tmp_path, source, target)
+        assert "atomicOr(out_[(at >> 2u)]" in generated
         if shutil.which(TOOLS[target]):
             _compile(generated, target, tmp_path)
         return
     with pytest.raises(PointerReinterpretationError) as error:
         _translate(tmp_path, source, target)
-    expected = (
-        "target-lowering-unavailable"
-        if target == "metal"
-        else "unsupported-scalar-layout"
-    )
-    assert error.value.reason == expected
+    assert error.value.reason == "unsupported-scalar-layout"
 
 
 def test_wrapper_view_used_as_whole_record_is_not_rewritten():

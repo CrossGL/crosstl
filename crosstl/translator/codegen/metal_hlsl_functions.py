@@ -35,6 +35,7 @@ from ..ast import (
 )
 from ..refusals import MetalRefusal
 from .array_utils import format_c_style_array_declaration, split_array_type_suffix
+from .glsl_written_globals import written_unqualified_global_ids
 from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
 from .metal_reference_argument_aliasing import metal_reference_argument_aliases
 from .metal_reference_parameters import (
@@ -472,19 +473,16 @@ class MetalHlslFunctionMixin:
         return False
 
     def is_metal_thread_private_global(self, node):
-        """A mutable ``static`` program-scope value: one copy per thread."""
+        """A mutable ``static`` program-scope value, or an unqualified one the program writes: one copy per thread."""
         if not isinstance(node, VariableNode):
             return False
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(node, "qualifiers", []) or []
         }
-        if "static" not in qualifiers or qualifiers & {
-            "const",
-            "constant",
-            "uniform",
-            "extern",
-        }:
+        if "static" not in qualifiers and not self.is_metal_written_global(node):
+            return False
+        if qualifiers & {"const", "constant", "uniform", "extern"}:
             return False
         if self.is_program_scope_groupshared_global(node):
             return False
@@ -495,6 +493,12 @@ class MetalHlslFunctionMixin:
             self.is_texture_or_image_resource_type(vtype)
             or self.is_sampler_type(vtype)
             or self.is_structured_buffer_type(vtype)
+        )
+
+    def is_metal_written_global(self, node):
+        """An unqualified value some function writes (``var<private>``, a plain GLSL global), not a host-set one."""
+        return id(node) in self.metal_written_global_ids and not getattr(
+            node, "attributes", None
         )
 
     def collect_metal_lowered_thread_private_globals(
@@ -512,6 +516,7 @@ class MetalHlslFunctionMixin:
         diagnostic.
         """
         self.metal_forwarded_thread_private_globals = {}
+        self.metal_written_global_ids = written_unqualified_global_ids(ast)
         candidates = [
             node
             for node in global_vars or []

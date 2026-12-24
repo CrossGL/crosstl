@@ -55,6 +55,9 @@ SPIR-V and HIP input declare a compute built-in as a stage variable (``uint3 gl_
 @gl_GlobalInvocationID;``) that module-scope helpers read by name. The generators bind it in the entry point only,
 so a helper that reads it takes it as a trailing parameter, and the entry point passes the variable by its own name.
 
+MSL delivers the threadgroup size and the SIMD-group values only as kernel parameters, and WGSL the subgroup values and
+(as a local the entry point writes) the workgroup size, so for those targets a helper's read of them is passed as well.
+
 For Metal, :mod:`..codegen.metal_builtin_reads` first writes the built-ins MSL reads with a query (``gl_SamplePosition``
 becomes ``get_sample_position`` of ``gl_SampleID``, which is then passed here) and refuses the ones MSL lacks.
 """
@@ -69,6 +72,8 @@ from ..stage_utils import STAGE_QUALIFIER_NAMES, normalize_stage_name
 from .builtin_values import BuiltinValueUnsupportedError, glsl_builtin_name
 from .hub_types import call_name
 from .rewrite import child_slots, get_child, set_child
+from .warp import inline_cuda_warp_helpers
+from .wave_lane_inputs import name_wave_lane_inputs
 
 __all__ = ["pass_builtin_inputs"]
 
@@ -141,10 +146,20 @@ _INPUT_TYPES = {
 }
 
 
+# WGSL delivers the subgroup values only as entry-point parameters as well (``@builtin(subgroup_size)``,
+# ``subgroup_invocation_id``, ``subgroup_id``, ``num_subgroups``; WGSL section 13.3.1.1), and the WGSL generator binds
+# the ones the entry point reads. It has no workgroup-size value: the entry point reads ``@gl_WorkGroupSize`` as its
+# ``@workgroup_size`` (``codegen.wgsl_workgroup_size_inputs``), and passes that on. A helper's wave operations that read
+# the lane number or count read them by name first (:mod:`.wave_lane_inputs`).
+_WGSL_COMPUTE_INPUTS = dict(_METAL_COMPUTE_INPUTS)
+
+
 def _stage_inputs(target, kind):
     if kind == "compute":
         if target == "metal":
             return {**_COMPUTE_INPUTS, **_METAL_COMPUTE_INPUTS}
+        if target == "wgsl":
+            return {**_COMPUTE_INPUTS, **_WGSL_COMPUTE_INPUTS}
         if target in _HLSL_TARGETS:
             return {**_COMPUTE_INPUTS, _WORKGROUP_SIZE: _INPUT_TYPES[_WORKGROUP_SIZE]}
     return _STAGE_INPUTS.get(kind)
@@ -466,10 +481,15 @@ def _passes(target, kind, builtin, helper_reads):
     return True
 
 
-def pass_builtin_inputs(program, target) -> int:
-    """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed."""
+def pass_builtin_inputs(program, target, entry_point=None) -> int:
+    """Pass the stage built-in inputs ``program`` reads by name as parameters; returns the stages changed.
+
+    The device functions that use CUDA warp intrinsics are expanded into the compute entries that call them first,
+    so their built-in reads become the entry's own; ``entry_point`` names the entry a translation selects.
+    """
     target = str(target or "").lower()
     lower_metal_builtin_reads(program, target)
+    inline_cuda_warp_helpers(program, target, entry_point)
     if target not in TARGETS or not isinstance(program, A.ShaderNode):
         return 0
     program_names = _program_names(program)
@@ -482,6 +502,10 @@ def pass_builtin_inputs(program, target) -> int:
         inputs = _stage_inputs(target, kind)
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
+        if target == "wgsl" and kind == "compute":
+            for helper in helpers:
+                if name_wave_lane_inputs(helper):
+                    index.clear()
         candidates = set(inputs) - program_names
         if "gl_SampleMaskIn" in candidates:
             _read_sample_mask_word([entry, *helpers], index, target, program_names)

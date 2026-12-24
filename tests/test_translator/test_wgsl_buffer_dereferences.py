@@ -90,9 +90,8 @@ def test_dereference_as_assignment_target(tmp_path):
 
 
 def test_buffer_parameter_dereference_matches_indexing(tmp_path):
-    # A buffer parameter is a ptr<storage, array<T>>, so a dereference writes the same
-    # element access as indexing it. naga does not accept storage pointer parameters
-    # without the unrestricted_pointer_parameters extension, so this checks the text.
+    # A helper's buffer parameter names the buffer it is called with (#5252), so a
+    # dereference writes the same element access as indexing it.
     deref = _translate(
         tmp_path,
         "o[0] = first(x);",
@@ -103,8 +102,9 @@ def test_buffer_parameter_dereference_matches_indexing(tmp_path):
         "o[0] = first(x);",
         helpers="float first(buffer float* values) { return values[1]; }",
     )
-    assert "return (*values)[1];" in deref
+    assert "return x[1];" in deref
     assert deref == index
+    _validate(tmp_path, deref)
 
 
 @pytest.mark.parametrize(

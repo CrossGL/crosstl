@@ -1,0 +1,446 @@
+"""The functions :mod:`.memory_pointers` writes: accesses through a pointer index the memory it points into."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import replace
+
+from .. import ast as A
+from .hub_types import INT32, call_name, type_from_node
+from .memory_places import INDEX, MEMBER, Choice, Scaled, Slot, Step
+from .memory_pointer_views import ViewWriter, _PointerFormError, slots_in
+from .rewrite import SKIPPED_FIELDS
+
+__all__ = ["InstanceWriter", "_PointerFormError"]
+
+_COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
+# Built-in functions whose pointer arguments C kernels pass on, and CrossGL writes as the variables they change.
+_WRITING_BUILTINS = frozenset({"modf", "frexp", "sincos", "fract", "remquo"})
+
+
+def _int_type():
+    return A.PrimitiveType("int")
+
+
+def _call(name, argument):
+    return A.FunctionCallNode(A.IdentifierNode(name), [argument])
+
+
+class InstanceWriter(ViewWriter):
+    """Writes one function instance; ``names`` are the names the program uses."""
+
+    def __init__(self, lowering, instance, names):
+        self.lowering, self.instance, self.info = lowering, instance, instance.info
+        self.names = names
+        self.slot_names, self.renames = {}, {}
+        used = {*names, *self.info.declared}
+        used.update(
+            node.name for node in self.info.nodes if isinstance(node, A.IdentifierNode)
+        )
+        roots = instance.roots
+        for name in sorted(roots & set(self.info.storage)):
+            if name not in instance.places:
+                self.renames[name] = self._unique(f"{name}_value", used)
+        for name, place in instance.places.items():
+            self._name_slots(name, place, roots, used)
+
+    @staticmethod
+    def _unique(base, used):
+        name, suffix = base, 1
+        while name in used:
+            name, suffix = f"{base}_{suffix}", suffix + 1
+        used.add(name)
+        return name
+
+    def _name_slots(self, name, place, roots, used):
+        slots = [terms[0][1] for terms in place.indices]
+        binding = self.instance.bindings.get(name)
+        keeps_name = binding is not None and (
+            binding.kind in ("array", "buffer") or binding.root == name
+        )
+        for slot in slots:
+            if self.lowering.is_zero(slot):
+                continue
+            if slot is not slots[-1]:
+                part = "byte" if place.viewed else f"index{slot.position}"
+                self.slot_names[slot] = self._unique(f"{name}_{part}", used)
+            elif keeps_name or name in roots or name not in self.info.pointers:
+                self.slot_names[slot] = self._unique(f"{name}_offset", used)
+            else:
+                self.slot_names[slot] = name
+
+    # The function -------------------------------------------------------------------------------------------------
+
+    def function(self):
+        """The instance's function; the original one when nothing in it changes."""
+        info, instance = self.info, self.instance
+        changes = instance.places or instance.calls or instance.dropped or self.renames
+        changes = changes or any(
+            isinstance(node, A.UnaryOpNode) and node.operator == "*"
+            for node in info.nodes
+        )
+        changes = changes or self.lowering.viewed or info.reinterprets
+        if not changes and instance.name == info.function.name:
+            return info.function
+        written = copy.copy(info.function)
+        written.annotations = dict(info.function.annotations or {})
+        written.name = instance.name
+        written.parameters = [
+            parameter
+            for given in info.parameters
+            for parameter in self._declared(given)
+        ]
+        written.body = self.node(info.function.body)
+        return written
+
+    def _declared(self, parameter):
+        """The parameters that pass what ``parameter`` passed."""
+        name = parameter.name
+        binding = self.instance.bindings.get(name)
+        if binding is None:
+            if name in self.renames:
+                parameter = copy.copy(parameter)
+                parameter.name = self.renames[name]
+            return [parameter]
+        declared = []
+        value_type = self.instance.types[name]
+        if binding.kind in ("buffer", "view"):
+            buffer = A.NamedType(value_type.spelling, [value_type.element])
+            layout = list(value_type.layout)
+            declared.append(A.ParameterNode(name, buffer, attributes=layout))
+        elif binding.kind != "global" and binding.root in ("", name):
+            declared.append(A.ParameterNode(name, value_type, qualifiers=["inout"]))
+        for terms in self.instance.places[name].indices:
+            slot = terms[0][1]
+            if slot in self.slot_names:
+                declared.append(A.ParameterNode(self.slot_names[slot], _int_type()))
+        return declared
+
+    # Indices ------------------------------------------------------------------------------------------------------
+
+    def memory(self, place):
+        """The lvalue ``place`` designates."""
+        name = place.root
+        if place.space != "global" and name in self.renames:
+            name = self.renames[name]
+        expression = A.IdentifierNode(name)
+        for kind, value in place.path:
+            if kind == INDEX:
+                expression = A.ArrayAccessNode(expression, self._subscript(value))
+            elif kind == MEMBER:
+                expression = A.MemberAccessNode(expression, value)
+            else:
+                expression = A.MemberAccessNode(expression, value)
+        return expression
+
+    def _subscript(self, terms):
+        given = [(sign, t) for sign, t in terms if not self.lowering.is_zero(t)]
+        if not given:
+            return A.LiteralNode(0, _int_type())
+        if (
+            len(given) == 1
+            and given[0][0] == "+"
+            and isinstance(given[0][1], A.ASTNode)
+        ):
+            return self.node(given[0][1])
+        return _call("uint", self.integer(terms))
+
+    def integer(self, terms):
+        """The ``int`` sum of ``terms``."""
+        total = None
+        for sign, term in terms:
+            if self.lowering.is_zero(term):
+                continue
+            value = self._term(term)
+            if total is None:
+                total = value if sign == "+" else A.UnaryOpNode("-", value)
+            else:
+                total = A.BinaryOpNode(total, sign, value)
+        return A.LiteralNode(0, _int_type()) if total is None else total
+
+    def _term(self, term):
+        if isinstance(term, Slot):
+            return A.IdentifierNode(self.slot_names[term])
+        if isinstance(term, Step):
+            index = A.IdentifierNode(self.slot_names[term.slot])
+            return A.UnaryOpNode(term.node.operator, index, term.node.is_postfix)
+        if isinstance(term, Scaled):
+            value, factor = self.integer(term.terms), A.LiteralNode(
+                term.factor, _int_type()
+            )
+            return value if term.factor == 1 else A.BinaryOpNode(value, "*", factor)
+        if isinstance(term, Choice):
+            sides = [self.integer(side) for side in (term.when_true, term.when_false)]
+            return A.TernaryOpNode(self.node(term.condition), *sides)
+        value = self.node(term)
+        return value if self._is_int(term) else _call("int", value)
+
+    def _is_int(self, term):
+        if isinstance(term, A.LiteralNode):
+            return isinstance(term.value, int) and (
+                getattr(term.literal_type, "name", None) == "int"
+            )
+        if isinstance(term, A.IdentifierNode):
+            declared = self.info.storage.get(term.name, (None, None))[1]
+            return declared is not None and type_from_node(declared) == INT32
+        return False
+
+    # Nodes --------------------------------------------------------------------------------------------------------
+
+    def node(self, node):
+        """``node`` with its pointers written as indices, as a new node."""
+        viewed = self.viewed_place(node)
+        if viewed is not None:
+            return self.load(viewed)
+        writer = getattr(self, f"_write_{type(node).__name__}", None)
+        written = writer(node) if writer is not None else None
+        return self._copied(node) if written is None else written
+
+    def _copied(self, node):
+        duplicate = copy.copy(node)
+        duplicate.annotations = dict(getattr(node, "annotations", None) or {})
+        duplicate.parent = None
+        copies = {}
+        for field, value in list(vars(node).items()):
+            if field in SKIPPED_FIELDS:
+                continue
+            if id(value) not in copies:
+                if isinstance(value, A.ASTNode):
+                    copies[id(value)] = self._child(node, field, value)
+                elif isinstance(value, list) and any(
+                    isinstance(item, A.ASTNode) for item in value
+                ):
+                    copies[id(value)] = self._children(value)
+                else:
+                    continue
+            setattr(duplicate, field, copies[id(value)])
+        if isinstance(duplicate, A.FunctionCallNode):
+            duplicate.name = duplicate.function
+            duplicate.args = duplicate.arguments
+        return duplicate
+
+    def _child(self, node, field, value):
+        statements = self._statements(value)
+        if statements is None:
+            return self.node(value)
+        if len(statements) == 1:
+            return statements[0]
+        if isinstance(node, A.ForNode) and field != "body":
+            if statements or field != "init":
+                raise _PointerFormError(field)
+            return None
+        return A.BlockNode(statements)
+
+    def _children(self, values):
+        written = []
+        for value in values:
+            if not isinstance(value, A.ASTNode):
+                written.append(value)
+                continue
+            statements = self._statements(value)
+            if statements is None:
+                written.append(self.node(value))
+            else:
+                written.extend(statements)
+        return written
+
+    def _statements(self, node):
+        """The statements that define a pointer's indices in place of ``node``, or ``None`` for another node."""
+        if isinstance(node, A.VariableNode) and node.name in self.info.pointers:
+            return self._declarations(node)
+        stored = self.stored(node)
+        if stored is not None:
+            return stored
+        if isinstance(node, A.ForNode) and isinstance(node.init, A.ASTNode):
+            declared = self._statements(node.init)
+            if declared is not None and len(declared) > 1:
+                loop = copy.copy(node)
+                loop.init = None
+                return [A.BlockNode([*declared, self.node(loop)])]
+        assignment = node
+        if isinstance(node, A.ExpressionStatementNode):
+            assignment = node.expression
+        if not (
+            isinstance(assignment, A.AssignmentNode)
+            and isinstance(assignment.target, A.IdentifierNode)
+            and assignment.target.name in self.info.pointers
+        ):
+            return None
+        written = self._assignments(assignment)
+        if assignment is node:
+            return written
+        return [A.ExpressionStatementNode(statement) for statement in written]
+
+    def _declarations(self, node):
+        if node.name in self.instance.dropped:
+            return []
+        place = self.instance.places[node.name]
+        values = [None] * len(place.indices)
+        if node.initial_value is not None:
+            values = self.lowering.pointer(self.instance, node.initial_value).indices
+        return [
+            A.VariableNode(
+                self.slot_names[slot],
+                _int_type(),
+                None if terms is None else self.integer(terms),
+            )
+            for ((_, slot),), terms in zip(place.indices, values)
+            if slot in self.slot_names
+        ]
+
+    def _assignments(self, node):
+        name = node.target.name
+        place = self.instance.places[name]
+        if node.operator in ("+=", "-="):
+            index = A.IdentifierNode(self.slot_names[place.indices[-1][0][1]])
+            step = self.integer((("+", node.value),))
+            return [A.AssignmentNode(index, step, node.operator)]
+        if node.operator != "=":
+            raise _PointerFormError(name)
+        value = self.lowering.pointer(self.instance, node.value)
+        written, changed = [], set()
+        for ((_, slot),), terms in zip(place.indices, value.indices):
+            if slot not in self.slot_names or terms == (("+", slot),):
+                continue
+            if changed & slots_in(terms):
+                raise _PointerFormError(name)
+            changed.add(slot)
+            index = A.IdentifierNode(self.slot_names[slot])
+            written.append(A.AssignmentNode(index, self.integer(terms)))
+        return written
+
+    def _write_IdentifierNode(self, node):
+        name = node.name
+        if name in self.info.pointers:
+            raise _PointerFormError(name)
+        if name in self.instance.places:
+            return self.memory(self.instance.places[name])
+        if name in self.renames:
+            return A.IdentifierNode(self.renames[name])
+        return None
+
+    def _write_VariableNode(self, node):
+        if node.name not in self.renames:
+            return None
+        written = self._copied(node)
+        written.name = self.renames[node.name]
+        return written
+
+    def _accessed(self, node, pointer):
+        place = self.lowering.pointer(self.instance, pointer)
+        # ``*buffer`` and ``*(buffer + n)`` need an index even where the buffer keeps its own name.
+        indexed = isinstance(node, A.ArrayAccessNode) and isinstance(
+            pointer, A.IdentifierNode
+        )
+        if place is None or (indexed and not place.derived):
+            return None
+        if not place.derived:
+            self._check_offset(place.indices[-1])
+            unary = isinstance(node, A.UnaryOpNode)
+            if (unary, place.space, self.lowering.target) == (True, "global", "wgsl"):
+                return None  # The generator writes these as elements itself.
+        return self.memory(self.lowering.place(self.instance, node))
+
+    def _check_offset(self, terms):
+        """Raise for an offset into a buffer that is no integer, or a constant that points before its start."""
+        total = 0
+        for sign, term in terms:
+            negated = isinstance(term, A.UnaryOpNode) and term.operator == "-"
+            value = getattr(term.operand if negated else term, "value", None)
+            place = isinstance(term, A.ASTNode) and self.lowering.place(
+                self.instance, term
+            )
+            held = place and type_from_node(place.type)
+            if isinstance(value, float) or (held and held.kind not in "iu"):
+                raise _PointerFormError("an offset that is no integer")
+            if total is not None and isinstance(value, int):
+                total += value if (sign == "+") != negated else -value
+            else:
+                total = None
+        if total is not None and total < 0:
+            raise _PointerFormError("an offset before the buffer")
+
+    def _write_ArrayAccessNode(self, node):
+        return self._accessed(node, node.array_expr)
+
+    def _write_PointerAccessNode(self, node):
+        return self._accessed(node, node.pointer_expr)
+
+    def _write_UnaryOpNode(self, node):
+        if node.operator == "*":
+            return self._accessed(node, node.operand)
+        if node.operator in ("++", "--"):
+            place = self.lowering.pointer(self.instance, node)
+            if place is not None:
+                return self._term(place.indices[-1][0][1])
+        return None
+
+    def _write_BinaryOpNode(self, node):
+        if node.operator not in _COMPARISONS and node.operator != "-":
+            return None
+        sides = [
+            self.lowering.pointer(self.instance, side)
+            for side in (node.left, node.right)
+        ]
+        if None in sides or not any(side.derived for side in sides):
+            return None
+        if sides[0].viewed and sides[0].same_memory(sides[1]):
+            return self.compared(node.operator, *sides)
+        if not sides[0].same_memory(sides[1]) or len(sides[0].indices) != 1:
+            raise _PointerFormError("a comparison of pointers into two memories")
+        left, right = (self.integer(side.indices[0]) for side in sides)
+        return A.BinaryOpNode(left, node.operator, right)
+
+    def _write_FunctionCallNode(self, node):
+        target = self.instance.calls.get(id(node))
+        self.check_arguments(node)
+        if target is None:
+            return self.length(node) or self.atomic(node) or self._builtin_call(node)
+        callee, places = target
+        arguments = []
+        for index, argument in enumerate(node.arguments):
+            if index in places:
+                arguments.extend(self._passed(callee, index, places[index]))
+            else:
+                arguments.append(self.node(argument))
+        written = copy.copy(node)
+        written.annotations = dict(node.annotations or {})
+        written.function = written.name = A.IdentifierNode(callee.name)
+        written.arguments = written.args = arguments
+        return written
+
+    def _passed(self, callee, index, place):
+        """The arguments that pass ``place`` to memory parameter ``index`` of ``callee``."""
+        name = callee.info.parameters[index].name
+        binding = callee.bindings[name]
+        passed = []
+        if binding.kind in ("array", "buffer"):
+            passed.append(self.memory(replace(place, path=place.path[:-1])))
+        elif binding.kind in ("inout", "view"):
+            passed.append(self.memory(place))
+        elif binding.kind == "shared" and binding.root == name:
+            passed.append(self.memory(replace(place, path=())))
+        for position, terms in enumerate(self.lowering.passed_indices(binding, place)):
+            if not self.lowering.is_zero(Slot(callee.index, name, position)):
+                passed.append(self.integer(terms))
+        return passed
+
+    def _builtin_call(self, node):
+        """A call of a built-in that writes through the pointers it is given: it takes the variables they point at."""
+        name = str(call_name(node) or "")
+        if not (name.lower().startswith("atomic") or name in _WRITING_BUILTINS):
+            return None
+        places = [self.lowering.pointer(self.instance, a) for a in node.arguments]
+        if any(place is not None and place.viewed for place in places):
+            raise _PointerFormError(name)
+        written = copy.copy(node)
+        written.annotations = dict(node.annotations or {})
+        written.arguments = written.args = [
+            (
+                self.node(argument)
+                if place is None or not place.derived
+                else self.memory(place)
+            )
+            for argument, place in zip(node.arguments, places)
+        ]
+        return written

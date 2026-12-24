@@ -6815,28 +6815,13 @@ def test_slang_codegen_lowers_compute_num_workgroups_to_workgroup_count():
             """,
             "a fragment entry point",
         ),
-        (
-            """
-            shader NumWorkGroupsHelper {
-                compute {
-                    layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-                    buffer float* outp;
-                    uint groupsX() { return gl_NumWorkGroups.x; }
-                    void main() {
-                        outp[gl_GlobalInvocationID.x] = float(groupsX());
-                    }
-                }
-            }
-            """,
-            "a helper function",
-        ),
     ],
-    ids=["vertex", "fragment", "helper"],
+    ids=["vertex", "fragment"],
 )
 def test_slang_codegen_refuses_num_workgroups_outside_a_compute_entry_point(
     code, where
 ):
-    # Slang declares no gl_NumWorkGroups; only a compute entry point reads it as WorkgroupCount().
+    # Slang declares no gl_NumWorkGroups; only compute code reads it as WorkgroupCount().
     with pytest.raises(
         SlangLoweringRefused, match=f"gl_NumWorkGroups: .*not in {where}"
     ):

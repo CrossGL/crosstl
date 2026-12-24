@@ -20,7 +20,7 @@ the copy is never shared between threads.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List
 
 from ..ast import ArrayType, FunctionNode, NamedType
@@ -36,6 +36,7 @@ from .glsl_hlsl_cbuffer import (
     layout_scalar_offsets,
 )
 from .hlsl_buffer_layout import (
+    BYTE_BOOL,
     CBUFFER_REGISTER_SIZE,
     HLSL_CBUFFER_LAYOUT,
     HlslLayoutType,
@@ -56,6 +57,10 @@ HLSL_SCALAR_TYPES = {
 }
 _PACKOFFSET = re.compile(r"\s*:\s*packoffset\s*\([^)]*\)\s*$")
 _ORIENTATION = re.compile(r"^(?:row_major|column_major)\s+")
+
+
+# The name of a block's loader is this prefix and the block's name.
+LOADER_PREFIX = "__crossgl_load_"
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,27 @@ def _without_placements(layout_type):
         struct_name=layout_type.struct_name,
         members=tuple(
             (name, _without_placements(member)) for name, member in layout_type.members
+        ),
+    )
+
+
+def with_byte_booleans(layout_type):
+    """``layout_type`` with MSL's one-byte booleans, or ``None`` when it holds no boolean."""
+    if layout_type.scalar == "bool":
+        return replace(layout_type, scalar=BYTE_BOOL)
+    if layout_type.kind == "array":
+        element = with_byte_booleans(layout_type.element)
+        return None if element is None else replace(layout_type, element=element)
+    changed = [
+        (name, with_byte_booleans(member)) for name, member in layout_type.members
+    ]
+    if not any(member for _name, member in changed):
+        return None
+    return replace(
+        layout_type,
+        members=tuple(
+            (name, new or old)
+            for (name, new), (_name, old) in zip(changed, layout_type.members)
         ),
     )
 
@@ -269,7 +295,7 @@ class HlslGlslBlockRegisters:
             first_offset=min((placement.offset for placement in placements), default=0),
             statics=declarations,
             word_reader=word_reader,
-            loader_name=f"__crossgl_load_{node.name}",
+            loader_name=f"{LOADER_PREFIX}{node.name}",
             loader_body="".join(f"{line}\n" for line in loader.lines),
         )
 
@@ -308,8 +334,11 @@ class HlslGlslBlockRegisters:
                 names.add(str(name).strip().strip('"'))
         return names
 
-    def generate_hlsl_glsl_block_loads(self, function_name, is_entry, indent):
-        """Calls of every register loader, first in a stage entry or patch-constant function."""
+    def generate_hlsl_glsl_block_loads(self, function, function_name, is_entry, indent):
+        """Calls of the register loaders, first in a stage entry or patch-constant function.
+
+        A block at a register that another entry point uses for something else is copied only where it is read.
+        """
         loaders = getattr(self, "hlsl_glsl_block_loaders", None) or ()
         if not loaders:
             return ""
@@ -317,7 +346,13 @@ class HlslGlslBlockRegisters:
         if not is_entry and function_name not in patch_functions:
             return ""
         prefix = "    " * indent
-        return "".join(f"{prefix}{name}();\n" for name in loaders)
+        resources = self.hlsl_entry_resources
+        return "".join(
+            f"{prefix}{name}();\n"
+            for name in loaders
+            if resources is None
+            or resources.loads_block(function, name.removeprefix(LOADER_PREFIX))
+        )
 
     # Loaders ----------------------------------------------------------------
 
@@ -345,6 +380,17 @@ class HlslGlslBlockRegisters:
             return
         index = f"__crossgl_{loader.block}_i{depth - 1}"
         stride = layout_array_stride(layout_type, loader.layout)
+        if stride % WORD_SIZE:
+            # Elements that share a word, such as MSL booleans, are read one by one.
+            for element in range(layout_type.count):
+                self.hlsl_glsl_block_load_value(
+                    loader,
+                    layout_type.element,
+                    f"{target}[{element}]",
+                    location.shifted(element * stride),
+                    depth,
+                )
+            return
         if stride % CBUFFER_REGISTER_SIZE == 0:
             # The elements start registers: the index counts whole registers.
             registers = stride // CBUFFER_REGISTER_SIZE
@@ -399,10 +445,24 @@ class HlslGlslBlockRegisters:
         register, component = location.register_and_component(loader.registers)
         return f"{register}.{COMPONENTS[component]}"
 
+    @classmethod
+    def hlsl_glsl_block_byte(cls, loader, location):
+        """The byte at ``location``, in place in its little-endian word."""
+        mask = 0xFF << 8 * (location.byte % WORD_SIZE)
+        return f"({cls.hlsl_glsl_block_word(loader, location)} & {mask:#x}u)"
+
     def hlsl_glsl_block_vector_value(self, loader, layout_type, location):
         """The value of a scalar or vector whose first byte is at ``location``."""
         scalar = layout_type.scalar
         width = layout_type.components if layout_type.kind == "vector" else 1
+        if scalar == BYTE_BOOL:
+            parts = [
+                self.hlsl_glsl_block_byte(loader, location.shifted(index))
+                for index in range(width)
+            ]
+            if width == 1:
+                return f"({parts[0]} != 0u)"
+            return f"(uint{width}({', '.join(parts)}) != 0u)"
         if layout_type.scalar_size == 8:
             parts = [
                 hlsl_value_from_word_pair(
@@ -438,4 +498,5 @@ __all__ = [
     "hlsl_members_hold_struct_placements",
     "hlsl_value_from_words",
     "hlsl_value_from_word_pair",
+    "with_byte_booleans",
 ]

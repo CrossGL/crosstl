@@ -14,6 +14,7 @@ from ..ast import (
 )
 from ..refusals import CudaRefusal
 from ..semantics.declared_types import declared_type_names
+from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -40,9 +41,12 @@ from .cuda_function_prototypes import (
     prototype_of,
 )
 from .cuda_gather import CudaGatherMixin
+from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
+from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
+from .cuda_matrix_types import matrix_expression_type
 from .cuda_query_metadata import CudaQueryMetadataMixin
 from .cuda_query_returns import CudaQueryReturnMixin
 from .cuda_refusals import CudaLoweringRefused
@@ -95,6 +99,7 @@ from .resource_query import ResourceQueryMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_local_structs import module_structs
 from .stage_utils import is_fragment_output_parameter
+from .type_query_memo import scoped_type_query
 from .value_array_parameters import (
     collect_function_parameters_by_name,
     collect_struct_names,
@@ -238,6 +243,7 @@ class CudaCodeGen(
         self.function_parameters_by_name = {}
         self.value_array_struct_names = frozenset()
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         self.query_resource_names = set()
         self.query_metadata_function_params = {}
         self.query_functions_by_name = {}
@@ -366,6 +372,8 @@ class CudaCodeGen(
         ast_node = rename_reserved_program_names(ast_node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
+        # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
+        type_double_literals(ast_node)
         # CUDA has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
         ast_node = materialize_structured_buffer_counters(
             ast_node, _refuse_buffer_counter
@@ -415,6 +423,7 @@ class CudaCodeGen(
         )
         self.reject_unsupported_generic_functions(ast_node)
         self.helper_functions = {}
+        self.volatile_memory_names = set()
         # File-scope constants already folded, by name (cuda_constant_folding).
         self.folded_constants = {}
         # Workgroup variables declared at file scope because a stage function uses them (cuda_shared_memory).
@@ -460,7 +469,7 @@ class CudaCodeGen(
         self.reserve_explicit_cuda_resource_bindings(ast_node)
         self.visit(ast_node)
         self.insert_helper_functions()
-        result = "\n".join(self.output)
+        result = insert_matrix_helpers("\n".join(self.output))
         self.reject_unresolved_generic_output(result)
         return result
 
@@ -524,7 +533,7 @@ class CudaCodeGen(
         # CUDA headers above declares.
         self.emit("#include <cstdint>")
         self.emit("")
-        self.emit_generated_code(self.generate_cuda_matrix_type_helpers())
+        self.emit(MATRIX_HELPERS_MARKER)
         self.emit("")
         if self.has_geometry_stage(node):
             self.emit_generated_code(self.generate_cuda_geometry_stream_helpers())
@@ -1403,10 +1412,14 @@ class CudaCodeGen(
             return parts[1]
         return None
 
+    @scoped_type_query
     def expression_result_type(self, node):
         """Infer expression result types with CUDA structured-buffer operations."""
         if is_comma_expression(node):
             return self.expression_result_type(comma_result_operand(node))
+        matrix_type = matrix_expression_type(self, node)
+        if matrix_type is not None:
+            return matrix_type
         if isinstance(node, (IdentifierNode, VariableNode)):
             name = getattr(node, "name", None)
             if not self.cuda_identifier_shadows_compute_builtin(name):
@@ -1470,6 +1483,9 @@ class CudaCodeGen(
             )
             if componentwise_type is not None:
                 return componentwise_type
+            half2_math_type = half2_math_result_type(self, func_name, raw_args)
+            if half2_math_type is not None:
+                return half2_math_type
             if func_name in CUDA_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,

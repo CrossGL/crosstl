@@ -66,7 +66,7 @@ METAL_ENTRY_FUNCTION_RE = re.compile(
 )
 MLX_INSTANTIATE_KERNEL_RE = re.compile(r"\binstantiate_kernel\s*\(")
 MLX_HOST_NAME_DECL_RE = re.compile(
-    r"\btemplate\s+\[\[\s*host_name\s*\(\s*(?P<host>"
+    r"\btemplate\s*\[\[\s*host_name\s*\(\s*(?P<host>"
     + METAL_STRING_EXPRESSION_PATTERN
     + r")\s*\)\s*\]\]\s*"
     r"\[\[\s*kernel\s*\]\]\s*decltype\s*\(\s*(?P<function>"
@@ -74,6 +74,8 @@ MLX_HOST_NAME_DECL_RE = re.compile(
     re.DOTALL,
 )
 DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT = 512
+# Helper specializations each explicitly instantiated kernel adds to the default limit.
+SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION = 16
 SOURCE_ANALYSIS_CACHE_LIMIT = 8
 LOCAL_DATA_MEMBER_MEMO_LIMIT = 65536
 _UNPARSED = object()
@@ -512,6 +514,13 @@ class _MetalIntegralConstantBinding:
     # ``using``/``typedef`` names a type: it shadows outer constants but is no
     # unresolved value.
     type_alias: bool = False
+    # A function's own name, a complete template argument that needs no value.
+    function: bool = False
+
+    @property
+    def unresolved(self) -> bool:
+        """Whether the name is a value that isn't known."""
+        return self.value is None and not self.type_alias and not self.function
 
 
 @dataclass(frozen=True)
@@ -896,6 +905,8 @@ class _MetalStructDefinition:
     base_clause: str = ""
     aggregate_kind: str = "struct"
     layout_supported: bool = True
+    # The body, where ``data_members`` do not describe the layout but the declarations in the body may.
+    layout_text: str = ""
     member_prototype_names: Set[str] = field(default_factory=set)
     # Struct-scoped `using` / `typedef` aliases. These remain in the data-only
     # struct, but lowered method bodies need the same lexical type context when
@@ -989,9 +1000,3 @@ class _PromotedFunctionDefinition:
     function: _MetalFunctionDefinition
     parameter_count: int
     promoted_parameters: Tuple[_PromotedFunctionParameter, ...]
-
-
-# Characters `_find_static_constexpr_calls` acts on: quotes, a slash that may
-# open a comment, and every word character that is not a decimal digit (a
-# superset of the identifier starts it reads).
-_CONSTEXPR_CALL_SCAN_STOPS = re.compile(r"[\"'/]|[^\W\d]")

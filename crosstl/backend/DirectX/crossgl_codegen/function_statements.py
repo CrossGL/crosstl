@@ -300,8 +300,11 @@ class FunctionStatementMixin:
             texel_update = self.generate_storage_image_component_update(
                 stmt, indent, is_main
             )
+            matrix_write = self.matrix_component_statement(stmt, indent, is_main)
             if texel_update is not None:
                 code += texel_update
+            elif matrix_write is not None:
+                code += matrix_write
             else:
                 code += self.generate_assignment(stmt, is_main) + ";\n"
 

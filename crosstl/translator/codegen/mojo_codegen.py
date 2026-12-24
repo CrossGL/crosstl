@@ -54,6 +54,7 @@ from .mojo_generic_types import MojoGenericTypeMixin
 from .mojo_kernel_arguments import MojoKernelArgumentMixin
 from .mojo_match_lowering import MojoMatchMixin
 from .mojo_math_helpers import MojoMathHelperMixin
+from .mojo_matrix_ops import MojoMatrixOpMixin
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
 from .mojo_private_globals import MojoPrivateGlobalMixin
@@ -152,6 +153,7 @@ from .mojo_vector_ops import MojoVectorOpMixin
 from .mojo_wave_ops import MOJO_WAVE_IMPORTS, MojoWaveOpMixin
 from .precise_evaluation import refuse_precise_evaluation
 from .sampler_pairs import canonicalize_separate_textures
+from .spirv_union_storage import lower_union_storage
 from .written_function_names import (
     MOJO_CALLABLE_FUNCTION_NAMES,
     MOJO_NON_CALLS,
@@ -253,6 +255,7 @@ class MojoCodeGen(
     MojoTargetShapeMixin,
     MojoResourceCallMixin,
     MojoVectorOpMixin,
+    MojoMatrixOpMixin,
     MojoResourceHelperMixin,
     MojoMathHelperMixin,
     MojoTypeMixin,
@@ -273,6 +276,7 @@ class MojoCodeGen(
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
+        self.function_written_parameters = {}
         self.function_overload_signatures = {}
         self.function_return_resource_aliases = {}
         self.function_return_resource_static_aliases = {}
@@ -344,6 +348,8 @@ class MojoCodeGen(
         self.required_constructor_helpers = {}
         self.required_select_helpers = set()
         self.required_matrix_types = set()
+        self.required_matrix_methods = {}
+        self.required_matrix_functions = set()
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
@@ -358,10 +364,12 @@ class MojoCodeGen(
         self.current_shader_stage_count = 0
         self.expression_identifier_replacements = {}
         self.do_while_contexts = []
+        self.switch_contexts = []
         self.for_contexts = []
         self.loop_exit_alias_state_stack = []
         self.loop_depth = 0
         self.do_while_counter = 0
+        self.switch_counter = 0
         self.lambda_counter = 0
         self.match_expression_counter = 0
         self.match_subject_counter = 0
@@ -567,6 +575,9 @@ class MojoCodeGen(
         """Render complete Mojo-like shader source for a CrossGL AST."""
         refuse_cooperative_matrices(ast, label="Mojo", target="mojo")
         refuse_precise_evaluation(ast, label="Mojo", target="mojo")
+        # A @union_layout structure keeps one storage word its members reinterpret, as in SPIR-V output; a view
+        # the words cannot express is refused typed instead of written with separate member storage.
+        ast = lower_union_storage(ast, "mojo")
         # A separate CrossGL texture is the same Mojo texture as a combined one sampled with explicit samplers.
         ast = canonicalize_separate_textures(ast)
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
@@ -574,6 +585,7 @@ class MojoCodeGen(
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}
+        self.function_written_parameters = {}
         self.function_overload_signatures = {}
         self.function_return_resource_aliases = {}
         self.function_return_resource_static_aliases = {}
@@ -648,6 +660,8 @@ class MojoCodeGen(
         self.required_constructor_helpers = {}
         self.required_select_helpers = set()
         self.required_matrix_types = set()
+        self.required_matrix_methods = {}
+        self.required_matrix_functions = set()
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
@@ -661,10 +675,12 @@ class MojoCodeGen(
         self.current_shader_stage_count = len(getattr(ast, "stages", {}) or {})
         self.expression_identifier_replacements = {}
         self.do_while_contexts = []
+        self.switch_contexts = []
         self.for_contexts = []
         self.loop_exit_alias_state_stack = []
         self.loop_depth = 0
         self.do_while_counter = 0
+        self.switch_counter = 0
         self.lambda_counter = 0
         self.match_expression_counter = 0
         self.match_subject_counter = 0
@@ -943,6 +959,10 @@ class MojoCodeGen(
                 if info is not None and info[0] == "DType.bool":
                     return f"(~{operand})"
                 return f"(not {operand})"
+            if op == "-":
+                matrix_negation = self.generate_matrix_negation(expr, operand)
+                if matrix_negation is not None:
+                    return matrix_negation
             return f"({op}{operand})"
         elif (
             isinstance(expr, ArrayAccessNode)
@@ -1256,6 +1276,8 @@ class MojoCodeGen(
             code += "# CrossGL matrix types\n"
             for key in sorted(self.required_matrix_types):
                 code += self.generate_matrix_type(key)
+            for key in sorted(self.required_matrix_functions):
+                code += self.generate_matrix_function(key)
             code += "\n"
 
         if matrix_saturate_helpers:

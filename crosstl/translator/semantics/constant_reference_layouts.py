@@ -17,8 +17,9 @@ a stage entry into one: ``constant Params& params @buffer(2)`` becomes
 
 with the parameter's attributes, and the parameter is removed. The block holds exactly one ``Params`` at byte 0, so
 its bytes are the buffer's, and every ``params.member`` read in the entry and its callees reads the block member of
-the same name. Two entries may share one block when they declare the same parameter; parameters that share a name but
-not a type or binding, a marked reference parameter of a function that is not a stage entry, and a marked parameter
+the same name. Two entries share one block when they declare the same parameter. Where the parameters share a name but
+not a type or binding, the later entry's block and its references are renamed to ``<entry>_<name>``. A block of one
+compute entry is marked with it, so that generators let another entry use its slot. A marked reference parameter of a function that is not a stage entry, and a marked parameter
 the function writes through, raise :class:`ConstantReferenceLayoutError`.
 """
 
@@ -26,6 +27,10 @@ from __future__ import annotations
 
 from .. import ast as A
 from ..codegen.glsl_block_layout import declared_buffer_layout
+from ..codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    rename_references,
+)
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import iter_functions
 
@@ -36,7 +41,15 @@ __all__ = [
 ]
 
 HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
-TARGETS = frozenset({"opengl", "glsl", "webgl", "vulkan", "spirv"}) | HLSL_TARGETS
+TARGETS = HLSL_TARGETS | {
+    "opengl",
+    "glsl",
+    "webgl",
+    "vulkan",
+    "spirv",
+    "wgsl",
+    "slang",
+}
 
 
 class ConstantReferenceLayoutError(TranslationDiagnostic):
@@ -72,6 +85,16 @@ def _stage_entries(program):
     }
 
 
+def _compute_entries(program):
+    stages = getattr(program, "stages", None) or {}
+    return {
+        id(stage.entry_point)
+        for stage_type, stage in (stages.items() if isinstance(stages, dict) else ())
+        if str(getattr(stage_type, "value", stage_type)).lower() == "compute"
+        and getattr(stage, "entry_point", None) is not None
+    }
+
+
 def _attribute_key(attribute):
     arguments = tuple(
         str(getattr(argument, "name", getattr(argument, "value", argument)))
@@ -99,12 +122,11 @@ def _module_names(program):
     return names
 
 
-def _block_name(parameter_name, taken):
-    name = f"{parameter_name}_block"
-    index = 1
+def _unused_name(base, taken):
+    name, index = base, 1
     while name in taken:
         index += 1
-        name = f"{parameter_name}_block{index}"
+        name = f"{base}{index}"
     taken.add(name)
     return name
 
@@ -150,33 +172,33 @@ def hoist_constant_reference_layouts(program, target) -> int:
             target=target,
         )
     taken = _module_names(program)
+    compute = _compute_entries(program)
     blocks = {}
     for function, parameter, _layout in hoisted:
         referenced = parameter.param_type.referenced_type
+        name = parameter.name
         key = (
             _type_key(referenced),
             tuple(_attribute_key(attribute) for attribute in parameter.attributes),
         )
-        previous = blocks.get(parameter.name)
-        if previous is not None:
-            if previous[0] != key:
-                raise ConstantReferenceLayoutError(
-                    f"constant reference parameter '{parameter.name}' of '{function.name}' differs in type or "
-                    "binding from a parameter of the same name in another stage entry; the target declares both "
-                    "as one module constant buffer",
-                    target=target,
-                )
+        if name in blocks and blocks[name][0] != key:
+            name = _unused_name(f"{function.name}_{name}", taken)
+            rename_references(function, {parameter.name: name})
+        if name in blocks:
+            blocks[name][2].append(function)
         else:
-            member = A.StructMemberNode(parameter.name, referenced)
             block = A.StructNode(
-                _block_name(parameter.name, taken),
-                [member],
+                _unused_name(f"{name}_block", taken),
+                [A.StructMemberNode(name, referenced)],
                 attributes=list(parameter.attributes),
             )
             block.is_cbuffer = True
-            blocks[parameter.name] = (key, block)
+            blocks[name] = (key, block, [function])
             cbuffers.append(block)
         function.parameters = [
             other for other in function.parameters if other is not parameter
         ]
+    for _key, block, functions in blocks.values():
+        if len(functions) == 1 and id(functions[0]) in compute:
+            block.add_annotation(ENTRY_ARGUMENT_ANNOTATION, functions[0].name)
     return len(blocks)

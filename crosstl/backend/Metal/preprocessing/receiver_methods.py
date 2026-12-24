@@ -412,9 +412,10 @@ class MetalReceiverMethodMixin:
                 or declared_type
                 for declared_type in declared_types
             ]
-        buffer_view = self._flatten_types_at(buffer_element_types, arg_open)
-        local_view = self._flatten_types_at(local_variable_types, arg_open)
-        struct_field_types = self._struct_field_types_at(
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
+        struct_field_types = self._lazy_struct_field_types_at(
             variable_types,
             structs_by_name,
             arg_open,

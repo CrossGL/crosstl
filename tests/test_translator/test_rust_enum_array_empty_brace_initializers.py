@@ -64,7 +64,7 @@ def test_static_enum_array_elements_are_the_zero_variant(tmp_path):
         "    M table[2] = {};\n    int probe() {\n        M arr[2] = table;",
     )
     output = translate(tmp_path, source)
-    assert "static TABLE: [M; 2] = [M::B, M::B];" in output
+    assert "const TABLE: [M; 2] = [M::B, M::B];" in output
     assert "Default::default()" not in output
 
 

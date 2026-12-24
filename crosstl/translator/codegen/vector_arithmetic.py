@@ -2,6 +2,7 @@
 
 from ..ast import (
     ArrayAccessNode,
+    AssignmentNode,
     BinaryOpNode,
     FunctionCallNode,
     IdentifierNode,
@@ -103,6 +104,18 @@ NUMERIC_SCALARS = FLOAT_SCALARS | INTEGER_SCALARS
 REFLECTION_BUILTIN_ARITIES = {"reflect": 2, "refract": 3, "faceforward": 3}
 # Component-wise on vectors (GLSL 4.60 section 8.3); CUDA and HIP declare them for scalars only.
 FLOAT_CLASSIFICATION_FUNCTIONS = frozenset({"isnan", "isinf"})
+
+
+def _may_have_side_effects(expression):
+    walk = getattr(expression, "walk", None)
+    if walk is None:
+        return False
+    for node in walk():
+        if isinstance(node, (AssignmentNode, FunctionCallNode)):
+            return True
+        if isinstance(node, UnaryOpNode) and node.operator in {"++", "--"}:
+            return True
+    return False
 
 
 class VectorArithmeticMixin:
@@ -1036,7 +1049,7 @@ class VectorArithmeticMixin:
 
     def lower_vector_unary_operation(self, operand_node, operand_expr, operator):
         """Lower vector unary arithmetic into a helper call when required."""
-        if operator not in {"-", "!", "not"}:
+        if operator not in {"-", "~", "!", "not"}:
             return None
 
         operand_type = self.expression_result_type(operand_node)
@@ -1044,10 +1057,8 @@ class VectorArithmeticMixin:
         if vector_info is None:
             return None
 
-        helper_name = (
-            self.require_vector_logical_not_helper(vector_info)
-            if operator in {"!", "not"}
-            else self.require_vector_negation_helper(vector_info)
+        helper_name = self.require_vector_unary_helper(
+            vector_info, "!" if operator == "not" else operator
         )
         if helper_name is None:
             return None
@@ -1912,40 +1923,25 @@ class VectorArithmeticMixin:
             return vector_info["component_type"] in {"float", "double", "half"}
         return self.scalar_component_type(vtype) in {"float", "double", "half"}
 
-    def require_vector_negation_helper(self, vector_info):
-        """Register and return a helper function for vector unary negation."""
-        if vector_info["component_type"] in {"bool", "uint", "u64"}:
+    def require_vector_unary_helper(self, vector_info, operator):
+        """Register and return a helper that applies ``-``, ``~`` or, to a bool vector, ``!`` to each component.
+
+        CUDA's vector types are plain structures without operators.
+        """
+        component_type = vector_info["component_type"]
+        if (component_type == "bool") != (operator == "!") or (
+            operator == "~" and component_type in {"float", "double", "half"}
+        ):
             return None
 
         vector_type = vector_info["type"]
-        helper_name = f"cgl_{vector_type}_neg"
+        name = {"-": "neg", "~": "complement", "!": "not"}[operator]
+        helper_name = f"cgl_{vector_type}_{name}"
         if helper_name in self.helper_functions:
             return helper_name
 
         components = [
-            f"(-value.{component})" for component in vector_info["components"]
-        ]
-        helper = (
-            f"__device__ inline {vector_type} {helper_name}({vector_type} value)\n"
-            "{\n"
-            f"    return {vector_info['constructor']}({', '.join(components)});\n"
-            "}"
-        )
-        self.helper_functions[helper_name] = helper
-        return helper_name
-
-    def require_vector_logical_not_helper(self, vector_info):
-        """Register and return a helper function for bool-vector logical not."""
-        if vector_info["component_type"] != "bool":
-            return None
-
-        vector_type = vector_info["type"]
-        helper_name = f"cgl_{vector_type}_not"
-        if helper_name in self.helper_functions:
-            return helper_name
-
-        components = [
-            f"(!value.{component})" for component in vector_info["components"]
+            f"({operator}value.{component})" for component in vector_info["components"]
         ]
         helper = (
             f"__device__ inline {vector_type} {helper_name}({vector_type} value)\n"
@@ -2351,10 +2347,24 @@ class VectorArithmeticMixin:
                 return f"{helper_name}({args[0]})"
             return None
 
-        component_type = self.scalar_component_type(arg_type) or "float"
+        component_type = self.scalar_component_type(arg_type)
         if component_type == "bool":
             return None
-        return self.format_sign_component(component_type, args[0])
+        if component_type not in {None, "uint"} and _may_have_side_effects(raw_args[0]):
+            # The inline form reads its operand twice, so a call or i++ would run twice.
+            if not isinstance(arg_type, str):
+                arg_type = self.convert_type_node_to_string(arg_type)
+            scalar_type = self.map_vector_arithmetic_type(arg_type)
+            helper_name = f"cgl_{scalar_type.replace(' ', '_')}_sign"
+            if helper_name not in self.helper_functions:
+                self.helper_functions[helper_name] = (
+                    f"__device__ inline {scalar_type} {helper_name}({scalar_type} value)\n"
+                    "{\n"
+                    f"    return {self.format_sign_component(component_type, 'value')};\n"
+                    "}"
+                )
+            return f"{helper_name}({args[0]})"
+        return self.format_sign_component(component_type or "float", args[0])
 
     def require_vector_sign_helper(self, vector_info):
         component_type = vector_info["component_type"]

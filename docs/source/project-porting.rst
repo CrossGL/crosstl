@@ -2142,6 +2142,29 @@ guessing a source-device flushing rule. This is not an output-underflow profile
 or a full-domain accuracy guarantee. Cross-target result-underflow parity and
 complete project numerical parity remain unresolved.
 
+Sine and cosine
+~~~~~~~~~~~~~~~
+
+Metal's ``precise::sin``, ``precise::cos`` and ``precise::sincos`` use a portable
+binary32 implementation on every target that can keep its operations in order.
+``fast::sin``, ``sin`` and their cosine forms use the target's own function, whose
+error the target chooses: Direct3D asks for an absolute error of 0.0008 between
+-100 pi and 100 pi. A program that needs more, such as an FFT that computes its twiddle
+factors, can select the portable implementation for those calls too:
+
+.. code-block:: toml
+
+   [project.source_options.metal.target_options.directx]
+   binary32_trigonometric_accuracy_profile = "portable"
+
+The profile covers binary32 scalars and vectors in every namespace. ``half`` and
+``bfloat`` calls, and functions the source defines, are unchanged. A global
+initializer that needs the helper produces
+``project.translate.metal-precise-math-unsupported``, and WGSL output refuses the
+profile as it refuses the precise functions. Reports, runtime manifests and
+packages retain ``binary32TrigonometricAccuracyProfile`` and validate it against
+the resolved target and path options. The default remains target-native.
+
 Binary32 remainder
 ~~~~~~~~~~~~~~~~~~
 
@@ -5236,15 +5259,18 @@ as observed caller data. This opt-in post-dispatch check does not establish
 immutability during execution, authorize index-range assumptions or observe
 every allocation automatically.
 
-Flat mixed-scalar storage records retain each field's name, physical type, byte
-offset, size and alignment, together with the padded record stride. This
-contract applies to Metal pointer buffers, HLSL structured buffers and OpenGL
-std430 storage arrays containing 32-bit floats or signed/unsigned 32/64-bit
-integers. It does not use uniform-block packing or describe a mixed record as a
-homogeneous vector.
+Mixed storage records retain each field's name, physical type, byte offset, size
+and alignment, together with the padded record stride. This contract applies to
+Metal pointer buffers, HLSL structured buffers and OpenGL std430 storage arrays.
+Fields are 32-bit floats, signed/unsigned 32/64-bit integers, booleans, records
+of such fields, and fixed-size arrays of numbers or records. A nested record
+lists its own ``structMembers``, whose offsets count from the start of that
+record. The contract does not use uniform-block packing or describe a mixed
+record as a homogeneous vector.
 
 ``pack_storage_records(layout, records)`` packs named field mappings into
-little-endian ``uint32`` transport words and zeroes padding. Pass the returned
+little-endian ``uint32`` transport words and zeroes padding. A nested record is
+a mapping of its own fields and an array is a list. Pass the returned
 words with ``dtype="uint32"`` and shape
 ``(len(records), layout["elementStrideBytes"] // 4)``. The reflected
 ``elementType="record"`` and ``payloadEncoding="uint32-le-words"`` distinguish
@@ -5252,8 +5278,9 @@ physical transport from shader field types. Explicit physical words can retain
 particular floating-point bit patterns, including NaN payloads. Request
 construction rejects incomplete records, contradictory layouts and invalid
 allocation views; native preparation revalidates the record contract.
-Nested records, member arrays, pointer fields, vectors and mixed narrow-scalar
-records remain unsupported rather than receiving guessed layouts.
+Runtime-sized and multidimensional member arrays, pointer fields, vectors and
+mixed narrow-scalar records remain unsupported rather than receiving guessed
+layouts.
 
 An exact binding name may appear in both ``input_values`` and ``output_values``
 only when the descriptor reflects that resource as ``read_write``. In the

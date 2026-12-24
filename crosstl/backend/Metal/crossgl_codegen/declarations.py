@@ -241,7 +241,11 @@ class MetalDeclarationMixin:
             return None
         return evaluate_literal_int_expression(
             node,
-            self.visible_global_integral_constant_bindings(),
+            {
+                **self.visible_global_integral_constant_bindings(),
+                "true": 1,
+                "false": 0,
+            },
         )
 
     def effective_metal_variable_type(self, var):

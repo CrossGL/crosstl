@@ -12,6 +12,7 @@ from ..MetalParser import (
 from ..preprocessor import (
     DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
 )
+from .member_function_owners import MemberFunctionOwners
 
 
 class MetalConverterSetupMixin:
@@ -28,12 +29,13 @@ class MetalConverterSetupMixin:
         binary32_log_profile,
         binary32_power_operand_profile,
         binary32_power_accuracy_profile,
+        binary32_trigonometric_accuracy_profile,
         floating_contraction_profile,
         preserve_resource_origins,
         keep_target_constant_layouts,
         threadgroup_size,
     ):
-        """Check and store the threadgroup size, the resource-origin and constant-layout flags, and the contraction, power, FMA, division, binary16, comparison, atan2 and log profiles."""
+        """Check and store the threadgroup size, the resource-origin and constant-layout flags, and the contraction, power, trigonometric, FMA, division, binary16, comparison, atan2 and log profiles."""
         # The host picks a Metal kernel's threadgroup size at dispatch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
         if type(preserve_resource_origins) is not bool:
@@ -58,6 +60,13 @@ class MetalConverterSetupMixin:
                 "binary32_power_accuracy_profile must be 'portable-finite' or None"
             )
         self.binary32_power_accuracy_profile = binary32_power_accuracy_profile
+        if binary32_trigonometric_accuracy_profile not in (None, "portable"):
+            raise MetalSourceRefusal(
+                "binary32_trigonometric_accuracy_profile must be 'portable' or None"
+            )
+        self.binary32_trigonometric_accuracy_profile = (
+            binary32_trigonometric_accuracy_profile
+        )
         if binary32_power_operand_profile not in (None, "flush-subnormals"):
             raise MetalSourceRefusal(
                 "binary32_power_operand_profile must be 'flush-subnormals' or None"
@@ -299,6 +308,7 @@ class MetalConverterSetupMixin:
         self.struct_name_map = {}
         self.ambiguous_struct_names = set()
         self.nested_struct_types_by_owner = {}
+        self.member_function_owners = MemberFunctionOwners(self)
         self.struct_static_constants = {}
         self.struct_static_constant_members = {}
         self.struct_static_constant_owner_candidates = {}

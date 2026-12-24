@@ -57,6 +57,8 @@ from ..matrix_shape import (
     crossgl_matrix_componentwise_type,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.hub_types import call_name
+from ..semantics.rewrite import is_pure, pure_user_function_names
 from ..source_licenses import source_license_comments
 from ..structure_conversions import StructureConversionKind
 from ..validation import expression_debug_name
@@ -70,6 +72,7 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .assignment_values import assignment_value_expression
+from .ast_walk import walk_ast_values
 from .builtin_result_types import GLSL_FAMILY, component_access_type
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
@@ -114,7 +117,7 @@ from .generic_struct_utils import (
 )
 from .glsl_atomic_counters import counter_placements
 from .glsl_call_helpers import emit_glsl_call_helpers
-from .glsl_compute_derivative_groups import compute_derivative_group_layout
+from .glsl_compute_derivative_groups import compute_derivative_group_layouts
 from .glsl_descriptor_sets import GLSLDescriptorSetBindingsMixin
 from .glsl_entry_resource_names import glsl_entry_resource_parameter_names
 from .glsl_exact_lookups import glsl_call_names_resolving_to
@@ -136,6 +139,7 @@ from .glsl_hlsl_structured import GLSLHlslStructuredBuffers
 from .glsl_hlsl_values import GLSLHlslValueMixin
 from .glsl_invariant_builtins import invariant_builtin_redeclarations
 from .glsl_lane_queries import LANE_QUERY, reads_system_input
+from .glsl_lane_symmetry import LaneSymmetryFacts, lane_symmetry_facts
 from .glsl_narrow_vectors import GLSLNarrowVectorMixin, narrow_scalars_promote
 from .glsl_program_requirements import finish_glsl_program_requirements
 from .glsl_quad_lane_reads import glsl_quad_lane_read_call, quad_lane_read_needs_helper
@@ -1563,6 +1567,9 @@ class GLSLCodeGen(
         entry_seeds = self.glsl_software_subgroup_uniform_seed_names(
             ast, entry_function, target_stage
         )
+        self.glsl_software_subgroup_lane_facts = lane_symmetry_facts(
+            self, ast, entry_function, functions_by_id, edges, entry_seeds
+        )
         self.glsl_software_subgroup_immutable_uniform_names = (
             self.glsl_software_subgroup_immutable_entry_names(
                 entry_function, entry_seeds
@@ -1581,7 +1588,7 @@ class GLSLCodeGen(
         )
         uniform_entry_call_ids = self.glsl_software_subgroup_uniform_top_level_call_ids(
             getattr(entry_function, "body", None)
-        )
+        ) | set(self.glsl_software_subgroup_lane_facts.calls)
         entry_id = id(entry_function)
 
         for call, error in unresolved_edges.get(entry_id, ()):
@@ -1775,6 +1782,7 @@ class GLSLCodeGen(
         self.glsl_software_subgroup_modular_stride_loops = set()
         self.glsl_software_subgroup_call_mutations = {}
         self.glsl_software_subgroup_uniform_call_ids = set()
+        self.glsl_software_subgroup_lane_facts = LaneSymmetryFacts()
         self.glsl_software_subgroup_uniform_returns = UniformReturnAnalysis({}, set())
         self.glsl_software_subgroup_resource_names = set()
         self.glsl_software_subgroup_function_uniform_seeds = {}
@@ -2049,7 +2057,8 @@ class GLSLCodeGen(
                 )
 
     def glsl_software_subgroup_exit_uniform_expression(self, node, names, components):
-        if isinstance(node, LiteralNode):
+        proven = self.glsl_software_subgroup_lane_facts.expressions
+        if isinstance(node, LiteralNode) or id(node) in proven:
             return True
         if isinstance(node, IdentifierNode):
             return node.name in names
@@ -2303,6 +2312,7 @@ class GLSLCodeGen(
                         }
 
         visit(function.body, facts["uniform_names"], facts["uniform_components"])
+        self.glsl_software_subgroup_lane_facts.add_arguments(self, function, arguments)
         return arguments
 
     def validate_glsl_software_subgroup_exits(
@@ -2388,6 +2398,7 @@ class GLSLCodeGen(
             has_exit = any(
                 isinstance(node, (ReturnNode, BreakNode, ContinueNode))
                 and id(node) not in dead_ids
+                and id(node) not in self.glsl_software_subgroup_lane_facts.exits
                 for node in self.glsl_software_subgroup_reachable_nodes(statement)
             )
             fixed = guards.get(id(statement)) if isinstance(statement, IfNode) else None
@@ -2719,7 +2730,8 @@ class GLSLCodeGen(
             getattr(node, "body", None), control_names
         ):
             if isinstance(child, (BreakNode, ContinueNode, ReturnNode)):
-                return False
+                if id(child) not in self.glsl_software_subgroup_lane_facts.exits:
+                    return False
             if isinstance(child, VariableNode):
                 if child.name in visible:
                     return False
@@ -2951,6 +2963,7 @@ class GLSLCodeGen(
         self.function_definitions = {
             func.name: func for func in functions if getattr(func, "name", None)
         }
+        self.pure_user_function_names = pure_user_function_names(functions)
         self.validate_glsl_atomic_fences_before_resource_qualifiers(ast, target_stage)
         self.validate_typed_resource_memory_qualifier_contracts(ast, target_stage)
         self.glsl_function_overloads_by_name = {}
@@ -4294,6 +4307,7 @@ class GLSLCodeGen(
         finally:
             self.enforce_concrete_glsl_types = previous_enforce_concrete_glsl_types
         code += self.glsl_vulkan_resources.sampler_declarations(self)
+        code += compute_derivative_group_layouts(self, ast)
         generated_helper_insertion_index = len(code)
         functions = getattr(ast, "functions", [])
         helper_stage_macros = glsl_helper_stage_macros(self, ast)
@@ -8785,9 +8799,6 @@ class GLSLCodeGen(
         is_native_stage_entry = (entry_name or "main") == "main"
         if shader_type in {"compute", "mesh", "task"} and is_native_stage_entry:
             code += self.generate_compute_layout(execution_config)
-            code += compute_derivative_group_layout(
-                self, shader_type, stage_layout_qualifiers, execution_config
-            )
 
         if shader_type in stage_entry_types:
             code += f"void {entry_name or 'main'}() {{\n"
@@ -10649,6 +10660,27 @@ class GLSLCodeGen(
         else:
             return str(expr)
 
+    def glsl_matrix_select_value_is_repeatable(self, value):
+        """Whether a matrix ``select`` value argument may be skipped by the ternary it lowers to.
+
+        This is deliberately narrower than :meth:`glsl_side_effect_free_expression`: that predicate
+        also gates duplication, reordering and static resource resolution elsewhere, where a call —
+        even to a pure helper — must still count as an effect. Here only skipping matters, so a call
+        to a user function with no side effects is safe, as is any expression ``is_pure`` accepts.
+        """
+        if self.glsl_side_effect_free_expression(value):
+            return True
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        if not is_pure(value, pure_user_functions):
+            return False
+        # A user function shadowing a pure built-in name must not slip through ``is_pure``.
+        return not any(
+            isinstance(node, FunctionCallNode)
+            and call_name(node) in self.function_definitions
+            and call_name(node) not in pure_user_functions
+            for node in walk_ast_values(value)
+        )
+
     def generate_glsl_metal_math_call(self, func_name, args, *, call_node=None):
         arities = {"fabs": 1, "fmin": 2, "fmax": 2, "select": 3}
         if func_name not in arities or func_name in self.function_return_types:
@@ -10688,7 +10720,7 @@ class GLSLCodeGen(
                 reject("matrix-condition-not-scalar-bool")
             false_value, true_value, condition = args
             if not all(
-                self.glsl_side_effect_free_expression(value)
+                self.glsl_matrix_select_value_is_repeatable(value)
                 for value in (false_value, true_value)
             ):
                 reject("matrix-select-evaluates-both-value-arguments")

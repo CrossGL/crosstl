@@ -2,6 +2,7 @@
 
 from typing import Dict, List, Optional
 
+from crosstl.translator.diagnostics import SourceSpan
 from crosstl.translator.refusals import HipSyntaxError
 from crosstl.translator.token_dispatch import ordered_pattern_dispatch
 
@@ -304,6 +305,7 @@ class HipLexer:
         self.reserved_keywords = KEYWORDS
         self.line = 1
         self.column = 1
+        self.file_path = file_path
 
     def tokenize(self) -> List[Token]:
         """Return the full HIP token stream with source locations."""
@@ -313,8 +315,13 @@ class HipLexer:
         while pos < self._length:
             token = self._next_token(pos)
             if token is None:
+                lines = self.code.splitlines()
                 raise HipSyntaxError(
-                    f"Illegal character '{self.code[pos]}' at position {pos}"
+                    f"Illegal character '{self.code[pos]}'",
+                    span=SourceSpan(self.file_path, self.line, self.column),
+                    source_line=(
+                        lines[self.line - 1] if self.line <= len(lines) else None
+                    ),
                 )
             new_pos, token_type, text = token
 
@@ -351,11 +358,11 @@ class HipLexer:
 
 
 # For compatibility with existing test expectations
-def parse_hip_code(code: str):
+def parse_hip_code(code: str, file_path=None):
     """Parse HIP source text and return the backend AST."""
     from .HipParser import HipParser
 
     lexer = HipLexer(code)
     tokens = lexer.tokenize()
-    parser = HipParser(tokens)
+    parser = HipParser(tokens, file_path=file_path, source=code)
     return parser.parse()

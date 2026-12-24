@@ -2,6 +2,7 @@
 
 import re
 
+from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.float_limit_constants import float_limit_constant
 from ....translator.integer_literals import integer_literal_parts
 from ....translator.standard_constants import standard_math_constant
@@ -893,6 +894,7 @@ class MetalExpressionTypeMixin:
                     return self.metal_addressable_storage_qualifiers(expression.operand)
         return None
 
+    @scoped_type_query
     def expression_metal_type(self, expr):
         if expr is None:
             return None
@@ -925,7 +927,9 @@ class MetalExpressionTypeMixin:
             if not name:
                 return None
             if getattr(expr, "vtype", None):
-                if self.is_metal_auto_declaration_type(expr.vtype):
+                if self.is_metal_auto_declaration_type(
+                    expr.vtype
+                ) or self.is_metal_auto_reference_type(expr.vtype):
                     inferred_type = self.current_variable_types.get(
                         name, self.global_variable_types.get(name)
                     )

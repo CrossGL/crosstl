@@ -88,6 +88,25 @@ def test_nir_requires_exact_float_arithmetic():
     assert EXACTNESS.analyze_nir(exact)["contractible"] == 0
 
 
+@pytest.mark.parametrize(
+    "line,contractible",
+    [
+        ("    32    %5 = fmul! %3, %4", 0),
+        ("    32    %5 = fmul %3, %4 // exact", 0),
+        ("    32x4  %5 = fadd %3.xyzw, %4 // exact, preserve:sz,inf,nan", 0),
+        ("    32    %5 = fmul %3, %4", 1),
+        ("    32    %5 = fmul %3, %4 // preserve:sz,inf,nan", 1),
+        ("    32    %5 = fmul %3, %4 // no-reassoc", 1),
+    ],
+)
+def test_nir_reads_the_exact_mark_of_each_mesa_version(line, contractible):
+    assert EXACTNESS.analyze_nir(line) == {
+        "floatOperations": 1,
+        "contractible": contractible,
+        "nirShaders": 0,
+    }
+
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
