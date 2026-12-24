@@ -83,18 +83,23 @@ def test_geometry_block_members_keep_their_locations(tmp_path, backend):
         ("vertex_out_id", 8),
         ("color", 0),
     ]:
-        assert re.search(rf"\b{member} : TEXCOORD{location};", code), member
+        assert re.search(rf"\b{member} ?: TEXCOORD{location};", code), member
     assert re.search(r"nointerpolation \w+ vertex_out_id", code)
 
 
 def test_patch_block_members_keep_their_locations(tmp_path):
     code = _translate(tmp_path, CONTROL, "tesc")
-    assert "float3 vin_normal : TEXCOORD1;" in code
-    assert "float2 vin_uv : TEXCOORD2;" in code
-    assert "float2 vout_uv : TEXCOORD1;" in code
-    assert "float4 tint : TEXCOORD4;" in code
-    assert "float weights[2] : TEXCOORD5;" in code
-    assert "float2 last : TEXCOORD7;" in code
+    for member, location in (
+        ("float3 vin_normal", 1),
+        ("float2 vin_uv", 2),
+        ("float2 vout_uv", 1),
+        ("float4 tint", 4),
+        ("float weights[2]", 5),
+        ("float2 last", 7),
+    ):
+        # clang-format, when installed, puts a space before the colon.
+        pattern = rf"{re.escape(member)} ?: TEXCOORD{location};"
+        assert re.search(pattern, code), member
 
 
 @pytest.mark.skipif(shutil.which("dxc") is None, reason="dxc is not installed")
