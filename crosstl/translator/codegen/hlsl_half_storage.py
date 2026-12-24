@@ -176,6 +176,12 @@ class HLSLHalfStorage:
             return False
         return self.physical_type(value_type) != self.generator.map_type(value_type)
 
+    def is_bfloat_array(self, value_type):
+        base, suffix = split_array_type_suffix(
+            str(self.generator.type_name_string(value_type))
+        )
+        return bool(suffix) and self.bfloat_lanes(base) == 1
+
     def updatable(self, value_type):
         return bool(self.shape(value_type)) or self.bfloat_lanes(value_type) is not None
 
@@ -292,7 +298,7 @@ class HLSLHalfStorage:
             base = self.access(expression.array, write=write)
             if base is not None:
                 raw, logical = base
-                if not self.lowered(logical):
+                if not self.lowered(logical) and not self.is_bfloat_array(logical):
                     return None  # a matrix of halves is stored as it is
                 return (
                     f"{raw}[{g.generate_expression(expression.index)}]",
