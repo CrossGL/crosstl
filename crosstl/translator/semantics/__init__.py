@@ -76,6 +76,7 @@ from .declared_identifiers import (
 )
 from .declared_types import (
     UndeclaredTypeError,
+    VectorElementTypeError,
     refuse_undeclared_types,
     shared_dead_functions,
 )
@@ -399,6 +400,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",
     "apply_rule_carrying",
