@@ -220,10 +220,11 @@ def lower_metal_fragment_interlocks(ast):
     for stage_type, stage in (getattr(ast, "stages", {}) or {}).items():
         if normalize_stage_name(stage_type) == "fragment":
             declarations.extend(getattr(stage, "local_variables", []) or [])
-    for _entry_id, _stage, entry in collect_stage_entry_records(
+    for _entry_id, stage_name, entry in collect_stage_entry_records(
         ast, None, {"fragment"}
     ):
-        if entry.body is None:
+        # The records also list the entry of every other stage block, whose calls stay to be refused.
+        if stage_name != "fragment" or entry.body is None:
             continue
         bodies = [entry.body] + [
             function.body
