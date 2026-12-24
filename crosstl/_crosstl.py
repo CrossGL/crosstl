@@ -44,6 +44,10 @@ from .translator.semantics.narrow_storage import (
 )
 from .translator.semantics.rule_pragmas import rule_pragma
 from .translator.semantics.subgroup_matrices import keep_native_matrices
+from .translator.semantics.unwritten_reserved_calls import (
+    refuse_copied_reserved_calls,
+    reserved_calls,
+)
 from .translator.source_licenses import source_license_comments
 from .translator.source_registry import (
     BINARY_SPIRV_UNSUPPORTED_MESSAGE,
@@ -560,6 +564,9 @@ def _generate_target_code(codegen, ast, entry_point, backend=None, program=None)
     unless the generator refuses the program with a typed diagnostic of its own.
     """
 
+    # A generator can change the program it is given, so its calls are read first.
+    reserved = reserved_calls(ast, backend)
+
     def generate():
         if entry_point is None:
             code = codegen.generate(ast)
@@ -573,6 +580,7 @@ def _generate_target_code(codegen, ast, entry_point, backend=None, program=None)
                 )
             code = generate_entry(ast, entry_point)
         refuse_ast_text(code, backend)
+        refuse_copied_reserved_calls(reserved, code, backend)
         return code
 
     if entry_point is not None:
