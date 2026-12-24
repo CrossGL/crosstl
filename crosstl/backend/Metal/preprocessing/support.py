@@ -66,7 +66,7 @@ METAL_ENTRY_FUNCTION_RE = re.compile(
 )
 MLX_INSTANTIATE_KERNEL_RE = re.compile(r"\binstantiate_kernel\s*\(")
 MLX_HOST_NAME_DECL_RE = re.compile(
-    r"\btemplate\s+\[\[\s*host_name\s*\(\s*(?P<host>"
+    r"\btemplate\s*\[\[\s*host_name\s*\(\s*(?P<host>"
     + METAL_STRING_EXPRESSION_PATTERN
     + r")\s*\)\s*\]\]\s*"
     r"\[\[\s*kernel\s*\]\]\s*decltype\s*\(\s*(?P<function>"
@@ -993,9 +993,3 @@ class _PromotedFunctionDefinition:
     function: _MetalFunctionDefinition
     parameter_count: int
     promoted_parameters: Tuple[_PromotedFunctionParameter, ...]
-
-
-# Characters `_find_static_constexpr_calls` acts on: quotes, a slash that may
-# open a comment, and every word character that is not a decimal digit (a
-# superset of the identifier starts it reads).
-_CONSTEXPR_CALL_SCAN_STOPS = re.compile(r"[\"'/]|[^\W\d]")

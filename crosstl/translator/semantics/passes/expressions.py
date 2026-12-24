@@ -11,6 +11,7 @@ from ..declaration_scopes import separate_initializer_scopes
 from ..device_references import lower_device_struct_references
 from ..enum_values import lower_enum_values
 from ..float_relations import lower_float_relations
+from ..glsl_implicit_conversions import write_glsl_conversions
 from ..initializer_shapes import refuse_initializer_shape_mismatches
 from ..integer_dots import lower_integer_dots
 from ..metal_math_spellings import lower_metal_math_spellings
@@ -33,6 +34,7 @@ def run(program, report, entry_point=None) -> None:
     zero_empty_scalar_initializers(program, report.target)
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
+    write_glsl_conversions(program, report.source, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
     lower_metal_math_spellings(program, report.target)
