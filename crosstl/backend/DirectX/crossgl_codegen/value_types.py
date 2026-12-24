@@ -539,7 +539,10 @@ class ValueTypeMixin:
             return f"floatBitsToInt({rendered_args[0]})"
         elif func_name == "asuint" and source_family == "float":
             return f"floatBitsToUint({rendered_args[0]})"
-        elif source_family in {"int", "uint"}:
+        elif (
+            source_family in {"int", "uint"}
+            and self.hlsl_scalar_family(original_args[0]) != "literal"
+        ):
             # The bits of an integer stay; only its type changes.
             target = func_name.removeprefix("as")
             if source_family == target:
