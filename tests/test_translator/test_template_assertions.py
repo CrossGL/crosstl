@@ -189,3 +189,44 @@ def test_metal_template_assertion_round_trips(tmp_path, backend):
         _translate(tmp_path, failing, backend, name="failing.cgl")
     holding = _translate(tmp_path, cgl, backend, name="holding.cgl")
     assert "static_assert" not in holding
+
+
+MEMBER_CONSTANT_SOURCE = """#include <metal_stdlib>
+using namespace metal;
+template <typename T, int BM, int BN, int TM>
+struct Blocks {
+  static constant constexpr const int threads = BM * TM;
+  static constant constexpr const int block = threads * 2;
+  static_assert(BN >= block, "wide enough");
+  static_assert(block >= %d, "block");
+  static int size() { return block; }
+};
+template <typename T, int BM, int BN, int TM>
+[[kernel]] void run(device T* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  out[i] = T(Blocks<T, BM, BN, TM>::size());
+}
+template [[host_name("run_a")]] [[kernel]] decltype(run<float, 2, 32, 4>) run<float, 2, 32, 4>;
+"""
+
+
+@pytest.mark.parametrize("backend", ("metal", "directx", "opengl"))
+def test_member_constant_of_a_parameter_is_dependent(tmp_path, backend):
+    output = _translate(
+        tmp_path, MEMBER_CONSTANT_SOURCE % 16, backend, name="blocks.metal"
+    )
+    assert "static_assert" not in output
+
+
+def test_member_constant_is_checked_in_the_specialization(tmp_path):
+    with pytest.raises(StaticAssertionFailedError, match="block"):
+        _translate(tmp_path, MEMBER_CONSTANT_SOURCE % 17, "metal", name="blocks.metal")
+
+
+def test_independent_member_constant_of_an_unused_template_is_still_checked():
+    program = _parse(
+        _shader(
+            "static constant int size = 2;\nstatic_assert(size >= 2);", use="float x;"
+        )
+    )
+    assert resolve_template_assertions(program, "metal") == 0
+    assert len(program.static_assertions) == 2
