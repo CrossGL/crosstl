@@ -1745,10 +1745,10 @@ EXTERNAL_FIXTURES = [
             }
         """).strip(),
         contains=(
-            "void S_operator_call()",
+            "void S_operator_call(in S __this)",
             "@ numthreads(8, 8, 1)",
             "void main(uvec3 gl_GlobalInvocationID @ gl_GlobalInvocationID)",
-            "s();",
+            "S_operator_call(s);",
         ),
     ),
     ExternalFixture(

@@ -247,6 +247,9 @@ class CallExpressionMixin:
         alias = self.stage_struct_parameter_member_alias(expr)
         if alias is not None:
             return self.render_identifier(alias)
+        static = self.struct_static_member_access(expr)
+        if static is not None:
+            return static
         matrix_swizzle = self.generate_matrix_swizzle(expr, is_main)
         if matrix_swizzle is not None:
             return matrix_swizzle
