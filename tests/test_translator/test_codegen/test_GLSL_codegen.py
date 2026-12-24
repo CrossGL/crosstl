@@ -47887,11 +47887,15 @@ GLSL_ES_READ_WRITE_IMAGE_BODY = (
 )
 
 
-def test_glsl_es_refuses_a_read_write_storage_image_of_another_format():
-    with pytest.raises(
-        ValueError, match="read-write access only to r32f, r32i and r32ui images"
-    ):
-        glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+def test_glsl_es_declares_a_read_write_storage_image_of_another_format_twice():
+    generated_code = glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+
+    layout = r"layout\(rgba32f, ([^)]*\)?)\) "
+    written = re.search(layout + "writeonly uniform image2D img;", generated_code)
+    read = re.search(layout + "readonly uniform image2D img_read;", generated_code)
+    assert written and read and written.group(1) == read.group(1)
+    assert "imageStore(img, " in generated_code
+    assert "imageLoad(img_read, " in generated_code
 
 
 def test_glsl_es_read_write_storage_image_keeps_a_single_channel_format_unqualified():

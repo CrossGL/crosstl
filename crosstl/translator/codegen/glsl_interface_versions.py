@@ -10,7 +10,7 @@ lowest version of its profile (:mod:`.glsl_version_floor`):
 - the ``precise`` and ``sample`` qualifiers (GLSL 4.00, section 4.7 and 4.5), the fragment-depth redeclaration
   (GLSL 4.20, section 4.4.2.3), ``early_fragment_tests`` (GLSL 4.20), geometry ``invocations`` and ``stream``
   (GLSL 4.00), the transform-feedback, ``offset`` and ``align`` layouts (GLSL 4.40, section 4.4.2.1 and 4.4.5);
-- initializer lists (GLSL 4.20, section 4.1.11) and a sampler array indexed by a non-constant expression (GLSL
+- initializer lists (GLSL 4.20, section 4.1.11) and a sampler or image array indexed by a non-constant expression (GLSL
   4.00 made it dynamically uniform, section 4.1.7.1);
 - a redeclared ``gl_PerVertex`` block (GLSL 4.10 section 7.1, with separate shader objects; GLSL ES 3.20 or
   GL_EXT_shader_io_blocks).
@@ -178,14 +178,14 @@ INITIALIZER_LIST = GLSLRequirement(
 # an ``=``).
 _INITIALIZER_LIST = re.compile(r"=\s*\{")
 DYNAMIC_SAMPLER_INDEX = GLSLRequirement(
-    "a sampler array indexed by a non-constant expression",
+    "a sampler or image array indexed by a non-constant expression",
     400,
     320,
     _GPU_SHADER5,
     _ES_GPU_SHADER5,
 )
 _SAMPLER_ARRAY_DECLARATION = re.compile(
-    r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?[iu]?sampler\w*\s+([A-Za-z_]\w*)\s*\["
+    r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?[iu]?(?:sampler|image)\w*\s+([A-Za-z_]\w*)\s*\["
 )
 _LITERAL_INDEX = re.compile(r"\s*\d+[uU]?\s*")
 # Redeclaring the built-in ``gl_PerVertex`` input or output block came with separate shader objects (GLSL 4.10

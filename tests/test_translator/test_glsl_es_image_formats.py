@@ -11,6 +11,7 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.glsl_refusals import OpenGLLoweringRefused
+from crosstl.translator.refusals import OpenGLRefusal
 
 WRITES = """
 RWTexture2D<float4> a : register(u0); RWTexture2D<float> b : register(u1);
@@ -31,6 +32,23 @@ RWTexture2D<unorm float4> a : register(u0);
 READ_AND_WRITTEN = """
 RWTexture2D<float4> a : register(u0);
 [numthreads(1, 1, 1)] void main(uint3 q : SV_DispatchThreadID) { a[q.xy] = a[q.xy] * 0.5; }
+"""
+
+HELPERS = """
+RWTexture2D<float4> images[3] : register(u0); RWTexture2D<float> single : register(u5);
+void unused(RWTexture2D<float4> t, uint2 p) { t[p] += 1; }
+void inner(RWTexture2D<float4> t, uint2 p) { t[p] += float4(1, 2, 3, 4); }
+void outer(RWTexture2D<float4> t[3], uint i, uint2 p) { inner(t[i], p); }
+void add(RWTexture2D<float> t, uint2 p) { t[p] += 1; }
+[numthreads(1, 1, 1)] void main(uint3 q : SV_DispatchThreadID) {
+    outer(images, q.x & 1, q.xy); inner(images[2], q.xy); add(single, q.xy);
+}
+"""
+ATOMIC = """
+shader Atomic {
+    @format(rgba32ui) uimage2D a;
+    compute { void main() { uint old = imageAtomicAdd(a, ivec2(0, 0), 1u); } }
+}
 """
 
 
@@ -85,6 +103,25 @@ def test_formats_essl_lacks_are_refused(tmp_path):
         translate(tmp_path, source, "slang")
 
 
-def test_an_image_both_read_and_written_keeps_its_refusal(tmp_path):
-    with pytest.raises(Exception, match="read-write access only to r32f"):
-        translate(tmp_path, READ_AND_WRITTEN)
+def test_an_image_both_read_and_written_is_declared_for_each(tmp_path):
+    code = translate(tmp_path, READ_AND_WRITTEN)
+    assert "layout(rgba32f, binding = 0) writeonly uniform image2D a;" in code
+    assert "layout(rgba32f, binding = 0) readonly uniform image2D a_read;" in code
+    assert "imageStore(a, ivec2(gl_GlobalInvocationID.xy), (imageLoad(a_read, " in code
+
+
+def test_helpers_read_and_write_the_images_they_are_called_with(tmp_path):
+    code = translate(tmp_path, HELPERS)
+    assert "readonly uniform image2D images_read[3];" in code
+    assert "imageStore(images[1], ivec2(p), (imageLoad(images_read[1], " in code
+    # An image of a format that ES lets a shader read and write keeps one declaration.
+    assert "layout(r32f, binding = 5) uniform image2D single;" in code
+    assert "single_read" not in code
+    # An image parameter has neither a format nor an access, so no function keeps one.
+    assert "image2D t" not in code
+    assert "unused" not in code
+
+
+def test_atomic_operations_need_a_32_bit_channel(tmp_path):
+    with pytest.raises(OpenGLRefusal, match="atomic operations only on r32f"):
+        translate(tmp_path, ATOMIC, "cgl")
