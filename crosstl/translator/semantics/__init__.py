@@ -181,6 +181,7 @@ from .partitioned_waves import (
     PartitionedWaveUnsupportedError,
     lower_partitioned_wave_operations,
 )
+from .per_vertex_inputs import settle_per_vertex_inputs
 from .portable_math import PortableMathError, lower_portable_math
 from .powi_helpers import PowiUnsupportedError, lower_powi_calls
 from .program_families import discharge_program_families
@@ -229,7 +230,7 @@ from .stage_interface_structs import (
     StageInterfaceUnsupportedError,
     gather_stage_interface_variables,
 )
-from .stage_io_arrays import PerVertexInputUnsupportedError, refuse_per_vertex_inputs
+from .stage_io_arrays import PerVertexInputUnsupportedError
 from .stage_private_variables import hoist_stage_private_variables
 from .static_assertions import (
     StaticAssertionFailedError,
@@ -741,7 +742,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     hoist_array_constructors(program, report.target)
     copy_written_array_parameters(program, report.target)
     copy_written_stage_inputs(program, report.target)
-    refuse_per_vertex_inputs(program, report.target)
+    settle_per_vertex_inputs(program, report.target)
     bind_fixed_samplers(program, report.target)
     refuse_colour_attachment_inputs(program, report.target)
     legalize_sampler_states(program, report.target)
