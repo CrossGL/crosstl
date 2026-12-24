@@ -312,7 +312,7 @@ void CSMain(uint3 tid : SV_GroupThreadID) {
 }
 """
     code = _translate(tmp_path, source, "lod.comp.hlsl", "vulkan")
-    converted = re.search(r"%(\w+) = OpConvertSToF %float %int_0\n", code).group(1)
+    converted = re.search(r"%(\w+) = OpConstant %float 0(?:\.0)?\n", code).group(1)
     assert re.search(
         rf"OpImageSampleExplicitLod %v4float %\w+ %\w+ Lod %{converted}\n", code
     )

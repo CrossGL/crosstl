@@ -10422,6 +10422,8 @@ class GLSLCodeGen(
                 and args
                 and func_name not in self.function_return_types
             ):
+                if func_name in {"fmin", "fmax"}:
+                    return self.glsl_common_floating_type(args)
                 return self.expression_result_type(args[0])
             if func_name == "dot" and args:
                 integer_dot = self.glsl_integer_dot_plan(list(args))
@@ -10513,26 +10515,10 @@ class GLSLCodeGen(
                 return "bool"
             if func_name == "imageLoad" and args:
                 return self.image_load_result_type(args[0])
-            if (
-                func_name in {
-                    "texture",
-                    "textureLod",
-                    "textureGrad",
-                    "textureProj",
-                    "textureProjLod",
-                    "textureProjGrad",
-                    "textureOffset",
-                    "textureLodOffset",
-                    "textureGradOffset",
-                    "texelFetch",
-                    "texelFetchOffset",
-                    "textureGather",
-                    "textureGatherOffset",
-                    "textureGatherOffsets",
-                }
-                and args
-            ):
+            if func_name in self.GLSL_SAMPLED_RESULT_FUNCTIONS and args:
                 return self.texture_sampling_result_type(args[0], func_name)
+            if str(func_name).startswith("textureCompare"):
+                return "float"
             if (
                 func_name in glsl_call_names_resolving_to(
                     self,
@@ -10739,6 +10725,9 @@ class GLSLCodeGen(
         infos = [self.glsl_value_type_info(item) for item in types]
         if any(info is None or info["width"] not in {1, 2, 3, 4} for info in infos):
             reject("unsupported-operand-type")
+        rendered = [self.generate_expression(arg) for arg in args]
+        if func_name in {"fmin", "fmax"}:
+            infos, rendered = self.glsl_common_floating_operands(infos, rendered)
         value = infos[0]
         values = infos[:2] if func_name != "fabs" else infos
         # abs, isnan and the conditional operator exist in GLSL 3.30, GLSL ES 3.00 and WebGL 2; only a 64-bit
@@ -10773,7 +10762,6 @@ class GLSLCodeGen(
             or builtin in self.local_variable_types
         ):
             reject("target-builtin-shadowed")
-        rendered = [self.generate_expression(arg) for arg in args]
         if func_name == "fabs":
             return f"abs({rendered[0]})"
 
