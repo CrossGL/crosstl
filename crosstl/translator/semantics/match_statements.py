@@ -26,13 +26,21 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import HubType, TypeScope, iter_functions, type_from_node
+from .hub_types import (
+    HubType,
+    TypeScope,
+    arithmetic_result,
+    iter_functions,
+    type_from_node,
+)
 from .rewrite import child_slot_list, get_child, set_child
 
 __all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 
-TARGETS = frozenset({"wgsl"})
-_LOOPS = (A.ForNode, A.WhileNode, A.DoWhileNode, A.LoopNode, A.ForInNode)
+TARGETS = frozenset({"wgsl", "slang", "vulkan", "spirv"})
+# The targets whose generator makes the concrete structures and functions of generic ones.
+GENERIC_TARGETS = frozenset({"wgsl"})
+_OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
 class MatchUnsupportedError(TranslationDiagnostic):
@@ -67,7 +75,7 @@ def _payload_type(node):
     return copy.deepcopy(node)
 
 
-def _substitute(node, arguments):
+def substitute_type(node, arguments):
     """A copy of the type ``node`` with the type parameters in ``arguments`` replaced."""
     if node is None or not arguments:
         return node
@@ -75,16 +83,16 @@ def _substitute(node, arguments):
         if not getattr(node, "generic_args", None):
             return copy.deepcopy(arguments.get(node.name, node))
         return A.NamedType(
-            node.name, [_substitute(item, arguments) for item in node.generic_args]
+            node.name, [substitute_type(item, arguments) for item in node.generic_args]
         )
     result = copy.copy(node)
     for field in ("element_type", "pointee_type", "referenced_type"):
         if getattr(result, field, None) is not None:
-            setattr(result, field, _substitute(getattr(result, field), arguments))
+            setattr(result, field, substitute_type(getattr(result, field), arguments))
     return result
 
 
-def _bind(parameter, argument, names, found):
+def bind_type(parameter, argument, names, found):
     """Record in ``found`` the type parameters of ``names`` that make ``parameter`` the type ``argument``."""
     if parameter is None or argument is None:
         return
@@ -99,10 +107,10 @@ def _bind(parameter, argument, names, found):
         for inner, given in zip(
             arguments, getattr(argument, "generic_args", None) or []
         ):
-            _bind(inner, given, names, found)
+            bind_type(inner, given, names, found)
     elif type(parameter) is type(argument):
         for field in ("element_type", "pointee_type"):
-            _bind(
+            bind_type(
                 getattr(parameter, field, None),
                 getattr(argument, field, None),
                 names,
@@ -238,7 +246,7 @@ class _Assign:
         return A.AssignmentNode(copy.deepcopy(self.target), value)
 
 
-class _Lowering:
+class Lowering:
     def __init__(self, program, target, declared, enums, plain):
         self.program, self.target = program, target
         self.enums, self.plain = enums, plain
@@ -347,11 +355,15 @@ class _Lowering:
             if declared is not None:
                 return declared
         elif isinstance(expr, A.BinaryOpNode) and expr.operator in ("+", "-", "*", "/"):
-            # Arithmetic on values of a type parameter's type.
-            for operand in (expr.left, expr.right):
-                declared = self.type_of(operand)
+            # Arithmetic on members of a generic structure, or on values of a type parameter's type.
+            operands = [self.type_of(expr.left), self.type_of(expr.right)]
+            for declared in operands:
                 if getattr(declared, "name", None) in self.parameters:
                     return declared
+            inferred = self.scope.infer(expr) or arithmetic_result(
+                *map(type_from_node, operands)
+            )
+            return _type_of_value(inferred)
         return _type_of_value(self.scope.infer(expr))
 
     def callee(self, name, arguments):
@@ -371,10 +383,10 @@ class _Lowering:
         bound = {}
         for parameter, argument in zip(function.parameters, arguments):
             if names:
-                _bind(parameter.param_type, self.type_of(argument), names, bound)
+                bind_type(parameter.param_type, self.type_of(argument), names, bound)
         if name.endswith(">") and "," not in name and len(names) == 1:
             bound = {names[0]: _payload_type(name[name.index("<") + 1 : -1])}
-        return _substitute(function.return_type, bound)
+        return substitute_type(function.return_type, bound)
 
     def member_type(self, declared, member):
         if isinstance(declared, A.ReferenceType):
@@ -386,7 +398,7 @@ class _Lowering:
         bound = dict(zip(names, getattr(declared, "generic_args", None) or []))
         for item in struct.members or []:
             if getattr(item, "name", None) == member:
-                return _substitute(getattr(item, "member_type", None), bound)
+                return substitute_type(getattr(item, "member_type", None), bound)
         return None
 
     # Values
@@ -412,6 +424,12 @@ class _Lowering:
             variant = self.variant(name)
             if variant is not None:
                 return self.construct(variant, expr.arguments, expected, expr)
+            if (
+                name in _OPTION_READS
+                and "Option" in self.enums
+                and len(expr.arguments) == 1
+            ):
+                return self.option_read(name, self.value(expr.arguments[0]))
             function = self.callee(name, expr.arguments)
             declared = [None] * len(expr.arguments)
             if function is not None:
@@ -452,6 +470,15 @@ class _Lowering:
             if replacement is not child:
                 set_child(expr, field, key, replacement)
         return expr
+
+    def option_read(self, name, option):
+        """``is_Some(o)``, ``is_None(o)`` or ``unwrap_Some(o)`` of the built-in ``Option``."""
+        if name == "unwrap_Some":
+            return A.MemberAccessNode(option, "Some_0")
+        variant = self.variant("Option::" + name[len("is_") :])
+        return A.BinaryOpNode(
+            A.MemberAccessNode(option, "variant"), "==", self.number(variant)
+        )
 
     def constructor(self, expr, expected):
         declared = expr.constructor_type
@@ -495,7 +522,7 @@ class _Lowering:
         bound = {}
         for member in self.structs[name].members:
             if member.name in named:
-                _bind(
+                bind_type(
                     member.member_type,
                     self.type_of(named[member.name]),
                     parameters,
@@ -504,6 +531,10 @@ class _Lowering:
         if set(bound) != set(parameters):
             return None
         return A.NamedType(name, [copy.deepcopy(bound[item]) for item in parameters])
+
+    def zero(self, declared):
+        """The value of the members that belong to other variants."""
+        return A.ConstructorNode(declared, [])
 
     def number(self, variant):
         return A.IdentifierNode(f"{variant.enum.name}_{variant.name}")
@@ -521,7 +552,7 @@ class _Lowering:
             bound = dict(zip(enum.parameters, expected.generic_args or []))
         for (_name, _member, declared), argument in zip(variant.fields, arguments):
             if len(bound) < len(enum.parameters):
-                _bind(declared, self.type_of(argument), enum.parameters, bound)
+                bind_type(declared, self.type_of(argument), enum.parameters, bound)
         missing = [name for name in enum.parameters if name not in bound]
         if missing:
             self.refuse(
@@ -530,15 +561,19 @@ class _Lowering:
                 node,
             )
         given = {
-            member: self.value(argument, _substitute(declared, bound))
+            member: self.value(argument, substitute_type(declared, bound))
             for (_name, member, declared), argument in zip(variant.fields, arguments)
         }
         values = [self.number(variant)]
         for _name, member, declared in enum.fields:
-            zero = A.ConstructorNode(_substitute(copy.deepcopy(declared), bound), [])
-            values.append(given.get(member, zero))
+            if member in given:
+                values.append(given[member])
+            else:
+                values.append(
+                    self.zero(substitute_type(copy.deepcopy(declared), bound))
+                )
         built = A.NamedType(enum.name, [bound[item] for item in enum.parameters])
-        result = A.FunctionCallNode(A.IdentifierNode(spelling(built)), values)
+        result = A.ConstructorNode(copy.deepcopy(built), values)
         self.built[id(result)] = result, built
         result.source_location = getattr(node, "source_location", None)
         return result
@@ -739,6 +774,9 @@ class _Lowering:
             if self.is_everything(covered, subject_type):
                 # Every other value was taken by the arms before.
                 condition = None
+            elif sink is not None and not rest:
+                # A match with a value has one for every value of its subject.
+                condition = None
         self.scope.push()
         body = [
             A.VariableNode(
@@ -918,7 +956,7 @@ def lower_match_statements(program, target) -> None:
     """Write ``match`` as ``if``/``else`` and enumerations with data as structures, for :data:`TARGETS`."""
     if target not in TARGETS:
         return
-    _declare_builtin_option(program)
+    _declare_builtin_option(program, target)
     enums, plain = {}, {}
     declared = [program.structs or []]
     for stage in (program.stages or {}).values():
@@ -938,14 +976,17 @@ def lower_match_statements(program, target) -> None:
         for node in _walk_body(function.body)
     ):
         return
-    _Lowering(program, target, declared, enums, plain).run_program()
+    lowering = Lowering
+    if target not in GENERIC_TARGETS:
+        from .concrete_generics import ConcreteLowering as lowering
+    lowering(program, target, declared, enums, plain).run_program()
     program.constants = [
         *(constant for enum in enums.values() for constant in enum.constants()),
         *(program.constants or []),
     ]
 
 
-def _declare_builtin_option(program):
+def _declare_builtin_option(program, target):
     """Declare CrossGL's built-in ``Option<T>`` when a ``match`` reads one, and qualify ``Some`` and ``None``."""
     names = {item.name for item in program.structs or []}
     names |= {function.name for function in iter_functions(program)}
@@ -962,6 +1003,9 @@ def _declare_builtin_option(program):
         A.ConstructorPatternNode: "type_name",
         A.IdentifierPatternNode: "name",
     }
+    if target not in GENERIC_TARGETS:
+        # WGSL output declares the type itself for a program that matches none.
+        fields[A.IdentifierNode] = "name"
     patterns = [node for node in nodes if type(node) in fields]
     if not any(
         getattr(node, fields[type(node)]) in {*variants, *variants.values()}

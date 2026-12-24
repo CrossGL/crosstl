@@ -1,4 +1,4 @@
-"""WGSL output of ``match`` statements and of enumerations whose variants carry data."""
+"""``match`` statements and enumerations whose variants carry data, in WGSL, SPIR-V and Slang output."""
 
 from __future__ import annotations
 
@@ -189,3 +189,85 @@ def test_trait_declares_nothing(tmp_path):
         declarations=DECLARATIONS + "    trait Numeric { fn zero() -> Self; }\n",
     )
     assert "Numeric" not in code
+
+
+PROGRAM = (
+    """
+    enum Item { Pair { from: uvec2, weights: float[2] }, Mix(vec2, Op), None_ }
+    trait Numeric { fn mul(self, other: Self) -> Self; fn one() -> Self; }
+    generic<T: Numeric> struct Two { T a; T b; }
+    generic<T: Numeric> fn swap(p: Two<T>) -> Two<T> { Two { a: p.b.mul(T::one()), b: p.a } }
+    generic<T> fn wrap(a: T, ok: bool) -> Result<T, int> { if (!ok) { return Result::Err(3); } Result::Ok(a) }
+    fn find(a: int) -> Option<float> { if (a > 2) { return Some(1.5); } return None; }
+    fn weigh(i: Item) -> f32 {
+        match i {
+            Item::Pair { from, weights } => float(from.x) + weights[1],
+            Item::Mix(v, Op::Mul) if v.x > 1.0 => v.y,
+            _ => 0.0
+        }
+    }
+    """,
+    """
+    let s = Shape::Empty;
+    if (s == Shape::Empty) { results[0] = 1.0; }
+    let p = swap(Two { a: 1.0, b: 2.0 });
+    let v = swap(Two { a: vec2(1.0), b: vec2(2.0) });
+    results[1] = p.a + v.b.y;
+    match wrap(vec2(1.0), true) { Result::Ok(w) => { results[2] = w.y; }, Result::Err(e) => { results[2] = float(e); } }
+    let o = find(3);
+    let k = match o { Some(x) => x, None => 0.0 };
+    if (is_Some(o)) { results[3] = k + unwrap_Some(o); }
+    results[4] = weigh(Item::Mix(vec2(2.0), Op::Mul)) + weigh(Item::None_);
+    """,
+)
+
+
+def _compiled(tmp_path, target, suffix, commands):
+    path = tmp_path / "program.cgl"
+    path.write_text(
+        SHADER.format(declarations=DECLARATIONS, functions=PROGRAM[0], body=PROGRAM[1]),
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    output, module = tmp_path / f"program.{suffix}", tmp_path / "program.spv"
+    output.write_text(code, encoding="utf-8")
+    for command in commands:
+        if not shutil.which(command[0]):
+            break
+        checked = subprocess.run(
+            [str({"IN": output, "OUT": module}.get(word, word)) for word in command],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert checked.returncode == 0, checked.stdout + checked.stderr + code
+    return code
+
+
+def test_program_in_spirv(tmp_path):
+    code = _compiled(
+        tmp_path,
+        "vulkan",
+        "spvasm",
+        [["spirv-as", "IN", "-o", "OUT"], ["spirv-val", "OUT"]],
+    )
+    for name in ("Result_vec2_float_int", "Option_float", "Two_float"):
+        assert f'"{name}' in code
+
+
+def test_program_in_slang(tmp_path):
+    code = _compiled(
+        tmp_path,
+        "slang",
+        "slang",
+        [["slangc", "IN", "-target", "spirv", "-o", "OUT"]],
+    )
+    assert "struct Result_vec2_float_int" in code and "struct Option_float" in code
+    assert "if (s.variant == Shape_Empty)" in code
+    # A guard is part of the condition, and the last arm of a match with a value has none.
+    assert "i.Mix_0.x > 1.0" in code
+
+
+def test_program_in_wgsl(tmp_path):
+    code = _compiled(tmp_path, "wgsl", "wgsl", [["naga", "IN"]])
+    assert "struct Result_vec2_f32_i32 {" in code

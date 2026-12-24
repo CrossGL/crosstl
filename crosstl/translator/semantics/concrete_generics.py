@@ -1,0 +1,240 @@
+"""The concrete functions and structures of generic ones, for the targets that take no generic result or option.
+
+:class:`ConcreteLowering` lowers a program as :class:`~.match_statements.Lowering` does and makes the generic parts of
+it concrete on the way: a call of ``wrap<T>`` with a ``float`` calls a copy of the function in which ``T`` is
+``float``, which is lowered in its turn, and ``Result<float, int>`` becomes the structure ``Result_float_int``. The
+SPIR-V and Slang generators specialize generic functions and structures themselves, but not from the types this pass
+finds: that of ``Result::Ok(x)`` in a function that returns ``Result<T, int>``.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+
+from .. import ast as A
+from .match_statements import Lowering, bind_type, spelling
+
+__all__ = ["ConcreteLowering"]
+
+_MAX_COPIES = 256
+_SKIPPED = frozenset({"parent", "source_location", "annotations"})
+_VECTOR_NAMES = {"float": "vec", "int": "ivec", "uint": "uvec", "bool": "bvec"}
+
+
+def _parsed_type(text):
+    """The type node of a CrossGL type spelling, or ``None``."""
+    from ..lexer import Lexer
+    from ..parser import Parser
+
+    try:
+        return Parser(Lexer(f"{text} x;").tokens).parse_type()
+    except Exception:
+        return None  # not a type
+
+
+def _arguments(name):
+    """``(base, [type arguments])`` of a callee such as ``wrap<float, vec2>``."""
+    base, separator, rest = name.partition("<")
+    if not separator or not rest.endswith(">"):
+        return name, []
+    parsed = _parsed_type(f"_crosstl_probe<{rest}")
+    return base, list(getattr(parsed, "generic_args", None) or [])
+
+
+def _replace_types(node, rewrite, seen):
+    """``node`` with each type in it passed through ``rewrite``."""
+    if isinstance(node, list):
+        node[:] = [_replace_types(item, rewrite, seen) for item in node]
+        return node
+    if isinstance(node, tuple):
+        return tuple(_replace_types(item, rewrite, seen) for item in node)
+    if isinstance(node, dict):
+        for key, item in node.items():
+            node[key] = _replace_types(item, rewrite, seen)
+        return node
+    if not isinstance(node, A.ASTNode) or id(node) in seen:
+        return node
+    replaced = rewrite(node)
+    if replaced is not node:
+        return replaced
+    seen.add(id(node))
+    for field, item in list(vars(node).items()):
+        if field not in _SKIPPED and isinstance(item, (A.ASTNode, list, tuple, dict)):
+            setattr(node, field, _replace_types(item, rewrite, seen))
+    return node
+
+
+def _callee_name(declared):
+    """The name that constructs a value of the type ``declared``."""
+    if isinstance(declared, A.VectorType):
+        prefix = _VECTOR_NAMES.get(spelling(declared.element_type))
+        if prefix is not None:
+            return f"{prefix}{declared.size}"
+    return spelling(declared)
+
+
+class ConcreteLowering(Lowering):
+    def __init__(self, *arguments):
+        super().__init__(*arguments)
+        self.copies = {}
+        self.pending = []
+        self.kept = set()
+
+    def run_program(self):
+        functions = self.program.functions
+        self.program.functions = [
+            item
+            for item in functions or []
+            if not getattr(item, "generic_params", None)
+        ]
+        super().run_program()
+        while self.pending:
+            function = self.pending.pop(0)
+            self.run(function)
+            self.program.functions.append(function)
+        for function in functions or []:
+            if function.name in self.kept:
+                # Its call names no type this pass can tell; the generator may.
+                self.run(function)
+                self.program.functions.append(function)
+        self.name_structures()
+
+    def value(self, expr, expected=None):
+        result = super().value(expr, expected)
+        if isinstance(result, A.FunctionCallNode) and result is expr:
+            name = str(getattr(result.function, "name", ""))
+            base, given = _arguments(name)
+            function = self.callee(base, result.arguments)
+            if function is not None and getattr(function, "generic_params", None):
+                concrete = self.concrete_function(function, given, result.arguments)
+                if concrete is None:
+                    self.kept.add(base)
+                else:
+                    result.function = result.name = A.IdentifierNode(concrete)
+        return result
+
+    def concrete_function(self, function, given, arguments):
+        """The name of the copy of ``function`` for a call, or ``None``."""
+        names = [item.name for item in function.generic_params]
+        bound = dict(zip(names, given))
+        for parameter, argument in zip(function.parameters, arguments):
+            bind_type(parameter.param_type, self.type_of(argument), names, bound)
+        types = [bound.get(name) for name in names]
+        if any(item is None or self.is_open(item) for item in types):
+            return None
+        key = (id(function), tuple(map(spelling, types)))
+        if key not in self.copies:
+            if len(self.copies) >= _MAX_COPIES:
+                self.refuse(f"'{function.name}', which needs over {_MAX_COPIES} copies")
+            name = self.unused_name("_".join([function.name, *key[1]]))
+            self.copies[key] = name
+            clone = _instance(function, name, bound)
+            self.functions[name] = [clone]
+            self.pending.append(clone)
+        return self.copies[key]
+
+    def is_open(self, declared):
+        """Whether ``declared`` names a type parameter of the function being lowered."""
+        return declared.name in self.parameters if hasattr(declared, "name") else False
+
+    def unused_name(self, spelled):
+        name = re.sub(r"\W+", "_", spelled).strip("_")
+        while name in self.functions or name in self.structs:
+            name += "_"
+        return name
+
+    def zero(self, declared):
+        """Zero in the form every target takes: ``0.0``, ``vec2(0.0)``, ``[0, 0]``, ``P(0, 0.0)``."""
+        if isinstance(declared, (A.VectorType, A.MatrixType)):
+            return A.ConstructorNode(declared, [self.zero(declared.element_type)])
+        if isinstance(declared, A.ArrayType):
+            size = getattr(declared.size, "value", declared.size)
+            if not isinstance(size, int):
+                self.refuse(f"a variant that carries '{spelling(declared)}'")
+            return A.ArrayLiteralNode(
+                [self.zero(declared.element_type) for _index in range(size)]
+            )
+        name = str(getattr(declared, "name", ""))
+        struct = self.structs.get(name)
+        if struct is not None:
+            return A.ConstructorNode(
+                declared,
+                [
+                    self.zero(self.member_type(declared, member.name))
+                    for member in struct.members
+                ],
+            )
+        if name == "bool":
+            return A.LiteralNode(False, A.PrimitiveType("bool"))
+        if name in ("int", "uint") or name in self.plain:
+            number = A.PrimitiveType("uint" if name == "uint" else "int")
+            return A.LiteralNode(0, number)
+        if name == "float":
+            return A.LiteralNode(0.0, A.PrimitiveType("float"))
+        parsed = _parsed_type(name)
+        if isinstance(parsed, (A.VectorType, A.MatrixType)):
+            return self.zero(parsed)
+        return A.FunctionCallNode(
+            A.IdentifierNode(name), [A.LiteralNode(0, A.PrimitiveType("int"))]
+        )
+
+    def name_structures(self):
+        """Declare the structure of each instance of a generic one, and name it wherever the program does."""
+        made, declared = {}, []
+
+        def rewrite(node):
+            if not isinstance(node, A.NamedType) or not node.generic_args:
+                return node
+            struct = self.structs.get(node.name)
+            if struct is None or not getattr(struct, "generic_params", None):
+                return node
+            key = spelling(node)
+            if key not in made:
+                made[key] = self.unused_name(key)
+                names = [item.name for item in struct.generic_params]
+                instance = _instance(
+                    struct, made[key], dict(zip(names, node.generic_args))
+                )
+                self.structs[made[key]] = instance
+                _replace_types(instance.members, rewrite, set())
+                declared.append(instance)
+            return A.NamedType(made[key])
+
+        seen = set()
+        owners = [self.program, *(self.program.stages or {}).values()]
+        for owner in owners:
+            for field in ("structs", "local_structs"):
+                structs = getattr(owner, field, None)
+                if structs:
+                    structs[:] = [
+                        item
+                        for item in structs
+                        if not getattr(item, "generic_params", None)
+                        or not isinstance(item, A.StructNode)
+                    ]
+        _replace_types(self.program, rewrite, seen)
+        self.program.structs = [*(self.program.structs or []), *declared]
+
+
+def _instance(node, name, bound):
+    """A copy of the generic ``node`` called ``name`` with the types ``bound`` in place of its parameters."""
+    clone = copy.deepcopy(
+        node,
+        (
+            {id(getattr(node, "parent", None)): node.parent}
+            if getattr(node, "parent", None) is not None
+            else {}
+        ),
+    )
+    clone.name, clone.generic_params = name, []
+
+    def rewrite(item):
+        if isinstance(item, (A.NamedType, A.PrimitiveType, A.GenericType)):
+            if item.name in bound and not getattr(item, "generic_args", None):
+                return copy.deepcopy(bound[item.name])
+        elif isinstance(item, A.IdentifierNode) and item.name in bound:
+            return A.IdentifierNode(_callee_name(bound[item.name]))
+        return item
+
+    return _replace_types(clone, rewrite, set())
