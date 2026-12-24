@@ -632,24 +632,6 @@ class WGSLCodeGen(
         "uimagecube": "2d_array",
         "uimagecubearray": "2d_array",
     }
-    STORAGE_TEXTURE_FORMAT_MAP = {
-        "r32f": "r32float",
-        "r32i": "r32sint",
-        "r32ui": "r32uint",
-        "rg32f": "rg32float",
-        "rg32i": "rg32sint",
-        "rg32ui": "rg32uint",
-        "rgba8": "rgba8unorm",
-        "rgba8snorm": "rgba8snorm",
-        "rgba8i": "rgba8sint",
-        "rgba8ui": "rgba8uint",
-        "rgba16f": "rgba16float",
-        "rgba16i": "rgba16sint",
-        "rgba16ui": "rgba16uint",
-        "rgba32f": "rgba32float",
-        "rgba32i": "rgba32sint",
-        "rgba32ui": "rgba32uint",
-    }
     SAMPLER_TYPE_NAMES = {
         "sampler",
         "samplerstate",
@@ -2012,6 +1994,9 @@ class WGSLCodeGen(
             option_call_type = self.builtin_option_call_type(expr, function_name)
             if option_call_type is not None:
                 return option_call_type
+            image_load_type = self.storage_image_load_type(expr, function_name)
+            if image_load_type is not None:
+                return image_load_type
             atomic_call_type = self.buffer_atomic_call_type(expr)
             if atomic_call_type is not None:
                 return atomic_call_type
