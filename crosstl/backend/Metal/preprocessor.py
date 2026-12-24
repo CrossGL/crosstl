@@ -333,7 +333,7 @@ class MetalPreprocessor(
         self._source_analysis_cache: SourceAnalysisCache[_MetalSourceAnalysis] = (
             SourceAnalysisCache(SOURCE_ANALYSIS_CACHE_LIMIT)
         )
-        self._static_integral_value_memo: Dict[str, Tuple[bool, Optional[int]]] = {}
+        self._static_integral_value_cache: Dict[str, Tuple[bool, Optional[int]]] = {}
         self._local_data_member_memo: Dict[
             str, Optional[Tuple[str, _MetalDataMember]]
         ] = {}

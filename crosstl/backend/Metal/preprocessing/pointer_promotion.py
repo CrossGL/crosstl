@@ -52,7 +52,7 @@ class MetalPointerPromotionMixin:
         if not text or len(text) > 512:
             return False, None
         # The value depends only on this text. Kernels of one template repeat the same few expressions.
-        memo = self._static_integral_value_memo
+        memo = self._static_integral_value_cache
         result = memo.get(text)
         if result is None:
             if len(memo) >= LOCAL_DATA_MEMBER_MEMO_LIMIT:
