@@ -4,9 +4,11 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 # Labels a new issue with the languages chosen in its form and `needs triage`, and assigns an issue to whoever
-# comments `/take` on it, until they comment `/drop` (tools/tracker/triage.py). Both events run main's version of this
-# workflow and of the code. The issue's text is read through the API and only compared with fixed words, and the
-# comment reaches the code through `env`, so nothing a person writes is ever run.
+# comments `/take` on it or asks for it in their own words ("I'd like to work on this", "I have a fix for this"), until
+# they comment `/drop` (tools/tracker/triage.py and claims.py). Maintainers assign themselves, so only the commands
+# count in their comments. Both events run main's version of this workflow and of the code. The issue's text is read
+# through the API and only compared with fixed words, and the comment reaches the code through `env`, so nothing a
+# person writes is ever run.
 on:
   issues:
     types: [opened]
@@ -15,11 +17,6 @@ on:
 
 permissions:
   contents: read
-
-# Two people who take one issue at the same moment are handled one after the other.
-concurrency:
-  group: issue-triage-${{ github.event.issue.number }}-${{ github.event_name }}
-  cancel-in-progress: false
 
 jobs:
   label:
@@ -46,10 +43,17 @@ jobs:
   claim:
     name: Take or drop an issue
     if: >-
-      github.event_name == 'issue_comment' && !github.event.issue.pull_request
-      && (contains(github.event.comment.body, '/take') || contains(github.event.comment.body, '/drop'))
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request && github.event.issue.state == 'open'
+      && github.event.comment.user.type != 'Bot'
+      && (contains(github.event.comment.body, '/take') || contains(github.event.comment.body, '/drop')
+      || !contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Two people who take one issue at the same moment are handled one after the other. A waiting job gives way to a
+    # newer one, so this is on the job: a comment it is skipped for must not push out a waiting claim.
+    concurrency:
+      group: issue-claim-${{ github.event.issue.number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
