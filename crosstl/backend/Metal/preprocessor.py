@@ -5,7 +5,18 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from crosstl.backend.DirectX.macro_expansion import HAS_INCLUDE_MACROS, METAL_MACROS
 from crosstl.backend.DirectX.preprocessor import HLSLPreprocessor, Macro
@@ -55,6 +66,10 @@ from .method_struct_carriers import (
     method_struct_template_names,
 )
 from .mpp_matmul2d import lower_matmul2d_operations, validate_cooperative_tensor_layout
+from .namespaced_specialization_bodies import (
+    namespaced_specialization_body,
+    record_namespaced_specializations,
+)
 from .namespaced_specializations import place_in_namespace, specialization_reference
 from .narrow_float_constants import metal_predefined_constant_type
 from .operator_argument_types import infer_conditional_type, infer_unary_sign_type
@@ -149,6 +164,7 @@ from .simd_group_template_overloads import (
     overloads_simd_group_function,
 )
 from .source_analysis_cache import SourceAnalysisCache
+from .specialization_arguments import spell_specialization_arguments
 from .specialized_member_types import specialized_member_type_template_names
 from .static_member_constants import (
     materialized_struct_for_template_id,
@@ -298,6 +314,8 @@ class MetalPreprocessor(
             {}
         )
         self._known_member_function_return_types: Dict[str, str] = {}
+        self._namespaced_specializations: Dict[Tuple[str, str], List[Dict]] = {}
+        self._sole_specialized_primaries: Set[Tuple[str, str]] = set()
         self._call_result_scope = CallResultScope()
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
@@ -315,6 +333,10 @@ class MetalPreprocessor(
         ] = {}
         self._materialized_function_names: Set[str] = set()
         self._materialized_function_templates: Set[Tuple[str, str]] = set()
+        # Concrete functions that are reachable although no entry point calls
+        # them yet: a helper defined before the member body that calls it is
+        # lowered (see post_member_helpers.py).
+        self._additional_reachability_roots: FrozenSet[str] = frozenset()
         # Explicit free-function template calls materialized by `preprocess`,
         # shared by its passes so a call first reached after member lowering
         # reuses the helper an earlier pass emitted instead of redefining it.
@@ -367,9 +389,16 @@ class MetalPreprocessor(
         for name in sorted(CLANG_FEATURE_TEST_MACROS - set(HAS_INCLUDE_MACROS)):
             self.macros.setdefault(name, Macro(name=name, replacement="0"))
 
+    def name_function_specializations(self, code: str) -> str:
+        """Write the omitted arguments of explicit specializations and note the ones in a namespace."""
+        code = spell_specialization_arguments(self, code)
+        record_namespaced_specializations(self, code)
+        return code
+
     def lower_library_spellings(self, code: str) -> str:
         """Write the library names and declarations of an expanded unit the way every later pass reads them."""
         code = self._canonicalize_metal_library_matrix_typedefs(code)
+        code = self.name_function_specializations(code)
         code = expand_simd_type_aliases(self, code)
         code = lower_raytracing_library(code)
         code = mark_pragma_packed_structs(self, code)
@@ -387,6 +416,7 @@ class MetalPreprocessor(
         self._materialized_struct_specialization_namespaces.clear()
         self._materialized_struct_primary_templates.clear()
         self._known_member_function_return_types.clear()
+        self._namespaced_specializations = {}
         self._instantiated_template_member_calls.clear()
         self._materialized_function_names.clear()
         self._materialized_function_templates.clear()
@@ -2607,6 +2637,11 @@ class MetalPreprocessor(
             template_arguments,
         ):
             return ""
+        specialized = namespaced_specialization_body(
+            self, template, template_arguments, function_identifier
+        )
+        if specialized is not None:
+            return specialized
         substitutions, variadic_bindings = self._template_argument_bindings(
             template,
             template_arguments,
@@ -3544,7 +3579,11 @@ class MetalPreprocessor(
         if not functions:
             return None
 
-        roots = [function for function in functions if function.is_entry]
+        roots = [
+            function
+            for function in functions
+            if function.is_entry or function.name in self._additional_reachability_roots
+        ]
         if not roots:
             return None
 

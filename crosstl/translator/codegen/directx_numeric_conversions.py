@@ -27,6 +27,7 @@ from .array_utils import (
 )
 from .builtin_result_types import (
     C_FAMILY,
+    component_access_type,
     inferred_value_type,
 )
 from .directx_values import (
@@ -1123,6 +1124,16 @@ class DirectXNumericConversionMixin:
             "bool3",
             "bool4",
         }
+
+    def hlsl_indexed_value_type(self, vtype):
+        """The type of ``v[i]`` for a ``v`` that is no matrix: a component of a vector, or ``vtype``.
+
+        A column of a ``float16_t2x2`` has HLSL's own spelling, ``float16_t2``.
+        """
+        component = component_access_type(vtype, C_FAMILY)
+        if component is None and self.is_vector_value_type(vtype):
+            component = self.vector_component_type(vtype)
+        return vtype if component is None else component
 
     def vector_component_type(self, vtype):
         if self.hlsl_bfloat16_vector_lanes(vtype) is not None:
