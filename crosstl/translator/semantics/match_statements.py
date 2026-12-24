@@ -47,6 +47,8 @@ __all__ = ["TARGETS", "MatchUnsupportedError", "lower_match_statements"]
 TARGETS = frozenset({"opencl", "wgsl", "slang", "vulkan", "spirv"})
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
+# The targets without generic functions or structures, whose generator does not make the concrete ones either.
+CONCRETE_TARGETS = frozenset({"opencl"})
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -995,11 +997,19 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    if not enums and not any(
-        isinstance(node, A.MatchNode)
-        for function in iter_functions(program)
-        if getattr(function, "body", None) is not None
-        for node in _walk_body(function.body)
+    generic = target in CONCRETE_TARGETS and any(
+        getattr(node, "generic_params", None)
+        for node in (*iter_functions(program), *(program.structs or []))
+    )
+    if not (
+        enums
+        or generic
+        or any(
+            isinstance(node, A.MatchNode)
+            for function in iter_functions(program)
+            if getattr(function, "body", None) is not None
+            for node in _walk_body(function.body)
+        )
     ):
         return
     lowering = Lowering

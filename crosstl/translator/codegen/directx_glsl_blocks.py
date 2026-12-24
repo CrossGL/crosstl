@@ -215,6 +215,8 @@ class DirectXGlslBlockMixin:
         else:
             vtype_str = str(vtype)
 
+        if self.stores_groupshared_bfloat16(node):
+            return self.hlsl_bfloat16_storage_type(vtype_str)
         if "[" in vtype_str and "]" in vtype_str:
             base_type, array_suffix = split_array_type_suffix(vtype_str)
             base_mapped = self.map_image_base_type_with_format(base_type, node)

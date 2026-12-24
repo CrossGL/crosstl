@@ -1,1 +1,0 @@
-Metal argument buffers translate when their resources are in nested structures, when a shader copies an element, binds a reference to it or passes it to a function, and when they hold arrays of buffer pointers. Structures behind a pointer in an argument buffer are read at their Metal offsets.

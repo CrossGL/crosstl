@@ -75,6 +75,9 @@ class RustOperatorSpellingMixin:
         )
         if rotation is not None:
             return rotation
+        comparison = self.format_variant_comparison(expression, left, right)
+        if comparison is not None:
+            return comparison
         code = f"({left} {op} {right})"
         if op in _WRAPPING_BINARY_OPERATORS:
             return self.wrap_narrow_integer_result(

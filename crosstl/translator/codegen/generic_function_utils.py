@@ -21,6 +21,7 @@ from ..ast import (
     MemberAccessNode,
     PointerAccessNode,
     ReturnNode,
+    UnaryOpNode,
     VariableNode,
 )
 from ..explicit_specializations import (
@@ -60,6 +61,12 @@ from .generic_concrete_call_results import (
 from .generic_emission_order import (
     reject_late_generic_specialization,
     reset_generic_function_emission,
+)
+from .generic_operator_results import (
+    joined_type_name,
+    operand_typed_arguments,
+    operator_result_type_name,
+    unary_result_type_name,
 )
 from .generic_pointer_deduction import structured_buffer_element_type
 from .generic_prototypes import (
@@ -1182,6 +1189,14 @@ def is_reserved_generic_function_builtin_name(func_name):
     return str(func_name) in RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES
 
 
+def _outer_array_parts(type_name):
+    """The element type and the extent of ``float[4][2]``, ``("float[2]", "4")``, or ``(None, None)``."""
+    match = re.fullmatch(r"([^\[\]]*[^\[\]\s])\s*\[([^\[\]]*)\](.*)", type_name.strip())
+    if match is None:
+        return None, None
+    return match.group(1) + match.group(3), match.group(2).strip()
+
+
 _ARRAY_SPELLING = re.compile(r"([^\[\]]+?)\s*((?:\[[^\[\]]*\]\s*)+)")
 _ARRAY_SIZE = re.compile(r"\[([^\[\]]*)\]")
 _UNDERSCORED_ARRAY = re.compile(r"array_(.+)_(\d+)")
@@ -1264,6 +1279,22 @@ def _collect_type_parameter_bindings(
         )
         return
 
+    expected_element, expected_extent = _outer_array_parts(expected_type)
+    actual_element, actual_extent = _outer_array_parts(actual_type)
+    if expected_element is not None or (
+        expected_pointee is not None and actual_element is not None
+    ):
+        # An array parameter takes an array or a pointer to its elements, and an array argument decays to a pointer.
+        if expected_extent in generic_params and actual_extent:
+            substitutions.setdefault(expected_extent, actual_extent)
+        _collect_type_parameter_bindings(
+            expected_pointee if expected_element is None else expected_element,
+            actual_pointee if actual_element is None else actual_element,
+            substitutions,
+            generic_params,
+        )
+        return
+
     expected_base, expected_args = generic_type_parts(expected_type)
     actual_base, actual_args = generic_type_parts(actual_type)
     if expected_base != actual_base or len(expected_args) != len(actual_args):
@@ -1339,6 +1370,12 @@ def _fallback_expression_result_type(generator, expr):
 
     if isinstance(expr, BinaryOpNode):
         return _binary_expression_result_type(generator, expr)
+
+    if isinstance(expr, UnaryOpNode):
+        operand_type = _safe_expression_result_type(generator, expr.operand)
+        return unary_result_type_name(
+            expr.operator, generator.type_name_string(operand_type)
+        )
 
     return None
 
@@ -1442,22 +1479,20 @@ def _function_call_result_type(generator, expr):
     if func_name in {"float2", "float3", "float4"}:
         return func_name
 
-    if func_name in {"normalize", "reflect", "cross"} and args:
-        return generator.type_name_string(
-            _safe_expression_result_type(generator, args[0])
-        )
-
     if func_name in {"dot", "length", "distance"} and args:
         arg_type = generator.type_name_string(
             _safe_expression_result_type(generator, args[0])
         )
         return _scalar_component_type_name(generator, arg_type) or "float"
 
-    if func_name in {"sqrt", "pow", "max", "min", "clamp", "abs"} and args:
-        return generator.type_name_string(
-            _safe_expression_result_type(generator, args[0])
+    operands = args[: operand_typed_arguments(func_name)]
+    if operands:
+        return joined_type_name(
+            [
+                generator.type_name_string(_safe_expression_result_type(generator, arg))
+                for arg in operands
+            ]
         )
-
     return None
 
 
@@ -1468,15 +1503,8 @@ def _binary_expression_result_type(generator, expr):
     right_type = generator.type_name_string(
         _safe_expression_result_type(generator, getattr(expr, "right", None))
     )
-    if _is_vector_type_name(left_type):
-        return left_type
-    if _is_vector_type_name(right_type):
-        return right_type
-    if left_type in {"double", "float"}:
-        return left_type
-    if right_type in {"double", "float"}:
-        return right_type
-    return left_type or right_type
+    result = operator_result_type_name(expr.operator, left_type, right_type)
+    return result or left_type or right_type
 
 
 def _scalar_component_type_name(generator, type_name):
@@ -1507,17 +1535,6 @@ def _vector_type_name(component_type, size):
     if component_type == "float":
         return f"vec{size}"
     return f"{component_type}{size}"
-
-
-def _is_vector_type_name(type_name):
-    if not type_name:
-        return False
-    type_text = str(type_name)
-    return (
-        type_text in {"vec2", "vec3", "vec4"}
-        or type_text.endswith(("2", "3", "4"))
-        and type_text.startswith(("float", "double", "int", "uint"))
-    )
 
 
 def _infer_generic_constructor_type_name(generator, expr):

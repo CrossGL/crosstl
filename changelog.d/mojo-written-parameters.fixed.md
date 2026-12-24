@@ -1,1 +1,0 @@
-Mojo output declares a helper parameter `var` when the helper passes it, or a component of it, to an `inout` or `out` parameter, or assigns it in a `switch` or a nested expression. Such helpers did not compile, because a Mojo argument is read-only by default.

@@ -521,6 +521,8 @@ class MetalAliasParsingMixin:
         return StaticAssertNode(condition, message)
 
     def parse_pragma_statement(self):
+        """Read ``_Pragma("...")`` and return the text of the directive."""
+        text = ""
         self.eat("IDENTIFIER")
         self.eat("LPAREN")
         depth = 1
@@ -533,8 +535,11 @@ class MetalAliasParsingMixin:
                 if depth == 0:
                     self.eat("RPAREN")
                     break
+            elif token_type == "STRING":
+                text += self.current_token[1].strip('"')
             self.eat(token_type)
         if depth != 0:
             raise MetalSyntaxError("Unterminated _Pragma statement")
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
+        return text

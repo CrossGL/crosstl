@@ -1,1 +1,0 @@
-SPIR-V output lowers `min`, `max`, `clamp`, `abs` and `sign` of 64-bit integer scalars and vectors, such as Metal's `min(1L, long(x))`, to GLSL.std.450 `SMin`, `UMax`, `SClamp`, `SAbs` and `SSign` on the 64-bit type. Before, the translation was refused with "min requires compatible scalar or vector numeric operands".
