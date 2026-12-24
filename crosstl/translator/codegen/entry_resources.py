@@ -13,7 +13,8 @@ questions this module answers for them:
 
 The importers and passes that declare a kernel's parameters at module scope mark each with the kernel it came from
 (:mod:`.hlsl_entry_arguments`). :func:`separate_entry_resources` reads those marks, the entry points' own parameters
-and the variables of their stages, and records the pipelines of each resource on its node, where :func:`resources_meet` finds them.
+and the variables of their stages, and records the pipelines of each resource on its node, where
+:func:`resources_meet` finds them.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from .stage_utils import declaration_signature
 
 __all__ = [
     "EntryResources",
-    "pipeline_of",
+    "entry_pipelines",
     "resources_meet",
     "resources_of_different_entries",
     "separate_entry_resources",
@@ -37,7 +38,7 @@ __all__ = [
 
 _GRAPHICS = ("graphics",)
 _PIPELINES_ANNOTATION = "entry_pipelines"
-_ENTRIES_ANNOTATION = "entry_names"
+_ENTRIES_ANNOTATION = "entry_points"
 
 
 class EntryResources:
@@ -112,9 +113,19 @@ class EntryResources:
         return first is None or second is None or bool(first & second)
 
 
-def pipeline_of(stage_name, entry):
-    """The pipeline of an entry point: its own for a compute shader, and one for all stages of a graphics program."""
-    return entry.name if stage_name == "compute" else _GRAPHICS
+def entry_pipelines(entries):
+    """``(entry point, pipeline)`` for each of the ``(stage name, entry point)`` pairs.
+
+    A compute shader is a pipeline of its own, called by its name, or by its name and number when several entry points
+    are called ``main``. All stages of a graphics program share one.
+    """
+    names = set()
+    for number, (stage_name, entry) in enumerate(entries):
+        pipeline = _GRAPHICS
+        if stage_name == "compute":
+            pipeline = entry.name if entry.name not in names else (entry.name, number)
+            names.add(entry.name)
+        yield entry, pipeline
 
 
 def _module_signatures(ast) -> dict:
@@ -138,12 +149,17 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
     """
     ast = separate_entry_argument_names(ast)
     resources = EntryResources(ast)
-    bound = [
-        (stage_name, stage.entry_point, helpers, node)
+    stages = [
+        (stage_name, stage)
         for stage_name, stage in (entries(ast) if entries is not None else ())
         if stage.entry_point is not None
+    ]
+    pipelines = entry_pipelines((name, stage.entry_point) for name, stage in stages)
+    bound = [
+        (pipeline, entry, helpers, node)
+        for (_stage_name, stage), (entry, pipeline) in zip(stages, pipelines)
         for helpers, declarations in (
-            (None, getattr(stage.entry_point, "parameters", None)),
+            (None, getattr(entry, "parameters", None)),
             (
                 getattr(stage, "local_functions", None) or [],
                 getattr(stage, "local_variables", None),
@@ -153,22 +169,22 @@ def separate_entry_resources(ast, entries=None, is_resource=None):
         if is_resource(node)
     ]
     declared = _module_signatures(ast) if bound else {}
-    entry_names = {}
-    for stage_name, entry, helpers, node in bound:
+    entry_points = {}
+    for pipeline, entry, helpers, node in bound:
         signature = declaration_signature(node)
         if declared.get(node.name, signature) != signature:
             resources.rename(entry, node, helpers)
         declared[node.name] = signature
-        resources.bind(pipeline_of(stage_name, entry), node)
-        entry_names.setdefault(node.name, set()).add(entry.name)
+        resources.bind(pipeline, node)
+        entry_points.setdefault(node.name, set()).add(id(entry))
 
     blocks = list(getattr(ast, "cbuffers", None) or [])
     resources.add_marked(blocks)
     for node in (*(getattr(ast, "global_variables", None) or []), *blocks):
         resources.annotate(node)
-    for _stage_name, _entry, _helpers, node in bound:
+    for _pipeline, _entry, _helpers, node in bound:
         resources.annotate(node)
-        node.add_annotation(_ENTRIES_ANNOTATION, frozenset(entry_names[node.name]))
+        node.add_annotation(_ENTRIES_ANNOTATION, frozenset(entry_points[node.name]))
     return ast, resources
 
 

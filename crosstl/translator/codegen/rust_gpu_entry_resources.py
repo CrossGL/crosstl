@@ -19,6 +19,7 @@ __all__ = ["RustEntryResources"]
 # MSL's argument tables in the order their resources take slots (:mod:`.spirv_argument_tables`).
 _TABLES = {"buffer": 0, "texture": 1, "sampler": 2}
 _INDEXED_ELSEWHERE = frozenset({"register", "vk_binding"})
+_PIPELINE_ANNOTATION = "rust_entry_pipeline"
 
 
 def _attribute_names(node) -> set:
@@ -34,7 +35,6 @@ class RustEntryResources(EntryResources):
     def __init__(self, generator, ast):
         super().__init__(ast)
         self.generator = generator
-        self.entry_pipelines = {}
         self.entries = []
         # The names of parameters, which a helper cannot mean: the same name there is its own.
         self.parameters = set()
@@ -57,7 +57,13 @@ class RustEntryResources(EntryResources):
     def takes(self, entry, name) -> bool:
         """Whether entry point ``entry`` may bind the resource ``name``, which another entry's parameter may be."""
         pipelines = self.pipelines.get(name)
-        return pipelines is None or self.entry_pipelines.get(entry.name) in pipelines
+        return (
+            pipelines is None or entry.get_annotation(_PIPELINE_ANNOTATION) in pipelines
+        )
+
+    def place_entry(self, entry, pipeline) -> None:
+        """Record that ``entry`` belongs to ``pipeline``."""
+        entry.add_annotation(_PIPELINE_ANNOTATION, pipeline)
 
     def _table_index(self, node):
         """``(table order, index)`` of an MSL index, ``None`` for a resource without a number, or ``False`` for one
