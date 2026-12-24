@@ -14,6 +14,7 @@ from ..ast import (
 )
 from ..refusals import CudaRefusal
 from ..semantics.declared_types import declared_type_names
+from ..semantics.double_literals import type_double_literals
 from ..semantics.structured_buffer_counters import (
     materialize_structured_buffer_counters,
 )
@@ -370,6 +371,8 @@ class CudaCodeGen(
         ast_node = rename_reserved_program_names(ast_node)
         # GLSL's lessThan, equal, not and the other relational built-ins are the componentwise operators.
         lower_relational_builtins(ast_node)
+        # An unsuffixed literal takes the type its context requires, and C++ needs no ``f`` where that is ``double``.
+        type_double_literals(ast_node)
         # CUDA has no hidden buffer counter, so a counted RWStructuredBuffer gets an explicit one.
         ast_node = materialize_structured_buffer_counters(
             ast_node, _refuse_buffer_counter
