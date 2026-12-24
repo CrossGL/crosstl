@@ -1,7 +1,6 @@
 """Promotable type tokens, promoted function forwarding and declared variable, field and parameter types."""
 
 import re
-from bisect import bisect_right
 from typing import (
     Dict,
     List,
@@ -16,13 +15,12 @@ from ..array_element_receivers import (
     array_subscript_element_type,
 )
 from ..auto_placeholders import deduced_auto_type
+from ..declarator_lists import plain_declarators_after
 from ..text_scanners import declares_function, find_named_type_declarations
 from .lazy_type_views import LazyTypeView
 from .support import (
     IDENTIFIER_RE,
     MetalStructMethodError,
-    _declaration_position,
-    _DeclaredTypeT,
     _MetalAddressableValueType,
     _MetalFunctionDefinition,
     _MetalIntegralConstantBinding,
@@ -856,166 +854,6 @@ class MetalDeclaredTypeMixin:
             )
         return declarations
 
-    def _resolve_declared_type_at(
-        self,
-        declarations: Dict[str, List[Tuple[int, _DeclaredTypeT]]],
-        name: str,
-        position: int,
-    ) -> Optional[_DeclaredTypeT]:
-        # Resolve the nearest preceding binding whose recorded scope is active.
-        # A later declaration cannot type an earlier use;
-        # accepting it can leak a same-named parameter from another function
-        # into template deduction. Deterministic regardless of hash seed.
-        entries = declarations.get(name)
-        if not entries:
-            return None
-        # Every declaration list is position-ordered, so the candidates are the
-        # prefix up to ``position``; scanning it backwards stops at the nearest
-        # active binding instead of visiting every earlier declaration of a
-        # name that recurs in each function of a large translation unit.
-        for index in range(
-            bisect_right(entries, position, key=_declaration_position) - 1, -1, -1
-        ):
-            declared_type = entries[index][1]
-            if (
-                isinstance(declared_type, _MetalAddressableValueType)
-                and declared_type.scope is not None
-                and not declared_type.scope[0] <= position < declared_type.scope[1]
-            ):
-                continue
-            return declared_type
-        return None
-
-    def _flatten_types_at(
-        self,
-        declarations: Dict[str, List[Tuple[int, _DeclaredTypeT]]],
-        position: int,
-    ) -> Dict[str, _DeclaredTypeT]:
-        # Flatten a position-ordered declaration map to a name -> type view valid
-        # at `position` (nearest preceding declaration wins per name).
-        flattened: Dict[str, _DeclaredTypeT] = {}
-        for name in declarations:
-            resolved = self._flatten_type_at(declarations, name, position)
-            if resolved is not None:
-                flattened[name] = resolved
-        return flattened
-
-    def _flatten_type_at(
-        self,
-        declarations: Dict[str, List[Tuple[int, _DeclaredTypeT]]],
-        name: str,
-        position: int,
-    ) -> Optional[_DeclaredTypeT]:
-        # The value `_flatten_types_at` records for `name`, or None when it records none.
-        resolved = self._resolve_declared_type_at(declarations, name, position)
-        if isinstance(resolved, _MetalAddressableValueType) and (
-            resolved.scope is None
-            or not resolved.scope[0] <= position < resolved.scope[1]
-        ):
-            resolved = str(resolved)
-        return resolved
-
-    def _lazy_flattened_types_at(
-        self,
-        declarations: Dict[str, List[Tuple[int, _DeclaredTypeT]]],
-        position: int,
-    ) -> Dict[str, _DeclaredTypeT]:
-        # `_flatten_types_at(declarations, position)`, resolving each name when it is
-        # looked up. `declarations` must not change while the view is in use.
-        def entry(name):
-            resolved = self._flatten_type_at(declarations, name, position)
-            return None if resolved is None else (name, resolved)
-
-        return LazyTypeView(declarations, entry)
-
-    def _struct_field_types_at(
-        self,
-        variable_types: Optional[Dict[str, List[Tuple[int, str]]]],
-        structs_by_name: Optional[Dict[str, _MetalStructDefinition]],
-        position: int,
-    ) -> Dict[str, Dict[str, str]]:
-        # Build a call-site view of each struct carrier's field types. Pointer
-        # carriers use an `obj->` key; objects and references use `obj`, allowing
-        # member inference to require the matching access operator. Multi-level
-        # indirection is intentionally excluded.
-        if not variable_types or not structs_by_name:
-            return {}
-        field_types: Dict[str, Dict[str, str]] = {}
-        for name in variable_types:
-            found = self._struct_field_type_entry_at(
-                variable_types, structs_by_name, name, position
-            )
-            if found is not None:
-                field_types[found[0]] = found[1]
-        return field_types
-
-    def _struct_field_type_entry_at(
-        self,
-        variable_types: Dict[str, List[Tuple[int, str]]],
-        structs_by_name: Dict[str, _MetalStructDefinition],
-        name: str,
-        position: int,
-    ) -> Optional[Tuple[str, Dict[str, str]]]:
-        # The `(access key, field types)` entry `_struct_field_types_at` records for
-        # `name`, or None when it records none.
-        struct_type = self._resolve_declared_type_at(variable_types, name, position)
-        if struct_type is None:
-            return None
-        indirection_match = re.search(r"(?P<indirection>[*&]+)\s*$", struct_type)
-        indirection = (
-            indirection_match.group("indirection")
-            if indirection_match is not None
-            else ""
-        )
-        if indirection not in {"", "*", "&"}:
-            return None
-        base_type = (
-            struct_type[: indirection_match.start()].strip()
-            if indirection_match is not None
-            else struct_type
-        )
-        struct = structs_by_name.get(self._normalize_inferred_type(base_type))
-        if struct is None or not struct.data_member_types:
-            return None
-        access_key = f"{name}->" if indirection == "*" else name
-        return access_key, {
-            member: self._canonicalize_struct_scoped_type(
-                declared_type, struct, structs_by_name
-            )
-            for member, declared_type in struct.data_member_types.items()
-        }
-
-    def _lazy_struct_field_types_at(
-        self,
-        variable_types: Optional[Dict[str, List[Tuple[int, str]]]],
-        structs_by_name: Optional[Dict[str, _MetalStructDefinition]],
-        position: int,
-    ) -> Dict[str, Dict[str, str]]:
-        # `_struct_field_types_at(variable_types, structs_by_name, position)`, resolving
-        # each access key when it is looked up. `variable_types` must not change while
-        # the view is in use.
-        if not variable_types or not structs_by_name:
-            return {}
-
-        def entry(name):
-            return self._struct_field_type_entry_at(
-                variable_types, structs_by_name, name, position
-            )
-
-        def name_of(key):
-            if isinstance(key, str) and key.endswith("->"):
-                return key[:-2]
-            return key
-
-        return LazyTypeView(variable_types, entry, name_of)
-
-    # ------------------------------------------------------------------ #
-    # Conservative call-argument type inference (template member methods). #
-    # ------------------------------------------------------------------ #
-    # The rules below NEVER guess: each returns None for any expression shape it
-    # does not recognize, and the caller turns a single un-inferable argument
-    # into a clean translation failure rather than emitting a dangling call.
-
     def _collect_buffer_element_types(
         self, code: str, struct_spans: List[Tuple[int, int]]
     ) -> _MetalPositionedBufferTypes:
@@ -1167,10 +1005,19 @@ class MetalDeclaredTypeMixin:
             r"(?P<type>(?:const\s+|constexpr\s+|thread\s+|threadgroup\s+)*"
             r"(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*"
             r"(?:\s*<[^;\n={}()]+>)?)\s+"
-            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=[=;])",
+            r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*(?=[=;,])",
             re.MULTILINE,
         )
         for match in pattern.finditer(code):
+            if code.startswith(",", match.end()) and (
+                code[match.start() - 1 : match.start()] == "("
+                and not re.search(
+                    r"\bfor\s*\Z",
+                    code[max(match.start() - 24, 0) : match.start() - 1],
+                )
+            ):
+                # A parameter, not the first name of a declaration.
+                continue
             if self._containing_span(match.start(), struct_spans) is not None:
                 continue
             raw_type = match.group("type")
@@ -1216,12 +1063,12 @@ class MetalDeclaredTypeMixin:
                 pointer_type = self._normalize_known_address_space_pointer_type(
                     f"{storage_type}*"
                 )
-            local_types.setdefault(match.group("name"), []).append(
-                (
-                    match.start(),
-                    _MetalAddressableValueType(normalized, pointer_type, scope),
-                )
-            )
+            value_type = _MetalAddressableValueType(normalized, pointer_type, scope)
+            for position, name in (
+                (match.start(), match.group("name")),
+                *plain_declarators_after(code, match.end()),
+            ):
+                local_types.setdefault(name, []).append((position, value_type))
         for entries in local_types.values():
             entries.sort(key=lambda item: item[0])
         return local_types
@@ -1339,8 +1186,9 @@ class MetalDeclaredTypeMixin:
             position = match.start()
             # The views resolve only the names the initializer reads; the declaration
             # maps change only after the initializer is typed.
-            buffer_view = self._lazy_flattened_types_at(buffer_element_types, position)
-            local_view = self._lazy_flattened_types_at(local_variable_types, position)
+            buffer_view, local_view = self._lazy_variable_type_views_at(
+                code, buffer_element_types, local_variable_types, position
+            )
             struct_field_types = self._lazy_struct_field_types_at(
                 local_variable_types, structs_by_name, position
             )
