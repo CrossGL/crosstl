@@ -24,10 +24,12 @@ from .metal_hlsl_matrix import (
     hlsl_emulated_matrix_shape,
     hlsl_emulated_matrix_type_name,
 )
+from .metal_narrow_storage_views import storage_is_widened
 from .metal_type_name_memo import (
     memoized_bare_metal_type,
     note_unmemoized_metal_mapping,
 )
+from .metal_union_abi import metal_struct_layout
 from .operator_spellings import map_c_family_operator
 from .pointer_reinterpret import (
     PointerReinterpretationError,
@@ -35,7 +37,6 @@ from .pointer_reinterpret import (
     metal_storage_pointer_reinterpret_contract,
     scalar_storage_layout,
 )
-from .storage_word_views import reinterpret_source_layout
 from .written_type_names import (
     METAL_TYPE_NAMES,
     sized_float_spelling,
@@ -540,37 +541,18 @@ class MetalTypeMappingMixin:
                     expression, contract, "source-alignment-unproven", source_type
                 )
 
-        if contract.get("scalarWrapperView"):
-            # The source words must be one 32-bit scalar or such a wrapper.
-            source_layout, _ = reinterpret_source_layout(
-                source_pointee, self.structs_by_name
+        if storage_is_widened(self, self.assignment_target_root_name(source)):
+            self.metal_storage_pointer_reinterpret_error(
+                expression, contract, "source-storage-widened", source_type
             )
-            if source_layout is None or source_layout.bit_width != 32:
-                self.metal_storage_pointer_reinterpret_error(
-                    expression, contract, "source-element-layout-mismatch", source_type
-                )
 
-        if contract.get("aggregateHomogeneousScalarArrayRead"):
-            source_layout = scalar_storage_layout(source_pointee)
-            target_layout = scalar_storage_layout(contract.get("elementTypeName"))
-            element_count = contract.get("elementCount")
-            target_layout_is_exact = (
-                target_layout is not None
-                and isinstance(element_count, int)
-                and not isinstance(element_count, bool)
-                and element_count > 0
-                and contract.get("alignment") == target_layout.byte_width
-                and contract.get("byteWidth")
-                == target_layout.byte_width * element_count
+        if contract.get("recordView") and (
+            metal_struct_layout(self, self.structs_by_name[contract["targetTypeName"]])
+            is None
+        ):
+            self.metal_storage_pointer_reinterpret_error(
+                expression, contract, "target-layout-unproven", source_type
             )
-            if not target_layout_is_exact:
-                self.metal_storage_pointer_reinterpret_error(
-                    expression, contract, "target-layout-unproven", source_type
-                )
-            if source_layout is None or source_layout != target_layout:
-                self.metal_storage_pointer_reinterpret_error(
-                    expression, contract, "source-element-layout-mismatch", source_type
-                )
 
         source_is_readonly = self.metal_storage_pointer_reinterpret_source_is_readonly(
             source, source_type

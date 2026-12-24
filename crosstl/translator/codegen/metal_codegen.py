@@ -106,6 +106,7 @@ from .metal_keyword_identifiers import METAL_KEYWORD_IDENTIFIERS
 from .metal_local_declarations import MetalLocalDeclarationMixin
 from .metal_matrix_builtins import MetalMatrixBuiltins
 from .metal_mesh_outputs import MetalMeshOutputMixin
+from .metal_narrow_storage_views import pointer_used_global_names
 from .metal_narrow_vectors import MetalNarrowVectorMixin
 from .metal_parameter_address_spaces import MetalParameterAddressSpaceMixin
 from .metal_post_tessellation import MetalPostTessellationMixin
@@ -698,6 +699,8 @@ class MetalCodeGen(
         self.current_metal_argument_table = None
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
+        self.metal_native_width_globals = set()
+        self.metal_pointer_used_globals = (frozenset(), frozenset())
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -768,6 +771,7 @@ class MetalCodeGen(
         self.local_variable_types = {}
         self.current_address_space_variables = {}
         self.current_metal_native_width_local_array_declaration_ids = set()
+        self.current_metal_native_width_names = set()
         self.current_local_identifier_remaps = {}
         self.struct_member_types = {}
         self.struct_member_address_spaces = {}
@@ -1448,6 +1452,7 @@ class MetalCodeGen(
         """Render ``ast`` once its rewrites are done; generation only reads the AST from here on."""
         self.reset_metal_program_resource_state(ast)
         all_functions = self.collect_metal_program_function_tables(ast)
+        self.metal_pointer_used_globals = pointer_used_global_names(self, all_functions)
         self.reset_metal_program_parameter_state(ast)
         structs = self.collect_metal_program_type_tables(ast, target_stage)
         global_vars = self.collect_metal_program_global_tables(
