@@ -242,3 +242,63 @@ def test_struct_member_keeps_relaxed_vector_offset(
 
     assert block_offsets(code, variable, storage_class) == {0: 0, 1: 4, 2: 16}
     spirv_val(tmp_path, code)
+
+
+def storage_offsets(code, struct):
+    """The member offsets of the std430 layout clone of ``struct``, and the stride of its runtime array."""
+    names = re.findall(rf"OpName %(\w+) \"{struct}_std430_\d+\"", code)
+    assert len(names) == 1, code
+    clone_id = names[0]
+    offsets = {
+        int(index): int(offset)
+        for index, offset in re.findall(
+            rf"OpMemberDecorate %{clone_id} (\d+) Offset (\d+)", code
+        )
+    }
+    array = re.search(rf"%(\w+) = OpTypeRuntimeArray %{clone_id}\b", code)
+    stride = None
+    if array is not None:
+        stride = int(
+            re.search(rf"OpDecorate %{array.group(1)} ArrayStride (\d+)", code).group(1)
+        )
+    return offsets, stride
+
+
+def test_storage_struct_member_keeps_explicit_offset(tmp_path):
+    # GLSL: buffer B { float a; layout(offset = 16) float b; float c; }: c continues at byte 20.
+    code = generate(
+        program(
+            "struct Params { float a; float b @offset(16); float c; };",
+            "RWStructuredBuffer<Params> params @binding(1);",
+            "outp[i] = params[i].a + params[i].b + params[i].c;",
+        )
+    )
+
+    assert storage_offsets(code, "Params") == ({0: 0, 1: 16, 2: 20}, 24)
+    spirv_val(tmp_path, code)
+
+
+def test_storage_struct_without_offsets_keeps_std430(tmp_path):
+    code = generate(
+        program(
+            "struct Params { float a; float b; vec3 c; };",
+            "RWStructuredBuffer<Params> params @binding(1);",
+            "outp[i] = params[i].a + params[i].c.y;",
+        )
+    )
+
+    assert storage_offsets(code, "Params") == ({0: 0, 1: 4, 2: 16}, 32)
+
+
+def test_storage_struct_refuses_offset_std430_cannot_place():
+    with pytest.raises(
+        UnsupportedSPIRVFeatureError,
+        match=r"'Params' member 'v' @offset\(4\) cannot be placed under std430 rules",
+    ):
+        generate(
+            program(
+                "struct Params { float a; vec3 v @offset(4); };",
+                "RWStructuredBuffer<Params> params @binding(1);",
+                "outp[i] = params[i].a + params[i].v.y;",
+            )
+        )

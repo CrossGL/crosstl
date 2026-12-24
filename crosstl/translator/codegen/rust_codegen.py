@@ -79,6 +79,7 @@ from .rust_gpu_tessellation import (
     refuse_rust_tessellation_entry,
     rust_tessellation_stage_attribute,
 )
+from .rust_gpu_workgroup_size import WORKGROUP_SIZE_KIND, RustWorkgroupSizeMixin
 from .rust_leading_type_arguments import split_rust_leading_type_arguments
 from .rust_literal_casts import type_negative_literal_casts
 from .rust_match_lowering import RustMatchMixin
@@ -145,6 +146,7 @@ class RustCodeGen(
     RustBuiltinResultTypeMixin,
     RustWorkgroupReferenceMixin,
     RustVectorElementMixin,
+    RustWorkgroupSizeMixin,
 ):
     """Emit rust-gpu shader crates from the shared CrossGL AST."""
 
@@ -932,8 +934,13 @@ class RustCodeGen(
             )
             emitted_param_names.add(param_name)
         for info in promoted_resource_params:
-            params.append(self.generate_rust_resource_parameter(info))
-            local = self.rust_resource_parameter_local(info)
+            if info.get("kind") == WORKGROUP_SIZE_KIND:
+                local = self.rust_workgroup_size_local(
+                    info["node"].name, func, stage_node, shader_type
+                )
+            else:
+                params.append(self.generate_rust_resource_parameter(info))
+                local = self.rust_resource_parameter_local(info)
             if local is not None:
                 local_alias_declarations.append(local)
 
@@ -1048,7 +1055,9 @@ class RustCodeGen(
         self.current_rust_output_parameters = saved_output_parameters
         self.current_rust_stage_outputs = saved_stage_outputs
         self.restore_rust_workgroup_references(saved_workgroup_references)
-        return code
+        return self.rust_host_sized_entry(
+            func, stage_node, shader_type, emitted_name, code
+        )
 
     def is_function_prototype(self, func):
         return isinstance(func, FunctionNode) and getattr(func, "body", None) is None

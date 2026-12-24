@@ -1,0 +1,1 @@
+Rust input gives the parameters of vertex and fragment entries the locations rust-gpu gives them and imports every `&mut` one as an output. Outputs with a location, `frag_depth` and vertex outputs became inputs, two colour outputs shared one attachment, and HLSL output wrote inputs without a semantic.
