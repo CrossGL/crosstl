@@ -11988,7 +11988,7 @@ def test_hlsl_metal_constant_pointer_array_takes_single_assignments(
     )
 
     assert "rows_at[1] = int(1);" in hlsl
-    assert "output[0] = input[uint(rows_at[1])];" in hlsl
+    assert "output[0] = input[rows_at[1]];" in hlsl
 
 
 @pytest.mark.parametrize(
