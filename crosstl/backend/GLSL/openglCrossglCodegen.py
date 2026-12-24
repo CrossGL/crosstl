@@ -3079,6 +3079,9 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         if ray_query_call is not None:
             return ray_query_call
 
+        if name == "helperInvocationEXT" and not node.args:
+            return "gl_HelperInvocation"
+
         subgroup_call = import_subgroup_call(self, name, node.args)
         if subgroup_call is not None:
             return subgroup_call
