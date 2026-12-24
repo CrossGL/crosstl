@@ -6,7 +6,7 @@ import re
 
 from .. import ast as A
 
-__all__ = ["builtin_result"]
+__all__ = ["builtin_result", "matrix_vector_product"]
 
 # reflect(I, N), refract(I, N, eta), ddx(v), bitfieldExtract(v, offset, bits): the type of the first operand.
 _FIRST_OPERAND = frozenset("""
@@ -71,8 +71,16 @@ def _vector_product(scope, left, right):
     vectors = [scope.infer(operand) for operand in (left, right)]
     if all(value is not None and value.lanes > 1 for value in vectors):
         return vectors[0].scalar
-    for matrix, vector in ((left, vectors[1]), (right, vectors[0])):
+    return matrix_vector_product(scope, left, right)
+
+
+def matrix_vector_product(scope, left, right):
+    """The type of ``m * v`` or ``v * m`` for a square matrix, or ``None``."""
+    for matrix, operand in ((left, right), (right, left)):
+        vector = scope.infer(operand)
+        if vector is None or vector.lanes == 1:
+            continue
         column = _square_column(scope, matrix)
-        if column is not None and vector is not None and column.lanes == vector.lanes:
+        if column is not None and column.lanes == vector.lanes:
             return column
     return None
