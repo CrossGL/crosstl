@@ -133,6 +133,32 @@ def test_the_type_of_a_function_argument_selects_the_overload(
     assert _run(tmp_path, source) == expected
 
 
+def test_a_parameter_left_out_of_a_function_argument_is_deduced(tmp_path):
+    # ``scaled<float>`` leaves out ``A``, which the type of ``impl`` gives, as llama.cpp's ``mul_mv.metal`` does.
+    helpers = """
+    struct Args { int n; };
+    template <typename T, typename A>
+    void scaled(A args, device const float *a, device T *b, uint i) { b[i] = T(a[i]) * args.n; }
+    template <typename T, typename A>
+    void moved(A args, device const float *a, device T *b, float by, uint i) { b[i] = T(a[i]) + by; }
+
+    typedef void (scaled_t)(Args args, device const float *a, device float *b, uint i);
+    typedef void (moved_t)(Args args, device const float *a, device float *b, float by, uint i);
+
+    template <scaled_t impl>
+    void run(Args args, device const float *a, device float *b, uint i) { impl(args, a, b, i); }
+    template <moved_t impl>
+    void run(Args args, device const float *a, device float *b, uint i) { impl(args, a, b, 10.0f, i); }
+    """
+    call = "Args args = {{n}}; run<{}<float>>(args, data, out, i);"
+
+    for argument, expected in (
+        ("scaled", [2.0, 4.0, 6.0, 8.0]),
+        ("moved", [11.0, 12.0, 13.0, 14.0]),
+    ):
+        assert _run(tmp_path, _kernel(helpers, call.format(argument))) == expected
+
+
 def test_a_called_function_is_a_template_argument_too(tmp_path):
     # The call gives ``add`` a binding in its own scope, which is no missing constant.
     source = _kernel(FUNCTION_TYPES, "add(data, out, 1, i); run<add>(data, out, n, i);")

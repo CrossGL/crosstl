@@ -625,6 +625,13 @@ class OpenGLNumericHelperMixin:
                 self.glsl_module_used_identifier_names.add(name)
         return self.glsl_half_bitcast_helper_names[operation]
 
+    def glsl_half_leading_bit(self, value):
+        """The position of the leading one of a nonzero half significand, which a float represents exactly."""
+        if self.GLSL_TARGET_DISPLAY_NAME == "WebGL":
+            # GLSL ES 3.00 has no findMSB.
+            return f"(floatBitsToUint(float({value})) >> 23u) - 127u"
+        return f"uint(findMSB({value}))"
+
     def generate_glsl_half_bitcast_helpers(self):
         names = self.glsl_half_bitcast_helper_names
         code = ""
@@ -637,7 +644,7 @@ class OpenGLNumericHelperMixin:
     uint fraction = value & 1023u;
     if (exponent == 0u) {{
         if (fraction == 0u) {{ return uintBitsToFloat(sign); }}
-        uint leading = uint(findMSB(fraction));
+        uint leading = {self.glsl_half_leading_bit("fraction")};
         uint bits = ((leading + 103u) << 23u) | ((fraction << (23u - leading)) & 0x7fffffu);
         return uintBitsToFloat(sign | bits);
     }}
@@ -704,7 +711,7 @@ class OpenGLNumericHelperMixin:
     if (rounded == 0u) {{
         return uintBitsToFloat(sign);
     }}
-    uint leading = uint(findMSB(rounded));
+    uint leading = {self.glsl_half_leading_bit("rounded")};
     uint result = ((leading + 103u) << 23u) | ((rounded << (23u - leading)) & 0x7fffffu);
     return uintBitsToFloat(sign | result);
 }}
