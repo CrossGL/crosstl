@@ -149,6 +149,8 @@ def lower(
             source = vulkan_glsl(source)
         elif language == "wgsl":
             source = validators.naga_source(source)
+        elif language == "rust":
+            source = validators.host_sized_rust(source)
         Path(scratch, name).write_text(source)
         filled = [a.format(**fields) for a in arguments]
         if language in ("hlsl", "slang"):

@@ -32,6 +32,7 @@ from .ast_walk import walk_ast_values
 from .rust_gpu_images import rust_gpu_image_declaration_refusal
 from .rust_gpu_interface import COMPUTE_BUILTIN_INPUTS
 from .stage_utils import normalize_stage_name
+from .workgroup_size_extents import WORKGROUP_SIZE_BUILTIN
 
 # Entry-point stages the generator writes for rust-gpu.
 RUST_GPU_STAGES = frozenset(
@@ -206,6 +207,7 @@ def _undeclared_builtin_names(ast):
             and name.startswith("gl_")
             and name not in declared
             and COMPUTE_BUILTIN_INPUTS.get(name) is None
+            and name != WORKGROUP_SIZE_BUILTIN
             # GLSL's ray flag and intersection kind constants are values (rust_gpu_ray_queries).
             and ray_query_constant(name) is None
         ):
