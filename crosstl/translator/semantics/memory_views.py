@@ -155,7 +155,7 @@ def vector_spelling(shape, lanes):
 
 
 class _ViewShapes(_Shapes):
-    """The shapes of element types, with binary16 matrices as columns of binary16 vectors."""
+    """The shapes of element types, with binary16 matrices as columns of binary16 vectors and all members of unions."""
 
     def of(self, type_node, context):
         half = matrix_shape(type_node)
@@ -163,6 +163,14 @@ class _ViewShapes(_Shapes):
             return super().of(type_node, context)
         columns, rows = half
         return self.opaque(type_node, "f", 16, rows, columns)
+
+    def union(self, struct, context):
+        members = tuple(
+            (member.name, self.of(member.member_type, context), 0)
+            for member in struct.members
+        )
+        union = super().union(struct, context)
+        return replace(union, members=members) if union.form == "union" else union
 
 
 class ViewWords:
@@ -196,7 +204,7 @@ class ViewWords:
         """Refuse the types this module has no words for."""
         if shape.form == "array":
             self._check(shape.element)
-        elif shape.form == "struct":
+        elif shape.form in ("struct", "union"):
             for _name, member, _offset in shape.members:
                 self._check(member)
         else:
@@ -209,7 +217,10 @@ class ViewWords:
         return _round(size, alignment)
 
     def members(self, shape):
-        """``(name, shape, byte offset)`` of the members of a struct shape."""
+        """``(name, shape, byte offset)`` of the members of a struct or union shape."""
+        if shape.form == "union":
+            yield from shape.members
+            return
         offset = 0
         for name, member, _word in shape.members:
             size, alignment, _leaves = _layout(member, self.rules)
@@ -255,7 +266,7 @@ class ViewWords:
                 )
                 offset += _collect(value, stride, terms)
                 shape = part
-            elif shape.form == "struct" and step == MEMBER:
+            elif shape.form in ("struct", "union") and step == MEMBER:
                 found = [m for m in self.members(shape) if m[0] == value]
                 if not found:
                     raise _ViewError(value)
