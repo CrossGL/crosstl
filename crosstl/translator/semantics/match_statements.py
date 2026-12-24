@@ -50,6 +50,8 @@ NATIVE_MATCHES = frozenset({"cuda", "hip", "mojo", "rust"})
 TARGETS = NATIVE_MATCHES | {"opencl", "wgsl", "slang", "vulkan", "spirv"}
 # The targets whose generator makes the concrete structures and functions of generic ones.
 GENERIC_TARGETS = frozenset({"wgsl"})
+# The targets whose generator does not find every structure that a generic function or a buffer names.
+CONCRETE_STRUCTURE_TARGETS = frozenset({"cuda", "hip", "opencl", "rust"})
 _OPTION_READS = frozenset({"is_Some", "is_None", "unwrap_Some"})
 
 
@@ -1007,9 +1009,14 @@ def lower_match_statements(program, target) -> None:
                 structs[index] = enum.structure(node)
             elif isinstance(node, A.EnumNode):
                 plain[node.name] = {variant.name for variant in node.variants or []}
-    if not enums and target in NATIVE_MATCHES:
+    generic = target in CONCRETE_STRUCTURE_TARGETS and any(
+        isinstance(node, A.StructNode) and getattr(node, "generic_params", None)
+        for structs in declared
+        for node in structs
+    )
+    if not enums and not generic and target in NATIVE_MATCHES:
         return
-    if not enums and not any(
+    if not (enums or generic) and not any(
         isinstance(node, A.MatchNode)
         for function in iter_functions(program)
         if getattr(function, "body", None) is not None
