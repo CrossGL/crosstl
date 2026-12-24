@@ -184,7 +184,7 @@ def test_same_width_views_of_another_type_compile(tmp_path, element, view):
     glsl = _translate(tmp_path, source)
 
     # A lane is a whole word, so the array keeps its length.
-    assert re.search(r"shared (int|float) tile\[128\];", glsl)
+    assert re.search(r"shared (u?int|float) tile\[128\];", glsl)
     assert "atomicAnd(" not in glsl
     _glslang(tmp_path, glsl)
 
