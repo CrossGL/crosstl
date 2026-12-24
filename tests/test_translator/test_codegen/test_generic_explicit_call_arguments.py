@@ -345,7 +345,9 @@ def _assert_sel_overload(
         assert specialized and all(wgsl_type in name for name in specialized)
     else:
         suffix = rf"\({call_arg_pattern}\)" if call_arg_pattern is not None else r"\b"
-        specialized = set(re.findall(rf"\bsel_(\w+?)_overload1{suffix}", code))
+        # A program with a match gets its concrete functions before Slang output, one name each.
+        numbered = "(?:_overload1)?" if backend == "slang" else "_overload1"
+        specialized = set(re.findall(rf"\bsel_(\w+?){numbered}{suffix}", code))
         assert specialized and specialized <= expected_types
 
 
@@ -539,7 +541,8 @@ def test_match_pattern_bindings_are_not_read_as_type_arguments(tmp_path, backend
     if backend == "vulkan":
         assert code.count("OpFunctionCall") >= 3
     else:
-        assert len(re.findall(r"=\s*sel_\w+_overload1\(", code)) == 3
+        numbered = "" if backend == "slang" else "_overload1"
+        assert len(re.findall(rf"=\s*sel_\w+{numbered}\(", code)) == 3
 
 
 CONCRETE_SHARING_GENERIC_NAME = """
