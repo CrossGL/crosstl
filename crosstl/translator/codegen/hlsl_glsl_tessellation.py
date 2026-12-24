@@ -1,4 +1,4 @@
-"""GLSL-form tessellation stages raised into the hull and domain form HLSL output takes.
+"""GLSL-form tessellation stages raised into the hull and domain form HLSL and Slang output takes.
 
 The GLSL and SPIR-V importers write a tessellation stage as GLSL declares one (GLSL 4.60 sections 4.3.4, 4.3.6,
 4.4.1.2, 4.4.2.1, 7.1.3 and 8.16): the patch size in ``layout(vertices = N) out``, the domain, spacing and winding in a
@@ -11,7 +11,8 @@ invocation of its entry, takes the input patch as an ``InputPatch<T, N>`` parame
 function that runs once per patch, after every control point, and returns the tessellation factors and the other
 per-patch values; a domain shader takes the patch constants, the domain location and the ``OutputPatch<T, N>`` as
 parameters and returns its outputs. :func:`raise_glsl_tessellation_stages` rewrites both GLSL-form stages into the form
-the HLSL importer writes, which the HLSL emitter lowers.
+the HLSL importer writes, which the HLSL emitter lowers. Slang's hull and domain shaders are HLSL's, so Slang output
+takes the same form.
 
 Control stage:
 
@@ -79,7 +80,7 @@ from ..semantics.stage_varyings import stages as _stages
 
 __all__ = ["HlslTessellationStageError", "raise_glsl_tessellation_stages"]
 
-HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
+HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12", "slang"})
 _CONTROL = "tessellation_control"
 _EVALUATION = "tessellation_evaluation"
 _DOMAINS = {"triangles": "tri", "quads": "quad", "isolines": "isoline"}
@@ -132,16 +133,17 @@ class HlslTessellationStageError(TranslationDiagnostic):
         self.reason_code = reason
         self.missing_capabilities = (f"{target}.glsl-tessellation.{reason}",)
         shader = "hull" if stage == _CONTROL else "domain"
+        slang = target == "slang"
         super().__init__(
             f"{detail}; an HLSL {shader} shader takes its control points as a patch parameter and returns its "
-            "outputs, and HLSL output cannot express this GLSL-form tessellation stage that way",
+            f"outputs, and {'Slang' if slang else 'HLSL'} output cannot express this GLSL-form tessellation stage that way",
             target=target,
-            code=f"{CODE_PREFIX}directx-glsl-tessellation-unsupported",
+            code=f"{CODE_PREFIX}{'slang' if slang else 'directx'}-glsl-tessellation-unsupported",
         )
 
 
 def raise_glsl_tessellation_stages(program, target) -> int:
-    """Rewrite the GLSL-form tessellation stages of ``program`` for HLSL; returns how many stages changed."""
+    """Rewrite the GLSL-form tessellation stages of ``program`` for HLSL and Slang; returns how many stages changed."""
     target = str(target or "").lower()
     if not isinstance(program, A.ShaderNode) or target not in HLSL_TARGETS:
         return 0
