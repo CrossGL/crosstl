@@ -1,5 +1,7 @@
 """Vector views that gather consecutive narrow storage elements as lanes."""
 
+import struct
+
 import pytest
 
 import crosstl
@@ -150,6 +152,26 @@ kernel void gather(const device half* values [[buffer(0)]],
     assert "rows_offsets" in generated
     assert generated.count("asfloat16(values[uint(") == 4
     _compile(generated, "directx", tmp_path)
+
+
+@pytest.mark.parametrize("target", ["opengl", "directx"])
+def test_views_of_local_pointers_read_the_scalars_of_the_buffer(tmp_path, target):
+    source = HEADER + """kernel void gather(const device half* values [[buffer(0)]],
+                   device float* results [[buffer(1)]],
+                   uint tid [[thread_position_in_grid]]) {
+    const device half* row = values + 1u;
+    row += 1u;
+    row = row + 1u;
+    const device half4* lanes = (const device half4*)(row + 1u);
+    results[tid] = dot(float4(lanes[0]), float4(1.0f, 2.0f, 4.0f, 8.0f));
+}
+"""
+    values = [9.0, 9.0, 9.0, 9.0, 1.0, 2.0, 3.0, 4.0]
+    # GLSL output binds a half buffer as 32-bit floats.
+    packed = struct.pack("<8f" if target == "opengl" else "<8e", *values)
+    words = list(struct.unpack(f"<{len(packed) // 4}I", packed))
+    _values, results = _results(tmp_path, target, source, ".metal", [words, [0]])
+    assert results == [0x42440000]  # 1 + 2 * 2 + 4 * 3 + 8 * 4
 
 
 def test_crossgl_float_scalars_have_storage_layouts():

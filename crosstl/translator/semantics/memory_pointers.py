@@ -1670,25 +1670,50 @@ def _misread(program, target, source):
     return None
 
 
-def _entry_element(program, function, pointer):
-    """The element type of the buffer parameter of an entry point that ``pointer`` points into, or ``None``."""
+def _entry_element(program, function, pointer, known=()):
+    """The element type of the buffer parameters of an entry point that ``pointer`` points into, or ``None``.
+
+    A local pointer, or one in a local array, has the type of what the function assigns to it. ``known`` are the local
+    pointers on the way here, which add nothing to themselves.
+    """
     while isinstance(pointer, A.BinaryOpNode) and pointer.operator in ("+", "-"):
         pointer = pointer.left
     if isinstance(pointer, A.UnaryOpNode) and pointer.operator == "&":
         pointer = pointer.operand
-        while isinstance(pointer, A.ArrayAccessNode):
-            pointer = pointer.array_expr
+    while isinstance(pointer, A.ArrayAccessNode):
+        pointer = pointer.array_expr
     if not isinstance(pointer, A.IdentifierNode) or not _is_entry(program, function):
         return None
-    if any(
-        isinstance(node, A.VariableNode) and node.name == pointer.name
-        for node in function_body_nodes(function)
-    ):
+    name = pointer.name
+    nodes = list(function_body_nodes(function))
+    local = [n for n in nodes if isinstance(n, A.VariableNode) and n.name == name]
+    given = [p.param_type for p in function.parameters or [] if p.name == name]
+    if not local:
+        return element_type_node(given[0]) if given else None
+    values = [node.initial_value for node in local if node.initial_value is not None]
+    values += [
+        node.value
+        for node in nodes
+        if isinstance(node, A.AssignmentNode)
+        and node.operator == "="
+        and _pointer_root(node.target) == name
+    ]
+    found = [
+        _entry_element(program, function, value, (*known, name))
+        for value in values
+        if _pointer_root(value) not in (*known, name)
+    ]
+    if given or not found or any(str(e) != str(found[0]) for e in found):
         return None
-    for parameter in function.parameters or []:
-        if parameter.name == pointer.name:
-            return element_type_node(parameter.param_type)
-    return None
+    return found[0]
+
+
+def _pointer_root(pointer):
+    """The name of the variable that ``pointer`` moves on from or is an element of, or ``None``."""
+    while isinstance(pointer, (A.BinaryOpNode, A.ArrayAccessNode)):
+        moved = isinstance(pointer, A.BinaryOpNode)
+        pointer = pointer.left if moved else pointer.array_expr
+    return getattr(pointer, "name", None)
 
 
 def _space(pointer):
