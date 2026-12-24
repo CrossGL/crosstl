@@ -34334,7 +34334,7 @@ def test_metal_ray_tracing_ignore_and_accept_hit_emit_diagnostics():
     assert "IgnoreHit();" not in generated
 
 
-def test_metal_ray_query_operations_lower_to_compile_safe_helpers():
+def test_metal_ray_query_operations_lower_to_intersection_query():
     code = """
     shader rt {
         accelerationStructureEXT topLevelAS @binding(0);
@@ -34351,13 +34351,11 @@ def test_metal_ray_query_operations_lower_to_compile_safe_helpers():
         }
     }
     """
-    generated, refusal = metal_partial_output(
-        generate_code, parse_code(tokenize_code(code))
-    )
+    generated = generate_code(parse_code(tokenize_code(code)))
 
     assert "using namespace metal::raytracing;" in generated
     assert "struct CglRayDesc" in generated
-    assert "struct CglRayQuery" in generated
+    assert "using CglRayQuery = metal::raytracing::intersection_query<" in generated
     assert (
         "CglRayDesc ray = CglRayDesc(float3(0.0), 0.001, "
         "float3(0.0, 0.0, 1.0), 100.0);" in generated
