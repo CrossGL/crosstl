@@ -56,6 +56,7 @@ from .parsing.parser_tables import (  # noqa: F401
 from .parsing.postfix import MetalPostfixParsingMixin
 from .parsing.primary import MetalPrimaryParsingMixin
 from .parsing.records import MetalRecordParsingMixin
+from .parsing.selection_headers import MetalSelectionHeaderMixin
 from .parsing.statements import MetalStatementParsingMixin
 from .parsing.templates import MetalTemplateParsingMixin
 from .parsing.top_level import MetalTopLevelParsingMixin
@@ -116,6 +117,7 @@ class MetalParser(
     MetalRecordParsingMixin,
     MetalFunctionParsingMixin,
     MetalStatementParsingMixin,
+    MetalSelectionHeaderMixin,
     MetalExpressionParsingMixin,
     MetalPostfixParsingMixin,
     MetalPrimaryParsingMixin,
