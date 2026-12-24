@@ -24,7 +24,7 @@ __all__ = [
     "Buffer",
     "Choice",
     "FunctionMemory",
-    "NeedsGlobal",
+    "_NeedsGlobal",
     "Place",
     "Scaled",
     "Slot",
@@ -67,7 +67,7 @@ class Choice(NamedTuple):
     when_false: tuple
 
 
-class NeedsGlobal(Exception):
+class _NeedsGlobal(Exception):
     """A helper has to name ``name``, which the entry point ``info`` declares."""
 
     def __init__(self, info, name):

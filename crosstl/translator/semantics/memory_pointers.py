@@ -51,13 +51,13 @@ from .memory_places import (
     Buffer,
     Choice,
     FunctionMemory,
-    NeedsGlobal,
     Place,
     Scaled,
     Slot,
     Step,
     TypeTable,
     View,
+    _NeedsGlobal,
     is_zero_literal,
     literal_int,
     memory_parameter_kind,
@@ -66,9 +66,9 @@ from .memory_places import (
 )
 from .memory_pointer_rewrite import InstanceWriter, _PointerFormError
 from .memory_views import (
-    ViewError,
     ViewWords,
-    WordsNeeded,
+    _ViewError,
+    _WordsNeeded,
     declare_words,
     layout_rules,
     packs_vectors,
@@ -428,7 +428,7 @@ class PointerLowering:
             raise _Unlowerable(name)
         if place.viewed and place.space != "local":
             if place.space != "global":
-                raise NeedsGlobal(instance.info, place.root)
+                raise _NeedsGlobal(instance.info, place.root)
             declared = callee.pointers[name] if kind == "pointer" else place.type
             if declared is None or isinstance(declared, Buffer):
                 raise _Unlowerable(name)
@@ -443,7 +443,7 @@ class PointerLowering:
                 if kind == "unsized" and not place.path:
                     key = self.types.key(buffer)
                     return Binding("view", type_key=key), buffer, place
-            raise NeedsGlobal(instance.info, place.root)
+            raise _NeedsGlobal(instance.info, place.root)
         if place.space == "global":
             if self.pass_buffers and kind == "unsized" and not place.path:
                 return None  # :mod:`.unsized_arrays` declares the parameter as the structured buffer.
@@ -920,7 +920,7 @@ def _declare_words(lowering):
                 continue
             element = lowering.types.element(memory)
             if element is None:
-                raise ViewError(declaration.name)
+                raise _ViewError(declaration.name)
             stride = lowering.views.stride(lowering.views.shape(element))
             declare_words(declaration, stride)
     for root, function in reversed(lowering.views.functions()):
@@ -1039,9 +1039,9 @@ def _lowered(work, target, source):
             return work
         except _NeedsView as needed:
             viewed.add(needed.key)
-        except WordsNeeded as needed:
+        except _WordsNeeded as needed:
             words.add(needed.root)
-        except NeedsGlobal as needed:
+        except _NeedsGlobal as needed:
             try:
                 if needed.info.entry:
                     _declare_globally(lowering, needed.info, needed.name)
@@ -1051,7 +1051,7 @@ def _lowered(work, target, source):
                     return None
             except _Unlowerable:
                 return None
-        except (_Unlowerable, _PointerFormError, ViewError):
+        except (_Unlowerable, _PointerFormError, _ViewError):
             return None
 
 

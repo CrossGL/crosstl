@@ -36,10 +36,10 @@ from .structured_layouts import (
 )
 
 __all__ = [
-    "ViewError",
+    "_ViewError",
     "ViewLeaf",
     "ViewWords",
-    "WordsNeeded",
+    "_WordsNeeded",
     "converted",
     "declare_words",
     "layout_rules",
@@ -81,11 +81,11 @@ _FROM_UINT = {"f": "asfloat", "i": "int", "u": "uint"}
 _KIND_NAMES = {"f": "float", "i": "int", "u": "uint"}
 
 
-class ViewError(Exception):
+class _ViewError(Exception):
     """A view whose type or use has no form on words."""
 
 
-class WordsNeeded(Exception):
+class _WordsNeeded(Exception):
     """The memory ``root`` has to be declared as ``uint``: a store writes part of a word."""
 
     def __init__(self, root):
@@ -144,7 +144,7 @@ def spelling(shape):
         rows, columns = shape.opaque[2:]
         return f"f16mat{columns}" + (f"x{rows}" if rows != columns else "")
     if lanes is None or scalar not in _SCALARS:
-        raise ViewError(f"{shape.form} {shape.name}")
+        raise _ViewError(f"{shape.form} {shape.name}")
     return _SCALARS[scalar] if lanes == 1 else f"{_VECTORS[scalar]}{lanes}"
 
 
@@ -181,11 +181,11 @@ class ViewWords:
         scalar = type_from_node(value_type)
         if self.packed and scalar is not None and scalar.lanes == 3:
             # ``float3*`` steps by 16 bytes and ``packed_float3*`` by 12.
-            raise ViewError("a pointer to vectors that may be packed")
+            raise _ViewError("a pointer to vectors that may be packed")
         try:
             shape = self.shapes.of(value_type, "a pointer view")
         except (StructuredLayoutUnsupportedError, AttributeError) as error:
-            raise ViewError(str(error)) from error
+            raise _ViewError(str(error)) from error
         self._check(shape)
         return shape
 
@@ -198,7 +198,7 @@ class ViewWords:
                 self._check(member)
         else:
             if self.rules == "cuda" and shape.form == "matrix":
-                raise ViewError("matrix")
+                raise _ViewError("matrix")
             spelling(shape)
 
     def stride(self, shape):
@@ -227,7 +227,7 @@ class ViewWords:
             return column, self.stride(column), columns
         lanes = _lanes(shape)
         if lanes is None or lanes == 1:
-            raise ViewError("an index of a scalar")
+            raise _ViewError("an index of a scalar")
         if shape.form == "opaque":
             kind, bits, _rows, _columns = shape.opaque
             lane = replace(shape, opaque=(kind, bits, 1, 0))
@@ -243,7 +243,7 @@ class ViewWords:
         offset += _collect(start, 1, terms)
         for position, (step, value) in enumerate(rest):
             if swizzle:
-                raise ViewError("a part of a swizzle")
+                raise _ViewError("a part of a swizzle")
             if step == INDEX:
                 part, stride = (
                     (shape, self.stride(shape))
@@ -255,7 +255,7 @@ class ViewWords:
             elif shape.form == "struct" and step == MEMBER:
                 found = [m for m in self.members(shape) if m[0] == value]
                 if not found:
-                    raise ViewError(value)
+                    raise _ViewError(value)
                 shape, start_byte = found[0][1:]
                 offset += start_byte
             else:
@@ -264,7 +264,7 @@ class ViewWords:
                 if lanes is None or not all(
                     _COMPONENTS.get(c, 4) < lanes for c in name
                 ):
-                    raise ViewError(name)
+                    raise _ViewError(name)
                 if len(name) == 1 and lanes > 1:
                     lane, stride, _count = self._parts(shape)
                     shape = lane
@@ -299,7 +299,7 @@ class ViewWords:
         key = (root, action, text)
         if key not in self.helpers:
             if action == "store" and kind != "u" and self._writes_parts(shape):
-                raise WordsNeeded(root)
+                raise _WordsNeeded(root)
             base = f"cgl_{action}_{text}_{root}"
             name, suffix = base, 1
             while name in self.names:
@@ -509,7 +509,7 @@ def declare_words(declaration, stride):
     if isinstance(declared, A.ArrayType):
         count = literal_int(declared.size)
         if count is None:
-            raise ViewError(declaration.name)
+            raise _ViewError(declaration.name)
         words = -(-count * stride // 4)
         declaration.var_type = A.ArrayType(
             uint, A.LiteralNode(words, A.PrimitiveType("int"))

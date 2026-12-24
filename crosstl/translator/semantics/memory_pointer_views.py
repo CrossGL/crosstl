@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from .. import ast as A
+from ..renames import renamed
 from .hub_types import call_name
-from .memory_places import Buffer, Choice, NeedsGlobal, Scaled, Slot, literal_int
+from .memory_places import Buffer, Choice, Scaled, Slot, _NeedsGlobal, literal_int
 from .memory_views import (
-    ViewError,
     ViewWords,
+    _ViewError,
     converted,
     spelling,
     vector_spelling,
@@ -98,7 +99,7 @@ class ViewWriter:
     def _leaf(self, place):
         try:
             return self.lowering.views.leaf(place)
-        except ViewError as error:
+        except _ViewError as error:
             raise _PointerFormError(str(error)) from error
 
     def _sum(self, terms, offset):
@@ -132,7 +133,7 @@ class ViewWriter:
         """The word that holds the 32-bit scalar ``leaf``."""
         name = place.root
         if place.space != "global":
-            name = self.renames.get(name, name)
+            name = renamed(self.renames, name)
         memory = A.IdentifierNode(name)
         terms = tuple((f, t) for f, t in leaf.terms if not self.lowering.is_zero(t))
         leaf = leaf._replace(terms=terms)
@@ -164,7 +165,7 @@ class ViewWriter:
     def _kind(self, place):
         if place.space == "entry":
             # Only the functions a view calls name their memory, and those need it at module scope.
-            raise NeedsGlobal(self.info, place.root)
+            raise _NeedsGlobal(self.info, place.root)
         memory = self._memory(place)
         if place.space == "local":
             kind = word_kind(memory)
@@ -178,7 +179,7 @@ class ViewWriter:
             raise _PointerFormError(place.root)
         try:
             return self.lowering.views.helper(action, place.root, kind, shape)
-        except ViewError as error:
+        except _ViewError as error:
             raise _PointerFormError(str(error)) from error
 
     def load(self, place):
