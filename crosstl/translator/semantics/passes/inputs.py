@@ -11,6 +11,7 @@ from ..hit_objects import refuse_hit_objects
 from ..matrix_spellings import refuse_ambiguous_matrix_spellings
 from ..metal_argument_buffers import legalize_metal_resource_types
 from ..relative_vertex_ids import lower_relative_vertex_ids
+from ..required_wave_sizes import lower_required_wave_sizes
 from ..shader_execution_reordering import refuse_shader_execution_reordering
 from ..spirv_instance_ids import lower_spirv_instance_ids
 
@@ -28,5 +29,6 @@ def run(program, report, entry_point=None) -> None:
     refuse_ambiguous_matrix_spellings(program, report.target)
     refuse_hit_objects(program, report.target)
     refuse_shader_execution_reordering(program, report.target)
+    lower_required_wave_sizes(program, report.target)
     legalize_metal_resource_types(program, report.target)
     refuse_device_variables(program, report.target)
