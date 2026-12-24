@@ -61,7 +61,7 @@ from .bitfield_builtins import (
 )
 from .buffer_length import HlslBufferLength
 from .buffer_member_layout import MEMBER_LAYOUT_QUALIFIERS
-from .builtin_result_types import C_FAMILY, component_access_type, hlsl_typed_result
+from .builtin_result_types import hlsl_typed_result
 from .call_effects import builtin_argument_write_indices
 from .comma_expressions import (
     c_family_comma_expression,
@@ -6122,10 +6122,7 @@ class HLSLCodeGen(
             column_type = self.hlsl_matrix_orientation.column_type(array_type)
             if column_type is not None:
                 return column_type
-            component_type = component_access_type(array_type, C_FAMILY)
-            if component_type is not None:
-                return component_type
-            return array_type
+            return self.hlsl_indexed_value_type(array_type)
         if isinstance(expr, MemberAccessNode):
             block_access = self.glsl_buffer_block_member_access(expr)
             if block_access is not None:

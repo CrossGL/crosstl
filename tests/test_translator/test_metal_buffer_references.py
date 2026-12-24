@@ -577,9 +577,9 @@ kernel void references({qualifiers} {vector}& samples [[buffer(0)]],
     ir_vector = {"int": "ivec", "uint": "uvec", "float": "vec"}[base_type]
     helper = f"CrossGLMetalVectorIndex_{ir_vector}{width}"
     assert (
-        f"{helper}_add_assign(value[0], 1, "
-        f"(samples[0].x + {helper}_get(references_bias, 1)));"
-    ) in generated
+        f"value[0][1] += (samples[0].x + {helper}_get(references_bias, 1));"
+        in generated
+    )
     assert "_offset" not in generated
 
 
