@@ -545,15 +545,15 @@ def test_metal_device_buffer_mixing_packed_and_aligned_vectors(tmp_path):
     assert "* 12u) + 9u)]" not in lowered
     lowered = _translate(tmp_path, METAL_MIXED, "shader.metal", "directx")
     # Structured-buffer elements pack at 4 bytes in HLSL, so words 3 and 9 are declared.
-    declared = re.search(r"struct Q_layout \{(.*?)\};", lowered, re.S).group(1)
-    assert declared.split(";")[:-1] == [
-        "\n    float3 a",
-        "\n    uint padding0",
-        "\n    float s",
-        "\n    float3 b",
-        "\n    float c",
-        "\n    uint padding1",
-        "\n    float2 d",
+    declared = re.search(r"struct Q_layout\s*\{(.*?)\};", lowered, re.S).group(1)
+    assert [" ".join(member.split()) for member in declared.split(";")[:-1]] == [
+        "float3 a",
+        "uint padding0",
+        "float s",
+        "float3 b",
+        "float c",
+        "uint padding1",
+        "float2 d",
     ]
     assert "StructuredBuffer<Q_layout> src : register(t0);" in lowered
     compiler = shutil.which("dxc")
