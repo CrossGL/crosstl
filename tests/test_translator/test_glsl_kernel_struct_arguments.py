@@ -52,7 +52,10 @@ def assert_compiles(tmp_path, code):
         if options[1] != "opengl" and code.startswith("#version 310 es"):
             continue
         result = subprocess.run(
-            ["glslangValidator", *options, str(path)], capture_output=True, text=True
+            ["glslangValidator", *options, str(path)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
         )
         assert result.returncode == 0, result.stdout + code
 
