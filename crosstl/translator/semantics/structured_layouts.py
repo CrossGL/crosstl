@@ -45,8 +45,8 @@ out as 12 tightly packed bytes): ``buffer_append(b, v)`` appends ``__cgl_pack_hl
 An array of buffers (``RWStructuredBuffer<T> b[N]``) becomes an array of word buffers; an access ``b[k][i]`` reads
 the words of ``b[k]``, and a helper function takes ``k`` before the first word.
 
-The element type may be built from 32-bit ``float``, ``int`` and ``uint`` scalars, vectors, structs and arrays of
-those. Any other element type the target lays out differently (matrices, MSL's one-byte booleans, 16- or 64-bit
+The element type may be built from 32-bit ``float``, ``int`` and ``uint`` scalars, vectors, matrices, structs and
+arrays of those. Any other element type the target lays out differently (MSL's one-byte booleans, 16- or 64-bit
 values), and any access the rewrite cannot carry (the buffer passed to a function, a compound assignment whose index
 has effects, a ``min``/``max`` atomic on an ``int``, a float atomic), raises
 :class:`StructuredLayoutUnsupportedError` instead of reading the wrong bytes. Padding words of an MSL layout are
@@ -442,9 +442,10 @@ class _Shapes:
         )
 
     def matrix(self, type_node, bits, rows, columns):
-        # MSL and std430 matrices are arrays of column vectors, the columns CrossGL indexes, so their words can be
-        # addressed; the orientation of an HLSL structured-buffer matrix depends on its packing and is not split.
-        if self.source in ("metal", "std430") and bits == 32:
+        # Every rule set stores a matrix as an array of column vectors, the columns CrossGL indexes, so its words can
+        # be addressed. HLSL's are column-major too unless they are declared row_major, which :func:`_row_major_shape`
+        # handles.
+        if bits == 32:
             return _Shape(
                 "matrix", kind="f", lanes=rows, count=columns, source=self.source
             )
@@ -1525,7 +1526,7 @@ def _plan_buffer(declaration, shapes, target, inline, passed=False):
     if not shape.lowerable:
         raise StructuredLayoutUnsupportedError(
             f"{context}: its element type is laid out differently by {_RULE_NAMES[source]} and "
-            f"{_RULE_NAMES[target_rules]}, and holds a matrix, boolean, 16-bit or 64-bit value that cannot be "
+            f"{_RULE_NAMES[target_rules]}, and holds a half or double matrix, boolean, 16-bit or 64-bit value that cannot be "
             "split into 32-bit words",
             target=target,
         )

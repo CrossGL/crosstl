@@ -1967,6 +1967,7 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "binary32RsqrtProfile",
         "binary32PowerOperandProfile",
         "binary32PowerAccuracyProfile",
+        "binary32TrigonometricAccuracyProfile",
     )
 )
 REPORT_ARTIFACT_ENTRY_POINT_FIELDS = frozenset(("source", "target", "stage"))
@@ -23095,7 +23096,7 @@ def _project_template_materialization_for_artifact(
     # "missing template arguments".
     preprocessed = preprocessor._materialize_project_template_instantiations(
         preprocessed,
-        enforce_specialization_limit=False,
+        fail_closed_static_assertions=True,
         host_names={entry_point} if entry_point is not None else None,
     )
 
@@ -29843,6 +29844,20 @@ def _translate_project_impl(
                         artifact["provenance"][
                             "binary32PowerAccuracyProfile"
                         ] = power_accuracy_profile
+                    trigonometric_accuracy_profile = source_options.get(
+                        "binary32_trigonometric_accuracy_profile"
+                    )
+                    if (
+                        unit.source_backend == "metal"
+                        and trigonometric_accuracy_profile is not None
+                    ):
+                        if trigonometric_accuracy_profile != "portable":
+                            raise ValueError(
+                                "binary32_trigonometric_accuracy_profile must be 'portable' or None"
+                            )
+                        artifact["provenance"][
+                            "binary32TrigonometricAccuracyProfile"
+                        ] = trigonometric_accuracy_profile
                     if (
                         unit.source_backend == "metal"
                         and comparison_profile is not None
@@ -48307,6 +48322,15 @@ def _provenance_contract_reasons(
             reasons.append(
                 f"{prefix}.binary32PowerAccuracyProfile must be portable-finite"
             )
+    if "binary32TrigonometricAccuracyProfile" in provenance:
+        if artifact.get("sourceBackend") != "metal":
+            reasons.append(
+                f"{prefix}.binary32TrigonometricAccuracyProfile requires a Metal source"
+            )
+        if provenance["binary32TrigonometricAccuracyProfile"] != "portable":
+            reasons.append(
+                f"{prefix}.binary32TrigonometricAccuracyProfile must be portable"
+            )
     if "dispatchRegion" in provenance:
         try:
             region = DispatchRegion.from_json(provenance["dispatchRegion"])
@@ -48509,6 +48533,18 @@ def _provenance_contract_reasons(
         ):
             reasons.append(
                 f"{prefix}.binary32PowerAccuracyProfile must match the resolved project source options"
+            )
+        expected_trigonometric_profile = (
+            options.get("binary32_trigonometric_accuracy_profile")
+            if artifact["sourceBackend"] == "metal"
+            else None
+        )
+        if (
+            provenance.get("binary32TrigonometricAccuracyProfile")
+            != expected_trigonometric_profile
+        ):
+            reasons.append(
+                f"{prefix}.binary32TrigonometricAccuracyProfile must match the resolved project source options"
             )
         if provenance.get("dispatchRegion") != options.get(
             DISPATCH_REGION_SOURCE_OPTION

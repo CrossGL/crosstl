@@ -17,6 +17,7 @@ from ..semantics.byte_address_buffers import lower_byte_address_buffers
 from ..unhandled import UNHANDLED
 from .c_reference_parameters import is_output_parameter
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
+from .hlsl_entry_arguments import separate_entry_argument_names
 from .lowering_refusals import LoweringRefusalMixin
 from .precise_evaluation import refuse_precise_evaluation
 from .rust_builtin_result_types import RustBuiltinResultTypeMixin
@@ -470,6 +471,7 @@ class RustCodeGen(
         # rust-gpu binds a byte-address buffer as the slice of 32-bit words it is (spirv-std's
         # ByteAddressableBuffer views the same slice), so its accesses become word accesses.
         ast = lower_byte_address_buffers(ast, self.refuse_lowering)
+        ast = separate_entry_argument_names(ast)
         normalize_rust_gpu_buffers(self, ast)
         ast = prepare_rust_gpu_images(self, ast)
         lower_rust_gpu_constant_blocks(self, ast)
