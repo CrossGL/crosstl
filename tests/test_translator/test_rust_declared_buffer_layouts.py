@@ -147,13 +147,19 @@ void main() {
     _accept(code)
 
 
+def test_hlsl_matrix_with_tight_columns_is_read_from_words(tmp_path):
+    # Vulkan accepts the column stride 12 only with scalarBlockLayout, so the element is 12 words.
+    read = "items[id.x].a.x + items[id.x].m[1][2] + determinant(items[id.x].m)"
+    code = _hlsl(tmp_path, "float3x3 m; float3 a;", read)
+    assert "items: &[u32]" in code
+    assert "* 12) + 9) as usize]" in code
+    assert "* 12) + 7) as usize]" in code
+    _accept(code)
+
+
 def test_matrix_a_word_buffer_does_not_hold_is_refused(tmp_path):
-    with pytest.raises(RustLoweringRefused) as error:
-        _hlsl(tmp_path, "float3x3 m; float3 a;", "items[id.x].a.x")
-    assert (
-        "'T.m' has the column stride 12, which Vulkan accepts only with scalarBlockLayout"
-        in str(error.value)
-    )
+    with pytest.raises(RustLoweringRefused):
+        _hlsl(tmp_path, "double3x3 m; float3 a;", "items[id.x].a.x")
 
 
 def test_packed_member_of_a_metal_marked_buffer_keeps_its_offset(tmp_path):
