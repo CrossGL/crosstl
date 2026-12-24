@@ -98,6 +98,13 @@ def test_a_layout_wgsl_already_gives_is_unchanged(tmp_path):
     assert "outp[i] = items[i].b;" in code
 
 
+def test_hlsl_matrix_member_reads_its_word(tmp_path):
+    code = _hlsl(tmp_path, "float a; float3x3 m;", "outp[id.x] = items[id.x].m[1][2];")
+    assert "items: array<u32>;" in code
+    # m starts at word 1 and its column 2 at word 7; an element takes 10 words.
+    assert "outp[id.x] = bitcast<f32>(items[((u32(id.x) * 10u) + 8u)]);" in code
+
+
 def test_an_element_that_words_cannot_carry_is_refused(tmp_path):
     with pytest.raises(StructuredLayoutUnsupportedError, match="matrix"):
-        _hlsl(tmp_path, "float a; float3x3 m;", "outp[id.x] = items[id.x].m[1][2];")
+        _hlsl(tmp_path, "float a; double3x3 m;", "outp[id.x] = items[id.x].a;")
