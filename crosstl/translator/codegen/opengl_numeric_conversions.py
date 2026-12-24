@@ -24,6 +24,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.buffer_references import is_buffer_reference
 from ..structure_conversions import StructureConversionKind
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -100,6 +101,8 @@ class OpenGLNumericConversionMixin:
             return None
 
         argument = arguments[0]
+        if is_buffer_reference(struct_node):
+            return f"{constructor}({self.generate_expression(argument)})"
         source_type = self.glsl_source_expression_type(argument)
         if source_type is not None and self.map_type(source_type) == constructor:
             return self.generate_expression(argument)
@@ -581,8 +584,8 @@ class OpenGLNumericConversionMixin:
             return value
         source_type = self.glsl_source_expression_type(source_node)
         info = self.glsl_value_type_info(source_type)
-        # The rounding helper needs findMSB: GLSL 4.00 or GLSL ES 3.10.
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
+        # The rounding helper needs findMSB (GLSL 4.00 or GLSL ES 3.10); WebGL 2 output finds the leading bit itself.
+        if self.GLSL_TARGET_DISPLAY_NAME != "WebGL" and not glsl_version_reaches(
             self, "a half conversion", 400, es=310
         ):
             self.glsl_scalar_conversion_error(

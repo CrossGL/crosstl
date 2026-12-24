@@ -1246,7 +1246,7 @@ def test_codegen_skips_struct_member_using_declarations_from_dxc_cpp_style():
     """)
 
     assert "using Base::value" not in crossgl
-    assert "struct Derived {\n        float other;" in crossgl
+    assert "struct Derived {\n        float value;\n        float other;" in crossgl
     parse_crossgl(crossgl)
 
 

@@ -1,0 +1,1 @@
+In Metal input, a function template given as a template argument may leave out arguments that the expected function type determines, also where the function that takes it is overloaded. llama.cpp's `mul_mv.metal` was refused for this.

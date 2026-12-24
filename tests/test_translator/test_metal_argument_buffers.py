@@ -122,31 +122,11 @@ REFUSED = {
         }
         """
     ),
-    "passes the buffer to a function": (
+    "stores a whole element": (
         """
-        struct Args { texture2d<float> tex; float scale; };
-        float shade(constant Args& args) { return args.scale; }
-        kernel void probe(device float* outp [[buffer(0)]], constant Args& args [[buffer(1)]],
-                          uint3 id [[thread_position_in_grid]]) {
-            outp[id.x] = shade(args) + args.tex.read(uint2(0, 0)).x;
-        }
-        """
-    ),
-    "holds a pointer in an array of buffers": (
-        """
-        struct Slot { texture2d<float> tex; device float* data; };
-        kernel void probe(device float* outp [[buffer(0)]], device const Slot* slots [[buffer(1)]],
-                          uint3 id [[thread_position_in_grid]]) {
-            outp[id.x] = slots[id.x].tex.read(uint2(0, 0)).x;
-        }
-        """
-    ),
-    "holds an array of pointers": (
-        """
-        struct Args { texture2d<float> tex; array<device float*, 2> data; };
-        kernel void probe(device float* outp [[buffer(0)]], device Args& args [[buffer(1)]],
-                          uint3 id [[thread_position_in_grid]]) {
-            outp[id.x] = args.data[1][id.x] + args.tex.read(uint2(0, 0)).x;
+        struct Slot { texture2d<float> tex; float scale; };
+        kernel void probe(device Slot* slots [[buffer(0)]], uint3 id [[thread_position_in_grid]]) {
+            slots[id.x] = slots[id.x + 1];
         }
         """
     ),

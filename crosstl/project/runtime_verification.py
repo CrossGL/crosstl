@@ -1841,7 +1841,7 @@ class NativeRuntimeParityAdapter(RuntimeParityAdapter):
                     allocation_value.encoding if allocation_value is not None else None
                 ),
             )
-            if self.target in {"metal", "directx", "opengl", "vulkan"}:
+            if self.target in {"metal", "directx", "opengl", "vulkan", "wgsl"}:
                 bindings[key] = _snapshot_native_buffer_binding(
                     bindings[key], target=self.target
                 )
@@ -2197,6 +2197,17 @@ class MetalRuntimeParityAdapter(NativeRuntimeParityAdapter):
         )
 
 
+class WebGPURuntimeParityAdapter(NativeRuntimeParityAdapter):
+    """Native WebGPU parity adapter for generated WGSL compute artifacts.
+
+    The WebGPU device validates the shader when it creates the pipeline, so no other tool is needed.
+    """
+
+    name = "webgpu-native-runtime"
+    target = "wgsl"
+    targets = ("wgsl",)
+
+
 def native_runtime_parity_adapter(
     target: str,
     runtime: Any | None = None,
@@ -2210,6 +2221,7 @@ def native_runtime_parity_adapter(
         "directx": DirectXRuntimeParityAdapter,
         "opengl": OpenGLRuntimeParityAdapter,
         "vulkan": VulkanRuntimeParityAdapter,
+        "wgsl": WebGPURuntimeParityAdapter,
     }
     adapter_class = adapter_classes.get(normalized)
     if adapter_class is None:
@@ -2224,6 +2236,10 @@ def native_runtime_parity_adapter(
             if normalized == "directx"
             else OpenGLComputeRuntime()
         )
+    if runtime is None and normalized == "wgsl":
+        from .webgpu_runtime import WebGPUComputeRuntime
+
+        runtime = WebGPUComputeRuntime()
     return adapter_class(runtime=runtime, **kwargs)
 
 
@@ -2244,7 +2260,7 @@ def native_runtime_parity_adapters(
             runtime=runtime_by_target.get(target),
             **kwargs,
         )
-        for target in ("directx", "opengl", "vulkan", "metal")
+        for target in ("directx", "opengl", "vulkan", "metal", "wgsl")
     }
 
 
