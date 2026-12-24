@@ -4,6 +4,8 @@ import math
 import re
 import struct
 
+from crosstl.translator.loop_controls import source_loop_attribute
+
 from ...common_ast import (
     ArrayAccessNode,
     BreakNode,
@@ -350,10 +352,13 @@ class FunctionStatementMixin:
                 )
                 code += f"{self.stage_struct_return(value, indent)}\n"
         elif isinstance(stmt, ForNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_for_loop(stmt, indent, is_main)
         elif isinstance(stmt, WhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, DoWhileNode):
+            code += source_loop_attribute(getattr(stmt, "attributes", None))
             code += self.generate_do_while_loop(stmt, indent, is_main)
         elif isinstance(stmt, IfNode):
             code += self.generate_if_statement(stmt, indent, is_main)

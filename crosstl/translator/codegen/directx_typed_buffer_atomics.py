@@ -1177,6 +1177,8 @@ class DirectXTypedBufferAtomicMixin:
                     # A buffer load reads one element and writes nothing. The
                     # walk still checks the buffer and index expressions.
                     continue
+                if allow_buffer_loads and name in self.pure_user_function_names:
+                    continue
                 if (
                     isinstance(name, str)
                     and not self.hlsl_function_name_is_shadowed(name)
