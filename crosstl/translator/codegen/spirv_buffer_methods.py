@@ -767,8 +767,8 @@ class SpirvBufferMethodMixin:
         components = []
         for component_index in range(component_count):
             index = self.byte_address_component_index(element_index, component_index)
-            component = self.call_resource_function(
-                "buffer_load", [buffer_pointer, index]
+            component = self.spirv_buffer_element_call(
+                "buffer_load", [buffer_pointer, index], counts_words=True
             )
             if component is None:
                 component = self.default_value_for_type(uint_type)
@@ -792,8 +792,10 @@ class SpirvBufferMethodMixin:
         uint_type = self.register_primitive_type("uint")
         if component_count == 1:
             value = self.convert_value_to_type(value, uint_type)
-            self.call_resource_function(
-                "buffer_store", [buffer_pointer, element_index, value]
+            self.spirv_buffer_element_call(
+                "buffer_store",
+                [buffer_pointer, element_index, value],
+                counts_words=True,
             )
             return
 
@@ -827,8 +829,8 @@ class SpirvBufferMethodMixin:
         for component_index in range(component_count):
             component = self.composite_extract(value, uint_type, component_index)
             index = self.byte_address_component_index(element_index, component_index)
-            self.call_resource_function(
-                "buffer_store", [buffer_pointer, index, component]
+            self.spirv_buffer_element_call(
+                "buffer_store", [buffer_pointer, index, component], counts_words=True
             )
 
     def call_byte_address_buffer_load_helper(

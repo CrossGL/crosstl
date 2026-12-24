@@ -11,7 +11,8 @@ translation fails with a typed diagnostic instead.
 
 The built-in functions are those of :data:`~.builtin_function_names.BUILTIN_FUNCTION_NAMES`: CrossGL's own, and the
 built-in functions of the languages the importers read, which an importer may carry into the IR for the generators
-to map. A name reserved to the implementation (``__builtin_ctz``, ``__cgl_wrap_add``) is never a user function. Whether the target can express a built-in is left to the generators. A SPIR-V operation the importer kept as
+to map. A name reserved to the implementation (``__builtin_ctz``, ``__cgl_wrap_add``) is never a user function;
+:mod:`.unwritten_reserved_calls` refuses the ones a generator copies into its output. Whether the target can express a built-in is left to the generators. A SPIR-V operation the importer kept as
 a call (``spirvSDot``) is refused by :mod:`.spirv_instructions` with its own diagnostic.
 
 As for undeclared types (:mod:`.declared_types`), every call is checked — no generator drops a plain function or
@@ -49,6 +50,7 @@ __all__ = [
     "UndeclaredFunctionError",
     "declared_function_names",
     "refuse_undeclared_functions",
+    "reserved_function_calls",
     "undeclared_function_calls",
 ]
 
@@ -111,6 +113,18 @@ def _callee_name(call):
     if base in TYPE_TEMPLATE_NAMES and explicit:
         return None
     return base
+
+
+def reserved_function_calls(program) -> dict:
+    """``{name: call}`` for the names reserved to the implementation that ``program`` calls and does not declare."""
+    calls = {}
+    for node in _nodes(program):
+        if isinstance(node, A.FunctionCallNode):
+            name = _callee_name(node)
+            if name is not None and name.startswith(RESERVED_NAME_PREFIX):
+                calls.setdefault(name, node)
+    declared = declared_function_names(program) if calls else ()
+    return {name: node for name, node in calls.items() if name not in declared}
 
 
 def _is_static_member(node):

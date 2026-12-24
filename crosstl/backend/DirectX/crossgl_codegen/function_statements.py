@@ -89,6 +89,7 @@ class FunctionStatementMixin:
         self.current_template_type_names = template_type_parameter_names(func)
         code += "    " * indent + template_function_generic_prefix(self, func)
         previous_variable_types = self.current_variable_types
+        previous_aliases = self.source_type_aliases, self.type_alias_array_sizes
         previous_resource_array_dims = self.current_resource_array_dims
         previous_identifier_renames = self.current_identifier_renames
         previous_stage_struct_parameter_member_aliases = (
@@ -100,6 +101,7 @@ class FunctionStatementMixin:
         emitted_params, member_aliases = self.flatten_stage_struct_parameters(
             func.params, qualifier
         )
+        whole_structs = self.split_whole_stage_structs(func, member_aliases)
         previous_struct_method = getattr(self, "current_struct_method", None)
         previous_struct_method_locals = getattr(
             self, "current_struct_method_locals", set()
@@ -149,12 +151,15 @@ class FunctionStatementMixin:
         self.current_function_return_type = func.return_type
         self.current_source_function = func
         previous_texels = begin_status_texel_function(self)
+        code += self.begin_stage_struct_locals(whole_structs, indent + 1)
         code += self.generate_function_body(func.body, indent=indent + 1)
+        code += self.end_stage_struct_locals(func.body, indent + 1)
         end_status_texel_function(self, previous_texels)
         self.current_function_return_type = previous_return_type
         self.current_source_function = previous_source_function
         code += "    " * indent + "}\n\n"
         self.current_variable_types = previous_variable_types
+        self.source_type_aliases, self.type_alias_array_sizes = previous_aliases
         self.current_resource_array_dims = previous_resource_array_dims
         self.current_identifier_renames = previous_identifier_renames
         self.current_template_type_names = previous_template_type_names
@@ -220,6 +225,17 @@ class FunctionStatementMixin:
         return flattened_params, member_aliases
 
     def has_stage_struct_output_parameter(self, params):
+        """Whether an output is a structure whose members become parameters.
+
+        An only output that nests structures stays whole: the targets that need its fields split it themselves.
+        """
+        written = [
+            param
+            for param in params or []
+            if {str(item).lower() for item in param.qualifiers or []} & {"out", "inout"}
+        ]
+        if len(written) == 1 and self.nests_structures(written[0]):
+            return False
         for param in params or []:
             type_name = self.raw_type_base(getattr(param, "vtype", None))
             if type_name not in self.structs_by_name:
@@ -231,6 +247,19 @@ class FunctionStatementMixin:
             if qualifiers & {"out", "inout"}:
                 return True
         return False
+
+    def nests_structures(self, param):
+        """Whether ``param`` is an ``out`` structure with a structure among its members."""
+        struct = self.structs_by_name.get(self.raw_type_base(param.vtype))
+        return (
+            struct is not None
+            and "inout" not in {str(item).lower() for item in param.qualifiers}
+            and any(
+                self.raw_type_base(getattr(member, "vtype", None))
+                in self.structs_by_name
+                for member in struct.members or []
+            )
+        )
 
     def unique_flattened_stage_parameter_name(
         self, param_name, member_name, used_names
@@ -314,14 +343,14 @@ class FunctionStatementMixin:
             code += f"{self.generate_expression(stmt, is_main)};\n"
         elif isinstance(stmt, ReturnNode):
             if stmt.value is None:
-                code += "return;\n"
+                code += f"{self.stage_struct_return(None, indent)}\n"
             elif not is_main:
                 value = self.generate_expression(
                     stmt.value,
                     is_main,
                     expected_type=self.current_function_return_type,
                 )
-                code += f"return {value};\n"
+                code += f"{self.stage_struct_return(value, indent)}\n"
         elif isinstance(stmt, ForNode):
             code += self.generate_for_loop(stmt, indent, is_main)
         elif isinstance(stmt, WhileNode):
@@ -343,6 +372,7 @@ class FunctionStatementMixin:
         elif isinstance(stmt, str):
             code += f"{stmt};\n"
         elif isinstance(stmt, TypeAliasNode):
+            self.declare_local_type_alias(stmt)
             code += f"{self.generate_type_alias_declaration(stmt)}\n"
         elif isinstance(stmt, StructNode):
             code += self.generate_local_struct(stmt, indent, is_main)
