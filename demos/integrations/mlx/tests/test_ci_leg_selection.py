@@ -34,9 +34,16 @@ def _workflow():
 
 
 def _grouped_jobs(workflow):
+    """The jobs that run part of their groups when the plan selects part of them.
+
+    The upstream op job is grouped too, but no queue group or push runs it, and
+    the runs that do run every group (``ci_plan.UPSTREAM_JOB``).
+    """
     names = {
         ci_legs.job_of(leg) for leg in ci_legs.workflow_legs(workflow) if "[" in leg
     }
+    assert ci_plan.UPSTREAM_JOB in names
+    names.remove(ci_plan.UPSTREAM_JOB)
     return {name: workflow["jobs"][name] for name in sorted(names)}
 
 

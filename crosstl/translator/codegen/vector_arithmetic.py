@@ -2325,6 +2325,9 @@ class VectorArithmeticMixin:
         return helper_name
 
     def format_abs_component(self, component_type, value):
+        if component_type == "half":
+            # abs(__half) and fabsf(__half) are ambiguous in cuda_fp16.h and HIP's header.
+            return f"__float2half(fabsf(__half2float({value})))"
         if component_type == "double":
             return f"fabs({value})"
         if component_type == "float" or component_type is None:
@@ -2351,10 +2354,13 @@ class VectorArithmeticMixin:
         component_type = self.scalar_component_type(arg_type)
         if component_type == "bool":
             return None
-        if component_type not in {None, "uint"} and _may_have_side_effects(raw_args[0]):
-            # The inline form reads its operand twice, so a call or i++ would run twice.
+        if arg_type is not None:
             if not isinstance(arg_type, str):
                 arg_type = self.convert_type_node_to_string(arg_type)
+            if self.map_vector_arithmetic_type(arg_type) in {"half", "__half"}:
+                component_type = "half"
+        if component_type not in {None, "uint"} and _may_have_side_effects(raw_args[0]):
+            # The inline form reads its operand twice, so a call or i++ would run twice.
             scalar_type = self.map_vector_arithmetic_type(arg_type)
             helper_name = f"cgl_{scalar_type.replace(' ', '_')}_sign"
             if helper_name not in self.helper_functions:
@@ -2391,6 +2397,13 @@ class VectorArithmeticMixin:
         return helper_name
 
     def format_sign_component(self, component_type, value):
+        if component_type == "half":
+            # __half compared with a literal matches both the built-in and __half operators.
+            lane = f"__half2float({value})"
+            return (
+                f"__float2half(({lane}) > 0.0f ? 1.0f : "
+                f"(({lane}) < 0.0f ? -1.0f : 0.0f))"
+            )
         if component_type == "uint":
             return f"(({value}) > 0u ? 1u : 0u)"
         if component_type == "u64":
