@@ -159,6 +159,7 @@ from .matrix_spellings import (
     refuse_ambiguous_matrix_spellings,
 )
 from .member_placements import refuse_unplaced_member_offsets
+from .memory_dereferences import index_memory_dereferences
 from .memory_pointers import lower_memory_pointers
 from .metal_argument_buffers import legalize_metal_resource_types
 from .metal_math_spellings import lower_metal_math_spellings
@@ -679,6 +680,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     legalize_texel_offsets(program, report.target)
     fold_sizeof_values(program, report.target)
     resolve_type_aliases(program, report.target)
+    index_memory_dereferences(program, report.target)
     lower_bit_fields(program, report.target)
     lower_intersection_results(program, report.target)
     lower_storage_variables(program, report.target)
