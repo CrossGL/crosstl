@@ -18,6 +18,7 @@ from ..integer_dots import lower_integer_dots
 from ..local_references import lower_local_references
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
+from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..scalar_brace_values import zero_empty_scalar_initializers
@@ -39,6 +40,7 @@ def run(program, report, entry_point=None) -> None:
     write_glsl_conversions(program, report.source, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
+    lower_packed_functions(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
