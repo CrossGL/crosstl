@@ -30,6 +30,14 @@ kernel void second(device float* out [[buffer(0)]], uint i [[thread_position_in_
     out[i] = x.x + x.y;
 }
 """
+LOCAL_SIZE = """kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    const uint size = 8;
+    threadgroup float tile[size];
+    tile[i % size] = out[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[i] = tile[0];
+}
+"""
 SHARED_BINDING = """struct A { float3 v; int n; };
 struct B { int n; float3 v; };
 kernel void first(constant A& args [[buffer(0)]], device float* out [[buffer(1)]]) { out[0] = args.v.y; }
@@ -43,6 +51,7 @@ kernel void third(constant B& args [[buffer(0)]], device float* out [[buffer(1)]
     (
         (ABSOLUTE, r"1\.0 - abs\("),
         (CHOICE, r"subgroupMax\(select\("),
+        (LOCAL_SIZE, r"var<workgroup> tile: array<f32, 8>;"),
         (HIDDEN_NAME, r"x\.y = 3\.0"),
         (
             SHARED_BINDING,
