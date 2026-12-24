@@ -37,6 +37,7 @@ from .function_templates import (
     add_default_argument_overloads,
     specialization_identifier_renames,
     template_call_result_raw_type,
+    template_value_names,
 )
 from .hlsl_matrix_import import HLSLMatrixImportMixin, hlsl_matrix_type_map
 from .implicit_vector_truncation import HLSLImplicitVectorTruncationMixin
@@ -727,14 +728,7 @@ class HLSLToCrossGLConverter(
             for param in getattr(node, "template_parameters", None) or []
             if getattr(param, "is_type", False) and getattr(param, "name", None)
         )
-        self.program_template_value_names = frozenset(
-            param.name
-            for node in list(getattr(ast, "structs", []) or []) + list(
-                getattr(ast, "functions", []) or []
-            )
-            for param in getattr(node, "template_parameters", None) or []
-            if not getattr(param, "is_type", True) and getattr(param, "name", None)
-        )
+        self.program_template_value_names = template_value_names(ast)
         self.integer_compound_helpers = {}
         self.integer_helper_reserved_names = set()
         self.reset_matrix_import_state()

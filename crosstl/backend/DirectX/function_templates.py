@@ -535,3 +535,16 @@ def _mentions(type_value, parameters):
         parameter.name and re.search(rf"\b{re.escape(parameter.name)}\b", text)
         for parameter in parameters
     )
+
+
+def template_value_names(ast) -> frozenset:
+    """The names of the value parameters of the program's struct and function templates."""
+    return frozenset(
+        parameter.name
+        for node in [
+            *(getattr(ast, "structs", []) or []),
+            *(getattr(ast, "functions", []) or []),
+        ]
+        for parameter in getattr(node, "template_parameters", None) or []
+        if not getattr(parameter, "is_type", True) and getattr(parameter, "name", None)
+    )
