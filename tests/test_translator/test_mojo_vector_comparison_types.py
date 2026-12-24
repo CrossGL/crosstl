@@ -7,10 +7,6 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.mojo_codegen import MojoScalarConversionError
-from crosstl.translator.semantics import (
-    InitializerShapeMismatchError,
-    ValueShapeMismatchError,
-)
 from tools.coverage import validators
 
 OPS = [("<", "lt"), ("<=", "le"), (">", "gt"), (">=", "ge"), ("==", "eq"), ("!=", "ne")]
@@ -185,31 +181,25 @@ def test_scalar_boolean_not_remains_logical_not(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "code,error,context",
+    "code,context",
     [
         # The second kernel from #3134.
         (
             "shader P { bool f(vec3 a, vec3 b) { bool r = !(a == b); return r; } }",
-            InitializerShapeMismatchError,
-            "declaration of 'r' has type 'bool' but its initializer has type 'bvec3'",
+            "declaration r",
         ),
-        (
-            "shader P { bool f(bvec2 a) { return !a; } }",
-            ValueShapeMismatchError,
-            "the result of 'f' has type 'bool' but its value has type 'bvec2'",
-        ),
+        ("shader P { bool f(bvec2 a) { return !a; } }", "return value"),
         (
             "shader P { float f(bvec2 a) { if (!a) { return 1.0; } return 0.0; } }",
-            MojoScalarConversionError,
-            "'bvec2' to 'bool' in if condition",
+            "if condition",
         ),
     ],
 )
-def test_inverted_boolean_vector_in_scalar_context_is_refused(
-    tmp_path, code, error, context
-):
-    with pytest.raises(error) as raised:
+def test_inverted_boolean_vector_in_scalar_context_is_refused(tmp_path, code, context):
+    with pytest.raises(MojoScalarConversionError) as raised:
         translate(tmp_path, code)
+    assert raised.value.target_type == "bool"
+    assert raised.value.source_type.startswith("bvec")
     assert context in str(raised.value)
 
 

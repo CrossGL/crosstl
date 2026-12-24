@@ -8930,6 +8930,7 @@ def test_translate_project_reports_unsupported_opengl_scalar_conversion(tmp_path
     shader_dir.mkdir(parents=True)
     (shader_dir / "conversion.cgl").write_text(
         textwrap.dedent("""
+            #pragma cgl_rules(wrap)
             shader InvalidScalarConversion {
                 float invalid(vec2 value) {
                     return value;
@@ -9179,6 +9180,7 @@ def test_translate_project_reports_unsupported_webgl_struct_conversion(tmp_path)
     shader_dir.mkdir(parents=True)
     (shader_dir / "construction.cgl").write_text(
         textwrap.dedent("""
+            #pragma cgl_rules(wrap)
             shader InvalidWebGLStructConversion {
                 struct complex64_t {
                     float real;
@@ -36096,6 +36098,7 @@ def test_translate_project_resolves_mlx_sort_reference_thread_ids_for_vulkan(
     source_path = repo / "sort_reference_thread_ids.cgl"
     source_path.write_text(
         textwrap.dedent("""
+            #pragma cgl_rules(wrap)
             shader ReducedSortReferenceThreadIds {
                 StructuredBuffer<uint> keys @binding(0);
                 RWStructuredBuffer<uint> outKeys @binding(1);

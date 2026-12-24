@@ -290,6 +290,9 @@ class _ShapeWalker(ScopedWalker):
             return None if self.imported else found
         if found[0] == "scalar" or (expected[0] == "scalar" and self.imported):
             return None
+        if expected[-1] == "bool" and found[-1].startswith("bvec"):
+            # ``bool same = a == b;`` compares whole vectors in some targets' languages: the generators decide.
+            return None
         return found
 
     def type_shape(self, type_node):
@@ -332,9 +335,20 @@ class _ShapeWalker(ScopedWalker):
         arithmetic = self.arithmetic_shape(expr)
         if arithmetic is not None:
             return arithmetic
-        if _contains_call(expr):
+        if _contains_call(expr) or self.mixes_widths(expr):
             return None
         return _hub_shape(self.scope.infer(expr))
+
+    def mixes_widths(self, expr):
+        """Whether ``expr`` is an operation on two vectors of different widths, which has no shape."""
+        if not isinstance(expr, A.BinaryOpNode):
+            return False
+        left, right = self.value_shape(expr.left), self.value_shape(expr.right)
+        return (
+            _is_vector_or_matrix(left)
+            and _is_vector_or_matrix(right)
+            and left[:-1] != right[:-1]
+        )
 
     def arithmetic_shape(self, expr):
         """The shape of vector or matrix arithmetic (GLSL 4.60 section 5.10), or None.
