@@ -242,6 +242,8 @@ class HipTypeMixin:
 
     def hip_mapped_type_result(self, mapped_type):
         base_type = str(mapped_type).split("[", 1)[0].strip()
+        if base_type == "cgl_half2":
+            self.require_hip_half_vector_helper(2)
         if base_type == "cgl_half3":
             self.require_hip_half3_helper()
         if base_type == "cgl_half4":
