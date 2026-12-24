@@ -2,8 +2,9 @@
 
 rust-gpu binds a storage buffer as a slice or a reference to its element type, and a Mojo kernel receives one as an
 ``UnsafePointer``. CrossGL also has GLSL's storage block (GLSL 4.60 section 4.3.9), a variable of a structure type
-marked ``@glsl_buffer_block``, which GLSL and SPIR-V sources give. Rust output refused such a variable, and Mojo
-output wrote it as a local of the kernel, whose stores no buffer received.
+marked ``@glsl_buffer_block``, which GLSL and SPIR-V sources give. The generators bind such a block when it is one runtime
+array of a GLSL source. Rust output refused any other, and Mojo output wrote it as a local of the kernel, whose stores
+no buffer received.
 
 :func:`declare_blocks_as_buffers` declares such a std430 block as the structured buffer with the same bytes:
 

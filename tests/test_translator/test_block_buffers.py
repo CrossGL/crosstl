@@ -1,8 +1,8 @@
 """Storage blocks in Rust and Mojo output are structured buffers (``crosstl/translator/semantics/block_buffers.py``).
 
-Neither generator has a storage block. Rust output refused one, and Mojo output wrote it as a local of the kernel, so
-its stores reached no buffer. A std430 block that is one runtime array is now a buffer of its elements, and one without
-a runtime array a buffer of one element.
+The generators bind a GLSL block of one runtime array. Rust output refused any other block, and Mojo output wrote it as
+a local of the kernel, so its stores reached no buffer. A std430 block that is one runtime array is now a buffer of its
+elements, and one without a runtime array a buffer of one element.
 """
 
 import pytest
@@ -112,9 +112,10 @@ def test_a_runtime_arrays_length_is_the_buffers(tmp_path, target):
     [
         ("layout(std430, binding = 0) buffer In { uint n; float v[]; } i;", "i.v[2]"),
         ("layout(std140, binding = 0) buffer In { float v[4]; } i;", "i.v[2]"),
+        ("layout(std140, binding = 0) buffer In { float v[]; } i;", "i.v[2]"),
         ("layout(std430, binding = 0) buffer In { vec4 v; } i[2];", "i[1].v.x"),
     ],
-    ids=["header", "std140", "array"],
+    ids=["header", "std140", "std140-runtime-array", "array"],
 )
 def test_other_storage_blocks_are_refused(tmp_path, block, value, target, error):
     with pytest.raises((error, ValueError)):
