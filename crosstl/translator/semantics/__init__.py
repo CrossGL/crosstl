@@ -23,6 +23,7 @@ from .atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from .binding_constants import BindingIndexUnresolvedError, fold_binding_constants
 from .bit_fields import BitFieldUnsupportedError, lower_bit_fields
 from .bit_functions import legalize_bit_functions
+from .block_buffers import declare_blocks_as_buffers
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
 from .bool_number_conversions import write_bool_number_conversions
 from .boolean_reductions import lower_boolean_reductions
@@ -456,6 +457,12 @@ def _lower_math_calls(program, target):
     lower_metal_math_spellings(program, target)
 
 
+def _settle_storage_blocks(program, report):
+    """SPIR-V's storage blocks in GLSL's forms, and as structured buffers where the target has only those."""
+    normalize_spirv_storage_blocks(program, report.source, report.target)
+    declare_blocks_as_buffers(program, report.target)
+
+
 def _settle_bindings(program, target):
     """Index attributes as numbers, and the numbers Vulkan uses where ``target`` has one per resource."""
     fold_binding_constants(program, target)
@@ -531,9 +538,10 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     module-scope ``groupshared`` task payload is declared in task-payload storage (:mod:`.task_payload_storage`).
     HLSL-style hull and domain stages become GLSL tessellation stages that exchange per-vertex arrays, patch variables and tessellation levels, the
     hull's patch-constant function running in invocation 0 after a barrier (:mod:`.tessellation_patches`).
-    SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), and
-    ``buffer T name[]`` declarations into structured buffers or buffer blocks, any other unsized array of values
-    being refused with :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
+    SPIR-V storage block variables are then rewritten into the hub's buffer forms (:mod:`.storage_blocks`), std430
+    blocks into structured buffers for Rust and Mojo (:mod:`.block_buffers`), and ``buffer T name[]`` declarations
+    into structured buffers or buffer blocks, any other unsized array of values being refused with
+    :class:`UnsizedArrayUnsupportedError` (:mod:`.unsized_arrays`). Buffers with a declared
     layout the target lays out differently become buffers of words (:mod:`.structured_layouts`), a
     ``buffer_dimensions`` stride output the target cannot query becomes the element stride as a constant
     (:mod:`.buffer_strides`), ``ConstantBuffer<T>`` declarations with a layout the target's constant buffers do not
@@ -710,7 +718,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_dxr_ray_interfaces(program, report.target)
     lower_metal_ray_dispatch(program, report.target)
     declare_interface_block_instances(program, report.target)
-    normalize_spirv_storage_blocks(program, report.source, report.target)
+    _settle_storage_blocks(program, report)
     legalize_unsized_arrays(program, report.target)
     mark_default_buffer_layouts(program, report.target)
     legalize_structured_layouts(program, report.target)

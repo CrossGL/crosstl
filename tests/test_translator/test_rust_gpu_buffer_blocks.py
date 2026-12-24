@@ -53,7 +53,7 @@ void main() {
     compact = _compact(rust)
     assert "binding=1)]" in compact
     assert ":&mut[u32]" in compact
-    assert ".len()asi32" in compact
+    assert ".len()asu32)asi32" in compact
     assert "structCounts" not in compact
     assert_generated_rust_smoke_compiles(rust, tmp_path)
 
