@@ -14476,7 +14476,7 @@ def test_pack_unpack_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
-def test_double_packing_is_refused():
+def test_double_packing_is_a_bit_cast():
     code = """
     shader DoublePacking {
         fragment {
@@ -14488,10 +14488,10 @@ def test_double_packing_is_refused():
     }
     """
 
-    with pytest.raises(
-        RustLoweringRefused, match="function: 'packDouble2x32' has no rust-gpu lowering"
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert (
+        "let packedDouble: f64 = __cgl_pack_double_2x32(doubleBits);" in generated_code
+    )
 
 
 def test_scalar_left_vector_arithmetic_lowers_to_lane_constructors(tmp_path):

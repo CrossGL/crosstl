@@ -112,7 +112,7 @@ def test_matrix_component_constructor_is_constexpr(backend):
         "__host__ __device__ constexpr float2x2(float v0, float v1, float v2, float v3) "
         ": m{v0, v1, v2, v3} { }"
     ) in code
-    assert "constexpr double4x4(double v0," in code
+    assert "constexpr double2x2(double v0," in code
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

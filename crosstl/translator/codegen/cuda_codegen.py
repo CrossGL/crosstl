@@ -98,6 +98,7 @@ from .resource_query import ResourceQueryMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_local_structs import module_structs
 from .stage_utils import is_fragment_output_parameter
+from .type_query_memo import scoped_type_query
 from .value_array_parameters import (
     collect_function_parameters_by_name,
     collect_struct_names,
@@ -1406,6 +1407,7 @@ class CudaCodeGen(
             return parts[1]
         return None
 
+    @scoped_type_query
     def expression_result_type(self, node):
         """Infer expression result types with CUDA structured-buffer operations."""
         if is_comma_expression(node):

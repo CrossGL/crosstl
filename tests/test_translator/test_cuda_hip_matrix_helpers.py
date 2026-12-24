@@ -199,5 +199,35 @@ def test_matrix_results_have_types(tmp_path, backend):
     assert ".column(2).z" in code
 
 
+@pytest.mark.parametrize("backend, extension", [("cuda", "cu"), ("hip", "hip")])
+def test_the_importers_leave_out_the_matrix_functions(tmp_path, backend, extension):
+    source = """
+    shader S {
+        compute {
+            buffer float* outp;
+            void main() {
+                mat3 m = mat3(outp[0]);
+                m += 1.0;
+                m = matrixCompMult(1.0 - m, inverse(transpose(m)));
+                m++;
+                outp[1] = determinant(m) + dot(outerProduct(vec3(1.0), vec3(2.0)) / m * vec3(3.0), vec3(1.0));
+                outp[2] = m == mat3(2.0) ? 1.0 : 0.0;
+            }
+        }
+    }
+    """
+    path = tmp_path / "program.cgl"
+    path.write_text(source, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "CGL_SCALAR" in code
+    path = tmp_path / f"program.{extension}"
+    path.write_text(code, encoding="utf-8")
+    crossgl = crosstl.translate(str(path), backend="crossgl", format_output=False)
+    assert "CGL_" not in crossgl
+    assert "operator" not in crossgl
+    for call in ("matrixCompMult(", "determinant(", "outerProduct(", "inverse("):
+        assert crossgl.count(call) == 1, crossgl
+
+
 def test_text_without_the_marker_is_unchanged():
     assert insert_matrix_helpers("float2x2 m;\n") == "float2x2 m;\n"

@@ -370,7 +370,13 @@ def _is_relaxed_block(shape, offset=0, element=True):
     if offset % required:
         return False
     if shape.form == "array":
-        return _is_relaxed_block(shape.element, offset)
+        size, alignment, _leaves = _layout(shape.element, shape.source)
+        stride = _round(size, alignment)
+        # The offsets repeat modulo 16 bytes, which is all a vector's position depends on, after at most four.
+        return all(
+            _is_relaxed_block(shape.element, offset + index * stride)
+            for index in range(min(shape.count, 4))
+        )
     if shape.form == "struct":
         return all(
             _is_relaxed_block(member, offset + 4 * word, False)
@@ -607,12 +613,8 @@ class _Buffer:
     shape: _Shape
     readonly: bool
     inline: bool = False  # a parameter, which generated helper functions cannot name
-    queue: str = (
-        ""  # AppendStructuredBuffer or ConsumeStructuredBuffer: elements are word structs
-    )
-    array: bool = (
-        False  # an array of buffers, whose elements are selected before they are indexed
-    )
+    queue: str = ""  # AppendStructuredBuffer or ConsumeStructuredBuffer: elements are word structs
+    array: bool = False  # an array of buffers, whose elements are selected before they are indexed
     stage: object = field(
         default=None, compare=False
     )  # the declaring stage, which receives the helpers
@@ -917,9 +919,7 @@ class _Rewriter:
                 ]
             else:
                 lines = _store_lines(buffer, place.shape, 0, "value")
-            self.helpers[name] = (
-                f"void {name}({selector}uint base, {place.shape.type_text()} value) {{ {' '.join(lines)} }}"
-            )
+            self.helpers[name] = f"void {name}({selector}uint base, {place.shape.type_text()} value) {{ {' '.join(lines)} }}"
         return name
 
     # Traversal ---------------------------------------------------------------------------
@@ -1195,9 +1195,7 @@ class _Rewriter:
                     lines[0:0] = [
                         f"words.w[{word}] = 0u;" for word in range(buffer.shape.words)
                     ]
-                self.helpers[helper] = (
-                    f"{words} {helper}({type_text} value) {{ {words} words; {' '.join(lines)} return words; }}"
-                )
+                self.helpers[helper] = f"{words} {helper}({type_text} value) {{ {words} words; {' '.join(lines)} return words; }}"
             node.arguments[1] = call(helper, [self.expression(arguments[1])])
             return node
         helper = f"__cgl_unpack_{suffix}"
