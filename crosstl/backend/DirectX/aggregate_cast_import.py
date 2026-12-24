@@ -36,6 +36,15 @@ def _is_zero(value):
     )
 
 
+def _with_bindings(expression, bindings):
+    """``expression`` with the template parameters in ``bindings`` replaced by their arguments."""
+    if not bindings:
+        return expression
+    names = "|".join(map(re.escape, bindings))
+    text = str(getattr(expression, "name", expression))
+    return re.sub(rf"\b(?:{names})\b", lambda match: str(bindings[match.group()]), text)
+
+
 class HLSLAggregateCastMixin:
     """Array and struct cast members of ``HLSLToCrossGLConverter``."""
 
@@ -182,17 +191,13 @@ class HLSLAggregateCastMixin:
                     return None
                 member_sizes = [
                     self.evaluate_integer_constant_expression_text(
-                        bindings.get(str(getattr(size, "name", size)), size)
+                        _with_bindings(size, bindings)
                     )
                     for size in getattr(member, "array_sizes", None) or []
                 ]
                 if any(size is None or size <= 0 for size in member_sizes):
                     return None
-                member_type = re.sub(
-                    r"[A-Za-z_]\w*",
-                    lambda match: bindings.get(match.group(), match.group()),
-                    str(member.vtype),
-                )
+                member_type = _with_bindings(member.vtype, bindings)
                 text = self._splat(
                     member_type, member_sizes, value, rendered, depth + 1
                 )
