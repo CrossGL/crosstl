@@ -198,7 +198,7 @@ class SlangExpressionNodeMixin:
             self.slang_precise_lowered_condition(node.condition)
             return bool_vector_select
         condition = self.slang_precise_condition(
-            node.condition, self.generate_expression(node.condition)
+            node.condition, self.generate_expression_without_expected(node.condition)
         )
         if self.current_expression_expected_type is not None:
             true_expr = self.generate_expression_with_expected(
