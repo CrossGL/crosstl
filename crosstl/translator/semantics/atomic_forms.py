@@ -42,6 +42,7 @@ for ``atomicCompSwap(dest, compare, value)``.
 from __future__ import annotations
 
 from .. import ast as A
+from .atomic_loads import lower_atomic_loads
 from .byte_address_buffers import BYTE_ADDRESS_BUFFER_KINDS
 from .hub_types import call_name, iter_functions
 from .rewrite import call, child_slots, get_child, set_child
@@ -137,7 +138,9 @@ def _rename(node, name):
 
 
 def canonicalize_atomic_calls(program, target) -> int:
-    """Rewrite HLSL-style atomic calls in place for ``target``; returns how many were rewritten."""
+    """Rewrite HLSL-style atomic calls, and the loads and stores of :mod:`.atomic_loads`, in place for ``target``;
+    returns how many HLSL-style calls there were."""
+    lower_atomic_loads(program, target)
     if not isinstance(program, A.ShaderNode) or str(target or "") not in TARGETS:
         return 0
     defined = {
