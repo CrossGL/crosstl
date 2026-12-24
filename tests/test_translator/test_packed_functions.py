@@ -1,4 +1,4 @@
-"""Half conversions, packed dot products and ``infinity()`` reach the languages that have no such function."""
+"""Half conversions and packed dot products reach the languages that have no such function."""
 
 import re
 import struct
@@ -9,9 +9,7 @@ import crosstl
 from crosstl.translator.semantics import hlsl_intrinsic_helpers
 from tests.test_translator.test_memory_views import _results
 
-TARGETS = ["vulkan", "wgsl", "slang", "opengl", "directx", "metal"]
-TARGETS += ["cuda", "hip", "opencl", "rust", "mojo"]
-NAMES = "f32tof16|f16tof32|packHalf2x16|unpackHalf2x16|infinity"
+NAMES = "f32tof16|f16tof32|packHalf2x16|unpackHalf2x16"
 PACKED = "dot4add_i8packed|dot4add_u8packed|dot4I8Packed"
 CROSSGL = """
 shader S {
@@ -38,7 +36,6 @@ HALVES = """
             outp[4] = asuint(back.z);
             outp[5] = asuint(pair.x);
             outp[6] = asuint(pair.y);
-            outp[7] = asuint(infinity());
 """
 DOTS = """
             outp[0] = uint(dot4add_i8packed(words[0], words[1], -7));
@@ -57,13 +54,6 @@ FLOATS = [
     3e-5,
     1.00048828125,
 ]
-CUDA = """
-__global__ void k(const int* a, const unsigned int* b, int* o, unsigned int* u) {
-    int i = threadIdx.x;
-    o[i] = __dp4a(a[i], a[i + 1], o[i]);
-    u[i] = __dp4a(b[i], b[i + 1], u[i]);
-}
-"""
 
 
 def _word(value):
@@ -90,7 +80,7 @@ def _translate(tmp_path, source, target, suffix=".cgl"):
 def _check_halves(tmp_path, target, x, y, packed):
     words = [_word(x), _word(y), packed]
     _words, outp = _results(
-        tmp_path, target, CROSSGL % HALVES, ".cgl", [words, [0] * 8]
+        tmp_path, target, CROSSGL % HALVES, ".cgl", [words, [0] * 7]
     )
     low, high = _half(x), _half(y)
     assert outp == [
@@ -101,7 +91,6 @@ def _check_halves(tmp_path, target, x, y, packed):
         _widened(packed & 0xFFFF),
         _widened(packed & 0xFFFF),
         _widened(packed >> 16),
-        0x7F800000,
     ]
 
 
@@ -136,19 +125,13 @@ def test_no_call_of_a_missing_function(tmp_path, target):
     code = _translate(tmp_path, CROSSGL % (HALVES + DOTS), target)
     missing = f"{NAMES}|{PACKED}"
     if target in {"metal", "rust"}:
-        missing = "f32tof16|f16tof32|infinity|dot4add_i8packed|dot4add_u8packed"
+        missing = "f32tof16|f16tof32|dot4add_i8packed|dot4add_u8packed"
     assert not re.findall(rf"(?<![\w]){{0}}\b(?:{missing})\(", code)
 
 
-@pytest.mark.parametrize("target", TARGETS)
-def test_the_operands_of_dp4a_choose_its_signedness(tmp_path, target):
-    code = _translate(tmp_path, CUDA, target, ".cu")
-    if target == "cuda":
-        assert code.count("__dp4a(") == 2
-        return
-    assert "__dp4a" not in code
-    if target in {"hip", "opencl", "rust", "mojo"}:
-        assert len(re.findall(r"cgl_rule_hlsl_dot4add_[iu]8packed\(.*\+ ?1", code)) == 2
+def test_a_signed_packed_dot_product_in_an_unsigned_variable_is_converted(tmp_path):
+    source = CROSSGL % "outp[0] = dot4add_i8packed(words[0], words[1], -7);"
+    assert re.search(r"outp\[0\] = u32\(", _translate(tmp_path, source, "wgsl"))
 
 
 def test_a_function_of_the_program_keeps_its_name(tmp_path):

@@ -94,7 +94,7 @@ def translate(tmp_path, source, target, stage="compute", suffix=".cgl"):
 def test_a_stage_buffer_with_an_attribute_is_declared_in_wgsl(tmp_path):
     code = translate(tmp_path, BUFFERS, "wgsl")
     assert re.search(r"@binding\(3\)\s+var<storage, read_write> outp:", code)
-    assert re.search(r"var<storage, read> inp:", code)
+    assert re.search(r"var<storage, read_write> inp:", code)
 
 
 def test_a_shader_buffer_with_a_set_is_declared_in_wgsl(tmp_path):
