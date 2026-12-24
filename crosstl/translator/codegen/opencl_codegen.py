@@ -270,6 +270,8 @@ class OpenCLCodeGen(
         self.image_access = None
         self.functions = {}
         self.function_order = []
+        # The pointer parameters that functions write through, found when a call first passes a pointer.
+        self.pointer_writes = None
         self.signatures = {}
         self.captures = {}
         self.helpers = {}

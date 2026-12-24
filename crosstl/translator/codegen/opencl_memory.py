@@ -40,17 +40,31 @@ _LONG = value("i", 64)
 class OpenCLMemoryMixin:
     """Lowers pointers and the variables that a kernel shares with the functions it calls."""
 
+    # The read-only places of the address being written, or None outside of one.
+    read_only_places = None
+
     # Pointers -----------------------------------------------------------------------------------------------------
     def address_of(self, node):
         """The pointer ``&node`` and its type."""
-        text, t, space = self.lvalue(node)
+        outer, self.read_only_places = self.read_only_places, []
+        try:
+            text, t, space = self.lvalue(node)
+            const = bool(self.read_only_places)
+        finally:
+            self.read_only_places = outer
         if t.kind in ("pointer", "array"):
             refuse(f"pointer: the address of a {t.kind} has no OpenCL C lowering")
         if self._is_vector_lane(node):
             refuse("pointer: the address of a vector component")
         if text.startswith("(*") and text.endswith(")"):
-            return text[2:-1], CLType("pointer", element=t, space=space)
-        return f"(&{text})", CLType("pointer", element=t, space=space)
+            return text[2:-1], CLType("pointer", element=t, space=space, const=const)
+        return f"(&{text})", CLType("pointer", element=t, space=space, const=const)
+
+    def reach_read_only(self, reason):
+        """Refuse a place in read-only memory, except where only its address is taken."""
+        if self.read_only_places is None:
+            refuse(f"assignment: {reason}")
+        self.read_only_places.append(reason)
 
     def dereference(self, node):
         """The text, type and address space of ``*node``."""
@@ -82,19 +96,22 @@ class OpenCLMemoryMixin:
                 return f"({left} {op} {right})", value("b", 1)
         refuse(f"operator: {op} on {lt.kind} and {rt.kind} operands")
 
-    def pointer_as(self, node, target, what="a value"):
-        """``node`` where a pointer of type ``target`` is expected."""
+    def pointer_as(self, node, target, what="a value", reads=False):
+        """``node`` where a pointer of type ``target`` is expected, which is only read through with ``reads``."""
         text, source = self.pointer_value(node)
         if (
             source is None
             or source.element != target.element
             or (source.space != target.space and target.space != "")
             or source.space == "__constant" != target.space
-            or (source.const and not target.const)
+            or (source.const and not target.const and not reads)
         ):
             refuse(
                 f"pointer: {what} does not point to {declaration(target, '').strip()} memory"
             )
+        if source.const and not target.const:
+            # CrossGL's ``ptr<T>`` does not say that the function only reads through it.
+            return f"({declaration(target, '').strip()}){text}"
         return text
 
     def pointer_local(self, node, t):

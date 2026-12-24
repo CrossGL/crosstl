@@ -131,7 +131,7 @@ class OpenCLExpressionMixin:
             index = self._index(node.index_expr)
             if base_type.kind == "pointer":
                 if base_type.const:
-                    refuse("assignment: the buffer is read-only")
+                    self.reach_read_only("the buffer is read-only")
                 space = base_type.space
             if base_type.kind == "matrix":
                 return f"{base}.c[{index}]", base_type.element, space
@@ -171,7 +171,7 @@ class OpenCLExpressionMixin:
         if isinstance(node, A.UnaryOpNode) and node.operator == "*":
             text, t, space = self.dereference(node.operand)
             if self.pointer_value(node.operand)[1].const:
-                refuse("assignment: the pointer's memory is read-only")
+                self.reach_read_only("the pointer's memory is read-only")
             return text, t, space
         if isinstance(node, A.PointerAccessNode):
             return self.lvalue(

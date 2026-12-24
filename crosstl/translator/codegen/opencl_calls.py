@@ -11,6 +11,7 @@ from .. import ast as A
 from ..semantics.rewrite import is_pure
 from .opencl_layouts import unpack
 from .opencl_names import cl_name
+from .opencl_pointer_writes import written_pointer_parameters
 from .opencl_refusals import refuse
 from .opencl_types import declaration
 
@@ -54,12 +55,16 @@ class OpenCLCallMixin:
                 f"function: '{name}' takes {len(parameters)} arguments, not {len(arguments)}"
             )
         texts, before, after = [], [], []
-        for argument, (source_name, _, t, mode) in zip(arguments, parameters):
+        for index, (argument, parameter) in enumerate(zip(arguments, parameters)):
+            source_name, _, t, mode = parameter
             if t.kind in ("image", "sampler"):
                 texts.append(self.image_argument(name, argument, t))
             elif t.kind == "pointer":
                 what = f"the pointer argument of '{name}'"
-                texts.append(self.pointer_as(argument, t, what))
+                if self.pointer_writes is None:
+                    self.pointer_writes = written_pointer_parameters(self.functions)
+                reads = (name, index) not in self.pointer_writes
+                texts.append(self.pointer_as(argument, t, what, reads))
             elif mode in ("in", "copy"):
                 texts.append(self._value_argument(name, argument, t))
             else:
