@@ -482,6 +482,31 @@ def _settle_bindings(program, target):
     bind_vulkan_slots(program, target)
 
 
+def _shape_declared_program(program, target):
+    """Module-scope structures, stage-bound and method functions, and the checks on their declarations."""
+    hoist_local_structs(program, target)
+    refuse_conflicting_structs(program, target)
+    fill_generic_struct_defaults(program, target)
+    lower_workgroup_collectives(program, target)
+    bind_stage_functions(program)
+    lower_struct_methods(program, target)
+    hoist_stage_constant_blocks(program, target)
+    distribute_block_matrix_orders(program, target)
+    resolve_template_assertions(program, target)
+    refuse_work_graph_nodes(program, target)
+    check_work_graph_nodes(program, target)
+
+
+def _refuse_undeclared_and_wrong_arity_calls(program, target, entry_point):
+    """Refuse undeclared names and calls no overload takes, sharing one dead-function computation."""
+    # These passes only read the program, so they share one computation of its unreachable functions.
+    with shared_dead_functions():
+        refuse_undeclared_types(program, target, entry_point)
+        record_undeclared_identifiers(program, target, entry_point)
+        refuse_undeclared_functions(program, target, entry_point)
+        refuse_wrong_argument_count_calls(program, target, entry_point)
+
+
 def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport:
     """Annotate ``program`` (a CrossGL ``ShaderNode``) with ``source``'s rules and lower them for ``target``.
 
@@ -638,23 +663,8 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     declared_families = take_declared_families(program, report.target)
-    hoist_local_structs(program, report.target)
-    refuse_conflicting_structs(program, report.target)
-    fill_generic_struct_defaults(program, report.target)
-    lower_workgroup_collectives(program, report.target)
-    bind_stage_functions(program)
-    lower_struct_methods(program, report.target)
-    hoist_stage_constant_blocks(program, report.target)
-    distribute_block_matrix_orders(program, report.target)
-    resolve_template_assertions(program, report.target)
-    refuse_work_graph_nodes(program, report.target)
-    check_work_graph_nodes(program, report.target)
-    # These passes only read the program, so they share one computation of its unreachable functions.
-    with shared_dead_functions():
-        refuse_undeclared_types(program, report.target, entry_point)
-        record_undeclared_identifiers(program, report.target, entry_point)
-        refuse_undeclared_functions(program, report.target, entry_point)
-        refuse_wrong_argument_count_calls(program, report.target, entry_point)
+    _shape_declared_program(program, report.target)
+    _refuse_undeclared_and_wrong_arity_calls(program, report.target, entry_point)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)
