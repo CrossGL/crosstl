@@ -92,13 +92,13 @@ void main()
 }
 """
 
-TRANSFORM = """#version 460
+CULL_MASK = """#version 460
 #extension GL_EXT_ray_tracing : require
 layout(location = 0) rayPayloadInEXT vec3 hitValue;
 hitAttributeEXT vec2 attribs;
 void main()
 {
-    hitValue = gl_ObjectToWorldEXT * vec4(attribs, 0.0, 1.0);
+    hitValue = vec3(gl_CullMaskEXT);
 }
 """
 
@@ -226,8 +226,8 @@ def test_glsl_targets_keep_the_glsl_spelling(tmp_path):
     assert "crossgl_payload" not in glsl and "CrossGLRayPayload" not in glsl
 
 
-def test_transform_matrices_are_refused(tmp_path):
+def test_the_cull_mask_is_refused(tmp_path):
     with pytest.raises(RayInterfaceUnsupportedError) as caught:
-        _hlsl(tmp_path, "shader.rchit", TRANSFORM)
+        _hlsl(tmp_path, "shader.rchit", CULL_MASK)
     assert caught.value.missing_capabilities == ("directx.ray-builtin",)
-    assert "gl_ObjectToWorldEXT" in str(caught.value)
+    assert "gl_CullMaskEXT" in str(caught.value)
