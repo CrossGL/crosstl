@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from .buffer_member_layout import (
     member_explicit_offset,
+    member_is_packed,
     member_is_row_major,
 )
 from .glsl_block_layout import (
@@ -53,6 +54,7 @@ def _member_tuples(members, placed):
             member_is_row_major(member),
             member_explicit_offset(member) if placed else None,
             member_explicit_alignment(member) if placed else None,
+            member_is_packed(member),
         )
         for member in members
         if hasattr(member, "member_type")

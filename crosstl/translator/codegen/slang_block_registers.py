@@ -59,15 +59,17 @@ class SlangBlockRegisters(HlslGlslBlockRegisters):
             return None
         try:
             layout_type = slang_block_layout_type(self.codegen, node)
-            if layout_scalar_offsets(layout_type, layout) == layout_scalar_offsets(
-                layout_type, STD140_LAYOUT
-            ):
-                return None
+            offsets = layout_scalar_offsets(layout_type, layout)
         except HlslLayoutError as error:
             self.codegen.refuse_lowering(
                 f"Slang constant buffer '{node.name}' with the {layout} layout: {error}"
             )
             return None
+        try:
+            if offsets == layout_scalar_offsets(layout_type, STD140_LAYOUT):
+                return None
+        except HlslLayoutError:
+            pass  # std140 has no place for a packed vector.
         return self.registers(node, head, layout, layout_type)
 
     def registers(self, node, head, layout, layout_type):
