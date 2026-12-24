@@ -26,6 +26,7 @@ from .bit_functions import legalize_bit_functions
 from .block_matrix_orders import BlockMatrixOrderError, distribute_block_matrix_orders
 from .bool_number_conversions import write_bool_number_conversions
 from .boolean_reductions import lower_boolean_reductions
+from .brace_initializers import type_brace_initializers
 from .buffer_strides import materialize_buffer_strides
 from .builtin_input_reads import pass_builtin_inputs
 from .builtin_names import resolve_builtin_names
@@ -423,6 +424,13 @@ class RuleReport:
         }
 
 
+def _shape_initializers(program, report):
+    """Give initializer lists the shape of the type they initialize, and refuse vectors and matrices of another."""
+    zero_empty_scalar_initializers(program, report.target)
+    type_brace_initializers(program, report.source, report.target)
+    refuse_initializer_shape_mismatches(program, report.source, report.target)
+
+
 def _lower_boolean_operations(program, target):
     """Vector ``&&``/``||``, then ``any``/``all``, then the conversions between ``bool`` and numbers."""
     lower_vector_logic(program, target)
@@ -649,8 +657,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_uniform_variables(program, report.target)
     orient_row_major_struct_members(program, report.target)
     resolve_static_assertions(program, report.target)
-    zero_empty_scalar_initializers(program, report.target)
-    refuse_initializer_shape_mismatches(program, report.source, report.target)
+    _shape_initializers(program, report)
     _lower_math_calls(program, report.target)
     lower_powi_calls(program, report.target)
     lower_float_relations(program, report.target)
