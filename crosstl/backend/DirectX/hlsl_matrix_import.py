@@ -647,12 +647,23 @@ class HLSLMatrixImportMixin:
         """
         if shape is None or isinstance(value, InitializerListNode):
             return None
-        if self.matrix_expression_shape(value) is not None:
-            return None
+        value_shape = self.matrix_expression_shape(value)
+        if value_shape is not None:
+            if value_shape == shape or not self._converts_matrix_implicitly(
+                value_shape, shape
+            ):
+                return None
+            return self.matrix_conversion_expression(shape, value, is_main)
         if self.hlsl_value_kind(value) == "other":
             return None
         # A value whose type cannot be worked out is refused by the conversion.
         return self.matrix_conversion_expression(shape, value, is_main)
+
+    def _converts_matrix_implicitly(self, source, target):
+        """Whether storing a ``source`` matrix in a ``target`` one changes an integer or boolean element type."""
+        return source[1:] == target[1:] and (
+            source[0] in _INTEGER_MATRIX_SCALAR or target[0] in _INTEGER_MATRIX_SCALAR
+        )
 
     def hlsl_value_kind(self, expr):
         """``"scalar"`` or ``"other"`` for a value of known type, ``None`` when the type cannot be told.
@@ -903,7 +914,7 @@ class HLSLMatrixImportMixin:
             return None
         if raw_type and self.vector_element_raw_type(raw_type):
             return int(raw_type[-1])
-        return 1 if raw_type in _SCALAR_TYPES else None
+        return 1 if raw_type in _SCALAR_TYPES else self.hlsl_component_width(leaf)
 
     def value_vector_width(self, expr):
         """Component count of a vector-valued ``expr``, ``None`` for scalars, matrices and unknown types."""
