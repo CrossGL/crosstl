@@ -9,6 +9,11 @@ Slang v2026.20 (``hlsl.meta.slang``) declares, besides HLSL's Shader Model 6.0 w
 - ``WaveClustered{Sum,Product,Min,Max,BitAnd,BitOr,BitXor}(value, constexpr uint clusterSize)``, the
   ``ClusteredReduce`` group operations.
 
+slangc declares the ``QuadDerivativesKHR`` execution mode for every entry point that calls ``QuadAll`` or ``QuadAny``.
+Vulkan's compute stages have no quad derivatives without a derivative group, so a driver may reject such a compute
+module. A program without a fragment entry point, and a compute-class entry point of any program, count the vote from
+the ballot of the four lanes of the quad (``4 * (lane / 4)`` onwards), in a helper function.
+
 Slang declares ``WaveMultiPrefixCountBits`` for HLSL and CUDA only. Over the lanes of its partition mask it counts
 the lower lanes whose predicate is true, which is the ballot of the predicate masked by the partition and by
 ``WaveGetLaneLtMask()`` (SPIR-V ``SubgroupLtMask``), counted; a helper function writes that.
@@ -76,9 +81,8 @@ _BITWISE = frozenset(
     }.items()
     if re.search(r"Bit(?:And|Or|Xor)$", function)
 )
-_PREDICATES = frozenset(
-    {"QuadAll", "QuadAny", "WaveActiveCountBits", "WavePrefixCountBits"}
-)
+_QUAD_VOTES = frozenset({"QuadAll", "QuadAny"})
+_PREDICATES = _QUAD_VOTES | {"WaveActiveCountBits", "WavePrefixCountBits"}
 _NUMERIC = re.compile(
     r"(?:bool|int|uint|float|double|half|int8_t|uint8_t|int16_t|uint16_t|int64_t|uint64_t)[234]?"
     r"|vector<\s*\w+\s*,\s*[234]\s*>"
@@ -112,6 +116,32 @@ def _bitwise_operand(codegen, operation, value_type, rendered):
             f"value must be an integer or bool scalar or vector, got {value_type}",
         )
     return rendered, "{call}", None
+
+
+def _quad_vote_uses_ballot(codegen):
+    """Whether the function being written runs in no fragment stage, where ``QuadAll`` and ``QuadAny`` belong."""
+    if codegen.current_shader_type is not None:
+        stage = codegen.slang_shader_stage_name(codegen.current_shader_type)
+        return stage != "fragment"
+    return not codegen.slang_program_has_fragment_stage
+
+
+def _quad_vote_helper(codegen, operation):
+    name = codegen.helper_function_name(f"cgl_{operation}")
+    # The quad agrees on true when none of its active lanes votes false.
+    ballot, result = (
+        ("!value", "== 0u") if operation == "QuadAll" else ("value", "!= 0u")
+    )
+    codegen.register_helper_function(
+        name,
+        f"bool {name}(bool value)\n"
+        "{\n"
+        "    uint lane = WaveGetLaneIndex();\n"
+        f"    uint4 bits = WaveActiveBallot({ballot});\n"
+        f"    return ((bits[lane / 32u] >> (lane & 28u)) & 15u) {result};\n"
+        "}",
+    )
+    return name
 
 
 def _inclusive_helper(codegen, operation, value_type, operand_type, result_form):
@@ -224,6 +254,8 @@ def generate_slang_extended_wave_operation(codegen, node):
         call, result_type = f"{name}({rendered})", value_type
     else:
         function, _arity, result = _DIRECT[operation]
+        if operation in _QUAD_VOTES and _quad_vote_uses_ballot(codegen):
+            function = _quad_vote_helper(codegen, operation)
         operands = [operand]
         if arity == 2:
             size = cluster_size_value(evaluate_literal_int_expression(arguments[1]))

@@ -167,7 +167,7 @@ class SlangFunctionPartsMixin:
                         )
                     if intrinsic_alias is None:
                         intrinsic_alias = slang_subgroup_parameter_alias(
-                            self, param, param_type, semantic
+                            self, param, param_type, semantic, shader_type
                         )
                     if intrinsic_alias is not None:
                         local_alias_declarations.append(intrinsic_alias)
