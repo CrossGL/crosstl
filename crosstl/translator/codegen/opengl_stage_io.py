@@ -458,6 +458,11 @@ class OpenGLStageIoMixin:
         return self.is_opaque_resource_type(mapped_type)
 
     def is_stage_entry_value_parameter(self, param):
+        if self.glsl_workgroup_pointer_declaration(param):
+            # Threadgroup memory is backed by a shared array declaration,
+            # never by a stage input or output declaration. Stages without
+            # shared storage keep the refusal raised for the entry function.
+            return False
         raw_type = self.resource_node_type(param)
         if self.is_sampler_type(raw_type):
             return False

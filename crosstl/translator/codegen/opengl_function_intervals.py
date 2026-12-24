@@ -657,7 +657,7 @@ class OpenGLFunctionIntervalMixin:
             self.prepare_glsl_deferred_storage_pointer_aliases(func, aliases)
             specialized_workgroup_parameters = set(
                 (getattr(func, "_glsl_workgroup_pointer_aliases", {}) or {}).keys()
-            )
+            ) | set(self.stage_entry_workgroup_pointer_bindings.get(id(func), {}))
             has_unbound_workgroup_parameter = any(
                 self.glsl_workgroup_pointer_element_type(parameter) is not None
                 and getattr(parameter, "name", None)
@@ -784,7 +784,7 @@ class OpenGLFunctionIntervalMixin:
         visible_aliases = {name: dict(binding) for name, binding in aliases.items()}
         specialized_aliases = set(
             (getattr(function, "_glsl_workgroup_pointer_aliases", {}) or {}).keys()
-        )
+        ) | set(self.stage_entry_workgroup_pointer_bindings.get(id(function), {}))
         parameters = getattr(
             function,
             "parameters",
@@ -806,6 +806,16 @@ class OpenGLFunctionIntervalMixin:
                 for name, binding in self.stage_entry_storage_pointer_bindings.get(
                     id(function), {}
                 ).items()
+            }
+        )
+        visible_aliases.update(
+            {
+                name: dict(binding)
+                for name, binding in (
+                    self.stage_entry_workgroup_pointer_bindings.get(
+                        id(function), {}
+                    ).items()
+                )
             }
         )
         return visible_aliases

@@ -1153,6 +1153,12 @@ class OpenGLFixedArrayParameterMixin:
                 f"{rendered_offset} (proven {offset_interval[0]}..{offset_interval[1]})"
             )
 
+        if binding.get("host_sized_extent") and not asserted_matches:
+            # The host sized the backing allocation for the accesses the
+            # source makes, as it does for a Metal threadgroup argument.
+            # There is no concrete extent to prove the range against.
+            return
+
         access_interval = access_intervals[parameter_name]
         static_interval = None
         if offset_interval is not None and access_interval is not None:
@@ -1223,7 +1229,10 @@ class OpenGLFixedArrayParameterMixin:
         if reason is None and effective_interval is not None:
             lower, upper = effective_interval
             extent = binding.get("array_size")
-            if lower >= 0 and isinstance(extent, int) and upper < extent:
+            if lower >= 0 and (
+                binding.get("host_sized_extent")
+                or (isinstance(extent, int) and upper < extent)
+            ):
                 binding["_glsl_validated_workgroup_access_interval"] = (
                     lower,
                     upper,
