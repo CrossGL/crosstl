@@ -22,6 +22,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from .. import ast as A
+from ..codegen.union_layout import union_alignment, union_size
 from .half_matrices import matrix_shape
 from .hub_types import type_from_node
 from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
@@ -126,7 +127,7 @@ def _scalar_of(shape):
     return shape.kind, 1 if shape.kind == "b" else 32
 
 
-def _lanes(shape):
+def lanes_of(shape):
     """The lanes of a scalar or vector shape, or ``None`` for another."""
     if shape.form in ("scalar", "vector"):
         return shape.lanes
@@ -136,7 +137,9 @@ def _lanes(shape):
 
 
 def spelling(shape):
-    lanes, scalar = _lanes(shape), _scalar_of(shape) if shape.form != "struct" else None
+    lanes, scalar = lanes_of(shape), (
+        _scalar_of(shape) if shape.form != "struct" else None
+    )
     if shape.form == "struct":
         return shape.name
     if shape.form == "matrix":
@@ -178,8 +181,16 @@ class _ViewShapes(_Shapes):
             (member.name, self.of(member.member_type, context), 0)
             for member in struct.members
         )
-        union = super().union(struct, context)
-        return replace(union, members=members) if union.form == "union" else union
+        size = union_size(struct)
+        return _Shape(
+            "union",
+            lanes=size // 4,
+            count=size if size % 4 else 0,
+            name=struct.name,
+            members=members,
+            source=self.source,
+            alignment=union_alignment(struct),
+        )
 
 
 class ViewWords:
@@ -251,7 +262,7 @@ class ViewWords:
             kind, bits, rows, columns = shape.opaque
             column = replace(shape, opaque=(kind, bits, rows, 0))
             return column, self.stride(column), columns
-        lanes = _lanes(shape)
+        lanes = lanes_of(shape)
         if lanes is None or lanes == 1:
             raise _ViewError("an index of a scalar")
         if shape.form == "opaque":
@@ -285,7 +296,7 @@ class ViewWords:
                 shape, start_byte = found[0][1:]
                 offset += start_byte
             else:
-                lanes = _lanes(shape)
+                lanes = lanes_of(shape)
                 name = value if isinstance(value, str) else "".join(value)
                 if lanes is None or not all(
                     _COMPONENTS.get(c, 4) < lanes for c in name
@@ -335,22 +346,30 @@ class ViewWords:
             self.helpers[key] = (name, write(name, root, kind, shape))
         return self.helpers[key][0]
 
-    def part_helper(self, shape):
-        """The name of the function that takes the scalar ``shape`` at a byte address from the word that holds it."""
+    def part_helper(self, action, shape):
+        """The name of the function that loads the scalar ``shape`` at a byte address from the word that holds it, or
+        that returns the word with a value stored there."""
         text = spelling(shape)
-        if _lanes(shape) != 1 or _scalar_of(shape)[1] >= 32:
+        if lanes_of(shape) != 1 or _scalar_of(shape)[1] >= 32:
             raise _ViewError(f"{text} in a variable")
-        key = (None, "part", text)
+        key = (None, action, text)
         if key not in self.helpers:
-            name, suffix = f"cgl_part_{text}", 1
+            base = "cgl_part_" + ("" if action == "load" else "set_") + text
+            name, suffix = base, 1
             while name in self.names:
-                name, suffix = f"cgl_part_{text}_{suffix}", suffix + 1
+                name, suffix = f"{base}_{suffix}", suffix + 1
             self.names.add(name)
-            value = self._value(shape, 0, lambda _offset: "word")
-            self.helpers[key] = (
-                name,
-                f"{text} {name}(uint word, uint at) {{ return {value}; }}",
-            )
+            if action == "load":
+                value = self._value(shape, 0, lambda _offset: "word")
+                function = f"{text} {name}(uint word, uint at) {{ return {value}; }}"
+            else:
+                ((_offset, size, bits),) = self._pieces(shape)
+                mask, shift = f"{(1 << 8 * size) - 1}u", "((at & 3u) * 8u)"
+                function = (
+                    f"uint {name}(uint word, uint at, {text} value) "
+                    f"{{ return (word & ~({mask} << {shift})) | ({bits} << {shift}); }}"
+                )
+            self.helpers[key] = (name, function)
         return self.helpers[key][0]
 
     def choosing_helper(self, action, root, memories, shape):
@@ -399,7 +418,7 @@ class ViewWords:
                 return f"{root}[{index} >> 2u][{index} & 3u]"
             return _word_text(root, kind, offset)
 
-        if _lanes(shape) is not None:
+        if lanes_of(shape) is not None:
             body = f"return {self._value(shape, 0, word)};"
         else:
             parts = [
@@ -411,7 +430,7 @@ class ViewWords:
 
     def _vectors(self, shape, offset, path):
         """``(shape, byte offset, path)`` of the scalars and vectors in ``shape``."""
-        if _lanes(shape) is not None:
+        if lanes_of(shape) is not None:
             yield shape, offset, path
         elif shape.form == "struct":
             for name, member, start in self.members(shape):
@@ -425,7 +444,7 @@ class ViewWords:
 
     def _value(self, shape, offset, word):
         """The text of the scalar or vector at ``at + offset``."""
-        if _lanes(shape) != 1:
+        if lanes_of(shape) != 1:
             lane, stride, lanes = self._parts(shape)
             values = [
                 self._value(lane, offset + index * stride, word)
@@ -455,7 +474,7 @@ class ViewWords:
         if shape.form == "struct":
             for name, member, start in self.members(shape):
                 yield from self._scalars(member, offset + start, f"{value}.{name}")
-        elif _lanes(shape) == 1:
+        elif lanes_of(shape) == 1:
             yield (*_scalar_of(shape), offset, value)
         else:
             part, stride, count = self._parts(shape)

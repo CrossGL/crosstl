@@ -6,7 +6,7 @@ import copy
 
 from .. import ast as A
 from ..renames import renamed
-from .hub_types import call_name
+from .hub_types import call_name, is_pure_callee
 from .memory_places import (
     Buffer,
     Choice,
@@ -22,6 +22,7 @@ from .memory_views import (
     _ViewError,
     converted,
     holds_union,
+    lanes_of,
     spelling,
     vector_spelling,
     word_kind,
@@ -93,6 +94,18 @@ def _element(node, name, count):
     ):
         return A.ArrayAccessNode(*node.arguments[:2])
     return None
+
+
+def _repeatable(term):
+    """Whether evaluating the index ``term`` twice does what evaluating it once does."""
+    if not isinstance(term, A.ASTNode):
+        return True
+    return is_pure(term) or all(
+        call_name(node) == "buffer_load" or is_pure_callee(call_name(node))
+        for node in (term, *term.walk())
+        if isinstance(node, (A.FunctionCallNode, A.AssignmentNode, A.UnaryOpNode))
+        and getattr(node, "operator", "") not in ("-", "+", "~", "!")
+    )
 
 
 def _statement(node):
@@ -259,18 +272,51 @@ class ViewWriter:
         value = call(name, [self._address(leaf)])
         return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
 
+    def _lane_names(self, leaf):
+        """The components of the vector ``leaf`` at a constant address, or ``""``."""
+        if leaf.shape.form not in ("vector", "opaque") or leaf.terms:
+            return ""
+        return "xyzw"[: lanes_of(leaf.shape) or 0]
+
     def _part(self, place, leaf, kind):
-        """The scalar ``leaf``, smaller than a word, of a local variable."""
+        """The scalar ``leaf``, smaller than a word, of a local variable, or the vector of scalars at its place."""
+        lanes = self._lane_names(leaf)
+        if len(lanes) > 1:
+            views = self.lowering.views
+            parts = [self._loaded(place, views.component(leaf, c), kind) for c in lanes]
+            return call(spelling(leaf.shape), parts)
+        name, word, address = self._part_access("load", place, leaf)
+        return call(name, [converted("u", kind, word), address])
+
+    def _part_access(self, action, place, leaf):
+        """The function for the part ``leaf`` of a local word, the word, and the part's address."""
         try:
-            name = self.lowering.views.part_helper(leaf.shape)
+            name = self.lowering.views.part_helper(action, leaf.shape)
         except _ViewError as error:
             raise _PointerFormError(str(error)) from error
         word = A.IdentifierNode(renamed(self.renames, place.root))
         address = self._address(leaf)
         if isinstance(self._memory(place), A.ArrayType):
+            if not all(_repeatable(term) for _factor, term in leaf.terms):
+                raise _PointerFormError("an index with side effects")
             index = A.BinaryOpNode(copy.deepcopy(address), ">>", _uint(2))
             word = A.ArrayAccessNode(word, index)
-        return call(name, [converted("u", kind, word), address])
+        return name, word, address
+
+    def _store_part(self, place, leaf, kind, value):
+        """The statements that write ``value`` to the part ``leaf`` of a local variable."""
+        lanes = self._lane_names(leaf)
+        if len(lanes) > 1:
+            whole = leaf._replace(swizzle=lanes)
+            return [self._store_components(place, whole, kind, value)]
+        if not all(_repeatable(term) for _factor, term in leaf.terms):
+            before, leaf = self._pinned(leaf)
+            written = self._store_part(place, leaf, kind, value)
+            return [A.BlockNode([*before, *map(_statement, written)])]
+        name, word, address = self._part_access("store", place, leaf)
+        value = call(spelling(leaf.shape), [value])
+        stored = call(name, [converted("u", kind, word), address, value])
+        return [A.AssignmentNode(copy.deepcopy(word), converted(kind, "u", stored))]
 
     # Stores -------------------------------------------------------------------------------------------------------
 
@@ -403,6 +449,8 @@ class ViewWriter:
             return [A.AssignmentNode(self._word(place, leaf), value)]
         if leaf.swizzle:
             return [self._store_components(place, leaf, kind, value)]
+        if place.space == "local":
+            return self._store_part(place, leaf, kind, value)
         if shape.form not in ("struct", "array", "matrix"):
             value = call(spelling(shape), [value])
         name = self._helper("store", place, kind, shape)
