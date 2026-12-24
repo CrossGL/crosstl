@@ -140,7 +140,7 @@ class RustCallMixin:
             method_name == "normalize_or_zero"
             and not args
             and mapped_receiver_type in self.VECTOR_COMPONENT_COUNTS
-            and mapped_receiver_type.startswith("vec")
+            and mapped_receiver_type.startswith(("vec", "dvec"))
         ):
             zero, _ = self.vector_zero_one_literals(mapped_receiver_type)
             return (
@@ -155,7 +155,7 @@ class RustCallMixin:
             method_name == "dot_into_vec"
             and len(args) == 1
             and mapped_receiver_type in self.VECTOR_COMPONENT_COUNTS
-            and mapped_receiver_type.startswith("vec")
+            and mapped_receiver_type.startswith(("vec", "dvec"))
         ):
             return f"{mapped_receiver_type}(dot({obj}, {args[0]}))"
 
@@ -344,6 +344,9 @@ class RustCallMixin:
             return base_intrinsic
 
         mapped_type = self.map_type(type_args[0])
+        if mapped_type.startswith("dvec"):
+            # buffer_load2 and the like read 32-bit elements.
+            return base_intrinsic
         component_count = self.VECTOR_COMPONENT_COUNTS.get(mapped_type)
         if component_count in {2, 3, 4}:
             return f"{base_intrinsic}{component_count}"
@@ -396,6 +399,8 @@ class RustCallMixin:
             return "uint"
         if mapped_type.startswith("vec"):
             return "float"
+        if mapped_type.startswith("dvec"):
+            return "double"
         return None
 
     def format_resource_method_call(self, method_name, obj, args, receiver_type=None):
@@ -1165,12 +1170,12 @@ class RustCallMixin:
     def vector_zero_one_literals(self, mapped_type):
         if mapped_type.startswith("bvec"):
             return "false", "true"
-        if mapped_type.startswith("vec"):
+        if mapped_type.startswith(("vec", "dvec")):
             return "0.0", "1.0"
         return "0", "1"
 
     def vector_negative_one_literal(self, mapped_type):
-        if mapped_type.startswith("vec"):
+        if mapped_type.startswith(("vec", "dvec")):
             return "-1.0"
         if mapped_type.startswith("ivec"):
             return "-1"

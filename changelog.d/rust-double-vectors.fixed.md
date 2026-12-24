@@ -1,0 +1,1 @@
+The Rust importer translates the constants (`ZERO`, `ONE`, `X`, …), `splat`, `from`, `extend`, `truncate`, `length_squared`, `distance`, `max_element`, `normalize_or_zero` and `reflect` of glam's `DVec2`, `DVec3` and `DVec4`. They were left as Rust text, although the same names worked for `Vec3`.
