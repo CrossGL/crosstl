@@ -240,6 +240,7 @@ class ParserTypeArgumentMixin:
             "MOD",
             "LOGICAL_AND",
             "LOGICAL_OR",
+            "LOGICAL_XOR",
             "BITWISE_AND",
             "BITWISE_OR",
             "BITWISE_XOR",
