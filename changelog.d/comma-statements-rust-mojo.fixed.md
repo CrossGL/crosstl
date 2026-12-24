@@ -1,0 +1,1 @@
+Rust and Mojo output accept the comma operator in statements: `a = 1, b = 2;`, `x = (i++, i * 2);`, `int x = (i++, i * 2);` and `return (i++, i * 2);` are written as separate statements instead of being refused.

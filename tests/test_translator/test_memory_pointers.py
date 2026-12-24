@@ -212,7 +212,7 @@ def test_imported_slang_pointers_into_structured_buffers(tmp_path):
         ("float* p = a; p = b; *p = 1.0;", ["main.p"]),
         # A pointer set to one of two buffers.
         ("float* p = a[0] > 1.0 ? a : b; *p = 1.0;", ["main.p"]),
-        # A pointer passed to a function that returns it.
+        # A pointer passed to a function that returns one of two.
         ("float* p = pick(a); *p = 1.0;", ["main.p", "pick.p"]),
         # A pointer tested as a condition.
         ("float* p = a; if (p) { *p = 1.0; }", ["main.p"]),
@@ -224,7 +224,7 @@ def test_other_pointers_are_still_refused(tmp_path, body, names):
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         buffer float* a;
         buffer float* b;
-        float* pick(float* p) {{ return p; }}
+        float* pick(float* p) {{ if (p[0] > 1.0) {{ return p; }} return p + 1; }}
         void main() {{ {body} }}
     }}
 }}

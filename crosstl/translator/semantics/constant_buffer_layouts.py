@@ -10,7 +10,8 @@ buffer then read ``b`` at byte 4 in HLSL and MSL where the host wrote it at byte
 
 The generators reproduce a declared layout for constant blocks, members of struct type included
 (:mod:`..codegen.glsl_hlsl_cbuffer`, :mod:`..codegen.hlsl_glsl_block_registers`, :mod:`..codegen.spirv_placed_blocks`
-and the Metal generator's padded structs). :func:`hoist_constant_buffer_layouts` therefore declares each such buffer
+:mod:`..codegen.wgsl_uniform_registers`, :mod:`..codegen.slang_block_registers` and the Metal generator's padded
+structs). :func:`hoist_constant_buffer_layouts` therefore declares each such buffer
 whose layout differs from the target's own constant-buffer rules as
 
     cbuffer name_block @attrs { T name; }
@@ -30,6 +31,9 @@ from .hub_types import iter_functions
 
 __all__ = ["TARGET_LAYOUTS", "hoist_constant_buffer_layouts"]
 
+# WGSL has no ConstantBuffer<T>, so each one becomes a block, which holds its layout.
+_NO_CONSTANT_BUFFER = "none"
+
 # Each target's own constant-buffer layout: a buffer declared with it needs no block.
 TARGET_LAYOUTS = {
     "opengl": "std140",
@@ -44,6 +48,8 @@ TARGET_LAYOUTS = {
     "d3d11": "hlsl_cbuffer",
     "d3d12": "hlsl_cbuffer",
     "metal": "metal",
+    "slang": "std140",
+    "wgsl": _NO_CONSTANT_BUFFER,
 }
 
 
@@ -93,7 +99,7 @@ def _hoisted(variables, native):
         if element is None:
             continue
         layout = declared_buffer_layout(getattr(variable, "attributes", None))
-        if layout is None or layout == native:
+        if native != _NO_CONSTANT_BUFFER and layout in (None, native):
             continue
         found.append((variable, element))
     return found

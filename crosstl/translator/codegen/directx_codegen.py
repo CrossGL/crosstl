@@ -225,6 +225,7 @@ from .hlsl_byte_address_atomics import (
 from .hlsl_byteaddress_typed_access import hlsl_byteaddress_component_refusal
 from .hlsl_call_argument_order import hlsl_ordered_call_expression
 from .hlsl_call_cycles import validate_hlsl_call_cycles
+from .hlsl_entry_registers import HlslEntryResources
 from .hlsl_exact_float_builtins import (
     emit_hlsl_exact_float_helpers,
     hlsl_exact_float_expression,
@@ -276,6 +277,7 @@ from .hlsl_wave_extended import (
     hlsl_wave_bitwise_transport_call,
     hlsl_wave_extension_call,
 )
+from .hlsl_wide_byte_atomics import DirectXWideByteAtomicMixin
 from .hlsl_work_graph_nodes import HlslWorkGraphNodeMixin, is_hlsl_work_graph_attribute
 from .image_access_contracts import (
     collect_function_image_access_requirements,
@@ -415,6 +417,7 @@ class HLSLCodeGen(
     DirectXGlslBlockMixin,
     DirectXStageFeatureMixin,
     HlslGlslBlockRegisters,
+    DirectXWideByteAtomicMixin,
     HLSLNarrowIntegerMixin,
     HLSLPreciseFunctionMixin,
     HLSLResourceAccessVariantsMixin,
@@ -649,6 +652,7 @@ class HLSLCodeGen(
         self.current_hlsl_available_functions = {}
         self.hlsl_function_body_scans = HlslFunctionBodyScans(self)
         self.hlsl_program_functions = None
+        self.hlsl_entry_resources = None
         self.current_hlsl_hull_output_control_points = None
         self.current_hlsl_hull_output_element_type = None
         self.current_hlsl_hull_domain = None
@@ -1484,6 +1488,7 @@ class HLSLCodeGen(
         self.global_variable_types.update(self.collect_cbuffer_member_types(cbuffers))
         functions = self.collect_functions(ast)
         self.hlsl_program_functions = HlslProgramFunctions(ast, functions)
+        self.hlsl_entry_resources = HlslEntryResources(self, ast, functions)
         self.hlsl_compute_num_workgroups_uniform = (
             self.hlsl_compute_num_workgroups_uniform_names(
                 ast, target_stage, cbuffers, global_vars, functions
@@ -5177,6 +5182,7 @@ class HLSLCodeGen(
             for statement in parameter_prologue_statements:
                 code += f"{'    ' * (indent + 1)}{statement}\n"
             code += self.generate_hlsl_glsl_block_loads(
+                func,
                 function_name,
                 shader_type is not None or entry_name is not None,
                 indent + 1,
@@ -6407,7 +6413,7 @@ class HLSLCodeGen(
             firstbit_result_type = self.hlsl_firstbit_result_type(func_name, args)
             if firstbit_result_type is not None:
                 return firstbit_result_type
-            if func_name in {"normalize", "reflect"} and args:
+            if func_name in self.HLSL_FIRST_ARGUMENT_TYPED_FUNCTIONS and args:
                 return self.expression_result_type(args[0])
             if self.is_hlsl_bfloat16_type(func_name):
                 return self.hlsl_bfloat16_scalar_type_name(func_name)
@@ -7225,7 +7231,11 @@ class HLSLCodeGen(
             return None
 
         method_name = str(getattr(func_expr, "member", ""))
-        operation_info = self.hlsl_byteaddress_interlocked_operations().get(method_name)
+        wide_operation = self.hlsl_wide_byte_atomic_operations().get(method_name)
+        operation_info = (
+            wide_operation
+            or self.hlsl_byteaddress_interlocked_operations().get(method_name)
+        )
         if operation_info is None:
             return None
 
@@ -7267,6 +7277,12 @@ class HLSLCodeGen(
                 f"requires {self.hlsl_byteaddress_interlocked_arity_label(arities)} "
                 f"argument(s), got {len(args)}"
             )
+
+        if wide_operation is not None:
+            self.validate_hlsl_wide_byte_atomic(method_name, args)
+            receiver = self.generate_expression(object_expr)
+            rendered_args = ", ".join(self.generate_expression(arg) for arg in args)
+            return f"{receiver}.{method_name}({rendered_args})"
 
         self.validate_hlsl_byteaddress_interlocked_uint_input(
             method_name, args, 0, "address"

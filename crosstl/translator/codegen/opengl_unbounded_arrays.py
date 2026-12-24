@@ -1,0 +1,230 @@
+"""Lengths of unsized resource arrays in GLSL output whose index has no bound.
+
+A Vulkan or Direct3D program indexes ``uniform sampler2D tex[];`` with any value: the host decides how many
+descriptors it binds. OpenGL GLSL requires a length to index such an array with a run-time value.
+:mod:`.resource_array_bounds` proves one for many indices (``tex[i & 3]``). For an index it cannot bound, the array now
+takes every texture unit that its stage has left, which is as many textures as an OpenGL host can bind to it:
+
+.. code-block:: glsl
+
+    layout(binding = 0) uniform sampler2D base;
+    #ifdef VULKAN
+    layout(binding = 1) uniform sampler2D tex[];
+    #else
+    layout(binding = 1) uniform sampler2D tex[gl_MaxTextureImageUnits - 1];
+    #endif
+
+The array holds the units from its binding on, so no other texture may have a higher binding, and a program has one
+such array of textures and one of images. OpenGL limits a stage's own units and the units of all stages together
+(GLSL 4.60 section 7.3), and the length keeps to both.
+
+A program that uses ray queries or ray tracing is a Vulkan program, since OpenGL has neither. Its unsized arrays,
+structured buffers included, stay unsized. A buffer array of any other program is refused as before: GLSL has no
+constant for the number of storage buffers.
+"""
+
+from __future__ import annotations
+
+import re
+
+from ..ast import ArrayAccessNode, IdentifierNode
+from ..stage_utils import normalize_stage_name
+from .glsl_vulkan_resources import NONUNIFORM_EXTENSION
+from .resource_array_bounds import (
+    DynamicIndexSizes,
+    ResourceArrayIndexUnboundedError,
+)
+from .resource_arrays import collect_resource_array_size_hints
+
+__all__ = ["OpenGLResourceArraySizeMixin", "UnboundedResourceArrays"]
+
+_VULKAN_ONLY = re.compile(
+    r"^\s*#\s*extension\s+GL_EXT_ray_(?:query|tracing)\s*:\s*(?:require|enable)\b", re.M
+)
+# A declaration whose Vulkan and OpenGL branches have become the same.
+_SAME_BRANCHES = re.compile(r"^#ifdef VULKAN\n((?!#)[^\n]*\n)#else\n\1#endif\n", re.M)
+_STAGES = {
+    "vertex": "Vertex",
+    "tessellation_control": "TessControl",
+    "tessellation_evaluation": "TessEvaluation",
+    "geometry": "Geometry",
+    "fragment": "Fragment",
+    "compute": "Compute",
+}
+
+
+def _stage_limit(stage, namespace):
+    name = _STAGES.get(stage)
+    if name is None:
+        return None
+    if namespace == "image":
+        return f"gl_Max{name}ImageUniforms"
+    # The fragment stage's constant predates the other stages and has no stage in its name.
+    return f"gl_Max{'' if name == 'Fragment' else name}TextureImageUnits"
+
+
+def _smallest(values):
+    result = values[0]
+    for value in values[1:]:
+        result = f"min({result}, {value})"
+    return result
+
+
+class UnboundedResourceArrays:
+    """The unsized arrays of one rendering that an index without a bound reaches.
+
+    ``where`` maps each array to the function that has the index.
+    """
+
+    def __init__(self, where=None, buffers=()):
+        self.where = dict(where or {})
+        self.names = sorted(self.where)
+        self.buffers = frozenset(buffers)
+
+    @staticmethod
+    def candidates(codegen, ast, names):
+        """The arrays in ``names`` that the program only indexes, so that no parameter needs their length."""
+        indexed = set()
+        nodes = list(codegen.walk_ast(ast))
+        for node in nodes:
+            if isinstance(node, ArrayAccessNode) and isinstance(
+                node.array_expr, IdentifierNode
+            ):
+                indexed.add(id(node.array_expr))
+        whole = {
+            node.name
+            for node in nodes
+            if isinstance(node, IdentifierNode) and id(node) not in indexed
+        }
+        return {name for name in names if name not in whole}
+
+    @staticmethod
+    def placeholder(name):
+        """The length the declaration is rendered with until every binding is known."""
+        return f"CROSSGL_UNITS_{name}"
+
+    def sizes(self):
+        return {name: self.placeholder(name) for name in self.names}
+
+    def finish(self, codegen, ast, target_stage, code):
+        """The rendered ``code`` with the length of each array."""
+        if not self.names:
+            return code
+        vulkan_only = _VULKAN_ONLY.search(code)
+        for name in self.names:
+            size = "" if vulkan_only else self._units(codegen, ast, target_stage, name)
+            code = re.sub(rf"\b{re.escape(self.placeholder(name))}\b", size, code)
+        if not vulkan_only:
+            return code
+        code = _SAME_BRANCHES.sub(r"\1", code)
+        if re.search(rf"^\s*#\s*extension\s+{NONUNIFORM_EXTENSION}\b", code, re.M):
+            return code
+        extension = f"#extension {NONUNIFORM_EXTENSION} : require"
+        return _VULKAN_ONLY.sub(rf"\g<0>\n{extension}", code, count=1)
+
+    def _units(self, codegen, ast, target_stage, name):
+        records = codegen.glsl_resource_binding_records
+        record = next((item for item in records if item["name"] == name), None)
+        if (
+            name in self.buffers
+            or record is None
+            or not codegen.current_glsl_resource_binding_layouts_supported
+            or codegen.glsl_version_is_es(codegen.current_glsl_version_line)
+        ):
+            raise self._refusal(name)
+        others = [
+            item
+            for item in records
+            if item is not record and item["namespace"] == record["namespace"]
+        ]
+        binding = record["binding"]
+        above = next((item for item in others if item["binding"] >= binding), None)
+        if above is not None:
+            # A binding cannot help against a second such array, or a uniform that GLSL output adds for a sampler.
+            added = {
+                pair.get("uniform") for pair in codegen.combined_sampler_pairs or []
+            }
+            if above["name"] in added or above["name"] in self.names:
+                raise self._refusal(name)
+            raise self._refusal(
+                name,
+                f", or give it a higher binding than {above['name']}, so that it can take the units that are left",
+            )
+        namespace = "image" if record["kind"] == "image" else "texture"
+        stages = (
+            [target_stage] if target_stage else list(getattr(ast, "stages", None) or {})
+        )
+        limits = [
+            _stage_limit(normalize_stage_name(stage), namespace) for stage in stages
+        ]
+        if not limits or None in limits:
+            raise self._refusal(name)
+        limit = _smallest(sorted(set(limits)))
+        taken = sum(item["count"] for item in others)
+        size = f"{limit} - {taken}" if taken else limit
+        if binding == taken and namespace == "texture":
+            return size
+        total = (
+            "gl_MaxImageUnits"
+            if namespace == "image"
+            else "gl_MaxCombinedTextureImageUnits"
+        )
+        return (
+            f"min({size}, {total} - {binding})" if binding else f"min({size}, {total})"
+        )
+
+    def _refusal(self, name, advice=""):
+        return ResourceArrayIndexUnboundedError(
+            f"the unsized resource array {name} is indexed in {self.where[name]} with a value whose "
+            f"range gives the array no size; declare the array with a size{advice}",
+            target="opengl",
+        )
+
+
+class OpenGLResourceArraySizeMixin:
+    """Lengths of the unsized resource arrays of ``GLSLCodeGen``."""
+
+    def collect_resource_array_size_hints(self, ast):
+        texture_globals = self.collect_unsized_sampled_texture_globals(ast)
+        texture_parameters = self.collect_unsized_sampled_texture_parameters(ast)
+        buffer_globals = self.collect_unsized_structured_buffer_globals(ast)
+        functions = self.collect_functions(ast)
+        dynamic_sizes = DynamicIndexSizes(
+            global_arrays=set(texture_globals) | set(buffer_globals),
+            shared_globals=texture_globals,
+            function_arrays=texture_parameters,
+            functions=functions,
+            constants=self.visible_literal_int_constants,
+            target="opengl",
+            unbounded=UnboundedResourceArrays.candidates(
+                self, ast, set(texture_globals) | set(buffer_globals)
+            ),
+        )
+        global_hints, function_hints = collect_resource_array_size_hints(
+            global_arrays=texture_globals,
+            function_arrays=texture_parameters,
+            fixed_global_array_sizes=self.collect_fixed_resource_global_sizes(ast),
+            fixed_function_array_sizes=self.collect_fixed_resource_parameter_sizes(ast),
+            functions=functions,
+            walk_nodes=self.walk_ast,
+            expression_name=self.expression_name,
+            literal_int_value=self.literal_int_value,
+            visible_literal_int_constants=self.visible_literal_int_constants,
+            function_call_name=self.function_call_name,
+            initial_size=0,
+            format_size=lambda size: str(size) if size > 1 else "",
+            initial_literal_int_constants=self.initial_literal_int_constants,
+            required_sizes=dynamic_sizes,
+        )
+        global_hints.update(
+            self.collect_structured_buffer_global_array_size_hints(ast, function_hints)
+        )
+        buffer_sizes = dynamic_sizes.result()
+        for name in sorted(set(buffer_globals) & set(buffer_sizes)):
+            hint = str(global_hints.get(name) or "")
+            if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
+                global_hints[name] = str(buffer_sizes[name])
+        unbounded = UnboundedResourceArrays(dynamic_sizes.unbounded, buffer_globals)
+        self.unbounded_resource_arrays = unbounded
+        global_hints.update(unbounded.sizes())
+        return global_hints, function_hints

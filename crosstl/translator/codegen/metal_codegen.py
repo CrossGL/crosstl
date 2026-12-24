@@ -3159,6 +3159,10 @@ class MetalCodeGen(
             "elementwise_subtract": 2,
             "negate": 1,
         }
+        if operation == "multiply" and node.result_type is not None:
+            # A product of several component types names its destination
+            # (crosstl.translator.semantics.subgroup_matrices).
+            exact_arities["multiply"] += node.has_mixed_component_types()
         expected_arity = exact_arities.get(operation)
         if expected_arity is not None and len(arguments) != expected_arity:
             raise UnsupportedMetalFeatureError(
@@ -3208,6 +3212,8 @@ class MetalCodeGen(
         if operation == "element":
             return f"{rendered[0]}.thread_elements()[{rendered[1]}]"
         if operation == "multiply":
+            if len(rendered) == 3:
+                return f"simdgroup_multiply({', '.join(rendered)})"
             return f"({rendered[0]} * {rendered[1]})"
         if operation == "elementwise_add":
             return f"({rendered[0]} + {rendered[1]})"
@@ -3267,7 +3273,8 @@ class MetalCodeGen(
 
         target = args[0]
         target_type = self.expression_result_type(target)
-        mapped_target_type = self.map_type(target_type)
+        # A ``device uint& count`` parameter names the integer it refers to.
+        mapped_target_type = (self.map_type(target_type) or "").rstrip("& ")
         wide = is_metal_wide_atomic(operation, mapped_target_type)
         if not wide and not self.buffer_atomic_supports_scalar_type(
             operation, mapped_target_type

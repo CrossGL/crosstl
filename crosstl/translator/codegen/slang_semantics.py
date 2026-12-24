@@ -718,6 +718,9 @@ class SlangSemanticsMixin:
             and base_type in {"uint", "uint2"}
         ):
             return
+        if not array_suffix and {base_type, expected_type} == {"int", "uint"}:
+            # slangc reads either signedness of a scalar system value (MSL's [[base_vertex]] is ``uint``).
+            return
 
         raise SlangRefusal(
             f"Unsupported {semantic} stage parameter semantic for Slang codegen; "
