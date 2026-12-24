@@ -67,7 +67,10 @@ def test_slang_output_writes_the_wave_size(tmp_path, name, source):
     generated = crosstl.translate(str(path), backend="slang")
 
     assert generated.count("[WaveSize(32)]") == 1
-    assert '[WaveSize(32)]\n[shader("compute")]\nvoid main(' in generated
+    # clang-format, when installed, joins the attributes and the signature on one line.
+    assert re.search(
+        r'\[WaveSize\(32\)\]\s*\[shader\("compute"\)\]\s*void main\(', generated
+    )
     slangc = shutil.which("slangc")
     if slangc:
         output = tmp_path / "output.slang"
