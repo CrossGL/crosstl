@@ -208,12 +208,28 @@ class _Interfaces:
             target=self.target,
         )
 
+    def refuse_repeated_semantics(self, leaves):
+        """Two members of one interface with the same semantic would overwrite each other."""
+        first = {}
+        for place, _member, attributes in leaves:
+            for attribute in filter(_is_semantic, attributes):
+                values = [getattr(a, "value", a) for a in attribute.arguments or []]
+                key = (str(attribute.name).lower(), str(values))
+                if key in first:
+                    raise NestedStageInterfaceError(
+                        f"the stage interface members {'.'.join(first[key])} and {'.'.join(place)} have the same "
+                        f"semantic {attribute.name}; give each its own",
+                        target=self.target,
+                    )
+                first[key] = place
+
     def flat_struct(self, struct, structs):
         if struct.name in self.flat:
             return self.flat[struct.name]
         name = _unique(f"{struct.name}Interface", self.used)
         taken, members, places = set(), [], []
         leaves = self.leaves(struct, structs)
+        self.refuse_repeated_semantics(leaves)
         last = [place[-1] for place, _member, _attributes in leaves]
         for place, member, attributes in leaves:
             short = last.count(place[-1]) == 1
