@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..aliased_references import point_aliased_references
 from ..blend_sources import place_blend_sources
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
@@ -43,21 +44,26 @@ from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..nested_stage_interfaces import flatten_nested_stage_interfaces
 from ..object_pointers import resolve_object_pointers
+from ..partitioned_waves import lower_partitioned_wave_operations
 from ..ray_queries import adapt_ray_queries
 from ..returned_output_structures import return_output_structures
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
+from ..static_members import drop_static_members
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_scalar_splats import expand_struct_scalar_splats
+from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
 from ..vertex_input_positions import attribute_vertex_input_positions
+from ..wave_operation_helpers import lower_missing_wave_operations
 
 __all__ = ["run"]
 
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    drop_static_members(program, report.target)
     flatten_nested_stage_interfaces(program, report.target)
     widen_fragment_positions(program, report.target)
     lower_shading_rate_flags(program, report.target)
@@ -69,6 +75,11 @@ def run(program, report, entry_point=None) -> None:
     return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
+    lower_missing_wave_operations(program, report.target)
+    if report.target == "wgsl":
+        # Their helpers read the lane number, which the next pass hands to a WGSL function as an argument.
+        lower_partitioned_wave_operations(program, report.target)
+        lower_wave_rotations(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
     name_fragment_colour_outputs(program, report.target)
     attribute_vertex_input_positions(program, report.target)
@@ -81,6 +92,7 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    point_aliased_references(program, report.target)
     lower_memory_pointers(program, report.target, report.source)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)

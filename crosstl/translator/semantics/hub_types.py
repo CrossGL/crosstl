@@ -233,6 +233,7 @@ _VECTOR_RELATIONS = frozenset(
     | {"equal", "notEqual", "not"}
 )
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+_PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -625,6 +626,8 @@ class TypeScope:
             return BOOL.with_lanes(lanes) if first is not None else None
         if name in _BIT_COUNTS and name not in self.functions:
             return INT32.with_lanes(lanes) if first is not None else None
+        if name in _PACKED_DOTS and name not in self.functions:
+            return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
         if name == "select" and len(arguments) == 3 and name not in self.functions:

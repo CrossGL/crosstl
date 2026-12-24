@@ -30,6 +30,7 @@ from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
 from ..portable_builtins import render_portable_builtin_call
 from ..quad_lane_moves import render_quad_lane_move
+from ..simd_group_template_overloads import unqualified_simd_group_function
 from ..simdgroup_lane_queries import generate_simdgroup_lane_query
 from ..sparse_color import METAL_SPARSE_TEXTURE_METHODS, import_sparse_color_member
 from ..static_member_calls import (
@@ -387,6 +388,9 @@ class MetalExpressionMixin:
         """Render a call that no special form claimed: its storage-wrapper and widened arguments, its transported
         overload name, and the ``fast::`` or ``precise::`` namespace of a math builtin.
         """
+        materialized_name = unqualified_simd_group_function(
+            materialized_name, self.user_function_names
+        )
         wrapper_arguments = self.generate_storage_wrapper_call_arguments(
             materialized_name, expr, is_main
         )

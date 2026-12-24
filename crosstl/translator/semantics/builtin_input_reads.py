@@ -152,6 +152,12 @@ _INPUT_TYPES = {
 # ``@workgroup_size`` (``codegen.wgsl_workgroup_size_inputs``), and passes that on. A helper's wave operations that read
 # the lane number or count read them by name first (:mod:`.wave_lane_inputs`).
 _WGSL_COMPUTE_INPUTS = dict(_METAL_COMPUTE_INPUTS)
+# A WGSL fragment shader has these two as well, and no other subgroup value.
+_WGSL_FRAGMENT_INPUTS = {
+    **_FRAGMENT_INPUTS,
+    "gl_SubgroupSize": "uint",
+    "gl_SubgroupInvocationID": "uint",
+}
 
 
 def _stage_inputs(target, kind):
@@ -162,6 +168,8 @@ def _stage_inputs(target, kind):
             return {**_COMPUTE_INPUTS, **_WGSL_COMPUTE_INPUTS}
         if target in _HLSL_TARGETS:
             return {**_COMPUTE_INPUTS, _WORKGROUP_SIZE: _INPUT_TYPES[_WORKGROUP_SIZE]}
+    if target == "wgsl" and kind in {"fragment", "pixel"}:
+        return _WGSL_FRAGMENT_INPUTS
     return _STAGE_INPUTS.get(kind)
 
 
@@ -502,7 +510,7 @@ def pass_builtin_inputs(program, target, entry_point=None) -> int:
         inputs = _stage_inputs(target, kind)
         if inputs is None or not isinstance(getattr(entry, "body", None), A.BlockNode):
             continue
-        if target == "wgsl" and kind == "compute":
+        if target == "wgsl" and kind in {"compute", "fragment", "pixel"}:
             for helper in helpers:
                 if name_wave_lane_inputs(helper):
                     index.clear()

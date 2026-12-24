@@ -20,7 +20,7 @@ from ..narrow_float_constants import (
 )
 from ..partial_struct_specializations import UndecidedPartialSpecialization
 from ..scalar_type_identity import canonical_scalar_type_spelling
-from ..type_layout import metal_type_layout
+from ..type_layout import metal_operand_layout, metal_type_layout
 from .support import (
     MetalSizeofResolutionError,
     MetalStaticConstantResolutionError,
@@ -373,13 +373,14 @@ class MetalIdentifierMixin:
                 self.current_elided_parameter_uses.add(name)
 
     def render_metal_sizeof_expression(self, expr):
-        if str(getattr(expr, "name", "")) != "sizeof":
+        operator = str(getattr(expr, "name", ""))
+        if operator not in {"sizeof", "alignof"}:
             return None
         arguments = getattr(expr, "args", None) or []
         if len(arguments) != 1:
             raise MetalSizeofResolutionError(
                 "expression",
-                "sizeof requires exactly one operand",
+                f"{operator} requires exactly one operand",
                 getattr(expr, "source_location", None),
             )
 
@@ -393,7 +394,15 @@ class MetalIdentifierMixin:
         if operand_type in self.local_struct_type_aliases:
             local_alias = self.local_struct_type_aliases[operand_type]
         resolved_type = self.resolve_type_alias(local_alias)
-        size = self.metal_sizeof_bytes(resolved_type)
+        layout = self.metal_concrete_type_layout(resolved_type)
+        if layout is None:
+            layout = metal_operand_layout(str(resolved_type))
+        if layout is not None:
+            self.record_elided_parameter_uses(operand)
+            return str(layout[0 if operator == "sizeof" else 1])
+        size = (
+            self.metal_sizeof_bytes(resolved_type) if operator == "sizeof" else None
+        )
         if size is not None:
             self.record_elided_parameter_uses(operand)
             return str(size)

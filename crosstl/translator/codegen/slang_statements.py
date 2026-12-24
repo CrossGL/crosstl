@@ -23,6 +23,7 @@ from .for_initializers import join_for_initializer
 from .hlsl_matrix_column_writes import slang_column_increment
 from .matrix_compound_assignment import matrix_product_assignment
 from .slang_buffer_out_arguments import slang_buffer_out_argument_statement
+from .slang_constant_references import slang_constant_reference_operand
 from .slang_workgroup_locals import slang_workgroup_local_prefix
 
 
@@ -271,7 +272,9 @@ class SlangStatementsMixin:
         )
 
     def generate_assignment(self, node):
-        node = self.slang_promoted_compound_assignment(node)
+        node = self.slang_promoted_compound_assignment(
+            slang_constant_reference_operand(self, node)
+        )
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment(matrix_product)
@@ -300,7 +303,9 @@ class SlangStatementsMixin:
         return f"{left} {node.operator} {right}"
 
     def generate_assignment_statement(self, node):
-        node = self.slang_promoted_compound_assignment(node)
+        node = self.slang_promoted_compound_assignment(
+            slang_constant_reference_operand(self, node)
+        )
         matrix_product = self.slang_matrix_product_assignment(node)
         if matrix_product is not None:
             return self.generate_assignment_statement(matrix_product)
