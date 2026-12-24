@@ -395,7 +395,12 @@ def as_spirv(language: str, source: str, *, dx_layout: bool = False) -> str:
     else:
         entry = validators.hlsl_entry(source, "compute")
     assembly, _ = lowering.lower(
-        language, source, entry, keep_bindings=True, dx_layout=dx_layout
+        language,
+        source,
+        entry,
+        keep_bindings=True,
+        dx_layout=dx_layout,
+        shift_samplers=True,
     )
     if language == "hlsl":
         return lowering.without_unused_counters(assembly)
