@@ -55,6 +55,8 @@ _NATIVE = {
     "mojo": frozenset({"asdouble"}),
 }
 _NATIVE["glsl"] = _NATIVE["opengl"]
+# GLSL ES 3.00 has packHalf2x16, and packUnorm4x8 only from 3.10.
+_NATIVE["webgl"] = _HALVES
 # Targets whose generators have no packHalf2x16 and unpackHalf2x16.
 _CONVERTS_HALF_BITS = frozenset({"cuda", "hip", "opencl", "mojo"})
 
