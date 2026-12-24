@@ -24,6 +24,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.buffer_references import is_buffer_reference
 from ..structure_conversions import StructureConversionKind
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -100,6 +101,8 @@ class OpenGLNumericConversionMixin:
             return None
 
         argument = arguments[0]
+        if is_buffer_reference(struct_node):
+            return f"{constructor}({self.generate_expression(argument)})"
         source_type = self.glsl_source_expression_type(argument)
         if source_type is not None and self.map_type(source_type) == constructor:
             return self.generate_expression(argument)
