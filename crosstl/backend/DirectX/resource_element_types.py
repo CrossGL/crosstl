@@ -27,7 +27,7 @@ def _children(node):
     return [
         value
         for name, value in vars(node).items()
-        if name not in ("parent", "source_location")
+        if name not in ("parent", "source_location", "type_aliases")
     ]
 
 

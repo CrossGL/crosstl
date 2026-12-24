@@ -157,9 +157,9 @@ def test_buffers_of_an_array_can_be_passed(tmp_path, body, backend):
 def test_glsl_names_the_array_in_a_function_that_takes_it(tmp_path):
     glsl = translate(tmp_path, "opengl", PASSED % "outer(wide);")
     assert "void outer_wide()" in glsl
-    assert "void nested_wide(float wide_value, uint i)" in glsl
+    assert "void nested_wide(float wide_1, uint i)" in glsl
     assert "nested_wide(3.0, 1u);" in glsl
-    assert "wide[1].data[i] = vec4(wide_value);" in glsl
+    assert "wide[1].data[i] = vec4(wide_1);" in glsl
     assert "consume_all" not in glsl
 
 

@@ -45,16 +45,18 @@ def translate(tmp_path, backend):
 
 def test_hlsl_reads_arrays_of_buffers_at_std430_offsets(tmp_path):
     code = translate(tmp_path, "directx")
-    assert "StructuredBuffer<uint> points[2]" in code
-    assert "asfloat(points[1][((uint(1) * 4u) + 1u)])" in code
+    assert "struct vec3_stride16 {\n    float3 value;\n    uint padding0;\n};" in code
+    assert "\nStructuredBuffer<vec3_stride16> points[2]" in code
+    assert "points[1][1].value.y" in code
     # Item is 32 bytes with b at byte 16.
-    assert "asfloat(items[1][((uint(i) * 8u) + 5u)])" in code
+    assert (
+        "    float a;\n    uint padding0[3];\n    float3 b;\n    uint padding1;" in code
+    )
+    assert "\nStructuredBuffer<Item_layout> items[2]" in code
     assert "third(points[i], 1u)" in code
-    assert "float3 pick(StructuredBuffer<uint> v[2], uint i)" in code
-    assert "uint __cgl_selector = uint(k);" in code
-    assert "w[__cgl_selector][(__cgl_base + 2u)]" in code
-    assert "w[2][(__cgl_base + 2u)]" in code
-    assert "w[0][((uint(i) * 4u) + 1u)]" in code
+    assert "float3 pick(StructuredBuffer<vec3_stride16> v[2], uint i)" in code
+    assert "w[k][i].value = float3(1.0, 2.0, 3.0);" in code
+    assert "w[0][i].value.y = 7.0;" in code
     if shutil.which("dxc") is None:
         pytest.skip("dxc is not installed")
     output = tmp_path / "arrays.hlsl"
