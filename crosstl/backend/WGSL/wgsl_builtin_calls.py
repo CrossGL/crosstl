@@ -364,9 +364,18 @@ def _emit_constructor(converter, node, type_):
         args = ", ".join(converter.emit_value(arg, type_.elem) for arg in node.args)
         return f"{converter.type_expression(type_, line)}({args})"
     if isinstance(type_, StructType):
+        padding = converter.ctx.padding.get(type_.name, ())
         fields = converter.ctx.struct_fields(type_.name)
+        if len(node.args) != len(fields) - len(padding):
+            raise WgslImportError(f"{type_} needs a value for every member", line)
+        given = iter(node.args)
         args = ", ".join(
-            converter.emit_value(arg, field[1]) for arg, field in zip(node.args, fields)
+            (
+                zero_value(converter, field_type, line)
+                if name in padding
+                else converter.emit_value(next(given), field_type)
+            )
+            for name, field_type, _attributes, _line in fields
         )
         return f"{converter.type_text(type_, line)}({args})"
     args = []
@@ -500,7 +509,8 @@ def _emit_builtin(converter, node, arg_types, want):
         return _emit_bit_field(converter, node, arg_types, scalar)
     if name == "quantizeToF16":
         (arg,) = _emit_args(converter, node, arg_types, F32)
-        return f"f16tof32(f32tof16({arg}))"
+        rounding = converter.require_f16_rounding(concretize(arg_types[0]))
+        return f"{rounding}({arg})"
     if name == "pack4xU8Clamp":
         (arg,) = _emit_args(converter, node, arg_types, U32)
         return f"pack_u8(min({arg}, uvec4(255u)))"
@@ -569,7 +579,11 @@ def _emit_memory_builtin(converter, node, arg_types, result):
     if name in _BARRIERS:
         return f"{_BARRIERS[name]}()"
     if name == "arrayLength":
-        return f"buffer_dimensions({converter.emit(node.args[0])})"
+        array = converter.emit(node.args[0])
+        # The last member of a storage structure is counted from its block; a buffer of elements knows its count.
+        return (
+            f"uint({array}.length())" if "." in array else f"buffer_dimensions({array})"
+        )
     if name in _ATOMICS or name in ("atomicLoad", "atomicStore"):
         target = converter.emit(node.args[0])
         values = [

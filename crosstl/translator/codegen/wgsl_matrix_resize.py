@@ -11,11 +11,14 @@ The constructor becomes a call of a helper per pair of shapes and element types,
     fn crosstl_resize_mat3x3_f32_to_mat2x2_f32(m: mat3x3<f32>) -> mat2x2<f32> {
         return mat2x2<f32>(m[0].xy, m[1].xy);
     }
+
+``mat2(s)`` of one scalar puts ``s`` on the diagonal. The generator repeats a scalar that is free of side effects, and
+calls ``crosstl_diagonal_mat2x2_f32(s)`` for any other.
 """
 
 from __future__ import annotations
 
-__all__ = ["wgsl_matrix_resize", "wgsl_matrix_resize_helpers"]
+__all__ = ["wgsl_matrix_diagonal", "wgsl_matrix_resize", "wgsl_matrix_resize_helpers"]
 
 _COMPONENTS = "xyzw"
 
@@ -38,6 +41,16 @@ def wgsl_matrix_resize(codegen, target_type, argument):
     return f"{helper}({value})"
 
 
+def wgsl_matrix_diagonal(codegen, shape, value):
+    """The helper call that puts the scalar ``value`` on the diagonal of a matrix of ``shape``."""
+    element, columns, rows = shape
+    helper = codegen.safe_wgsl_identifier(
+        f"crosstl_diagonal_mat{columns}x{rows}_{element}"
+    )
+    codegen._matrix_resize_helpers.setdefault(helper, (None, shape))
+    return f"{helper}({value})"
+
+
 def wgsl_matrix_resize_helpers(codegen):
     """The helper functions the generated calls use, in the order of their first call."""
     helpers = codegen._matrix_resize_helpers
@@ -45,10 +58,17 @@ def wgsl_matrix_resize_helpers(codegen):
 
 
 def _helper(name, source, target):
-    source_element, source_columns, source_rows = source
     element, columns, rows = target
-    source_matrix = f"mat{source_columns}x{source_rows}<{source_element}>"
     matrix = f"mat{columns}x{rows}<{element}>"
+    if source is None:
+        elements = ", ".join(
+            "s" if row == column else "0.0"
+            for column in range(columns)
+            for row in range(rows)
+        )
+        return f"fn {name}(s: {element}) -> {matrix} {{\n    return {matrix}({elements});\n}}"
+    source_element, source_columns, source_rows = source
+    source_matrix = f"mat{source_columns}x{source_rows}<{source_element}>"
     column_values = [_column(column, source, target) for column in range(columns)]
     return (
         f"fn {name}(m: {source_matrix}) -> {matrix} {{\n"

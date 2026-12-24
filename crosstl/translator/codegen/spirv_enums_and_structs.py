@@ -1006,18 +1006,16 @@ class SpirvEnumStructMixin:
         elif hasattr(type_node, "element_type") and hasattr(type_node, "size"):
             element_type = self.convert_type_node_to_string(type_node.element_type)
             size = type_node.size
-            if element_type in {"float", "f32"}:
-                return f"vec{size}"
-            elif element_type in {"int", "i32"}:
-                return f"ivec{size}"
-            elif element_type in {"uint", "u32"}:
-                return f"uvec{size}"
-            elif element_type in {"double", "f64"}:
-                return f"dvec{size}"
-            elif element_type == "bool":
-                return f"bvec{size}"
-            else:
-                return f"{element_type}{size}"
+            # The emitter gives an 8- or 16-bit element the 32-bit type of its kind, in a vector as alone.
+            element = self.normalize_primitive_name(element_type)
+            prefix = {
+                "float": "vec",
+                "int": "ivec",
+                "uint": "uvec",
+                "double": "dvec",
+                "bool": "bvec",
+            }.get(element)
+            return f"{prefix}{size}" if prefix else f"{element_type}{size}"
         else:
             return str(type_node)
 

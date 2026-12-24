@@ -1156,6 +1156,9 @@ class HLSLToCrossGLConverter(
                 return self.matrix_conversion_expression(
                     matrix_shape, expr.expression, is_main
                 )
+            aggregate = self.aggregate_cast_expression(expr, is_main)
+            if aggregate is not None:
+                return aggregate
             if (
                 expr.expression == 0
                 and not isinstance(expr.expression, bool)
