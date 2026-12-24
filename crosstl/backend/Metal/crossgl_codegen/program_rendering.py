@@ -44,7 +44,6 @@ class MetalProgramRenderingMixin:
         """Clear the helper, alias-template and wide-vector state a previous program left behind."""
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
-        self.small_vector_resource_index_operations = {}
         self.metal_enum_arithmetic_types = {}
         self.metal_enum_member_types = {}
         self.wide_vector_types = {}

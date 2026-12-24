@@ -1,1 +1,0 @@
-SPIR-V and WGSL output write `unpackHalf2x16(packHalf2x16(v))`, which is also what WGSL's `quantizeToF16` becomes on input, as one conversion (`OpQuantizeToF16`, `quantizeToF16`). Mesa's drivers removed the pair of calls, and with it the rounding.

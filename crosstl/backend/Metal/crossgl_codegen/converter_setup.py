@@ -365,7 +365,6 @@ class MetalConverterSetupMixin:
         self.metal_enum_member_types = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
-        self.small_vector_resource_index_operations = {}
         self.wide_vector_types = {}
         self.wide_vector_binary_helpers = set()
         self.wide_vector_compound_helpers = set()

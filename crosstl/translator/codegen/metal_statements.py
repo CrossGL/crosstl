@@ -23,6 +23,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..loop_controls import writes_loop_control
 from ..math_namespaces import (
     METAL_FAST_MATH_FUNCTIONS,
     METAL_MATH_NAMESPACE_ANNOTATION,
@@ -865,6 +866,7 @@ class MetalStatementMixin:
 
         return code + "\n"
 
+    @writes_loop_control("metal")
     def generate_for(self, node, indent):
         indent_str = "    " * indent
         previous_local_variable_types = dict(self.local_variable_types)
@@ -945,6 +947,7 @@ class MetalStatementMixin:
                 return f"{base_type}{match.group(2)}"
         return self.metal_array_element_type(type_name)
 
+    @writes_loop_control("metal")
     def generate_while(self, node, indent):
         indent_str = "    " * indent
         condition = self.generate_expression(getattr(node, "condition", ""))
@@ -956,6 +959,7 @@ class MetalStatementMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    @writes_loop_control("metal")
     def generate_do_while(self, node, indent):
         indent_str = "    " * indent
         condition = self.generate_expression(getattr(node, "condition", ""))

@@ -1,1 +1,0 @@
-A local reference such as Metal's `thread float& r = values[i];` or CUDA's and HIP's `float& r = data[i];` names the object it is bound to in the output of every target. SPIR-V, WGSL, HLSL, GLSL, Slang, CUDA and HIP output copied the object or declared a constant reference, so writes through it were lost. A reference that names no single object is refused.

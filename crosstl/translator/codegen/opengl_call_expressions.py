@@ -9,6 +9,7 @@ from .generic_function_utils import (
     generate_numeric_trait_method_call,
     reject_unresolved_generic_member_call,
 )
+from .glsl_double_literals import double_conversion_constant
 from .glsl_expression_type_cache import glsl_expression_type_scope
 from .glsl_generic_vectors import (
     glsl_generic_vector_constructor_name,
@@ -72,6 +73,9 @@ class OpenGLCallExpressionMixin(OpenGLBuiltinCallFormMixin, OpenGLCallResolution
             func_name = original_func_name
             callee = original_func_name
 
+        constant = double_conversion_constant(self, original_func_name, expr.args)
+        if constant is not None:
+            return constant
         handled = self.generate_glsl_lowered_builtin_call(
             expr, func_expr, original_func_name
         )
