@@ -68,6 +68,7 @@ from crosstl.backend.Metal.function_specialization import (
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
+from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
@@ -22339,7 +22340,9 @@ def _project_template_materialization_for_artifact(
         if cached is not None:
             return cached
         preprocessor._configure_integral_constant_contracts(preprocessed)
-        preprocessed = expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        preprocessed = lift_local_lambdas(
+            preprocessor, expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        )
         preprocessed = lower_matmul2d_operations(preprocessor, preprocessed)
         preprocessed = _canonicalize_metal_struct_template_aliases(
             preprocessor,
@@ -22607,6 +22610,7 @@ def _project_template_materialization_for_artifact(
         fail_closed_static_assertions=True,
         host_names={entry_point} if entry_point is not None else None,
     )
+    preprocessed = lift_local_lambdas(preprocessor, preprocessed)
 
     templates = preprocessor._find_template_functions(preprocessed)
     templates_by_name = {template.name: template for template in templates}

@@ -49,6 +49,7 @@ from .integral_constant_tags import (
     concretize_integral_constant_tags,
     library_tag_value_type,
 )
+from .local_lambdas import lift_local_lambdas
 from .member_address_types import addressed_member_pointer_type
 from .member_lowering_layers import lower_members_with_late_specializations
 from .method_struct_carriers import (
@@ -426,7 +427,9 @@ class MetalPreprocessor(
         self._configure_integral_constant_contracts(processed)
         # Generic-lambda callbacks of a Boolean dispatch helper become their two
         # instantiations, so `p.value` is a constant for the passes below.
-        processed = expand_bool_dispatch_callbacks(self, processed)
+        processed = lift_local_lambdas(
+            self, expand_bool_dispatch_callbacks(self, processed)
+        )
         processed = lower_matmul2d_operations(self, processed)
         # Assertions over constexpr aggregates and operators, such as MLX's
         # `(complex_t<half>{1, 2} * complex_t<half>{3, 4}).real == -5`, are decided while the struct templates and
@@ -441,6 +444,8 @@ class MetalPreprocessor(
             processed, include_struct_members=False
         )
         processed = self._materialize_explicit_template_struct_instantiations(processed)
+        # An instantiated body has concrete types for the lambdas in it.
+        processed = lift_local_lambdas(self, processed)
         processed = self._materialize_free_operator_overloads(processed)
         processed = self._elide_stateless_compile_time_globals(processed)
         # Member lowering can introduce fresh concrete struct-template spellings
@@ -529,8 +534,33 @@ class MetalPreprocessor(
         finally:
             self._discovering_entry_points = False
 
+    def _carried_template_names(
+        self, code: str, templates: Any, simd_group_overloads: bool
+    ) -> Set[str]:
+        """The unconstrained templates only an instantiation at the call's argument types can carry."""
+        # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
+        # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
+        # or a struct template with member functions at their own arguments (method_struct_carriers.py).
+        # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
+        # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
+        return (
+            dependent_result_template_names(self, code, templates)
+            | dependent_static_member_template_names(self, code, templates)
+            | specialized_member_type_template_names(self, code, templates)
+            | method_struct_template_names(self, code, templates)
+            | (
+                struct_instance_parameter_template_names(self, code, templates)
+                if simd_group_overloads
+                else set()
+            )
+        )
+
     def _materialize_constrained_template_calls_in_scope(
-        self, code: str, *, simd_group_overloads: bool = False
+        self,
+        code: str,
+        *,
+        simd_group_overloads: bool = False,
+        only_names: Optional[Set[str]] = None,
     ) -> str:
         """Resolve ordinary calls to constrained free function templates.
 
@@ -548,7 +578,7 @@ class MetalPreprocessor(
         overloads whose precedence is not proven fail closed.
         Residual template declarations that participated in this resolution are
         removed so a target generic specializer cannot later discard the SFINAE
-        contract.
+        contract. ``only_names`` limits the pass to the calls of these templates.
         """
 
         templates = self._find_template_functions(code)
@@ -560,21 +590,10 @@ class MetalPreprocessor(
             if template.template_constraints
             or (simd_group_overloads and overloads_simd_group_function(template))
         ]
-        # Templates whose result is a decltype of their parameters are carriers (dependent_result_templates.py),
-        # and so are templates that name a member type a specialization may redefine (specialized_member_types.py)
-        # or a struct template with member functions at their own arguments (method_struct_carriers.py).
-        # Struct-instance parameters (struct_instance_parameters.py) need a carrier only on the generic path, which
-        # alone passes simd_group_overloads: the project materializer deduces and records those calls itself.
-        dependent_results = (
-            dependent_result_template_names(self, code, templates)
-            | dependent_static_member_template_names(self, code, templates)
-            | specialized_member_type_template_names(self, code, templates)
-            | method_struct_template_names(self, code, templates)
-            | (
-                struct_instance_parameter_template_names(self, code, templates)
-                if simd_group_overloads
-                else set()
-            )
+        if only_names is not None:
+            constrained = [item for item in constrained if item.name in only_names]
+        dependent_results = only_names or self._carried_template_names(
+            code, templates, simd_group_overloads
         )
         if not constrained and not dependent_results:
             return code

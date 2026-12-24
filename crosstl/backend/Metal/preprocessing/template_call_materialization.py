@@ -16,6 +16,7 @@ from ..function_specialization import (
     deducible_template_parameters,
     unique_specialization_identifier,
 )
+from ..local_lambdas import instantiate_lambda_templates
 from ..namespaced_specializations import (
     place_in_namespace,
     specialization_reference,
@@ -406,6 +407,13 @@ class MetalTemplateCallMaterializationMixin:
     def _materialize_constrained_template_calls_in_source(
         self, code: str, *, simd_group_overloads: bool = False
     ) -> str:
+        code = instantiate_lambda_templates(
+            self,
+            code,
+            lambda source, names: self._materialize_constrained_template_calls_in_scope(
+                source, simd_group_overloads=simd_group_overloads, only_names=names
+            ),
+        )
         # Arguments that call source functions are typed from this source, which includes the
         # instantiations an earlier round appended.
         with self._call_result_scope.active(code):
