@@ -332,25 +332,6 @@ class UnionStorage:
                 detail="GLSL copy-in/copy-out cannot preserve overlapping union references",
             )
 
-    def validate_buffer(self, kind, seen=None):
-        if not self.layouts:
-            return
-        base, _ = split_array_type_suffix(str(kind))
-        base = self.generator.glsl_source_type_identifier_name(base)
-        seen = set() if seen is None else seen
-        if base in seen:
-            return
-        seen.add(base)
-        layout = self.layouts.get(base)
-        if layout is not None:
-            raise self.error(
-                layout["node"],
-                reason="buffer-union-layout-unsupported",
-                detail="buffer reflection does not describe overlapping member storage",
-            )
-        for field in self.generator.struct_member_types.get(base, {}).values():
-            self.validate_buffer(field, seen)
-
     def helper(self, operation, kind):
         key = operation, kind
         if key not in self.helpers:

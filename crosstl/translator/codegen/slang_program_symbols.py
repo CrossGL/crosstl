@@ -38,6 +38,7 @@ class SlangProgramSymbolsMixin:
         if marker in result:
             result = result.replace(marker, struct_helpers, 1)
             struct_helpers = ""
+        result = self.slang_entry_bindings.write(result)
         helpers = self.emit_helper_functions()
         self._generating = False
         constants = self.slang_workgroup_size_constants().declarations()

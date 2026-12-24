@@ -12,6 +12,7 @@ from typing import (
     Tuple,
 )
 
+from ..aggregate_layouts import aggregate_body_layout, layout_struct_definitions
 from ..function_specialization import deducible_template_parameters
 from ..type_layout import (
     metal_type_layout,
@@ -1054,7 +1055,7 @@ class MetalStaticConstexprCallMixin:
         if len(candidates) != 1:
             return None
         struct = candidates[0]
-        if not struct.layout_supported or struct.base_clause:
+        if struct.base_clause or not (struct.layout_supported or struct.layout_text):
             return None
 
         aggregate_name = struct.qualified_name or struct.name
@@ -1062,6 +1063,21 @@ class MetalStaticConstexprCallMixin:
         if aggregate_name in active:
             return None
         active.add(aggregate_name)
+        if struct.layout_text:
+            return aggregate_body_layout(
+                self,
+                struct.aggregate_kind,
+                struct.layout_text,
+                lambda member_type: self._concrete_aggregate_type_layout(
+                    member_type,
+                    structs,
+                    type_aliases,
+                    struct.span[0],
+                    active,
+                    template_structs=template_structs,
+                    explicit_template_specializations=explicit_template_specializations,
+                ),
+            )
 
         name_counts: Dict[str, int] = {}
         for definition in structs:
@@ -1175,7 +1191,7 @@ class MetalStaticConstexprCallMixin:
         if context is None:
             template_spans = self._find_template_declaration_spans(source)
             context = (
-                self._find_concrete_struct_definitions(source),
+                layout_struct_definitions(self, source),
                 self._collect_local_type_alias_bindings(
                     source,
                     [(0, len(source))],

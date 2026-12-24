@@ -19,6 +19,7 @@ from ..ast import (
     VariableNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.rewrite import is_pure
 from ..validation import expression_debug_name
 from .array_utils import split_array_type_suffix
 from .builtin_variable_types import crossgl_builtin_variable_type
@@ -1157,9 +1158,10 @@ class OpenGLAggregateAssignmentMixin:
         if isinstance(expression, MemberAccessNode):
             return self.glsl_stable_update_target(expression.object)
         if isinstance(expression, ArrayAccessNode):
-            return self.glsl_stable_update_target(
-                expression.array
-            ) and self.glsl_side_effect_free_expression(expression.index)
+            return self.glsl_stable_update_target(expression.array) and (
+                self.glsl_side_effect_free_expression(expression.index)
+                or is_pure(expression.index, {"buffer_load"})
+            )
         return False
 
     def glsl_boolean_compound_assignment_error(

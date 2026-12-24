@@ -9,6 +9,7 @@ from ..MetalAst import (
     TypeAliasNode,
 )
 from ..preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+from ..scalar_type_identity import canonical_scalar_type_spelling
 from .support import (
     MetalCallableAliasLoweringError,
     MetalTemplateArgumentResolutionError,
@@ -229,12 +230,15 @@ class MetalValueTemplateMixin:
         text = str(name).strip()
         if "<" not in text or not text.endswith(">"):
             return None
-        compact = text.replace(" ", "")
+        called = canonical_scalar_type_spelling(text).replace(" ", "")
         if any(
-            str(function_name).replace(" ", "") == compact
+            canonical_scalar_type_spelling(str(function_name)).replace(" ", "")
+            == called
             for function_name in self.user_function_names
+            if "<" in str(function_name)
         ):
-            # An explicit specialization (``template<> uint f<uint>(...)``) is its own function.
+            # An explicit specialization (``template<> uint f<uint>(...)``) is its own function, whichever spelling
+            # of its argument types the call uses.
             return None
         angle = text.find("<")
         base = text[:angle].strip()

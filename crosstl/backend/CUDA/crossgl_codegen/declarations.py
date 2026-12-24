@@ -9,6 +9,7 @@ from ..array_extents import (
     integral_constant_declaration_value,
     size_unsized_array_declaration,
 )
+from ..array_parameters import adjust_array_parameters
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -56,6 +57,7 @@ class CudaImportDeclarationMixin:
                     self.namespace_scope_variable = False
                 self.emit("")
 
+        adjust_array_parameters(node)
         self.reference_parameters = ReferenceParameters(node)
         merge_declared_defaults(getattr(node, "functions", None))
         if hasattr(node, "functions") and node.functions:
