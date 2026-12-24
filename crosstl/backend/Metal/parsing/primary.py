@@ -327,7 +327,9 @@ class MetalPrimaryParsingMixin:
         if isinstance(callee, MemberAccessNode):
             if callee.member == "sample":
                 return self.build_texture_sample(callee.object, args)
-            return MethodCallNode(callee.object, callee.member, args)
+            method_call = MethodCallNode(callee.object, callee.member, args)
+            method_call.is_pointer = getattr(callee, "is_pointer", False)
+            return method_call
         if isinstance(callee, VariableNode):
             if callee.name == "discard_fragment" and not args:
                 return DiscardNode()
