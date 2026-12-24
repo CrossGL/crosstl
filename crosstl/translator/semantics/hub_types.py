@@ -444,7 +444,8 @@ class TypeScope:
         return None
 
     def _object_type(self, access):
-        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer."""
+        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer,
+        and ``T`` for a member of a ``ConstantBuffer<T>``."""
         if isinstance(access, A.PointerAccessNode):
             return element_type_node(self.node_type(access.pointer_expr))
         declared = self.node_type(access.object_expr)
@@ -452,7 +453,9 @@ class TypeScope:
             name = call_name(access.object_expr)
             if name in self.structs and name not in self.functions:
                 return A.NamedType(name)  # a structure built in place
-        return element_type_node(declared) if _is_pointer(declared) else declared
+        if _is_pointer(declared):
+            return element_type_node(declared)
+        return constant_buffer_element(declared) or declared
 
     def infer(self, expr) -> HubType | None:
         """The value type of an expression, or ``None`` when it cannot be inferred."""
