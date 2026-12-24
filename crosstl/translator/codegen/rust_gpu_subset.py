@@ -22,7 +22,6 @@ from ..ast import (
     IdentifierNode,
     PointerReinterpretNode,
     PointerType,
-    RayTracingOpNode,
     TextureNode,
     TextureOpNode,
     UnaryOpNode,
@@ -33,6 +32,7 @@ from .ast_walk import walk_ast_values
 from .rust_gpu_images import rust_gpu_image_declaration_refusal
 from .rust_gpu_interface import COMPUTE_BUILTIN_INPUTS
 from .stage_utils import normalize_stage_name
+from .workgroup_size_extents import WORKGROUP_SIZE_BUILTIN
 
 # Entry-point stages the generator writes for rust-gpu.
 RUST_GPU_STAGES = frozenset(
@@ -47,6 +47,12 @@ RUST_GPU_STAGES = frozenset(
         "task",
         "amplification",
         "object",
+        "ray_generation",
+        "ray_closest_hit",
+        "ray_any_hit",
+        "ray_miss",
+        "ray_intersection",
+        "ray_callable",
     }
 )
 _NODE_REASONS = (
@@ -54,7 +60,6 @@ _NODE_REASONS = (
     (TextureOpNode, "texture operations"),
     (AtomicOpNode, "atomic operations"),
     (BufferOpNode, "buffer object operations"),
-    (RayTracingOpNode, "ray tracing operations"),
     (CooperativeMatrixOpNode, "cooperative matrix operations"),
     (PointerReinterpretNode, "pointer reinterpretation"),
 )
@@ -141,8 +146,8 @@ def refuse_outside_rust_gpu_subset(generator, ast) -> None:
     """Record a refusal on ``generator`` for each construct of ``ast`` the rust-gpu output does not lower."""
     for stage in sorted(_stage_names(ast) - RUST_GPU_STAGES):
         generator.refuse_lowering(
-            f"stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, mesh and task entry points; {stage} entry "
-            "points are not lowered for rust-gpu"
+            f"stage: Rust output writes rust-gpu compute, vertex, fragment, geometry, tessellation, mesh, task and ray "
+            f"tracing entry points; {stage} entry points are not lowered for rust-gpu"
         )
     written = written_names(ast)
     for node in _declarations(ast):
@@ -202,6 +207,7 @@ def _undeclared_builtin_names(ast):
             and name.startswith("gl_")
             and name not in declared
             and COMPUTE_BUILTIN_INPUTS.get(name) is None
+            and name != WORKGROUP_SIZE_BUILTIN
             # GLSL's ray flag and intersection kind constants are values (rust_gpu_ray_queries).
             and ray_query_constant(name) is None
         ):
@@ -222,9 +228,15 @@ def _buffer_pointer_parameters(ast):
             qualifiers = {
                 str(q).lower() for q in getattr(parameter, "qualifiers", None) or []
             }
-            if isinstance(getattr(parameter, "param_type", None), PointerType) and (
-                qualifiers & {"buffer", "global", "device"}
-                or getattr(parameter.param_type, "address_space", None) is not None
+            declared = getattr(parameter, "param_type", None)
+            if (
+                isinstance(declared, PointerType)
+                and (
+                    qualifiers & {"buffer", "global", "device"}
+                    or getattr(declared, "address_space", None) is not None
+                )
+                # An imported C kernel's pointer, which names no address space.
+                or getattr(declared, "name", None) == "ptr"
             ):
                 yield function.name, parameter.name
 

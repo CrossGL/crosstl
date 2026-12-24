@@ -3,7 +3,7 @@
 The HLSL importer keeps a resource's bindings as ``@ register(t3, space1)`` and ``@ vk_binding(5, 2)``:
 
 * ``vk_binding(binding[, set])`` is DXC's ``[[vk::binding(X, Y)]]``: it names the exact descriptor slot. A missing
-  set is the register space, or 0 (the DXC SPIR-V code generation documentation, "Descriptor sets and bindings").
+  set is 0, also next to a ``register`` in another space: DXC 1.9 binds it that way.
 * ``register(Xn[, spaceM])`` names register ``n`` of class ``X`` in space ``M``. The four classes (``b`` constant
   buffers, ``t`` shader resources, ``u`` unordered-access views, ``s`` samplers) are separate namespaces in Direct3D,
   while a Vulkan descriptor set has one, so ``b0`` and ``t0`` cannot both keep binding 0. Space ``M`` becomes
@@ -81,7 +81,7 @@ def _register(codegen, node):
     return selected
 
 
-def _vk_binding(codegen, node, default_set):
+def _vk_binding(codegen, node):
     """``(set, binding)`` of a node's ``vk_binding`` attribute, or ``None``."""
     for attr in getattr(node, "attributes", None) or []:
         if str(getattr(attr, "name", "") or "").lower() != "vk_binding":
@@ -93,7 +93,7 @@ def _vk_binding(codegen, node, default_set):
         if any(value is None or value < 0 for value in values):
             raise VulkanRefusal("vk::binding needs non-negative integer arguments")
         binding = values[0]
-        descriptor_set = values[1] if len(values) == 2 else default_set
+        descriptor_set = values[1] if len(values) == 2 else 0
         return descriptor_set, binding
     return None
 
@@ -228,7 +228,7 @@ def reserve_hlsl_descriptor_slots(
             continue
         seen.add(id(node))
         register = _register(codegen, node)
-        exact = _vk_binding(codegen, node, register[2] if register else 0)
+        exact = _vk_binding(codegen, node)
         name = getattr(node, "name", "resource")
         if exact is not None:
             reserve_exact_binding(codegen, exact, node, name)

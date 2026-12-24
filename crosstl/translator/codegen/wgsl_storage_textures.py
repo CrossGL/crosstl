@@ -3,6 +3,11 @@
 from ..ast import NamedType
 from ..refusals import WGSLRefusal
 from .image_access_contracts import explicit_image_access
+from .wgsl_storage_texel_formats import (
+    WGSL_TEXEL_COMPONENTS,
+    image_component_kind,
+    storage_texel_format,
+)
 
 
 class WGSLStorageTextureMixin:
@@ -13,22 +18,51 @@ class WGSLStorageTextureMixin:
         dimension = self.STORAGE_TEXTURE_DIMENSION_MAP.get(type_name or "")
         if dimension is None:
             return None
-        texture_format = self.storage_texture_format(node)
+        texture_format = storage_texel_format(
+            node, type_name, self.generate_attribute_argument
+        )
         access = self.storage_texture_access(node)
         return f"texture_storage_{dimension}<{texture_format}, {access}>"
 
-    def storage_texture_format(self, node):
-        for attr in getattr(node, "attributes", []) or []:
-            key = self.semantic_key(str(getattr(attr, "name", attr)))
-            texture_format = self.STORAGE_TEXTURE_FORMAT_MAP.get(key)
-            if texture_format is not None:
-                return texture_format
-        name = getattr(node, "name", "storage texture")
-        raise WGSLRefusal(
-            "WGSL target requires storage image resource "
-            f"{name} to declare a representable image format such as "
-            "layout(rgba8) or @rgba8"
-        )
+    def storage_image_element(self, image):
+        """``f32``, ``i32`` or ``u32``: the texel component of the storage image ``image``, else ``None``."""
+        type_name = self.resource_type_name(self.expression_type(image))
+        if self.STORAGE_TEXTURE_DIMENSION_MAP.get(type_name or "") is None:
+            return None
+        return WGSL_TEXEL_COMPONENTS[image_component_kind(type_name)]
+
+    def storage_image_load_type(self, expr, function_name):
+        """``vec4<T>``, the type of WGSL's ``textureLoad`` of a storage texture, for an ``imageLoad`` call."""
+        if function_name != "imageLoad" or len(expr.arguments) != 2:
+            return None
+        if self.is_user_function_name(function_name):
+            return None
+        element = self.storage_image_element(expr.arguments[0])
+        return None if element is None else f"vec4<{element}>"
+
+    def storage_image_store_value(self, image, value):
+        """The ``vec4<T>`` texel ``textureStore`` writes for the value of a CrossGL ``imageStore``.
+
+        CrossGL stores a scalar to an image as GLSL output does, into the first channel, and WGSL's ``textureStore``
+        takes a four-component texel only (WGSL section 17.7.13).
+        """
+        rendered = self.generate_expression(value)
+        element = self.storage_image_element(image)
+        value_type = self.expression_type(value)
+        if element is None or value_type is None:
+            return rendered
+        if self.scalar_type_name(value_type) is not None:
+            splat = self.vector_splat_expression(
+                rendered, f"vec4<{element}>", value_type, value
+            )
+            return rendered if splat is None else splat
+        shape = self.vector_shape(value_type)
+        if shape is not None and shape[1] != 4:
+            raise WGSLRefusal(
+                "WGSL target requires imageStore() to store a scalar or a "
+                f"four-component texel; {rendered} has {shape[1]} components"
+            )
+        return rendered
 
     def storage_texture_access(self, node):
         explicit_access = explicit_image_access(node, self.generate_attribute_argument)

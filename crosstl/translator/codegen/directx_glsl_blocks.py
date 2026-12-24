@@ -762,6 +762,11 @@ class DirectXGlslBlockMixin:
             "ByteAddressBuffer" if access.get("readonly") else "RWByteAddressBuffer"
         )
         kind = "ro" if access.get("readonly") else "rw"
+        if (
+            not access.get("readonly")
+            and access.get("buffer") in self.hlsl_rasterizer_ordered_block_names
+        ):
+            buffer_type, kind = "RasterizerOrderedByteAddressBuffer", "rov"
         layout_hash = self.hlsl_buffer_aggregate_layout_signature(access)
         helper_name = (
             f"__crossgl_load_{kind}_glsl_buffer_"
@@ -1203,7 +1208,13 @@ class DirectXGlslBlockMixin:
                 "requires a scalar int or uint buffer member",
                 access,
             )
-        if access.get("component_type") not in {"int", "uint"}:
+        # Shader model 6.6 declares InterlockedMax and InterlockedMin on a
+        # uint64_t byte-address element; the other 64-bit atomics stay refused.
+        wide_atomic = access.get("component_type") == "uint64_t" and func_name in {
+            "atomicMax",
+            "atomicMin",
+        }
+        if access.get("component_type") not in {"int", "uint"} and not wide_atomic:
             return self.unsupported_glsl_buffer_block_atomic_call(
                 target,
                 func_name,

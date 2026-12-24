@@ -62,6 +62,13 @@ def _body(code, entry):
     return code[start : end if end != -1 else len(code)]
 
 
+def _uint_buffers(code):
+    # A const unsigned int* parameter is only read, so it is a StructuredBuffer in a t register.
+    return re.findall(
+        r"(?:RW)?StructuredBuffer<uint> (\w+) : register\(([tu]\d+)\)", code
+    )
+
+
 def _dxc(tmp_path, code, entries):
     dxc = shutil.which("dxc")
     if dxc is None:
@@ -110,7 +117,7 @@ def test_one_entry_keeps_only_its_own_scalars(tmp_path, entry):
 
 def test_whole_program_renames_a_buffer_bound_elsewhere(tmp_path):
     code = _translate(tmp_path, BUFFERS)
-    names = re.findall(r"RWStructuredBuffer<uint> (\w+) : register\((u\d+)\)", code)
+    names = _uint_buffers(code)
     assert [name for name, _register in names] == ["part", "data", "hist", "b_part"]
     assert len({register for _name, register in names}) == 4
     first, second = ENTRY.findall(code)
@@ -122,11 +129,11 @@ def test_whole_program_renames_a_buffer_bound_elsewhere(tmp_path):
 
 @pytest.mark.parametrize(
     ("entry", "expected"),
-    [("a", [("part", "u0"), ("data", "u1")]), ("b", [("hist", "u0"), ("part", "u1")])],
+    [("a", [("part", "u0"), ("data", "t1")]), ("b", [("hist", "u0"), ("part", "t1")])],
 )
 def test_one_entry_keeps_its_own_buffers_and_bindings(tmp_path, entry, expected):
     code = _translate(tmp_path, BUFFERS, entry_point=entry)
-    names = re.findall(r"RWStructuredBuffer<uint> (\w+) : register\((u\d+)\)", code)
+    names = _uint_buffers(code)
     assert names == expected
     _dxc(tmp_path, code, ENTRY.findall(code))
 

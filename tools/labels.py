@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -27,6 +28,11 @@ CONFIG = Path(__file__).resolve().parents[1] / ".github" / "labels.yml"
 COLOR = re.compile(r"^[0-9a-f]{6}$")
 # A short file would delete most labels on the next push; refuse it rather than trust it.
 MINIMUM = 10
+# A read that fails in GitHub or on the way there is tried again after each of these waits, in seconds.
+RETRIES = (2, 10, 30)
+_TRANSIENT = re.compile(
+    r"HTTP (?:429|5\d\d)|connection reset|stream error|timeout|EOF", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -136,6 +142,10 @@ def labels_for(files: Iterable[str], labels: Iterable[Label]) -> list[str]:
     ]
 
 
+class GitHubError(RuntimeError):
+    pass
+
+
 class GitHub:
     """Label calls through the ``gh`` command line, which reads ``GH_TOKEN``."""
 
@@ -151,16 +161,21 @@ class GitHub:
         command = ["gh", "api", "--method", method, f"repos/{self.repository}/{path}"]
         if payload is not None:
             command += ["--input", "-"]
-        done = self._run(
-            command,
-            input=None if payload is None else json.dumps(payload),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if done.returncode:
-            raise RuntimeError(f"gh api {method} {path}: {done.stderr.strip()}")
-        return json.loads(done.stdout) if done.stdout.strip() else None
+        waits = iter(RETRIES if method == "GET" else ())
+        while True:
+            done = self._run(
+                command,
+                input=None if payload is None else json.dumps(payload),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if not done.returncode:
+                return json.loads(done.stdout) if done.stdout.strip() else None
+            wait = next(waits, None) if _TRANSIENT.search(done.stderr) else None
+            if wait is None:
+                raise GitHubError(f"gh api {method} {path}: {done.stderr.strip()}")
+            time.sleep(wait)
 
     def _pages(self, path: str) -> list[dict]:
         items: list[dict] = []
@@ -267,9 +282,17 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def label_pull_requests(github: GitHub, labels: list[Label], apply: bool) -> int:
-    count = 0
+    """Label every pull request whose files GitHub lists; the exit code is 1 if it refused to list some."""
+    count = failed = 0
     for number in github.unlabelled_pull_requests():
-        names = labels_for(github.pull_request_files(number), labels)
+        try:
+            files = github.pull_request_files(number)
+        except GitHubError as error:
+            # GitHub can fail for one pull request only, and the others still need their labels.
+            print(f"cannot read #{number}: {error}", file=sys.stderr)
+            failed += 1
+            continue
+        names = labels_for(files, labels)
         if not names:
             continue
         print(f"{'' if apply else 'would '}label #{number}: {', '.join(names)}")
@@ -279,7 +302,7 @@ def label_pull_requests(github: GitHub, labels: list[Label], apply: bool) -> int
     print(
         f"{count} pull request{'' if count == 1 else 's'} {'labelled' if apply else 'to label'}"
     )
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

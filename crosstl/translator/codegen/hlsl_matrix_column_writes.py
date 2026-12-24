@@ -15,7 +15,8 @@ so the source's write is lost without a diagnostic. This module routes each such
   The whole column assigned in a statement of its own keeps the column setter,
   ``m = __crossgl_set_column_float2x2(m, k, v)``. No operand of a comma expression has a matrix type, which
   DXC's SPIR-V back end cannot compile.
-* ``m[k]++`` and ``m[k].y--`` whose value is discarded are the compound assignments ``+= 1`` and ``-= 1``.
+* ``m[k]++`` and ``m[k].y--`` whose value is discarded are the compound assignments ``+= 1`` and ``-= 1``. So are
+  they for a constant column, ``m._m01_m11 += 1.0``, where DXC's SPIR-V back end fails on ``++``.
 * An ``out`` or ``inout`` argument ``m[k]`` or ``m[k].y``, and the result argument of a built-in such as
   ``modf`` or ``frexp``, is passed through a temporary whose elements are stored back after the call
   (:mod:`.hlsl_call_argument_order`).
@@ -43,9 +44,12 @@ from .glsl_buffer_block_arrays import glsl_buffer_matrix_column_access
 
 __all__ = [
     "column_copy_back",
+    "constant_column_components",
     "dynamic_matrix_column",
     "hlsl_column_increment",
     "hlsl_column_write",
+    "hlsl_swizzle_increment",
+    "slang_column_increment",
 ]
 
 _SWIZZLE_SETS = ("xyzw", "rgba", "stpq")
@@ -83,14 +87,12 @@ def _swizzle_of(expr):
     return None
 
 
-def dynamic_matrix_column(generator, expr, *, buffers=False):
-    """``(column, indices)`` when ``expr`` names a dynamic column of a matrix HLSL holds, else ``None``.
+def _matrix_column(generator, expr):
+    """``(column, indices)`` when ``expr`` names a column of a matrix, or components of one, else ``None``.
 
     ``column`` is the ``m[k]`` node and ``indices`` the column components a swizzle chain selects, or ``None``
-    for the whole column. A matrix in a GLSL buffer block is held as bytes and has its own store path, so its
-    columns count only with ``buffers``.
+    for the whole column.
     """
-    orientation = generator.hlsl_matrix_orientation
     indices = None
     node = expr
     while True:
@@ -106,19 +108,52 @@ def dynamic_matrix_column(generator, expr, *, buffers=False):
         indices = inner if indices is None else tuple(inner[i] for i in indices)
     if not isinstance(node, ArrayAccessNode):
         return None
-    matrix_expr = _array(node)
-    if orientation.expression_dimensions(matrix_expr) is None:
-        return None
-    if orientation.constant_index(_index(node)) is not None:
-        return None
-    if not buffers and glsl_buffer_matrix_column_access(generator, node) is not None:
+    if generator.hlsl_matrix_orientation.expression_dimensions(_array(node)) is None:
         return None
     return node, indices
 
 
+def dynamic_matrix_column(generator, expr, *, buffers=False):
+    """What :func:`_matrix_column` returns when ``expr`` names a dynamic column of a matrix HLSL holds, else ``None``.
+
+    A matrix in a GLSL buffer block is held as bytes and has its own store path, so its columns count only with
+    ``buffers``.
+    """
+    parsed = _matrix_column(generator, expr)
+    if parsed is None:
+        return None
+    node = parsed[0]
+    if generator.hlsl_matrix_orientation.constant_index(_index(node)) is not None:
+        return None
+    if not buffers and glsl_buffer_matrix_column_access(generator, node) is not None:
+        return None
+    return parsed
+
+
+def constant_column_components(generator, expr):
+    """HLSL for ``m[2].x`` or ``m[2].zx`` of a constant column, else ``None``.
+
+    The components are named on the matrix, ``m[0][2]`` and ``m._m22_m02``. DXC writes invalid SPIR-V for a store to
+    a swizzle of a matrix swizzle, ``m._m02_m12_m22.x = v``.
+    """
+    parsed = _matrix_column(generator, expr)
+    if parsed is None or parsed[1] is None:
+        return None
+    (column, indices), orientation = parsed, generator.hlsl_matrix_orientation
+    constant = orientation.constant_index(_index(column))
+    _scalar, rows, columns = orientation.expression_dimensions(_array(column))
+    if constant is None or not 0 <= constant < columns or max(indices) >= rows:
+        return None
+    if len(indices) == 1:
+        row = LiteralNode(indices[0], PrimitiveType("int"))
+        return orientation.element(_array(column), _index(column), row)
+    base = orientation.operand(_array(column))
+    return base + "." + "".join(f"_m{row}{constant}" for row in indices)
+
+
 def _temporary(generator, type_name, stem):
-    """Declare a function-scope temporary of HLSL type ``type_name``; its name, or ``None``."""
-    declarations = generator.hlsl_wide_integer_compound_indices
+    """Declare a function-scope temporary of HLSL type ``type_name``; its name, or ``None``. Slang output has none."""
+    declarations = getattr(generator, "hlsl_wide_integer_compound_indices", None)
     if declarations is None or not type_name:
         return None
     used = generator.current_identifier_reserved_names | set(
@@ -198,6 +233,14 @@ def hlsl_column_write(generator, target, value, op, *, discarded, standalone=Tru
         value
     ) == len(indices):
         components = [f"{rendered_value}[{j}]" for j in range(len(indices))]
+    elif not hasattr(generator, "hlsl_wide_integer_compound_indices"):
+        # The Slang generator declares no temporaries, so a function takes the value once and stores it.
+        elements = ", ".join(f"{base}[{row}][{index}]" for row in indices)
+        vector = f"{scalar}{len(indices)}"
+        if op != "=":
+            rendered_value = f"{vector}({elements}) {op[0]} ({rendered_value})"
+        store = orientation.component_store(scalar, len(indices))
+        return f"{store}({elements}, {rendered_value})"
     else:
         # Every element store reads the value, so it is evaluated once, first.
         name = _temporary(generator, f"{scalar}{len(indices)}", "__crossgl_column")
@@ -212,11 +255,22 @@ def hlsl_column_write(generator, target, value, op, *, discarded, standalone=Tru
     return steps[0] if len(steps) == 1 else "(" + ", ".join(steps) + ")"
 
 
-def hlsl_column_increment(generator, expr, operand, operator):
-    """HLSL for ``operand++`` or ``operand--`` through a dynamic matrix column, else ``None``."""
-    if dynamic_matrix_column(generator, operand, buffers=True) is None:
+def slang_column_increment(generator, expr):
+    """``m[k] += 1`` for the Slang statement ``m[k]++`` of a dynamic column, else ``None``."""
+    operator = str(getattr(expr, "operator", ""))
+    if operator not in {"++", "--"}:
         return None
+    if dynamic_matrix_column(generator, expr.operand, buffers=True) is None:
+        return None
+    one = LiteralNode(1, PrimitiveType("int"))
+    return AssignmentNode(expr.operand, one, "+=" if operator == "++" else "-=")
+
+
+def hlsl_column_increment(generator, expr, operand, operator):
+    """HLSL for ``operand++`` or ``operand--`` on a matrix column or on several components of one, else ``None``."""
     discarded = expr is getattr(generator, "hlsl_statement_expression", None)
+    if dynamic_matrix_column(generator, operand, buffers=True) is None:
+        return _constant_column_increment(generator, expr, operand, operator, discarded)
     if not discarded:
         return _refuse(generator, "the increment's value is used")
     op = "+=" if operator == "++" else "-="
@@ -228,6 +282,50 @@ def hlsl_column_increment(generator, expr, operand, operator):
     return generator.generate_assignment(
         AssignmentNode(copy.deepcopy(operand), one, op), statement_context=False
     )
+
+
+def _constant_column_increment(generator, expr, operand, operator, discarded):
+    """``m._m01_m11 += 1.0`` for ``m[1]++``: DXC writes invalid SPIR-V for ``++`` on a matrix swizzle."""
+    parsed = _matrix_column(generator, operand)
+    if parsed is None or glsl_buffer_matrix_column_access(generator, parsed[0]):
+        return None
+    column, indices = parsed
+    orientation = generator.hlsl_matrix_orientation
+    scalar, rows, _columns = orientation.expression_dimensions(_array(column))
+    count = rows if indices is None else len(indices)
+    if count == 1:
+        return None
+    target = generator.generate_expression(operand)
+    return _step(generator, expr, target, scalar, count, operator, discarded)
+
+
+def hlsl_swizzle_increment(generator, expr, operand, target, operator):
+    """``v.xz += 1`` for ``v.xz++``, where ``target`` is ``v.xz`` as HLSL, else ``None``.
+
+    DXC writes invalid SPIR-V for ``++`` on more than one component of a vector.
+    """
+    swizzle = _swizzle_of(operand)
+    if swizzle is None or len(swizzle[1]) == 1:
+        return None
+    vector_type = generator.expression_result_type(swizzle[0])
+    if not generator.is_vector_value_type(vector_type):
+        return None
+    scalar = generator.vector_component_type(generator.map_type(vector_type))
+    if scalar not in {"float", "double", "int", "uint"}:
+        return None
+    discarded = expr is getattr(generator, "hlsl_statement_expression", None)
+    count = len(swizzle[1])
+    return _step(generator, expr, target, scalar, count, operator, discarded)
+
+
+def _step(generator, expr, target, scalar, count, operator, discarded):
+    """HLSL that adds or subtracts one from the ``count`` components that ``target`` names."""
+    if getattr(expr, "is_postfix", False) and not discarded:
+        stepper = generator.hlsl_matrix_orientation.stepper(scalar, count, operator)
+        return f"{stepper}({target})"
+    one = "1" if scalar in {"int", "uint"} else "1.0"
+    write = f"{target} {'+=' if operator == '++' else '-='} {one}"
+    return write if discarded else f"({write})"
 
 
 def column_copy_back(generator, target, name):

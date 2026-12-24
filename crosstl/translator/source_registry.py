@@ -117,6 +117,9 @@ class SourceSpec:
         lexer = lexer_cls(code, **lexer_kwargs)
         tokens = _extract_tokens(lexer)
         parser_kwargs = {}
+        if _accepts_keyword(parser_cls, "source"):
+            # The lexer's text is the preprocessed text the token lines refer to.
+            parser_kwargs["source"] = getattr(lexer, "code", code)
         if (
             file_path is not None
             and self.shader_type_from_path is not None
@@ -541,6 +544,7 @@ def _reverse_metal(
     preserve_pointer_pointee_const=True,
     resolve_standard_remove_cv_aliases=True,
     preserve_resource_origins=False,
+    keep_target_constant_layouts=False,
     binary32_fma_profile=None,
     binary32_division_profile=None,
     binary16_remainder_profile=None,
@@ -570,6 +574,7 @@ def _reverse_metal(
         preserve_pointer_pointee_const=preserve_pointer_pointee_const,
         resolve_standard_remove_cv_aliases=resolve_standard_remove_cv_aliases,
         preserve_resource_origins=preserve_resource_origins,
+        keep_target_constant_layouts=keep_target_constant_layouts,
         binary32_fma_profile=binary32_fma_profile,
         binary32_division_profile=binary32_division_profile,
         binary16_remainder_profile=binary16_remainder_profile,

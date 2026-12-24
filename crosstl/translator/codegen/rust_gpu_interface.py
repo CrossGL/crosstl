@@ -45,7 +45,6 @@ COMPUTE_BUILTIN_INPUTS = {
     "gl_LocalInvocationID": ("local_invocation_id", "uvec3"),
     "gl_WorkGroupID": ("workgroup_id", "uvec3"),
     "gl_NumWorkGroups": ("num_workgroups", "uvec3"),
-    "gl_WorkGroupSize": None,
     "gl_LocalInvocationIndex": ("local_invocation_index", "uint"),
     "gl_SubgroupInvocationID": ("subgroup_local_invocation_id", "uint"),
     "gl_SubgroupSize": ("subgroup_size", "uint"),
@@ -150,7 +149,7 @@ def builtin_input_infos(ast):
             value.name
             for value in walk_ast_values(ast)
             if isinstance(value, IdentifierNode)
-            and COMPUTE_BUILTIN_INPUTS.get(value.name)
+            and value.name in COMPUTE_BUILTIN_INPUTS
         }
     )
     infos = {}

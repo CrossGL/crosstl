@@ -6,7 +6,6 @@ from ..ast import (
     AssignmentNode,
     BlockNode,
     BreakNode,
-    CaseNode,
     ContinueNode,
     DoWhileNode,
     ExpressionStatementNode,
@@ -26,6 +25,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import MojoRefusal
+from .wgsl_switch_clauses import wgsl_switch_clauses
 
 
 class MojoStatementMixin:
@@ -46,6 +46,9 @@ class MojoStatementMixin:
         swizzle_assignment = self.generate_swizzle_assignment_statement(node, indent)
         if swizzle_assignment is not None:
             return swizzle_assignment
+        matrix_assignment = self.generate_matrix_compound_assignment(node, indent)
+        if matrix_assignment is not None:
+            return matrix_assignment
 
         indent_str = "    " * indent
         self.validate_resource_write_access(node.left, "assignment")
@@ -467,7 +470,7 @@ class MojoStatementMixin:
         operand = getattr(node, "operand", "")
         self.validate_resource_write_access(operand, "increment/decrement")
         target = self.generate_expression(operand)
-        return f"{indent_str}{target} {self.increment_assignment_operator(node)} 1\n"
+        return f"{indent_str}{self.increment_assignment(node, target)}\n"
 
     def generate_increment_expression(self, expr):
         if not self.expression_prelude_stack:
@@ -479,7 +482,7 @@ class MojoStatementMixin:
         operand = getattr(expr, "operand", "")
         self.validate_resource_write_access(operand, "increment/decrement")
         target = self.generate_expression(operand)
-        assignment_op = self.increment_assignment_operator(expr)
+        increment = self.increment_assignment(expr, target)
         context = self.expression_prelude_stack[-1]
         indent_str = "    " * context["indent"]
         temp_name = self.next_increment_expression_temp_name()
@@ -490,10 +493,10 @@ class MojoStatementMixin:
                 f"{indent_str}var {temp_name}: {self.map_type(target_type)} = "
                 f"{target}\n"
             )
-            context["lines"].append(f"{indent_str}{target} {assignment_op} 1\n")
+            context["lines"].append(f"{indent_str}{increment}\n")
             return temp_name
 
-        context["lines"].append(f"{indent_str}{target} {assignment_op} 1\n")
+        context["lines"].append(f"{indent_str}{increment}\n")
         context["lines"].append(
             f"{indent_str}var {temp_name}: {self.map_type(target_type)} = {target}\n"
         )
@@ -630,12 +633,18 @@ class MojoStatementMixin:
                 return f"{prelude}{indent_str}return {return_value}\n"
         elif isinstance(stmt, BreakNode):
             self.record_loop_exit_alias_state()
+            if self.active_switch_context():
+                return f"{indent_str}break\n"
             context = self.active_do_while_context()
             if context:
                 break_flag = context["break_flag"]
                 return f"{indent_str}{break_flag} = True\n{indent_str}break\n"
             return f"{indent_str}break\n"
         elif isinstance(stmt, ContinueNode):
+            context = self.active_switch_context()
+            if context:
+                context["continues"] = True
+                return f"{indent_str}{context['continue_flag']} = True\n{indent_str}break\n"
             if self.active_do_while_context():
                 return f"{indent_str}break\n"
             context = self.active_for_context()
@@ -709,39 +718,109 @@ class MojoStatementMixin:
         return update + declaration
 
     def generate_switch(self, node, indent):
-        indent_str = "    " * indent
+        """A C ``switch`` as an ``if``/``elif`` chain with the default body as ``else``.
+
+        :func:`.wgsl_switch_clauses` gives each body every label that leads into it and the bodies it falls into,
+        so a case without statements shares the next body and a body without ``break`` runs the ones after it.
+
+        A ``break`` at the end of a body is the end of its branch. A Mojo ``break`` only leaves a loop, so a switch
+        with any other ``break``, as in ``if (done) break;``, is written inside ``while True:``, which runs once. A
+        ``continue`` in there sets a flag that is tested after that loop, where it can reach the enclosing one.
+        """
         expression = self.generate_expression(getattr(node, "expression", ""))
-        code = ""
-        emitted_condition = False
-        default_body = None
+        clauses = wgsl_switch_clauses(node)
+        for clause in clauses:
+            clause.statements = self.statements_before_break(clause.statements)
+        if not any(self.contains_break(clause.statements) for clause in clauses):
+            return self.generate_switch_chain(expression, clauses, indent)
 
-        for case in getattr(node, "cases", []) or []:
-            if not isinstance(case, CaseNode):
-                continue
-            value = getattr(case, "value", None)
-            if value is None:
-                default_body = getattr(case, "statements", [])
-                continue
-
-            keyword = "if" if not emitted_condition else "elif"
-            condition = f"{expression} == {self.generate_expression(value)}"
-            code += f"{indent_str}{keyword} {condition}:\n"
-            code += self.generate_switch_case_body(
-                getattr(case, "statements", []), indent + 1
+        continue_flag = f"__cgl_switch_continue_{self.switch_counter}"
+        self.switch_counter += 1
+        context = {
+            "loop_depth": self.loop_depth,
+            "continue_flag": continue_flag,
+            "continues": False,
+        }
+        self.switch_contexts.append(context)
+        self.push_loop_exit_alias_state_scope()
+        exit_alias_states = []
+        try:
+            chain = self.generate_switch_chain(expression, clauses, indent + 1)
+        finally:
+            exit_alias_states = self.pop_loop_exit_alias_state_scope()
+            self.switch_contexts.pop()
+        self.restore_resource_access_alias_state(
+            self.merge_resource_access_alias_states(
+                self.resource_access_alias_state(), *exit_alias_states
             )
-            emitted_condition = True
+        )
 
-        explicit_default = getattr(node, "default_case", None)
-        if explicit_default is not None:
-            default_body = explicit_default
+        indent_str = "    " * indent
+        code = f"{indent_str}while True:\n{chain}{indent_str}    break\n"
+        if context["continues"]:
+            code = f"{indent_str}var {continue_flag}: Bool = False\n{code}"
+            code += f"{indent_str}if {continue_flag}:\n"
+            code += self.generate_statement(ContinueNode(), indent + 1)
+        return code
 
-        if default_body is not None:
-            code += f"{indent_str}else:\n"
-            code += self.generate_switch_case_body(default_body, indent + 1)
-        elif not emitted_condition:
+    def generate_switch_chain(self, expression, clauses, indent):
+        indent_str = "    " * indent
+        code = ""
+        keyword = "if"
+        default_statements = []
+
+        for clause in clauses:
+            if clause.is_default:
+                default_statements = clause.statements
+                continue
+            condition = " or ".join(
+                f"{expression} == {self.generate_expression(value)}"
+                for value in clause.selectors
+            )
+            code += f"{indent_str}{keyword} {condition}:\n"
+            code += self.generate_switch_case_body(clause.statements, indent + 1)
+            keyword = "elif"
+
+        if default_statements:
+            code += f"{indent_str}{'else' if keyword == 'elif' else 'if True'}:\n"
+            code += self.generate_switch_case_body(default_statements, indent + 1)
+        elif keyword == "if":
             code += f"{indent_str}pass\n"
 
         return code
+
+    def statements_before_break(self, statements):
+        """``statements`` up to the first ``break`` among them, also one that ends their last nested block."""
+        kept = []
+        for stmt in statements:
+            if isinstance(stmt, BreakNode):
+                break
+            kept.append(stmt)
+        if kept and isinstance(kept[-1], BlockNode):
+            kept[-1] = BlockNode(
+                self.statements_before_break(self.statement_list(kept[-1]))
+            )
+        return kept
+
+    def contains_break(self, body):
+        """Whether ``body`` has a ``break`` that leaves the statement around it, not a loop or switch inside it."""
+        for stmt in self.statement_list(body):
+            if isinstance(stmt, BreakNode):
+                return True
+            if isinstance(stmt, IfNode):
+                nested = [
+                    getattr(stmt, "then_branch", getattr(stmt, "if_body", None)),
+                    getattr(stmt, "else_branch", None),
+                ]
+            elif isinstance(stmt, BlockNode):
+                nested = [stmt.statements]
+            elif isinstance(stmt, MatchNode):
+                nested = [getattr(arm, "body", None) for arm in stmt.arms or []]
+            else:
+                continue
+            if any(self.contains_break(part) for part in nested):
+                return True
+        return False
 
     def generate_switch_case_body(self, body, indent):
         statements = self.statement_list(body)
@@ -762,6 +841,15 @@ class MojoStatementMixin:
         if body is None:
             return []
         return [body]
+
+    def active_switch_context(self):
+        """The ``while True:`` of the innermost switch, when no loop inside it encloses the statement."""
+        if not self.switch_contexts:
+            return None
+        context = self.switch_contexts[-1]
+        if context["loop_depth"] == self.loop_depth:
+            return context
+        return None
 
     def active_do_while_context(self):
         if not self.do_while_contexts:

@@ -19,6 +19,8 @@ class Template:
     # The kernel declares its input buffers read-only, as the probe of a read-only storage buffer does. They keep
     # their slots, so the probe binds the buffers the conformance harness binds.
     read_only: bool = False
+    # The ``@buffer_layout`` rule a CrossGL probe marks its output buffer with, where it is not CrossGL's default.
+    layout: str = ""
 
 
 ABSENT = Template(entry="<absent>")

@@ -169,9 +169,12 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
         """Whether skipping ``value``'s evaluation leaves the program's effects unchanged."""
         if self.metal_expression_is_side_effect_free(value):
             return True
-        # A built-in call that only reads its arguments, unless a user function shadows its name.
-        return is_pure(value) and not any(
+        # A built-in call that only reads its arguments, unless a user function shadows its name,
+        # or a call to a user function with no side effects.
+        pure_user_functions = getattr(self, "pure_user_function_names", frozenset())
+        return is_pure(value, pure_user_functions) and not any(
             isinstance(node, FunctionCallNode)
             and call_name(node) in self.user_function_names
+            and call_name(node) not in pure_user_functions
             for node in self.iter_ast_nodes(value)
         )

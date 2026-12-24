@@ -26,6 +26,13 @@ names the ``@buffer_layout`` the parameter needs:
 
 Every target then reproduces the marked layout (:mod:`crosstl.translator.semantics.structured_layouts` and the
 Metal generator's packed storage).
+
+OpenCL C aligns every vector to its size, and a three-component vector takes the size of four (OpenCL C 3.0 sections
+6.3.5 and 6.11.1), which is MSL's natural layout. Its importer plans with ``rules="opencl"``, where an element that std430
+lays out alike keeps CrossGL's default, as an unmarked buffer has std430's offsets.
+
+A record's ``packed``, ``aligned`` and ``#pragma pack`` attributes (:class:`RecordAttributes`) move its members and its end
+the way GCC and Clang document them; an attribute that is not understood is refused rather than dropped.
 """
 
 from __future__ import annotations
@@ -41,11 +48,15 @@ __all__ = [
     "EmittedBufferLayouts",
     "KernelBufferLayoutError",
     "KernelBufferLayouts",
+    "MemberPlacement",
+    "RecordAttributes",
     "record_alignment",
 ]
 
 HLSL_STRUCTURED = "hlsl_structured"
 METAL = "metal"
+# The layouts of the source languages, which honour a struct's declared alignment.
+_SOURCE_RULES = frozenset({"cuda", "cuda32", "opencl"})
 
 _SCALAR_BYTES = {
     "bool": 1,
@@ -63,13 +74,14 @@ _SCALAR_BYTES = {
 }
 _VECTOR = re.compile(r"^vec([234])<(\w+)>$")
 _ARRAY = re.compile(r"^array<(.+),(\d+)>$")
-_ALIGNMENT = re.compile(
-    r"^(?:__align__|alignas|__attribute__)\s*\(+\s*(?:aligned\s*\(\s*)?(\d+)\s*\)+$"
-)
+# The spellings of one layout attribute, without spaces.
+_ALIGNMENT = re.compile(r"^(?:__align__|alignas|aligned|__aligned__)\((\d+)\)$")
+_PACK = re.compile(r"^pragma_pack\((\d+)\)$")
+_GNU_ATTRIBUTES = re.compile(r"^__attribute(?:__)?\(\((.*)\)\)$")
 
 
 class KernelBufferLayoutError(TranslationDiagnostic):
-    """A CUDA or HIP kernel buffer whose element layout no CrossGL buffer layout reproduces."""
+    """A CUDA, HIP or OpenCL C kernel buffer whose element layout no CrossGL buffer layout reproduces."""
 
     code = f"{CODE_PREFIX}kernel-buffer-layout-unsupported"
 
@@ -90,12 +102,82 @@ class _Type:
     members: tuple = ()
     alignment: int = 0  # a struct's declared alignment, 0 when none
     union: bool = False  # a struct whose members all start at offset 0
+    pack: int = (
+        0  # the largest alignment a struct's members keep, 0 when they keep their own
+    )
+    placements: tuple = ()  # the MemberPlacement of each member
+
+
+@dataclass(frozen=True)
+class RecordAttributes:
+    """The layout attributes of a record or of one of its members.
+
+    ``alignment`` is the largest declared alignment, 0 when there is none; ``pack`` the largest alignment members keep,
+    1 for ``packed`` and 0 without one; ``unmodelled`` the first attribute that changes the layout in a way that is not
+    understood, such as an alignment that is not a literal, empty when there is none.
+    """
+
+    alignment: int = 0
+    pack: int = 0
+    unmodelled: str = ""
+
+    @classmethod
+    def read(cls, attributes):
+        alignment, pack, unmodelled = 0, 0, ""
+        for attribute in attributes or ():
+            for item in _attribute_items(re.sub(r"\s+", "", str(attribute))):
+                if "align" not in item.lower() and "pack" not in item.lower():
+                    continue
+                aligned, packed = _ALIGNMENT.match(item), _PACK.match(item)
+                if aligned is not None:
+                    alignment = max(alignment, int(aligned.group(1)))
+                elif packed is not None or item in ("packed", "__packed__"):
+                    limit = 1 if packed is None else int(packed.group(1))
+                    pack = min(pack or limit, limit)
+                else:
+                    unmodelled = unmodelled or str(attribute).strip()
+        return cls(alignment, pack, unmodelled)
+
+    def place(self, alignment):
+        """The alignment of something these attributes are written on, whose own alignment is ``alignment``."""
+        return max(min(alignment, self.pack or alignment), self.alignment)
+
+
+def _attribute_items(text):
+    """The attributes in ``text``, which has no spaces: ``__attribute__((packed,aligned(4)))`` holds two."""
+    match = _GNU_ATTRIBUTES.match(text)
+    if match is None:
+        return [text]
+    items, depth = [""], 0
+    for character in match.group(1):
+        depth += {"(": 1, ")": -1}.get(character, 0)
+        if character == "," and depth == 0:
+            items.append("")
+        else:
+            items[-1] += character
+    return items
+
+
+@dataclass(frozen=True)
+class MemberPlacement:
+    """What a member's CrossGL type does not say about where its record stores it.
+
+    ``alignment`` is the alignment of the member's source type where its CrossGL type has a smaller one, else 0, and
+    ``attributes`` the member's own layout attributes.
+    """
+
+    alignment: int = 0
+    attributes: RecordAttributes = RecordAttributes()
+
+
+_PLAIN_MEMBER = MemberPlacement()
 
 
 @dataclass
 class _Struct:
-    members: tuple  # ((CrossGL type text, name), ...)
+    members: tuple  # ((CrossGL type text, name[, MemberPlacement]), ...)
     alignment: int = 0
+    pack: int = 0
     unmodelled: str = ""  # why this module cannot place the struct's declared layout, empty when it can
     union: bool = False
 
@@ -113,7 +195,7 @@ def _vector(size, lanes, rules, packed):
             return size * 3, size
         extent = size * lanes
         return extent, min(extent, 32 if rules == "cuda32" else 16)
-    if rules == "metal":
+    if rules in ("metal", "opencl"):
         if packed:
             return size * lanes, size
         extent = size * (4 if lanes == 3 else lanes)
@@ -154,10 +236,16 @@ def _place(node, rules, packed_structs, packed=False):
         )
     offset, alignment, leaves = 0, 1, []
     pack = rules == "metal" and node.name in packed_structs
-    for member in node.members:
+    placements = node.placements if rules in _SOURCE_RULES else ()
+    for index, member in enumerate(node.members):
         size, member_alignment, member_leaves = _place(
             member, rules, packed_structs, pack and _packable(member)
         )
+        if placements:
+            placement = placements[index]
+            member_alignment = max(member_alignment, placement.alignment)
+            member_alignment = min(member_alignment, node.pack or member_alignment)
+            member_alignment = placement.attributes.place(member_alignment)
         if node.union:
             # The members of a union overlap from byte 0; the union is as large as its largest member.
             leaves.extend(member_leaves)
@@ -167,7 +255,7 @@ def _place(node, rules, packed_structs, packed=False):
             leaves.extend((offset + start, width) for start, width in member_leaves)
             offset += size
         alignment = max(alignment, member_alignment)
-    if rules in ("cuda", "cuda32"):
+    if rules in _SOURCE_RULES:
         alignment = max(alignment, node.alignment)
     return _round(offset, alignment), alignment, tuple(leaves)
 
@@ -178,24 +266,17 @@ def _layout(node, rules, packed_structs=frozenset()):
 
 
 def record_alignment(attributes):
-    """``(alignment, unmodelled)`` of a record's ``__align__``, ``alignas`` and ``aligned`` attributes.
+    """``(alignment, unmodelled)`` of a union's ``__align__``, ``alignas`` and ``aligned`` attributes.
 
     ``alignment`` is the largest declared alignment, 0 when there is none, and ``unmodelled`` is the first attribute
-    that changes the record's layout in a way this module does not model (``packed``, or an alignment that is not a
+    that changes the union's layout in a way its importer does not model (``packed``, or an alignment that is not a
     literal), empty when there is none.
     """
-    alignment, unmodelled = 0, ""
     for attribute in attributes or ():
-        text = str(attribute).strip()
-        lowered = text.lower()
-        if "align" not in lowered and "packed" not in lowered:
-            continue
-        match = _ALIGNMENT.match(text)
-        if match is None:
-            unmodelled = unmodelled or text
-            continue
-        alignment = max(alignment, int(match.group(1)))
-    return alignment, unmodelled
+        read = RecordAttributes.read((attribute,))
+        if read.pack or read.unmodelled:
+            return 0, str(attribute).strip()
+    return RecordAttributes.read(attributes).alignment, ""
 
 
 def _struct_names(node):
@@ -207,12 +288,16 @@ def _struct_names(node):
             yield from _struct_names(member)
 
 
+def _placement(member):
+    return member[2] if len(member) > 2 else _PLAIN_MEMBER
+
+
 @dataclass
 class KernelBufferLayouts:
     """The ``@buffer_layout`` of each kernel buffer element and the struct members CrossGL stores packed.
 
     ``structs`` maps CrossGL struct names to ``(members, attributes, union)``, members being ``(type text, name)``
-    pairs, attributes the source's struct attributes and ``union`` whether the record is a union, whose overlapping
+    pairs, with a :class:`MemberPlacement` where the type does not say it all, attributes the source's struct attributes and ``union`` whether the record is a union, whose overlapping
     storage CrossGL does not keep; ``aliases`` maps type alias names to CrossGL type text; ``label`` names the source
     language in diagnostics.
     """
@@ -220,6 +305,7 @@ class KernelBufferLayouts:
     structs: dict
     aliases: dict = field(default_factory=dict)
     label: str = "CUDA"
+    rules: str = "cuda"  # the source's layout: "cuda", which HIP shares, or "opencl"
     packed_structs: set = field(default_factory=set)
     layouts: dict = field(default_factory=dict)
 
@@ -230,12 +316,17 @@ class KernelBufferLayouts:
 
     @staticmethod
     def _struct(members, attributes, union=False):
-        alignment, unmodelled = record_alignment(attributes)
+        read = RecordAttributes.read(attributes)
+        unmodelled = read.unmodelled
+        for member in members:
+            unmodelled = unmodelled or _placement(member).attributes.unmodelled
         if unmodelled:
             unmodelled = (
                 f"its layout attribute {unmodelled} has no CrossGL buffer layout"
             )
-        return _Struct(tuple(members), alignment, unmodelled, bool(union))
+        return _Struct(
+            tuple(members), read.alignment, read.pack, unmodelled, bool(union)
+        )
 
     def plan(self, elements):
         """Decide the layout of every ``(context, element type text)`` in ``elements``.
@@ -280,7 +371,7 @@ class KernelBufferLayouts:
             if self.layouts[key] != HLSL_STRUCTURED or not names & metal_structs:
                 continue
             packed = self.packed_structs | names
-            if _layout(node, "cuda") != _layout(node, "metal", packed):
+            if _layout(node, self.rules) != _layout(node, "metal", packed):
                 shared = sorted(names & metal_structs)[0]
                 self._refuse(
                     context,
@@ -333,8 +424,8 @@ class KernelBufferLayouts:
         if struct is None:
             raise _Unknown(text)
         members = tuple(
-            self._type(self._key(member), (*resolving, text))
-            for member, _name in struct.members
+            self._type(self._key(member[0]), (*resolving, text))
+            for member in struct.members
         )
         if not members:
             raise _Unknown(text)
@@ -344,6 +435,8 @@ class KernelBufferLayouts:
             members=members,
             alignment=struct.alignment,
             union=struct.union,
+            pack=struct.pack,
+            placements=tuple(_placement(member) for member in struct.members),
         )
 
     def cuda_layout(self, text):
@@ -362,8 +455,11 @@ class KernelBufferLayouts:
                     None,
                     f"its type holds struct {name}, and {self.structs[name].unmodelled}",
                 )
-        size, alignment, _leaves = _place(node, "cuda", frozenset())
-        if (size, alignment) != _place(node, "cuda32", frozenset())[:2]:
+        size, alignment, _leaves = _place(node, self.rules, frozenset())
+        if (
+            self.rules == "cuda"
+            and (size, alignment) != _place(node, "cuda32", frozenset())[:2]
+        ):
             return None, (
                 f"its {self.label} layout depends on the alignment of a four-component 64-bit vector, which is 16 "
                 "bytes for double4 and 32 bytes for double4_32a"
@@ -379,35 +475,37 @@ class KernelBufferLayouts:
             reason = "it is a union" if struct.union else struct.unmodelled
             if reason:
                 self._refuse(context, f"its element holds struct {name}, and {reason}")
-        cuda = _layout(node, "cuda")
-        if cuda != _layout(node, "cuda32"):
+        source = _layout(node, self.rules)
+        if self.rules == "cuda" and source != _layout(node, "cuda32"):
             self._refuse(
                 context,
                 f"the {self.label} layout of its element depends on the alignment of a four-component 64-bit "
                 "vector, which is 16 bytes for double4 and 32 bytes for double4_32a",
             )
-        return cuda
+        return source
 
     def _decide(self, context, node):
-        cuda = self._check_modelled(context, node)
+        source = self._check_modelled(context, node)
         if node.form in ("scalar", "vector") and node.boolean:
             return None
         hlsl, std430 = _layout(node, "hlsl"), _layout(node, "std430")
         metal = _layout(node, "metal", self.packed_structs)
-        if cuda == hlsl == std430 == metal:
+        if source == std430 and (self.rules == "opencl" or hlsl == std430 == metal):
             return None
-        if cuda == hlsl:
+        if source == hlsl:
             return HLSL_STRUCTURED
-        if cuda == metal:
+        if source == metal:
             return METAL
         packed = self.packed_structs | set(_struct_names(node))
-        if cuda == _layout(node, "metal", packed):
+        if source == _layout(node, "metal", packed):
             self.packed_structs.update(packed)
             return METAL
         reason = f"the {self.label} layout of its element matches neither the HLSL structured-buffer layout nor the "
         reason += "natural MSL layout of its CrossGL type"
         if any(self.structs[name].alignment for name in _struct_names(node)):
             reason += ", which does not keep the declared alignment of its structs"
+        elif any(self.structs[name].pack for name in _struct_names(node)):
+            reason += ", which does not keep the packing of its structs"
         self._refuse(context, reason)
 
     def _confirm(self, context, node, layout):
@@ -416,10 +514,10 @@ class KernelBufferLayouts:
             return layout
         if not any(name in self.packed_structs for name in _struct_names(node)):
             return layout
-        cuda = _layout(node, "cuda")
-        if cuda == _layout(node, "metal", self.packed_structs):
+        source = _layout(node, self.rules)
+        if source == _layout(node, "metal", self.packed_structs):
             return METAL
-        if cuda == _layout(node, "hlsl"):
+        if source == _layout(node, "hlsl"):
             return HLSL_STRUCTURED
         self._refuse(
             context,
@@ -436,8 +534,9 @@ class EmittedBufferLayouts:
     importer wrote, and marks those lines.
     """
 
-    def __init__(self, label):
+    def __init__(self, label, rules="cuda"):
         self.label = label
+        self.rules = rules
         self.structs = {}
         self.members = []  # (struct name, member type text, output index)
         self.buffers = []  # (context, element type text, output index)
@@ -446,10 +545,12 @@ class EmittedBufferLayouts:
     def struct(self, name, attributes, union=False):
         self.structs.setdefault(name, ([], attributes, union))
 
-    def member(self, struct_name, member_type, member_name, index):
+    def member(
+        self, struct_name, member_type, member_name, index, placement=_PLAIN_MEMBER
+    ):
         entry = self.structs.get(struct_name)
         if entry is not None:
-            entry[0].append((member_type, member_name))
+            entry[0].append((member_type, member_name, placement))
         self.members.append((struct_name, member_type, index))
 
     def alias(self, name, crossgl_type):
@@ -470,6 +571,7 @@ class EmittedBufferLayouts:
             },
             self.aliases,
             self.label,
+            self.rules,
         )
         planner.plan((context, element) for context, element, _index in self.buffers)
         for _context, element, index in self.buffers:

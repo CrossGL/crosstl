@@ -211,8 +211,12 @@ from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_atomic_resources import HLSLAtomicResources
 from .hlsl_bfloat16_vectors import HLSLBfloat16Vectors
 from .hlsl_buffer_block_atomic_values import (
-    generate_hlsl_buffer_block_atomic_value_assignment,
     generate_hlsl_buffer_block_interlocked_statement,
+)
+from .hlsl_buffer_block_reference_arguments import (
+    generate_hlsl_buffer_block_assignment,
+    generate_hlsl_buffer_block_reference_call_statement,
+    generate_hlsl_buffer_block_reference_declaration,
 )
 from .hlsl_byte_address_atomics import (
     emit_hlsl_byte_address_atomic_helpers,
@@ -256,6 +260,7 @@ from .hlsl_ray_queries import hlsl_ray_query_expression, hlsl_ray_query_helpers
 from .hlsl_register_slots import SharedResourceSlots
 from .hlsl_resource_access_variants import HLSLResourceAccessVariantsMixin
 from .hlsl_shader_records import HlslShaderRecords, is_shader_record_buffer
+from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .hlsl_tall_matrix_rows import HlslTallMatrixRows
 from .hlsl_tessellation_varyings import collect_hlsl_tessellation_struct_names
 from .hlsl_texel_buffers import HLSL_TEXEL_BUFFER_TYPES, HLSLTexelBuffers
@@ -468,6 +473,7 @@ class HLSLCodeGen(
         self.required_texture_query_helpers = set()
         self.hlsl_buffer_length = HlslBufferLength()
         self.hlsl_array_value_arguments = HlslArrayValueArguments(self)
+        self.hlsl_storage_array_elements = HlslStorageArrayElements(self)
         self.hlsl_texel_buffers = HLSLTexelBuffers(self)
         self.hlsl_tall_matrix_rows = HlslTallMatrixRows(self)
         self.hlsl_atomic_resources = HLSLAtomicResources(self)
@@ -666,6 +672,7 @@ class HLSLCodeGen(
         self.hlsl_temp_variable_index = 0
         self.glsl_buffer_block_struct_names = set()
         self.lowered_glsl_buffer_blocks = {}
+        self.hlsl_rasterizer_ordered_block_names = frozenset()
         self.unsupported_glsl_buffer_block_variables = set()
         self.unsupported_glsl_buffer_block_variable_types = {}
         self.current_glsl_buffer_block_parameters = {}
@@ -1135,6 +1142,7 @@ class HLSLCodeGen(
         self.required_texture_query_helpers = set()
         self.hlsl_buffer_length = HlslBufferLength()
         self.hlsl_array_value_arguments = HlslArrayValueArguments(self)
+        self.hlsl_storage_array_elements = HlslStorageArrayElements(self)
         self.hlsl_texel_buffers = HLSLTexelBuffers(self)
         self.hlsl_tall_matrix_rows = HlslTallMatrixRows(self)
         self.hlsl_atomic_resources = HLSLAtomicResources(self)
@@ -1581,6 +1589,13 @@ class HLSLCodeGen(
         self.lowered_glsl_buffer_block_struct_names = {
             block["type_name"] for block in self.lowered_glsl_buffer_blocks.values()
         }
+        # Writable blocks a fragment interlock section reaches are RasterizerOrderedByteAddressBuffer views.
+        self.hlsl_rasterizer_ordered_block_names = frozenset(
+            node.name
+            for node in global_vars
+            if getattr(node, "name", None) in self.lowered_glsl_buffer_blocks
+            and self.is_rasterizer_ordered_resource(node)
+        )
         self.unsupported_glsl_buffer_block_struct_names = set(
             self.glsl_buffer_block_struct_lowering_failures
         )
@@ -1941,7 +1956,9 @@ class HLSLCodeGen(
                 mapped_type = (
                     "ByteAddressBuffer"
                     if lowered_block["readonly"]
-                    else "RWByteAddressBuffer"
+                    else self.rasterizer_ordered_resource_type(
+                        "RWByteAddressBuffer", node
+                    )
                 )
                 if lowered_block["readonly"]:
                     space = self.explicit_resource_register_space(node)
@@ -2051,8 +2068,8 @@ class HLSLCodeGen(
                 or self.is_hlsl_readonly_buffer_type(mapped_type)
                 or mapped_type in ["SamplerState", "SamplerComparisonState"]
             )
-            declaration_type = self.directx_resource_declaration_type(
-                f"{mapped_type}{array_suffix}"
+            declaration_type = self.hlsl_storage_array_elements.wrapped_resource_type(
+                self.directx_resource_declaration_type(f"{mapped_type}{array_suffix}")
             )
             declaration = format_c_style_array_declaration(declaration_type, var_name)
             register = ""
@@ -2694,6 +2711,7 @@ class HLSLCodeGen(
         code = (
             code[:storage_helper_offset]
             + self.hlsl_half_storage.declarations()
+            + self.hlsl_storage_array_elements.declarations()
             + self.hlsl_array_value_arguments.declarations()
             + self.generate_hlsl_struct_constructor_helpers()
             + self.hlsl_tall_matrix_rows.declarations()
@@ -4595,7 +4613,8 @@ class HLSLCodeGen(
             declaration = (
                 "\n" + vk_location if vk_location else ""
             ) + format_c_style_array_declaration(
-                param_type, self.hlsl_declaration_identifier_name(p.name)
+                self.hlsl_storage_array_elements.wrapped_resource_type(param_type),
+                self.hlsl_declaration_identifier_name(p.name),
             )
             emit_semantic = semantic
             if (
@@ -5283,6 +5302,11 @@ class HLSLCodeGen(
                     self.generate_statement(statement, indent)
                     for statement in (*effects, declaration)
                 )
+            reference_declaration = generate_hlsl_buffer_block_reference_declaration(
+                self, stmt, indent
+            )
+            if reference_declaration is not None:
+                return reference_declaration
             source_vtype = self.hlsl_source_variable_declared_type(stmt)
             vtype = self.local_variable_declared_type(stmt)
             self.local_variable_types[stmt.name] = self.type_name_string(vtype)
@@ -5491,13 +5515,11 @@ class HLSLCodeGen(
                 return self.hlsl_record_generated_statement_int_constants(
                     stmt, aggregate_assignment
                 )
-            block_atomic_assignment = (
-                generate_hlsl_buffer_block_atomic_value_assignment(self, stmt, indent)
+            block_assignment = generate_hlsl_buffer_block_assignment(
+                self, stmt, stmt, indent
             )
-            if block_atomic_assignment is not None:
-                return self.hlsl_record_generated_statement_int_constants(
-                    stmt, block_atomic_assignment
-                )
+            if block_assignment is not None:
+                return block_assignment
             ternary_assignment = (
                 self.generate_hlsl_typed_buffer_atomic_ternary_assignment_statement(
                     stmt, indent
@@ -5686,15 +5708,11 @@ class HLSLCodeGen(
                         return self.hlsl_record_generated_statement_int_constants(
                             stmt, aggregate_assignment
                         )
-                    block_atomic_assignment = (
-                        generate_hlsl_buffer_block_atomic_value_assignment(
-                            self, stmt.expression, indent
-                        )
+                    block_assignment = generate_hlsl_buffer_block_assignment(
+                        self, stmt, stmt.expression, indent
                     )
-                    if block_atomic_assignment is not None:
-                        return self.hlsl_record_generated_statement_int_constants(
-                            stmt, block_atomic_assignment
-                        )
+                    if block_assignment is not None:
+                        return block_assignment
                     ternary_assignment = self.generate_hlsl_typed_buffer_atomic_ternary_assignment_statement(
                         stmt.expression, indent
                     )
@@ -5734,6 +5752,11 @@ class HLSLCodeGen(
                 )
                 if interlocked_block is not None:
                     return interlocked_block
+                reference_call = generate_hlsl_buffer_block_reference_call_statement(
+                    self, stmt.expression, indent
+                )
+                if reference_call is not None:
+                    return reference_call
                 atomic_statement = self.generate_hlsl_typed_buffer_atomic_statement(
                     stmt.expression
                 )
@@ -6068,8 +6091,9 @@ class HLSLCodeGen(
             if array_type and "[" in array_type and "]" in array_type:
                 # Indexing removes the outermost extent only: g[i] of int[3][2] is int[2].
                 base_type, array_suffix = split_array_type_suffix(array_type)
-                inner = re.fullmatch(r"\[[^\]]*\](.*)", array_suffix or "")
-                return f"{base_type}{inner.group(1)}" if inner else base_type
+                if array_suffix:
+                    inner = re.fullmatch(r"\[[^\]]*\](.*)", array_suffix)
+                    return f"{base_type}{inner.group(1)}" if inner else base_type
             buffer_element_type = self.hlsl_typed_buffer_element_type(
                 array_type,
                 {"Buffer", "RWBuffer", "StructuredBuffer", "RWStructuredBuffer"},

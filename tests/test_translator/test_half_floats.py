@@ -956,7 +956,7 @@ def test_unsupported_half_matrix_constructs_are_refused(tmp_path, target, body, 
 def test_half_matrices_in_buffers_and_unshaped_spellings_are_refused(tmp_path):
     source = METAL_KERNEL.replace(
         "uint i [[thread_position_in_grid]]",
-        "device half3x3* p [[buffer(2)]], uint i [[thread_position_in_grid]]",
+        "device half2x2* p [[buffer(2)]], uint i [[thread_position_in_grid]]",
     ).format(helpers="", body="    o[i] = float(p[0][0][0]);")
     with pytest.raises(HalfFloatUnsupportedError) as raised:
         translate(tmp_path, source, "wgsl", ".metal")

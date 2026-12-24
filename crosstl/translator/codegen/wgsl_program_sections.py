@@ -1,6 +1,7 @@
 """Steps of ``WGSLCodeGen.generate_program`` after the AST rewrites: resetting the per-program state, collecting the struct, constant, resource and function tables, recording module variable types and binding access modes, and rendering the module sections in output order."""
 
 from ..ast import (
+    FunctionNode,
     NamedType,
 )
 from ..refusals import (
@@ -9,6 +10,8 @@ from ..refusals import (
 from ..semantics.enum_values import (
     enum_values,
 )
+from ..semantics.rewrite import pure_user_function_names
+from .ast_walk import walk_ast_values
 from .enum_utils import (
     collect_enum_type_names,
     collect_enum_variant_constants,
@@ -38,6 +41,7 @@ from .wgsl_helper_stages import helper_stage_names
 from .wgsl_matrix_inverse import (
     wgsl_matrix_inverse_helpers,
 )
+from .wgsl_matrix_operators import wgsl_matrix_operator_helpers
 from .wgsl_matrix_resize import (
     wgsl_matrix_resize_helpers,
 )
@@ -75,6 +79,9 @@ class WGSLProgramSectionMixin:
     ):
         """Reset every per-program table before a new module is generated."""
         self._workgroup_size_overrides = WorkgroupSizeOverrides(ast)
+        self.pure_user_function_names = pure_user_function_names(
+            node for node in walk_ast_values(ast) if isinstance(node, FunctionNode)
+        )
         self._location_counters = {"in": 0, "out": 0, "generic": 0}
         self._next_implicit_binding_by_group = {}
         self._identifier_scopes = []
@@ -118,6 +125,7 @@ class WGSLProgramSectionMixin:
         self._sampled_texture_array_dispatch_helpers = {}
         self._frexp_modf_helpers = {}
         self._matrix_inverse_helpers = {}
+        self._matrix_operator_helpers = {}
         self._matrix_resize_helpers = {}
         self._nan_aware_min_max_helpers = {}
         self._uniform_registers = None
@@ -129,6 +137,11 @@ class WGSLProgramSectionMixin:
         self._reserved_bindings_by_group = {}
         self._allocated_bindings_by_group = {}
         self._reserved_sampler_bindings = {}
+        self._companion_sampler_bindings = {}
+        self._used_companion_samplers = set()
+        self._replaced_companion_samplers = set()
+        self._separate_texture_names = set()
+        self._omitted_companion_samplers = set()
         self._explicit_binding_owners = {}
         self._explicit_binding_register_classes = {}
         self._hlsl_register_binding_allocations = {}
@@ -406,23 +419,12 @@ class WGSLProgramSectionMixin:
         if constants:
             emitted_sections.append("\n".join(constants))
 
-        if cbuffers:
-            emitted_sections.append(
-                "\n\n".join(self.generate_cbuffer(node) for node in cbuffers)
+        resource_section_index = len(emitted_sections)
+        emitted_sections.extend(
+            self.render_wgsl_resource_sections(
+                cbuffers, global_variable_nodes, stage_resource_parameters
             )
-
-        stage_resources = [
-            self.generate_stage_resource_parameter(node)
-            for node in stage_resource_parameters
-        ]
-        if stage_resources:
-            emitted_sections.append("\n".join(stage_resources))
-
-        global_variables = [
-            self.generate_global_variable(node) for node in global_variable_nodes
-        ]
-        if global_variables:
-            emitted_sections.append("\n".join(global_variables))
+        )
 
         self._generic_function_specializer = generic_functions
         helper_functions = [
@@ -433,17 +435,45 @@ class WGSLProgramSectionMixin:
         helper_section_index = len(emitted_sections)
         if helper_functions:
             emitted_sections.append("\n\n".join(helper_functions))
-        return helper_functions, helper_section_index
+        return helper_functions, helper_section_index, resource_section_index
+
+    def render_wgsl_resource_sections(
+        self, cbuffers, global_variable_nodes, stage_resource_parameters
+    ):
+        """Render the constant buffer, stage resource and global variable sections."""
+        sections = []
+        if cbuffers:
+            sections.append(
+                "\n\n".join(self.generate_cbuffer(node) for node in cbuffers)
+            )
+
+        stage_resources = [
+            self.generate_stage_resource_parameter(node)
+            for node in stage_resource_parameters
+        ]
+        if stage_resources:
+            sections.append("\n".join(stage_resources))
+
+        global_variables = [
+            self.generate_global_variable(node) for node in global_variable_nodes
+        ]
+        if global_variables:
+            sections.append("\n".join(global_variables))
+        return sections
 
     def render_wgsl_stage_functions_and_helpers(
         self,
         ast,
         target_stage,
+        cbuffers,
         emitted_sections,
         generic_functions,
+        global_variable_nodes,
         helper_functions,
         helper_section_index,
         lines,
+        resource_section_index,
+        stage_resource_parameters,
     ):
         """Render the stage entry points, pending generic specializations and the helpers they need, then append the sections to the output lines."""
         stage_functions = []
@@ -478,6 +508,9 @@ class WGSLProgramSectionMixin:
         matrix_inverse_helpers = wgsl_matrix_inverse_helpers(self)
         if matrix_inverse_helpers:
             emitted_sections.append(matrix_inverse_helpers)
+        matrix_operator_helpers = wgsl_matrix_operator_helpers(self)
+        if matrix_operator_helpers:
+            emitted_sections.append(matrix_operator_helpers)
         matrix_resize_helpers = wgsl_matrix_resize_helpers(self)
         if matrix_resize_helpers:
             emitted_sections.append(matrix_resize_helpers)
@@ -490,6 +523,14 @@ class WGSLProgramSectionMixin:
         half_conversion_helpers = self.generate_half_conversion_helpers()
         if half_conversion_helpers:
             emitted_sections.append(half_conversion_helpers)
+
+        # Only the functions show which companion samplers are needed; the resources are declared again without the rest.
+        resources = (cbuffers, global_variable_nodes, stage_resource_parameters)
+        if self.omit_unneeded_companion_samplers(*resources):
+            sections = self.render_wgsl_resource_sections(*resources)
+            emitted_sections[
+                resource_section_index : resource_section_index + len(sections)
+            ] = sections
 
         if emitted_sections:
             lines.append("")

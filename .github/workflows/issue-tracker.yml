@@ -1,0 +1,126 @@
+name: Issue tracker
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# Turns what the scheduled workflows measured into issues (tools/tracker): refused features and translation matrix
+# gaps from the coverage branch, programs of the newest corpus run that do not translate, conformance cases whose
+# result changes, crashes of the newest fuzzing campaign, and scheduled jobs that keep failing on main. Each distinct
+# cause has one issue, which is updated in place and closed once it no longer happens. Then every open issue without a
+# milestone or a parent gets the ones .github/roadmap.yml gives it. One run files at most 25 new issues, those with
+# the highest impact first; a manual run can file more. A pull request that changes the tracker prints the changes
+# instead of making them. The coverage workflow keeps the coverage tables' own tracking and bug issues up to date.
+on:
+  schedule:
+    # The nightly runs start between 01:00 and 05:00 UTC and take up to six hours; GitHub starts some hours late.
+    - cron: "37 16 * * *"
+  workflow_dispatch:
+    inputs:
+      new:
+        description: Most new issues to file
+        default: "25"
+      apply:
+        description: Make the changes (otherwise only print them)
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - .github/roadmap.yml
+      - .github/workflows/issue-tracker.yml
+      - tools/coverage/causes.py
+      - tools/coverage/issues.py
+      - tools/tracker/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-tracker-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  measurements:
+    name: Collect measurements
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the published coverage and the newest artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/measured"
+          mkdir -p "$out/coverage"
+          git fetch --quiet --depth=1 origin coverage
+          git archive FETCH_HEAD | tar -x -C "$out/coverage"
+
+          # The artifacts of the newest completed run of a workflow on main that still has them. A source without any
+          # is left out, and the tracker then leaves its issues alone.
+          newest() {
+            local workflow="$1" pattern="$2" folder="$3" run sha
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&status=completed&per_page=20" \
+              --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"' \
+              > runs.txt
+            while read -r run sha; do
+              if gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir "$folder" 2> /dev/null; then
+                echo "$sha" > "$folder/commit.txt"
+                echo "$workflow: run $run at $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+                return
+              fi
+            done < runs.txt
+            echo "::warning::No artifacts of $workflow were found, so its issues are left as they are."
+          }
+          newest corpus.yml "corpus-*" "$out/corpus"
+          newest fuzz.yml "fuzz-findings" "$out/fuzz"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: measured
+          retention-days: 7
+          path: ${{ runner.temp }}/measured
+
+  plan:
+    name: Print the issue changes
+    needs: measurements
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/track-issues
+        with:
+          token: ${{ github.token }}
+
+  track:
+    name: File and update issues
+    needs: measurements
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    # Changes are a second apart, so that GitHub's limit on creating content is not reached.
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/track-issues
+        with:
+          token: ${{ github.token }}
+          new: ${{ github.event.inputs.new || '25' }}
+          apply: ${{ github.event_name == 'schedule' || github.event.inputs.apply == 'true' }}

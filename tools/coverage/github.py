@@ -84,29 +84,43 @@ class GitHub:
         return found["status"] in ("ahead", "identical")
 
     def managed(self) -> list[Issue]:
-        """Every issue, open or closed, that has the ``coverage`` label and a marker."""
-        found: list[Issue] = []
+        """Every issue, open or closed, that has the ``coverage`` label and a marker.
+
+        The list GitHub filters by label can leave out an issue created minutes ago, and a run that misses one files
+        it again (#5320 to #5324 are one issue filed by five runs in a row). So the newest issues are read without a
+        filter too.
+        """
+        found: dict[int, Issue] = {}
         page = 1
         while True:
             batch = self._api(
                 "GET", f"issues?state=all&labels={LABEL}&per_page=100&page={page}"
             )
-            for item in batch:
-                issue_key = marker_key(item.get("body"))
-                if issue_key and "pull_request" not in item:
-                    found.append(
-                        Issue(
-                            item["number"],
-                            issue_key,
-                            item["state"],
-                            item["title"],
-                            item.get("body") or "",
-                            tuple(label["name"] for label in item["labels"]),
-                        )
-                    )
+            found |= self._marked(batch)
             if len(batch) < 100:
-                return found
+                break
             page += 1
+        newest = self._api(
+            "GET", "issues?state=all&sort=created&direction=desc&per_page=100"
+        )
+        return list((found | self._marked(newest)).values())
+
+    @staticmethod
+    def _marked(items: list[dict]) -> dict[int, Issue]:
+        return {
+            item["number"]: Issue(
+                item["number"],
+                issue_key,
+                item["state"],
+                item["title"],
+                item.get("body") or "",
+                tuple(label["name"] for label in item["labels"]),
+                item.get("state_reason") or "",
+            )
+            for item in items
+            if (issue_key := marker_key(item.get("body")))
+            and "pull_request" not in item
+        }
 
     def apply(self, action: Action) -> int:
         """Carry out ``action`` and return the issue number."""

@@ -12,6 +12,7 @@ from ..import_exact_lookups import (
     constant_or_literal,
 )
 from ..matrix_order_import import member_is_row_major
+from ..storage_layout_import import storage_block_member_offsets
 from ..type_declaration_names import declarable_struct_name
 from ..VulkanAst import LayoutNode
 
@@ -169,6 +170,21 @@ class VulkanLayoutMixin:
                         block_layout.member_offsets[index]
                         for index in struct_field_indices
                     )
+        elif layout_type == "BUFFER":
+            member_offsets = storage_block_member_offsets(
+                block_name,
+                struct_type_id,
+                types,
+                decorations,
+                member_decorations,
+                lambda length_id: self.spirv_integer_constant_operand(
+                    length_id, constants
+                ),
+            )
+            if member_offsets is not None:
+                node.member_offsets = tuple(
+                    member_offsets[index] for index in struct_field_indices
+                )
         return node
 
     def spirv_has_decoration(self, decorations, target_decoration):

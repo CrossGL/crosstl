@@ -134,8 +134,13 @@ def test_type_aliases_resolve_to_their_types():
         ),
         (
             {"S": [("f32", "a")], "W": [("f32", "x"), ("S", "s")]},
-            {"S": ("__attribute__((packed))",)},
+            {"S": ("__attribute__((aligned(sizeof(float))))",)},
             "layout attribute",
+        ),
+        (
+            {"S": [("f32", "a"), ("f64", "b")], "W": [("f32", "x"), ("S", "s")]},
+            {"S": ("__attribute__((packed))",)},
+            "packing of its structs",
         ),
     ],
 )
@@ -159,14 +164,20 @@ def test_declared_struct_alignment_is_kept_or_refused():
     assert planner.layout("A") is None
 
 
+def test_a_packed_struct_is_kept_where_a_layout_has_its_offsets():
+    # Packed, b follows a at byte 4 as in an HLSL structured buffer; unpacked it is 8-byte aligned.
+    members = [("f32", "a"), ("vec2<f32>", "b")]
+    planner = KernelBufferLayouts({"S": (members, ("__attribute__((packed))",))})
+    planner.plan([("buffer", "S")])
+    assert planner.layout("S") == HLSL_STRUCTURED
+
+
 def test_cuda_import_marks_buffers_and_packed_members(tmp_path):
     code = _translate(tmp_path, STRUCTS, "cgl")
     flat = _flat(code)
-    assert (
-        "@buffer_layout(hlsl_structured) var<storage, read_write> p: array<P>" in flat
-    )
+    assert "@buffer_layout(hlsl_structured) var<storage, read> p: array<P>" in flat
     assert "@buffer_layout(metal) var<storage, read_write> r: array<R>" in flat
-    assert "@buffer_layout(metal) var<storage, read_write> q: array<Q>" in flat
+    assert "@buffer_layout(metal) var<storage, read> q: array<Q>" in flat
     assert "@binding(3) var<storage, read_write> f: array<vec4<f32>" in flat
     assert "struct R { @packed vec3<f32> a; vec2<f32> b; }" in flat
     assert "struct P { f32 a; vec3<f32> b; }" in flat
@@ -209,9 +220,9 @@ def test_opengl_reads_cuda_buffers_in_words(tmp_path):
 
 def test_hlsl_keeps_structured_elements_and_reads_others_in_words(tmp_path):
     code = _flat(_translate(tmp_path, STRUCTS, "directx"))
-    assert "RWStructuredBuffer<P> p : register(u0);" in code
+    assert "StructuredBuffer<P> p : register(t0);" in code
     assert "RWStructuredBuffer<uint> r : register(u1);" in code
-    assert "RWStructuredBuffer<uint> q : register(u2);" in code
+    assert "StructuredBuffer<uint> q : register(t2);" in code
     assert "RWStructuredBuffer<float4> f : register(u3);" in code
     # R.b is at word 4 of six; Q.b.x at word 2 of four.
     assert "asfloat(q[((uint(i) * 4u) + 2u)])" in code

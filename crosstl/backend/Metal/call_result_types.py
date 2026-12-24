@@ -24,12 +24,16 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Iterator, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 from .alias_template_types import (
     expand_alias_template_types,
     find_alias_templates,
     fold_expression_decltypes,
+)
+from .library_call_result_types import (
+    LIBRARY_SAME_TYPE_FUNCTIONS,
+    library_call_result_type,
 )
 
 __all__ = [
@@ -40,6 +44,7 @@ __all__ = [
     "metal_library_function_names",
 ]
 
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_]\w*")
 _CALLEE_RE = re.compile(
     r"(?P<callee>(?:::\s*)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)\s*(?=[<(])"
 )
@@ -93,10 +98,12 @@ def _is_library_name(name: str) -> bool:
 
 @dataclass(frozen=True)
 class CallResultTypes:
-    """Return types by unqualified function name, and the source namespaces."""
+    """Return types by unqualified function name, the source namespaces, and the library names the source declares."""
 
     types: Mapping[str, str]
     namespaces: frozenset[str]
+    # Names of LIBRARY_SAME_TYPE_FUNCTIONS that a free function, template or prototype of the source also declares.
+    declared_library_names: frozenset[str] = frozenset()
 
 
 EMPTY_CALL_RESULT_TYPES = CallResultTypes(types={}, namespaces=frozenset())
@@ -205,7 +212,11 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         and len(set(return_types)) == 1
         and not _is_library_name(name)
     )
-    if not names:
+    # Library names the source may declare too: a source overload competes with the library's.
+    library_names = set(LIBRARY_SAME_TYPE_FUNCTIONS) & set(
+        _IDENTIFIER_RE.findall(preprocessor._mask_comments_and_literals(code))
+    )
+    if not names and not library_names:
         return CallResultTypes(types={}, namespaces=_namespace_names(namespace_spans))
 
     # Every declaration of a name, prototypes included, must be one counted
@@ -218,7 +229,9 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
             preprocessor._find_explicit_template_function_specializations(code).values()
         )
     ]
-    references = preprocessor._find_static_constexpr_calls(code, set(names))
+    references = preprocessor._find_static_constexpr_calls(
+        code, set(names) | library_names
+    )
     declarations = preprocessor._find_free_function_overload_declarations(
         code,
         references,
@@ -236,7 +249,32 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         for name in names
         if len(declarations.get(name, [])) == len(declared[name])
     }
-    return CallResultTypes(types=types, namespaces=_namespace_names(namespace_spans))
+    return CallResultTypes(
+        types=types,
+        namespaces=_namespace_names(namespace_spans),
+        declared_library_names=_declared_library_names(
+            preprocessor, code, library_names, declared, declarations
+        ),
+    )
+
+
+def _declared_library_names(
+    preprocessor, code: str, library_names, declared, declarations
+) -> frozenset[str]:
+    # A definition, template, prototype or explicit specialization of the name, in any namespace.
+    if not library_names:
+        return frozenset()
+    specialized = {
+        key[0].split("::")[-1].strip()
+        for key in preprocessor._find_explicit_template_function_specializations(
+            code, include_namespaced=True
+        )
+    }
+    return frozenset(
+        name
+        for name in library_names
+        if name in declared or declarations.get(name) or name in specialized
+    )
 
 
 def _namespace_names(namespace_spans) -> frozenset[str]:
@@ -303,8 +341,13 @@ def infer_call_result_type(
     scope: CallResultScope,
     local_variable_types: Mapping[str, str],
     structs_by_name: Mapping[str, object] | None = None,
+    infer_operand: Callable[[str], str | None] | None = None,
 ) -> str | None:
-    """The type of ``expr`` when it is one call to an indexed source function."""
+    """The type of ``expr`` when it is one call to an indexed source function.
+
+    With ``infer_operand``, which types an argument expression, a call to a Metal library function that the source
+    does not declare is typed too (library_call_result_types.py).
+    """
     parts = _call_shape(preprocessor, expr)
     if not parts:
         return None
@@ -316,7 +359,19 @@ def infer_call_result_type(
     call_result_types = scope.types(preprocessor)
     return_type = call_result_types.types.get(name)
     if return_type is None:
-        return None
+        if (
+            infer_operand is None
+            or scope.source is None
+            or name not in LIBRARY_SAME_TYPE_FUNCTIONS
+            or name in call_result_types.declared_library_names
+        ):
+            return None
+        open_paren = expr.index("(")
+        if "<" in expr[:open_paren]:
+            # Explicit template arguments name no `T f(T, ...)` overload.
+            return None
+        arguments = preprocessor._split_top_level_commas(expr[open_paren + 1 : -1])
+        return library_call_result_type(parts[:-1], name, arguments, infer_operand)
     if any(qualifier not in call_result_types.namespaces for qualifier in parts[:-1]):
         return None
     return preprocessor._normalize_inferred_expression_type(return_type)

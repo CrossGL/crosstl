@@ -170,7 +170,12 @@ def _function_arities(functions, names):
             parameters = getattr(
                 function, "parameters", getattr(function, "params", [])
             )
-            arities.setdefault(function.name, set()).add(len(parameters or []))
+            count = len(parameters or [])
+            arities.setdefault(function.name, set()).add(count)
+            generic = getattr(function, "generic_params", None) or []
+            if generic:
+                # A call may name the type arguments ahead of the values: ``bump(vec2, w, w)``.
+                arities[function.name].add(count + len(generic))
     return arities
 
 

@@ -67,6 +67,8 @@ class HipLookaheadMixin:
         return self.is_plausible_function_parameter_at_pos(index)
 
     def is_plausible_function_parameter_at_pos(self, index):
+        if self.names_namespace_value_at_pos(index):
+            return False
         type_end = self.skip_type_at_pos(index, allow_unknown_identifier_pointers=True)
         if type_end is None:
             return False
@@ -636,3 +638,20 @@ class HipLookaheadMixin:
                 break
 
         return index
+
+    def names_namespace_value_at_pos(self, index):
+        """Whether the token at ``index`` is a lone name of a namespace-scope variable or constant.
+
+        ``const dim3 BLOCK(N, N);`` declares a variable when ``N`` names a variable ([dcl.ambig.res]/1 applies only
+        to a parameter list that can be one), so its parentheses are a constructor's arguments, not parameters.
+        """
+        names = getattr(self, "namespace_value_names", None)
+        if not names or index + 1 >= len(self.tokens):
+            return False
+        token = self.tokens[index]
+        return (
+            token.type == "IDENTIFIER"
+            and token.value in names
+            and token.value not in self.type_aliases
+            and self.tokens[index + 1].type in {"COMMA", "RPAREN"}
+        )

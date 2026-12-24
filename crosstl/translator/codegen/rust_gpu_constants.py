@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from ..ast import BinaryOpNode, LiteralNode, UnaryOpNode
+from ..ast import BinaryOpNode, LiteralNode, UnaryOpNode, VariableNode
 from .ast_walk import walk_ast_values
 from .scalar_constant_folding import ScalarConstant, ScalarConstantFolder
 
@@ -65,15 +65,29 @@ def _integer_kind(type_value) -> str | None:
 
 
 def rust_integer_constants(ast) -> dict[str, ScalarConstant]:
-    """The ``int``/``uint`` constant globals of ``ast`` whose initializers fold, in declaration order."""
+    """The ``int``/``uint`` constant globals of ``ast`` whose initializers fold.
+
+    A ``const`` global is a constant node, or a variable with that qualifier, as HLSL's ``static const int N`` is.
+    """
     values: dict[str, ScalarConstant] = {}
     folder = ScalarConstantFolder(values.get, _integer_kind)
-    for node in getattr(ast, "constants", None) or []:
-        name = getattr(node, "name", None)
-        kind = _integer_kind(getattr(node, "const_type", getattr(node, "vtype", None)))
+    declarations = [
+        (
+            node.name,
+            getattr(node, "const_type", getattr(node, "vtype", None)),
+            node.value,
+        )
+        for node in getattr(ast, "constants", None) or []
+    ] + [
+        (node.name, node.var_type, node.initial_value)
+        for node in getattr(ast, "global_variables", None) or []
+        if isinstance(node, VariableNode) and "const" in (node.qualifiers or [])
+    ]
+    for name, declared, value in declarations:
+        kind = _integer_kind(declared)
         if not name or kind is None:
             continue
-        folded = folder.fold(getattr(node, "value", None))
+        folded = folder.fold(value)
         if (
             folded is not None
             and isinstance(folded.value, int)

@@ -1,0 +1,1 @@
+HIP and OpenCL import errors now report `file:line:column` with the source line and a caret under the offending token, and `crosstl translate` accepts `--diagnostics-format json` for a machine-readable diagnostic with line, column and message fields.

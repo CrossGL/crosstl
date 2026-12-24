@@ -4,7 +4,10 @@ import re
 
 from crosstl.translator.refusals import HipSourceRefusal
 
-from ...CUDA.array_extents import integral_constant_declaration_value
+from ...CUDA.array_extents import (
+    integral_constant_declaration_value,
+    size_unsized_array_declaration,
+)
 from ...CUDA.group_parameters import tile_in_block
 from ...CUDA.local_memory_spaces import crossgl_zero_value
 from ...device_globals import device_memory_declaration, is_device_memory
@@ -22,6 +25,7 @@ class HipDeclarationMixin:
     """Declaration members of ``HipToCrossGLConverter``."""
 
     def visit_VariableNode(self, node):
+        size_unsized_array_declaration(node)
         raw_name = node.name
         raw_type = self.function_local_materialized_variable_type(node)
         record_definition = self.record_value_definition_from_type(raw_type)
@@ -464,7 +468,10 @@ class HipDeclarationMixin:
             return False
 
         compact_type = getattr(node, "vtype", "").replace(" ", "")
-        return compact_type in {"void*[]", "void**"}
+        # ``void* args[] = {...}`` is sized from its initializer before it is registered.
+        return compact_type == "void**" or bool(
+            re.fullmatch(r"void\*\[\d*\]", compact_type)
+        )
 
     def get_initializer_list_elements(self, value):
         if isinstance(value, InitializerListNode):

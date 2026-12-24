@@ -6,7 +6,6 @@ from crosstl.backend.CUDA.CudaLexer import CudaLexer
 from crosstl.backend.CUDA.CudaParser import CudaParser
 from crosstl.backend.CUDA.local_memory_spaces import crossgl_zero_value
 from crosstl.backend.import_refusals import CudaImportRefused
-from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.lexer import Lexer as CrossGLLexer
 from crosstl.translator.parser import Parser as CrossGLParser
 from crosstl.translator.semantics.declared_functions import UndeclaredFunctionError
@@ -321,9 +320,7 @@ class TestCudaCodeGen:
         assert (
             "@group(0) @binding(3) var<storage, read_write> out: array<f32>" in result
         )
-        assert (
-            "@group(0) @binding(4) var<storage, read_write> input: array<f32>" in result
-        )
+        assert "@group(0) @binding(4) var<storage, read> input: array<f32>" in result
         assert result.count("@group(0) @binding(0)") == 1
         assert "__constant__" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
@@ -402,10 +399,7 @@ class TestCudaCodeGen:
             "@group(0) @binding(0) var<storage, read_write> d_output: array<u32>"
             in result
         )
-        assert (
-            "@group(0) @binding(1) var<storage, read_write> d_input: array<u32>"
-            in result
-        )
+        assert "@group(0) @binding(1) var<storage, read> d_input: array<u32>" in result
         assert "var d_local: ptr<u32>;" in result
         assert "var d_shadow: ptr<u32>;" in result
         assert "d_output[0] = ((d_input[0] & 0xf00) >> 8);" in result
@@ -431,9 +425,9 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var<storage, read_write> kernel_: array<T>" in result
+        assert "var<storage, read> kernel_: array<T>" in result
         assert "output[idx] = (input[idx] + kernel_[idx]);" in result
-        assert "var<storage, read_write> kernel: array<T>" not in result
+        assert "kernel: array<T>" not in result
         CrossGLParser(CrossGLLexer(result).tokens).parse()
 
     def test_enum_class_declaration_conversion(self):
@@ -679,7 +673,7 @@ class TestCudaCodeGen:
         result = codegen.generate(ast)
 
         assert "var grid: vec3<u32> = vec3<u32>(16, 8, 1);" in result
-        assert "var block: vec3<u32> = vec3<u32>(32);" in result
+        assert "var block: vec3<u32> = vec3<u32>(32, 1, 1);" in result
         assert "var v: vec3<f32> = vec3<f32>(1.0f, 2.0f, 3.0f);" in result
         assert "var d: vec2<f64> = vec2<f64>(1.0, 2.0);" in result
         assert "var ids: vec4<u32> = vec4<u32>(1u, 2u, 3u, 4u);" in result
@@ -776,12 +770,12 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "const vec3<u32> windowSize = vec3<u32>(512, 512);" in result
+        assert "const vec3<u32> windowSize = vec3<u32>(512, 512, 1);" in result
         assert "const vec3<u32> windowBlockSize = vec3<u32>(16, 16, 1);" in result
         assert (
             "const vec3<u32> windowGridSize = "
             "vec3<u32>((windowSize.x / windowBlockSize.x), "
-            "(windowSize.y / windowBlockSize.y));"
+            "(windowSize.y / windowBlockSize.y), 1);"
         ) in result
         assert "const dim3(" not in result
 
@@ -1852,7 +1846,7 @@ class TestCudaCodeGen:
         codegen = CudaToCrossGLConverter()
         result = codegen.generate(ast)
 
-        assert "var packedArgs: array<ptr<void>> = {(&data), (&n)};" in result
+        assert "var packedArgs: array<ptr<void>, 2> = {(&data), (&n)};" in result
         assert "// Kernel launch: kernel<<<grid, block, 0, stream>>>()" in result
         assert "// Arguments: data, n" in result
         assert "cudaLaunchKernel" not in result
@@ -10099,25 +10093,17 @@ class TestCudaCodeGen:
         source_path = tmp_path / "kernel.cu"
         source_path.write_text(code)
 
-        # rust-gpu has no binding for the plain-value parameter yet, so it is refused by name.
-        with pytest.raises(
-            RustLoweringRefused,
-            match="compute entry parameter 'value' is not a compute built-in input",
-        ):
-            translate(str(source_path), backend="rust", format_output=False)
-
-        source_path.write_text(
-            code.replace(", float value)", ")").replace("= value;", "= 1.0f;")
-        )
         result = translate(str(source_path), backend="rust", format_output=False)
 
-        # The pointer parameters are rust-gpu storage-buffer slices of the compute entry point.
+        # The pointer parameters are rust-gpu storage-buffer slices of the compute entry point, and the plain value
+        # is a member of the constant block after them.
         assert (
-            "pub fn kernel(#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] data: &mut [f32], "
-            "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &mut [i32])"
+            "pub fn kernel(#[spirv(uniform, descriptor_set = 0, binding = 2)] kernel_args: &kernel_Args, "
+            "#[spirv(storage_buffer, descriptor_set = 0, binding = 0)] data: &mut [f32], "
+            "#[spirv(storage_buffer, descriptor_set = 0, binding = 1)] indices: &[i32])"
             in result
         )
-        assert "data[indices[0] as usize] = 1.0;" in result
+        assert "data[indices[0] as usize] = kernel_args.value;" in result
 
     def test_cuda_load_cache_intrinsics_from_programming_guide_pointer_address_conversion(
         self,

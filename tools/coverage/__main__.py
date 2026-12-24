@@ -30,6 +30,7 @@ from . import (
     features,
     github,
     issues,
+    linking,
     lowering,
     pairs,
     publish,
@@ -37,6 +38,7 @@ from . import (
     runner,
     spirv_input,
     tint,
+    upstream,
     validators,
 )
 from .model import DIRECTIONS
@@ -84,7 +86,7 @@ def _parser() -> argparse.ArgumentParser:
         "--execute",
         action="store_true",
         help="also run supported compute probes on the conformance harness's runtimes and compare them with the "
-        "native probe",
+        "native probe, and link supported GLSL, GLSL ES and WebGL probes in an OpenGL or OpenGL ES context",
     )
     run.add_argument(
         "--runtimes",
@@ -180,6 +182,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "tools", help="list each language's reference tool and the version found"
+    )
+    commands.add_parser(
+        "fetch", help="download every pinned upstream source that is not cached"
     )
     listing = commands.add_parser(
         "features", help="print the feature list of one language"
@@ -319,6 +324,17 @@ def _run(args: argparse.Namespace) -> int:
         if args.strict and idle:
             print(f"error: no executable {', '.join(idle)} probe ran", file=sys.stderr)
             return 2
+        # An execution-only report is read only for its runtimes' verdicts, so it links nothing.
+        if not args.execution_only:
+            results, contexts, unlinked = linking.run(results)
+            linked = sum(1 for r in results if r.linked)
+            print(f"linked {linked} probes in {', '.join(contexts) or 'no context'}")
+            if args.strict and unlinked:
+                print(
+                    f"error: no OpenGL context to link the {', '.join(unlinked)} probes in",
+                    file=sys.stderr,
+                )
+                return 2
     data = report.build(
         results,
         languages,
@@ -474,6 +490,11 @@ def main(argv: list[str] | None = None) -> int:
             return _tools()
         if args.command == "matrix-due":
             return _matrix_due(args)
+        if args.command == "fetch":
+            for name in upstream.SOURCES:
+                upstream.fetch(name)
+            print(f"{len(upstream.SOURCES)} upstream sources cached")
+            return 0
         if args.command == "compare":
             published, current = (
                 report.load(path) for path in (args.published, args.report)

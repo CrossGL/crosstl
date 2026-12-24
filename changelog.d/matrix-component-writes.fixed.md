@@ -1,0 +1,1 @@
+HLSL and Slang statements that write part of a matrix row (`world[3].xyz = p`) or several matrix elements (`m._m00_m11 = v`) are translated instead of refused. A write to a matrix row stores only the components of that row, so invocations that write other rows of the same matrix in a buffer or in groupshared memory no longer overwrite each other.

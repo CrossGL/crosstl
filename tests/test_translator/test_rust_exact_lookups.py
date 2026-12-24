@@ -127,13 +127,10 @@ shader S {
 """
 
 
-def test_ray_generation_programs_are_refused_by_stage():
-    message = refused(
-        RustLoweringRefused,
-        _rust,
-        _RAY_PROGRAM % "TraceRay(scene, 0, 0xFF, 0, 1, 0, ray, payload);",
-    )
-    assert "ray_generation entry points are not lowered for rust-gpu" in message
+def test_ray_generation_programs_trace_with_spirv_std():
+    code = _rust(_RAY_PROGRAM % "TraceRay(scene, 0, 0xFF, 0, 1, 0, ray, payload);")
+    assert "#[spirv(ray_generation)]" in code
+    assert "scene.trace_ray(" in code
 
 
 def test_trace_ray_with_another_argument_count_is_refused():
@@ -142,9 +139,7 @@ def test_trace_ray_with_another_argument_count_is_refused():
         _rust,
         _RAY_PROGRAM % "TraceRay(scene, 0, 0xFF, 0, 1, 0, ray, payload, payload);",
     )
-    assert "TraceRay with 9 arguments: the Rust runtime's trace_ray takes 8 or 11" in (
-        message
-    )
+    assert "'TraceRay' with 9 arguments has no rust-gpu lowering" in message
 
 
 def test_every_ray_stage_has_a_metadata_name():

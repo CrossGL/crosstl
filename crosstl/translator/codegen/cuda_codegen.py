@@ -40,9 +40,12 @@ from .cuda_function_prototypes import (
     prototype_of,
 )
 from .cuda_gather import CudaGatherMixin
+from .cuda_half2_math import half2_math_result_type
 from .cuda_hip_array_copies import generate_cpp_array_initializer
 from .cuda_library_functions import rename_cuda_library_functions
 from .cuda_math_calls import CudaMathCallMixin
+from .cuda_matrix_helpers import MATRIX_HELPERS_MARKER, insert_matrix_helpers
+from .cuda_matrix_types import matrix_expression_type
 from .cuda_query_metadata import CudaQueryMetadataMixin
 from .cuda_query_returns import CudaQueryReturnMixin
 from .cuda_refusals import CudaLoweringRefused
@@ -95,6 +98,7 @@ from .resource_query import ResourceQueryMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .stage_local_structs import module_structs
 from .stage_utils import is_fragment_output_parameter
+from .type_query_memo import scoped_type_query
 from .value_array_parameters import (
     collect_function_parameters_by_name,
     collect_struct_names,
@@ -460,7 +464,7 @@ class CudaCodeGen(
         self.reserve_explicit_cuda_resource_bindings(ast_node)
         self.visit(ast_node)
         self.insert_helper_functions()
-        result = "\n".join(self.output)
+        result = insert_matrix_helpers("\n".join(self.output))
         self.reject_unresolved_generic_output(result)
         return result
 
@@ -524,7 +528,7 @@ class CudaCodeGen(
         # CUDA headers above declares.
         self.emit("#include <cstdint>")
         self.emit("")
-        self.emit_generated_code(self.generate_cuda_matrix_type_helpers())
+        self.emit(MATRIX_HELPERS_MARKER)
         self.emit("")
         if self.has_geometry_stage(node):
             self.emit_generated_code(self.generate_cuda_geometry_stream_helpers())
@@ -1403,10 +1407,14 @@ class CudaCodeGen(
             return parts[1]
         return None
 
+    @scoped_type_query
     def expression_result_type(self, node):
         """Infer expression result types with CUDA structured-buffer operations."""
         if is_comma_expression(node):
             return self.expression_result_type(comma_result_operand(node))
+        matrix_type = matrix_expression_type(self, node)
+        if matrix_type is not None:
+            return matrix_type
         if isinstance(node, (IdentifierNode, VariableNode)):
             name = getattr(node, "name", None)
             if not self.cuda_identifier_shadows_compute_builtin(name):
@@ -1470,6 +1478,9 @@ class CudaCodeGen(
             )
             if componentwise_type is not None:
                 return componentwise_type
+            half2_math_type = half2_math_result_type(self, func_name, raw_args)
+            if half2_math_type is not None:
+                return half2_math_type
             if func_name in CUDA_WAVE_OP_ARITIES:
                 return self.wave_result_type(
                     func_name,
