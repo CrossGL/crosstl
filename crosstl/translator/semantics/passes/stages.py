@@ -34,6 +34,7 @@ from ..metal_simd_group_width import require_metal_simd_group_width
 from ..metal_vector_scalar_operands import convert_metal_vector_scalar_operands
 from ..module_stage_outputs import adopt_module_stage_outputs
 from ..ray_queries import adapt_ray_queries
+from ..returned_output_structures import return_output_structures
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
@@ -53,6 +54,7 @@ def run(program, report, entry_point=None) -> None:
     pass_distance_arrays(program, report.target)
     declare_builtin_outputs(program, report.target)
     spell_slang_vertex_indices(program, report.target)
+    return_output_structures(program, report.target)
     require_metal_simd_group_width(program, report.source, report.target)
     lower_compute_input_parameters(program, report.target)
     pass_builtin_inputs(program, report.target, entry_point)
