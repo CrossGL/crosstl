@@ -767,11 +767,13 @@ class SpirvBufferMethodMixin:
         components = []
         for component_index in range(component_count):
             index = self.byte_address_component_index(element_index, component_index)
-            component = self.call_resource_function(
-                "buffer_load", [buffer_pointer, index]
+            pointer = self.structured_buffer_element_pointer(buffer_pointer, index)
+            if pointer is None:
+                self.refuse_lowering(f"{diagnostic_name} requires a buffer of words")
+                return self.byte_address_default_value(component_count)
+            component = self.load_from_variable(
+                pointer, self.variable_value_types[pointer.id]
             )
-            if component is None:
-                component = self.default_value_for_type(uint_type)
             components.append(self.convert_value_to_type(component, uint_type))
 
         if component_count == 1:
@@ -780,6 +782,13 @@ class SpirvBufferMethodMixin:
         return self.composite_construct(
             self.byte_address_value_type(component_count), components
         )
+
+    def store_buffer_word(self, buffer_pointer, index, value, diagnostic_name) -> None:
+        pointer = self.structured_buffer_element_pointer(buffer_pointer, index)
+        if pointer is None:
+            self.refuse_lowering(f"{diagnostic_name} requires a buffer of words")
+            return
+        self.store_to_variable(pointer, value)
 
     def store_byte_address_buffer_value(
         self,
@@ -792,8 +801,8 @@ class SpirvBufferMethodMixin:
         uint_type = self.register_primitive_type("uint")
         if component_count == 1:
             value = self.convert_value_to_type(value, uint_type)
-            self.call_resource_function(
-                "buffer_store", [buffer_pointer, element_index, value]
+            self.store_buffer_word(
+                buffer_pointer, element_index, value, diagnostic_name
             )
             return
 
@@ -827,9 +836,7 @@ class SpirvBufferMethodMixin:
         for component_index in range(component_count):
             component = self.composite_extract(value, uint_type, component_index)
             index = self.byte_address_component_index(element_index, component_index)
-            self.call_resource_function(
-                "buffer_store", [buffer_pointer, index, component]
-            )
+            self.store_buffer_word(buffer_pointer, index, component, diagnostic_name)
 
     def call_byte_address_buffer_load_helper(
         self, function_name: str, args: List[SpirvId], component_count: int

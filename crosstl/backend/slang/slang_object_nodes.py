@@ -9,6 +9,7 @@ from .slang_type_names import (
 )
 from .SlangAst import (
     ASTNode,
+    FunctionNode,
     MethodCallNode,
     VariableNode,
 )
@@ -134,3 +135,13 @@ class Substitution:
 
         map_texts(node, rewrite, set())
         return node
+
+
+def plain_function(return_type, name, parameters, body, qualifiers=None):
+    """A function declared here rather than by the source."""
+    made = FunctionNode(return_type, name, parameters, body, qualifiers=qualifiers)
+    made.generic_parameters = None
+    made.generic_constraints = []
+    made.is_generic = False
+    made.is_declaration = False
+    return made

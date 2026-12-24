@@ -12,6 +12,7 @@ from .slang_object_nodes import (
     ObjectProblem,
     is_static,
     nodes_below,
+    plain_function,
     reference,
 )
 from .slang_type_names import (
@@ -20,8 +21,10 @@ from .slang_type_names import (
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
+    ASTNode,
     BinaryOpNode,
     BlockNode,
+    DoWhileNode,
     ForNode,
     FunctionCallNode,
     IfNode,
@@ -32,9 +35,14 @@ from .SlangAst import (
     StructNode,
     UnaryOpNode,
     VariableNode,
+    WhileNode,
 )
 
 __all__ = ["StatementImport"]
+
+
+def is_lambda(node):
+    return isinstance(node, FunctionCallNode) and node.name == "lambda" and node.args
 
 
 class StatementImport:
@@ -80,6 +88,8 @@ class StatementImport:
             return [self.declaration(node, None)]
         if isinstance(node, AssignmentNode):
             if isinstance(node.left, VariableNode) and node.left.vtype:
+                if is_lambda(node.right):
+                    return self.function_value(node.left, node.right)
                 return [self.declaration(node.left, node)]
             return self.assignment(node)
         if isinstance(node, UnaryOpNode) and node.op.endswith(
@@ -97,6 +107,18 @@ class StatementImport:
             return [node]
         if isinstance(node, ForNode):
             return self.loop(node)
+        if isinstance(node, (WhileNode, DoWhileNode)):
+            outside, self.before = self.before, []
+            node.condition = self.expression(node.condition)
+            if self.before:
+                raise ObjectProblem("a loop condition that needs a value of its own")
+            self.before = outside
+            node.body = self.block(node.body)
+            return [node]
+        if isinstance(node, MethodCallNode):
+            access = self.byte_address_method(node)
+            if access is not None and access[0] == "Store":
+                return self.typed_store(node, access[1])
         if isinstance(node, StructNode):
             self.structs[node.name] = node
             self.lower_members(node)
@@ -161,6 +183,67 @@ class StatementImport:
                 )
             made = assignment
         self.declare(variable, declared)
+        return made
+
+    def pass_captured(self, node):
+        """Call the function a function value stands for, with the values it captured."""
+        variable = str(self.lookup(node.name))
+        if not variable.startswith("lambda:"):
+            return None
+        node.name = variable.partition(":")[2]
+        node.args = [
+            *(reference(item) for item in self.lambdas[node.name]),
+            *node.args,
+        ]
+        return self.functions[node.name][0]
+
+    def function_value(self, variable, node):
+        """``let f = (int x) => x * c;`` as a function that also takes the values it captures."""
+        parameters = [*node.args[:-1]]
+        body = node.args[-1]
+        if not isinstance(body, ASTNode) or (
+            isinstance(body, VariableNode) and body.vtype
+        ):
+            raise ObjectProblem("a function expression with a statement body")
+        own = {parameter.name for parameter in parameters}
+        made, captured = [], {}
+        for item in list(nodes_below(body)):
+            if isinstance(item, FunctionCallNode) and isinstance(item.name, str):
+                self.pass_captured(item)
+        for item in nodes_below(body):
+            if not isinstance(item, VariableNode) or item.name in own:
+                continue
+            local = any(item.name in scope for scope in self.scopes[1:])
+            if not local:
+                if item.name == "this" or (
+                    self.receiver is not None
+                    and any(m.name == item.name for m in self.receiver.members)
+                ):
+                    raise ObjectProblem("a function expression that reads its object")
+                continue
+            if item.name not in captured:
+                # The function keeps the value the variable has here.
+                kept = VariableNode(self.lookup(item.name), self.temporary())
+                made.append(AssignmentNode(kept, reference(item.name)))
+                self.declare(kept)
+                captured[item.name] = kept
+            item.name = captured[item.name].name
+        values = [VariableNode(kept.vtype, kept.name) for kept in captured.values()]
+        self.scopes.append({})
+        for parameter in (*values, *parameters):
+            self.declare(parameter)
+        kind = self.type_of(body)
+        self.scopes.pop()
+        if kind is None:
+            raise ObjectProblem("a function expression whose result type is not known")
+        function = plain_function(
+            kind, self.unique(variable.name), [*values, *parameters], [ReturnNode(body)]
+        )
+        self.functions[function.name] = [function]
+        self.written_functions.append(function)
+        self.pending.append((self.lower_function, function))
+        self.lambdas[function.name] = [kept.name for kept in values]
+        self.scopes[-1][variable.name] = f"lambda:{function.name}"
         return made
 
     def original_constructors(self, struct):

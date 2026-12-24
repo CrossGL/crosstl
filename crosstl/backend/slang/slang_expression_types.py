@@ -42,8 +42,32 @@ _CONSTRUCTIBLE = re.compile(
 _SAME_TYPE = frozenset(
     "abs acos asin atan atan2 ceil clamp cos cosh cross exp exp2 floor fmod frac lerp log log2 log10 mad max min "
     "normalize pow radians degrees reflect refract round rsqrt saturate sin sinh smoothstep sqrt step tan tanh trunc "
-    "ddx ddy fwidth sign".split()
+    "ddx ddy fwidth sign reversebits firstbithigh firstbitlow WaveReadLaneFirst WaveReadLaneAt WaveActiveSum "
+    "WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor WavePrefixSum "
+    "WavePrefixProduct QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal QuadReadLaneAt".split()
 )
+# Built-in functions whose result has another scalar type and as many components.
+_OTHER_SCALAR = {
+    "asuint": "uint",
+    "asint": "int",
+    "asfloat": "float",
+    "countbits": "uint",
+    "f32tof16": "uint",
+    "f16tof32": "float",
+    "isnan": "bool",
+    "isinf": "bool",
+}
+# The untyped reads of a byte-address buffer.
+_BYTE_LOADS = {"Load": "uint", "Load2": "uint2", "Load3": "uint3", "Load4": "uint4"}
+_FIXED = {
+    "any": "bool",
+    "all": "bool",
+    "WaveGetLaneIndex": "uint",
+    "WaveGetLaneCount": "uint",
+    "WaveActiveCountBits": "uint",
+    "WavePrefixCountBits": "uint",
+    "WaveIsFirstLane": "bool",
+}
 _RANKS = {"bool": 0, "int": 1, "uint": 2, "half": 3, "float": 4, "double": 5}
 
 
@@ -173,6 +197,9 @@ class ExpressionTypes:
         if _CONSTRUCTIBLE.fullmatch(name):
             return name
         variable = self.lookup(name)
+        if str(variable).startswith("lambda:"):
+            function = self.functions[variable.partition(":")[2]][0]
+            return self.resolved(function.return_type)
         if variable is not None:
             return self._called_type(self.struct_of(variable), "operator()", node.args)
         head, _, method = name.rpartition("::")
@@ -191,6 +218,14 @@ class ExpressionTypes:
                 return self.resolved(substitute(function.return_type, values))
         if base in _SAME_TYPE and node.args:
             return self.type_of(node.args[0])
+        if base in _FIXED:
+            return _FIXED[base]
+        if base in _OTHER_SCALAR and len(node.args) == 1:
+            kind = self.type_of(node.args[0])
+            parts = vector_parts(kind) or (kind, "")
+            return kind and f"{_OTHER_SCALAR[base]}{parts[1]}"
+        if base == "select" and len(node.args) == 3:
+            return self.type_of(node.args[1])
         if base in ("dot", "length", "distance") and node.args:
             parts = vector_parts(self.type_of(node.args[0]))
             return parts[0] if parts else None
@@ -248,6 +283,11 @@ class ExpressionTypes:
         base, arguments = split_generic(kind)
         if arguments and _BUFFER.fullmatch(base) and node.method == "Load":
             return self.resolved(arguments[0])
+        if "ByteAddressBuffer" in str(kind):
+            name, loaded = split_generic(node.method)
+            if name in ("Load", "LoadAligned") and loaded:
+                return self.resolved(loaded[0])
+            return _BYTE_LOADS.get(name)
         free = self.builtin_methods.get((kind, node.method))
         if free is not None:
             return self.resolved(free.return_type)

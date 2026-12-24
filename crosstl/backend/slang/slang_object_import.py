@@ -28,6 +28,7 @@ from .slang_atomic_type_import import (
     atomic_call,
     atomic_element,
 )
+from .slang_byte_address_import import ByteAddressImport
 from .slang_expression_types import ExpressionTypes
 from .slang_generic_copies import GenericCopies
 from .slang_object_nodes import (
@@ -153,9 +154,9 @@ def _uses_objects(ast) -> bool:
     ):
         return True
     wanted = re.compile(
-        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^getCount$"
+        r"\bA(?:tomic|rray)<|\bOptional<|\bTuple<|^makeTuple$|^lambda$|^getCount$"
     )
-    seen = set()
+    typed_access = re.compile(r"(?:Load|Store)(?:Aligned)?(?:<|$)")
     declarations = [
         ast.structs,
         ast.global_vars,
@@ -164,11 +165,20 @@ def _uses_objects(ast) -> bool:
         getattr(ast, "typedefs", None) or [],
         getattr(ast, "exports", None) or [],
     ]
-    return any(wanted.search(text) for text in texts(declarations, seen))
+    found = set(texts(declarations, set()))
+    return any(wanted.search(text) for text in found) or (
+        any("ByteAddressBuffer" in text for text in found)
+        and any(typed_access.match(text) for text in found)
+    )
 
 
 class _Importer(
-    GenericCopies, StructureImport, StatementImport, ValueImport, ExpressionTypes
+    GenericCopies,
+    ByteAddressImport,
+    StructureImport,
+    StatementImport,
+    ValueImport,
+    ExpressionTypes,
 ):
     def __init__(self, ast):
         self.ast = ast
@@ -205,6 +215,7 @@ class _Importer(
         self.replaced_functions = set()
         self.kept_alive = []
         self.statics = []
+        self.lambdas = {}  # function -> the names of the values it captures
 
     # ------------------------------------------------------------ declarations
 
@@ -588,6 +599,12 @@ class _Importer(
         return node
 
     def binary(self, node):
+        if node.op == "is":
+            kind = self.type_of(node.left)
+            wanted = self.resolved(node_name(node.right) or str(node.right))
+            if kind is None or self.struct_of(kind) is None:
+                raise ObjectProblem("'is' on a value whose type is not known")
+            return "true" if kind == wanted else "false"
         for value, other in ((node.left, node.right), (node.right, node.left)):
             if self.is_none(value) and node.op in ("==", "!="):
                 present = MemberAccessNode(self.expression(other), "hasValue")
@@ -693,6 +710,10 @@ class _Importer(
         if name == "makeTuple" and name not in self.functions:
             return self.tuple_value(node, expected)
         variable = self.lookup(name)
+        function = self.pass_captured(node)
+        if function is not None:
+            node.args = self.arguments(node.args, function)
+            return node
         if variable is not None:
             struct = self.struct_of(variable)
             if struct is not None and self.has_method(struct, "operator()"):
@@ -809,6 +830,10 @@ class _Importer(
 
     def method_call(self, node):
         kind = self.type_of(node.object)
+        access = self.byte_address_method(node)
+        if access is not None:
+            load = access[0] == "Load"
+            return (self.typed_load if load else self.nested_store)(node, access[1])
         element = atomic_element(kind)
         method = str(node.method)
         if element is not None and method in ATOMIC_METHODS:

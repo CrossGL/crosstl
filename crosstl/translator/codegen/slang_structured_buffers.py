@@ -292,7 +292,8 @@ class SlangStructuredBuffersMixin:
         result_type = self.convert_type(result_type)
         if not expected_type or not result_type:
             return None
-        if expected_type == result_type:
+        if expected_type in (result_type, result_type.removeprefix("u")):
+            # Slang converts ``uint`` words to ``int`` where they are used, keeping the bits.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 

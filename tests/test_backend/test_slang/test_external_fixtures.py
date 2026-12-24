@@ -492,8 +492,9 @@ EXTERNAL_FIXTURES = [
             }
         """
         ),
-        # CrossGL has no labeled break; the import is refused rather than written as text.
-        "refused": "'break outer' leaves an enclosing labeled statement",
+        # CrossGL has no labeled break; the inner loop sets a flag that the outer one tests.
+        "contains": ["result++;", "break;"],
+        "not_contains": ["outer:", "break outer"],
     },
     {
         # Source: https://github.com/shader-slang/slang
@@ -1744,7 +1745,8 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "image2D texFrame @format(unknown);",
+            "image2D texFrame @vk_binding(1, 0) @format(unknown);",
+            "cbuffer GlobalParams @vk_binding(0, 0) {",
             "bool mandelbrot(inout vec2 z, out int i)",
             "layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;",
             "imageStore(texFrame, thread, vec4(color, 1.0));",
@@ -2094,7 +2096,7 @@ EXTERNAL_FIXTURES = [
         ),
         "crossgl": True,
         "contains": [
-            "static const uint64_t u64Const = 0xffffffffffffffffu;",
+            "static const uint64_t u64Const = 0xfffffffffffffffful;",
             "outputBuffer[0] = u64Const;",
         ],
         "not_contains": ["ULL", "LL"],

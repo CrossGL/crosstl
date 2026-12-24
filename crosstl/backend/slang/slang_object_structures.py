@@ -7,6 +7,7 @@ import copy
 from .slang_object_nodes import (
     ObjectProblem,
     is_static,
+    plain_function,
     reference,
 )
 from .slang_type_names import (
@@ -15,7 +16,6 @@ from .slang_type_names import (
 from .SlangAst import (
     AssignmentNode,
     ASTNode,
-    FunctionNode,
     MethodCallNode,
     ReturnNode,
     VariableNode,
@@ -131,11 +131,7 @@ class StructureImport:
             constructor.name = body_name
             constructor.return_type = "void"
             constructor.attributes = [{"name": "mutating", "arguments": []}]
-            free = FunctionNode(struct.name, name, parameters, [])
-            free.generic_parameters = None
-            free.generic_constraints = []
-            free.is_generic = False
-            free.is_declaration = False
+            free = plain_function(struct.name, name, parameters, [])
             made = "constructed_"
             free.body = [
                 AssignmentNode(
@@ -230,17 +226,13 @@ class StructureImport:
             while method_name in members:
                 method_name += "_"
             members.add(method_name)
-            method = FunctionNode(
+            method = plain_function(
                 value_type if kind == "get" else "void",
                 method_name,
                 copy.deepcopy(parameters),
                 body,
                 qualifiers=["static"] if is_static(node) else [],
             )
-            method.generic_parameters = None
-            method.generic_constraints = []
-            method.is_generic = False
-            method.is_declaration = False
             if kind == "set":
                 method.params.append(VariableNode(value_type, incoming))
                 method.attributes = [{"name": "mutating", "arguments": []}]

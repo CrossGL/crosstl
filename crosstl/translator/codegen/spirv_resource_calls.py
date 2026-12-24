@@ -175,18 +175,16 @@ class SpirvResourceCallMixin:
                 return self.default_value_for_buffer_load_failure(args)
 
             metadata = self.structured_buffer_metadata_for_pointer(args[0])
+            if metadata is not None and metadata.get("byte_address"):
+                # The index of a byte-address buffer counts bytes.
+                return self.call_byte_address_buffer_load_helper(function_name, args, 1)
             if metadata is not None and metadata.get("writeonly"):
                 self.refuse_lowering("buffer_load requires a readable buffer")
                 return self.default_value_for_buffer_load_failure(args)
-            if (
-                metadata is not None
-                and not metadata.get("byte_address")
-                and metadata.get("buffer_kind")
-                not in {
-                    "StructuredBuffer",
-                    "RWStructuredBuffer",
-                }
-            ):
+            if metadata is not None and metadata.get("buffer_kind") not in {
+                "StructuredBuffer",
+                "RWStructuredBuffer",
+            }:
                 self.refuse_lowering("buffer_load requires a StructuredBuffer operand")
                 return self.default_value_for_buffer_load_failure(args)
 
@@ -217,10 +215,11 @@ class SpirvResourceCallMixin:
                     "buffer_store requires an RWStructuredBuffer operand"
                 )
                 return None
-            if (
-                not metadata.get("byte_address")
-                and metadata.get("buffer_kind") != "RWStructuredBuffer"
-            ):
+            if metadata.get("byte_address"):
+                return self.call_byte_address_buffer_store_helper(
+                    function_name, args, 1
+                )
+            if metadata.get("buffer_kind") != "RWStructuredBuffer":
                 self.refuse_lowering(
                     "buffer_store requires an RWStructuredBuffer operand"
                 )

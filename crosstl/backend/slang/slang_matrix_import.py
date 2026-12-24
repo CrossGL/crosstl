@@ -45,6 +45,9 @@ from ..matrix_component_writes import identifier_names, matrix_component_write
 
 _MATRIX_SCALARS = ("float", "double", "int", "uint", "bool")
 _MATRIX_TYPE = re.compile(r"(float|double|int|uint|bool)([1-4])x([1-4])")
+_MATRIX_BUFFER = re.compile(
+    r"(\w*(?:Buffer|ParameterBlock)<)((?:float|double|int|uint|bool)([1-4])x([1-4]))((?:\[\d+\])*>)"
+)
 _VECTOR_TYPE = re.compile(r"(float|half|double|int|uint|bool)([1-4])")
 _ZERO_BASED_ELEMENTS = re.compile(r"(?:_m[0-3][0-3])+")
 _ONE_BASED_ELEMENTS = re.compile(r"(?:_[1-4][1-4])+")
@@ -251,6 +254,17 @@ class SlangMatrixImportMixin:
         if scalar not in _MATRIX_SCALARS or not (2 <= rows <= 4 and 2 <= cols <= 4):
             return None
         return scalar, rows, cols
+
+    def map_matrix_elements(self, type_name):
+        """``type_name`` with the matrix a buffer holds spelled as CrossGL's ``matCxR``.
+
+        ``RWStructuredBuffer<float3x4>`` holds 3 rows of 4 columns, a name CrossGL refuses because Metal reads it as
+        3 columns. Square matrices have one shape under either name.
+        """
+        match = _MATRIX_BUFFER.fullmatch(str(type_name))
+        if match is None or match.group(3) == match.group(4):
+            return type_name
+        return f"{match.group(1)}{self.map_slang_matrix_type(match.group(2))}{match.group(5)}"
 
     def map_slang_matrix_type(self, type_name):
         """CrossGL spelling of a Slang matrix type, ``None`` for other types."""

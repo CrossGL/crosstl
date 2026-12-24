@@ -30,6 +30,8 @@ from .slang_core_function_import import (
     is_double_operand,
 )
 from .slang_image_format_inference import slang_inferred_image_format
+from .slang_labeled_jumps import lower_labeled_jumps
+from .slang_loose_uniforms import gather_loose_uniforms
 from .slang_matrix_import import SlangMatrixImportMixin
 from .slang_narrow_arithmetic import SlangNarrowArithmeticMixin
 from .slang_object_import import import_objects
@@ -801,6 +803,7 @@ class SlangToCrossGLConverter(
         }
 
     def generate(self, ast):
+        gather_loose_uniforms(ast, self.has_explicit_stage_attribute)
         try:
             import_objects(ast)
         except ObjectProblem as problem:
@@ -819,6 +822,16 @@ class SlangToCrossGLConverter(
             *extension_methods,
             *exported_functions,
         ]
+        lower_labeled_jumps(
+            [
+                *functions,
+                *(
+                    method
+                    for struct in ast.structs
+                    for method in getattr(struct, "methods", None) or []
+                ),
+            ]
+        )
         import_rasterizer_ordered_views(ast, functions)
         layout_problems = import_structured_buffer_layouts(ast, functions)
         if layout_problems:
@@ -3026,7 +3039,9 @@ class SlangToCrossGLConverter(
     def normalize_integer_suffix(self, body, suffix):
         if not suffix:
             return body
-        return f"{body}u" if "u" in suffix.lower() else body
+        # ``l`` and ``ll`` both make a 64-bit integer.
+        suffix = suffix.lower()
+        return f"{body}{'u' if 'u' in suffix else ''}{'l' if 'l' in suffix else ''}"
 
     def map_type(self, slang_type):
         """Map a Slang type name to the closest CrossGL type name."""
@@ -3072,6 +3087,7 @@ class SlangToCrossGLConverter(
             )
             mapped_type = self.sanitize_generic_type_expression_arguments(mapped_type)
             mapped_type = self.rename_struct_types(mapped_type)
+            mapped_type = self.map_matrix_elements(mapped_type)
             return f"{mapped_type}{pointer_suffix}"
         return slang_type
 

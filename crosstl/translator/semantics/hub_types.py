@@ -232,6 +232,8 @@ _VECTOR_RELATIONS = frozenset(
     | {"equal", "notEqual", "not"}
 )
 _BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+# Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
+_WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
 _PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
@@ -639,6 +641,8 @@ class TypeScope:
             # CrossGL's read of a buffer element: ``buffer_load(buffer, index)`` has the element's type.
             element = element_type_node(self.node_type(arguments[0]))
             return type_from_node(element) if element is not None else None
+        if name in _WORD_LOADS and name not in self.functions:
+            return UINT32.with_lanes(_WORD_LOADS[name])
         if name in self.functions:
             return type_from_node(self.functions[name])
         return builtin_result(name, self, arguments)
