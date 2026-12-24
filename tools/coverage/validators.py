@@ -458,6 +458,26 @@ def host_sized_glsl(source: str) -> str:
     return f"{source[:end]}{defines}#line {following}\n{source[end:]}"
 
 
+def host_sized_rust(source: str) -> str:
+    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after
+    ``#![no_std]``, on the same line, so that the log's line numbers are those of ``source``
+    (crosstl/translator/codegen/rust_gpu_workgroup_size.py).
+    """
+    from crosstl.translator.codegen.rust_gpu_workgroup_size import (
+        HOST_WORKGROUP_SIZE_MACRO,
+    )
+
+    crate = "#![no_std]"
+    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate not in source:
+        return source
+    size = ", ".join([HOST_WORKGROUP_SIZE] * 3)
+    macro = (
+        f"macro_rules! {HOST_WORKGROUP_SIZE_MACRO} "
+        f"{{ ($entry:ident) => {{ $entry!({size}); }}; }}"
+    )
+    return source.replace(crate, f"{crate} {macro}", 1)
+
+
 def _dxc(
     name: str, source: str, stage: str, entry: str, scratch: str, target: str = ""
 ) -> Verdict:
@@ -688,6 +708,7 @@ def validate(
         if language == "metal":
             return _metal(name, stage, scratch)
         if language == "rust":
+            Path(scratch, name).write_text(host_sized_rust(source))
             compiler = rustgpu.command(rustgpu.target(stage))
             return run([*compiler, name, "--out-dir", "."], scratch)
         if language == "slang":

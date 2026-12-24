@@ -326,6 +326,10 @@ class _Builder:
                 value = self.value(param.type)
                 self.lines.append(dialect.declare(param.type, local, value))
                 arguments.append(dialect.address(local))
+            elif param.direction == "elements":
+                value = self.value(param.type.element)
+                self.lines.append(dialect.declare_elements(param.type, local, value))
+                arguments.append(local)
             elif param.direction == "workgroup":
                 self.shared.append(dialect.workgroup(param.type, local))
                 if param.type.count:
