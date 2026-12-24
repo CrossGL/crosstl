@@ -185,13 +185,14 @@ class RustControlFlowMixin:
                     loop_contexts,
                 )
 
-        return self.generate_let_pattern_condition_branch(
-            node.condition,
-            indent,
-            success,
-            failure,
-            loop_contexts,
-        )
+        with self.binding_references(node.if_body):
+            return self.generate_let_pattern_condition_branch(
+                node.condition,
+                indent,
+                success,
+                failure,
+                loop_contexts,
+            )
 
     def generate_let_pattern_condition_branch(
         self,

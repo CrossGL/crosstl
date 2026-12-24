@@ -33,6 +33,7 @@ from .RustAst import (
     UseNode,
     WhileNode,
 )
+from .value_types import walk_nodes
 
 
 class RustDeclarationMixin:
@@ -156,8 +157,10 @@ class RustDeclarationMixin:
 
         previous_return_type = self.current_function_return_type
         previous_helpers = self.current_closure_helpers
+        previous_impl_type = self.current_impl_type
         self.current_closure_helpers = []
         self.current_function_return_type = func.return_type
+        self.current_impl_type = struct_name
         self.push_value_type_scope(param_types)
         self.push_local_callable_scope()
         self.push_name_alias_scope(name_aliases)
@@ -186,6 +189,7 @@ class RustDeclarationMixin:
             code += f"{indent_str}}}\n\n"
         finally:
             self.current_function_return_type = previous_return_type
+            self.current_impl_type = previous_impl_type
             self.current_closure_helpers = previous_helpers
             self.local_binding_name_scopes.pop()
             self.block_local_names.pop()
@@ -383,7 +387,9 @@ class RustDeclarationMixin:
                 elif isinstance(stmt, UseNode):
                     code += f"{indent_str}// use {stmt.path}\n"
                 elif isinstance(stmt, LetNode):
-                    if stmt.value is None and stmt.vtype is None:
+                    if stmt.vtype is None and (
+                        stmt.value is None or self.is_untyped_variant(stmt.value)
+                    ):
                         stmt.vtype = self.infer_deferred_local_type(
                             stmt.name, body[index + 1 :]
                         )
@@ -393,12 +399,7 @@ class RustDeclarationMixin:
                         stmt, indent, loop_contexts
                     )
                 elif isinstance(stmt, ReturnNode):
-                    option_value = self.generate_option_unwrap_return_expression(
-                        stmt.value
-                    )
-                    if option_value is not None:
-                        code += f"{indent_str}return {option_value};\n"
-                    elif isinstance(stmt.value, LoopNode):
+                    if isinstance(stmt.value, LoopNode):
                         code += self.generate_loop_expression_return(
                             stmt.value, indent, loop_contexts
                         )
@@ -556,6 +557,9 @@ class RustDeclarationMixin:
         if stmt.vtype is None:
             # The targets differ in what they call these methods, so the local names the type of their result.
             stmt.vtype = self.infer_ray_query_value_type(stmt.value)
+            self.settle_variant_type(stmt.value)
+        else:
+            self.expect_type(stmt.value, stmt.vtype)
         if getattr(stmt, "else_body", None) is not None:
             return self.generate_let_else_statement(stmt, indent, loop_contexts)
 
@@ -728,15 +732,12 @@ class RustDeclarationMixin:
             indent,
             loop_contexts,
         )
+        if not self.binds_alternatives(stmt.name):
+            return code + self.generate_let_else_test(
+                stmt, subject, indent, loop_contexts
+            )
         binding_names = self.collect_pattern_binding_names(stmt.name)
-        code += self.generate_let_else_binding_declarations(
-            stmt,
-            binding_names,
-            indent,
-        )
-
         matched_flag = self.next_match_chain_flag_name()
-        code += f"{indent_str}bool {matched_flag} = false;\n"
 
         def success(success_indent):
             success_indent_str = "    " * success_indent
@@ -748,11 +749,15 @@ class RustDeclarationMixin:
             indent + 1,
             success,
         )
+        declarations = self.declare_rewritten_bindings(
+            match_code, stmt, binding_names, indent
+        )
         match_code = self.rewrite_pattern_binding_declarations_as_assignments(
             match_code,
             binding_names,
         )
-
+        code += declarations
+        code += f"{indent_str}bool {matched_flag} = false;\n"
         code += f"{indent_str}if (!{matched_flag}) {{\n"
         code += match_code
         code += f"{indent_str}}}\n"
@@ -765,6 +770,27 @@ class RustDeclarationMixin:
         code += f"{indent_str}}}\n"
         return code
 
+    def generate_let_else_test(self, stmt, subject, indent, loop_contexts=None):
+        """The ``else`` body, which leaves the block, where the pattern does not match, and then the bindings."""
+        indent_str = "    " * indent
+        condition = self.generate_match_pattern_condition(subject, stmt.name)
+        code = ""
+        if condition is not None:
+            code += f"{indent_str}if (!({condition})) {{\n"
+            code += self.generate_scoped_function_body(
+                stmt.else_body, indent + 1, loop_contexts
+            )
+            code += f"{indent_str}}}\n"
+        return code + self.generate_match_pattern_bindings(subject, stmt.name, indent)
+
+    def binds_alternatives(self, pattern):
+        """Whether ``pattern`` has an or-pattern that binds names, which each alternative reads from its own place."""
+        return any(
+            isinstance(node, MatchOrPatternNode)
+            and self.collect_pattern_binding_names(node)
+            for node, _inside_loop in walk_nodes(pattern)
+        )
+
     def generate_let_else_subject(self, expression, indent, loop_contexts=None):
         indent_str = "    " * indent
         subject, code = self.generate_match_subject(
@@ -775,7 +801,11 @@ class RustDeclarationMixin:
 
         if isinstance(subject, str) and not code:
             subject_name = self.next_match_subject_name()
-            code += f"{indent_str}auto {subject_name} = {subject};\n"
+            subject_type = self.infer_value_type(expression)
+            if subject_type:
+                self.add_value_type(subject_name, subject_type)
+            declarator = self.result_declarator(subject_type, subject_name)
+            code += f"{indent_str}{declarator} = {subject};\n"
             subject = subject_name
 
         return subject, code
@@ -798,9 +828,24 @@ class RustDeclarationMixin:
 
         return code
 
+    def declare_rewritten_bindings(self, code, stmt, binding_names, indent):
+        """Declarations of ``binding_names`` with the types that the declarations in ``code`` give them."""
+        declarations = ""
+        for name in binding_names:
+            types = set(
+                re.findall(rf"(?m)^\s*(\w+(?:\[\w*\])*) {re.escape(name)} =(?!=)", code)
+            )
+            if len(types) == 1 and types != {"auto"} and stmt.vtype is None:
+                declarations += f"{'    ' * indent}{types.pop()} {name};\n"
+            else:
+                declarations += self.generate_let_else_binding_declarations(
+                    stmt, [name], indent
+                )
+        return declarations
+
     def rewrite_pattern_binding_declarations_as_assignments(self, code, binding_names):
         for name in sorted(binding_names, key=len, reverse=True):
-            pattern = rf"(?m)^(\s*)auto {re.escape(name)} ="
+            pattern = rf"(?m)^(\s*)\w+(?:\[\w*\])* {re.escape(name)} =(?!=)"
             code = re.sub(pattern, rf"\1{name} =", code)
         return code
 
@@ -874,24 +919,25 @@ class RustDeclarationMixin:
             indent,
             loop_contexts,
         )
+        if not self.binds_alternatives(stmt.name):
+            return code + self.generate_match_pattern_bindings(
+                subject, stmt.name, indent
+            )
         binding_names = self.collect_pattern_binding_names(stmt.name)
-        code += self.generate_let_else_binding_declarations(
-            stmt,
-            binding_names,
-            indent,
-        )
-
         match_code = self.generate_nested_pattern_match(
             subject,
             stmt.name,
             indent,
             lambda success_indent: "",
         )
+        declarations = self.declare_rewritten_bindings(
+            match_code, stmt, binding_names, indent
+        )
         match_code = self.rewrite_pattern_binding_declarations_as_assignments(
             match_code,
             binding_names,
         )
-        return code + match_code
+        return code + declarations + match_code
 
     def is_discard_pattern(self, pattern):
         return pattern == "_"

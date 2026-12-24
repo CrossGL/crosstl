@@ -41,6 +41,10 @@ class RustTypeMappingMixin:
         if tuple_type is not None:
             return tuple_type
 
+        variant_type = self.variant_type(rust_type)
+        if variant_type is not None:
+            return variant_type.name
+
         trait_object_type = self.strip_trait_object_type(rust_type)
         if trait_object_type != rust_type:
             return self.map_type(trait_object_type)

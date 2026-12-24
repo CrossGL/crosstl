@@ -7,7 +7,6 @@ from .ray_stages import is_ray_flags_method
 from .RustAst import (
     ArrayNode,
     ClosureNode,
-    FunctionCallNode,
     MemberAccessNode,
     TupleNode,
 )
@@ -28,6 +27,11 @@ class RustCallMixin:
         impl_call = self.format_user_impl_method_call(method_name, obj, args)
         if impl_call is not None:
             return impl_call
+        variant_call = self.format_variant_method_call(
+            method_name, obj, args, receiver_type, arg_nodes
+        )
+        if variant_call is not None:
+            return variant_call
 
         byte_addressable_call = self.format_rust_gpu_byte_addressable_buffer_call(
             method_name,
@@ -1210,15 +1214,16 @@ class RustCallMixin:
             return None
 
         method_name = expr.name.member
-        if not self.method_call_may_need_special_format(
-            method_name, expr.args
-        ) and not self.is_glam_library_method(
-            method_name, self.infer_value_type(expr.name.object)
+        if (
+            self._variant_receiver(expr) is None
+            and not self.method_call_may_need_special_format(method_name, expr.args)
+            and not self.is_glam_library_method(
+                method_name, self.infer_value_type(expr.name.object)
+            )
         ):
             return None
 
-        if method_name == "unwrap_or" and len(expr.args) == 1:
-            return self.format_option_unwrap_or_call(expr.name.object, expr.args[0])
+        self.expect_variant_method_types(expr)
 
         obj = self.generate_expression(expr.name.object)
         receiver_type = self.infer_value_type(expr.name.object)
@@ -1262,20 +1267,6 @@ class RustCallMixin:
             receiver_type,
             receiver_node=expr.name.object,
         )
-
-    def format_option_unwrap_or_call(self, receiver, fallback):
-        if not isinstance(receiver, FunctionCallNode):
-            return None
-        if not isinstance(receiver.name, str):
-            return None
-
-        helper_name = self.ensure_option_unwrap_or_helper(receiver.name)
-        if helper_name is None:
-            return None
-
-        args = [self.generate_expression(arg) for arg in receiver.args]
-        args.append(self.generate_expression(fallback))
-        return f"{helper_name}({', '.join(args)})"
 
     def format_unary_expression_intrinsic_call(self, function_name, args):
         if len(args) != 1 or not isinstance(function_name, str):

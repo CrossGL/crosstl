@@ -51,6 +51,7 @@ from .try_operator import RustTryOperatorMixin
 from .tuple_values import RustTupleMixin
 from .type_mapping import RustTypeMappingMixin
 from .value_types import RustValueTypeMixin
+from .variant_values import RustVariantMixin
 
 
 class RustToCrossGLConverter(
@@ -69,6 +70,7 @@ class RustToCrossGLConverter(
     RustExpressionResultMixin,
     RustTryOperatorMixin,
     RustTupleMixin,
+    RustVariantMixin,
     RustExactMethodMixin,
     RustGlamApiMixin,
     RustCoreFunctionMixin,
@@ -359,8 +361,7 @@ class RustToCrossGLConverter(
         self.impl_method_signatures = {}
         self.impl_receiver_method_names = set()
         self.impl_associated_function_names = set()
-        self.option_unwrap_or_helpers = {}
-        self.current_option_unwrap_fallback_name = None
+        self.current_impl_type = None
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
@@ -449,8 +450,7 @@ class RustToCrossGLConverter(
         self.local_function_item_counter = 0
         self.local_function_item_names = set()
         self.local_function_item_helper_names = {}
-        self.option_unwrap_or_helpers = {}
-        self.current_option_unwrap_fallback_name = None
+        self.current_impl_type = None
         self.current_closure_helpers = None
         self.closure_helper_generation_depth = 0
         self.reparseable_macro_expression_depth = 0
@@ -464,6 +464,7 @@ class RustToCrossGLConverter(
         self.reset_glam_library()
         self.start_generic_instances()
         self.reset_tuples()
+        self.reset_variants(ast)
         code = "shader main {\n"
 
         for use_stmt in ast.use_statements:
@@ -514,7 +515,7 @@ class RustToCrossGLConverter(
                     semantic = self.get_semantic_from_attributes(member.attributes)
                     declarator = self.format_typed_declarator(member.vtype, member.name)
                     members += f"        {declarator}{semantic};\n"
-                code += self.generate_tuple_structs()
+                code += self.generate_value_structs()
                 code += f"    struct {struct.name} {{\n{members}    }}\n\n"
         structs_end = len(code)
 
@@ -565,11 +566,11 @@ class RustToCrossGLConverter(
                 for func in ast.functions
             ),
         )
-        code += self.generate_option_unwrap_or_helpers(indent=1)
         code += "}\n"
         library = self.generate_glam_library(indent=1)
+        library += self.generate_variant_helpers(indent=1)
         code = code[:functions_start] + library + code[functions_start:]
-        return code[:structs_end] + self.generate_tuple_structs() + code[structs_end:]
+        return code[:structs_end] + self.generate_value_structs() + code[structs_end:]
 
     def collect_user_function_names(self, ast):
         names = {getattr(func, "name", None) for func in getattr(ast, "functions", [])}

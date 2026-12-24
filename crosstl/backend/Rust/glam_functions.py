@@ -24,7 +24,7 @@ import re
 from typing import NamedTuple
 
 from .core_functions import FLOAT_TEMPLATES
-from .tuple_names import tuple_struct_name
+from .tuple_names import tuple_struct_name, variant_struct_name
 
 __all__ = [
     "GlamFunction",
@@ -49,6 +49,11 @@ T T_normalize_or(T v, T fallback) {
   S scale = 1.0 / length(v);
   if (S_finite(scale) && scale > 0.0) { return v * scale; }
   return fallback;
+}
+OPTION(T) T_try_normalize(T v) {
+  S scale = 1.0 / length(v);
+  if (S_finite(scale) && scale > 0.0) { return OPTION(T)(true, v * scale); }
+  return OPTION(T)(false, T(0.0));
 }
 TUPLE(T, S) T_normalize_and_length(T v) {
   S size = length(v);
@@ -149,6 +154,50 @@ T T_saturating_div(T a, T b) {
   return a / b;
 }
 T T_wrapping_div(T a, T b) { return b == -1 ? T(0u - uint(a)) : a / b; }
+T T_pow(T base, uint n) {
+  T result = T(1);
+  while (n > 0u) {
+    if ((n & 1u) != 0u) { result *= base; }
+    n >>= 1u;
+    if (n > 0u) { base *= base; }
+  }
+  return result;
+}
+OPTION(T) T_checked_add(T a, T b) {
+  T sum = T(uint(a) + uint(b));
+  bool overflows = ((a ^ sum) & (b ^ sum)) < 0;
+  return OPTION(T)(!overflows, overflows ? 0 : sum);
+}
+OPTION(T) T_checked_sub(T a, T b) {
+  T difference = T(uint(a) - uint(b));
+  bool overflows = ((a ^ b) & (a ^ difference)) < 0;
+  return OPTION(T)(!overflows, overflows ? 0 : difference);
+}
+OPTION(T) T_checked_mul(T a, T b) {
+  uint x = a < 0 ? 0u - uint(a) : uint(a);
+  uint y = b < 0 ? 0u - uint(b) : uint(b);
+  uint limit = (a < 0) != (b < 0) ? 0x80000000u : 0x7fffffffu;
+  bool overflows = y != 0u && x > limit / y;
+  return OPTION(T)(!overflows, overflows ? 0 : T(uint(a) * uint(b)));
+}
+OPTION(T) T_checked_div(T a, T b) {
+  if (b == 0 || (b == -1 && a == -2147483647 - 1)) { return OPTION(T)(false, 0); }
+  return OPTION(T)(true, a / b);
+}
+OPTION(T) T_checked_rem(T a, T b) {
+  if (b == 0 || (b == -1 && a == -2147483647 - 1)) { return OPTION(T)(false, 0); }
+  return OPTION(T)(true, a % b);
+}
+OPTION(T) T_checked_neg(T a) {
+  bool overflows = a == -2147483647 - 1;
+  return OPTION(T)(!overflows, overflows ? 0 : -a);
+}
+OPTION(T) T_checked_abs(T a) {
+  bool overflows = a == -2147483647 - 1;
+  return OPTION(T)(!overflows, overflows ? 0 : abs(a));
+}
+OPTION(T) T_checked_shl(T a, uint n) { return OPTION(T)(n < 32u, n < 32u ? a << n : 0); }
+OPTION(T) T_checked_shr(T a, uint n) { return OPTION(T)(n < 32u, n < 32u ? a >> n : 0); }
 uint T_abs_diff(T a, T b) { return a > b ? uint(a) - uint(b) : uint(b) - uint(a); }
 """,
     ),
@@ -160,6 +209,41 @@ T T_saturating_add_signed(T a, int b) {
   return 0u - T(b) > a ? 0u : a + T(b);
 }
 T T_abs_diff(T a, T b) { return a > b ? a - b : b - a; }
+T T_pow(T base, uint n) {
+  T result = T(1);
+  while (n > 0u) {
+    if ((n & 1u) != 0u) { result *= base; }
+    n >>= 1u;
+    if (n > 0u) { base *= base; }
+  }
+  return result;
+}
+OPTION(T) T_checked_add(T a, T b) {
+  bool overflows = b > 0xffffffffu - a;
+  return OPTION(T)(!overflows, overflows ? 0u : a + b);
+}
+OPTION(T) T_checked_sub(T a, T b) {
+  bool overflows = b > a;
+  return OPTION(T)(!overflows, overflows ? 0u : a - b);
+}
+OPTION(T) T_checked_mul(T a, T b) {
+  bool overflows = b != 0u && a > 0xffffffffu / b;
+  return OPTION(T)(!overflows, overflows ? 0u : a * b);
+}
+OPTION(T) T_checked_div(T a, T b) {
+  if (b == 0u) { return OPTION(T)(false, 0u); }
+  return OPTION(T)(true, a / b);
+}
+OPTION(T) T_checked_rem(T a, T b) {
+  if (b == 0u) { return OPTION(T)(false, 0u); }
+  return OPTION(T)(true, a % b);
+}
+OPTION(T) T_checked_shl(T a, uint n) { return OPTION(T)(n < 32u, n < 32u ? a << n : 0u); }
+OPTION(T) T_checked_shr(T a, uint n) { return OPTION(T)(n < 32u, n < 32u ? a >> n : 0u); }
+OPTION(T) T_checked_next_power_of_two(T a) {
+  if (a > 0x80000000u) { return OPTION(T)(false, 0u); }
+  return OPTION(T)(true, a < 2u ? 1u : 2u << uint(findMSB(a - 1u)));
+}
 """,
     ),
     (
@@ -558,10 +642,11 @@ _TEMPLATE_NAMES = r"M2|M3|M4|V2|V3|V4|T|S|B|U|I|C|Q"
 _TOKEN = re.compile(rf"\b({_TEMPLATE_NAMES})(?=\b|_)")
 # A function runs from an unindented return type and name to the ``}`` at the end of its line or on a line of its own.
 _FUNCTION = re.compile(
-    r"^(?P<result>\w+|TUPLE\([^()]*\)) (?P<name>\w+)\((?P<parameters>[^)]*)\) \{(?:.*\}$|\n(?:(?!\}).*\n)+\}$)",
+    r"^(?P<result>\w+|(?:TUPLE|OPTION)\([^()]*\)) (?P<name>\w+)\((?P<parameters>[^)]*)\) \{(?:.*\}$|\n(?:(?!\}).*\n)+\}$)",
     re.M,
 )
 _TUPLE = re.compile(r"\bTUPLE\(([^()]*)\)")
+_OPTION = re.compile(r"\bOPTION\(([^()]*)\)")
 _MACRO = re.compile(r"\b(EACH|COLUMNS|ALL|ANY|EVERY|BITS|SUM)\(")
 _BINARY32_ONLY = re.compile(r"\b(?:sin|cos|atan|floatBitsToUint|double_acos_approx)\(")
 _QUATERNIONS = {"quat": "vec4", "dquat": "dvec4"}
@@ -570,7 +655,8 @@ _QUATERNIONS = {"quat": "vec4", "dquat": "dvec4"}
 class GlamFunction(NamedTuple):
     """A CrossGL function: its result type, its parameters' types and its text.
 
-    ``quat`` stands for a quaternion, and ``TUPLE(float, vec3)`` for the structure of a Rust tuple.
+    ``quat`` stands for a quaternion, and ``TUPLE(float, vec3)`` for the structure of a Rust tuple and
+    ``OPTION(float)`` for the one of an ``Option``.
     """
 
     name: str
@@ -645,6 +731,9 @@ def _parse(text):
         for quaternion, vector in _QUATERNIONS.items():
             body = re.sub(rf"\b{quaternion}\b", vector, body)
         body = _TUPLE.sub(lambda types: tuple_struct_name(_elements(types[1])), body)
+        body = _OPTION.sub(
+            lambda types: variant_struct_name("Option", _elements(types[1])), body
+        )
         calls = frozenset(_NAME.findall(body)) - {match["name"]}
         yield GlamFunction(match["name"], match["result"], parameters, body, calls)
 

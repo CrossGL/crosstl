@@ -65,6 +65,9 @@ def _rust_type(type_name):
     if type_name.startswith("TUPLE("):
         elements = type_name.removeprefix("TUPLE(").removesuffix(")").split(",")
         return f"({', '.join(_rust_type(element.strip()) for element in elements)},)"
+    if type_name.startswith("OPTION("):
+        element = type_name.removeprefix("OPTION(").removesuffix(")")
+        return f"Option<{_rust_type(element)}>"
     return _RUST_TYPES[type_name] if type_name in _RUST_TYPES else type_name
 
 
@@ -137,8 +140,8 @@ class RustGlamLibraryMixin:
     def _glam_call(self, found):
         function, args = found
         self.glam_library_calls[function.name] = function
-        # The structure of a result that is a tuple.
-        self.tuple_struct(self._glam_result_type(function))
+        # The structure of a result that is a tuple or an ``Option``.
+        self.map_type(self._glam_result_type(function))
         return f"{_FUNCTION_PREFIX}{function.name}({', '.join(args)})"
 
     def _glam_result_type(self, function):

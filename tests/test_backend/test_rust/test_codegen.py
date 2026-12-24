@@ -152,7 +152,7 @@ def test_value_returning_function_uses_final_expression_as_return():
     assert "return next;" in result
     assert "uint call_finish(uint value)" in result
     assert "return finish(value);" in result
-    assert "Option<u32> passthrough(Option<u32> value)" in result
+    assert "Option_uint passthrough(Option_uint value)" in result
     assert "return value;" in result
     assert "uint choose(uint value, uint fallback, bool ready)" in result
     assert "if (ready) {\n            return value;\n        } else {" in result
@@ -955,11 +955,11 @@ def test_rust_gpu_compute_option_lowers_for_metal(tmp_path):
 
     result = crosstl.translate(str(rust_file), backend="metal", format_output=False)
 
-    assert "uint collatz(uint n)" in result
-    assert "__attribute__((unused)) uint value = collatz(id.x);" in result
-    assert "return uint(0);" in result
-    assert "return i;" in result
-    assert "Option" not in result
+    assert "Option_uint collatz(uint n)" in result
+    assert "__attribute__((unused)) Option_uint value = collatz(id.x);" in result
+    assert "Option_uint{false, 0u}" in result
+    assert "Option_uint{true, " in result
+    assert "Option<" not in result
     assert "Some" not in result
     assert "None" not in result
 
@@ -1017,10 +1017,13 @@ def test_rust_gpu_compute_option_unwrap_or_lowers_for_metal_and_spirv(tmp_path):
         "{ uint prime_indices[]; };" in opengl
     )
     for output in (crossgl, opengl, metal):
-        assert "collatz_unwrap_or(prime_indices[index], 4294967295u)" in output
-    assert "uint collatz_unwrap_or(uint n, uint _rust_option_fallback)" in metal
-    assert "return _rust_option_fallback;" in crossgl
-    assert "return i;" in crossgl
+        assert (
+            "Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u)"
+            in output
+        )
+    assert "uint Option_uint_unwrap_or(Option_uint value, uint other)" in metal
+    assert "return Option_uint(false, 0u);" in crossgl
+    assert "return Option_uint(true, i);" in crossgl
 
     uint_type_match = re.search(r"(%\d+) = OpTypeInt 32 0", spirv)
     int_type_match = re.search(r"(%\d+) = OpTypeInt 32 1", spirv)
@@ -2573,19 +2576,19 @@ def test_rust_gpu_compute_collatz_option_chain_codegen_from_upstream_example():
     result = parse_and_generate(code)
 
     assert "// use spirv_std::{glam, spirv}" in result
-    assert "Option<u32> collatz(uint n)" in result
+    assert "Option_uint collatz(uint n)" in result
     assert "if (((n % 2) == 0))" in result
-    assert "return Some(i);" in result
+    assert "return Option_uint(true, i);" in result
     assert "compute main_cs {" in result
     assert "void main(uvec3 id @ gl_GlobalInvocationID" in result
     assert "RWStructuredBuffer<uint> prime_indices @ set(0) @ binding(0)" in result
     assert "@numthreads(64, 1, 1)" in result
     assert "uint index = uint(id.x);" in result
     assert (
-        "prime_indices[index] = collatz_unwrap_or(prime_indices[index], 4294967295u);"
+        "prime_indices[index] = Option_uint_unwrap_or(collatz(prime_indices[index]), 4294967295u);"
         in result
     )
-    assert "uint collatz_unwrap_or(uint n, uint _rust_option_fallback)" in result
+    assert "uint Option_uint_unwrap_or(Option_uint value, uint other)" in result
     assert ".unwrap_or" not in result
     assert "u32::MAX" not in result
     assert "Unhandled statement type" not in result
@@ -7415,7 +7418,7 @@ def test_gpu_resource_method_calls_convert_on_branch_expression_receivers():
     )
     assert "let match_base = texture(matched, sampler_state, uv);" in result
     assert (
-        "let direct_match_base = texture(_rust_expr_value_0, sampler_state, uv);"
+        "let direct_match_base = texture(_rust_expr_value_1, sampler_state, uv);"
         in result
     )
     assert (
@@ -7855,12 +7858,12 @@ def test_option_result_constructor_conversion():
         result = parse_and_generate(code)
 
         assert "// use std::option::Option::{Some, None}" in result
-        assert "Result<i32, i32> test_option_result(int value, int err)" in result
-        assert "Option<i32> maybe = Some(value);" in result
-        assert "Option<i32> empty = None;" in result
+        assert "Result_int_int test_option_result(int value, int err)" in result
+        assert "Option_int maybe = Option_int(true, value);" in result
+        assert "Option_int empty = Option_int(false, 0);" in result
         assert "ok_value = Ok((value + 1));" in result
         assert "err_value = Err(err);" in result
-        assert "return Ok(value);" in result
+        assert "return Result_int_int(true, value, 0);" in result
     except Exception as e:
         pytest.fail(f"Option/Result constructor conversion failed: {e}")
 
@@ -7896,13 +7899,12 @@ def test_option_constructors_lower_to_specialized_opengl_helpers(tmp_path):
         format_output=False,
     )
 
-    assert "struct Option_u32" in result
-    assert "Option_u32 collatz(uint n)" in result
-    assert "return Option_u32_None_make();" in result
-    assert "return Option_u32_Some_make(n);" in result
-    assert "is_Some_u32(item)" in result
-    assert "(item.variant == Option_None)" in result
-    assert "uint value = unwrap_Some_u32(item);" in result
+    assert "struct Option_uint" in result
+    assert "Option_uint collatz(uint n)" in result
+    assert "return Option_uint(false, 0u);" in result
+    assert "return Option_uint(true, n);" in result
+    assert "item.is_some" in result
+    assert "uint value = item.value;" in result
     assert "Option<" not in result
     assert "Option::" not in result
     assert re.search(r"\bSome\s*\(", result) is None
@@ -7942,21 +7944,21 @@ def test_option_result_payload_match_conversion():
         assert "case Some" not in result
         assert "case Ok" not in result
         assert "bool _rust_match_matched_0 = false;" in result
-        assert "if (!_rust_match_matched_0 && is_Some(maybe)" in result
-        assert "(unwrap_Some(maybe) == 1)" in result
-        assert "auto v = unwrap_Some(maybe);" in result
+        assert "if (!_rust_match_matched_0 && maybe.is_some" in result
+        assert "(maybe.value == 1)" in result
+        assert "int v = maybe.value;" in result
         assert "from_option = (v + 1);" in result
-        assert "if (!_rust_match_matched_0 && (maybe == None))" in result
-        assert "if (!_rust_match_matched_1 && is_Ok(result))" in result
-        assert "auto value = unwrap_Ok(result);" in result
+        assert "if (!_rust_match_matched_0 && !maybe.is_some)" in result
+        assert "if (!_rust_match_matched_1 && result.is_ok)" in result
+        assert "int value = result.value;" in result
         assert "if ((value > 0))" in result
-        assert "auto code = unwrap_Err(result);" in result
+        assert "int code = result.error;" in result
         assert "from_result = code;" in result
         assert "if (!_rust_match_matched_1)" in result
         assert "from_result = (-1);" in result
         assert "use_value(v);" in result
         assert "return v;" in result
-        assert "auto e = unwrap_Err(result);" in result
+        assert "int e = result.error;" in result
         assert "return e;" in result
     except Exception as e:
         pytest.fail(f"Option/Result payload match conversion failed: {e}")
@@ -8099,13 +8101,13 @@ def test_nested_constructor_match_conversion():
         assert "== Some(x)" not in result
         assert "unwrap_Ok(unwrap_Some(value))" not in result
         assert "unwrap_Err(unwrap_Some(value))" not in result
-        assert "is_Some(value)" in result
-        assert "auto _rust_match_payload_0 = unwrap_Some(value);" in result
-        assert "if (is_Ok(_rust_match_payload_0))" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_0);" in result
-        assert "auto _rust_match_payload_1 = unwrap_Some(value);" in result
-        assert "if (is_Err(_rust_match_payload_1))" in result
-        assert "auto e = unwrap_Err(_rust_match_payload_1);" in result
+        assert "value.is_some" in result
+        assert "Result_int_int _rust_match_payload_0 = value.value;" in result
+        assert "if (_rust_match_payload_0.is_ok)" in result
+        assert "int v = _rust_match_payload_0.value;" in result
+        assert "Result_int_int _rust_match_payload_1 = value.value;" in result
+        assert "if (!_rust_match_payload_1.is_ok)" in result
+        assert "int e = _rust_match_payload_1.error;" in result
         assert "use_ok(v);" in result
         assert "use_err(e);" in result
         assert "auto _rust_match_payload_2 = unwrap_Pair_0(pair);" in result
@@ -8117,12 +8119,12 @@ def test_nested_constructor_match_conversion():
             "(unwrap_Pair_0(pair) == None) && (unwrap_Pair_1(pair) == 3))"
         ) in result
         assert "return v;" in result
-        assert "auto _rust_match_payload_3 = unwrap_Some(value);" in result
-        assert "if (is_Ok(_rust_match_payload_3))" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_3);" in result
-        assert "auto _rust_match_payload_4 = unwrap_Some(value);" in result
-        assert "if (is_Err(_rust_match_payload_4))" in result
-        assert ("if ((unwrap_Err(_rust_match_payload_4) == 3))") in result
+        assert "Result_int_int _rust_match_payload_3 = value.value;" in result
+        assert "if (_rust_match_payload_3.is_ok)" in result
+        assert "int v = _rust_match_payload_3.value;" in result
+        assert "Result_int_int _rust_match_payload_4 = value.value;" in result
+        assert "if (!_rust_match_payload_4.is_ok)" in result
+        assert ("if ((_rust_match_payload_4.error == 3))") in result
         assert "return 3;" in result
         assert "return 0;" in result
     except Exception as e:
@@ -8152,30 +8154,30 @@ def test_guarded_nested_constructor_match_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_match_payload_0 = unwrap_Some(value);" in result
-        assert "if (is_Ok(_rust_match_payload_0))" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_0);" in result
+        assert "Result_int_int _rust_match_payload_0 = value.value;" in result
+        assert "if (_rust_match_payload_0.is_ok)" in result
+        assert "int v = _rust_match_payload_0.value;" in result
         assert "if ((v > 0))" in result
         assert "_rust_match_matched_0 = true;" in result
         assert "use_positive(v);" in result
 
-        assert "auto _rust_match_payload_1 = unwrap_Some(value);" in result
+        assert "Result_int_int _rust_match_payload_1 = value.value;" in result
         assert "use_non_positive(v);" in result
 
-        assert "auto _rust_match_payload_2 = unwrap_Some(value);" in result
-        assert "if (is_Err(_rust_match_payload_2))" in result
-        assert "auto e = unwrap_Err(_rust_match_payload_2);" in result
+        assert "Result_int_int _rust_match_payload_2 = value.value;" in result
+        assert "if (!_rust_match_payload_2.is_ok)" in result
+        assert "int e = _rust_match_payload_2.error;" in result
         assert "if ((e != 0))" in result
         assert "use_err(e);" in result
 
         assert "int out;" in result
-        assert "auto _rust_match_payload_3 = unwrap_Some(value);" in result
+        assert "Result_int_int _rust_match_payload_3 = value.value;" in result
         assert "out = v;" in result
-        assert "auto _rust_match_payload_4 = unwrap_Some(value);" in result
+        assert "Result_int_int _rust_match_payload_4 = value.value;" in result
         assert "out = 0;" in result
         assert "out = (-1);" in result
 
-        assert "auto _rust_match_payload_5 = unwrap_Some(value);" in result
+        assert "Result_int_int _rust_match_payload_5 = value.value;" in result
         assert "return v;" in result
         assert "return 0;" in result
     except Exception as e:
@@ -8222,24 +8224,24 @@ def test_match_or_pattern_conversion():
         assert "(color == Color::Red)" in result
         assert "(color == Color::Green)" in result
         assert result.count("hit_warm();") == 2
-        assert "auto _rust_match_payload_0 = unwrap_Some(value);" in result
-        assert "if (is_Ok(_rust_match_payload_0))" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_0);" in result
-        assert "auto _rust_match_payload_1 = unwrap_Some(value);" in result
-        assert "if (is_Err(_rust_match_payload_1))" in result
-        assert "auto v = unwrap_Err(_rust_match_payload_1);" in result
+        assert "Result_int_int _rust_match_payload_0 = value.value;" in result
+        assert "if (_rust_match_payload_0.is_ok)" in result
+        assert "int v = _rust_match_payload_0.value;" in result
+        assert "Result_int_int _rust_match_payload_1 = value.value;" in result
+        assert "if (!_rust_match_payload_1.is_ok)" in result
+        assert "int v = _rust_match_payload_1.error;" in result
         assert result.count("if ((v > 0))") == 4
         assert result.count("use_value(v);") == 2
         assert "bool _rust_match_or_matched_0 = false;" in result
-        assert "auto _rust_match_payload_2 = unwrap_Some(value);" in result
-        assert "if (is_Ok(_rust_match_payload_2))" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_2);" in result
-        assert "if (is_Err(_rust_match_payload_2))" in result
-        assert "auto v = unwrap_Err(_rust_match_payload_2);" in result
+        assert "Result_int_int _rust_match_payload_2 = value.value;" in result
+        assert "if (_rust_match_payload_2.is_ok)" in result
+        assert "int v = _rust_match_payload_2.value;" in result
+        assert "if (!_rust_match_payload_2.is_ok)" in result
+        assert "int v = _rust_match_payload_2.error;" in result
         assert result.count("use_nested(v);") == 2
-        assert "is_Some(nested)" in result
-        assert "(unwrap_Some(nested) == 0)" in result
-        assert "(unwrap_Some(nested) == 1)" in result
+        assert "nested.is_some" in result
+        assert "(nested.value == 0)" in result
+        assert "(nested.value == 1)" in result
         assert "return 10;" in result
         assert "return 20;" in result
     except Exception as e:
@@ -8284,11 +8286,11 @@ def test_match_range_pattern_conversion():
         assert result.count("hit_or_range();") == 2
         assert "(signed >= (-5))" in result
         assert "(signed <= (-1))" in result
-        assert "is_Some(value)" in result
-        assert "(unwrap_Some(value) >= 1)" in result
-        assert "(unwrap_Some(value) <= 3)" in result
-        assert "(unwrap_Some(value) >= 7)" in result
-        assert "(unwrap_Some(value) < 10)" in result
+        assert "value.is_some" in result
+        assert "(value.value >= 1)" in result
+        assert "(value.value <= 3)" in result
+        assert "(value.value >= 7)" in result
+        assert "(value.value < 10)" in result
         assert "hit_nested();" in result
         assert "return 10;" in result
         assert "return 0;" in result
@@ -8335,16 +8337,16 @@ def test_match_grouped_reference_pattern_conversion():
         assert "(mode == 5)" in result
         assert "(mode == 6)" in result
         assert result.count("hit_mut_ref_or();") == 2
-        assert "is_Some(value)" in result
-        assert "auto _rust_match_payload_0 = unwrap_Some(value);" in result
-        assert "if (is_Ok(_rust_match_payload_0))" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_0);" in result
-        assert "if (is_Err(_rust_match_payload_0))" in result
-        assert "auto v = unwrap_Err(_rust_match_payload_0);" in result
+        assert "value.is_some" in result
+        assert "Result_int_int _rust_match_payload_0 = value.value;" in result
+        assert "if (_rust_match_payload_0.is_ok)" in result
+        assert "int v = _rust_match_payload_0.value;" in result
+        assert "if (!_rust_match_payload_0.is_ok)" in result
+        assert "int v = _rust_match_payload_0.error;" in result
         assert result.count("use_value(v);") == 2
-        assert "is_Some(nested)" in result
-        assert "(unwrap_Some(nested) == 1)" in result
-        assert "(unwrap_Some(nested) == 2)" in result
+        assert "nested.is_some" in result
+        assert "(nested.value == 1)" in result
+        assert "(nested.value == 2)" in result
         assert "hit_nested_ref();" in result
         assert "return 1;" in result
         assert "return 0;" in result
@@ -8390,20 +8392,20 @@ def test_match_binding_pattern_conversion():
         assert "auto _ = mode;" not in result
         assert "use_discard();" in result
 
-        assert "is_Some(value)" in result
-        assert "auto _rust_match_payload_0 = unwrap_Some(value);" in result
-        assert "auto v = unwrap_Ok(_rust_match_payload_0);" in result
-        assert "auto v = unwrap_Err(_rust_match_payload_0);" in result
-        assert result.count("auto outer = value;") == 2
+        assert "value.is_some" in result
+        assert "Result_int_int _rust_match_payload_0 = value.value;" in result
+        assert "int v = _rust_match_payload_0.value;" in result
+        assert "int v = _rust_match_payload_0.error;" in result
+        assert result.count("Option_Result_int_int outer = value;") == 2
         assert result.count("outer_ready(outer)") == 2
         assert result.count("use_result(outer, v);") == 2
 
-        assert "is_Some(nested)" in result
-        assert "(unwrap_Some(nested) >= 1)" in result
-        assert "(unwrap_Some(nested) <= 3)" in result
-        assert "(unwrap_Some(nested) >= 7)" in result
-        assert "(unwrap_Some(nested) < 10)" in result
-        assert result.count("auto inner = unwrap_Some(nested);") == 1
+        assert "nested.is_some" in result
+        assert "(nested.value >= 1)" in result
+        assert "(nested.value <= 3)" in result
+        assert "(nested.value >= 7)" in result
+        assert "(nested.value < 10)" in result
+        assert result.count("int inner = nested.value;") == 1
         assert result.count("use_inner(inner);") == 1
 
         assert "(mode <= 2)" in result
@@ -8460,22 +8462,22 @@ def test_match_tuple_pattern_conversion():
         assert result.count("int right = _rust_match_tuple_1;") == 2
         assert result.count("use_pair(left, right);") == 2
 
-        assert "auto _rust_match_tuple_2 = value;" in result
+        assert "Option_int _rust_match_tuple_2 = value;" in result
         assert "int _rust_match_tuple_3 = mode;" in result
-        assert "if (is_Some(_rust_match_tuple_2))" in result
-        assert "auto v = unwrap_Some(_rust_match_tuple_2);" in result
+        assert "if (_rust_match_tuple_2.is_some)" in result
+        assert "int v = _rust_match_tuple_2.value;" in result
         assert "(_rust_match_tuple_3 == 1)" in result
         assert "use_some(v);" in result
-        assert "(_rust_match_tuple_2 == None)" in result
+        assert "!_rust_match_tuple_2.is_some" in result
         assert "use_none();" in result
 
         assert "int _rust_match_tuple_4 = mode;" in result
         assert "int _rust_match_tuple_5 = state;" in result
-        assert "auto _rust_match_tuple_6 = value;" in result
+        assert "Option_int _rust_match_tuple_6 = value;" in result
         assert "(_rust_match_tuple_4 == 9)" in result
         assert "int kept = _rust_match_tuple_5;" in result
-        assert "if (is_Some(_rust_match_tuple_6))" in result
-        assert "auto v = unwrap_Some(_rust_match_tuple_6);" in result
+        assert "if (_rust_match_tuple_6.is_some)" in result
+        assert "int v = _rust_match_tuple_6.value;" in result
         assert "use_nested(kept, v);" in result
 
         assert "return kept;" in result
@@ -8536,8 +8538,8 @@ def test_match_array_pattern_conversion():
         assert "use_empty();" in result
 
         assert "(length(option_values) == 2)" in result
-        assert "if (is_Some(option_values[0]))" in result
-        assert "auto v = unwrap_Some(option_values[0]);" in result
+        assert "if (option_values[0].is_some)" in result
+        assert "int v = option_values[0].value;" in result
         assert "use_some(v);" in result
 
         assert "int _rust_match_array_0 = mode;" in result
@@ -8645,18 +8647,18 @@ def test_match_binding_modifier_pattern_conversion():
         result = parse_and_generate(code)
 
         assert "switch" not in result
-        assert "auto v = unwrap_Some(value);" in result
+        assert "int v = value.value;" in result
         assert "if ((v > 0))" in result
         assert "use_ref(v);" in result
 
-        assert "(unwrap_Some(value) >= 1)" in result
-        assert "(unwrap_Some(value) <= 3)" in result
-        assert "auto bounded = unwrap_Some(value);" in result
+        assert "(value.value >= 1)" in result
+        assert "(value.value <= 3)" in result
+        assert "int bounded = value.value;" in result
         assert "use_mut(bounded);" in result
 
-        assert "(unwrap_Some(value) == 4)" in result
-        assert "(unwrap_Some(value) == 5)" in result
-        assert result.count("auto choice = unwrap_Some(value);") == 1
+        assert "(value.value == 4)" in result
+        assert "(value.value == 5)" in result
+        assert result.count("int choice = value.value;") == 1
         assert result.count("use_choice(choice);") == 1
 
         assert "auto x = point.x;" in result
@@ -8678,7 +8680,7 @@ def test_match_binding_modifier_pattern_conversion():
         assert "int second = values[1];" in result
         assert "use_array(first, second);" in result
 
-        assert "auto kept = unwrap_Some(value);" in result
+        assert "int kept = value.value;" in result
         assert "return kept;" in result
         assert "return 0;" in result
         assert "ref " not in result
@@ -9272,8 +9274,8 @@ def test_if_let_statement_conversion():
     try:
         result = parse_and_generate(code)
         assert "bool _rust_match_matched_0 = false;" in result
-        assert "is_Some(value)" in result
-        assert "auto v = unwrap_Some(value);" in result
+        assert "value.is_some" in result
+        assert "int v = value.value;" in result
         assert "return v;" in result
         assert "if (!_rust_match_matched_0)" in result
         assert "return fallback;" in result
@@ -9295,8 +9297,8 @@ def test_if_let_expression_conversion():
     try:
         result = parse_and_generate(code)
         assert "int result;" in result
-        assert "if (is_Some(value))" in result
-        assert "auto v = unwrap_Some(value);" in result
+        assert "if (value.is_some)" in result
+        assert "int v = value.value;" in result
         assert "result = v;" in result
         assert "result = 0;" in result
     except Exception as e:
@@ -9362,11 +9364,10 @@ def test_let_else_conversion():
     """
     try:
         result = parse_and_generate(code)
-        assert "auto _rust_match_subject_0 = value;" in result
+        assert "Option_int _rust_match_subject_0 = value;" in result
         assert "v;" in result
-        assert "bool _rust_match_matched_0 = false;" in result
-        assert "if (is_Some(_rust_match_subject_0))" in result
-        assert "v = unwrap_Some(_rust_match_subject_0);" in result
+        assert "if (!(_rust_match_subject_0.is_some))" in result
+        assert "v = _rust_match_subject_0.value;" in result
         assert "auto v = unwrap_Some(_rust_match_subject_0);" not in result
         assert "return fallback;" in result
         assert "return v;" in result
@@ -9389,9 +9390,9 @@ def test_wgpu_let_else_semicolonless_return_codegen():
     result = parse_and_generate(code)
 
     assert "auto _rust_match_subject_0 = self.state;" in result
-    assert "if (is_Some(_rust_match_subject_0))" in result
+    assert "if (!(is_Some(_rust_match_subject_0)))" in result
     assert "state = unwrap_Some(_rust_match_subject_0);" in result
-    assert "if (!_rust_match_matched_0) {\n            return;\n        }" in result
+    assert "{\n            return;\n        }" in result
     assert "state.render_frame();" in result
 
 
@@ -9406,11 +9407,11 @@ def test_let_else_shadowing_conversion():
     """
     try:
         result = parse_and_generate(code)
-        subject_index = result.index("auto _rust_match_subject_0 = value;")
+        subject_index = result.index("Option_int _rust_match_subject_0 = value;")
         binding_index = result.index("value;", subject_index)
         assert subject_index < binding_index
-        assert "if (is_Some(_rust_match_subject_0))" in result
-        assert "value = unwrap_Some(_rust_match_subject_0);" in result
+        assert "if (!(_rust_match_subject_0.is_some))" in result
+        assert "value = _rust_match_subject_0.value;" in result
         assert "return 0;" in result
         assert "return value;" in result
     except Exception as e:
@@ -9441,10 +9442,10 @@ def test_let_else_complex_pattern_conversion():
         assert "auto v = unwrap_Ok(" not in result
         assert "auto v = unwrap_Err(" not in result
         assert "use_value(v);" in result
-        assert "auto _rust_match_subject_1 = point;" in result
+        assert "Point _rust_match_subject_1 = point;" in result
         assert "x;" in result
         assert "x = _rust_match_subject_1.x;" in result
-        assert "if ((_rust_match_subject_1.y == 0))" in result
+        assert "if (!((_rust_match_subject_1.y == 0)))" in result
         assert "use_point(x);" in result
     except Exception as e:
         pytest.fail(f"Let else complex pattern conversion failed: {e}")
@@ -9464,16 +9465,16 @@ def test_transparent_let_else_subject_preserves_block_statements():
     """
     try:
         result = parse_and_generate(code)
-        assert "auto _rust_match_subject_0;" in result
+        assert "Option_int _rust_match_subject_0;" in result
         assert "prepare();" in result
         assert "_rust_match_subject_0 = value;" in result
         assert result.index("prepare();") < result.index(
             "_rust_match_subject_0 = value;"
         )
         assert result.index("_rust_match_subject_0 = value;") < result.index(
-            "if (is_Some(_rust_match_subject_0))"
+            "if (!(_rust_match_subject_0.is_some))"
         )
-        assert "v = unwrap_Some(_rust_match_subject_0);" in result
+        assert "int v = _rust_match_subject_0.value;" in result
         assert "return 0;" in result
     except Exception as e:
         pytest.fail(f"Transparent let-else subject conversion failed: {e}")
@@ -9492,16 +9493,16 @@ def test_transparent_if_let_subject_preserves_block_statements():
     """
     try:
         result = parse_and_generate(code)
-        assert "auto _rust_match_subject_0;" in result
+        assert "Option_int _rust_match_subject_0;" in result
         assert "prepare();" in result
         assert "_rust_match_subject_0 = value;" in result
         assert result.index("prepare();") < result.index(
             "_rust_match_subject_0 = value;"
         )
         assert result.index("_rust_match_subject_0 = value;") < result.index(
-            "if (is_Some(_rust_match_subject_0))"
+            "if (_rust_match_subject_0.is_some)"
         )
-        assert "auto v = unwrap_Some(_rust_match_subject_0);" in result
+        assert "int v = _rust_match_subject_0.value;" in result
     except Exception as e:
         pytest.fail(f"Transparent if-let subject conversion failed: {e}")
 
@@ -9517,15 +9518,13 @@ def test_plain_struct_array_let_pattern_conversion():
     """
     try:
         result = parse_and_generate(code)
-        assert "auto _rust_match_subject_0 = point;" in result
+        assert "Point _rust_match_subject_0 = point;" in result
         assert "x = _rust_match_subject_0.x;" in result
         assert "y = _rust_match_subject_0.y;" in result
-        assert "auto x = _rust_match_subject_0.x;" not in result
-        assert "auto y = _rust_match_subject_0.y;" not in result
-        assert "auto _rust_match_subject_1 = values;" in result
-        assert "first = _rust_match_subject_1[0];" in result
+        assert "int _rust_match_subject_1[3] = values;" in result
+        assert "int first = _rust_match_subject_1[0];" in result
         assert (
-            "last = _rust_match_subject_1[(length(_rust_match_subject_1) - 1)];"
+            "int last = _rust_match_subject_1[(length(_rust_match_subject_1) - 1)];"
             in result
         )
         assert "use_point(x, y);" in result
@@ -9545,9 +9544,9 @@ def test_matches_macro_let_conversion():
         result = parse_and_generate(code)
         assert "bool ok;" in result
         assert "ok = false;" in result
-        assert "auto _rust_match_subject_0 = value;" in result
-        assert "if (is_Some(_rust_match_subject_0))" in result
-        assert "auto v = unwrap_Some(_rust_match_subject_0);" in result
+        assert "Option_int _rust_match_subject_0 = value;" in result
+        assert "if (_rust_match_subject_0.is_some)" in result
+        assert "int v = _rust_match_subject_0.value;" in result
         assert "if ((v > 0))" in result
         assert "ok = true;" in result
         assert "return ok;" in result
@@ -9566,7 +9565,7 @@ def test_transparent_matches_subject_preserves_block_statements():
     """
     try:
         result = parse_and_generate(code)
-        assert "auto _rust_match_subject_0;" in result
+        assert "Option_int _rust_match_subject_0;" in result
         assert "prepare();" in result
         assert "_rust_match_subject_0 = value;" in result
         assert result.index("prepare();") < result.index(
@@ -9590,11 +9589,11 @@ def test_matches_macro_if_conversion():
     try:
         result = parse_and_generate(code)
         assert "bool _rust_matches_result_0 = false;" in result
-        assert "auto _rust_match_subject_0 = value;" in result
-        assert "if (is_Some(_rust_match_subject_0))" in result
+        assert "Option_Result_int_int _rust_match_subject_0 = value;" in result
+        assert "if (_rust_match_subject_0.is_some)" in result
         assert "bool _rust_match_or_matched_0 = false;" in result
-        assert "auto v = unwrap_Ok(" in result
-        assert "auto v = unwrap_Err(" in result
+        assert "int v = _rust_match_payload_0.value;" in result
+        assert "int v = _rust_match_payload_0.error;" in result
         assert "if ((v > 0))" in result
         assert "_rust_matches_result_0 = true;" in result
         assert "if (_rust_matches_result_0)" in result
@@ -9619,7 +9618,7 @@ def test_matches_macro_return_and_while_conversion():
     try:
         result = parse_and_generate(code)
         assert "bool _rust_matches_result_0 = false;" in result
-        assert "auto _rust_match_subject_0 = mode;" in result
+        assert "int _rust_match_subject_0 = mode;" in result
         assert "bool _rust_match_or_matched_0 = false;" in result
         assert "_rust_matches_result_0 = true;" in result
         assert "return _rust_matches_result_0;" in result
@@ -9651,8 +9650,8 @@ def test_let_condition_chain_if_conversion():
         result = parse_and_generate(code)
         assert "bool _rust_match_matched_0 = false;" in result
         assert "if (ready)" in result
-        assert "if (is_Some(value))" in result
-        assert "auto v = unwrap_Some(value);" in result
+        assert "if (value.is_some)" in result
+        assert "int v = value.value;" in result
         assert "if ((v > 0))" in result
         assert "_rust_match_matched_0 = true;" in result
         assert "use_value(v);" in result
@@ -9678,8 +9677,8 @@ def test_let_condition_chain_if_expression_conversion():
         assert "int result;" in result
         assert "bool _rust_match_matched_0 = false;" in result
         assert "if (ready)" in result
-        assert "if (is_Some(value))" in result
-        assert "auto v = unwrap_Some(value);" in result
+        assert "if (value.is_some)" in result
+        assert "int v = value.value;" in result
         assert "if ((v > 0))" in result
         assert "result = v;" in result
         assert "if (!_rust_match_matched_0)" in result
@@ -9723,10 +9722,10 @@ def test_multiple_let_condition_chain_conversion():
     """
     try:
         result = parse_and_generate(code)
-        assert "if (is_Some(left))" in result
-        assert "auto a = unwrap_Some(left);" in result
-        assert "if (is_Some(right))" in result
-        assert "auto b = unwrap_Some(right);" in result
+        assert "if (left.is_some)" in result
+        assert "int a = left.value;" in result
+        assert "if (right.is_some)" in result
+        assert "int b = right.value;" in result
         assert "if ((a < b))" in result
         assert "use_pair(a, b);" in result
         assert "bool _rust_match_matched_" not in result
@@ -9760,8 +9759,8 @@ def test_transparent_condition_chain_subjects_preserve_block_statements():
         assert result.index("prepare_right();") < result.index(
             "_rust_match_subject_1 = right;"
         )
-        assert "auto a = unwrap_Some(_rust_match_subject_0);" in result
-        assert "auto b = unwrap_Some(_rust_match_subject_1);" in result
+        assert "int a = _rust_match_subject_0.value;" in result
+        assert "int b = _rust_match_subject_1.value;" in result
         assert "use_pair(a, b);" in result
     except Exception as e:
         pytest.fail(f"Transparent condition chain subject conversion failed: {e}")
@@ -10067,9 +10066,9 @@ def test_typed_pattern_closures_emit_helpers():
         assert "int x = _rust_closure_arg_0.x;" in result
         assert "int y = _rust_closure_arg_0.y;" in result
         assert "projected = map(values, _rust_closure_map_0);" in result
-        assert "int _rust_closure_map_1(Option<i32> _rust_closure_arg_1) {" in result
-        assert "if (is_Some(_rust_closure_arg_1))" in result
-        assert "auto v = unwrap_Some(_rust_closure_arg_1);" in result
+        assert "int _rust_closure_map_1(Option_int _rust_closure_arg_1) {" in result
+        assert "if (_rust_closure_arg_1.is_some)" in result
+        assert "int v = _rust_closure_arg_1.value;" in result
         assert "optional = map(values, _rust_closure_map_1);" in result
         assert "lambda(Point" not in result
         assert "lambda(Option" not in result
@@ -10113,7 +10112,7 @@ def test_closure_helpers_fall_back_for_captures_untyped_and_try():
         assert "_rust_closure_untyped" not in result
         assert "untyped = lambda(x, (x + 1));" in result
         assert "_rust_closure_parsed" not in result
-        assert "parsed = lambda(Result<i32, i32> value, {" in result
+        assert "parsed = lambda(Result_int_int value, {" in result
         crosstl.translator.parse(result)
     except Exception as e:
         pytest.fail(f"Closure helper fallback conversion failed: {e}")
@@ -10312,11 +10311,11 @@ def test_closure_explicit_result_try_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "parse = lambda(Result<i32, i32> value, {" in result
-        assert "auto _rust_try_subject_0 = value;" in result
-        assert "if (is_Err(_rust_try_subject_0))" in result
-        assert "return Err(unwrap_Err(_rust_try_subject_0));" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
+        assert "parse = lambda(Result_int_int value, {" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
+        assert "if (!_rust_try_subject_0.is_ok)" in result
+        assert "return Result_int_int(false, 0, _rust_try_subject_0.error);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "return Ok(v);" in result
         assert "return None;" not in result
         crosstl.translator.parse(result)
@@ -10337,12 +10336,12 @@ def test_closure_explicit_option_try_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "lift = lambda(Option<i32> value, {" in result
-        assert "auto _rust_try_subject_0 = value;" in result
-        assert "if (is_None(_rust_try_subject_0))" in result
-        assert "return None;" in result
-        assert "auto _rust_try_value_0 = unwrap_Some(_rust_try_subject_0);" in result
-        assert "return Some(v);" in result
+        assert "lift = lambda(Option_int value, {" in result
+        assert "Option_int _rust_try_subject_0 = value;" in result
+        assert "if (!_rust_try_subject_0.is_some)" in result
+        assert "return Option_int(false, 0);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
+        assert "return Option_int(true, v);" in result
         assert "return Err(unwrap_Err(_rust_try_subject_0));" not in result
         crosstl.translator.parse(result)
     except Exception as e:
@@ -10363,11 +10362,11 @@ def test_closure_inferred_result_try_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "parse = lambda(Result<i32, i32> value, {" in result
+        assert "parse = lambda(Result_int_int value, {" in result
         assert "if (is_Err(_rust_try_subject_0))" in result
         assert "return Err(unwrap_Err(_rust_try_subject_0));" in result
         assert "return Ok(v);" in result
-        assert "inline = lambda(Result<i32, i32> value, {" in result
+        assert "inline = lambda(Result_int_int value, {" in result
         assert "if (is_Err(_rust_try_subject_1))" in result
         assert "return Ok(_rust_try_value_1);" in result
         crosstl.translator.parse(result)
@@ -10388,10 +10387,10 @@ def test_closure_inferred_option_try_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "lift = lambda(Option<i32> value, {" in result
+        assert "lift = lambda(Option_int value, {" in result
         assert "if (is_None(_rust_try_subject_0))" in result
         assert "return None;" in result
-        assert "return Some(v);" in result
+        assert "return Option_int(true, v);" in result
         crosstl.translator.parse(result)
     except Exception as e:
         pytest.fail(f"Closure inferred Option try conversion failed: {e}")
@@ -10455,11 +10454,11 @@ def test_async_function_transparent_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "Result<i32, i32> decode_future(Result<i32, i32> future)" in result
+        assert "Result_int_int decode_future(Result_int_int future)" in result
         assert "auto _rust_try_subject_0 = future;" in result
         assert "if (is_Err(_rust_try_subject_0))" in result
         assert "value = _rust_try_value_0;" in result
-        assert "return Ok(value);" in result
+        assert "return Result_int_int(true, value, 0);" in result
         assert "async" not in result
         assert ".await" not in result
     except Exception as e:
@@ -10510,14 +10509,14 @@ def test_unsafe_extern_transparent_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "Result<i32, i32> decode(Result<i32, i32> value)" in result
+        assert "Result_int_int decode(Result_int_int value)" in result
         assert "int result;" in result
         assert "int v;" in result
-        assert "auto _rust_try_subject_0 = value;" in result
-        assert "if (is_Err(_rust_try_subject_0))" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
+        assert "if (!_rust_try_subject_0.is_ok)" in result
         assert "v = _rust_try_value_0;" in result
         assert "result = (v + 1);" in result
-        assert "return Ok(result);" in result
+        assert "return Result_int_int(true, result, 0);" in result
         assert "unsafe" not in result
         assert "extern" not in result
     except Exception as e:
@@ -10640,13 +10639,13 @@ def test_const_fn_transparent_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "Result<i32, i32> decode(Result<i32, i32> value)" in result
+        assert "Result_int_int decode(Result_int_int value)" in result
         assert "int result;" in result
         assert "int v;" in result
-        assert "auto _rust_try_subject_0 = value;" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
         assert "v = _rust_try_value_0;" in result
         assert "result = (v + 1);" in result
-        assert "return Ok(result);" in result
+        assert "return Result_int_int(true, result, 0);" in result
         assert "const " not in result
         assert "unsafe" not in result
         assert "extern" not in result
@@ -10713,18 +10712,18 @@ def test_result_try_expression_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = left;" in result
-        assert "if (is_Err(_rust_try_subject_0))" in result
-        assert "return Err(unwrap_Err(_rust_try_subject_0));" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
+        assert "Result_int_int _rust_try_subject_0 = left;" in result
+        assert "if (!_rust_try_subject_0.is_ok)" in result
+        assert "return Result_int_int(false, 0, _rust_try_subject_0.error);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "int value;" in result
         assert "value = _rust_try_value_0;" in result
 
-        assert "auto _rust_try_subject_1 = right;" in result
-        assert "auto _rust_try_value_1 = unwrap_Ok(_rust_try_subject_1);" in result
+        assert "Result_int_int _rust_try_subject_1 = right;" in result
+        assert "int _rust_try_value_1 = _rust_try_subject_1.value;" in result
         assert "int sum;" in result
         assert "sum = (value + _rust_try_value_1);" in result
-        assert "return Ok(sum);" in result
+        assert "return Result_int_int(true, sum, 0);" in result
     except Exception as e:
         pytest.fail(f"Result try expression conversion failed: {e}")
 
@@ -10739,11 +10738,11 @@ def test_option_try_expression_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "if (is_None(_rust_try_subject_0))" in result
-        assert "return None;" in result
-        assert "auto _rust_try_value_0 = unwrap_Some(_rust_try_subject_0);" in result
+        assert "if (!_rust_try_subject_0.is_some)" in result
+        assert "return Option_int(false, 0);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "unwrapped = _rust_try_value_0;" in result
-        assert "return Some(unwrapped);" in result
+        assert "return Option_int(true, unwrapped);" in result
     except Exception as e:
         pytest.fail(f"Option try expression conversion failed: {e}")
 
@@ -10759,9 +10758,9 @@ def test_nested_try_expression_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = value;" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
         assert "wrapped = Ok(_rust_try_value_0);" in result
-        assert "auto _rust_try_subject_1 = value;" in result
+        assert "Result_int_int _rust_try_subject_1 = value;" in result
         assert "receiver.store(_rust_try_value_1);" in result
         assert "return wrapped;" in result
     except Exception as e:
@@ -10816,15 +10815,15 @@ def test_try_pattern_subject_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = value;" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
-        assert "if (is_Some(_rust_try_value_0))" in result
-        assert "v = unwrap_Some(_rust_try_value_0);" in result
-        assert "auto _rust_try_subject_1 = value;" in result
-        assert "auto _rust_try_value_1 = unwrap_Ok(_rust_try_subject_1);" in result
+        assert "Result_Option_int_int _rust_try_subject_0 = value;" in result
+        assert "Option_int _rust_try_value_0 = _rust_try_subject_0.value;" in result
+        assert "if (!(_rust_try_value_0.is_some))" in result
+        assert "v = _rust_try_value_0.value;" in result
+        assert "Result_Option_int_int _rust_try_subject_1 = value;" in result
+        assert "Option_int _rust_try_value_1 = _rust_try_subject_1.value;" in result
         assert "present = false;" in result
-        assert "if (is_Some(_rust_try_value_1))" in result
-        assert "return Ok(v);" in result
+        assert "if (_rust_try_value_1.is_some)" in result
+        assert "return Result_int_int(true, v, 0);" in result
     except Exception as e:
         pytest.fail(f"Try pattern subject conversion failed: {e}")
 
@@ -10842,13 +10841,13 @@ def test_try_match_scrutinee_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = value;" in result
-        assert "if (is_Err(_rust_try_subject_0))" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
+        assert "if (!_rust_try_subject_0.is_ok)" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "switch (_rust_try_value_0)" in result
         assert "mapped = 1;" in result
         assert "mapped = 2;" in result
-        assert "return Ok(mapped);" in result
+        assert "return Result_int_int(true, mapped, 0);" in result
     except Exception as e:
         pytest.fail(f"Try match scrutinee conversion failed: {e}")
 
@@ -10865,9 +10864,9 @@ def test_try_match_scrutinee_hoists_post_try_side_effects():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = value;" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
-        assert "auto _rust_match_subject_0 = (_rust_try_value_0 + adjust());" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
+        assert "int _rust_match_subject_0 = (_rust_try_value_0 + adjust());" in result
         assert "switch (_rust_match_subject_0)" in result
     except Exception as e:
         pytest.fail(f"Try match scrutinee side-effect hoist failed: {e}")
@@ -10885,10 +10884,10 @@ def test_try_match_guard_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "is_Some(value)" in result
-        assert "auto _rust_try_subject_0 = ready;" in result
-        assert "if (is_Err(_rust_try_subject_0))" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
+        assert "value.is_some" in result
+        assert "Result_bool_int _rust_try_subject_0 = ready;" in result
+        assert "if (!_rust_try_subject_0.is_ok)" in result
+        assert "bool _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "if (_rust_try_value_0)" in result
         assert "return v;" in result
     except Exception as e:
@@ -10919,18 +10918,18 @@ def test_try_for_loop_setup_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = start;" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
-        assert "auto _rust_try_subject_1 = end;" in result
+        assert "Result_int_int _rust_try_subject_0 = start;" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
+        assert "Result_int_int _rust_try_subject_1 = end;" in result
         assert "for (int i = _rust_try_value_0; i < _rust_try_value_1; i++)" in result
-        assert "auto _rust_try_subject_2 = end;" in result
-        assert "auto _rust_try_subject_3 = step;" in result
+        assert "Result_int_int _rust_try_subject_2 = end;" in result
+        assert "Result_int_int _rust_try_subject_3 = step;" in result
         assert (
             "for (int j = 0; j < _rust_try_value_2; j += _rust_try_value_3)" in result
         )
-        assert "auto _rust_try_subject_4 = count;" in result
+        assert "Result_int_int _rust_try_subject_4 = count;" in result
         assert "for (int k = 0; k < _rust_try_value_4; k++)" in result
-        assert "return Ok(total);" in result
+        assert "return Result_int_int(true, total, 0);" in result
     except Exception as e:
         pytest.fail(f"Try for loop setup conversion failed: {e}")
 
@@ -10947,8 +10946,8 @@ def test_try_for_loop_setup_hoists_post_try_side_effects():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = end;" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
+        assert "Result_int_int _rust_try_subject_0 = end;" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "int _for_bound_0 = (_rust_try_value_0 + limit());" in result
         assert "for (int i = 0; i < _for_bound_0; i++)" in result
     except Exception as e:
@@ -10975,13 +10974,12 @@ def test_try_struct_initialization_conversion():
     try:
         result = parse_and_generate(code)
 
-        assert "auto _rust_try_subject_0 = position;" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
-        assert "auto _rust_try_subject_1 = value;" in result
-        assert "auto _rust_try_value_1 = unwrap_Ok(_rust_try_subject_1);" in result
+        assert "Result_vec3_int _rust_try_subject_0 = position;" in result
+        assert "vec3 _rust_try_value_0 = _rust_try_subject_0.value;" in result
+        assert "Result_int_int _rust_try_subject_1 = value;" in result
+        assert "int _rust_try_value_1 = _rust_try_subject_1.value;" in result
         assert (
-            "return Ok(Output { position: _rust_try_value_0, "
-            "value: _rust_try_value_1 });"
+            "return Result_Output_int(true, Output { position: _rust_try_value_0, value: _rust_try_value_1 }, 0);"
         ) in result
     except Exception as e:
         pytest.fail(f"Try struct initialization conversion failed: {e}")
@@ -11001,12 +10999,12 @@ def test_result_try_block_conversion():
         result = parse_and_generate(code)
 
         assert "lambda({" not in result
-        assert "Result<i32, i32> result;" in result
+        assert "Result_int_int result;" in result
         assert "do {" in result
-        assert "auto _rust_try_subject_0 = value;" in result
+        assert "Result_int_int _rust_try_subject_0 = value;" in result
         assert "if (is_Err(_rust_try_subject_0))" in result
         assert "result = Err(unwrap_Err(_rust_try_subject_0));" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_0);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "result = Ok((v + 1));" in result
         assert "} while (false);" in result
         assert "return result;" in result
@@ -11029,12 +11027,12 @@ def test_option_try_block_conversion():
         result = parse_and_generate(code)
 
         assert "lambda({" not in result
-        assert "Option<i32> result;" in result
+        assert "Option_int result;" in result
         assert "do {" in result
-        assert "auto _rust_try_subject_0 = value;" in result
+        assert "Option_int _rust_try_subject_0 = value;" in result
         assert "if (is_None(_rust_try_subject_0))" in result
         assert "result = None;" in result
-        assert "auto _rust_try_value_0 = unwrap_Some(_rust_try_subject_0);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_0.value;" in result
         assert "result = Some((v + 1));" in result
         assert "} while (false);" in result
         assert "return result;" in result
@@ -11061,10 +11059,10 @@ def test_try_block_as_try_operand_conversion():
         assert "do {" in result
         assert "_rust_try_subject_0 = Ok((v + 1));" in result
         assert "if (is_Err(_rust_try_subject_0))" in result
-        assert "auto _rust_try_value_0 = unwrap_Ok(_rust_try_subject_1);" in result
+        assert "int _rust_try_value_0 = _rust_try_subject_1.value;" in result
         assert "auto _rust_try_value_1 = unwrap_Ok(_rust_try_subject_0);" in result
         assert "unwrapped = _rust_try_value_1;" in result
-        assert "return Ok(unwrapped);" in result
+        assert "return Result_int_int(true, unwrapped, 0);" in result
         crosstl.translator.parse(result)
     except Exception as e:
         pytest.fail(f"Try block operand conversion failed: {e}")
@@ -11280,10 +11278,9 @@ def test_rust_gpu_mouse_shader_tuple_struct_destructure_codegen():
     assert "vec2 field0;" in result
     assert "vec2 field1;" in result
     assert "float Line_distance(Line self, vec2 p)" in result
-    assert "auto _rust_match_subject_0 = self;" in result
-    assert "if (is_Line(_rust_match_subject_0))" in result
-    assert "a = unwrap_Line_0(_rust_match_subject_0);" in result
-    assert "b = unwrap_Line_1(_rust_match_subject_0);" in result
+    assert "Line _rust_match_subject_0 = self;" in result
+    assert "vec2 a = _rust_match_subject_0.field0;" in result
+    assert "vec2 b = _rust_match_subject_0.field1;" in result
     assert "vec2 ap = (p - a);" in result
     assert "return ap.x;" in result
     crosstl.translator.parse(result)
@@ -11735,8 +11732,8 @@ def test_match_expression_continue_arm_codegen_reparse_from_naga_glsl_functions(
 
     assert "ContinueNode" not in result
     assert "continue;" in result
-    assert "auto left = _rust_tuple_0" in result
-    assert "auto right = _rust_tuple_1" in result
+    assert "uint left = _rust_match_tuple_0.field0;" in result
+    assert "uint right = _rust_match_tuple_0.field1;" in result
     crosstl.translator.parse(result)
 
 

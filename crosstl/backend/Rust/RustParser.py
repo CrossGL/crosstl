@@ -22,6 +22,7 @@ from .RustAst import (
     ConstBlockNode,
     ConstNode,
     ContinueNode,
+    CopiedBinding,
     DereferenceNode,
     EnumNode,
     EnumVariantNode,
@@ -42,6 +43,7 @@ from .RustAst import (
     MatchRestPatternNode,
     MatchStructPatternNode,
     MemberAccessNode,
+    NonePath,
     RangeNode,
     ReferenceNode,
     ReturnNode,
@@ -671,13 +673,20 @@ class RustParser:
                 label = self.parse_control_label()
 
             if self.current_token[0] not in {"SEMICOLON", "RBRACE"}:
-                value = self.parse_result_expression()
+                value = self.parse_value_expression()
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
         return BreakNode(label, value)
 
+    def parse_value_expression(self):
+        """An expression whose end the next token tells, so ``match k { .. } + 1`` is a sum."""
+        if self.current_token[0] in {"RETURN", "BREAK", "CONTINUE"}:
+            return self.parse_control_flow_expression()
+        return self.parse_expression()
+
     def parse_result_expression(self):
+        """An expression in the place of a statement, where a ``match`` or a loop ends at its ``}``."""
         if self.current_token[0] in {"RETURN", "BREAK", "CONTINUE"}:
             return self.parse_control_flow_expression()
         if self.current_token[0] in ["LIFETIME", "LOOP"]:
@@ -697,7 +706,7 @@ class RustParser:
         self.eat("RETURN")
         value = None
         if not self.is_control_flow_expression_boundary():
-            value = self.parse_result_expression()
+            value = self.parse_value_expression()
         return ReturnNode(value)
 
     def parse_break_expression(self):
@@ -709,7 +718,7 @@ class RustParser:
             label = self.parse_control_label()
 
         if not self.is_control_flow_expression_boundary():
-            value = self.parse_result_expression()
+            value = self.parse_value_expression()
 
         return BreakNode(label, value)
 
@@ -733,7 +742,7 @@ class RustParser:
         self.eat("RETURN")
         value = None
         if self.current_token[0] not in {"SEMICOLON", "RBRACE"}:
-            value = self.parse_result_expression()
+            value = self.parse_value_expression()
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
         return ReturnNode(value)
@@ -2439,7 +2448,7 @@ class RustParser:
         value = None
         if self.current_token[0] == "EQUALS":
             self.eat("EQUALS")
-            value = self.parse_result_expression()
+            value = self.parse_value_expression()
 
         else_body = None
         if self.current_token[0] == "ELSE":
@@ -2673,7 +2682,7 @@ class RustParser:
             self.eat("RETURN")
             value = None
             if self.current_token[0] not in {"COMMA", "RBRACE"}:
-                value = self.parse_result_expression()
+                value = self.parse_value_expression()
             return ReturnNode(value)
 
         return self.parse_result_expression()
@@ -2718,6 +2727,7 @@ class RustParser:
         return pattern
 
     def parse_match_binding_modifier_pattern(self):
+        copied = self.current_token[0] == "MUT"
         if self.current_token[0] == "REF":
             self.eat("REF")
             if self.current_token[0] == "MUT":
@@ -2737,7 +2747,7 @@ class RustParser:
             self.eat("AT")
             return MatchBindingPatternNode(name, self.parse_single_match_pattern())
 
-        return name
+        return CopiedBinding(name) if copied else name
 
     def parse_match_pattern_atom(self):
         literal_tokens = {
@@ -3038,7 +3048,7 @@ class RustParser:
             op_token = self.current_token[0]
             self.eat(op_token)
             if op_token == "EQUALS":
-                right = self.parse_result_expression()
+                right = self.parse_value_expression()
             else:
                 right = self.parse_assignment_expression()
             return AssignmentNode(left, right, op)
@@ -3348,7 +3358,7 @@ class RustParser:
         previous = self.expression_stops_at_lbrace
         self.expression_stops_at_lbrace = False
         try:
-            body = self.parse_result_expression()
+            body = self.parse_value_expression()
         finally:
             self.expression_stops_at_lbrace = previous
         return ClosureNode(params, body, is_move, return_type, is_async)
@@ -3614,12 +3624,14 @@ class RustParser:
             self.eat(self.current_token[0])
 
             if self.current_token[0] == "DOUBLE_COLON":
-                return self.finish_path_or_call(name)
+                path = self.finish_path_or_call(name)
+                is_none = isinstance(path, str) and path.endswith("::None")
+                return NonePath(path) if is_none else path
 
             if self.should_parse_struct_initialization(name):
                 return self.parse_struct_initialization(name)
 
-            return name
+            return NonePath(name) if name == "None" else name
         elif self.current_token[0] in self.PRIMITIVE_PATH_SEGMENT_TOKENS:
             name = self.current_token[1]
             self.eat(self.current_token[0])
@@ -3695,14 +3707,14 @@ class RustParser:
                 self.eat("RPAREN")
                 return "()"
 
-            expr = self.parse_result_expression()
+            expr = self.parse_value_expression()
 
             if self.current_token[0] == "COMMA":
                 elements = [expr]
                 while self.current_token[0] == "COMMA":
                     self.eat("COMMA")
                     if self.current_token[0] != "RPAREN":
-                        elements.append(self.parse_result_expression())
+                        elements.append(self.parse_value_expression())
                 self.eat("RPAREN")
                 return TupleNode(elements)
             else:

@@ -53,7 +53,8 @@ class RustTupleMixin:
 
     def reset_tuples(self):
         self.tuple_structs = {}
-        self.unwritten_tuple_structs = []
+        # Structures the importer declares, ``(name, members)`` with Rust types, in the order of their first use.
+        self.unwritten_structs = []
 
     # Types ------------------------------------------------------------------------------------------------------
 
@@ -68,7 +69,15 @@ class RustTupleMixin:
         name = tuple_struct_name(mapped)
         if name not in self.tuple_structs:
             self.tuple_structs[name] = elements
-            self.unwritten_tuple_structs.append((name, mapped))
+            self.unwritten_structs.append(
+                (
+                    name,
+                    {
+                        self.tuple_field_member_name(index): element
+                        for index, element in enumerate(mapped)
+                    },
+                )
+            )
         return name
 
     def is_tuple_element_type(self, mapped):
@@ -81,6 +90,7 @@ class RustTupleMixin:
         return (
             _ELEMENT.fullmatch(mapped) is not None
             or mapped in self.tuple_structs
+            or mapped in self.unit_enums
             or (
                 mapped in self.struct_member_types
                 and not self.struct_generics.get(mapped)
@@ -102,18 +112,16 @@ class RustTupleMixin:
             return None
         return elements
 
-    def generate_tuple_structs(self):
-        """The declarations of the tuple structures that are not written yet."""
+    def generate_value_structs(self):
+        """The declarations of the structures for tuples and variants that are not written yet."""
         code = ""
-        for name, elements in self.unwritten_tuple_structs:
-            code += f"    struct {name} {{\n"
-            for index, element in enumerate(elements):
-                member = self.format_typed_declarator(
-                    element, self.tuple_field_member_name(index)
-                )
-                code += f"        {member};\n"
-            code += "    }\n\n"
-        self.unwritten_tuple_structs = []
+        while self.unwritten_structs:
+            name, members = self.unwritten_structs.pop(0)
+            body = "".join(
+                f"        {self.format_typed_declarator(rust_type, member)};\n"
+                for member, rust_type in members.items()
+            )
+            code += f"    struct {name} {{\n{body}    }}\n\n"
         return code
 
     # Values -----------------------------------------------------------------------------------------------------
@@ -228,7 +236,7 @@ class RustTupleMixin:
 
     def expect_type(self, value, type_name):
         """Give the tuples and literals that ``value`` consists of the types of ``type_name``, its context's type."""
-        if not isinstance(type_name, str):
+        if not isinstance(type_name, str) or self.expect_variant_type(value, type_name):
             return
         if isinstance(value, TupleNode):
             elements = self.tuple_type_elements(type_name)
@@ -271,6 +279,7 @@ class RustTupleMixin:
     def expect_body_types(self, body, return_type):
         """Give the tuples of a function body the types its declarations, calls and returns name."""
         self.expect_type(body, return_type)
+        self.referenced_bindings = self.collect_referenced_bindings(body)
         for node, _inside_loop in walk_nodes(body):
             if isinstance(node, ReturnNode):
                 self.expect_type(node.value, return_type)

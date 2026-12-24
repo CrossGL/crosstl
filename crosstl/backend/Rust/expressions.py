@@ -316,6 +316,10 @@ class RustExpressionMixin:
 
     def generate_expression(self, expr):
         """Render a Rust backend expression node as CrossGL syntax."""
+        variant = self.format_variant_constructor(expr)
+        if variant is not None:
+            return variant
+        expr = self.variant_match(expr) or expr
         if isinstance(expr, str):
             value = self.resolve_imported_module_path(self.normalize_rust_literal(expr))
             associated_const = self.format_impl_associated_const(value)
@@ -340,6 +344,9 @@ class RustExpressionMixin:
             comparison = self.generate_tuple_comparison(expr)
             if comparison is not None:
                 return comparison
+            if expr.op in {"==", "!="}:
+                self.expect_type(expr.left, self.infer_value_type(expr.right))
+                self.expect_type(expr.right, self.infer_value_type(expr.left))
             self.match_operand_widths(expr)
             left = self.generate_expression(expr.left)
             right = self.generate_expression(expr.right)

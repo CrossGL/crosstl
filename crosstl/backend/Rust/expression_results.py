@@ -43,7 +43,7 @@ class RustExpressionResultMixin:
 
     def result_declarator(self, type_name, name):
         """``name`` declared with ``type_name``, or with ``auto`` when CrossGL has no name for the type."""
-        if type_name and self.parse_generic_type(str(type_name)) is None:
+        if type_name and self.parse_generic_type(self.map_type(type_name)) is None:
             return self.format_typed_declarator(type_name, name)
         return f"auto {name}"
 
@@ -453,6 +453,10 @@ class RustExpressionResultMixin:
             )
         return ""
 
+    def returns_value(self):
+        """Whether the current function has a result."""
+        return self.map_type(self.current_function_return_type) != "void"
+
     def generate_match_expression_result(
         self, match_node, indent, result_target, loop_contexts=None
     ):
@@ -467,6 +471,8 @@ class RustExpressionResultMixin:
                     contexts,
                 ),
                 loop_contexts,
+                returns=result_target is self.return_result_target
+                and self.returns_value(),
             )
 
         indent_str = "    " * indent
@@ -593,6 +599,7 @@ class RustExpressionResultMixin:
         self, expression, indent, result_target, loop_contexts=None
     ):
         indent_str = "    " * indent
+        expression = self.variant_match(expression) or expression
 
         if isinstance(expression, ReturnNode):
             if expression.value is None:
@@ -663,11 +670,6 @@ class RustExpressionResultMixin:
                 loop_contexts,
             )
 
-        if result_target is self.return_result_target:
-            option_value = self.generate_option_unwrap_return_expression(expression)
-            if option_value is not None:
-                return f"{indent_str}return {option_value};\n"
-
         if self.expression_contains_try(expression):
             prelude, value = self.generate_try_expression(
                 expression,
@@ -715,6 +717,8 @@ class RustExpressionResultMixin:
         ):
             return True
         if self.is_ray_query_array_call(expression):
+            return True
+        if self.variant_match(expression) is not None:
             return True
 
         if self.is_block_expression_node(expression):
@@ -766,7 +770,10 @@ class RustExpressionResultMixin:
             )
         if isinstance(expression, TernaryOpNode):
             return (
-                self.expression_contains_inline_result_expression(expression.condition)
+                self.resolve_struct_type(self.infer_value_type(expression)) is not None
+                or self.expression_contains_inline_result_expression(
+                    expression.condition
+                )
                 or self.expression_contains_inline_result_expression(
                     expression.true_expr
                 )
@@ -988,6 +995,11 @@ class RustExpressionResultMixin:
                 )
                 code += field_code
                 fields.append(f"{field_name}: {value}")
+            variant = self.format_variant_constructor(
+                expression, [field.split(": ", 1)[1] for field in fields]
+            )
+            if variant is not None:
+                return code, variant
             struct_name = self.format_struct_initialization_name(expression.struct_name)
             return code, f"{struct_name} {{ {', '.join(fields)} }}"
 
@@ -1044,9 +1056,10 @@ class RustExpressionResultMixin:
                 )
 
         value_name = self.next_inline_expression_value_name()
-        declarator = self.result_declarator(
-            self.infer_value_type(expression), value_name
-        )
+        value_type = self.settle_variant_type(expression)
+        if self.variant_type(value_type) is not None:
+            self.add_value_type(value_name, value_type)
+        declarator = self.result_declarator(value_type, value_name)
         code = f"{indent_str}{declarator};\n"
         code += self.generate_expression_result(
             expression,
@@ -1135,15 +1148,7 @@ class RustExpressionResultMixin:
         loop_contexts=None,
     ):
         if isinstance(expression.name, MemberAccessNode):
-            method_name = expression.name.member
-            if method_name == "unwrap_or" and len(expression.args) == 1:
-                option_unwrap = self.generate_materialized_option_unwrap_or_call(
-                    expression,
-                    indent,
-                    loop_contexts,
-                )
-                if option_unwrap is not None:
-                    return option_unwrap
+            self.expect_variant_method_types(expression)
 
         args_code, args = self.generate_materialized_expression_list(
             expression.args,
@@ -1172,6 +1177,9 @@ class RustExpressionResultMixin:
                 f"{obj}.{expression.name.member}({', '.join(args)})",
             )
 
+        variant = self.format_variant_constructor(expression, args)
+        if variant is not None:
+            return args_code, variant
         if isinstance(expression.name, str):
             constructor = self.format_path_constructor_call_parts(
                 expression.name,
@@ -1212,32 +1220,3 @@ class RustExpressionResultMixin:
             loop_contexts,
         )
         return name_code + args_code, f"{func_name}({', '.join(args)})"
-
-    def generate_materialized_option_unwrap_or_call(
-        self,
-        expression,
-        indent,
-        loop_contexts=None,
-    ):
-        receiver = expression.name.object
-        if not isinstance(receiver, FunctionCallNode):
-            return None
-        if not isinstance(receiver.name, str):
-            return None
-
-        helper_name = self.ensure_option_unwrap_or_helper(receiver.name)
-        if helper_name is None:
-            return None
-
-        receiver_code, receiver_args = self.generate_materialized_expression_list(
-            receiver.args,
-            indent,
-            loop_contexts,
-        )
-        fallback_code, fallback = self.generate_materialized_expression(
-            expression.args[0],
-            indent,
-            loop_contexts,
-        )
-        args = receiver_args + [fallback]
-        return receiver_code + fallback_code, f"{helper_name}({', '.join(args)})"

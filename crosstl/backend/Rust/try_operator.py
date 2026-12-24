@@ -1,5 +1,7 @@
 """The Rust ``?`` operator and try blocks lowered to CrossGL control flow."""
 
+import re
+
 from .import_tables import BLOCK_EXPRESSION_NODE_TYPES
 from .RustAst import (
     ArrayAccessNode,
@@ -39,12 +41,10 @@ class RustTryOperatorMixin:
         indent_str = "    " * indent
         code = ""
 
-        if stmt.vtype:
-            code += (
-                f"{indent_str}{self.format_typed_declarator(stmt.vtype, stmt.name)};\n"
-            )
-        else:
-            code += f"{indent_str}auto {stmt.name};\n"
+        value_type = stmt.vtype or self.infer_value_type(stmt.value)
+        if value_type:
+            self.add_value_type(stmt.name, value_type)
+        code += f"{indent_str}{self.result_declarator(value_type, stmt.name)};\n"
 
         code += self.generate_expression_result(
             stmt.value,
@@ -53,32 +53,6 @@ class RustTryOperatorMixin:
             loop_contexts,
         )
         return code
-
-    def generate_option_unwrap_return_expression(self, expression):
-        fallback_name = self.current_option_unwrap_fallback_name
-        if fallback_name is None:
-            return None
-
-        if isinstance(expression, str):
-            value = self.resolve_imported_module_path(expression)
-            if value.rsplit("::", 1)[-1] == "None":
-                return fallback_name
-            return None
-
-        if not isinstance(expression, FunctionCallNode):
-            return None
-
-        name = expression.name
-        if isinstance(name, MemberAccessNode):
-            name = self.generate_expression(name)
-        if not isinstance(name, str):
-            return None
-        if name.rsplit("::", 1)[-1] != "Some":
-            return None
-
-        if not expression.args:
-            return fallback_name
-        return self.generate_reparseable_expression(expression.args[0])
 
     def generate_try_assignment_statement(self, stmt, indent, loop_contexts=None):
         target = self.generate_expression(stmt.left)
@@ -297,10 +271,16 @@ class RustTryOperatorMixin:
         )
         code += self.generate_try_propagation(subject, indent)
 
+        info = self.variant_type(self.lookup_value_type(subject))
+        if info is not None and info.kind != "enum" and "value" not in info.members:
+            # ``Result<(), E>``: the operator has no value.
+            return code, ""
         value_name = self.next_try_value_name()
-        code += (
-            f"{indent_str}auto {value_name} = {self.generate_try_unwrap(subject)};\n"
-        )
+        value_type = self.infer_value_type(try_node)
+        if value_type:
+            self.add_value_type(value_name, value_type)
+        declarator = self.result_declarator(value_type, value_name)
+        code += f"{indent_str}{declarator} = {self.generate_try_unwrap(subject)};\n"
         return code, value_name
 
     def generate_try_subject(self, expression, indent, loop_contexts=None):
@@ -341,10 +321,17 @@ class RustTryOperatorMixin:
             indent,
             loop_contexts,
         )
-        code = prelude + f"{indent_str}auto {subject_name} = {value};\n"
+        subject_type = self.infer_value_type(expression)
+        if subject_type:
+            self.add_value_type(subject_name, subject_type)
+        declarator = self.result_declarator(subject_type, subject_name)
+        code = prelude + f"{indent_str}{declarator} = {value};\n"
         return subject_name, code
 
     def generate_try_propagation(self, subject, indent):
+        propagation = self.generate_variant_propagation(subject, indent)
+        if propagation is not None:
+            return propagation
         indent_str = "    " * indent
         if self.current_try_kind() == "option":
             return (
@@ -360,6 +347,9 @@ class RustTryOperatorMixin:
         )
 
     def generate_try_unwrap(self, subject):
+        info = self.variant_type(self.lookup_value_type(subject))
+        if info is not None and "value" in info.members:
+            return f"{subject}.value"
         if self.current_try_kind() == "option":
             return f"unwrap_Some({subject})"
         return f"unwrap_Ok({subject})"
@@ -428,6 +418,9 @@ class RustTryOperatorMixin:
             loop_contexts,
         )
 
+        variant = self.format_variant_constructor(expression, args)
+        if variant is not None:
+            return args_code, variant
         if isinstance(expression.name, str):
             constructor = self.format_path_constructor_call_parts(
                 expression.name,
@@ -518,12 +511,22 @@ class RustTryOperatorMixin:
             code += field_code
             fields.append(f"{field_name}: {field_value}")
 
+        variant = self.format_variant_constructor(
+            expression, [field.split(": ", 1)[1] for field in fields]
+        )
+        if variant is not None:
+            return code, variant
         struct_name = self.format_struct_initialization_name(expression.struct_name)
         return code, f"{struct_name} {{ {', '.join(fields)} }}"
 
+    @staticmethod
+    def try_block_type(function_type):
+        """``Option`` or ``Result`` for a block in a function of that type: the block's own type is not known."""
+        return re.sub(r"<.*", "", function_type or "Result")
+
     def generate_try_block_expression(self, try_block):
         previous_return_type = self.current_function_return_type
-        self.current_function_return_type = previous_return_type or "Result"
+        self.current_function_return_type = self.try_block_type(previous_return_type)
         try:
             code = self.generate_try_block_body_code(try_block.block, indent=0)
         finally:
@@ -540,7 +543,9 @@ class RustTryOperatorMixin:
     ):
         if result_target is self.return_result_target:
             previous_return_type = self.current_function_return_type
-            self.current_function_return_type = previous_return_type or "Result"
+            self.current_function_return_type = self.try_block_type(
+                previous_return_type
+            )
             try:
                 return self.generate_try_block_body_code(try_block.block, indent)
             finally:
@@ -551,7 +556,7 @@ class RustTryOperatorMixin:
 
         indent_str = "    " * indent
         previous_return_type = self.current_function_return_type
-        self.current_function_return_type = previous_return_type or "Result"
+        self.current_function_return_type = self.try_block_type(previous_return_type)
         try:
             block_code = self.generate_try_block_body_code(try_block.block, indent + 1)
         finally:

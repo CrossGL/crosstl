@@ -16,7 +16,6 @@ from .RustAst import (
     DereferenceNode,
     ForNode,
     FunctionCallNode,
-    FunctionNode,
     IfNode,
     LabeledBlockNode,
     LetNode,
@@ -67,104 +66,6 @@ def walk_nodes(value, inside_loop=False):
 
 class RustValueTypeMixin:
     """Value, call-result and member types of ``RustToCrossGLConverter``."""
-
-    def option_payload_type_name(self, type_name):
-        generic = self.parse_generic_type(type_name)
-        if generic is None:
-            return None
-
-        base_name, args = generic
-        if base_name.rsplit("::", 1)[-1] != "Option" or len(args) != 1:
-            return None
-        return args[0]
-
-    def lookup_option_payload_return_type(self, function_name):
-        if not isinstance(function_name, str):
-            return None
-
-        base_name, _ = self.split_function_type_arguments(function_name)
-        if "::" in base_name:
-            base_name = base_name.rsplit("::", 1)[-1]
-        return_type = self.lookup_user_function_return_type(base_name)
-        return self.option_payload_type_name(return_type)
-
-    def option_unwrap_or_helper_name(self, function_name):
-        base_name, _ = self.split_function_type_arguments(function_name)
-        base_name = base_name.rsplit("::", 1)[-1]
-        return self.crossgl_identifier(
-            f"{base_name}_unwrap_or",
-            forbidden=set(self.user_function_names),
-        )
-
-    def ensure_option_unwrap_or_helper(self, function_name):
-        payload_type = self.lookup_option_payload_return_type(function_name)
-        if payload_type is None:
-            return None
-
-        base_name, _ = self.split_function_type_arguments(function_name)
-        base_name = base_name.rsplit("::", 1)[-1]
-        source_func = self.function_definitions.get(base_name)
-        if source_func is None:
-            return None
-        if getattr(source_func, "generics", None):
-            return None
-
-        helper_name = self.option_unwrap_or_helper_name(base_name)
-        if helper_name not in self.option_unwrap_or_helpers:
-            self.option_unwrap_or_helpers[helper_name] = {
-                "function": source_func,
-                "payload_type": payload_type,
-                "fallback_name": self.crossgl_identifier("_rust_option_fallback"),
-            }
-        return helper_name
-
-    def generate_option_unwrap_or_helpers(self, indent=1):
-        code = ""
-        generated = set()
-        while True:
-            pending = [
-                (name, info)
-                for name, info in self.option_unwrap_or_helpers.items()
-                if name not in generated
-            ]
-            if not pending:
-                break
-
-            for helper_name, helper in pending:
-                code += self.generate_option_unwrap_or_helper(
-                    helper_name,
-                    helper,
-                    indent,
-                )
-                generated.add(helper_name)
-        return code
-
-    def generate_option_unwrap_or_helper(self, helper_name, helper, indent=1):
-        source_func = helper["function"]
-        payload_type = helper["payload_type"]
-        fallback_name = helper["fallback_name"]
-        fallback_param = VariableNode(payload_type, fallback_name)
-        helper_func = FunctionNode(
-            payload_type,
-            helper_name,
-            list(getattr(source_func, "params", []) or []) + [fallback_param],
-            source_func.body,
-            attributes=[],
-            visibility=getattr(source_func, "visibility", None),
-            generics=[],
-            where_clauses=[],
-            is_async=getattr(source_func, "is_async", False),
-            is_unsafe=getattr(source_func, "is_unsafe", False),
-            abi=getattr(source_func, "abi", None),
-            is_const=getattr(source_func, "is_const", False),
-        )
-
-        previous_fallback_name = self.current_option_unwrap_fallback_name
-        self.current_option_unwrap_fallback_name = fallback_name
-        try:
-            return self.generate_function(helper_func, indent=indent)
-        finally:
-            self.current_option_unwrap_fallback_name = previous_fallback_name
 
     def collect_function_type_signatures(self, ast):
         signatures = {}
@@ -342,6 +243,9 @@ class RustValueTypeMixin:
         glam_type = self.infer_glam_value_type(expression)
         if glam_type is not None:
             return glam_type
+        variant_type = self.infer_variant_value_type(expression)
+        if variant_type is not None:
+            return variant_type
         ray_query_type = self.infer_ray_query_value_type(expression)
         if ray_query_type is not None:
             return ray_query_type
@@ -377,9 +281,14 @@ class RustValueTypeMixin:
                 [expression.if_body, expression.else_body]
             )
         if isinstance(expression, MatchNode):
-            return self.common_branch_value_type(
-                [arm.body for arm in getattr(expression, "arms", [])]
-            )
+            known = getattr(expression, "value_type", None)
+            if known is not None:
+                return known
+            with self.inference_scope():
+                self.add_match_arm_types(expression)
+                return self.common_branch_value_type(
+                    [arm.body for arm in getattr(expression, "arms", [])]
+                )
         if isinstance(expression, MatchesMacroNode):
             return "bool"
         if isinstance(expression, LoopNode):
@@ -586,6 +495,8 @@ class RustValueTypeMixin:
             value, type_name = self.infer_branch_value(body)
             if isinstance(value, (ReturnNode, BreakNode, ContinueNode)):
                 continue
+            if self.is_untyped_variant(value):
+                continue
             literal = _is_unsuffixed_numeric_literal(value)
             (literal_types if literal else value_types).append(type_name)
         return self.common_inferred_value_type(value_types or literal_types)
@@ -728,7 +639,15 @@ class RustValueTypeMixin:
                 expression.args,
                 explicit_type_args,
             )
-        return self.lookup_user_function_return_type(function_name)
+        return self.lookup_user_function_return_type(
+            function_name
+        ) or self.tuple_struct_type(function_name)
+
+    def tuple_struct_type(self, name):
+        """``name`` where a call of it constructs a structure without field names."""
+        struct = self.resolve_struct_type(name)
+        members = self.struct_member_types.get(struct[0], {}) if struct else {}
+        return name if "field0" in members else None
 
     def infer_impl_associated_function_call_return_type(self, function_name, args):
         match = self.lookup_impl_associated_function_match(function_name)
@@ -800,6 +719,9 @@ class RustValueTypeMixin:
         glam_type = self.infer_glam_method_return_type(method_name, receiver_type, args)
         if glam_type is not None:
             return glam_type
+        scalar_type = self.infer_scalar_method_type(method_name, receiver_type, args)
+        if scalar_type is not None:
+            return scalar_type
         if method_name == "extend" and len(args) == 1:
             return self.extended_vector_constructor(receiver_type)
         if method_name == "truncate" and not args:
@@ -1438,6 +1360,11 @@ class RustValueTypeMixin:
         return f"field{member_name}"
 
     def resolve_struct_type(self, type_name, seen=None):
+        if not type_name:
+            return None
+        variant_type = self.variant_type(type_name)
+        if variant_type is not None:
+            return variant_type.name, {}
         seen = seen or set()
         generic = self.parse_generic_type(type_name)
         if generic is not None:

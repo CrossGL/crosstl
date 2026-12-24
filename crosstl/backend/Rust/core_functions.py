@@ -92,6 +92,32 @@ _PACKING = {
 }
 
 
+# Methods of the scalar types whose result has the type of the receiver, by the number of their operands.
+_SAME_TYPE_METHODS = {
+    0: frozenset(
+        """abs floor ceil round trunc round_ties_even fract sqrt cbrt exp exp2 exp_m1 ln ln_1p log2 log10 sin cos tan
+        asin acos atan sinh cosh tanh asinh acosh atanh to_degrees to_radians signum recip reverse_bits swap_bytes
+        wrapping_neg wrapping_abs isqrt next_power_of_two""".split()
+    ),
+    1: frozenset(
+        """min max powf powi pow atan2 rem_euclid div_euclid copysign hypot abs_sub step wrapping_add wrapping_sub
+        wrapping_mul wrapping_div wrapping_rem wrapping_shl wrapping_shr saturating_add saturating_sub saturating_mul
+        rotate_left rotate_right div_ceil next_multiple_of""".split()
+    ),
+    2: frozenset({"clamp", "mul_add", "lerp"}),
+}
+_PREDICATE_METHODS = frozenset(
+    """is_nan is_finite is_infinite is_normal is_subnormal is_sign_positive is_sign_negative is_positive is_negative
+    is_power_of_two""".split()
+)
+_COUNT_METHODS = frozenset(
+    """count_ones count_zeros leading_zeros leading_ones trailing_zeros trailing_ones""".split()
+)
+_SCALARS = frozenset(
+    """half float double int uint int8_t uint8_t int16_t uint16_t int64_t uint64_t""".split()
+)
+
+
 class RustCoreFunctionMixin:
     """Members of ``RustToCrossGLConverter`` for the functions of this module that are called by their path."""
 
@@ -120,3 +146,18 @@ class RustCoreFunctionMixin:
         if type_name.rsplit("::", 1)[-1] != "FpCategory" or name not in FP_CATEGORIES:
             return None
         return f"{FP_CATEGORIES[name]}u"
+
+    def infer_scalar_method_type(self, method_name, receiver_type, args):
+        """The type of a method of ``f32``, ``i32`` and the other scalars, or ``None``."""
+        if not receiver_type or not isinstance(method_name, str):
+            return None
+        mapped = self.map_type(receiver_type)
+        if mapped not in _SCALARS:
+            return None
+        if method_name in _SAME_TYPE_METHODS.get(len(args), ()):
+            return receiver_type
+        if args:
+            return None
+        if method_name in _PREDICATE_METHODS:
+            return "bool"
+        return "uint" if method_name in _COUNT_METHODS else None
