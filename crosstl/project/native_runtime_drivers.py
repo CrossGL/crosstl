@@ -1526,6 +1526,21 @@ class OpenGLComputeRuntime:
         ):
             specialize_shader = core_specialize
             specialize_entry_point = "glSpecializeShader"
+        if specialize_shader is None:
+            # The context already confirmed the capability above, through its
+            # extension list or its version. PyOpenGL can still report the
+            # entry point missing when a false first extension lookup was
+            # cached for this context, so resolve it from the platform
+            # instead of trusting that lookup. The shader compile status is
+            # still checked after the call, as with the PyOpenGL entry point.
+            names = []
+            if extension_available:
+                names.append("glSpecializeShaderARB")
+            if version_code >= 460:
+                names.append("glSpecializeShader")
+            resolved = self._resolve_opengl_specialize_shader(names)
+            if resolved is not None:
+                specialize_shader, specialize_entry_point = resolved
 
         required_entry_points = (
             "glShaderBinary",
@@ -1587,6 +1602,42 @@ class OpenGLComputeRuntime:
             specialize_entry_point=str(specialize_entry_point),
             binary_format=int(binary_format),
         )
+
+    def _resolve_opengl_specialize_shader(
+        self, names: Sequence[str]
+    ) -> tuple[Any, str] | None:
+        """The specialize entry point from the platform, or ``None``.
+
+        Only called for names the current context already confirmed, through
+        the GL_ARB_gl_spirv extension or OpenGL 4.6, so a non null address is
+        the driver entry point for a capability it advertises.
+        """
+        try:
+            platform = self._module_loader("OpenGL.platform")
+            get_procedure = platform.PLATFORM.getExtensionProcedure
+        except Exception:
+            return None
+        function_type = (
+            ctypes.WINFUNCTYPE
+            if sys.platform == "win32" and hasattr(ctypes, "WINFUNCTYPE")
+            else ctypes.CFUNCTYPE
+        )
+        signature = function_type(
+            None,
+            ctypes.c_uint,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_uint),
+            ctypes.POINTER(ctypes.c_uint),
+        )
+        for name in names:
+            try:
+                address = get_procedure(name.encode("utf-8"))
+            except Exception:
+                continue
+            if address:
+                return signature(address), name
+        return None
 
     def _create_spirv_shader(
         self,
