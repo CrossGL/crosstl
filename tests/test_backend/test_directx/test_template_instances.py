@@ -103,6 +103,12 @@ PROGRAMS = {
         "u[0] = m::k(1.0f); u[1] = m::k(float2(1, 2)); u[2] = m::k((float3x2)1);",
         [],
     ),
+    "aliases-in-nested-structures": (
+        "struct Outer { using Real = float; Real r; struct Inner { using Word = uint; Word w; } inner; };"
+        " typedef struct { using Half = int; Half h; } Other;",
+        "Outer o; o.r = 2; o.inner.w = 3; Other q; q.h = 4; u[0] = o.inner.w + (uint)o.r + q.h;",
+        [],
+    ),
     "resources": (
         "template<typename T> struct Item { T x; T y; static Item<T> unit() { Item<T> a; a.x = (T)1; a.y = (T)2;"
         " return a; } };"

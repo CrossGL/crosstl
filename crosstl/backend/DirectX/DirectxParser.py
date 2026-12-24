@@ -1719,6 +1719,7 @@ class HLSLParser:
         self.eat("LBRACE")
         nested_members = []
         nested_methods = []
+        type_aliases = {}
         outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             self.parse_template_declaration_prefixes()
@@ -1799,6 +1800,7 @@ class HLSLParser:
             nested_struct = StructNode(nested_name, nested_members)
             nested_struct.unnamed_bit_fields = trailing_bit_fields
             nested_struct.methods = nested_methods
+            nested_struct.type_aliases = type_aliases
             self.synthetic_structs.append(nested_struct)
             return []
 
@@ -1809,6 +1811,7 @@ class HLSLParser:
         nested_struct = StructNode(struct_type, nested_members)
         nested_struct.unnamed_bit_fields = trailing_bit_fields
         nested_struct.methods = nested_methods
+        nested_struct.type_aliases = type_aliases
         self.synthetic_structs.append(nested_struct)
         return self.parse_variable_declaration_list_rest(
             struct_type,
@@ -1977,6 +1980,7 @@ class HLSLParser:
         self.eat("LBRACE")
         members = []
         methods = []
+        type_aliases = {}
         outer_bit_fields, self.unnamed_bit_fields = self.unnamed_bit_fields, []
         while self.current_token[0] != "RBRACE" and self.current_token[0] != "EOF":
             self.parse_template_declaration_prefixes()
@@ -2052,6 +2056,7 @@ class HLSLParser:
         struct_node.unnamed_bit_fields = trailing_bit_fields
         struct_node.attributes = struct_attributes
         struct_node.methods = methods
+        struct_node.type_aliases = type_aliases
         self.synthetic_structs.append(struct_node)
 
         alias = TypeAliasNode(struct_name, alias_name)

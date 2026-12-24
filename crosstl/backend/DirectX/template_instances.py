@@ -185,11 +185,12 @@ def _needs_instances(ast):
             if base not in defined:
                 return True
     for struct in structs:
+        # CrossGL structures declare no types, so the names of their member types are replaced.
+        if getattr(struct, "type_aliases", None):
+            return True
         if not _is_template(struct):
             continue
-        if getattr(struct, "base_classes", None) or getattr(
-            struct, "type_aliases", None
-        ):
+        if getattr(struct, "base_classes", None):
             return True
         for member in list(struct.members or []) + list(
             getattr(struct, "methods", None) or []
