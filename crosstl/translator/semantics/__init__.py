@@ -89,7 +89,7 @@ from .device_private_globals import (
 )
 from .device_references import (
     DeviceReferenceUnsupportedError,
-    lower_device_struct_references,
+    lower_device_references,
 )
 from .device_variables import (
     DeviceVariableUnsupportedError,
@@ -691,7 +691,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
     split_union_word_views(program, report.target)
-    lower_device_struct_references(program, report.target)
+    lower_device_references(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
     expand_scalar_swizzles(program)

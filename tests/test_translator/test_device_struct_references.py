@@ -56,10 +56,10 @@ def _run(command, cwd):
 
 def test_hlsl_binds_structure_references_as_structured_buffers(tmp_path):
     hlsl = translate(tmp_path, GRAPHICS, "directx")
-    assert "StructuredBuffer<Params> params : register(t1);" in hlsl
-    assert "RWStructuredBuffer<Params> state : register(u1);" in hlsl
-    assert "params[0u].transform" in hlsl
-    assert "state[0u].index = 3u;" in hlsl
+    # The buffers are words, because Metal puts `index` after 16 bytes of `color` and HLSL after 12.
+    assert "StructuredBuffer<uint> params : register(t1);" in hlsl
+    assert "RWStructuredBuffer<uint> state : register(u1);" in hlsl
+    assert "state[((uint(0u) * 24u) + 20u)] = uint(3u);" in hlsl
     # The references used to be stage inputs: `const Params params` and `inout Params state`.
     assert "const Params params" not in hlsl and "inout Params" not in hlsl
     if shutil.which("dxc"):
@@ -70,11 +70,11 @@ def test_hlsl_binds_structure_references_as_structured_buffers(tmp_path):
 
 def test_glsl_binds_structure_references_as_storage_blocks(tmp_path):
     glsl = translate(tmp_path, GRAPHICS, "opengl")
-    assert "readonly buffer paramsBuffer { Params params[]; };" in glsl
-    assert "state[0u].index = 3u;" in glsl
+    assert "readonly buffer paramsBuffer { uint params[]; };" in glsl
+    assert "state[((uint(0u) * 24u) + 20u)] = uint(3u);" in glsl
     # The members used to be vertex inputs, and `state.color` read the varying.
     assert "in mat4 transform;" not in glsl
-    assert "(color * state[0u].color)" in glsl
+    assert "(color * vec3(uintBitsToFloat(state[" in glsl
     if shutil.which("glslangValidator"):
         (tmp_path / "out.glsl").write_text(glsl)
         _run(["glslangValidator", "-S", "vert", "out.glsl"], tmp_path)
@@ -142,7 +142,7 @@ def test_argument_buffers_are_left_to_the_generators():
     # A structure with resource or [[id(n)]] members is an argument buffer, not plain data.
     from crosstl.translator import ast as A
     from crosstl.translator.semantics.device_references import (
-        lower_device_struct_references,
+        lower_device_references,
     )
 
     register_default_sources()
@@ -158,7 +158,7 @@ def test_argument_buffers_are_left_to_the_generators():
         "    }\n"
         "}\n"
     )
-    assert lower_device_struct_references(program, "directx") == 1
+    assert lower_device_references(program, "directx") == 1
     (stage,) = program.stages.values()
     args, nested = stage.entry_point.parameters
     assert isinstance(args.param_type, A.ReferenceType)
