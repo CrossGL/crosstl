@@ -55,9 +55,11 @@ def test_slangc_compiles_every_stage(tmp_path, source, suffix, entries, target):
     path.write_text(code, encoding="utf-8")
     for profile, _ in entries:
         stage = _STAGES[profile[:2]]
-        entry = re.search(
+        declared = re.search(
             rf'\[shader\("{stage}"\)\]\s*(?:\[[^\n]*\]\s*)*\w+ (\w+)\(', code
-        ).group(1)
+        )
+        assert declared, f"no {stage} entry point in:\n{code}"
+        entry = declared.group(1)
         result = subprocess.run(
             ["slangc", str(path), "-target", target, "-entry", entry]
             + ["-stage", stage, "-o", str(tmp_path / "out.bin")],
