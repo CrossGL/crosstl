@@ -518,6 +518,9 @@ class TypeScope:
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name.startswith("textureCompare") and name not in self.functions:
+            # A depth comparison returns how much of the footprint passed.
+            return FLOAT32
         if name == "textureSamplePosition" and name not in self.functions:
             # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
             return FLOAT32.with_lanes(2)
