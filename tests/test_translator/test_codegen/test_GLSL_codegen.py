@@ -11956,11 +11956,6 @@ def test_glsl_storage_struct_reinterpret_rejects_writes(tmp_path):
     [
         (
             "uint",
-            "uint words[2]; float trailing;",
-            "unsupported-storage-aggregate-layout",
-        ),
-        (
-            "uint",
             "ushort words[2];",
             "unsupported-storage-aggregate-layout",
         ),

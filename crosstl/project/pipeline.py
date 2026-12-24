@@ -27,7 +27,17 @@ from multiprocessing import get_context
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from threading import Lock
 from types import SimpleNamespace
-from typing import Any, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from crosstl._crosstl import translate
 from crosstl.backend.Metal.alias_template_types import fold_expression_decltypes
@@ -118,6 +128,7 @@ from crosstl.project.metal_declaration_scopes import (
     scoped_statement_spans,
     statement_spans,
 )
+from crosstl.project.metal_declared_type_names import DeclaredTypeNames
 from crosstl.project.metal_expression_types import (
     MetalSourceTypes,
     MetalTypeEnvironment,
@@ -222,6 +233,10 @@ from crosstl.translator.semantics.declared_identifiers import (
     deferring_undeclared_identifier_refusals,
     generate_refusing_undeclared_identifiers,
     recorded_undeclared_identifier,
+)
+from crosstl.translator.semantics.narrow_storage import (
+    check_narrow_buffer_layout,
+    request_narrow_buffer_layout,
 )
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
@@ -1666,6 +1681,7 @@ DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION = (
 )
 DIRECTX_WIDEN_NATIVE_FLOAT16_SOURCE_OPTION = "widen_native_float16"
 DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION = "groupshared_bool_storage"
+NARROW_BUFFER_LAYOUT_SOURCE_OPTION = "narrow_buffer_layout"
 METAL_PRESERVE_POINTER_POINTEE_CONST_SOURCE_OPTION = "preserve_pointer_pointee_const"
 METAL_KEEP_TARGET_CONSTANT_LAYOUTS_SOURCE_OPTION = "keep_target_constant_layouts"
 METAL_RESOLVE_STANDARD_REMOVE_CV_ALIASES_SOURCE_OPTION = (
@@ -1954,6 +1970,7 @@ REPORT_ARTIFACT_PROVENANCE_FIELDS = frozenset(
         "binary32DivisionProfile",
         "binary16RemainderProfile",
         "binary16WideningProfile",
+        "narrowBufferLayout",
         "binary32ComparisonProfile",
         "binary32RemainderProfile",
         "binary32AdditiveProfile",
@@ -6254,6 +6271,7 @@ FRONTEND_EXCLUDED_SOURCE_OPTIONS = frozenset(
         PRIVATE_POINTER_OUT_OF_BOUNDS_READ_SOURCE_OPTION,
         DIRECTX_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_SOURCE_OPTION,
         DIRECTX_GROUPSHARED_BOOL_STORAGE_SOURCE_OPTION,
+        NARROW_BUFFER_LAYOUT_SOURCE_OPTION,
         METAL_TEMPLATE_SPECIALIZATION_LIMIT_SOURCE_OPTION,
         METAL_TEMPLATE_MATERIALIZATION_WORK_LIMIT_SOURCE_OPTION,
     }
@@ -21250,6 +21268,7 @@ def _unresolved_metal_template_placeholders_in_type(
     concrete_type_names: set[str] | None = None,
     template_type_names: set[str] | None = None,
     materialized_specializations: Mapping[str, Sequence[Any]] | None = None,
+    is_declared_type: Callable[[str], bool] = lambda _name: False,
 ) -> list[str]:
     normalized = _strip_metal_type_qualifiers(type_text)
     if "." in normalized or "->" in normalized:
@@ -21266,6 +21285,7 @@ def _unresolved_metal_template_placeholders_in_type(
         return (
             identifier not in declared_names
             and _metal_looks_like_template_placeholder_identifier(identifier)
+            and not is_declared_type(identifier)
         )
 
     def embedded_parts(token: str, depth: int = 0) -> list[str]:
@@ -21285,7 +21305,8 @@ def _unresolved_metal_template_placeholders_in_type(
         return parts
 
     missing: list[str] = []
-    for token in re.findall(identifier_pattern, normalized):
+    for match in re.finditer(identifier_pattern, normalized):
+        token = match.group()
         if token in concrete_names:
             embedded_missing = [
                 part
@@ -21297,8 +21318,11 @@ def _unresolved_metal_template_placeholders_in_type(
                     missing.append(part)
             if not embedded_missing:
                 continue
+        # A template parameter is never written with a scope, as in ``Mesh::V3``.
+        qualified = normalized[: match.start()].rstrip().endswith("::")
         if (
-            token in template_parameter_names or looks_like_placeholder(token)
+            token in template_parameter_names
+            or (not qualified and looks_like_placeholder(token))
         ) and token not in missing:
             missing.append(token)
     return missing
@@ -21384,6 +21408,9 @@ def _metal_prune_unused_placeholder_concrete_structs(
         if not embedded_placeholders:
             continue
         span_start, span_end = int(struct.span[0]), int(struct.span[1])
+        if source[span_end - 1] != ";":
+            # The definition also declares a name: ``typedef struct _Ray {...} Ray;``.
+            continue
         outside_definition = (
             source[:span_start]
             + (" " * max(span_end - span_start, 0))
@@ -21519,6 +21546,9 @@ def _unresolved_metal_standalone_template_type_records(
         declaration.name: declaration for declaration in template_type_declarations
     }
     concrete_type_names = _metal_concrete_type_names(preprocessor, source)
+    declared_type_names = DeclaredTypeNames(
+        preprocessor, source, _masked_metal_non_code_text(source), template_spans
+    )
     return_types = {
         str(function.name): return_type
         for function in functions
@@ -21539,6 +21569,7 @@ def _unresolved_metal_standalone_template_type_records(
             concrete_type_names,
             declared_template_type_names,
             getattr(preprocessor, "_materialized_struct_specializations", None),
+            lambda name: declared_type_names.declares(name, offset),
         )
         if not missing:
             return
@@ -27201,6 +27232,7 @@ def _crossgl_ast_for_project_target(
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
+    narrow_buffer_layout: str = "widened",
 ) -> Any:
     register_default_sources()
     source_spec = SOURCE_REGISTRY.get(source_backend)
@@ -27253,6 +27285,7 @@ def _crossgl_ast_for_project_target(
         intermediate.encode("utf-8")
     ).hexdigest()
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
+    request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
 
@@ -27761,6 +27794,14 @@ def _project_directx_widen_native_float16(
     if not isinstance(enabled, bool):
         raise TypeError("widen_native_float16 must be a boolean")
     return enabled
+
+
+def _project_narrow_buffer_layout(
+    target: str, source_options: Mapping[str, Any]
+) -> str:
+    layout = source_options.get(NARROW_BUFFER_LAYOUT_SOURCE_OPTION, "widened")
+    check_narrow_buffer_layout(layout, target)
+    return layout
 
 
 def _project_directx_groupshared_bool_storage(
@@ -29379,6 +29420,13 @@ def _translate_project_impl(
                             source_options,
                         )
                     )
+                    narrow_buffer_layout = _project_narrow_buffer_layout(
+                        target, source_options
+                    )
+                    if narrow_buffer_layout != "widened":
+                        artifact["provenance"][
+                            "narrowBufferLayout"
+                        ] = narrow_buffer_layout
                     directx_groupshared_bool_storage = (
                         _project_directx_groupshared_bool_storage(
                             target,
@@ -29635,6 +29683,8 @@ def _translate_project_impl(
                         "include_paths": translation_include_paths,
                         "defines": translation_defines,
                     }
+                    if narrow_buffer_layout != "widened":
+                        translate_kwargs["narrow_buffer_layout"] = narrow_buffer_layout
                     if selected_entry_point is not None:
                         translate_kwargs["entry_point"] = selected_entry_point
                     if translation_source_options:
@@ -29708,6 +29758,7 @@ def _translate_project_impl(
                             ),
                             frozen_constants=specialization_constants,
                             entry_point=selected_entry_point,
+                            narrow_buffer_layout=narrow_buffer_layout,
                         )
                         workgroup_execution = _project_workgroup_execution_metadata(
                             ast=crossgl_ast,
@@ -30046,6 +30097,7 @@ def _translate_project_impl(
                             ),
                             frozen_constants=specialization_constants,
                             entry_point=selected_entry_point,
+                            narrow_buffer_layout=narrow_buffer_layout,
                         )
                         if dispatch_region is not None:
                             _validate_project_dispatch_region_execution(
@@ -47835,6 +47887,11 @@ def _provenance_contract_reasons(
         if provenance.get("binary16WideningProfile") != expected_widening_profile:
             reasons.append(
                 f"{prefix}.binary16WideningProfile must match the resolved project source options"
+            )
+        layout = options.get(NARROW_BUFFER_LAYOUT_SOURCE_OPTION, "widened")
+        if provenance.get("narrowBufferLayout", "widened") != layout:
+            reasons.append(
+                f"{prefix}.narrowBufferLayout must match the resolved project source options"
             )
         expected_remainder_profile = (
             options.get("binary32_remainder_profile")

@@ -154,6 +154,7 @@ from .struct_packing import mark_pragma_packed_structs
 from .swizzle_types import infer_swizzle_type
 from .template_carried_reachability import template_carried_reachable_spans
 from .template_constants import unresolved_constant_references
+from .typedef_declarators import normalize_typedef_declarators
 from .unreachable_constrained_callers import unreachable_caller_scope
 from .unreferenced_constrained_templates import (
     prune_unreferenced_constrained_templates,
@@ -393,6 +394,7 @@ class MetalPreprocessor(
         processed = self._canonicalize_metal_library_matrix_typedefs(processed)
         processed = expand_simd_type_aliases(self, processed)
         processed = mark_pragma_packed_structs(self, processed)
+        processed = normalize_typedef_declarators(processed)
         processed = distinct_struct_homonyms(processed)
         if re.search(r"\b(?:fp|FP_CONTRACT)\b", processed):
             # Inspect active expanded tokens before materialization changes the
