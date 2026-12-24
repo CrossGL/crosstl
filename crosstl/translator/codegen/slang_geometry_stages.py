@@ -409,7 +409,8 @@ class SlangGeometryStagesMixin:
                 ]
             if attr_name in quoted_argument_attributes:
                 values = [f'"{value}"' for value in values]
-            attr_name = {"wavesize": "WaveSize"}.get(attr_name, attr_name)
+            if attr_name == "wavesize":
+                attr_name = "WaveSize"
             result += f"[{attr_name}({', '.join(values)})]\n"
 
         return result
