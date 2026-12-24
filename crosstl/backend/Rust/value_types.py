@@ -457,6 +457,8 @@ class RustValueTypeMixin:
             return "float"
         if suffix in {"f64"}:
             return "double"
+        if suffix in {"i64", "u64"}:
+            return suffix
         if suffix.startswith("u"):
             return "uint"
         if suffix.startswith("i"):

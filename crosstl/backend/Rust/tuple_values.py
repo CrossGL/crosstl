@@ -33,7 +33,9 @@ from .RustAst import (
     ReturnNode,
     StaticNode,
     StructInitializationNode,
+    TernaryOpNode,
     TupleNode,
+    UnaryOpNode,
     UnsafeBlockNode,
 )
 from .tuple_names import tuple_struct_name
@@ -225,7 +227,7 @@ class RustTupleMixin:
         return f"{'    ' * indent}{self.generate_expression(target)} = {value};\n"
 
     def expect_type(self, value, type_name):
-        """Give the tuples whose value ``value`` is the types that ``type_name``, the type of its context, names."""
+        """Give the tuples and literals that ``value`` consists of the types of ``type_name``, its context's type."""
         if not isinstance(type_name, str):
             return
         if isinstance(value, TupleNode):
@@ -245,6 +247,9 @@ class RustTupleMixin:
         elif isinstance(value, IfNode):
             self.expect_type(value.if_body, type_name)
             self.expect_type(value.else_body, type_name)
+        elif isinstance(value, TernaryOpNode):
+            self.expect_type(value.true_expr, type_name)
+            self.expect_type(value.false_expr, type_name)
         elif isinstance(value, MatchNode):
             for arm in value.arms:
                 self.expect_type(arm.body, type_name)
@@ -252,11 +257,16 @@ class RustTupleMixin:
             if value:
                 self.expect_type(value[-1], type_name)
         elif isinstance(value, BlockNode):
-            self.expect_type(value.statements, type_name)
+            expression = self.get_block_expression(value)
+            self.expect_type(
+                value.statements if expression is None else expression, type_name
+            )
         elif isinstance(value, LabeledBlockNode):
             self.expect_type(value.body, type_name)
         elif isinstance(value, UnsafeBlockNode):
             self.expect_type(value.block, type_name)
+        elif isinstance(value, (BinaryOpNode, UnaryOpNode)):
+            self.expect_literal_width(value, type_name)
 
     def expect_body_types(self, body, return_type):
         """Give the tuples of a function body the types its declarations, calls and returns name."""

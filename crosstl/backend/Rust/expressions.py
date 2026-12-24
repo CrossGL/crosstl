@@ -340,6 +340,7 @@ class RustExpressionMixin:
             comparison = self.generate_tuple_comparison(expr)
             if comparison is not None:
                 return comparison
+            self.match_operand_widths(expr)
             left = self.generate_expression(expr.left)
             right = self.generate_expression(expr.right)
             return self.format_crossgl_binary(expr, left, right)
@@ -804,6 +805,9 @@ class RustExpressionMixin:
             return body
         if suffix == "u32":
             return f"{body}u"
+        if suffix in {"i64", "u64"}:
+            # A bare CrossGL literal is a 32-bit integer, so ``1u64 << 40`` would shift out every bit.
+            return f"{'uint64_t' if suffix == 'u64' else 'int64_t'}({body})"
         if not suffix and I32_MAX < int(body) <= U32_MAX:
             # Too large for an i32, so the literal is unsigned (or wider, which keeps the value).
             return f"{body}u"

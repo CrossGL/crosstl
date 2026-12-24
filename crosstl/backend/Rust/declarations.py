@@ -1133,6 +1133,8 @@ class RustDeclarationMixin:
             if isinstance(stmt.left, TupleNode):
                 return self.generate_tuple_assignment(stmt, indent, loop_contexts)
             self.expect_type(stmt.right, self.infer_value_type(stmt.left))
+        elif stmt.operator not in {"<<=", ">>="}:
+            self.expect_literal_width(stmt.right, self.infer_value_type(stmt.left))
         if stmt.operator == "=" and isinstance(stmt.right, LoopNode):
             return self.generate_loop_expression_assignment(stmt, indent, loop_contexts)
         if stmt.operator == "=" and self.is_block_expression_node(stmt.right):

@@ -34,6 +34,7 @@ from .import_tables import (
     RUST_TYPE_MAP,
     TRANSPARENT_BLOCK_NODE_TYPES,
 )
+from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
 from .operator_spelling import RustOperatorSpellingMixin
@@ -79,6 +80,7 @@ class RustToCrossGLConverter(
     RustMatchMixin,
     RustGenericInstanceMixin,
     RustLoopControlMixin,
+    RustLiteralWidthMixin,
     RustSpirvArchCallMixin,
     RustExpressionMixin,
     RustClosureMixin,
@@ -482,6 +484,8 @@ class RustToCrossGLConverter(
 
         self.register_spirv_memory_constants(ast)
         for global_var in ast.global_variables:
+            if isinstance(global_var, (ConstNode, StaticNode)):
+                self.expect_type(global_var.value, global_var.vtype)
             if isinstance(global_var, ConstNode):
                 memory_constant = self.format_spirv_memory_constant(global_var)
                 if memory_constant is not None:
