@@ -412,6 +412,37 @@ def test_untraced_arrays_of_pointers_are_refused(tmp_path, target, body):
         _translate(tmp_path, source, target)
 
 
+MOVED_ELEMENTS = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device const char* a [[buffer(0)]], device const char* b [[buffer(1)]],
+              device uint* out [[buffer(2)]]) {
+    device const uint2* rows[2];
+    for (int j = 0; j < 2; ++j) { rows[j] = (device const uint2*)(a + j * 8); }
+    for (int step = 0; step < 2; ++step) {
+        if (step == 1) {
+            a = b + 8;
+            for (int j = 0; j < 2; ++j) { rows[j] = (device const uint2*)((device const uint*)a + j); }
+        }
+        for (int j = 0; j < 2; ++j) {
+            out[step * 4 + j] = rows[j][0].y;
+            rows[j] += 2;
+            rows[j]++;
+            --rows[j];
+            rows[j] -= 1;
+            out[step * 4 + 2 + j] = rows[j]->x;
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_elements_of_an_array_of_pointers_move_between_buffers(tmp_path, target):
+    buffers = [list(range(10, 18)), list(range(20, 28)), [0] * 8]
+    written = _results(tmp_path, target, MOVED_ELEMENTS, ".metal", buffers)
+    assert written[2] == [11, 13, 12, 14, 23, 24, 24, 25]
+
+
 POINTER_CHOICES = """#include <metal_stdlib>
 using namespace metal;
 float at(device const float* p, int i) { return p[i]; }
