@@ -255,6 +255,7 @@ from .opengl_structured_buffers import OpenGLStructuredBufferMixin
 from .opengl_subgroup_control_flow import OpenGLSubgroupControlFlowMixin
 from .opengl_tables import OpenGLTableMixin
 from .opengl_texture_calls import OpenGLTextureCallMixin
+from .opengl_unbounded_arrays import UnboundedResourceArrays
 from .opengl_values import (  # noqa: F401  (also imported from this module)
     GLSL_CONVERTED_FRAGMENT_BUILTIN_TYPES,
     GLSL_FLOAT_TO_INTEGER_RULE_HELPERS,
@@ -569,6 +570,7 @@ class GLSLCodeGen(
         self.emitted_glsl_resource_specialization_names = set()
         self.unsupported_structured_buffer_array_functions = {}
         self.resource_array_size_hints = {}
+        self.unbounded_resource_arrays = UnboundedResourceArrays()
         self.function_resource_array_size_hints = {}
         self.function_private_pointer_array_size_hints = {}
         self.function_private_pointer_required_spans = {}
@@ -4609,6 +4611,14 @@ class GLSLCodeGen(
                 + cooperative_matrix_support
                 + code[cooperative_matrix_support_insertion_index:]
             )
+        code = self.unbounded_resource_arrays.finish(self, ast, target_stage, code)
+        extension = self.unbounded_resource_arrays.extension_line(code)
+        code = (
+            code[:cooperative_matrix_support_insertion_index]
+            + extension
+            + code[cooperative_matrix_support_insertion_index:]
+        )
+        cooperative_matrix_support_insertion_index += len(extension)
         code = self.glsl_vulkan_resources.with_prelude(
             code,
             cooperative_matrix_support_insertion_index,
@@ -11163,6 +11173,9 @@ class GLSLCodeGen(
             functions=functions,
             constants=self.visible_literal_int_constants,
             target="opengl",
+            unbounded=UnboundedResourceArrays.candidates(
+                self, ast, set(texture_globals) | set(buffer_globals)
+            ),
         )
         global_hints, function_hints = collect_resource_array_size_hints(
             global_arrays=texture_globals,
@@ -11188,6 +11201,10 @@ class GLSLCodeGen(
             hint = str(global_hints.get(name) or "")
             if buffer_sizes[name] > (int(hint) if hint.isdigit() else 0):
                 global_hints[name] = str(buffer_sizes[name])
+        self.unbounded_resource_arrays = UnboundedResourceArrays(
+            dynamic_sizes.unbounded, buffer_globals, dynamic_sizes.unbounded
+        )
+        global_hints.update(self.unbounded_resource_arrays.sizes())
         return global_hints, function_hints
 
     def collect_private_pointer_array_size_hints(self, ast):

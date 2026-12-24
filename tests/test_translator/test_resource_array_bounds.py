@@ -146,8 +146,16 @@ UNBOUNDED = [
 
 
 @pytest.mark.parametrize("body", UNBOUNDED)
-def test_unbounded_dynamic_indexes_are_refused(tmp_path, body):
-    with pytest.raises(ResourceArrayIndexUnboundedError, match="texs"):
+def test_unbounded_dynamic_indexes_take_every_opengl_texture_unit(tmp_path, body):
+    code = translate(tmp_path, compute(body), "opengl")
+    assert "uniform sampler2D texs[gl_MaxComputeTextureImageUnits" in " ".join(
+        code.split()
+    )
+
+
+def test_unbounded_dynamic_buffer_indexes_are_refused(tmp_path):
+    body = "acc.x = blocks[material][i];"
+    with pytest.raises(ResourceArrayIndexUnboundedError, match="blocks"):
         translate(tmp_path, compute(body), "opengl")
 
 
@@ -259,11 +267,15 @@ def crossgl_codegen(source, backend):
 
 @pytest.mark.parametrize("backend", TARGETS)
 @pytest.mark.parametrize("pattern", sorted(CROSSGL_ALIAS_HELPERS))
-def test_stage_input_index_aliases_are_refused(backend, pattern):
+def test_stage_input_index_aliases_have_no_bound(backend, pattern):
     source = crossgl_alias_shader(CROSSGL_ALIAS_HELPERS[pattern], "dynamicLayer")
-    # Metal checks the sampler array first; GLSL folds samplers into the textures.
+    if backend == "opengl":
+        # GLSL folds the samplers into the textures, which take every unit of the stage.
+        code = crossgl_codegen(source, backend)
+        assert "uniform sampler2D textures[gl_MaxTextureImageUnits];" in code
+        return
     with pytest.raises(
-        ResourceArrayIndexUnboundedError, match="(textures|samplers) is indexed in main"
+        ResourceArrayIndexUnboundedError, match="samplers is indexed in main"
     ):
         crossgl_codegen(source, backend)
 

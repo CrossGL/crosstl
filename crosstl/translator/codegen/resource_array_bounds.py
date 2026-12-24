@@ -967,7 +967,8 @@ class DynamicIndexSizes:
     and ``approximate_loops``, the loops it did not unroll everywhere
     (:func:`resource_arrays.collect_resource_array_size_hints` does), returns ``{name: size}`` and keeps it in
     :attr:`sizes`. An index into a parameter counts against every array the callers pass for it. Raises
-    :class:`ResourceArrayIndexUnboundedError` when an index into an array that reaches an unsized global has no bound.
+    :class:`ResourceArrayIndexUnboundedError` when an index into an array that reaches an unsized global has no bound,
+    unless ``unbounded`` names that array: :attr:`unbounded` then maps it to the function that has the index.
     """
 
     def __init__(
@@ -979,7 +980,10 @@ class DynamicIndexSizes:
         constants,
         target,
         shared_globals=None,
+        unbounded=frozenset(),
     ):
+        self.allowed_unbounded = unbounded
+        self.unbounded = {}
         self.global_arrays = set(global_arrays)
         self.shared_globals = (
             self.global_arrays if shared_globals is None else set(shared_globals)
@@ -999,6 +1003,7 @@ class DynamicIndexSizes:
             approximate_loops,
         )
         self.sizes = {}
+        self.unbounded = {}
         if not program.global_arrays:
             return self.sizes
         shared_keys = {("global", name) for name in self.shared_globals} | {
@@ -1016,6 +1021,9 @@ class DynamicIndexSizes:
             (key for key in program.accesses if key[0] == "global"), key=repr
         ):
             size = program.accesses[key]
+            if size is None and key[1] in self.allowed_unbounded:
+                self.unbounded[key[1]] = program.where[key]
+                continue
             if size is None:
                 raise ResourceArrayIndexUnboundedError(
                     f"the unsized resource array {key[1]} is indexed in {program.where[key]} with a value whose "
