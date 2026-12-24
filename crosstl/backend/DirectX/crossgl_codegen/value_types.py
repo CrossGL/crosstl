@@ -185,7 +185,7 @@ class ValueTypeMixin:
         ):
             # ConstantBuffer<T> and TextureBuffer<T> name T's members directly.
             object_base = element[:-1].strip()
-        return object_base
+        return self.unaliased_struct_type(object_base)
 
     def member_access_raw_type(self, object_type, member):
         if not object_type:
@@ -233,7 +233,7 @@ class ValueTypeMixin:
         while isinstance(expr, ArrayAccessNode):
             expr = expr.array
         if not isinstance(expr, MemberAccessNode):
-            return None
+            return self.struct_method_context_array_dims(expr)
         owner_base = self.raw_type_base(
             self.member_owner_type(self.expression_raw_type(expr.object))
         )
