@@ -20,7 +20,7 @@ gives otherwise than CrossGL's buffers (a 3-lane vector or a ``bool`` inside a b
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .. import ast as A
 from ..semantics.double_literals import type_double_literals
@@ -71,6 +71,7 @@ from .opencl_types import (
     declaration,
     literal_int,
     spell,
+    value,
 )
 from .stage_refusals import StageUnsupportedError
 
@@ -494,8 +495,8 @@ class OpenCLCodeGen(
 
     def _constant_lines(self):
         lines = []
-        for name, value in self.fixed_samplers:
-            lines.append(self.fixed_sampler(name, value))
+        for name, state in self.fixed_samplers:
+            lines.append(self.fixed_sampler(name, state))
             self.scopes[0][name] = Symbol(cl_name(name), SAMPLER, "", "constant")
         for node, t in self.constants:
             name = cl_name(node.name)
@@ -698,7 +699,11 @@ class OpenCLCodeGen(
                     "pointer", element=t.element, space="__constant", const=True
                 )
                 return Resource(node.name, kind, pointer, declaration(pointer, cl))
-            if t.kind == "value" and (t.is_bool or t.value.bits == 16):
+            if t.kind == "value" and t.is_bool:
+                # A kernel argument may not be a bool (section 6.11), so the host passes a uint.
+                t = replace(t, stored=value("u", 32, t.lanes))
+                return Resource(node.name, kind, t, member_declaration(t, cl))
+            if t.kind == "value" and t.value.bits == 16:
                 refuse(
                     f"resource: the uniform '{node.name}' is a {spell(t)}, which an OpenCL C kernel argument "
                     "may not be (section 6.11)"
@@ -1213,7 +1218,7 @@ class OpenCLCodeGen(
             self.declare(parameter.name, resource.symbol())
             return resource.parameter, None
         if t.kind in ("void", "pointer", "array") or (
-            t.is_value and (t.is_bool or t.value.bits == 16)
+            t.is_value and not t.is_bool and t.value.bits == 16
         ):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
@@ -1221,8 +1226,10 @@ class OpenCLCodeGen(
             )
         if t.kind == "struct":
             self._check_buffer_layout(t, parameter.name)
+        if t.is_value and t.is_bool:
+            t = replace(t, stored=value("u", 32, t.lanes))
         self.declare(parameter.name, Symbol(cl, t, "", "uniform"))
-        return declaration(t, cl), None
+        return member_declaration(t, cl), None
 
     def _resources_reached(self, body, own):
         """The program resources ``body`` reads directly or through the functions it calls."""

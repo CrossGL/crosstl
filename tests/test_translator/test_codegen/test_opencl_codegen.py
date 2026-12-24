@@ -283,12 +283,6 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
             "        buffer float* outp;",
             "undefinedCall",
         ),
-        (
-            "",
-            "            outp[0] = 1.0;",
-            "        buffer float* outp;\n        uniform bool flag;",
-            "kernel argument",
-        ),
     ],
 )
 def test_constructs_without_an_opencl_spelling_are_refused(

@@ -194,3 +194,20 @@ def test_workgroup_memory_the_host_sizes_is_a_kernel_argument(tmp_path):
 def test_hlsl_groupshared_memory_is_local(tmp_path):
     code = _hlsl(tmp_path, "cell = i; o[i] = cell;", "groupshared uint cell;")
     assert "__local uint cell;" in code
+
+
+def test_a_bool_reaches_the_kernel_as_an_integer(tmp_path):
+    code = translate(
+        tmp_path,
+        """shader Probe {
+    compute {
+        buffer float* o;
+        uniform bool flag;
+        void main() { o[0] = flag ? 1.0 : 0.0; }
+    }
+}
+""",
+        "probe.cgl",
+    )
+    assert "uint flag)" in code
+    assert "(flag) != 0" in code
