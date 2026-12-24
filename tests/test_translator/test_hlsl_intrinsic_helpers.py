@@ -128,6 +128,16 @@ def test_a_function_of_the_program_is_not_replaced(tmp_path):
     assert PREFIX not in code
 
 
+def test_a_call_inside_another_types_it(tmp_path):
+    source = """
+    RWStructuredBuffer<float2> values : register(u0);
+    [numthreads(1, 1, 1)]
+    void main() { values[0] = f16tof32(f32tof16(values[1])); }
+    """
+    code = translate(tmp_path, "opencl", source)
+    assert f"{PREFIX}f16tof322({PREFIX}f32tof162(" in code
+
+
 def test_a_resource_with_a_short_name_is_not_hidden(tmp_path):
     source = """
     RWStructuredBuffer<uint> v : register(u0);

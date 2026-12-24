@@ -54,7 +54,7 @@ _NATIVE = {
     "opencl": frozenset({"asdouble"}),
     "mojo": frozenset({"asdouble"}),
 }
-_ALIASES = {"glsl": "opengl"}
+_NATIVE["glsl"] = _NATIVE["opengl"]
 # Targets whose generators have no packHalf2x16 and unpackHalf2x16.
 _CONVERTS_HALF_BITS = frozenset({"cuda", "hip", "opencl", "mojo"})
 
@@ -79,6 +79,7 @@ _PARAMETERS = {
     "dot4add_i8packed": (_UINT, _UINT, _INT),
 }
 _BY_LANES = {"f16tof32": _UINT, "f32tof16": _FLOAT, "asdouble": _UINT}
+_RESULTS = {"f16tof32": _FLOAT, "f32tof16": _UINT, "asdouble": HubType("f", 64)}
 
 # Helper -> the helpers its body calls, and its CrossGL source. ``@`` stands for the reserved prefix.
 _SOURCES = {
@@ -277,7 +278,7 @@ def helper_program_source(names, converts_bits=False) -> str:
 def lower_hlsl_intrinsics(program, target) -> int:
     """Rewrite HLSL intrinsics that ``target`` lacks in place; returns how many calls were rewritten."""
     target = str(target or "").lower()
-    native = _NATIVE.get(_ALIASES.get(target, target), frozenset())
+    native = _NATIVE.get(target, frozenset())
     if native is _EVERYTHING or not isinstance(program, A.ShaderNode):
         return 0
     walker = _Intrinsics(program, native)
@@ -384,6 +385,9 @@ class _Intrinsics(ScopedWalker):
             if value != parameter:
                 # ``arguments`` and its ``args`` alias share one list.
                 node.arguments[index] = call(_spelling(parameter), [arguments[index]])
+        if name in _BY_LANES:
+            # An enclosing call reads the type of this one.
+            node.annotations["cgl_rule_type"] = _RESULTS[name].with_lanes(lanes)
         self.needed.add((name, lanes))
         suffix = "" if lanes == 1 else str(lanes)
         node.function = node.name = A.IdentifierNode(f"{PREFIX}{name}{suffix}")
