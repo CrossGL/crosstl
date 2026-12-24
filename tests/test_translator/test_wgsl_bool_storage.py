@@ -98,3 +98,11 @@ layout(std430, binding = 0) buffer Flags { bool flags[4]; int o; };
 void main() { bool copy[4] = flags; o = copy[gl_GlobalInvocationID.x] ? 1 : 2; }"""
     with pytest.raises(Exception, match="one by one"):
         _translate(tmp_path, "in.comp", source)
+
+
+def test_masked_unsigned_values_become_signed(tmp_path):
+    source = """shader M { compute { buffer int* o; int f(int i) { return i + 1; } void main() {
+        uint l = gl_LocalInvocationIndex; o[0] = f(l & 3); int k = 7 & l; o[1] = l | 4; o[2] = k; } } }"""
+    code = _translate(tmp_path, "in.cgl", source)
+    assert "f(i32((l & 3)))" in code
+    assert "var k: i32 = i32((7 & l));" in code

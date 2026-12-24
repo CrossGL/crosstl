@@ -104,8 +104,8 @@ from .wgsl_integer_operands import (
     SHIFT_OPERATORS,
     mixed_integer_call_is_unsigned,
     mixed_integer_call_type,
-    unsigned_bitwise_operand_types,
     wgsl_bitwise_operands,
+    wgsl_bitwise_result_type,
     wgsl_comparison_operands,
     wgsl_mixed_integer_call_arguments,
     wgsl_mixed_integer_operands,
@@ -2175,9 +2175,7 @@ class WGSLCodeGen(
         if expr.operator in BITWISE_OPERATORS:
             # WGSL's bitwise operators need both operands of one type; a scalar is
             # replicated at rendering, so the result is the type the sides share.
-            return self._common_value_type(
-                *unsigned_bitwise_operand_types(self, expr.left, expr.right)
-            )
+            return wgsl_bitwise_result_type(self, expr.left, expr.right)
         if expr.operator in SHIFT_OPERATORS:
             # A shift has the type of its left operand, so conversions that
             # depend on the value's type apply as they do for & (#3720).
