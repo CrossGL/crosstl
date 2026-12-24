@@ -1,6 +1,7 @@
 """Reverse code generator that emits CrossGL from Rust AST nodes."""
 
 import re
+from contextlib import contextmanager
 
 from ..import_refusals import ImportRefusalMixin, RustImportRefused
 from .calls import RustCallMixin
@@ -354,6 +355,7 @@ class RustToCrossGLConverter(
         self.reparseable_macro_expression_depth = 0
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
+        self.block_local_names = []
         self.local_callable_scopes = []
         self.reset_glam_library()
 
@@ -437,6 +439,7 @@ class RustToCrossGLConverter(
         self.reparseable_macro_expression_depth = 0
         self.name_alias_scopes = []
         self.local_binding_name_scopes = []
+        self.block_local_names = []
         self.local_callable_scopes = []
         self.entry_program_constants = {}
         self.reset_entry_resource_declarations()
@@ -694,6 +697,8 @@ class RustToCrossGLConverter(
                 # A `&mut T` parameter writes the caller's place. Safe Rust lets nothing else reach that place
                 # during the call, so CrossGL's copy-in/copy-out `inout` observes the same values.
                 qualifier = "inout"
+            if shader_type is not None and semantic:
+                semantic = self.stage_parameter_semantic(semantic, qualifier)
             param_types.append((name, param_type))
             if shader_type is not None and self.declare_entry_resource_parameter(
                 param, param_type, name, semantic
@@ -809,18 +814,61 @@ class RustToCrossGLConverter(
         visit(statements)
         return names
 
+    @contextmanager
+    def block_scope(self):
+        """The scope of a block expression whose statements are written beside those around it.
+
+        The value of the block still sees the block's locals, and no later local takes a name the block declared.
+        """
+        self.push_local_callable_scope()
+        aliased = self.local_aliasing_enabled()
+        if aliased:
+            self.push_name_alias_scope()
+        try:
+            yield
+        finally:
+            if aliased:
+                self.block_local_names[-1].update(
+                    self.current_name_alias_scope().values()
+                )
+                self.pop_name_alias_scope()
+            self.pop_local_callable_scope()
+
+    @contextmanager
+    def result_local(self, name):
+        """The CrossGL name of the local ``name`` while its value is written: ``name`` itself still means what it did.
+
+        ``let x = match x { .. }`` reads the ``x`` before it.
+        """
+        if not self.local_aliasing_enabled() or not isinstance(name, str):
+            yield name
+            return
+        scope = self.current_name_alias_scope()
+        alias = self.local_alias(name)
+        reservation = f"let {name}"
+        scope[reservation] = alias
+        try:
+            yield alias
+        finally:
+            del scope[reservation]
+            scope[name] = alias
+
     def declare_local_alias(self, name):
         if not self.local_aliasing_enabled() or not isinstance(name, str):
             return name
+        alias = self.local_alias(name)
+        self.current_name_alias_scope()[name] = alias
+        return alias
 
+    def local_alias(self, name):
+        """A CrossGL name for the local ``name`` that nothing in the function has."""
         forbidden = set(self.local_binding_name_scopes[-1])
         forbidden.discard(name)
         for scope in self.name_alias_scopes:
             forbidden.update(scope.values())
 
-        alias = self.crossgl_identifier(name, forbidden)
-        self.current_name_alias_scope()[name] = alias
-        return alias
+        forbidden.update(self.block_local_names[-1])
+        return self.crossgl_identifier(name, forbidden)
 
     def collect_function_return_types(self, ast):
         return_types = {}

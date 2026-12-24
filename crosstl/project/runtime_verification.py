@@ -2211,9 +2211,15 @@ class WebGPURuntimeParityAdapter(NativeRuntimeParityAdapter):
 def native_runtime_parity_adapter(
     target: str,
     runtime: Any | None = None,
+    *,
+    timeout_seconds: float | None = None,
     **kwargs: Any,
 ) -> NativeRuntimeParityAdapter:
-    """Create a native runtime parity adapter for a supported target."""
+    """Create a native runtime parity adapter for a supported target.
+
+    ``timeout_seconds`` (120 by default) is the deadline of each operation of the default runtime, which runs Direct3D,
+    OpenGL, Vulkan and WebGPU artifacts in a process of their own (:mod:`.isolated_runtime`).
+    """
 
     normalized = _normalize_target(target)
     adapter_classes = {
@@ -2228,13 +2234,17 @@ def native_runtime_parity_adapter(
         raise RuntimeVerificationError(
             f"Native runtime parity adapter is not available for {target}."
         )
-    if runtime is None and normalized in {"directx", "opengl"}:
-        from .native_runtime_drivers import DirectXComputeRuntime, OpenGLComputeRuntime
+    if normalized == "metal":
+        if timeout_seconds is not None:
+            kwargs["timeout_seconds"] = timeout_seconds
+    elif runtime is None:
+        from .isolated_runtime import isolated_default_runtime
 
-        runtime = (
-            DirectXComputeRuntime()
-            if normalized == "directx"
-            else OpenGLComputeRuntime()
+        runtime = isolated_default_runtime(normalized, timeout_seconds)
+    elif timeout_seconds is not None:
+        raise ValueError(
+            "timeout_seconds is the deadline of the default runtime; wrap a runtime of your own in "
+            "IsolatedComputeRuntime."
         )
     if runtime is None and normalized == "wgsl":
         from .webgpu_runtime import WebGPUComputeRuntime
@@ -5275,36 +5285,13 @@ def _verify_runtime_fixture(
         execution_plan=execution_plan,
     )
     executor_name = getattr(executor, "name", executor.__class__.__name__)
-    availability = _executor_availability(executor, request)
-    if not availability.available:
-        return _fixture_result(
-            fixture,
-            status=UNAVAILABLE,
-            failure_phase="runtime",
-            artifact=artifact,
-            adapter_contract=adapter_contract,
-            runtime_execution=execution_plan,
-            executor={
-                "key": executor_key,
-                "name": executor_name,
-                "status": UNAVAILABLE,
-                "message": availability.reason,
-                "details": dict(availability.details),
-            },
-            diagnostics=setup_diagnostics
-            + [
-                _diagnostic(
-                    "note",
-                    "project.runtime-verification.executor-unavailable",
-                    availability.reason
-                    or f"Runtime executor is unavailable for {target}.",
-                    target=target,
-                )
-            ],
-        )
-
     try:
-        execution = _normalize_executor_result(executor.run(request))
+        availability = _executor_availability(executor, request)
+        execution = (
+            _normalize_executor_result(executor.run(request))
+            if availability.available
+            else None
+        )
     except RuntimeExecutorUnavailable as exc:
         return _fixture_result(
             fixture,
@@ -5406,6 +5393,33 @@ def _verify_runtime_fixture(
                     "error",
                     "project.runtime-verification.executor-exception",
                     f"Runtime executor raised {exc.__class__.__name__}: {exc}",
+                    target=target,
+                )
+            ],
+        )
+
+    if execution is None:
+        return _fixture_result(
+            fixture,
+            status=UNAVAILABLE,
+            failure_phase="runtime",
+            artifact=artifact,
+            adapter_contract=adapter_contract,
+            runtime_execution=execution_plan,
+            executor={
+                "key": executor_key,
+                "name": executor_name,
+                "status": UNAVAILABLE,
+                "message": availability.reason,
+                "details": dict(availability.details),
+            },
+            diagnostics=setup_diagnostics
+            + [
+                _diagnostic(
+                    "note",
+                    "project.runtime-verification.executor-unavailable",
+                    availability.reason
+                    or f"Runtime executor is unavailable for {target}.",
                     target=target,
                 )
             ],

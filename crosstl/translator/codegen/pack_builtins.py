@@ -205,4 +205,14 @@ def spirv_pack_call(codegen, name, args):
     if reason is not None:
         codegen.refuse_lowering(reason)
         return codegen.default_value_for_type(result_type)
-    return codegen.emit_glsl_std450_instruction(instruction, result_type, [value])
+    if name == "unpackHalf2x16" and value.id in codegen.packed_halves:
+        # A binary16 round trip has an instruction of its own. Mesa removes the pair, and with it the rounding.
+        rounded = codegen.get_id()
+        operand = codegen.packed_halves[value.id].id
+        codegen.emit(f"%{rounded} = OpQuantizeToF16 %{result_type.id} %{operand}")
+        codegen.value_types[rounded] = result_type
+        return type(value)(rounded, result_type.type)
+    packed = codegen.emit_glsl_std450_instruction(instruction, result_type, [value])
+    if name == "packHalf2x16":
+        codegen.packed_halves[packed.id] = value
+    return packed

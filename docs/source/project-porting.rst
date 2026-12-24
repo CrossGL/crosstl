@@ -3727,6 +3727,40 @@ not available. Their supported resource shapes are intentionally narrower than
 the translated shader languages; a successful translation does not imply that
 one of these reference drivers can execute the complete host workload.
 
+Native Runtime Deadlines
+------------------------
+
+A call into a graphics driver can block for ever, and Python cannot interrupt
+it. The built-in native adapters therefore run the Direct3D, OpenGL, Vulkan and
+WebGPU drivers in a Python process of their own. Each operation (the
+availability check, one dispatch, or a sequence of dispatches) has a deadline of
+120 seconds. Set another one with ``--native-runtime-timeout SECONDS`` or with
+``native_runtime_parity_adapter(target, timeout_seconds=...)``. The Metal driver
+applies the same deadline to each of its commands.
+
+When an operation misses its deadline, CrossTL ends that process and the ones it
+started, so the driver releases its resources. The fixture reports
+``runtime-failed`` with ``reasonKind`` ``operation-timeout``. Its details name
+the target, the operation, and the artifact and entry point of every dispatch.
+They keep the execution plan with inputs and bindings, the steps of the adapter,
+the output of the driver, and in ``stack`` the Python stack of the process at
+the deadline, which shows whether setup, a dispatch or a readback was waiting.
+The translated artifact stays where it was. A driver that crashes reports
+``worker-exited`` with its return code, and later fixtures run in a new process.
+
+A driver that you pass yourself runs in the calling process. To give it a
+deadline, wrap it:
+
+.. code-block:: python
+
+   from crosstl.project import IsolatedComputeRuntime, native_runtime_parity_adapter
+
+   runtime = IsolatedComputeRuntime(MyOpenGLRuntime(), timeout_seconds=30)
+   adapter = native_runtime_parity_adapter("opengl", runtime)
+
+The driver object is sent to the process with ``pickle``, so its class must be
+importable there. One that cannot be sent reports ``runtime-not-transferable``.
+
 Native Dispatch Limits
 ----------------------
 
