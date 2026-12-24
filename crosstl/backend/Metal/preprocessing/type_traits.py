@@ -1083,12 +1083,17 @@ class MetalTypeTraitMixin:
         structs: Optional[Sequence[_MetalStructDefinition]] = None,
         type_aliases: Optional[Dict[str, List[_MetalTypeAliasBinding]]] = None,
         position: int = 0,
+        lookup_position: Optional[int] = None,
     ) -> Optional[Tuple[_MetalStructMethod, Dict[str, str]]]:
         # Pick the unique overload whose SFINAE constraints ALL evaluate true for
         # that overload's bindings. Returns None when zero or more than one
         # overload is enabled, or when any constraint is unrecognized — every
         # such case is a clean failure (never guess / never mis-select). An
         # overload with NO constraints is considered always-enabled.
+        # A constraint can name a variable template of the source (`is_complex_v<T>`), which is looked up where the
+        # overload is declared.
+        variables = self._constraint_variables
+        names = variables.at(self) if variables is not None else (None, None)
         enabled: List[Tuple[_MetalStructMethod, Dict[str, str]]] = []
         for overload, bindings in candidates:
             try:
@@ -1099,6 +1104,9 @@ class MetalTypeTraitMixin:
                         structs=structs,
                         type_aliases=type_aliases,
                         position=position,
+                        boolean_templates=names[0],
+                        namespace_visibility=names[1],
+                        lookup_position=lookup_position,
                     )
                     for constraint in overload.template_constraints
                 ):

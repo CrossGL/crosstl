@@ -17,6 +17,7 @@ from ..array_element_receivers import (
 )
 from ..atomic_handle_parameters import is_library_atomic_type
 from ..auto_placeholders import deduced_auto_type
+from ..library_arrays import library_array_declarations
 from ..text_scanners import declares_function, find_named_type_declarations
 from .lazy_type_views import LazyTypeView
 from .support import (
@@ -1129,6 +1130,12 @@ class MetalDeclaredTypeMixin:
                 match.start(),
                 pointer_type,
             )
+
+        for name, element, position in library_array_declarations(
+            self, code, recognized_aggregates
+        ):
+            if self._containing_span(position, struct_spans) is None:
+                record(name, element, position)
 
         for entries in element_types.values():
             entries.sort(key=lambda item: item[0])

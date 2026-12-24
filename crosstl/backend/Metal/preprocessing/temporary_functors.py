@@ -801,6 +801,7 @@ class MetalTemporaryFunctorMixin:
                 if argument_type_position is not None
                 else struct.span[0]
             ),
+            lookup_position=struct.span[0],
         )
         if selected_candidate is None:
             raise MetalStructMethodError(

@@ -30,8 +30,11 @@ the template is instantiated ([temp.dep.type]), a CrossGL generic function has n
 it (``static_member_calls.MetalDependentMemberCallRefusal``), which it need not do for a template the program never
 instantiates.
 
+A struct template that nothing live names is not instantiated either ([temp.inst]/2), so the names its member functions
+spell are not live. It is removed only with a function template that its members would call.
+
 Other unconstrained templates that nothing names stay, as before, because CrossGL can express them as generics. Member
-templates of aggregates are not considered; their bodies count as code outside function templates.
+templates of concrete aggregates are not considered; their bodies count as code outside function templates.
 """
 
 from __future__ import annotations
@@ -127,6 +130,8 @@ def prune_unreferenced_constrained_templates(preprocessor: Any, code: str) -> st
         spans_by_name.setdefault(str(specialization["name"]), []).append(
             tuple(specialization["span"])
         )
+    for struct in preprocessor._find_template_structs(code):
+        spans_by_name.setdefault(struct.name, []).append(tuple(struct.span))
     names = set(spans_by_name)
     all_spans = sorted({span for spans in spans_by_name.values() for span in spans})
     pattern = re.compile(r"(?<![\w$])[A-Za-z_]\w*")

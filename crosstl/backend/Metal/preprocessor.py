@@ -27,6 +27,7 @@ from .constrained_template_retention import (
 )
 from .constrained_template_retention import (
     defines_function,
+    orphaned_specializations,
     removable_constrained_templates,
 )
 from .defaulted_template_arguments import canonical_struct_template_arguments
@@ -294,6 +295,7 @@ class MetalPreprocessor(
         )
         self._known_member_function_return_types: Dict[str, str] = {}
         self._call_result_scope = CallResultScope()
+        self._constraint_variables = None
         # (source, rewrite) for each active call-site scan, innermost last;
         # rewrite(start, end) returns source[start:end] with its member calls
         # rewritten in place.
@@ -1172,6 +1174,9 @@ class MetalPreprocessor(
             ),
             self._containing_span,
             deferred_carrier_calls,
+        )
+        removable += orphaned_specializations(
+            removable, free_templates, explicit_specializations.values()
         )
         replacements.extend((start, end, "") for start, end in removable)
         resolved = self._apply_text_replacements(code, replacements)

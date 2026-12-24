@@ -1061,7 +1061,7 @@ class MetalExpressionTypeMixin:
                     return None
                 return self.expression_metal_type(expr.args[0])
             numeric_limits_match = re.fullmatch(
-                r"(?:metal::)?numeric_limits<(.+)>::"
+                r"(?:::)?(?:metal::)?numeric_limits<(.+)>::"
                 r"(?:max|min|lowest|infinity|quiet_NaN|signaling_NaN|epsilon|denorm_min)",
                 str(expr.name),
             )
