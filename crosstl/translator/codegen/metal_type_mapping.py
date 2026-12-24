@@ -529,7 +529,11 @@ class MetalTypeMappingMixin:
             source_pointee = self.structured_buffer_element_type(source_type)
 
         if contract.get("aggregateByteView"):
-            source_layout = scalar_storage_layout(source_pointee)
+            # An array, alone or in pointer arithmetic, decays to a pointer to its first element.
+            source_layout = scalar_storage_layout(
+                source_pointee
+                or self.metal_for_in_array_element_type(source_type, allow_unsized=True)
+            )
             required_alignment = contract.get("alignment")
             if (
                 source_layout is None
