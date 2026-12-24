@@ -42,6 +42,8 @@ _INPUT_BUILTINS = {"gl_SampleMask": "gl_SampleMaskIn"}
 _INTEGER_OUTPUTS = frozenset(
     {"gl_SampleMask", "gl_FragStencilRefEXT", "gl_Layer", "gl_ViewportIndex"}
 )
+# The GLSL generator writes a parameter of these to the built-in, an ``int``, itself.
+_GLSL_WRITTEN_OUTPUTS = frozenset({"gl_Layer", "gl_ViewportIndex"})
 # Targets whose entry points return every output in one structure, and so have no place for an ``out`` parameter
 # next to a returned structure.
 _ONE_STRUCTURE_TARGETS = frozenset({"metal", "wgsl"})
@@ -108,6 +110,11 @@ def return_integer_builtin_outputs(program, target):
             needed = any(
                 builtin(parameter) in _INTEGER_OUTPUTS
                 and isinstance(parameter.param_type, A.PrimitiveType)
+                and not (
+                    target in GLSL_TARGETS
+                    and builtin(parameter) in _GLSL_WRITTEN_OUTPUTS
+                    and _computes_as_int(function, parameter)
+                )
                 for parameter in outputs
             )
         else:
@@ -116,6 +123,24 @@ def return_integer_builtin_outputs(program, target):
             continue
         fresh = fresh or FreshNames(program)
         _return_outputs(program, stage, function, outputs, fresh)
+
+
+def _computes_as_int(function, parameter):
+    """Whether an ``int`` variable can stand for ``parameter``: it is an ``int`` itself, or only assigned."""
+    if type_name(parameter.param_type) == "int":
+        return True
+    uses = assigned = 0
+    for *_, node in slots(function.body):
+        if isinstance(node, A.IdentifierNode) and node.name == parameter.name:
+            uses += 1
+        elif (
+            isinstance(node, A.AssignmentNode)
+            and node.operator == "="
+            and isinstance(node.target, A.IdentifierNode)
+            and node.target.name == parameter.name
+        ):
+            assigned += 1
+    return uses == assigned
 
 
 def _returned_struct(program, stage, function):
