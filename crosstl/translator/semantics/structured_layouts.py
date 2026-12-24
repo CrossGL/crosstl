@@ -410,9 +410,10 @@ class _Shapes:
         )
 
     def matrix(self, type_node, bits, rows, columns):
-        # MSL and std430 matrices are arrays of column vectors, the columns CrossGL indexes, so their words can be
-        # addressed; the orientation of an HLSL structured-buffer matrix depends on its packing and is not split.
-        if self.source in ("metal", "std430") and bits == 32:
+        # Every rule set stores a matrix as an array of column vectors, the columns CrossGL indexes, so its words can
+        # be addressed. HLSL's are column-major too unless they are declared row_major, which :func:`_row_major_shape`
+        # handles.
+        if bits == 32:
             return _Shape(
                 "matrix", kind="f", lanes=rows, count=columns, source=self.source
             )
