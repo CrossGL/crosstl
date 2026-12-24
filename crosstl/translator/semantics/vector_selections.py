@@ -1,12 +1,13 @@
 """Component-wise selections, ``condition ? a : b`` and ``select(b, a, condition)`` on a boolean vector.
 
-HLSL before 2021 and MSL evaluate both values of ``condition ? a : b`` when the condition is a vector and pick each
-component by its own lane (HLSL "Ternary Operator"; MSL 2.4, "Conditional Operator"). HLSL's ``select`` means the
-same. HLSL also repeats a scalar value over the lanes and converts the values to their common type:
+HLSL before 2021 evaluates both values of ``condition ? a : b`` when the condition is a vector and picks each
+component by its own lane (HLSL "Ternary Operator"). HLSL's ``select`` means the same. HLSL also repeats a scalar value over the lanes and converts the values to their common type:
 ``n > 0 ? 1 : 0``, ``select(mask, colour, 0.0)``. CrossGL keeps the operands as written; its ``select`` takes the
 condition last, as MSL and WGSL do.
 
 - GLSL's ``?:`` takes a scalar ``bool`` only (GLSL 4.60 section 5.9), so the operator becomes ``select``.
+- Apple's compiler accepts a vector condition only with values whose components have the size of the condition's:
+  ``bool3 ? bool3 : bool3``. With other values the operator becomes ``select``.
 - MSL and WGSL ``select`` and SPIR-V's ``OpSelect`` need two values of one vector type, so
   :func:`lower_vector_selections` writes the repetition and the conversion out: ``select(vec3(0), colour, mask)``.
 
@@ -46,6 +47,7 @@ def lower_vector_selections(program, target) -> None:
 class _VectorSelections(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)
+        self.target = target
         self.scalar_condition = target in _SCALAR_CONDITION_TARGETS
         # The Rust generator writes ``?:`` lane by lane and converts each value there.
         self.converts_values = target != "rust"
@@ -76,7 +78,9 @@ class _VectorSelections(ScopedWalker):
             values = node.true_expr, node.false_expr
             if self.converts_values:
                 values = self._values(*values, lanes)
-            if self.scalar_condition:
+            if self.scalar_condition or (
+                self.target == "metal" and not self._are_masks(values)
+            ):
                 return call("select", [values[1], values[0], condition[0]])
             node.condition, (node.true_expr, node.false_expr) = condition[0], values
         elif (
@@ -93,6 +97,10 @@ class _VectorSelections(ScopedWalker):
                     condition[0],
                 ]
         return None
+
+    def _are_masks(self, values):
+        types = [self.scope.infer(value) for value in values]
+        return all(value is not None and value.kind == BOOL.kind for value in types)
 
     def _mask(self, condition):
         """A vector condition as a boolean vector with its lane count, or ``None`` for any other condition."""

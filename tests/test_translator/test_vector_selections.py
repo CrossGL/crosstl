@@ -67,9 +67,15 @@ def test_selections_are_accepted(tmp_path, body, backend):
         ),
         ("wgsl", "scalar-literals", "select(vec3<i32>(0), vec3<i32>(1), "),
         ("wgsl", "select-scalars", "select(vec3<i32>(0), vec3<i32>(1), "),
-        ("metal", "scalar-literals", "n > 0 ? int3(1) : int3(0)"),
-        ("metal", "integer-condition", "k != int3(0) ? n : float3(1.0)"),
-        ("metal", "same-type", "n > 0 ? n : -n"),
+        (
+            "metal",
+            "scalar-literals",
+            "float3 a = float3(select(int3(0), int3(1), n > 0));",
+        ),
+        ("metal", "integer-condition", "select(float3(1.0), n, k != int3(0))"),
+        ("metal", "same-type", "select(-n, n, n > 0)"),
+        ("metal", "booleans", "n > 0 ? k > 1 : n < 3"),
+        ("metal", "select", "+ float4(select(uint3(k), uint3(1u), k > 1).xyzz)"),
         ("directx", "scalar-literals", "(n > 0) ? 1 : 0"),
     ],
 )
