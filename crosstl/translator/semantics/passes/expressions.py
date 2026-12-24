@@ -24,6 +24,7 @@ from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
+from ..vector_selections import lower_vector_selections
 
 __all__ = ["run"]
 
@@ -47,6 +48,7 @@ def run(program, report, entry_point=None) -> None:
     expand_scalar_swizzles(program)
     lower_aggregate_equality(program, report.target)
     lower_vector_logic(program, report.target)
+    lower_vector_selections(program, report.target)
     lower_boolean_reductions(program, report.target)
     write_bool_number_conversions(program, report.target)
     lower_subpass_inputs(program, report.target)

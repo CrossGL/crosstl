@@ -403,7 +403,9 @@ class TypeScope:
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
-            return _common_type(self.infer(expr.true_expr), self.infer(expr.false_expr))
+            return self._infer_selection(
+                expr.condition, expr.true_expr, expr.false_expr
+            )
         if isinstance(expr, A.ArrayAccessNode):
             return self._infer_index(expr)
         if isinstance(expr, A.MemberAccessNode):
@@ -419,6 +421,13 @@ class TypeScope:
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
+
+    def _infer_selection(self, condition, first, second):
+        """The values' common type; a vector condition selects by component and repeats scalar values."""
+        value, mask = _common_type(self.infer(first), self.infer(second)), None
+        if value is not None and value.lanes == 1:
+            mask = self.infer(condition)
+        return value.with_lanes(mask.lanes) if mask is not None else value
 
     def _infer_binary(self, expr):
         op = expr.op
@@ -513,6 +522,8 @@ class TypeScope:
             return first
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
+        if name == "select" and len(arguments) == 3 and name not in self.functions:
+            return self._infer_selection(arguments[2], *arguments[:2])
         if name in _SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:
