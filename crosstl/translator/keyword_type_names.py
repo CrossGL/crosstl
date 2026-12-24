@@ -113,7 +113,12 @@ def _declarations(tokens, texts):
     found = set()
 
     def add(index):
-        if index < len(tokens) and _names(tokens[index]) and _is_reserved(texts[index]):
+        if (
+            index < len(tokens)
+            and _names(tokens[index])
+            and texts[index] not in _DECLARING  # enum class Mode
+            and _is_reserved(texts[index])
+        ):
             found.add(index)
 
     for index, text in enumerate(texts):
