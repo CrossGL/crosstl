@@ -114,7 +114,15 @@ def test_layout_cuda_already_gives_keeps_the_element_type(
     assert _words(code) == []
 
 
+def test_misplaced_matrix_is_read_from_words(tmp_path, backend):
+    # float4 b is at byte 40 in HLSL and at 48 in CUDA; column 2 of m starts at word 6 of the 14 words.
+    members = "float3x3 m; float a; float4 b;"
+    code = _hlsl(tmp_path, backend, members, "items[id.x].m[1][2] + items[id.x].b.x")
+    assert "* 14u) + 7u)" in code.replace("(14u)", "14u")
+    assert "+ 10u)" in code
+
+
 def test_misplaced_value_without_word_form_is_refused(tmp_path, backend):
-    # float4 b is at byte 40 in HLSL and at 48 in CUDA, and an HLSL matrix is not split into words.
+    # A double does not fit in one word.
     with pytest.raises(StructuredLayoutUnsupportedError, match="CUDA and HIP"):
-        _hlsl(tmp_path, backend, "float3x3 m; float a; float4 b;", "items[id.x].b.x")
+        _hlsl(tmp_path, backend, "double3x3 m; float a; float4 b;", "items[id.x].b.x")

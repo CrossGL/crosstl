@@ -28,10 +28,12 @@ from ..unreachable_constrained_callers import (
 )
 from .support import (
     COMPILER_DIAGNOSTIC_START_RE,
+    DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT,
     IDENTIFIER_RE,
     METAL_LIBRARY_MATRIX_TYPEDEF_RE,
     METAL_LIBRARY_MATRIX_TYPEDEFS,
     MSL_SOURCE_START_RE,
+    SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION,
     MetalTemplateSpecializationError,
     _MetalConstexprCall,
     _MetalFunctionDefinition,
@@ -118,12 +120,12 @@ class MetalTemplateCallMaterializationMixin:
         self,
         code: str,
         *,
-        enforce_specialization_limit: bool = True,
+        fail_closed_static_assertions: bool = False,
         host_names: Optional[Set[str]] = None,
     ) -> str:
-        if not enforce_specialization_limit:
-            # The project pipeline disables this limit only for template-hostile
-            # targets, where residual source assertions cannot be emitted.
+        if fail_closed_static_assertions:
+            # The project pipeline asks for this for template-hostile targets,
+            # where residual source assertions cannot be emitted.
             self._fail_closed_static_assertions = True
         all_instantiations = self._find_project_template_instantiations(code)
         if not all_instantiations:
@@ -137,25 +139,14 @@ class MetalTemplateCallMaterializationMixin:
                 if instantiation.host_name in host_names
             ]
         )
-        # Explicit project instantiations (`instantiate_kernel(...)` and the
-        # equivalent `template [[host_name(...)]] ... decltype(func<args>)
-        # func<args>;` declarations) are the source's own enumerated request for
-        # concrete kernels; their number is bounded by the source text rather than
-        # by combinatorial discovery. `enforce_specialization_limit` keeps the
-        # historical safety bail for template-FRIENDLY consumers (e.g. the direct
-        # MetalLexer/`preprocess` path targeting CGL, which can keep the residual
-        # templates when a source declares an unusually large instantiation
-        # family). Template-HOSTILE targets cannot emit residual templates, so the
-        # project pipeline disables the bail (`enforce_specialization_limit=False`)
-        # and materializes every explicit instantiation selected for the artifact;
-        # otherwise bailing here leaves the kernels and every helper template
-        # reachable only from them unmaterialized and mis-reported as "missing
-        # template arguments".
-        if (
-            enforce_specialization_limit
-            and len(instantiations) > self.max_template_specializations
-        ):
-            return code
+        # The source enumerates these kernels itself, so their number needs no
+        # limit. The limit is for the helper templates that they reach, which
+        # recursion can multiply; the default one grows with the kernels.
+        if not self.specialization_limit_is_configured:
+            self.max_template_specializations = (
+                DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
+                + SPECIALIZATIONS_PER_EXPLICIT_INSTANTIATION * len(instantiations)
+            )
 
         templates = self._find_template_functions(code)
         if not templates or not instantiations:

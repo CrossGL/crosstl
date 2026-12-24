@@ -1,8 +1,9 @@
-"""HLSL lowered to SPIR-V with Direct3D's memory layout, as a translation matrix cell runs its native HLSL probe."""
+"""HLSL lowered to SPIR-V with Direct3D's memory layout and register classes, as a translation matrix cell runs it."""
 
 import pytest
 
-from tools.coverage import lowering, validators
+from tests.conformance import interface
+from tools.coverage import execution, lowering, validators
 
 FLOAT3 = """RWStructuredBuffer<float> fin : register(u0);
 RWStructuredBuffer<float3> outp : register(u1);
@@ -50,3 +51,28 @@ def test_a_float3_element_takes_twelve_bytes_in_direct3d_layout(tmp_path):
         from tests.conformance import validators as harness
 
         assert harness.spirv_layout_flags(path) == ["--scalar-block-layout"]
+
+
+SAMPLED = """Texture2D<float4> tex : register(t3);
+SamplerState smp : register(s0);
+RWStructuredBuffer<float> fin : register(u0);
+RWStructuredBuffer<float> outp : register(u1);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    outp[i] = tex.SampleLevel(smp, float2(fin[i], 0.5), 0.0).x;
+}
+"""
+
+
+@pytest.mark.skipif(not lowering.can_lower("hlsl"), reason="DXC is not installed")
+def test_a_sampler_and_a_buffer_at_register_0_get_bindings_of_their_own(tmp_path):
+    # DXC alone gives s0 and u0 the same Vulkan binding, which no host can bind.
+    path = tmp_path / "probe.spvasm"
+    path.write_text(lowering.lower("hlsl", SAMPLED, keep_bindings=True)[0])
+    with pytest.raises(interface.InterfaceChanged, match="shares a binding"):
+        interface.interface(path, "spirv", 1)
+    path.write_text(execution.as_spirv("hlsl", SAMPLED))
+    found = interface.interface(path, "spirv", 1)
+    assert found["bindings"] == (0, 1)
+    assert [record["binding"] for record in found["resources"]] == [3, 1000]
