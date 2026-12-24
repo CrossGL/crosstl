@@ -514,6 +514,13 @@ class _MetalIntegralConstantBinding:
     # ``using``/``typedef`` names a type: it shadows outer constants but is no
     # unresolved value.
     type_alias: bool = False
+    # A function's own name, a complete template argument that needs no value.
+    function: bool = False
+
+    @property
+    def unresolved(self) -> bool:
+        """Whether the name is a value that isn't known."""
+        return self.value is None and not self.type_alias and not self.function
 
 
 @dataclass(frozen=True)
