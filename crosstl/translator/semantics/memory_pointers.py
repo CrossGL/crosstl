@@ -1043,7 +1043,7 @@ def _refuse_moved_views(program, target):
             )
 
 
-def _lowered(work, target, source):
+def _lowered(work, target, source, keeps_views=False):
     """The copy ``work`` of a program with its pointers written as indices, or ``None``."""
     separate_pointer_names(work)
     _point_references(work)
@@ -1056,7 +1056,7 @@ def _lowered(work, target, source):
         try:
             lowering.build()
             _write(lowering)
-            if target in _GLSL_TARGETS and not lowering.beyond_words:
+            if keeps_views and not lowering.beyond_words:
                 return None
             _declare_words(lowering)
             return work
@@ -1135,7 +1135,8 @@ def lower_memory_pointers(program, target, source="") -> None:
         )
     ):
         return
-    lowered = _lowered(copy.deepcopy(program), target, source)
+    keeps_views = target in _GLSL_TARGETS
+    lowered = _lowered(copy.deepcopy(program), target, source, keeps_views)
     if lowered is not None:
         vars(program).update(vars(lowered))
     elif target in _VIEWS_ONLY - _GLSL_TARGETS:
