@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..aliased_references import point_aliased_references
+from ..atomic_counters import lower_atomic_counters
 from ..builtin_input_reads import pass_builtin_inputs
 from ..builtin_output_writes import (
     convert_signed_builtin_outputs,
@@ -42,6 +43,7 @@ from ..returned_output_structures import return_output_structures
 from ..slang_vertex_indices import spell_slang_vertex_indices
 from ..stage_interface_structs import gather_stage_interface_variables
 from ..static_members import drop_static_members
+from ..storage_buffer_objects import lower_buffer_objects
 from ..struct_constructor_conversions import convert_struct_constructor_arguments
 from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
@@ -79,6 +81,8 @@ def run(program, report, entry_point=None) -> None:
     hoist_compute_entry_resources(program, report.target)
     separate_compute_entry_resources(program, report.target)
     declare_host_threadgroup_memory(program, report.target, report.source)
+    lower_atomic_counters(program, report.target)
+    lower_buffer_objects(program, report.target)
     point_aliased_references(program, report.target)
     lower_memory_pointers(program, report.target, report.source)
     resolve_object_pointers(program, report.target)
