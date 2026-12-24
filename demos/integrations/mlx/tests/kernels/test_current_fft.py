@@ -909,7 +909,6 @@ def _run_case(work, target, unit, index, case, executor, translated, reference):
     reference_values = np.asarray(case["reference"])
     actual = actual.reshape(reference_values.shape)
     within, worst = model.compare(actual, reference_values, case["tolerance"])
-    print("RATIO", unit, index, f"{worst:.4f}")
     assert within, (unit, index, worst)
     return {
         **evidence,

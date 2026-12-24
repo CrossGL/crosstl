@@ -76,6 +76,7 @@ from .declared_identifiers import (
 )
 from .declared_types import (
     UndeclaredTypeError,
+    VectorElementTypeError,
     refuse_undeclared_types,
     shared_dead_functions,
 )
@@ -88,7 +89,10 @@ from .device_private_globals import (
     DevicePrivateGlobalUnsupportedError,
     lower_device_private_globals,
 )
-from .device_references import lower_device_references
+from .device_references import (
+    DeviceReferenceUnsupportedError,
+    lower_device_struct_references,
+)
 from .device_variables import (
     DeviceVariableUnsupportedError,
     refuse_device_variables,
@@ -330,6 +334,7 @@ __all__ = [
     "DebugPrintfUnsupportedError",
     "DebugPrintfValueUnsupportedError",
     "DescriptorArrayUnsupportedError",
+    "DeviceReferenceUnsupportedError",
     "DeviceVariableUnsupportedError",
     "DxrRayInterfaceUnsupportedError",
     "FAMILIES",
@@ -395,6 +400,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",
     "apply_rule_carrying",
@@ -456,12 +462,12 @@ def _lower_math_calls(program, target):
     lower_metal_math_spellings(program, target)
 
 
-def _place_compute_memory(program, target):
+def _place_compute_memory(program, source, target):
     """Compute entry parameters where ``target`` takes them, and pointers as the memory they point into."""
     lower_compute_entry_values(program, target)
     hoist_compute_entry_resources(program, target)
     separate_compute_entry_resources(program, target)
-    lower_memory_pointers(program, target)
+    lower_memory_pointers(program, target, source)
 
 
 def _settle_storage_blocks(program, report):
@@ -686,7 +692,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     lower_float_relations(program, report.target)
     lower_enum_values(program, report.target)
     split_union_word_views(program, report.target)
-    lower_device_references(program, report.target)
+    lower_device_struct_references(program, report.target)
     place_threadgroup_memory(program, report.target)
     separate_initializer_scopes(program, report.source, report.target)
     canonicalize_texture_swizzles(program)
@@ -706,7 +712,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     attribute_vertex_input_positions(program, report.target)
     canonicalize_builtin_values(program, report.target)
     deliver_unsigned_system_values(program, report.target)
-    _place_compute_memory(program, report.target)
+    _place_compute_memory(program, report.source, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)

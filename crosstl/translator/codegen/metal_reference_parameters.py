@@ -111,10 +111,13 @@ def _parameters(generator, func_name):
 
 
 def is_program_scope_object(generator, argument):
-    """Whether ``argument`` names a program-scope constant or variable, or an element or member of one."""
+    """Whether ``argument`` names a program-scope constant or variable, or an element or member of one.
+
+    One that keeps its declared narrow width (``metal_narrow_storage_views``) binds like any stored object.
+    """
 
     root = _root_name(argument)
-    if root is None:
+    if root is None or root in generator.metal_native_width_globals:
         return False
     return root in (
         getattr(generator, "metal_program_scope_constant_types", None) or {}

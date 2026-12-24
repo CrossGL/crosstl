@@ -387,55 +387,35 @@ def _metal_immediate_aggregate_value_read(expression, parent, grandparent):
     )
 
 
-def _metal_homogeneous_scalar_array_struct_contract(struct_node):
-    """Prove the natural layout of ``struct { Scalar values[N]; }``."""
+_METAL_RECORD_ATTRIBUTES = frozenset({"metal_alignas", "union_layout"})
 
-    if (
-        getattr(struct_node, "generic_params", None)
-        or getattr(struct_node, "attributes", None)
-        or getattr(struct_node, "inheritance", None)
+
+def _metal_record_view_is_declared_storage(struct_node):
+    """Whether ``struct_node`` is a concrete record whose layout the Metal renderer can compute.
+
+    Metal output keeps the record's declaration and the cast, so a view reads the same bytes as in the source when the
+    declared layout is Metal's own. The renderer computes that layout, because it depends on how members are spelled.
+    """
+    if getattr(struct_node, "generic_params", None) or getattr(
+        struct_node, "inheritance", None
     ):
-        return None
+        return False
+    return bool(getattr(struct_node, "members", None)) and all(
+        str(getattr(attribute, "name", attribute)).lower() in _METAL_RECORD_ATTRIBUTES
+        for attribute in getattr(struct_node, "attributes", ()) or ()
+    )
 
-    members = list(getattr(struct_node, "members", ()) or ())
-    if len(members) != 1:
-        return None
-    member = members[0]
-    if (
-        getattr(member, "default_value", None) is not None
-        or getattr(member, "attributes", None)
-        or getattr(member, "resource_qualifiers", None)
-    ):
-        return None
 
-    member_type = getattr(member, "member_type", None)
-    if member_type is None or member_type.__class__.__name__ != "ArrayType":
-        return None
-    element_type = getattr(member_type, "element_type", None)
-    # Narrow scalars such as ``uint8`` parse as plain named types.
-    if element_type is None or not (
-        element_type.__class__.__name__ == "PrimitiveType"
-        or (
-            element_type.__class__.__name__ == "NamedType"
-            and not getattr(element_type, "generic_args", None)
-        )
-    ):
-        return None
-    element_type_name = getattr(element_type, "name", None)
-    element_layout = scalar_storage_layout(element_type_name)
-    if element_layout is None:
-        return None
+def _metal_native_pointee_name(pointee):
+    """Spell a pointee that is a native Metal vector or matrix without a type name."""
 
-    element_count = crossgl_literal_positive_integer(getattr(member_type, "size", None))
-    alignment = element_layout.byte_width
-    if element_count is None or alignment <= 0 or alignment & (alignment - 1):
-        return None
-    return {
-        "alignment": alignment,
-        "byteWidth": alignment * element_count,
-        "elementCount": element_count,
-        "elementTypeName": str(element_type_name),
-    }
+    from ..ast import MatrixType
+
+    if isinstance(pointee, MatrixType):
+        element_name = getattr(getattr(pointee, "element_type", None), "name", None)
+        # A pointee is the MSL type itself: ``double`` matrices have none, and the type mapping refuses them.
+        return f"{element_name}{pointee.cols}x{pointee.rows}" if element_name else None
+    return _metal_vector_pointee_name(pointee)
 
 
 def _metal_vector_pointee_name(pointee):
@@ -471,10 +451,10 @@ def _metal_storage_pointer_reinterpret_contract(
 
     Source pointer/addressability, exact address-space agreement, source scalar
     layout, and const preservation depend on function-local type state and are
-    therefore proved again by the Metal renderer. Keeping those checks late
-    avoids guessing from syntax while this early contract rejects unqualified
-    casts, arbitrary records, and aggregate pointers that escape a single
-    immediate value read.
+    therefore proved again by the Metal renderer, and so is the layout of a
+    record. Keeping those checks late avoids guessing from syntax while this
+    early contract rejects unqualified casts and records whose attributes give
+    them a layout that is not Metal's own.
     """
 
     from ..ast import PointerType
@@ -497,24 +477,17 @@ def _metal_storage_pointer_reinterpret_contract(
         expression, parent, grandparent
     )
     pointee = getattr(target_pointer, "pointee_type", None)
-    target_name = getattr(pointee, "name", None) or _metal_vector_pointee_name(pointee)
+    target_name = getattr(pointee, "name", None) or _metal_native_pointee_name(pointee)
     if not target_name:
         return None
     byte_view_contract = None
-    homogeneous_array_contract = None
-    wrapper_member = None
+    record_view = False
     target_struct = structs_by_name.get(target_name)
     if target_struct is not None:
         byte_view_contract = _metal_aligned_byte_view_struct_contract(target_struct)
-        if byte_view_contract is None and immediate_value_read:
-            homogeneous_array_contract = (
-                _metal_homogeneous_scalar_array_struct_contract(target_struct)
-            )
-        if byte_view_contract is None and homogeneous_array_contract is None:
-            from .scalar_wrapper_views import scalar_wrapper_member
-
-            wrapper_member = scalar_wrapper_member(target_struct)
-            if wrapper_member is None:
+        if byte_view_contract is None:
+            record_view = _metal_record_view_is_declared_storage(target_struct)
+            if not record_view:
                 return None
 
     access_mode = getattr(target_pointer, "access_mode", None)
@@ -529,7 +502,10 @@ def _metal_storage_pointer_reinterpret_contract(
 
     is_mutable = bool(getattr(target_pointer, "is_mutable", True))
     if address_space == "constant" and is_mutable:
-        return None
+        if access_mode not in {None, "read"}:
+            return None
+        # ``constant`` storage is read-only without a ``const``: ``(constant uchar*)table`` is a read-only view.
+        is_mutable = False
     if access_mode == "read" and is_mutable:
         return None
     if access_mode in {"write", "read_write"} and not is_mutable:
@@ -565,26 +541,8 @@ def _metal_storage_pointer_reinterpret_contract(
                 "byteWidth": byte_view_contract["byteWidth"],
             }
         )
-    elif wrapper_member is not None:
-        # ``struct { S m; }`` has the size and alignment of its 32-bit scalar.
-        contract.update(
-            {
-                "scalarWrapperView": True,
-                "alignment": 4,
-                "byteWidth": 4,
-                "elementTypeName": str(wrapper_member[1].name),
-            }
-        )
-    elif homogeneous_array_contract is not None:
-        contract.update(
-            {
-                "aggregateHomogeneousScalarArrayRead": True,
-                "alignment": homogeneous_array_contract["alignment"],
-                "byteWidth": homogeneous_array_contract["byteWidth"],
-                "elementCount": homogeneous_array_contract["elementCount"],
-                "elementTypeName": homogeneous_array_contract["elementTypeName"],
-            }
-        )
+    elif record_view:
+        contract["recordView"] = True
     return contract
 
 

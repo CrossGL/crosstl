@@ -15499,11 +15499,7 @@ workgroup_size = [1, 1, 1]
     generated = (project_root / artifact["path"]).read_text(encoding="utf-8")
     assert "StructuredBuffer<int> ndim : register(t0);" in generated
     assert "RWStructuredBuffer<int> output : register(u1);" in generated
-    # DXC may read the right side before the index, so the index is stored first, as for a read through a pointer.
-    assert (
-        "(__crossgl_argument0 = cursor++, output[__crossgl_argument0] = ndim[0]);"
-        in generated
-    )
+    assert "output[cursor++] = ndim[0];" in generated
     assert "output[++cursor]" not in generated
     assert "const int ndim" not in generated
     assert "void CSMain(uint3 gid_dispatchThreadID : SV_DispatchThreadID)" in generated
@@ -53219,13 +53215,13 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
 
     payload = translate_project(
         repo,
-        targets=["directx", "opengl", "vulkan"],
+        targets=["directx", "opengl"],
         output_dir="out",
         format_output=False,
     ).to_json()
 
     assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 3
+    assert payload["summary"]["failedCount"] == 2
     assert all(artifact["status"] == "failed" for artifact in payload["artifacts"])
     diagnostics = [
         diagnostic
@@ -53235,7 +53231,6 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
     assert {diagnostic["target"] for diagnostic in diagnostics} == {
         "directx",
         "opengl",
-        "vulkan",
     }
     for diagnostic in diagnostics:
         assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
@@ -53294,8 +53289,9 @@ def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_pa
 
 
 # WebGL refuses this compute kernel for its stage before the pointer is reached
-# (tests/test_translator/test_webgl_stage_precheck.py).
-@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "rust", "slang", "wgsl"])
+# (tests/test_translator/test_webgl_stage_precheck.py). SPIR-V, Slang and WGSL read
+# the buffer's words (tests/test_translator/test_memory_views.py).
+@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "rust"])
 def test_translate_project_rejects_pointer_reinterpretation_without_target_lowering(
     tmp_path, target
 ):

@@ -165,10 +165,6 @@ class MetalFunctionDefinitionMixin:
                     parameter,
                     f"constant parameter {parameter.name} of "
                     f"{getattr(func, 'name', 'a function')}",
-                ) or self.metal_device_reference_layout(
-                    parameter,
-                    f"device parameter {parameter.name} of "
-                    f"{getattr(func, 'name', 'a function')}",
                 )
             if layout is not None:
                 parameter_declarations[index] = (

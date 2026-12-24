@@ -1,0 +1,361 @@
+"""Pointers to another element type than their buffer's read and write the bytes they do in C (#4429, #5483).
+
+``(device ushort*)words`` steps by two bytes through a buffer of ``uint``, and ``(device float*)(bytes + n)`` reads
+the ``float`` at byte ``n`` of a buffer of ``char``. ``semantics.memory_views`` writes such accesses on the buffer's
+32-bit words for Slang, WGSL and SPIR-V.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import struct
+import subprocess
+
+import pytest
+
+import crosstl
+from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
+from tests.conformance.runtimes import provision
+from tools.coverage import execution, lowering
+
+TARGETS = ("vulkan", "wgsl", "slang")
+KERNEL = """#include <metal_stdlib>
+using namespace metal;
+
+struct Record { float3 position; packed_float3 normal; half weight; uchar tags[2]; };
+
+static float total(device const float* values, int count) {
+  float sum = 0;
+  for (device const float* end = values + count; values < end; ++values) sum += *values;
+  return sum;
+}
+static int pick(device const short* values, int index) { return values[index]; }
+
+kernel void run(device const uint* words [[buffer(0)]],
+                device const char* bytes [[buffer(1)]],
+                device char* dst [[buffer(2)]],
+                device float* out [[buffer(3)]],
+                uint i [[thread_position_in_grid]]) {
+  // Views of 32-bit words.
+  out[0] = pick((device const short*)words, 3);
+  out[1] = pick((device const short*)(words + 1), 1);
+  out[2] = ((device const float*)words)[2];
+  out[3] = ((device const uchar*)words)[5];
+  out[4] = ((device const half*)words)[7];
+  // Views of bytes at a computed offset.
+  device const char* row = bytes + 8;
+  out[5] = total((device const float*)row, 3);
+  out[6] = total((device const float*)(row + 4), 2);
+  out[7] = bytes[1];
+  out[8] = ((device const float4*)bytes)[1].z;
+  // Stores of every width, next to values that have to stay.
+  device ushort* shorts = (device ushort*)(dst + 4);
+  shorts[1] = 0xBEEF;
+  dst[1] = -2;
+  *(device half*)(dst + 8) = 1.5h;
+  ((device half2*)dst)[3] = half2(0.5h, -2.0h);
+  shorts += 7;
+  *shorts++ += 3;
+  *shorts = shorts[-1];
+  device float* floats = (device float*)dst;
+  floats[6] = 0.25f;
+  floats[6] *= 3.0f;
+  ((device float4*)dst)[2].yw = float2(7.0f, 9.0f);
+  atomic_fetch_add_explicit((device atomic_uint*)dst + 12, 5u, memory_order_relaxed);
+  // A structure with a padded and a packed vector and narrow members.
+  device Record& record = *(device Record*)(dst + 64);
+  record.position.y = 4.0f;
+  record.normal = float3(1.0f, 2.0f, 3.0f);
+  record.weight = 6.0h;
+  record.tags[1] = 200;
+  Record copy = *(device Record*)(dst + 64);
+  out[9] = copy.normal.z + copy.position.y * 10.0f + float(copy.weight) * 100.0f + float(copy.tags[1]) * 1000.0f;
+  // Local and pointer differences.
+  float x = 1.5f;
+  out[10] = float(*(thread uint*)&x >> 20);
+  out[11] = float((device const float*)(row + 12) - (device const float*)row);
+}
+"""
+WORDS = [0x00010002, 0xFFFD8004, 0x40490FDB, 0x3E00C500, 7, 8]
+BYTES = struct.pack("<2b6x8f", 3, -5, *[float(v) for v in range(1, 9)])
+DESTINATION = bytes(range(1, 161))
+
+
+def _half(value):
+    return struct.pack("<e", value)
+
+
+def _expected():
+    """``dst`` and ``out`` after the kernel, computed on the bytes."""
+    words, data = struct.pack("<6I", *WORDS), bytearray(DESTINATION)
+
+    def store(offset, raw):
+        data[offset : offset + len(raw)] = raw
+
+    out = [
+        struct.unpack_from("<h", words, 6)[0],
+        struct.unpack_from("<h", words, 6)[0],
+        struct.unpack_from("<f", words, 8)[0],
+        words[5],
+        struct.unpack_from("<e", words, 14)[0],
+        1.0 + 2.0 + 3.0,
+        2.0 + 3.0,
+        -5,
+        struct.unpack_from("<f", BYTES, 24)[0],
+    ]
+    store(6, struct.pack("<H", 0xBEEF))
+    store(1, struct.pack("<b", -2))
+    store(8, _half(1.5))
+    store(12, _half(0.5) + _half(-2.0))
+    bumped = (struct.unpack_from("<H", data, 18)[0] + 3) & 0xFFFF
+    store(18, struct.pack("<HH", bumped, bumped))
+    store(24, struct.pack("<f", 0.75))
+    store(36, struct.pack("<f", 7.0))
+    store(44, struct.pack("<f", 9.0))
+    store(48, struct.pack("<I", struct.unpack_from("<I", data, 48)[0] + 5))
+    store(64 + 4, struct.pack("<f", 4.0))
+    store(64 + 16, struct.pack("<3f", 1.0, 2.0, 3.0))
+    store(64 + 28, _half(6.0))
+    store(64 + 31, bytes([200]))
+    out += [
+        3.0 + 40.0 + 600.0 + 200000.0,
+        struct.unpack("<I", struct.pack("<f", 1.5))[0] >> 20,
+        3.0,
+    ]
+    return bytes(data), out
+
+
+def _translate(tmp_path, source, target, suffix=".metal"):
+    path = tmp_path / f"kernel{suffix}"
+    path.write_text(source)
+    return crosstl.translate(str(path), backend=target, format_output=False)
+
+
+def _assembly(target, code):
+    return code if target == "vulkan" else execution.as_spirv(target, code)
+
+
+def _vulkan_runtime():
+    for runtime in ("vulkan-lavapipe", "vulkan-moltenvk"):
+        provisioned = provision(runtime)
+        if provisioned.available and provisioned.mode == "host":
+            env = dict(provisioned.env)
+            if env.get("CROSSTL_CONFORMANCE_VKRUN"):
+                return env
+    return None
+
+
+def _run(tmp_path, env, assembly, buffers):
+    """The bytes of ``buffers`` after one invocation of the compute ``assembly``."""
+    source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
+    source.write_text(assembly)
+    subprocess.run(["spirv-as", str(source), "-o", str(binary)], check=True)
+    files = [tmp_path / f"buffer{index}.bin" for index in range(len(buffers))]
+    for path, data in zip(files, buffers):
+        path.write_bytes(data)
+    found = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
+    assert found, assembly
+    entry = found.group(1)
+    ran = subprocess.run(
+        [
+            env["CROSSTL_CONFORMANCE_VKRUN"],
+            str(binary),
+            entry,
+            *("1", "1", "1"),
+            *(f"{index}:inout:{path}" for index, path in enumerate(files)),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+    )
+    assert ran.returncode == 0 and ran.stdout.startswith("ok"), ran.stdout + ran.stderr
+    return [path.read_bytes() for path in files]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_views_reach_the_bytes_they_reach_in_c(tmp_path, target):
+    code = _translate(tmp_path, KERNEL, target)
+    if not shutil.which("spirv-as") or not (
+        target == "vulkan" or lowering.can_lower(target)
+    ):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    assembly = _assembly(target, code)
+    assert assembly, code
+    buffers = [struct.pack("<6I", *WORDS), BYTES, DESTINATION, bytes(48)]
+    words, data, written, out = _run(tmp_path, env, assembly, buffers)
+    expected, numbers = _expected()
+    assert (words, data) == tuple(buffers[:2])
+    assert list(struct.unpack("<12f", out)) == pytest.approx(numbers)
+    assert {
+        k: (a, b) for k, (a, b) in enumerate(zip(written, expected)) if a != b
+    } == {}
+
+
+CROSSGL = """shader Views {{
+    compute {{
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        buffer uint* words;
+        buffer uint* other;
+        buffer uint* outp;
+        uint second(uint16_t* v) {{ return uint(v[1]); }}
+        int count(uint16_t* v) {{ return v.length(); }}
+        void main() {{ {body} }}
+    }}
+}}
+"""
+
+
+def _results(tmp_path, target, source, suffix, buffers):
+    """The words of ``buffers`` after the kernel, or a skip where it cannot run here."""
+    code = _translate(tmp_path, source, target, suffix)
+    if not shutil.which("spirv-as") or not (
+        target == "vulkan" or lowering.can_lower(target)
+    ):
+        pytest.skip(f"the {target} compiler or spirv-as is not installed")
+    env = _vulkan_runtime()
+    if env is None:
+        pytest.skip("no host Vulkan runtime with vkrun")
+    assembly = _assembly(target, code)
+    assert assembly, code
+    packed = [struct.pack(f"<{len(b)}I", *b) for b in buffers]
+    return [
+        list(struct.unpack(f"<{len(data) // 4}I", data))
+        for data in _run(tmp_path, env, assembly, packed)
+    ]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_views_of_two_buffers_and_their_lengths(tmp_path, target):
+    body = """
+        outp[0] = second((uint16_t*)words);
+        outp[1] = second((uint16_t*)other) + second((uint16_t*)(words + 1));
+        outp[2] = uint(count((uint16_t*)words));
+        outp[3] = uint(count((uint16_t*)(words + 2)));
+        outp[4] = uint(((float*)words).length());
+        uint* back = (uint*)(uint16_t*)words;
+        outp[5] = back[2];
+        uint local[4];
+        float* f = (float*)local;
+        f[2] = 1.0;
+        outp[6] = local[2];
+    """
+    buffers = [[0x00020001, 0x00040003, 5, 6], [0x00080007, 0, 0, 0], [0] * 8]
+    _words, _other, outp = _results(
+        tmp_path, target, CROSSGL.format(body=body), ".cgl", buffers
+    )
+    assert outp == [2, 8 + 4, 8, 4, 4, 5, 0x3F800000, 0]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_entry_point_moves_its_own_buffer_parameters(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  src += 4;
+  dst++;
+  *dst++ = ((device const uint*)src)[i];
+  dst[0] = *(device const ushort*)(src + 6);
+}
+"""
+    buffers = [[1, 2, 0x00040003], [9, 9, 9, 9]]
+    _src, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [9, 2, 4, 9]
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A view of one of two buffers.
+        "uint16_t* p = (uint16_t*)words; p = (uint16_t*)other; outp[0] = uint(p[1]);",
+        "outp[0] = second(outp[1] > 1u ? (uint16_t*)words : (uint16_t*)other);",
+        # Parts of the words of a local array.
+        "uint local[4]; uint16_t* p = (uint16_t*)local; outp[0] = uint(p[1]);",
+    ],
+)
+def test_untraced_views_are_refused(tmp_path, target, body):
+    with pytest.raises(PointerReinterpretationError):
+        _translate(tmp_path, CROSSGL.format(body=body), target, ".cgl")
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_view_of_vectors_that_may_be_packed_is_refused(tmp_path, target):
+    # CrossGL's ``vec3*`` does not say whether the elements are 12 or 16 bytes apart.
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* data [[buffer(0)]]) {
+  ((device packed_float3*)data)[1] = packed_float3(1.0f);
+}
+"""
+    with pytest.raises((PointerReinterpretationError, SpirvLoweringRefused)):
+        _translate(tmp_path, source, target)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_dereferenced_sum_needs_no_pointer_variable(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Pair { uint a; uint b; };
+kernel void run(device const Pair* pairs [[buffer(0)]], device uint* dst [[buffer(1)]],
+                uint i [[thread_position_in_grid]]) {
+  threadgroup uint shared[4];
+  uint local[3];
+  local[1] = 20;
+  shared[2] = 300;
+  *dst = (pairs + 1)->b + (*(pairs + i)).a;
+  *(dst + 1) = *(local + 1) + *(shared + 2);
+  (dst + 2)[i] = pairs->b;
+  *(&dst[3]) += 5;
+}
+"""
+    buffers = [[1, 2, 3, 4], [0, 0, 0, 7]]
+    _pairs, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [4 + 1, 320, 2, 12]
+
+
+@pytest.mark.parametrize("target", ("vulkan", "wgsl"))
+def test_half_matrices_are_columns_of_two_byte_scalars(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+kernel void run(device const char* src [[buffer(0)]], device char* dst [[buffer(1)]],
+                device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  device const half4x4* m = (device const half4x4*)(src + 8);
+  float4x4 whole = float4x4(m[i]);
+  out[0] = whole[1][2];
+  out[1] = m[0][2].y;
+  *(device half2x2*)dst = half2x2(m[0][3].xy, m[0][3].zw);
+}
+"""
+    halves = [float(k) / 4 for k in range(-4, 12)]
+    data = bytes(8) + struct.pack("<16e", *halves)
+    buffers = [list(struct.unpack("<10I", data)), [0] * 3, [0] * 2]
+    _src, dst, out = _results(tmp_path, target, source, ".metal", buffers)
+    assert struct.unpack("<2f", struct.pack("<2I", *out)) == (halves[6], halves[9])
+    assert struct.pack("<3I", *dst) == struct.pack("<4e", *halves[12:]) + bytes(4)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_pointer_may_share_its_name_with_other_variables(tmp_path, target):
+    source = """#include <metal_stdlib>
+using namespace metal;
+uint total(device const uint* k, uint count) {
+  uint sum = 0;
+  for (uint n = 0; n < count; ++n) { sum += k[n]; }
+  for (short k = 0; k < 2; ++k) { sum += uint(k) * 100; }
+  return sum + *k;
+}
+kernel void run(device const uint* src [[buffer(0)]], device uint* dst [[buffer(1)]]) {
+  { device const ushort* p = (device const ushort*)src; dst[0] = p[1]; }
+  { device const uint* p = src + 1; dst[1] = total(p, 2); }
+}
+"""
+    buffers = [[0x00070000, 5, 6], [0, 0]]
+    _src, dst = _results(tmp_path, target, source, ".metal", buffers)
+    assert dst == [7, 5 + 6 + 100 + 5]
