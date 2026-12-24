@@ -501,6 +501,9 @@ OTHER_NAMES = {
         # Atomic.fetch_sub, which CrossGL has no operation of its own for, is an atomicAdd of the negated operand,
         # which wraps to the same result.
         "lane_id": "int64(gl_SubgroupInvocationID)",
+        # sm_id is the index of the streaming multiprocessor the thread runs on (%smid), as an Int, which is
+        # GL_NV_shader_sm_builtins' gl_SMIDNV.
+        "sm_id": "int64(gl_SMIDNV)",
         "warp_id": "int64(gl_LocalInvocationID.x / gl_SubgroupSize)",
         "Atomic.fetch_add": "atomicAdd",
         "Atomic.fetch_sub": "atomicAdd({0}, -({1}))",

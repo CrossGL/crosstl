@@ -1,0 +1,1 @@
+Rust output compiles sums, differences and quotients of a matrix and a scalar, quotients of two matrices, and `++` and `--` of float vectors and matrices, and it translates `matrixCompMult` (HLSL's `*` of two matrices) instead of refusing it. `floatBitsToUint` and `floatBitsToInt` of a literal compile, too.

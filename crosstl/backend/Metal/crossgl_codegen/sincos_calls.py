@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import re
 
-from .support import MetalSincosLoweringError
+from .support import MetalPreciseMathLoweringError, MetalSincosLoweringError
 
 _FLOAT_ELEMENTS = frozenset({"float", "half"})
 
 
 class MetalSincosMixin:
-    """Members of ``MetalToCrossGLConverter``: the ``sincos`` helper."""
+    """Members of ``MetalToCrossGLConverter``: the ``sincos`` helper and the portable trigonometric profile."""
 
     def generate_metal_sincos_call(self, expression, is_main=False):
         """The CrossGL call that replaces a call to Metal's ``sincos``, or None for another call."""
@@ -62,6 +62,8 @@ class MetalSincosMixin:
                 source_location,
             )
         mode = self.metal_math_builtin_namespace_mode(expression.name)
+        if element == "float" and self.binary32_trigonometric_accuracy_profile:
+            mode = "precise"
         mapped_type = self.map_type(result_type)
         helper = self.metal_sincos_helper_name(mode, mapped_type, info["width"])
         value = self.generate_expression(arguments[0], is_main)
@@ -71,6 +73,52 @@ class MetalSincosMixin:
             value = f"{mapped_type}({value})"
         cosine = self.generate_expression(arguments[1], is_main)
         return f"{helper}({value}, {cosine})"
+
+    def generate_metal_trigonometric_call(self, expression, is_main=False):
+        """The helper call that replaces ``sin`` or ``cos`` under the portable trigonometric profile, or None.
+
+        ``precise::sin`` and ``precise::cos`` use the helper without the profile, and ``half`` calls keep the target's
+        function.
+        """
+        if (
+            self.binary32_trigonometric_accuracy_profile is None
+            or self.metal_math_builtin_namespace_mode(expression.name) == "precise"
+        ):
+            return None
+        operation = str(expression.name).rsplit("::", 1)[-1]
+        if operation not in {"sin", "cos"} or operation != (
+            self.resolve_metal_math_builtin_name(expression.name, expression.args)
+        ):
+            return None
+        (argument,) = expression.args
+        argument_type = self.expression_metal_type(argument)
+        argument_info = self.metal_math_builtin_type_info(argument_type)
+        if argument_info is not None and (
+            argument_info["category"] == "bfloat"
+            or self.normalized_metal_type(
+                self.resolve_type_alias(argument_info["element_type"])
+            )
+            == "half"
+        ):
+            return None
+        result_type = self.metal_math_builtin_result_type(expression)
+        info = self.metal_math_builtin_type_info(result_type)
+        if self.current_function is None:
+            raise MetalPreciseMathLoweringError(
+                operation,
+                result_type,
+                "a program-scope initializer cannot call the trigonometric helper",
+                getattr(expression, "source_location", None),
+            )
+        self.required_metal_precise_trig_widths[operation].add(info["width"])
+        value = self.generate_expression(argument, is_main)
+        if self.metal_source_overload_type_identity(
+            argument_type
+        ) != self.metal_source_overload_type_identity(result_type):
+            value = f"{self.map_type(result_type)}({value})"
+        return (
+            f"{self.metal_precise_trig_helper_name(operation, info['width'])}({value})"
+        )
 
     def metal_sincos_helper_name(self, mode, mapped_type, width):
         """Register and name the helper for one namespace mode and CrossGL value type."""

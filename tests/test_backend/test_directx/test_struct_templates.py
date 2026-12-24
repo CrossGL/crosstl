@@ -161,10 +161,19 @@ def test_struct_templates_translate_to_valid_targets(tmp_path, backend):
             """
             template <typename T, typename U> struct Pair { T a; U b; };
             template <typename T> struct Pair<T, int> { T a; };
+            template <typename U> struct Pair<float, U> { float a; };
             RWStructuredBuffer<float> f : register(u0);
             [numthreads(1, 1, 1)] void main() { Pair<float, int> p; p.a = 1.0; f[0] = p.a; }
             """,
-            "'Pair' is a partial specialization",
+            "'Pair' has more than one partial specialization for <float, int>",
+        ),
+        (
+            """
+            template <int N> struct Down { static const int value = N * Down<N - 1>::value; };
+            RWStructuredBuffer<int> f : register(u0);
+            [numthreads(1, 1, 1)] void main() { f[0] = Down<5>::value; }
+            """,
+            "'Down' instantiates itself more than 256 levels deep",
         ),
     ],
 )

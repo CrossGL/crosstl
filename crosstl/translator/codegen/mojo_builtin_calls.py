@@ -576,6 +576,7 @@ class MojoBuiltinCallMixin:
                             components.append(pad_literal)
                         column_args.append(f"{column_type}({', '.join(components)})")
                     return f"{matrix_type}({', '.join(column_args)})"
+                return self.matrix_resize(source_matrix_info, matrix_key, args[0])
 
         helper_call = self.generate_matrix_constructor_helper_call(
             dtype, columns, rows, args

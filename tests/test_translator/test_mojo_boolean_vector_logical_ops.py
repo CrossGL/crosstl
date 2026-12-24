@@ -86,7 +86,7 @@ shader Probe {{
     # As in test_mojo_vector_comparison_types.py, compile the generated return
     # expressions in current-syntax wrappers.
     expressions = {
-        name: re.search(rf"fn {name}\([^\n]*\n\s+return (.+)", output).group(1)
+        name: re.search(rf"def {name}\([^\n]*\n\s+return (.+)", output).group(1)
         for name in ("both", "either", "any_both", "all_either")
     }
     program = f"""
@@ -145,7 +145,7 @@ shader Probe {{
     mask = f"SIMD[DType.bool, {storage}]"
     lanes = (["True", "False"] * 2)[:width] + (["False"] if width == 3 else [])
     expressions = {
-        name: re.search(rf"fn {name}\([^\n]*\n\s+return (.+)", output).group(1)
+        name: re.search(rf"def {name}\([^\n]*\n\s+return (.+)", output).group(1)
         for name in ("mask_and", "scalar_or")
     }
     program = f"""

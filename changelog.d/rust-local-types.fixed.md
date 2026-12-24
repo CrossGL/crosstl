@@ -1,0 +1,1 @@
+A Rust local declared without a type, as `let c = match k { .. }` or `let c;` with a later assignment, is declared in CrossGL with the type of its value; it was written as an undeclared name. The value of a block reads the locals of the block when they hide others, and `while` and `if` conditions that run statements are written as statements instead of a lambda.

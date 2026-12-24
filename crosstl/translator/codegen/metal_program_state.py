@@ -48,6 +48,7 @@ from .metal_buffer_component_stores import (
 )
 from .metal_buffer_resource_types import metal_generic_buffer_resource_types
 from .metal_grid_quads import collect_metal_grid_quad_widths
+from .metal_imageblocks import metal_imageblock_layout_struct_names
 from .metal_matrix_builtins import (
     MetalMatrixBuiltins,
 )
@@ -106,6 +107,7 @@ class MetalProgramStateMixin:
         self.metal_hlsl_register_bindings_by_id = {}
         self.metal_program_scope_value_globals = set()
         self.metal_program_scope_groupshared_globals = set()
+        self.metal_native_width_globals = set()
         self.metal_lowered_program_scope_groupshared_globals_by_function = {}
         self.metal_lowered_program_scope_groupshared_global_ids = set()
         self.metal_forwarded_thread_private_globals = {}
@@ -358,6 +360,10 @@ class MetalProgramStateMixin:
             | set(self.metal_fragment_entry_input_struct_names)
             | set(self.metal_fragment_entry_output_struct_names)
         )
+        # A structure with explicit imageblock layout is storage, not an interface (:mod:`.metal_imageblocks`).
+        imageblock_layouts = metal_imageblock_layout_struct_names(self, ast, structs)
+        self.metal_fragment_entry_input_struct_names -= imageblock_layouts
+        self.metal_stage_io_struct_names -= imageblock_layouts
         self.metal_ray_payload_parameter_types = (
             self.collect_metal_ray_payload_parameter_types(getattr(ast, "stages", {}))
         )
@@ -527,6 +533,7 @@ class MetalProgramStateMixin:
         self.required_metal_ray_query_helpers = set()
         self.local_variable_types = {}
         self.current_metal_native_width_local_array_declaration_ids = set()
+        self.current_metal_native_width_names = set()
         self.current_metal_graphics_builtin_parameter_names = {}
 
     def collect_metal_buffer_block_layouts(

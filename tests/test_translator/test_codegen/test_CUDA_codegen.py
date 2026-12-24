@@ -26,6 +26,7 @@ from crosstl.translator.ast import (
     WaveOpNode,
 )
 from crosstl.translator.codegen.cuda_codegen import CudaCodeGen
+from crosstl.translator.codegen.cuda_matrix_helpers import matrix_type_helpers
 from crosstl.translator.codegen.cuda_refusals import CudaLoweringRefused
 from crosstl.translator.codegen.stage_refusals import StageUnsupportedError
 from crosstl.translator.lexer import Lexer
@@ -4634,7 +4635,7 @@ class TestCudaCodeGen:
         assert " = mat2(" not in cuda_code
         assert " = dmat2(" not in cuda_code
         compile_matrix_helpers_if_cxx_available(
-            codegen.generate_cuda_matrix_type_helpers(),
+            matrix_type_helpers(),
             tmp_path,
         )
 

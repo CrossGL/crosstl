@@ -52,6 +52,8 @@ class MojoPrivateGlobalMixin:
             return False
         if self.mojo_builtin_input_source(node) is not None:
             return False
+        if self.is_glsl_buffer_block_node(node):
+            return False  # A local would not reach the buffer the host binds.
         if {
             str(getattr(a, "name", a)) for a in getattr(node, "attributes", []) or []
         } & {

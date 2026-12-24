@@ -36,6 +36,37 @@ from .rust_gpu_builtins import BARRIERS
 from .rust_gpu_ray_queries import rust_gpu_ray_query_declaration
 from .rust_gpu_subgroups import generate_rust_gpu_wave_op, rust_gpu_wave_result_type
 
+# The attributes a block can be reached through from an expression.
+_BLOCK_PATHS = (
+    "expression",
+    "value",
+    "initial_value",
+    "target",
+    "left",
+    "right",
+    "condition",
+    "then_branch",
+    "else_branch",
+    "body",
+    "guard",
+    "operand",
+    "object_expr",
+    "object",
+    "array_expr",
+    "array",
+    "index_expr",
+    "index",
+    "function",
+    "arguments",
+    "args",
+    "named_arguments",
+    "elements",
+    "true_expr",
+    "false_expr",
+    "arms",
+    "statements",
+)
+
 
 class RustStatementMixin:
     """Statement members of ``RustCodeGen``."""
@@ -176,6 +207,8 @@ class RustStatementMixin:
                     return f"{indent_str}return {return_expr};\n"
             else:
                 # Void return
+                if self.current_rust_stage_outputs:
+                    return self.generate_rust_stage_output_return(indent_str, None)
                 if self.current_rust_output_parameters:
                     return self.generate_rust_output_return(indent_str, None)
                 return f"{indent_str}return;\n"
@@ -423,50 +456,26 @@ class RustStatementMixin:
         return "\n".join(lines)
 
     def expression_contains_block_node(self, node):
-        if node is None:
-            return False
-        if isinstance(node, BlockNode):
-            return True
-        if isinstance(node, (list, tuple)):
-            return any(self.expression_contains_block_node(item) for item in node)
-        if isinstance(node, dict):
-            return any(
-                self.expression_contains_block_node(item) for item in node.values()
-            )
-
-        child_attrs = (
-            "expression",
-            "value",
-            "initial_value",
-            "target",
-            "left",
-            "right",
-            "condition",
-            "then_branch",
-            "else_branch",
-            "body",
-            "guard",
-            "operand",
-            "object_expr",
-            "object",
-            "array_expr",
-            "array",
-            "index_expr",
-            "index",
-            "function",
-            "arguments",
-            "args",
-            "named_arguments",
-            "elements",
-            "true_expr",
-            "false_expr",
-            "arms",
-            "statements",
-        )
-        return any(
-            self.expression_contains_block_node(getattr(node, attr, None))
-            for attr in child_attrs
-        )
+        # Several attributes name one child (``args`` and ``arguments``), so a nested expression has many paths to a
+        # node; each node is looked at once.
+        visited = set()
+        stack = [node]
+        while stack:
+            value = stack.pop()
+            if value is None or isinstance(value, (str, int, float)):
+                continue
+            if isinstance(value, BlockNode):
+                return True
+            if id(value) in visited:
+                continue
+            visited.add(id(value))
+            if isinstance(value, (list, tuple)):
+                stack.extend(value)
+            elif isinstance(value, dict):
+                stack.extend(value.values())
+            else:
+                stack.extend(getattr(value, name, None) for name in _BLOCK_PATHS)
+        return False
 
     def generate_block_expression(
         self,
@@ -610,87 +619,25 @@ class RustStatementMixin:
         )
 
     def generate_if(self, node, indent):
+        """The ``if`` statement ``node`` with every ``else if`` of its chain."""
         indent_str = "    " * indent
-        condition = self.generate_condition_expression(
-            node.condition if hasattr(node, "condition") else node.if_condition
+        code = indent_str
+        while isinstance(node, IfNode):
+            code += f"if {self.generate_condition_expression(node.condition)} {{\n"
+            code += self.generate_branch(node.then_branch, indent)
+            code += f"{indent_str}}}"
+            node = node.else_branch
+            if node:
+                code += " else "
+        if node:
+            code += f"{{\n{self.generate_branch(node, indent)}{indent_str}}}"
+        return f"{code}\n"
+
+    def generate_branch(self, branch, indent):
+        return "".join(
+            self.generate_statement(statement, indent + 1)
+            for statement in self.statement_list(branch)
         )
-        code = f"{indent_str}if {condition} {{\n"
-
-        if_body = getattr(node, "then_branch", getattr(node, "if_body", None))
-        if hasattr(if_body, "statements"):
-            for stmt in if_body.statements:
-                code += self.generate_statement(stmt, indent + 1)
-        elif isinstance(if_body, list):
-            for stmt in if_body:
-                code += self.generate_statement(stmt, indent + 1)
-
-        code += f"{indent_str}}}"
-
-        else_branch = getattr(node, "else_branch", None)
-        if else_branch:
-            if hasattr(else_branch, "__class__") and "If" in str(else_branch.__class__):
-                # Generate else if by recursively generating the nested if with else if prefix
-                elif_condition = self.generate_condition_expression(
-                    else_branch.condition
-                    if hasattr(else_branch, "condition")
-                    else else_branch.if_condition
-                )
-                code += f" else if {elif_condition} {{\n"
-
-                elif_body = getattr(
-                    else_branch, "then_branch", getattr(else_branch, "if_body", None)
-                )
-                if hasattr(elif_body, "statements"):
-                    for stmt in elif_body.statements:
-                        code += self.generate_statement(stmt, indent + 1)
-                elif isinstance(elif_body, list):
-                    for stmt in elif_body:
-                        code += self.generate_statement(stmt, indent + 1)
-
-                code += f"{indent_str}}}"
-
-                nested_else = getattr(else_branch, "else_branch", None)
-                if nested_else:
-                    if hasattr(nested_else, "__class__") and "If" in str(
-                        nested_else.__class__
-                    ):
-                        # Another else if - recursively handle
-                        remaining_code = self.generate_if(nested_else, indent)
-                        # Remove the "if" prefix and replace with "else if"
-                        remaining_lines = remaining_code.split("\n")
-                        if remaining_lines[0].strip().startswith("if "):
-                            remaining_lines[0] = remaining_lines[0].replace(
-                                "if ", " else if ", 1
-                            )
-                        code += "\n".join(
-                            remaining_lines[1:]
-                        )  # Skip first line as we already handled it
-                    else:
-                        # Final else clause
-                        code += f" else {{\n"
-                        if hasattr(nested_else, "statements"):
-                            for stmt in nested_else.statements:
-                                code += self.generate_statement(stmt, indent + 1)
-                        elif isinstance(nested_else, list):
-                            for stmt in nested_else:
-                                code += self.generate_statement(stmt, indent + 1)
-                        else:
-                            code += self.generate_statement(nested_else, indent + 1)
-                        code += f"{indent_str}}}"
-            else:
-                code += f" else {{\n"
-                if hasattr(else_branch, "statements"):
-                    for stmt in else_branch.statements:
-                        code += self.generate_statement(stmt, indent + 1)
-                elif isinstance(else_branch, list):
-                    for stmt in else_branch:
-                        code += self.generate_statement(stmt, indent + 1)
-                else:
-                    code += self.generate_statement(else_branch, indent + 1)
-                code += f"{indent_str}}}"
-
-        code += "\n"
-        return code
 
     def generate_for(self, node, indent):
         indent_str = "    " * indent

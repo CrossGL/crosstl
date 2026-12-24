@@ -127,11 +127,11 @@ def test_framebuffer_fetch_resolves_a_declared_enumerator(tmp_path):
     "declaration",
     [
         "",
-        "enum AttachmentIndex { AttachmentAlbedo = 1 + 1 };",
+        "enum AttachmentIndex { AttachmentAlbedo = hostIndex + 1 };",
         "enum A { AttachmentAlbedo = 1 }; enum B { AttachmentAlbedo = 2 };",
         "enum class AttachmentIndex { AttachmentAlbedo = 2 };",
     ],
-    ids=["undeclared", "expression", "ambiguous", "scoped"],
+    ids=["undeclared", "unknown-value", "ambiguous", "scoped"],
 )
 def test_framebuffer_fetch_with_an_unresolved_index_is_refused(tmp_path, declaration):
     source = textwrap.dedent(f"""
@@ -144,6 +144,14 @@ def test_framebuffer_fetch_with_an_unresolved_index_is_refused(tmp_path, declara
         """)
     with pytest.raises(MetalColorAttachmentIndexError, match="AttachmentAlbedo"):
         _translate(tmp_path, source, "cgl")
+
+
+def test_framebuffer_fetch_evaluates_an_enumerator_expression(tmp_path):
+    source = FRAMEBUFFER_FETCH.replace("= 0x2", "= 1 + 1")
+    assert source != FRAMEBUFFER_FETCH
+    code = _translate(tmp_path, source, "cgl")
+    assert re.search(r"vec4 albedo @gl_FragColor2\b", code), code
+    assert re.search(r"vec4 normal @gl_FragColor3\b", code), code
 
 
 def test_directx_fragment_output_locations_take_their_render_target(tmp_path):

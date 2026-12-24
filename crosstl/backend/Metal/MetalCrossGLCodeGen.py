@@ -3,6 +3,7 @@
 import re
 
 from ...translator.precise_power import binary32_power_support
+from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .buffer_layout_import import MetalBufferLayoutImport
@@ -101,7 +102,7 @@ from .crossgl_codegen.type_mapping import MetalTypeMappingMixin
 from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
-from .external_functions import refuse_external_function_calls
+from .external_functions import declare_external_functions
 from .function_constants import import_function_constant_defaults
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
@@ -282,6 +283,7 @@ class MetalToCrossGLConverter(
         binary32_rsqrt_profile=None,
         binary32_power_operand_profile=None,
         binary32_power_accuracy_profile=None,
+        binary32_trigonometric_accuracy_profile=None,
         floating_contraction_profile=None,
         preserve_resource_origins=False,
         keep_target_constant_layouts=False,
@@ -297,6 +299,7 @@ class MetalToCrossGLConverter(
             binary32_log_profile,
             binary32_power_operand_profile,
             binary32_power_accuracy_profile,
+            binary32_trigonometric_accuracy_profile,
             floating_contraction_profile,
             preserve_resource_origins,
             keep_target_constant_layouts,
@@ -472,7 +475,7 @@ class MetalToCrossGLConverter(
         several namespaces declare and lookup cannot bind to one of them.
         """
         resolve_namespace_scope_variables(ast)
-        refuse_external_function_calls(ast)
+        declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
@@ -609,6 +612,8 @@ class MetalToCrossGLConverter(
             for qualifier in ("static", "inline"):
                 if qualifier in qualifiers:
                     linkage_annotations.append(f"@metal_{qualifier}")
+            if getattr(func, "is_external_declaration", False):
+                linkage_annotations.append(f"@{EXTERNAL_FUNCTION_ATTRIBUTE}")
             specialization = explicit_specialization_annotation(self, func)
             if specialization is not None:
                 linkage_annotations.append(specialization)

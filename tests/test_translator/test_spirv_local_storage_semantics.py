@@ -215,8 +215,9 @@ def test_metal_importer_binds_reference_to_the_element(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["directx", "opengl"])
-def test_reference_to_element_is_refused_where_aliasing_is_not_expressible(
+def test_reference_to_element_becomes_the_element_where_there_are_no_references(
     backend, tmp_path
 ):
-    with pytest.raises(ValueError, match="reference"):
-        translate(tmp_path, ".metal", METAL_REFERENCE, backend=backend)
+    code = translate(tmp_path, ".metal", METAL_REFERENCE, backend=backend)
+    body = " ".join(code.split())
+    assert "a[id] += 1; int v = a" in body

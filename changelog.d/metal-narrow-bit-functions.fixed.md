@@ -1,0 +1,1 @@
+Metal output writes `bitCount` and `bitfieldReverse` of a 16-bit value the shared passes have no type for, such as a `ushort` buffer element, as `popcount` and `reverse_bits` instead of refusing the call.

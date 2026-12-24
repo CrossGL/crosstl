@@ -268,6 +268,9 @@ class SlangStructuredBuffersMixin:
             return None
         if expected_type == result_type:
             return None
+        if {result_type, expected_type} == {"int", "uint"}:
+            # Slang converts between them where the value is used, keeping the bits.
+            return None
         return f"returns {result_type} but target expects {expected_type}"
 
     def atomic_result_diagnostic_fallback_type(self, result_type):

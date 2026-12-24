@@ -94,6 +94,10 @@ class MetalBuiltinTableMixin:
         "rgba32uint",
         "rgba32sint",
         "rgba32float",
+        "srgba8unorm",
+        "rgb10a2",
+        "rg11b10f",
+        "rgb9e5",
     }
     metal_math_namespace_prefixes = (
         "metal::fast::",

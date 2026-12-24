@@ -239,6 +239,9 @@ class MojoCallExpressionMixin:
             barrier = None if expr.args else self.mojo_subgroup_barrier_call(func_name)
             if barrier is not None:
                 return barrier
+        matrix_function = self.generate_matrix_function_call(func_name, expr.args)
+        if matrix_function is not None:
+            return matrix_function
         bit_function = generate_mojo_bit_function_call(self, func_name, expr.args)
         if bit_function is not None:
             return bit_function

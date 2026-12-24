@@ -1,0 +1,1 @@
+- WGSL, CUDA, HIP, Mojo and OpenCL C output return the final expression of a function body, which they dropped.

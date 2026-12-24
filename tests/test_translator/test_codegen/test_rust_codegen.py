@@ -61,6 +61,7 @@ from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import RustRefusal
+from crosstl.translator.semantics import apply_rule_carrying
 from tools.coverage import rustgpu
 
 
@@ -11709,7 +11710,7 @@ def test_basic_sampled_texture_calls_map_to_rust_helpers_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11794,7 +11795,7 @@ def test_hlsl_texture_member_helpers_map_to_rust_placeholders_and_compile(tmp_pa
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -11848,7 +11849,7 @@ def test_rust_texture_helper_diagnostics_reject_invalid_resources():
     """
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: 'colorMap' \(Texture2D<float4>\) is not lowered",
+        match=r"resource: 'colorMap' \(Texture2D<vec4>\) is not lowered",
     ):
         generate_code(parse_code(tokenize_code(unsupported_member)))
 
@@ -12281,7 +12282,7 @@ def test_resource_arrays_map_to_rust_arrays_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'fixedImages' \(image2D\) has no format layout qualifier, and rust\-g",
+        match=r"resource: 'fixedWeights' \(StructuredBuffer<float>\[2\]\) is not lowered to a rust-gpu resource binding",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -12416,7 +12417,7 @@ def test_storage_image_and_buffer_helpers_map_to_rust_resources_and_compile(tmp_
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'colorImage' \(image2D\) has no format layout qualifier, and rust\-gp",
+        match=r"resource: 'appendValues' \(AppendStructuredBuffer<uint>\) is not lowered to a rust-gpu resource binding",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -12865,7 +12866,7 @@ def test_multisample_storage_image_helpers_map_to_rust_and_compile(tmp_path):
 
     with pytest.raises(
         RustLoweringRefused,
-        match=r"resource: storage image 'msImage' \(image2DMS\) has no format layout qualifier, and rust\-gpu",
+        match=r"'imageLoad' has no spirv-std method for these operands on a Image!\(2D, type=f32, sampled=false, multisampled\)",
     ):
         generate_code(parse_code(tokenize_code(code)))
 
@@ -14198,11 +14199,20 @@ def test_integer_bit_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     }
     """
 
+    # The generator alone writes the functions core has; the semantic passes define the others.
     with pytest.raises(
         RustLoweringRefused,
-        match="function: 'bitfieldReverse' has no rust-gpu lowering",
+        match="function: 'findLSB' has no rust-gpu lowering",
     ):
         generate_code(parse_code(tokenize_code(code)))
+    program = parse_code(tokenize_code(code))
+    apply_rule_carrying(program, "cgl", "rust")
+    generated_code = generate_code(program)
+
+    assert "u32::reverse_bits(__v.x)" in generated_code
+    assert "(u32::count_ones(scalarMask) as i32)" in generated_code
+    assert "cgl_rule_builtin_bitfieldExtract_i32_v3(signedMask" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_bit_reinterpret_intrinsics_preserve_shape_and_smoke_compile(tmp_path):
@@ -14476,7 +14486,7 @@ def test_pack_unpack_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
-def test_double_packing_is_refused():
+def test_double_packing_is_a_bit_cast():
     code = """
     shader DoublePacking {
         fragment {
@@ -14488,10 +14498,10 @@ def test_double_packing_is_refused():
     }
     """
 
-    with pytest.raises(
-        RustLoweringRefused, match="function: 'packDouble2x32' has no rust-gpu lowering"
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert (
+        "let packedDouble: f64 = __cgl_pack_double_2x32(doubleBits);" in generated_code
+    )
 
 
 def test_scalar_left_vector_arithmetic_lowers_to_lane_constructors(tmp_path):
@@ -15477,23 +15487,29 @@ def test_mixed_vector_and_matrix_scalar_binary_operands_cast_to_components():
         in generated_code
     )
     assert (
-        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let inferredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
     assert (
-        "let inferredMatReverse: DMat2 = (precise + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
+        "let inferredMatReverse: DMat2 = (DMat2::from_cols_array(&[precise; 4]) + DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]));"
         in generated_code
     )
     assert (
-        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + precise);"
+        "let declaredMat: DMat2 = (DMat2::from_cols_array(&[(transform.x_axis.x as f64), (transform.x_axis.y as f64), (transform.y_axis.x as f64), (transform.y_axis.y as f64)]) + DMat2::from_cols_array(&[precise; 4]));"
         in generated_code
     )
-    assert "let indexedMat: Mat2 = (transform + (index as f32));" in generated_code
+    assert (
+        "let indexedMat: Mat2 = (transform + Mat2::from_cols_array(&[(index as f32); 4]));"
+        in generated_code
+    )
     assert (
         "let sameVec: Vec2 = Vec2::new((amount.x + weight), (amount.y + weight));"
         in generated_code
     )
-    assert "let sameMat: DMat2 = (preciseInput + precise);" in generated_code
+    assert (
+        "let sameMat: DMat2 = (preciseInput + DMat2::from_cols_array(&[precise; 4]));"
+        in generated_code
+    )
     assert "(pixel + weight)" not in generated_code
     assert "(transform + precise)" not in generated_code
     assert "{ let __cgl_vec_arg_" not in generated_code

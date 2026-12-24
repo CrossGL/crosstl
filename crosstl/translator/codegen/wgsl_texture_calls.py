@@ -251,10 +251,25 @@ class WGSLTextureCallMixin:
         if not args:
             return []
         coords, *rest = args
+        if function_name == "textureLodOffset" and rest:
+            level, *rest = rest
+            return [
+                self.sampled_texture_coordinates(texture, coords, function_name),
+                self.sample_level_argument(texture, level),
+                *(self.generate_expression(arg) for arg in rest),
+            ]
         return [
             self.sampled_texture_coordinates(texture, coords, function_name),
             *(self.generate_expression(arg) for arg in rest),
         ]
+
+    def sample_level_argument(self, texture, level):
+        """The level of ``textureSampleLevel``: an ``f32``, except that a depth texture takes an integer."""
+        if isinstance(level, LiteralNode) or self.is_depth_texture_type(
+            self.expression_type(texture)
+        ):
+            return self.generate_expression(level)
+        return self.generate_expression_for_target(level, "float")
 
     def generate_texture_builtin_call(
         self, builtin_name, function_name, args, *, implicit, explicit
@@ -352,7 +367,7 @@ class WGSLTextureCallMixin:
         )
 
     def generate_texture_sample_bias_call(
-        self, function_name, texture, coords, bias, sampler=None
+        self, function_name, texture, coords, bias, sampler=None, offset=None
     ):
         """A biased ``texture()`` as ``textureSampleBias`` (see :mod:`.wgsl_texture_bias`).
 
@@ -405,7 +420,8 @@ class WGSLTextureCallMixin:
             "i32",
             "u32",
         }:
-            bias_position = "third" if sampler is None else "fourth"
+            position = 2 + (sampler is not None) + (offset is not None)
+            bias_position = ("third", "fourth", "fifth")[position - 2]
             raise WGSLTextureBiasUnsupportedError(
                 function_name,
                 texture_name,
@@ -415,7 +431,8 @@ class WGSLTextureCallMixin:
         return (
             f"textureSampleBias({texture_name}, {sampler_name}, "
             f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-            f"{self.generate_expression_for_target(bias, 'float')})"
+            f"{self.generate_expression_for_target(bias, 'float')}"
+            + (f", {self.generate_expression(offset)})" if offset is not None else ")")
         )
 
     def generate_sampled_texture_array_sample_call(self, texture, coords, array_info):
@@ -442,7 +459,7 @@ class WGSLTextureCallMixin:
                 f"textureSampleLevel({self.generate_expression(texture)}, "
                 f"{self.texture_sampler_expression(texture)}, "
                 f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-                f"{self.generate_expression(level)})"
+                f"{self.sample_level_argument(texture, level)})"
             )
         if len(args) == 4:
             texture, sampler, coords, level = args
@@ -458,7 +475,7 @@ class WGSLTextureCallMixin:
                 f"textureSampleLevel({self.generate_expression(texture)}, "
                 f"{self.generate_expression(sampler)}, "
                 f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-                f"{self.generate_expression(level)})"
+                f"{self.sample_level_argument(texture, level)})"
             )
         raise WGSLRefusal(
             "WGSL target supports textureLod() calls with texture/coords/lod or "
@@ -523,24 +540,13 @@ class WGSLTextureCallMixin:
                     "textureSample", function_name, args, implicit=3, explicit=4
                 )
             texture, coords, offset, bias = args
-            return (
-                "textureSampleBias("
-                f"{self.generate_expression(texture)}, "
-                f"{self.texture_sampler_expression(texture)}, "
-                f"{self.sampled_texture_coordinates(texture, coords, function_name)}, "
-                f"{self.generate_expression(bias)}, {self.generate_expression(offset)})"
+            return self.generate_texture_sample_bias_call(
+                function_name, texture, coords, bias, offset=offset
             )
         if len(args) == 5:
-            self.refuse_comparison_sampler(
-                args[1], function_name, args[0], "textureSampleBias", bias=True
-            )
-            call_args = self.generate_texture_call_args(
-                args, function_name=function_name, implicit=4, explicit=5
-            )
-            texture, sampler, coords, offset, bias = call_args
-            return (
-                "textureSampleBias("
-                f"{texture}, {sampler}, {coords}, {bias}, {offset})"
+            texture, sampler, coords, offset, bias = args
+            return self.generate_texture_sample_bias_call(
+                function_name, texture, coords, bias, sampler=sampler, offset=offset
             )
         raise WGSLRefusal(
             "WGSL target supports textureOffset() calls with texture/coords/offset, "

@@ -368,6 +368,7 @@ class SlangGeometryStagesMixin:
 
     def generate_slang_stage_attributes(self, func, stage_name):
         if stage_name not in {
+            "compute",
             "geometry",
             "tessellation_control",
             "tessellation_evaluation",
@@ -408,6 +409,8 @@ class SlangGeometryStagesMixin:
                 ]
             if attr_name in quoted_argument_attributes:
                 values = [f'"{value}"' for value in values]
+            if attr_name == "wavesize":
+                attr_name = "WaveSize"
             result += f"[{attr_name}({', '.join(values)})]\n"
 
         return result

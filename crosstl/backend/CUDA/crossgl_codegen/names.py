@@ -9,6 +9,7 @@ from ..array_extents import (
     extent_identifier,
     undeclared_extent_names,
 )
+from ..generated_matrix_functions import is_generated_matrix_function
 from ..keyword_renames import unused_identifier_name
 
 
@@ -383,12 +384,7 @@ class CudaImportNameMixin:
         )
 
     def is_generated_matrix_helper_function(self, node):
-        if getattr(node, "name", None) not in {"operator*", "transpose", "inverse"}:
-            return False
-        if not self.function_references_generated_matrix_helper_type(node):
-            return False
-        qualifiers = set(getattr(node, "qualifiers", []) or [])
-        return {"__host__", "__device__", "inline"}.issubset(qualifiers)
+        return is_generated_matrix_function(self, node)
 
     def function_references_generated_matrix_helper_type(self, node):
         candidate_types = [getattr(node, "return_type", "")]

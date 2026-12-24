@@ -11,7 +11,7 @@ concrete type were not recognised and left the trait unevaluated:
 """
 
 import re
-from typing import Callable, Iterator, Optional, Set
+from typing import Callable, Iterator, Optional, Set, Tuple
 
 _MATRIX_SCALARS = ("float", "half", "bfloat")
 _MATRIX_NAME = re.compile(
@@ -22,7 +22,7 @@ _MATRIX_TEMPLATE = re.compile(
     r"\s*(?P<rows>[234])\s*>"
 )
 _TYPEDEF_AGGREGATE = re.compile(
-    r"\btypedef\s+(?:struct|union)\b(?:\s+[A-Za-z_]\w*)?\s*\{"
+    r"\btypedef\s+(?P<kind>struct|union)\b(?:\s+[A-Za-z_]\w*)?\s*\{"
 )
 _DECLARATOR_NAME = re.compile(r"[A-Za-z_]\w*")
 
@@ -54,10 +54,20 @@ def typedef_aggregate_names(
 
     Pointer and array declarators in the same typedef name other types and are skipped.
     """
-    return set(_typedef_aggregate_names(code, find_matching_brace, ignored))
+    return {
+        name
+        for _kind, _body, name in typedef_aggregate_bodies(
+            code, find_matching_brace, ignored
+        )
+    }
 
 
-def _typedef_aggregate_names(code, find_matching_brace, ignored) -> Iterator[str]:
+def typedef_aggregate_bodies(
+    code: str,
+    find_matching_brace: Callable[[str, int], Optional[int]],
+    ignored: Callable[[int], bool] = lambda _position: False,
+) -> Iterator[Tuple[str, Tuple[int, int], str]]:
+    """The kind, the span between the braces and the name of each such declaration."""
     for match in _TYPEDEF_AGGREGATE.finditer(code):
         if ignored(match.start()):
             continue
@@ -70,4 +80,4 @@ def _typedef_aggregate_names(code, find_matching_brace, ignored) -> Iterator[str
         for declarator in code[body_end + 1 : declarators_end].split(","):
             declarator = declarator.strip()
             if _DECLARATOR_NAME.fullmatch(declarator):
-                yield declarator
+                yield match["kind"], (match.end(), body_end), declarator
