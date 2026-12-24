@@ -2142,6 +2142,29 @@ guessing a source-device flushing rule. This is not an output-underflow profile
 or a full-domain accuracy guarantee. Cross-target result-underflow parity and
 complete project numerical parity remain unresolved.
 
+Sine and cosine
+~~~~~~~~~~~~~~~
+
+Metal's ``precise::sin``, ``precise::cos`` and ``precise::sincos`` use a portable
+binary32 implementation on every target that can keep its operations in order.
+``fast::sin``, ``sin`` and their cosine forms use the target's own function, whose
+error the target chooses: Direct3D asks for an absolute error of 0.0008 between
+-100 pi and 100 pi. A program that needs more, such as an FFT that computes its twiddle
+factors, can select the portable implementation for those calls too:
+
+.. code-block:: toml
+
+   [project.source_options.metal.target_options.directx]
+   binary32_trigonometric_accuracy_profile = "portable"
+
+The profile covers binary32 scalars and vectors in every namespace. ``half`` and
+``bfloat`` calls, and functions the source defines, are unchanged. A global
+initializer that needs the helper produces
+``project.translate.metal-precise-math-unsupported``, and WGSL output refuses the
+profile as it refuses the precise functions. Reports, runtime manifests and
+packages retain ``binary32TrigonometricAccuracyProfile`` and validate it against
+the resolved target and path options. The default remains target-native.
+
 Binary32 remainder
 ~~~~~~~~~~~~~~~~~~
 
