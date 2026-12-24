@@ -112,10 +112,12 @@ void main() { dst.v[0] = src.b + src.c; }
 
 def _member_offsets(assembly, struct):
     """The ``Offset`` decorations SPIR-V output writes for ``struct`` or its std430 copy, in member order."""
-    found = re.findall(
-        rf"OpMemberDecorate %{struct}(?:_std430_\d+)? (\d+) Offset (\d+)", assembly
+    # The id is a number unless spirv-dis names it.
+    ids = re.findall(rf'OpName (%\w+) "{struct}(?:_std430_\d+)?"', assembly)
+    members = re.findall(
+        rf"OpMemberDecorate (?:{'|'.join(ids)}) (\d+) Offset (\d+)", assembly
     )
-    return [int(offset) for _index, offset in sorted(found, key=lambda m: int(m[0]))]
+    return [offset for _, offset in sorted((int(m), int(o)) for m, o in members)]
 
 
 @pytest.mark.parametrize("backend", ("opengl", "directx", "metal", "cuda"))

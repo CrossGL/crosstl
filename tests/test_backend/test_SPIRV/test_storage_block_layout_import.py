@@ -6,6 +6,7 @@ output, and ``layout(std140) buffer`` or ``layout(scalar) buffer`` arrays and st
 """
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -260,14 +261,10 @@ def test_spirv_round_trip_reads_the_member_at_its_explicit_offset(tmp_path):
     crossgl = import_crossgl(tmp_path, FLAT.format(b=16, c=20, **STORAGE_BUFFER))
     (tmp_path / "probe.cgl").write_text(crossgl)
     code = crosstl.translate(str(tmp_path / "probe.cgl"), backend="vulkan")
-    assert "OpMemberDecorate %Src_std430_" in code
-    offsets = sorted(
-        line.split()[-1]
-        for line in code.splitlines()
-        if line.strip().startswith("OpMemberDecorate %Src_std430_")
-        and " Offset " in line
-    )
-    assert offsets == ["0", "16", "20"], code
+    # The id is a number unless spirv-dis names it.
+    struct_id = re.search(r'OpName (%\w+) "Src_std430_\d+"', code)[1]
+    offsets = re.findall(rf"OpMemberDecorate {struct_id} \d Offset (\d+)", code)
+    assert sorted(offsets) == ["0", "16", "20"], code
     env = _vulkan_runtime()
     if env is None or not shutil.which("spirv-as"):
         pytest.skip("no host Vulkan runtime with vkrun, or no spirv-as")
