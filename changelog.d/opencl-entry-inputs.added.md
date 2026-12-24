@@ -1,1 +1,0 @@
-OpenCL C output takes the built-in inputs of compute entries, so HLSL, Slang, WGSL and Rust kernels translate to it, and writes the workgroup size of `numthreads` and `workgroup_size` entries as `reqd_work_group_size`.
