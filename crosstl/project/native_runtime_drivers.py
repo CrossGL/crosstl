@@ -2146,7 +2146,7 @@ class VulkanComputeRuntime:
             applicationVersion=1,
             pEngineName="CrossTL",
             engineVersion=1,
-            apiVersion=getattr(vk, "VK_API_VERSION_1_1", vk.VK_API_VERSION_1_0),
+            apiVersion=vulkan_versions.packed(vulkan_versions.instance_version(vk)),
         )
         options: dict[str, Any] = {}
         instance_extensions = self._instance_extension_names(vk)
@@ -2260,11 +2260,7 @@ class _VulkanDispatchContext:
         )
         # Keep the properties alive: cffi frees it, and its nested limits, once unreferenced.
         properties = vk.vkGetPhysicalDeviceProperties(self.physical_device)
-        vulkan_versions.check_spirv_version(
-            self.shader_code,
-            vulkan_versions.instance_version(vk),
-            properties,
-        )
+        vulkan_versions.check_spirv_version(self.shader_code, vulkan_versions.instance_version(vk), properties)
         limits = properties.limits
         _validate_dispatch_limits(
             self.workgroup_count,
