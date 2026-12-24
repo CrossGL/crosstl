@@ -42,6 +42,7 @@ _STAGE_WORDS = frozenset(
 )
 _DECLARING = frozenset({"struct", "class", "enum", "union"})
 _ALIASING = frozenset({"using", "type", "alias", "comptime"})
+_VECTOR_TEMPLATES = (["vec2"], ["vec3"], ["vec4"])
 _OPENING = {"{": "}", "(": ")", "[": "]"}
 # Words before a type, where any other word means that the name after it is a variable or a member.
 _BEFORE_TYPE = _DECLARING | _ALIASING | frozenset("""
@@ -117,7 +118,10 @@ def _declarations(tokens, texts):
 
     for index, text in enumerate(texts):
         if text in _DECLARING:
-            add(index + 1)
+            # ``template <typename T> struct vec2`` is CrossGL's own ``vec2<T>``.
+            template = index and texts[index - 1] == ">"
+            if not (template and texts[index + 1 : index + 2] in _VECTOR_TEMPLATES):
+                add(index + 1)
         elif text in _ALIASING and texts[index + 2 : index + 3] == ["="]:
             add(index + 1)
         elif text == "typedef":

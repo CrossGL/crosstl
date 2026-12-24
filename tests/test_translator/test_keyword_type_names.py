@@ -136,6 +136,8 @@ __global__ void probe(float* outp) { hull t; hull_ u; t.a = 1.0f; u.b = 2.0f; ou
         # The word names no type here.
         [("FLOAT", "float"), ("IDENTIFIER", "hull"), ("SEMICOLON", ";")],
         [("STRUCT", "struct"), ("IDENTIFIER", "Hull"), ("LBRACE", "{")],
+        # The template is CrossGL's vec2<T>.
+        [("GREATER_THAN", ">"), ("STRUCT", "struct"), ("IDENTIFIER", "vec2")],
         # A keyword of the source language is not a name.
         [("STRUCT", "struct"), ("RETURN", "return"), ("LBRACE", "{")],
     ],
