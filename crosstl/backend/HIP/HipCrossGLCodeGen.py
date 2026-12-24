@@ -23,6 +23,7 @@ from ..CUDA.function_templates import (
 )
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.keyword_renames import source_identifier_names
+from ..CUDA.local_memory_spaces import drop_block_scope_externs
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_math_import import sine_cosine_statements
 from ..CUDA.reference_parameters import ReferenceParameters
@@ -665,6 +666,7 @@ class HipToCrossGLConverter(
         self.indent_level = 0
         drop_unreferenced_functions(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
+        drop_block_scope_externs(ast_node, "HIP", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []

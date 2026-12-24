@@ -52,6 +52,7 @@ from .function_templates import (
 )
 from .group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from .keyword_renames import source_identifier_names
+from .local_memory_spaces import drop_block_scope_externs
 from .parameter_defaults import parameter_default_suffix
 from .struct_methods import lower_struct_methods
 from .surface_formats import (
@@ -316,6 +317,7 @@ class CudaToCrossGLConverter(
         self.indent_level = 0
         drop_unreferenced_functions(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
+        drop_block_scope_externs(ast_node, "CUDA", self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)
         self.identifier_name_scopes = [{}]
         self.packed_argument_scopes = []

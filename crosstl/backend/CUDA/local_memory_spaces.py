@@ -8,6 +8,9 @@ which Metal output turned into an uninitialized local array.
 
 A ``static __constant__`` local without an initializer is zero-initialized, and device code cannot write it, so the
 importers declare it as a function-scope constant of :func:`crossgl_zero_value`.
+
+A block-scope ``extern`` declaration defines nothing: it names the namespace-scope variable ([basic.link]/6). CrossGL
+has no such redeclaration, so :func:`drop_block_scope_externs` removes it and the body reads the module variable.
 """
 
 from __future__ import annotations
@@ -15,8 +18,14 @@ from __future__ import annotations
 import re
 
 from ...translator.diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..common_ast import ASTNode, FunctionNode, RangeForNode, VariableNode
 
-__all__ = ["LocalMemorySpaceError", "crossgl_zero_value", "refuse_local_memory_space"]
+__all__ = [
+    "LocalMemorySpaceError",
+    "crossgl_zero_value",
+    "drop_block_scope_externs",
+    "refuse_local_memory_space",
+]
 
 STATIC_STORAGE_MEMORY_SPACES = ("__constant__", "__device__", "__managed__")
 
@@ -36,6 +45,79 @@ def refuse_local_memory_space(qualifiers, name):
             f"local variable '{name}' is declared {' '.join(spaces)}: __constant__, __device__ and __managed__ "
             "are not allowed on non-static local variables; declare it at namespace scope"
         )
+
+
+def _is_static_storage_variable(node):
+    return isinstance(node, VariableNode) and any(
+        space in node.qualifiers for space in STATIC_STORAGE_MEMORY_SPACES
+    )
+
+
+def drop_block_scope_externs(program, language, refuse):
+    """Remove, in place, the ``extern`` declarations of namespace-scope ``__constant__``, ``__device__`` and
+    ``__managed__`` variables from the function bodies of ``program``.
+
+    ``refuse(reason)`` records a declaration that names no such variable of the program, and one inside the scope of
+    a local variable or parameter of the same name, which would capture the uses that name the module variable.
+    """
+    # The CUDA program node lists its globals, functions and kernels apart; the HIP one keeps them as statements.
+    items = [
+        item
+        for attribute in ("global_variables", "functions", "kernels", "statements")
+        for item in getattr(program, attribute, None) or []
+    ]
+    module_names = {item.name for item in items if _is_static_storage_variable(item)}
+    # A switch reaches each case, and a case its statements, through more than one attribute.
+    visited = set()
+
+    def names_module_variable(node, local_names):
+        """Whether ``node`` is such a declaration, after refusing one that CrossGL cannot express."""
+        if not _is_static_storage_variable(node) or "extern" not in node.qualifiers:
+            return False
+        if node.name not in module_names:
+            refuse(
+                f"{language} extern declaration of '{node.name}' in a function body names no namespace-scope "
+                "variable of the program"
+            )
+        elif node.name in local_names:
+            refuse(
+                f"{language} extern declaration of '{node.name}' in a function body names a namespace-scope "
+                "variable that a local variable or parameter hides"
+            )
+        return True
+
+    def drop(node, local_names):
+        """Drop the declarations under ``node``, adding the names it declares to ``local_names``."""
+        if not isinstance(node, (list, tuple, ASTNode)) or id(node) in visited:
+            return
+        visited.add(id(node))
+        if isinstance(node, list):
+            node[:] = [
+                item for item in node if not names_module_variable(item, local_names)
+            ]
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                nested = isinstance(item, (list, tuple))
+                drop(item, set(local_names) if nested else local_names)
+        else:
+            scope = set(local_names)
+            if isinstance(node, RangeForNode):
+                scope.add(node.name)
+            for attribute, value in vars(node).items():
+                # A loop's init declares names for the whole loop; any other list is a scope of its own.
+                drop(value, scope if attribute == "init" else set(scope))
+            if isinstance(node, VariableNode):
+                local_names.add(node.name)
+
+    for function in items:
+        if isinstance(function, FunctionNode):
+            drop(
+                function.body,
+                {
+                    param["name"] if isinstance(param, dict) else param.name
+                    for param in function.params or []
+                },
+            )
 
 
 def crossgl_zero_value(var_type):
