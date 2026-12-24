@@ -97,6 +97,7 @@ from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_storage_array_elements import HlslStorageArrayElements
 from .lowering_refusals import LoweringRefusalMixin
 from .match_utils import infer_match_expression_result_type
+from .metal_fragment_interlock import lower_metal_fragment_interlocks
 from .relational_builtins import lower_relational_builtins
 from .sampler_pairs import canonicalize_separate_textures
 from .slang_buffer_block_types import SlangBufferBlockTypesMixin
@@ -482,6 +483,8 @@ class SlangCodeGen(
         self.slang_narrow_scalars_promote = source_promotes_narrow_scalars(ast)
         ast = lower_union_storage(ast, "slang")
         validate_recursion_free(ast, "slang")
+        # A GLSL interlock critical section orders the resources it reaches, as Slang's RasterizerOrdered* views do.
+        ast = lower_metal_fragment_interlocks(ast)
         ast = lower_slang_builtin_input_members(ast)
         # Slang textures are separate objects, as in HLSL: a separate CrossGL texture declares the same Texture2D.
         ast = canonicalize_separate_textures(ast)
@@ -1050,7 +1053,9 @@ class SlangCodeGen(
                 return ""
             declaration = self.slang_resource_memory_qualifier_prefix(
                 lowered_block_type, node
-            ) + format_c_style_array_declaration(lowered_block_type, node.name)
+            ) + format_c_style_array_declaration(
+                slang_rasterizer_ordered_type(self, lowered_block_type, node), node.name
+            )
             declaration = self.apply_slang_resource_binding_decorations(
                 declaration, node, lowered_block_type, auto_assign=True
             )
