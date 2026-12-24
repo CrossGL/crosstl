@@ -8,7 +8,7 @@ another one at the same binding. The second starts at the first byte of the buff
 ``c_items.items[i + k]`` for an array that starts ``k`` elements into the block, and its length is ``k`` smaller.
 
 A block whose array does not start at a multiple of its stride keeps its form, which the generator refuses, and so does
-one whose array the program uses other than by element or length.
+one whose array the program uses other than by element or length. A block of which only the array is used is that array.
 """
 
 from __future__ import annotations
@@ -93,9 +93,12 @@ def _first_element(program, struct):
 
 
 def _tail_uses(program, block, member):
-    """``(uses, parents)`` of the array ``member`` of ``block``, or ``None`` when one is not an element or length."""
+    """``(uses, parents, other)`` of the array ``member`` of ``block``, or ``None`` when one is not an element or length.
+
+    ``other`` says whether the program uses another member of the block.
+    """
     parents = _parents(program)
-    uses = []
+    uses, other = [], False
     for function in iter_functions(program):
         if any(getattr(p, "name", None) == block for p in function.parameters or []):
             continue
@@ -112,10 +115,12 @@ def _tail_uses(program, block, member):
                 if use is None:
                     return None
                 uses.append((node, use))
-    return uses, parents
+            else:
+                other = True
+    return uses, parents, other
 
 
-def _split(program, variable, struct, first, uses, parents):
+def _split(program, variable, struct, first, uses, parents, other):
     taken = _declared_names(program) | {s.name for s in iter_structs(program)}
     tail = struct.members.pop()
     held = deepcopy(struct)
@@ -129,9 +134,15 @@ def _split(program, variable, struct, first, uses, parents):
     block = deepcopy(variable)
     block.name = _fresh_name(f"{variable.name}_{tail.name}", taken)
     block.var_type = block.vtype = A.NamedType(held.name)
-    block.attributes.append(A.AttributeNode(_TAIL, [A.IdentifierNode(variable.name)]))
     program.structs.insert(program.structs.index(struct) + 1, held)
-    program.global_variables.insert(program.global_variables.index(variable) + 1, block)
+    place = program.global_variables.index(variable)
+    if other or not uses:
+        block.attributes.append(
+            A.AttributeNode(_TAIL, [A.IdentifierNode(variable.name)])
+        )
+        program.global_variables.insert(place + 1, block)
+    else:
+        program.global_variables[place] = block
     for node, use in uses:
         node.name = block.name
         if not first:
