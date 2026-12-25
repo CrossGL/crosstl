@@ -1,1 +1,0 @@
-A kernel that returns early before a workgroup barrier may point into its threadgroup memory after that return. HLSL, GLSL and SPIR-V output formed such a pointer before the index it uses was declared, as in MLX's Fourier transforms.

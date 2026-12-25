@@ -1,1 +1,0 @@
-Kernels in one Metal file whose `constant T& p` arguments share a name but not a buffer number each keep their own number. SPIR-V output gave them the number of the first kernel, so the later ones read the wrong buffer, and WGSL and Rust output refused the file.

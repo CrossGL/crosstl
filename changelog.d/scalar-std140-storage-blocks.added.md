@@ -1,1 +1,0 @@
-- Storage blocks with scalar or std140 layout are read from SPIR-V, as DXC writes `RWStructuredBuffer<float3>`, and written in WGSL. Metal output takes scalar blocks. A block std430 does not describe was refused before.

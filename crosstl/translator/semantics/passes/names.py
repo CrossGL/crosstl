@@ -90,6 +90,7 @@ def run(program, report, entry_point=None) -> None:
     respell_sized_types(program, report.target)
     write_character_literals(program, report.target)
     write_text_arguments(program, report.target)
+    respell_sized_types(program, report.target)
     if report.may_use(WARP_INTRINSICS):
         refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
     lower_metal_half_unpacks(program, report.target)

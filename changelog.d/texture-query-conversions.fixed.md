@@ -1,1 +1,0 @@
-- WGSL and Slang output converts texture sizes, level counts and integer texels used beside a `float`, and WGSL keeps the coordinates of a fetch whole numbers.

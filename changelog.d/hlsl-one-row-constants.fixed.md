@@ -1,1 +1,0 @@
-- HLSL constant buffers place `float1x3`, whose columns take a register each, as DXC does. The members after one were read from the wrong bytes in every target. Metal output places loose constants behind an array where HLSL has them.
