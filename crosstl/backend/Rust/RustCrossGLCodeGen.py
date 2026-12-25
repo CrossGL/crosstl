@@ -18,6 +18,7 @@ from .execution_modes import RustExecutionModeMixin
 from .expression_results import RustExpressionResultMixin
 from .expressions import RustExpressionMixin
 from .generic_instances import RustGenericInstanceMixin, generic_parameter_names
+from .glam_affine import add_affine_types
 from .glam_api import RustGlamApiMixin
 from .glam_library import RustGlamLibraryMixin
 from .image_texels import RustImageTexelMixin
@@ -38,6 +39,7 @@ from .literal_locals import RustLiteralLocalMixin
 from .literal_widths import RustLiteralWidthMixin
 from .loop_control import RustLoopControlMixin
 from .match_lowering import RustMatchMixin
+from .operator_impls import RustOperatorImplMixin
 from .operator_spelling import RustOperatorSpellingMixin
 from .primitive_stages import TASK_PAYLOAD, RustPrimitiveStageMixin
 from .ray_queries import RustRayQueryMixin
@@ -60,6 +62,7 @@ class RustToCrossGLConverter(
     RustImageTexelMixin,
     RustValueTypeMixin,
     RustDefaultValueMixin,
+    RustOperatorImplMixin,
     RustOperatorSpellingMixin,
     RustEnumMixin,
     RustExecutionModeMixin,
@@ -364,6 +367,7 @@ class RustToCrossGLConverter(
         self.impl_receiver_method_names = set()
         self.impl_associated_function_names = set()
         self.current_impl_type = None
+        self.current_impl_aliases = {}
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
@@ -412,10 +416,15 @@ class RustToCrossGLConverter(
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):
+        add_affine_types(
+            ast, lambda source: RustParser(RustLexer(source).tokenize()).parse()
+        )
         self.type_aliases = {}
         self.imported_type_aliases = {}
         self.imported_module_aliases = {}
         self.associated_consts = {}
+        self.associated_const_types = {}
+        self.current_impl_aliases = {}
         self.struct_member_types = self.collect_struct_member_types(ast)
         self.struct_generics = self.collect_struct_generics(ast)
         self.labeled_control_counter = 0
@@ -446,6 +455,7 @@ class RustToCrossGLConverter(
             self.impl_receiver_method_names,
             self.impl_associated_function_names,
         ) = self.collect_impl_method_name_sets()
+        self.collect_operator_impls(ast)
         self.value_type_scopes = [{}]
         self.closure_helper_counter = 0
         self.closure_helper_names = set()
@@ -453,6 +463,7 @@ class RustToCrossGLConverter(
         self.local_function_item_names = set()
         self.local_function_item_helper_names = {}
         self.current_impl_type = None
+        self.current_impl_aliases = {}
         self.current_closure_helpers = None
         self.closure_helper_generation_depth = 0
         self.reparseable_macro_expression_depth = 0
@@ -555,6 +566,9 @@ class RustToCrossGLConverter(
                     f"on {impl_block.struct_name}\n"
                 )
                 continue
+            if id(impl_block) in self.repeated_operator_blocks:
+                continue
+            self.current_impl_aliases = self.impl_type_aliases(impl_block)
             code += f"    // Implementation for {impl_block.struct_name}\n"
             for func in impl_block.functions:
                 code += self.generate_function(

@@ -213,6 +213,8 @@ class RustValueTypeMixin:
             return None
 
         type_name = self.strip_reference_type(type_name)
+        if type_name in self.current_impl_aliases:
+            type_name = self.current_impl_aliases[type_name]
         if type_name == "Self" and struct_name:
             if struct_name == "()":
                 return "Unit"
@@ -250,6 +252,8 @@ class RustValueTypeMixin:
         if ray_query_type is not None:
             return ray_query_type
         if isinstance(expression, StructInitializationNode):
+            if expression.struct_name == "Self" and self.current_impl_type:
+                return self.normalize_receiver_type("Self", self.current_impl_type)
             return expression.struct_name
         if isinstance(expression, LabeledBlockNode):
             return self.infer_block_expression_value_type(expression.body)
@@ -260,7 +264,9 @@ class RustValueTypeMixin:
         if isinstance(expression, BinaryOpNode):
             return self.infer_binary_expression_value_type(expression)
         if isinstance(expression, UnaryOpNode):
-            return self.infer_value_type(expression.operand)
+            return self.infer_unary_operator_impl_type(
+                expression
+            ) or self.infer_value_type(expression.operand)
         if isinstance(expression, (ReferenceNode, DereferenceNode)):
             # A reference is imported as the value it refers to.
             return self.infer_value_type(expression.expression)
@@ -437,6 +443,9 @@ class RustValueTypeMixin:
         if expression.op in _BOOLEAN_OPERATORS:
             return "bool"
 
+        implemented_type = self.infer_operator_impl_type(expression)
+        if implemented_type is not None:
+            return implemented_type
         quaternion_type = self.infer_quaternion_binary_type(expression)
         if quaternion_type is not None:
             return quaternion_type
@@ -463,6 +472,10 @@ class RustValueTypeMixin:
 
         path = self.resolve_imported_module_path(expression)
         type_name, constant_name = path.rsplit("::", 1)
+        if type_name == "Self" and self.current_impl_type:
+            path = f"{self.current_impl_type}::{constant_name}"
+        if path in self.associated_const_types:
+            return self.associated_const_types[path]
         if self.ray_flag_constant(type_name, constant_name) is not None:
             return "RayFlags"
         quaternion = self.quaternion_type(type_name)
