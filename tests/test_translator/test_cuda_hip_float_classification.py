@@ -142,14 +142,14 @@ def test_double_and_half_vectors(tmp_path, backend):
     lines = kernel_lines(code)
 
     assert "uchar3 a = cgl_double3_isnan(d);" in lines
-    assert "uchar2 b = cgl_half2_isinf(h);" in lines
+    prefix = "cgl_cgl" if backend == "hip" else "cgl"
+    assert f"uchar2 b = {prefix}_half2_isinf(h);" in lines
     assert "return make_uchar3(isnan(value.x), isnan(value.y), isnan(value.z));" in code
-    # Native half2 lanes are raw bits on HIP, so the helper must use the low/high conversion.
-    assert (
-        "return make_uchar2(isinf(__low2float(value)), isinf(__high2float(value)));"
-        in code
-    )
-    assert "__half2float(value.x)" not in code
+    # HIP output writes f16vec2 as a structure of halves; CUDA keeps its own half2.
+    lanes = ("__half2float(value.x)", "__half2float(value.y)")
+    if backend == "cuda":
+        lanes = ("__low2float(value)", "__high2float(value)")
+    assert f"return make_uchar2(isinf({lanes[0]}), isinf({lanes[1]}));" in code
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

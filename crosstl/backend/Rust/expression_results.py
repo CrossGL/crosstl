@@ -34,23 +34,28 @@ from .RustAst import (
 class RustExpressionResultMixin:
     """Value-position expression members of ``RustToCrossGLConverter``."""
 
+    def declare_result_local(self, stmt, target_name, indent):
+        """The declaration of the local ``target_name`` that the branches of ``stmt``'s value assign."""
+        type_name = stmt.vtype or self.infer_value_type(stmt.value)
+        if type_name:
+            self.add_value_type(target_name, type_name)
+        return f"{'    ' * indent}{self.result_declarator(type_name, target_name)};\n"
+
+    def result_declarator(self, type_name, name):
+        """``name`` declared with ``type_name``, or with ``auto`` when CrossGL has no name for the type."""
+        if type_name and self.parse_generic_type(self.map_type(type_name)) is None:
+            return self.format_typed_declarator(type_name, name)
+        return f"auto {name}"
+
     def generate_loop_expression_let(self, stmt, indent, loop_contexts=None):
-        indent_str = "    " * indent
-        code = ""
-
-        if stmt.vtype:
-            code += (
-                f"{indent_str}{self.format_typed_declarator(stmt.vtype, stmt.name)};\n"
+        with self.result_local(stmt.name) as target_name:
+            code = self.declare_result_local(stmt, target_name, indent)
+            code += self.generate_loop(
+                stmt.value,
+                indent,
+                result_target=target_name,
+                loop_contexts=loop_contexts,
             )
-        else:
-            code += f"{indent_str}{stmt.name};\n"
-
-        code += self.generate_loop(
-            stmt.value,
-            indent,
-            result_target=stmt.name,
-            loop_contexts=loop_contexts,
-        )
         return code
 
     def generate_loop_expression_assignment(self, stmt, indent, loop_contexts=None):
@@ -71,61 +76,25 @@ class RustExpressionResultMixin:
         )
 
     def generate_labeled_block_expression_let(self, stmt, indent, loop_contexts=None):
-        indent_str = "    " * indent
-        code = ""
-        target_name = self.declare_local_alias(stmt.name)
-        inferred_type = stmt.vtype or self.infer_value_type(stmt.value)
-        if inferred_type:
-            self.add_value_type(target_name, inferred_type)
-
-        if stmt.vtype:
-            code += (
-                f"{indent_str}"
-                f"{self.format_typed_declarator(stmt.vtype, target_name)};\n"
+        with self.result_local(stmt.name) as target_name:
+            code = self.declare_result_local(stmt, target_name, indent)
+            code += self.generate_labeled_block_expression_result(
+                stmt.value,
+                indent,
+                target_name,
+                loop_contexts,
             )
-        elif inferred_type:
-            code += (
-                f"{indent_str}"
-                f"{self.format_typed_declarator(inferred_type, target_name)};\n"
-            )
-        else:
-            code += f"{indent_str}auto {target_name};\n"
-
-        code += self.generate_labeled_block_expression_result(
-            stmt.value,
-            indent,
-            target_name,
-            loop_contexts,
-        )
         return code
 
     def generate_block_expression_let(self, stmt, indent, loop_contexts=None):
-        indent_str = "    " * indent
-        code = ""
-        target_name = self.declare_local_alias(stmt.name)
-        inferred_type = stmt.vtype or self.infer_value_type(stmt.value)
-        if inferred_type:
-            self.add_value_type(target_name, inferred_type)
-
-        if stmt.vtype:
-            code += (
-                f"{indent_str}"
-                f"{self.format_typed_declarator(stmt.vtype, target_name)};\n"
+        with self.result_local(stmt.name) as target_name:
+            code = self.declare_result_local(stmt, target_name, indent)
+            code += self.generate_block_expression_result(
+                stmt.value,
+                indent,
+                target_name,
+                loop_contexts,
             )
-        elif inferred_type:
-            code += (
-                f"{indent_str}"
-                f"{self.format_typed_declarator(inferred_type, target_name)};\n"
-            )
-        else:
-            code += f"{indent_str}auto {target_name};\n"
-
-        code += self.generate_block_expression_result(
-            stmt.value,
-            indent,
-            target_name,
-            loop_contexts,
-        )
         return code
 
     def generate_block_expression_assignment(self, stmt, indent, loop_contexts=None):
@@ -146,25 +115,14 @@ class RustExpressionResultMixin:
         )
 
     def generate_if_expression_let(self, stmt, indent, loop_contexts=None):
-        indent_str = "    " * indent
-        code = ""
-        inferred_type = stmt.vtype or self.infer_value_type(stmt.value)
-        if inferred_type:
-            self.add_value_type(stmt.name, inferred_type)
-
-        if stmt.vtype:
-            code += (
-                f"{indent_str}{self.format_typed_declarator(stmt.vtype, stmt.name)};\n"
+        with self.result_local(stmt.name) as target_name:
+            code = self.declare_result_local(stmt, target_name, indent)
+            code += self.generate_if_expression_result(
+                stmt.value,
+                indent,
+                target_name,
+                loop_contexts,
             )
-        else:
-            code += f"{indent_str}{stmt.name};\n"
-
-        code += self.generate_if_expression_result(
-            stmt.value,
-            indent,
-            stmt.name,
-            loop_contexts,
-        )
         return code
 
     def generate_if_expression_assignment(self, stmt, indent, loop_contexts=None):
@@ -185,25 +143,14 @@ class RustExpressionResultMixin:
         )
 
     def generate_match_expression_let(self, stmt, indent, loop_contexts=None):
-        indent_str = "    " * indent
-        code = ""
-        inferred_type = stmt.vtype or self.infer_value_type(stmt.value)
-        if inferred_type:
-            self.add_value_type(stmt.name, inferred_type)
-
-        if stmt.vtype:
-            code += (
-                f"{indent_str}{self.format_typed_declarator(stmt.vtype, stmt.name)};\n"
+        with self.result_local(stmt.name) as target_name:
+            code = self.declare_result_local(stmt, target_name, indent)
+            code += self.generate_match_expression_result(
+                stmt.value,
+                indent,
+                target_name,
+                loop_contexts,
             )
-        else:
-            code += f"{indent_str}{stmt.name};\n"
-
-        code += self.generate_match_expression_result(
-            stmt.value,
-            indent,
-            stmt.name,
-            loop_contexts,
-        )
         return code
 
     def generate_match_expression_assignment(self, stmt, indent, loop_contexts=None):
@@ -224,22 +171,14 @@ class RustExpressionResultMixin:
         )
 
     def generate_matches_expression_let(self, stmt, indent, loop_contexts=None):
-        indent_str = "    " * indent
-        code = ""
-
-        if stmt.vtype:
-            code += (
-                f"{indent_str}{self.format_typed_declarator(stmt.vtype, stmt.name)};\n"
+        with self.result_local(stmt.name) as target_name:
+            code = self.declare_result_local(stmt, target_name, indent)
+            code += self.generate_matches_expression_result(
+                stmt.value,
+                indent,
+                target_name,
+                loop_contexts,
             )
-        else:
-            code += f"{indent_str}{stmt.name};\n"
-
-        code += self.generate_matches_expression_result(
-            stmt.value,
-            indent,
-            stmt.name,
-            loop_contexts,
-        )
         return code
 
     def generate_matches_expression_assignment(self, stmt, indent, loop_contexts=None):
@@ -514,6 +453,10 @@ class RustExpressionResultMixin:
             )
         return ""
 
+    def returns_value(self):
+        """Whether the current function has a result."""
+        return self.map_type(self.current_function_return_type) != "void"
+
     def generate_match_expression_result(
         self, match_node, indent, result_target, loop_contexts=None
     ):
@@ -528,6 +471,8 @@ class RustExpressionResultMixin:
                     contexts,
                 ),
                 loop_contexts,
+                returns=result_target is self.return_result_target
+                and self.returns_value(),
             )
 
         indent_str = "    " * indent
@@ -570,10 +515,9 @@ class RustExpressionResultMixin:
     ):
         block_node = self.get_block_expression_node(block_node)
         indent_str = "    " * indent
-        self.push_local_callable_scope()
-        try:
+        with self.block_scope():
             code = self.generate_function_body(
-                block_node.statements, indent, loop_contexts
+                block_node.statements, indent, loop_contexts, shares_block_scope=True
             )
             expression = self.get_block_expression(block_node)
 
@@ -612,8 +556,6 @@ class RustExpressionResultMixin:
                 code += f"{indent_str}return;\n"
 
             return code
-        finally:
-            self.pop_local_callable_scope()
 
     def generate_labeled_block_expression_result(
         self, node, indent, result_target, loop_contexts=None
@@ -627,14 +569,14 @@ class RustExpressionResultMixin:
         )
         loop_context = nested_contexts[-1]
 
-        self.push_local_callable_scope()
-        try:
+        with self.block_scope():
             code = self.generate_labeled_control_declarations(loop_context, indent)
             code += f"{indent_str}while (true) {{\n"
             code += self.generate_function_body(
                 block_node.statements,
                 indent + 1,
                 nested_contexts,
+                shares_block_scope=True,
             )
 
             expression = self.get_block_expression(block_node)
@@ -652,13 +594,12 @@ class RustExpressionResultMixin:
 
             code += f"{indent_str}}}\n"
             return code
-        finally:
-            self.pop_local_callable_scope()
 
     def generate_expression_result(
         self, expression, indent, result_target, loop_contexts=None
     ):
         indent_str = "    " * indent
+        expression = self.variant_match(expression) or expression
 
         if isinstance(expression, ReturnNode):
             if expression.value is None:
@@ -671,6 +612,12 @@ class RustExpressionResultMixin:
             )
         if isinstance(expression, BreakNode):
             return self.generate_break_statement(expression, indent, loop_contexts)
+        if isinstance(expression, FunctionCallNode):
+            trace = self.ray_trace_statement(expression, indent_str)
+            if trace is None:
+                trace = self.ray_query_initialize_statement(expression, indent_str)
+            if trace is not None:
+                return trace
         if isinstance(expression, ContinueNode):
             return self.generate_continue_statement(expression, indent, loop_contexts)
         if isinstance(expression, LabeledBlockNode):
@@ -723,11 +670,6 @@ class RustExpressionResultMixin:
                 loop_contexts,
             )
 
-        if result_target is self.return_result_target:
-            option_value = self.generate_option_unwrap_return_expression(expression)
-            if option_value is not None:
-                return f"{indent_str}return {option_value};\n"
-
         if self.expression_contains_try(expression):
             prelude, value = self.generate_try_expression(
                 expression,
@@ -773,6 +715,10 @@ class RustExpressionResultMixin:
             expression,
             (LoopNode, LabeledBlockNode, IfNode, MatchNode, AssignmentNode),
         ):
+            return True
+        if self.is_ray_query_array_call(expression):
+            return True
+        if self.variant_match(expression) is not None:
             return True
 
         if self.is_block_expression_node(expression):
@@ -824,7 +770,10 @@ class RustExpressionResultMixin:
             )
         if isinstance(expression, TernaryOpNode):
             return (
-                self.expression_contains_inline_result_expression(expression.condition)
+                self.resolve_struct_type(self.infer_value_type(expression)) is not None
+                or self.expression_contains_inline_result_expression(
+                    expression.condition
+                )
                 or self.expression_contains_inline_result_expression(
                     expression.true_expr
                 )
@@ -934,7 +883,9 @@ class RustExpressionResultMixin:
                 indent,
                 loop_contexts,
             )
-            member_name = self.resolve_member_access_name(obj, expression.member)
+            member_name = self.resolve_member_access_name(
+                obj, expression.member, expression.object
+            )
             return code, f"{obj}.{member_name}"
 
         if isinstance(expression, ArrayAccessNode):
@@ -1044,6 +995,11 @@ class RustExpressionResultMixin:
                 )
                 code += field_code
                 fields.append(f"{field_name}: {value}")
+            variant = self.format_variant_constructor(
+                expression, [field.split(": ", 1)[1] for field in fields]
+            )
+            if variant is not None:
+                return code, variant
             struct_name = self.format_struct_initialization_name(expression.struct_name)
             return code, f"{struct_name} {{ {', '.join(fields)} }}"
 
@@ -1085,6 +1041,8 @@ class RustExpressionResultMixin:
     ):
         indent_str = "    " * indent
 
+        if self.is_ray_query_array_call(expression):
+            return self.materialize_ray_query_array(expression, indent)
         if self.is_block_expression_node(expression):
             block_node = self.get_block_expression_node(expression)
             if not block_node.statements:
@@ -1098,7 +1056,11 @@ class RustExpressionResultMixin:
                 )
 
         value_name = self.next_inline_expression_value_name()
-        code = f"{indent_str}auto {value_name};\n"
+        value_type = self.settle_variant_type(expression)
+        if self.variant_type(value_type) is not None:
+            self.add_value_type(value_name, value_type)
+        declarator = self.result_declarator(value_type, value_name)
+        code = f"{indent_str}{declarator};\n"
         code += self.generate_expression_result(
             expression,
             indent,
@@ -1121,7 +1083,7 @@ class RustExpressionResultMixin:
         )
         result_name = self.next_inline_expression_value_name()
         code = left_code
-        code += f"{indent_str}auto {result_name};\n"
+        code += f"{indent_str}bool {result_name};\n"
 
         if expression.op == "||":
             code += f"{indent_str}if ({left}) {{\n"
@@ -1155,8 +1117,11 @@ class RustExpressionResultMixin:
             loop_contexts,
         )
         result_name = self.next_inline_expression_value_name()
+        declarator = self.result_declarator(
+            self.infer_value_type(expression), result_name
+        )
         code = condition_code
-        code += f"{indent_str}auto {result_name};\n"
+        code += f"{indent_str}{declarator};\n"
         code += f"{indent_str}if ({condition}) {{\n"
         true_code, true_expr = self.generate_materialized_expression(
             expression.true_expr,
@@ -1183,15 +1148,7 @@ class RustExpressionResultMixin:
         loop_contexts=None,
     ):
         if isinstance(expression.name, MemberAccessNode):
-            method_name = expression.name.member
-            if method_name == "unwrap_or" and len(expression.args) == 1:
-                option_unwrap = self.generate_materialized_option_unwrap_or_call(
-                    expression,
-                    indent,
-                    loop_contexts,
-                )
-                if option_unwrap is not None:
-                    return option_unwrap
+            self.expect_variant_method_types(expression)
 
         args_code, args = self.generate_materialized_expression_list(
             expression.args,
@@ -1220,6 +1177,9 @@ class RustExpressionResultMixin:
                 f"{obj}.{expression.name.member}({', '.join(args)})",
             )
 
+        variant = self.format_variant_constructor(expression, args)
+        if variant is not None:
+            return args_code, variant
         if isinstance(expression.name, str):
             constructor = self.format_path_constructor_call_parts(
                 expression.name,
@@ -1251,7 +1211,7 @@ class RustExpressionResultMixin:
             )
             if expression_call is not None:
                 return args_code, expression_call
-            func_name = self.map_function(expression.name)
+            func_name = self.call_function_name(expression)
             return args_code, f"{func_name}({', '.join(args)})"
 
         name_code, func_name = self.generate_materialized_expression(
@@ -1260,32 +1220,3 @@ class RustExpressionResultMixin:
             loop_contexts,
         )
         return name_code + args_code, f"{func_name}({', '.join(args)})"
-
-    def generate_materialized_option_unwrap_or_call(
-        self,
-        expression,
-        indent,
-        loop_contexts=None,
-    ):
-        receiver = expression.name.object
-        if not isinstance(receiver, FunctionCallNode):
-            return None
-        if not isinstance(receiver.name, str):
-            return None
-
-        helper_name = self.ensure_option_unwrap_or_helper(receiver.name)
-        if helper_name is None:
-            return None
-
-        receiver_code, receiver_args = self.generate_materialized_expression_list(
-            receiver.args,
-            indent,
-            loop_contexts,
-        )
-        fallback_code, fallback = self.generate_materialized_expression(
-            expression.args[0],
-            indent,
-            loop_contexts,
-        )
-        args = receiver_args + [fallback]
-        return receiver_code + fallback_code, f"{helper_name}({', '.join(args)})"

@@ -9,11 +9,12 @@ that only ever points into one root along one path shape is the integers in the 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.generic_pointer_deduction import STRUCTURED_BUFFER_TYPE_NAMES
-from ..codegen.generic_pointer_spaces import function_body_nodes
+from ..codegen.generic_pointer_spaces import function_body_nodes, is_null_pointer
 from .hub_types import iter_structs, type_from_node
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "VIEW",
     "Buffer",
     "Choice",
+    "Element",
     "FunctionMemory",
     "_NeedsGlobal",
     "Place",
@@ -31,14 +33,20 @@ __all__ = [
     "Step",
     "TypeTable",
     "View",
+    "array_elements",
+    "is_null_pointer",
     "is_zero_literal",
     "literal_int",
     "memory_parameter_kind",
     "pointee_type",
+    "pointer_array",
+    "root_name",
     "storage_buffer",
+    "writes_to",
 ]
 
 INDEX, MEMBER, SWIZZLE, VIEW = "[", ".", "~", "@"
+NULL = "null"  # The space of a pointer that is always null.
 _WORKGROUP = frozenset({"workgroup", "threadgroup", "shared", "groupshared"})
 _REFERENCE_SPACES = frozenset({"device", "threadgroup", "constant"})
 _INCREMENTS = frozenset({"++", "--"})
@@ -50,6 +58,13 @@ class Slot(NamedTuple):
     owner: int
     variable: str
     position: int
+
+
+class Element(NamedTuple):
+    """The bracket ``slot`` of the element ``index`` of an array of pointers."""
+
+    slot: Slot
+    index: A.ASTNode
 
 
 class Step(NamedTuple):
@@ -73,6 +88,14 @@ class _NeedsGlobal(Exception):
     def __init__(self, info, name):
         super().__init__(name)
         self.info, self.name = info, name
+
+
+class _OneOfSeveral(Exception):
+    """The pointer variable ``name`` of ``function`` points into any of the memories ``members``."""
+
+    def __init__(self, function, name, members):
+        super().__init__(name)
+        self.key, self.members = (id(function), name), members
 
 
 class Scaled(NamedTuple):
@@ -115,12 +138,17 @@ class Place:
     """The part of the variable ``root`` that ``path`` designates.
 
     ``space`` is ``global`` for a variable every function can name, ``entry`` for a buffer parameter or a workgroup
-    variable of an entry point, and ``local`` for a function's own storage. ``path`` holds ``(INDEX, terms)``,
+    variable of an entry point, ``constant`` for the object of a ``constant T&`` parameter, and ``local`` for a
+    function's own storage. ``path`` holds ``(INDEX, terms)``,
     ``(MEMBER, name)`` and ``(SWIZZLE, components)`` steps; ``terms`` are ``(sign, term)`` pairs whose sum is the
-    index, each term an expression, a :class:`Slot`, a :class:`Step`, a :class:`Choice` or a :class:`Scaled` sum.
+    index, each term an expression, a :class:`Slot`, an :class:`Element`, a :class:`Step`, a :class:`Choice` or a :class:`Scaled` sum.
     Memory that a pointer to another type reaches (:mod:`.memory_views`) has the path ``(VIEW, view)``, the index of
     the byte the view starts at, the index of its element, and the path inside the element. ``derived`` says that a
     pointer variable or a lowered parameter led there.
+
+    A pointer that may point into several memories has the names of them as ``members`` (``None`` stands for a null
+    pointer), ``root`` names them together, and ``which`` is the index that tells the memory, 0 for none. The space
+    ``null`` is what a pointer that is always null points at.
     """
 
     root: str
@@ -128,6 +156,8 @@ class Place:
     path: tuple = ()
     type: object = None
     derived: bool = False
+    members: tuple = ()
+    which: tuple = ()
 
     @property
     def shape(self):
@@ -135,7 +165,8 @@ class Place:
 
     @property
     def indices(self):
-        return [value for kind, value in self.path if kind == INDEX]
+        inner = [value for kind, value in self.path if kind == INDEX]
+        return [self.which, *inner] if self.members else inner
 
     @property
     def viewed(self):
@@ -143,14 +174,17 @@ class Place:
 
     def with_indices(self, indices):
         remaining = iter(indices)
+        which = next(remaining) if self.members else ()
         path = tuple((k, next(remaining) if k == INDEX else v) for k, v in self.path)
-        return replace(self, path=path, derived=True)
+        return replace(self, path=path, derived=True, which=which)
 
     def extended(self, kind, value, value_type):
         return replace(self, path=(*self.path, (kind, value)), type=value_type)
 
     def advanced(self, terms):
         """This place moved by ``terms`` elements, or ``None`` where no array holds the neighbours."""
+        if self.space == NULL:
+            return self
         if self.path and self.path[-1][0] == INDEX:
             moved = (INDEX, (*self.path[-1][1], *terms))
             return replace(self, path=(*self.path[:-1], moved))
@@ -162,6 +196,11 @@ class Place:
             other.space,
             other.shape,
         )
+
+
+def null_place(pointee):
+    """What a pointer to ``pointee`` that is always null points at."""
+    return Place("", NULL, (), pointee, True)
 
 
 def literal_int(node):
@@ -198,6 +237,19 @@ def pointee_type(declaration, type_field):
         if len(arguments) == 1 and isinstance(arguments[0], A.TypeNode):
             return arguments[0]
     return None
+
+
+def pointer_array(declaration):
+    """The type the elements of a local array of pointers (``T* p[8]``) point at, or ``None``."""
+    declared = getattr(declaration, "var_type", None)
+    if not isinstance(declared, A.ArrayType):
+        return None
+    return pointee_type(SimpleNamespace(element=declared.element_type), "element")
+
+
+def array_elements(node):
+    """The expressions that the initializer ``node`` of a pointer array gives its elements."""
+    return list(node.elements) if isinstance(node, A.ArrayLiteralNode) else []
 
 
 def storage_buffer(declaration, type_field, entry_parameter=False):
@@ -245,6 +297,17 @@ def storage_buffer(declaration, type_field, entry_parameter=False):
     return None
 
 
+_SCALAR_NAMES = {
+    ("f", 16): "float16",
+    ("f", 32): "float",
+    ("f", 64): "double",
+    **{("i", bits): f"int{bits}" for bits in (8, 16, 64)},
+    **{("u", bits): f"uint{bits}" for bits in (8, 16, 64)},
+    ("i", 32): "int",
+    ("u", 32): "uint",
+}
+
+
 class TypeTable:
     """Types of members and elements of ``program``'s values."""
 
@@ -263,7 +326,14 @@ class TypeTable:
             )
 
     def member(self, value_type, name):
-        return self.structs.get(getattr(value_type, "name", None), {}).get(name)
+        members = self.structs.get(getattr(value_type, "name", None))
+        if members is not None:
+            return members.get(name)
+        vector = type_from_node(value_type)
+        if vector is None or vector.lanes == 1 or len(str(name)) != 1:
+            return None
+        scalar = _SCALAR_NAMES.get((vector.kind, vector.bits))
+        return A.PrimitiveType(scalar) if scalar else None
 
     @staticmethod
     def element(value_type):
@@ -318,7 +388,15 @@ def memory_parameter_kind(parameter, structured_parameters):
     return None
 
 
-def _root_name(node):
+def _is_constant_reference(declared):
+    """Whether ``declared`` is ``constant T&``, a uniform object or an element of a buffer."""
+    return (
+        isinstance(declared, A.ReferenceType)
+        and str(declared.address_space or "").lower() == "constant"
+    )
+
+
+def root_name(node):
     """The variable the l-value ``node`` designates part of, or ``None``."""
     while not isinstance(node, A.IdentifierNode):
         if isinstance(node, A.ArrayAccessNode):
@@ -330,6 +408,17 @@ def _root_name(node):
         else:
             return None
     return node.name
+
+
+def writes_to(function, names):
+    """Whether ``function`` assigns to the variables ``names`` or parts of them, or steps one."""
+    return any(
+        root_name(node.target if isinstance(node, A.AssignmentNode) else node.operand)
+        in names
+        for node in function_body_nodes(function)
+        if isinstance(node, A.AssignmentNode)
+        or (isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS)
+    )
 
 
 class FunctionMemory:
@@ -350,8 +439,10 @@ class FunctionMemory:
             {}
         )  # Other variable -> (space, type); a type of None is not known.
         self.workgroup_locals = {}
+        self.arrays = {}  # The pointer variables that are arrays -> the array types.
         self.definitions = {}  # Pointer variable -> the expressions assigned to it.
         self.stepped = set()
+        self.references = set()  # The pointer parameters passed by reference.
         self._mixed = set()
         for index, parameter in enumerate(self.parameters):
             self._declare_parameter(index, parameter, structured_parameters)
@@ -395,7 +486,8 @@ class FunctionMemory:
         address = declarations[0].initial_value
         if not (isinstance(address, A.UnaryOpNode) and address.operator == "&"):
             return False
-        if self.storage.get(_root_name(address.operand), ("",))[0] == "entry":
+        space, _type = self.storage.get(root_name(address.operand), ("", None))
+        if space in ("entry", "constant"):
             return False
         return all(
             isinstance(parent, A.UnaryOpNode) and parent.operator == "*"
@@ -409,6 +501,9 @@ class FunctionMemory:
     def _declare_parameter(self, index, parameter, structured_parameters):
         name, declared = parameter.name, parameter.param_type
         buffer = storage_buffer(parameter, "param_type", self.entry)
+        if _is_constant_reference(declared):
+            self.storage[name] = ("constant", declared.referenced_type)
+            return
         if self.entry:
             self.storage[name] = (
                 ("value", None) if buffer is None else ("entry", buffer)
@@ -419,6 +514,8 @@ class FunctionMemory:
             self.kinds[index] = kind
         if kind == "pointer":
             self.pointers[name] = pointee_type(parameter, "param_type")
+            if _names(parameter.qualifiers) & {"inout", "out"}:
+                self.references.add(name)
         elif buffer is not None:
             self.storage[name] = ("entry", buffer)
         else:
@@ -432,11 +529,18 @@ class FunctionMemory:
         qualifiers = _names(node.qualifiers) | _names(
             getattr(node, "address_space_qualifiers", None)
         )
+        if pointee is None and pointer_array(node) is not None:
+            pointee = pointer_array(node)
+            self.arrays[name] = node.var_type
         if pointee is not None:
             known = self.pointers.setdefault(name, pointee)
             if name in self.storage or repr(known) != repr(pointee):
                 self._mixed.add(name)
-            if node.initial_value is not None:
+            if name in self.arrays:
+                self.definitions.setdefault(name, []).extend(
+                    array_elements(node.initial_value)
+                )
+            elif node.initial_value is not None:
                 self.definitions.setdefault(name, []).append(node.initial_value)
             return
         workgroup = bool(qualifiers & _WORKGROUP)
@@ -451,12 +555,22 @@ class FunctionMemory:
 
     def _note_writes(self, node):
         if isinstance(node, A.AssignmentNode):
-            name = getattr(node.target, "name", None)
-            if isinstance(node.target, A.IdentifierNode) and name in self.pointers:
+            target = node.target
+            if isinstance(target, A.ArrayAccessNode):
+                element = target.array_expr
+                if getattr(element, "name", None) in self.arrays:
+                    target = element
+            name = getattr(target, "name", None)
+            if isinstance(target, A.IdentifierNode) and name in self.pointers:
                 if node.operator == "=":
                     self.definitions.setdefault(name, []).append(node.value)
                 else:
                     self.stepped.add(name)
         elif isinstance(node, A.UnaryOpNode) and node.operator in _INCREMENTS:
-            if isinstance(node.operand, A.IdentifierNode):
-                self.stepped.add(node.operand.name)
+            operand = node.operand
+            if isinstance(operand, A.ArrayAccessNode):
+                operand = operand.array_expr
+                if getattr(operand, "name", None) not in self.arrays:
+                    return
+            if isinstance(operand, A.IdentifierNode):
+                self.stepped.add(operand.name)

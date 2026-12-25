@@ -1,1 +1,0 @@
-Rust output writes `workgroupExecutionBarrier`, `subgroupExecutionBarrier` and `memoryBarrierImage` as spirv-std `control_barrier` and `memory_barrier` calls, and an atomic whose operand reads the buffer it updates, `atomicAdd(data[0], data[1])`, binds the operand before borrowing the location, so rustc no longer rejects it (E0503).

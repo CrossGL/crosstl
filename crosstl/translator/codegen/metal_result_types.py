@@ -9,24 +9,18 @@ from ..ast import (
     MemberAccessNode,
     PointerAccessNode,
 )
-from ..unhandled import (
-    UNHANDLED,
-)
-from .builtin_result_types import (
-    C_FAMILY,
-    component_access_type,
-)
-from .glsl_buffer_array_values import (
-    glsl_buffer_array_value_type,
-)
+from ..semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
+from ..unhandled import UNHANDLED
+from .builtin_result_types import C_FAMILY, component_access_type
+from .glsl_buffer_array_values import glsl_buffer_array_value_type
 from .glsl_buffer_block_arrays import (
     glsl_buffer_indexed_value_type,
     glsl_buffer_whole_array_reason,
 )
 from .metal_call_result_types import MetalCallResultTypeMixin
-from .metal_hlsl_matrix import (
-    hlsl_emulated_matrix_shape,
-)
+from .metal_hlsl_matrix import hlsl_emulated_matrix_shape
+from .metal_imageblocks import metal_imageblock_method_result_type
+from .pointer_device_memory import pointer_device_memory_type
 
 
 class MetalResultTypeMixin(MetalCallResultTypeMixin):
@@ -245,7 +239,13 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
         if ray_query_operation is not None:
             return self.metal_ray_query_method_return_type(ray_query_operation)
         func_expr = getattr(expr, "function", None) or getattr(expr, "name", None)
+        imageblock_type = metal_imageblock_method_result_type(self, func_expr)
+        if imageblock_type is not None:
+            return imageblock_type
         func_name = getattr(func_expr, "name", func_expr)
+        device_type = pointer_device_memory_type(func_name)
+        if device_type is not None:
+            return device_type
         args = getattr(expr, "arguments", getattr(expr, "args", []))
         handled = self.metal_math_call_result_type(expr, args, func_name)
         if handled is not UNHANDLED:
@@ -256,4 +256,6 @@ class MetalResultTypeMixin(MetalCallResultTypeMixin):
         handled = self.metal_function_and_constructor_call_result_type(args, func_name)
         if handled is not UNHANDLED:
             return handled
+        if func_name in RETURNS_FIRST_ARGUMENT_TYPE and args:
+            return self.expression_result_type(args[0])
         return UNHANDLED

@@ -27,8 +27,12 @@ import numpy as np
 from crosstl.translator import ast as A
 from crosstl.translator.semantics.libm_binary64 import (
     FUNCTIONS,
+    TARGET_FUNCTIONS,
     helper_program_source,
 )
+
+# Every function with a helper, with those that only HLSL output calls.
+HELPERS = {**FUNCTIONS, **TARGET_FUNCTIONS["directx"]}
 
 F64 = np.float64
 U32 = np.uint32
@@ -50,6 +54,7 @@ _UNSIGNED = {
     "+": np.add,
     "-": np.subtract,
     "*": np.multiply,
+    "/": np.floor_divide,
     "&": np.bitwise_and,
     "|": np.bitwise_or,
     "^": np.bitwise_xor,
@@ -384,14 +389,14 @@ def evaluator():
     )
 
     register_default_sources()
-    names = [helper for helper, _ in FUNCTIONS.values()]
+    names = [helper for helper, _ in HELPERS.values()]
     program = SOURCE_REGISTRY.get("cgl").parse(helper_program_source(names))
     return Evaluator(program.functions)
 
 
 def evaluate(function, *operands):
     """The helper of the CrossGL built-in ``function`` on the binary64 ``operands`` (equal-length sequences)."""
-    helper, arity = FUNCTIONS[function]
+    helper, arity = HELPERS[function]
     arrays = [np.ascontiguousarray(np.asarray(operand, F64)) for operand in operands]
     if len(arrays) != arity:
         raise ValueError(f"{function} takes {arity} operands")
@@ -526,6 +531,13 @@ def _sinh(x):
     return c.divide(c.subtract(x.exp(c), x.copy_negate().exp(c)), 2)
 
 
+def _expm1(x):
+    # e^x - 1 = 2 e^(x/2) sinh(x/2)
+    c = _WIDE
+    half = c.divide(x, 2)
+    return c.multiply(c.multiply(2, half.exp(c)), _sinh(half))
+
+
 def _cosh(x):
     c = _WIDE
     return c.divide(c.add(x.exp(c), x.copy_negate().exp(c)), 2)
@@ -562,6 +574,44 @@ def _atanh(x):
 def _round_away(x):
     # C11 7.12.9.6: halfway cases away from zero, which is decimal's ROUND_HALF_UP.
     return x.to_integral_value(rounding=decimal.ROUND_HALF_UP)
+
+
+def _root(x):
+    return x.sqrt(_WIDE)
+
+
+def _cube_root(x):
+    root = _WIDE.power(x.copy_abs(), _WIDE.divide(_ONE, 3))
+    return root.copy_sign(x)
+
+
+def _hypot(x, y):
+    # The squares of two binary64 values together have at most 4,200 significant digits.
+    exact = decimal.Context(prec=4300, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN)
+    return exact.add(exact.multiply(x, x), exact.multiply(y, y)).sqrt(_WIDE)
+
+
+def _erf(x):
+    """``2 / sqrt(pi) sum((-1)^n x^(2n+1) / (n! (2n+1)))``, with digits for the terms that cancel."""
+    size = float(x.copy_abs())
+    c = decimal.Context(
+        prec=80 + int(2 * size * size / math.log(10)),
+        Emax=decimal.MAX_EMAX,
+        Emin=decimal.MIN_EMIN,
+    )
+    square, power, total, n = c.multiply(x, x), x, x, 0
+    limit = x.copy_abs().scaleb(-c.prec, c) if x else x
+    while power.copy_abs() > limit:
+        n += 1
+        power = c.divide(c.multiply(power, square), n).copy_negate()
+        total = c.add(total, c.divide(power, 2 * n + 1))
+    pi = c.divide(decimal.Decimal(pi_scaled()), c.power(2, _PI_BITS))
+    return c.divide(c.multiply(2, total), pi.sqrt(c)), c
+
+
+def _erfc(x):
+    value, context = _erf(x)
+    return context.subtract(1, value)
 
 
 # Trigonometric references. The operand is reduced by pi/2 at 560 digits, with pi to 1700 bits (Machin's formula
@@ -645,6 +695,18 @@ def _tan(x):
 
 
 _REFERENCES = {
+    "floor": lambda x: x.to_integral_value(rounding=decimal.ROUND_FLOOR),
+    "ceil": lambda x: x.to_integral_value(rounding=decimal.ROUND_CEILING),
+    "trunc": lambda x: x.to_integral_value(rounding=decimal.ROUND_DOWN),
+    "round": lambda x: x.to_integral_value(rounding=decimal.ROUND_HALF_EVEN),
+    "roundEven": lambda x: x.to_integral_value(rounding=decimal.ROUND_HALF_EVEN),
+    "rint": lambda x: x.to_integral_value(rounding=decimal.ROUND_HALF_EVEN),
+    "sqrt": _root,
+    "cbrt": _cube_root,
+    "hypot": _hypot,
+    "erf": lambda x: _erf(x)[0],
+    "erfc": _erfc,
+    "log10": lambda x: x.log10(_WIDE),
     "__cgl_round_away": _round_away,
     "asin": _asin,
     "acos": _acos,
@@ -656,6 +718,8 @@ _REFERENCES = {
     "asinh": _asinh,
     "acosh": _acosh,
     "atanh": _atanh,
+    "expm1": _expm1,
+    "log1p": _log1p,
     "sin": _sin,
     "cos": _cos,
     "tan": _tan,
@@ -969,6 +1033,36 @@ def _atanh_samples(rng, count):
     return (_unit_interval(rng, count, [0.5, 2.0**-28, 0.25]),)
 
 
+def _expm1_samples(rng, count):
+    ln2 = math.log(2)
+    boundaries = [0.5 * ln2, 1.5 * ln2, 56 * ln2, 2.0**-54, 0.25, 1.0]
+    values = np.concatenate(
+        [
+            rng.uniform(-60.0, 709.78, count),
+            rng.uniform(-2.0, 2.0, count // 2),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, 9)),
+            _signed(rng, _neighbours(boundaries)),
+            _neighbours(np.arange(-80, 1024, 7) * ln2, 1),
+        ]
+    )
+    return (values[(values < 709.782712893384) & (values != 0.0)],)
+
+
+def _log1p_samples(rng, count):
+    boundaries = [math.sqrt(2) - 1, 2.0**-29, 2.0**-54, 1.0, 2.0**53]
+    values = np.concatenate(
+        [
+            _positive_patterns(rng, count),
+            rng.uniform(-1.0, 1.0, count // 2),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, 0)),
+            _neighbours(boundaries),
+            _neighbours([math.sqrt(0.5) - 1, -(2.0**-29), -0.5]),
+            np.ldexp(rng.uniform(1.0, 2.0, 50), -rng.integers(1, 54, 50)) - 1.0,
+        ]
+    )
+    return (values[(values > -1.0) & np.isfinite(values) & (values != 0.0)],)
+
+
 def _round_away_samples(rng, count):
     # Every binade from the subnormals to 2^60, the halfway points of each integer magnitude below 2^53 that the
     # word arithmetic treats differently (the high and the low word, the carry into the exponent) and their
@@ -1053,7 +1147,73 @@ def _trig_samples(rng, count):
     return (values[np.isfinite(values) & (values != 0.0)],)
 
 
+def _root_samples(rng, count):
+    positive = np.concatenate(
+        [
+            _positive_patterns(rng, count),
+            np.ldexp(1.0, np.arange(-1074, 1024, 7)),
+            _neighbours(np.arange(1.0, 30.0) ** 2, 1),
+            np.ldexp(rng.uniform(0, 1, 100), -1022),
+        ]
+    )
+    return (positive[(positive > 0) & np.isfinite(positive)],)
+
+
+def _cube_root_samples(rng, count):
+    (positive,) = _root_samples(rng, count)
+    return (np.concatenate([positive, -positive[: count // 4]]),)
+
+
+def _hypot_samples(rng, count):
+    x = _positive_patterns(rng, count)
+    y = x * np.ldexp(rng.uniform(1, 2, x.size), rng.integers(-60, 3, x.size))
+    small = np.ldexp(rng.uniform(1, 2, (2, 60)), rng.integers(-1074, -1010, (2, 60)))
+    x = np.concatenate([x, rng.uniform(0, 9, count // 2), small[0], [3.0, 5.0, 8.0]])
+    y = np.concatenate([y, rng.uniform(0, 9, count // 2), small[1], [4.0, 12.0, 15.0]])
+    keep = np.isfinite(x) & np.isfinite(y) & (np.abs(x) < 1e308) & (np.abs(y) < 1e308)
+    return x[keep & (x != 0)], y[keep & (x != 0)]
+
+
+def _error_function_samples(rng, count):
+    values = np.concatenate(
+        [
+            rng.uniform(-6.3, 6.3, count),
+            _neighbours([0.84375, 1.25, 1 / 0.35, 6.0, 0.25, 2.0**-28, 2.0**-56]),
+            np.ldexp(
+                rng.uniform(-2, 2, count // 4), rng.integers(-1070, 0, count // 4)
+            ),
+        ]
+    )
+    return (values[values != 0.0],)
+
+
+def _erfc_samples(rng, count):
+    (values,) = _error_function_samples(rng, count)
+    return (np.concatenate([values, rng.uniform(6.0, 27.2, count // 8)]),)
+
+
+def _log10_samples(rng, count):
+    (values,) = samples("log", count)
+    return (np.concatenate([values, 10.0 ** np.arange(-300, 300, 7)]),)
+
+
+def _integral_samples(rng, count):
+    """The operands of rounding, whose results are not zero."""
+    (values,) = _round_away_samples(rng, count)
+    return (values[np.abs(values) >= 1.0],)
+
+
 _SAMPLES = {
+    **{
+        name: _integral_samples
+        for name in ("floor", "ceil", "trunc", "round", "roundEven", "rint")
+    },
+    "sqrt": _root_samples,
+    "cbrt": _cube_root_samples,
+    "hypot": _hypot_samples,
+    "erf": _error_function_samples,
+    "erfc": _erfc_samples,
+    "log10": _log10_samples,
     "__cgl_round_away": _round_away_samples,
     "asin": _inverse_sine_samples,
     "acos": _inverse_sine_samples,
@@ -1065,6 +1225,8 @@ _SAMPLES = {
     "asinh": _asinh_samples,
     "acosh": _acosh_samples,
     "atanh": _atanh_samples,
+    "expm1": _expm1_samples,
+    "log1p": _log1p_samples,
     "sin": _trig_samples,
     "cos": _trig_samples,
     "tan": _trig_samples,
@@ -1078,7 +1240,7 @@ def main(argv=None):
     parser.add_argument("--count", type=int, default=1500)
     parser.add_argument("--seed", type=int, default=0)
     arguments = parser.parse_args(argv)
-    for function in FUNCTIONS:
+    for function in HELPERS:
         operands = samples(function, arguments.count, arguments.seed)
         worst, where = max_error(function, *operands)
         print(

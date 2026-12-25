@@ -18,6 +18,7 @@ from ...common_ast import (
 from ..DirectxAst import (
     AssignmentNode,
     BinaryOpNode,
+    FloatLiteral,
     FunctionCallNode,
     IntegerLiteral,
     MemberAccessNode,
@@ -135,7 +136,7 @@ class ValueTypeMixin:
         return f"{vector_prefix}{component_count}"
 
     def literal_raw_type(self, expr):
-        if isinstance(expr, IntegerLiteral):
+        if isinstance(expr, (FloatLiteral, IntegerLiteral)):
             return expr.source_type
         if isinstance(expr, bool):
             return "bool"
@@ -185,7 +186,7 @@ class ValueTypeMixin:
         ):
             # ConstantBuffer<T> and TextureBuffer<T> name T's members directly.
             object_base = element[:-1].strip()
-        return object_base
+        return self.unaliased_struct_type(object_base)
 
     def member_access_raw_type(self, object_type, member):
         if not object_type:
@@ -199,6 +200,24 @@ class ValueTypeMixin:
 
         return self.vector_swizzle_raw_type(object_base, member)
 
+    def returned_resource_raw_type(self, expr):
+        """The type of the resource that a cast or a function of the program gives, or ``None``."""
+        if isinstance(expr, CastNode):
+            returned = expr.target_type
+        elif isinstance(expr, FunctionCallNode) and isinstance(expr.name, str):
+            types = {
+                function.return_type
+                for function in self.source_functions.get(expr.name, ())
+            }
+            returned = types.pop() if len(types) == 1 else None
+        else:
+            return None
+        if self.is_buffer_resource_type(returned) or self.is_texture_resource_type(
+            returned
+        ):
+            return returned
+        return None
+
     def expression_raw_type(self, expr):
         if isinstance(expr, MemberAccessNode):
             object_type = self.expression_raw_type(expr.object)
@@ -206,6 +225,9 @@ class ValueTypeMixin:
             return member_type if member_type is not None else object_type
         if isinstance(expr, ArrayAccessNode):
             return self.expression_raw_type(expr.array)
+        returned = self.returned_resource_raw_type(expr)
+        if returned is not None:
+            return returned
 
         name = self.expression_base_name(expr)
         if not name:
@@ -233,7 +255,7 @@ class ValueTypeMixin:
         while isinstance(expr, ArrayAccessNode):
             expr = expr.array
         if not isinstance(expr, MemberAccessNode):
-            return None
+            return self.struct_method_context_array_dims(expr)
         owner_base = self.raw_type_base(
             self.member_owner_type(self.expression_raw_type(expr.object))
         )
@@ -335,6 +357,12 @@ class ValueTypeMixin:
                 current = current.left
             result = self.expression_value_raw_type(current)
             for node in reversed(nodes):
+                overloaded = self.struct_operator_method(
+                    self.binary_operator_text(node.op), node.left, [node.right]
+                )
+                if overloaded is not None:
+                    result = overloaded.definition.return_type
+                    continue
                 result = self.integer_expression_raw_type(
                     result,
                     self.expression_value_raw_type(node.right),
@@ -360,6 +388,9 @@ class ValueTypeMixin:
             member_type = self.member_access_raw_type(object_type, expr.member)
             return member_type if member_type is not None else object_type
         if isinstance(expr, ArrayAccessNode):
+            overloaded = self.struct_operator_method("[]", expr.array, [expr.index])
+            if overloaded is not None:
+                return overloaded.definition.return_type
             array_type = self.expression_value_raw_type(expr.array)
             depth = 1
             base = expr.array
@@ -522,6 +553,12 @@ class ValueTypeMixin:
         source_family = self.numeric_type_family(
             self.expression_value_raw_type(original_args[0])
         )
+        if (
+            source_family is None
+            and self.hlsl_scalar_family(original_args[0]) == "float"
+            and self.matrix_expression_shape(original_args[0]) is None
+        ):
+            source_family = "float"
         if func_name == "asfloat":
             if source_family == "uint":
                 return f"uintBitsToFloat({rendered_args[0]})"
@@ -533,4 +570,16 @@ class ValueTypeMixin:
             return f"floatBitsToInt({rendered_args[0]})"
         elif func_name == "asuint" and source_family == "float":
             return f"floatBitsToUint({rendered_args[0]})"
+        elif (
+            source_family in {"int", "uint"}
+            and self.hlsl_scalar_family(original_args[0]) != "literal"
+        ):
+            # The bits of an integer stay; only its type changes.
+            target = func_name.removeprefix("as")
+            if source_family == target:
+                return rendered_args[0]
+            width = self.hlsl_component_width(original_args[0])
+            if width is not None:
+                target = target if width == 1 else f"{target}{width}"
+                return f"{self.map_type(target)}({rendered_args[0]})"
         return None

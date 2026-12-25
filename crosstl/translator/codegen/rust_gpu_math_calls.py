@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import re
 
+from .rust_gpu_common_functions import vector_select
 from .rust_gpu_double_words import DOUBLE_WORDS
 
 __all__ = [
@@ -203,6 +204,11 @@ def generate_rust_gpu_math_call(generator, name, args):
     if not args or any(scalar is None for scalar, _size in shapes):
         return None
     values = [generator.generate_expression(arg) for arg in args]
+    return math_value_call(name, shapes, values)
+
+
+def math_value_call(name, shapes, values):
+    """The math function ``name`` of operands written in Rust, each with its ``(Rust scalar, vector size or 0)``."""
     if name in _PACKING or name in DOUBLE_WORDS:
         return _packing_call(name, shapes, values)
     if name == "select":
@@ -283,7 +289,7 @@ def _select_call(shapes, values):
         return f"{{ {prefix} if __c {{ __t }} else {{ __f }} }}"
     if condition[1] != size or scalar not in _GLAM_PREFIX:
         return None
-    return f"{{ {prefix} {_glam(scalar, size)}::select(__c, __t, __f) }}"
+    return f"{{ {prefix} {vector_select(scalar, size, '__c', '__t', '__f')} }}"
 
 
 def _sincos_call(shapes, values):

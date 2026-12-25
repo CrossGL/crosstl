@@ -30,7 +30,10 @@ from crosstl.project import (
     validate_project_report,
 )
 from crosstl.project.directx_toolchain import dxc_compiler_arguments_for_source
-from demos.integrations.mlx.tests.pins import check_generated_artifact
+from demos.integrations.mlx.tests.pins import (
+    check_generated_artifact,
+    check_template_accounting,
+)
 
 ROOT = Path(__file__).resolve().parents[5]
 MLX_COMMIT = "846d176227a0ac13d2667e58d2bb68b322109ab0"
@@ -708,11 +711,14 @@ def _translate_software_opengl_artifact(
     materialization = artifact["templateMaterialization"]
     assert materialization["status"] == "materialized"
     assert materialization["specializationCount"] == 1
-    assert materialization["accounting"] == {
-        "reachableSpecializationCount": 4,
-        "dependencyDiscoveryWorkCount": 0,
-        "prunedCandidateCount": 76,
-    }
+    check_template_accounting(
+        artifact,
+        {
+            "reachableSpecializationCount": 4,
+            "dependencyDiscoveryWorkCount": 0,
+            "prunedCandidateCount": 76,
+        },
+    )
     assert materialization["specializations"][0]["parameters"] == {
         "AccT": "float",
         "N_READS": "4",

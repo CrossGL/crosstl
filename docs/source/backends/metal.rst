@@ -76,6 +76,27 @@ The backend focuses on Apple GPU shader integration:
   mappings
 * Metal-specific handling for char-like types through ``CharTypeMapper``
 
+Tile functions that take an ``imageblock<T>`` or ``imageblock<T,
+imageblock_layout_explicit>``, fragment functions with ``[[imageblock_data]]``
+inputs and outputs, pixel data types on structure members and
+``[[raster_order_group(N)]]`` on colour inputs translate to CrossGL and back to
+Metal. CrossGL writes ``rgba8unorm<half4> c;`` as ``f16vec4 c
+@pixel_format(rgba8unorm);``. No other target gives a shader tile memory, so the
+other targets refuse such a program with
+``project.translate.imageblock-unsupported``. A pointer to values of a pixel data
+type and ``imageblock::slice`` are refused on input.
+
+Metal sets the spacing and the winding of a tessellated patch on the render
+pipeline (``tessellationPartitionMode`` and ``tessellationOutputWindingOrder``),
+GLSL and SPIR-V in the shader. OpenGL output of a ``[[patch]]`` vertex function
+therefore needs the source options ``domain_partitioning`` (``integer``,
+``pow2``, ``fractional_odd`` or ``fractional_even``) and
+``domain_output_topology`` (``triangle_cw`` or ``triangle_ccw``) and is refused
+without them. The output is a tessellation evaluation shader that reads the
+control points at the locations of their ``[[attribute]]`` numbers; the levels
+that Metal reads from the tessellation factor buffer come from
+``glPatchParameterfv`` or a tessellation control shader.
+
 Primitive ``using`` and ``typedef`` chains retain their declaration context,
 including namespace imports, qualified names, declaration order and local
 shadowing. Scalar ``half`` and ``bfloat`` aliases retain their logical types

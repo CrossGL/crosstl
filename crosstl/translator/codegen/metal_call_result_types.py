@@ -6,6 +6,7 @@ from ..unhandled import (
 from .builtin_result_types import (
     C_FAMILY,
     boolean_builtin_result_type,
+    packing_result_type,
 )
 from .generic_function_utils import (
     generic_function_call_name,
@@ -60,6 +61,8 @@ class MetalCallResultTypeMixin:
             matrix_type = self.metal_matrix_select_result_type(func_name, args)
             if matrix_type is not None:
                 return matrix_type
+            if func_name not in self.user_function_names:
+                return self.expression_result_type(args[0])
         if func_name in self.METAL_WAVE_INTRINSIC_ARITIES:
             return self.metal_wave_result_type(func_name, args)
         numeric_result_type = numeric_trait_method_result_type(self, expr)
@@ -123,6 +126,10 @@ class MetalCallResultTypeMixin:
             and func_name not in self.user_function_names
         ):
             return self.expression_result_type(args[0])
+        if func_name not in self.user_function_names:
+            packing_type = packing_result_type(func_name, C_FAMILY)
+            if packing_type is not None:
+                return packing_type
         return UNHANDLED
 
     def metal_matrix_select_result_type(self, func_name, args):

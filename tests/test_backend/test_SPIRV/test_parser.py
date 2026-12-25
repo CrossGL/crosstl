@@ -2944,14 +2944,14 @@ def test_spirv_spec_undef_parse():
     assert ast.spirv_assembly is True
     assert ast.spirv_constant_types["%undef"] == "%v4float"
     assert isinstance(undef, FunctionCallNode)
-    assert undef.name == "spirvUndef_vec4"
-    assert undef.args == []
+    assert undef.name == "vec4"
+    assert undef.args == ["0.0"]
     assert isinstance(module_assignment, AssignmentNode)
     assert module_assignment.right is undef
     assert isinstance(body_assignment, AssignmentNode)
     assert isinstance(body_assignment.right, FunctionCallNode)
-    assert body_assignment.right.name == "spirvUndef_vec4"
-    assert body_assignment.right.args == []
+    assert body_assignment.right.name == "vec4"
+    assert body_assignment.right.args == ["0.0"]
 
 
 def test_spirv_spec_constant_null_parse():
@@ -2964,14 +2964,14 @@ def test_spirv_spec_constant_null_parse():
     assert ast.spirv_assembly is True
     assert ast.spirv_constant_types["%null_vec"] == "%v4float"
     assert isinstance(null_value, FunctionCallNode)
-    assert null_value.name == "spirvNull_vec4"
-    assert null_value.args == []
+    assert null_value.name == "vec4"
+    assert null_value.args == ["0.0"]
     assert isinstance(module_assignment, AssignmentNode)
     assert module_assignment.right is null_value
     assert isinstance(body_assignment, AssignmentNode)
     assert isinstance(body_assignment.right, FunctionCallNode)
-    assert body_assignment.right.name == "spirvNull_vec4"
-    assert body_assignment.right.args == []
+    assert body_assignment.right.name == "vec4"
+    assert body_assignment.right.args == ["0.0"]
 
 
 def test_spirv_spec_fragment_termination_parse():

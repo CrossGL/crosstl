@@ -1,0 +1,70 @@
+"""Functions no entry point reaches that call a template nothing instantiated.
+
+Only the templates that an entry point reaches become concrete functions, and the others leave the program. A helper of
+a shared header may still call one of those, as PyTorch's ``offset_from_thread_index`` calls ``pos_from_thread_index``
+in kernels that use neither. A call to a function that is gone reads as an undeclared name, so the unused caller leaves
+the program too.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection
+from typing import Any
+
+from crosstl.backend.Metal.name_patterns import any_name
+
+__all__ = ["remove_unused_callers_of_dropped_templates"]
+
+
+def remove_unused_callers_of_dropped_templates(
+    preprocessor: Any, source: str, template_names: Collection[str]
+) -> str:
+    """``source`` without the unreachable functions that call a template of ``template_names`` it no longer has."""
+    if not template_names:
+        return source
+    template_spans = preprocessor._find_template_declaration_spans(source)
+    reachable = preprocessor._reachable_function_spans(source, template_spans)
+    if not reachable:
+        return source
+    remaining = {
+        template.name for template in preprocessor._find_template_functions(source)
+    }
+    kept = set(reachable)
+    functions = preprocessor._find_non_template_function_definitions(
+        source, template_spans
+    )
+    unused = [function for function in functions if function.span not in kept]
+    unused = _never_named(
+        source, unused, [function for function in functions if function.span in kept]
+    )
+    gone = set(template_names) - remaining
+    removed: list[tuple[int, int, str]] = []
+    while unused and gone:
+        called = re.compile(rf"\b(?:{any_name(sorted(gone))})\s*[(<]")
+        callers = [
+            function
+            for function in unused
+            if called.search(source, function.body_span[0], function.body_span[1])
+        ]
+        removed.extend((*function.span, "") for function in callers)
+        unused = [function for function in unused if function not in callers]
+        gone = {function.name for function in callers}
+    if not removed:
+        return source
+    return preprocessor._apply_text_replacements(source, removed)
+
+
+def _never_named(source: str, unused: list[Any], used: list[Any]) -> list[Any]:
+    """The functions of ``unused`` that no function in use names: ``reduce(data, amin_float)`` calls ``amin_float`` too."""
+    while used:
+        named = {
+            name
+            for function in used
+            for name in re.findall(
+                r"[A-Za-z_]\w*", source[function.body_span[0] : function.body_span[1]]
+            )
+        }
+        used = [function for function in unused if function.name in named]
+        unused = [function for function in unused if function.name not in named]
+    return unused

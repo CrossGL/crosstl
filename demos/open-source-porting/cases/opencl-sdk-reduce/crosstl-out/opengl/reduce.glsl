@@ -10,7 +10,7 @@ layout(std140, binding = 2) uniform reduce_Args {
 };
 int op(int lhs, int rhs);
 
-int read_local(int shared_[1024], uint count, int zero, uint i);
+int read_local(int shared_1[1024], uint count, int zero, uint i);
 
 uint zmin(uint a, uint b);
 
@@ -18,8 +18,8 @@ int op(int lhs, int rhs) {
     return min(lhs, rhs);
 }
 
-int read_local(int shared_[1024], uint count, int zero, uint i) {
-    return ((i < count) ? shared_[i] : zero);
+int read_local(int shared_1[1024], uint count, int zero, uint i) {
+    return ((i < count) ? shared_1[i] : zero);
 }
 
 uint zmin(uint a, uint b) {
@@ -35,9 +35,12 @@ void main() {
     uint wsi = gl_NumWorkGroups.x;
     uint wg_stride = (lsi * 2);
     uint valid_count = zmin(wg_stride, (uint(length) - (wid * wg_stride)));
-    if ((lid < valid_count)) {
-        shared_[lid] = front[((wid * wg_stride) + lid)];
+    for (uint cgl_k = gl_LocalInvocationIndex; (cgl_k < valid_count); cgl_k += ((gl_WorkGroupSize.x * gl_WorkGroupSize.y) * gl_WorkGroupSize.z)) {
+        shared_[cgl_k] = front[((wid * wg_stride) + cgl_k)];
     }
+    memoryBarrierBuffer();
+    barrier();
+    memoryBarrierBuffer();
     barrier();
     for (uint i = lsi; (i != 0); i = (i / 2)) {
         if ((lid < i)) {

@@ -10,7 +10,8 @@ buffer then read ``b`` at byte 4 in HLSL and MSL where the host wrote it at byte
 
 The generators reproduce a declared layout for constant blocks, members of struct type included
 (:mod:`..codegen.glsl_hlsl_cbuffer`, :mod:`..codegen.hlsl_glsl_block_registers`, :mod:`..codegen.spirv_placed_blocks`
-and the Metal generator's padded structs). :func:`hoist_constant_buffer_layouts` therefore declares each such buffer
+:mod:`..codegen.wgsl_uniform_registers`, :mod:`..codegen.slang_block_registers` and the Metal generator's padded
+structs). :func:`hoist_constant_buffer_layouts` therefore declares each such buffer
 whose layout differs from the target's own constant-buffer rules as
 
     cbuffer name_block @attrs { T name; }
@@ -30,6 +31,9 @@ from .hub_types import iter_functions
 
 __all__ = ["TARGET_LAYOUTS", "hoist_constant_buffer_layouts"]
 
+# WGSL has no ConstantBuffer<T>, so each one becomes a block, which holds its layout.
+_NO_CONSTANT_BUFFER = "none"
+
 # Each target's own constant-buffer layout: a buffer declared with it needs no block.
 TARGET_LAYOUTS = {
     "opengl": "std140",
@@ -44,6 +48,8 @@ TARGET_LAYOUTS = {
     "d3d11": "hlsl_cbuffer",
     "d3d12": "hlsl_cbuffer",
     "metal": "metal",
+    "slang": "std140",
+    "wgsl": _NO_CONSTANT_BUFFER,
 }
 
 
@@ -93,7 +99,7 @@ def _hoisted(variables, native):
         if element is None:
             continue
         layout = declared_buffer_layout(getattr(variable, "attributes", None))
-        if layout is None or layout == native:
+        if native != _NO_CONSTANT_BUFFER and layout in (None, native):
             continue
         found.append((variable, element))
     return found
@@ -115,6 +121,30 @@ def _hoist(variables, blocks, native, taken):
     )
 
 
+def _written(variable):
+    """What ``variable`` is declared as: its name, type and attributes."""
+    attributes = [
+        (str(attribute.name), repr(getattr(attribute, "arguments", None)))
+        for attribute in getattr(variable, "attributes", None) or []
+    ]
+    return (
+        variable.name,
+        repr(getattr(variable, "var_type", None)),
+        tuple(sorted(attributes)),
+    )
+
+
+def _shared(program, native):
+    """``{declaration: variable}`` of the buffers to hoist that several stages declare alike."""
+    found = {}
+    for stage in _stages(program):
+        for variable, _element in _hoisted(
+            getattr(stage, "local_variables", None), native
+        ):
+            found.setdefault(_written(variable), []).append(variable)
+    return {key: held[0] for key, held in found.items() if len(held) > 1}
+
+
 def hoist_constant_buffer_layouts(program, target) -> int:
     """Declare the ``ConstantBuffer<T>`` buffers whose declared layout ``target`` does not give as constant blocks
     holding one ``T``; returns how many were declared."""
@@ -131,8 +161,21 @@ def hoist_constant_buffer_layouts(program, target) -> int:
             globals_, program.cbuffers, native, taken
         )
         count += hoisted
+    shared = _shared(program, native)
+    if shared:
+        # Stages that declare one buffer alike read one block, whose member they can all name.
+        if not isinstance(getattr(program, "cbuffers", None), list):
+            program.cbuffers = []
+        _hoist(list(shared.values()), program.cbuffers, native, taken)
+        count += len(shared)
     for stage in _stages(program):
         variables = getattr(stage, "local_variables", None)
+        if isinstance(variables, list) and shared:
+            variables = stage.local_variables = [
+                v
+                for v in variables
+                if not isinstance(v, A.VariableNode) or _written(v) not in shared
+            ]
         if not isinstance(variables, list) or not _hoisted(variables, native):
             continue
         if not isinstance(getattr(stage, "local_cbuffers", None), list):

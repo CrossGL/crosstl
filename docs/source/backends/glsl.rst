@@ -60,6 +60,22 @@ GLSL frontend reads under its ``#version 3x0 es`` line, and writes it back as
 GLSL ES. The WebGL row measures GLSL ES 3.00
 output for WebGL 2.
 
+64-bit Indexes
+--------------
+
+GLSL subscripts have 32 bits. ``crosstl.translate`` converts a 64-bit subscript, and
+the 64-bit amount a pointer advances by, without a proof of its range:
+
+- a subscript becomes ``uint(min(uint64_t(i), 0xFFFFFFFFul))``, so the index of an
+  element is unchanged and any other index is past the end;
+- the offset of an advanced pointer is an ``int`` that wraps at 32 bits, which gives
+  the right offset for every element whatever its parts are.
+
+``index_ranges="proved"`` refuses an index without a proof instead. That is the
+default of project translation, where checked metadata and
+``index_range_assertions`` state the ranges; ``index_ranges = "assumed"`` in the
+target options turns it off.
+
 8- and 16-bit Values in Storage Buffers
 ---------------------------------------
 
@@ -88,7 +104,15 @@ Such a buffer is declared as ``uint`` words. A read extracts the value's bits, a
 write to part of a word uses ``atomicAnd`` and ``atomicOr``, so invocations can write
 neighbouring bytes. The bound range has to be a whole number of words. Accesses that
 words cannot express, such as an atomic on a 16-bit member or a ``half`` matrix,
-are refused. Constant buffers are not affected.
+are refused. A Metal ``constant`` structure is read from the source's bytes as well.
+Other constant buffers are not affected.
+
+SPIR-V and WGSL output widen such values too, and take the same option. Some buffers
+have no widened form: the elements of ``packed_half3`` are three halves apart, and a
+structure with one has members at offsets that no wider type reproduces. A program with
+such a buffer keeps the source's bytes in all its buffers without the option, in OpenGL,
+DirectX, SPIR-V, WGSL and Slang output. A project's report then has
+``"narrowBufferLayout": "source"`` in the ``provenance`` of the artifact.
 
 Half-Precision Values
 ---------------------

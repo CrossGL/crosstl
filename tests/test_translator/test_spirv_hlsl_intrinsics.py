@@ -13,6 +13,8 @@ import re
 import shutil
 import subprocess
 
+import pytest
+
 import crosstl
 
 INTRINSICS_HLSL = """
@@ -73,7 +75,7 @@ def test_scalar_swizzles_and_promoted_intrinsics(tmp_path):
     assert float3
     vector = "|".join(float3)
     # max(ndotl.xxx, 0.25), clamp(lit, 0.0, ...) and min(0.5, ndotl.xxx) are float3 extended instructions.
-    for operation in ("FMax", "FClamp", "FMin"):
+    for operation in ("NMax", "FClamp", "NMin"):
         assert re.search(rf"= OpExtInst %({vector}) %\w+ {operation} ", code), operation
     # ndotl.xxx is a splat of the scalar.
     assert re.search(rf"OpCompositeConstruct %({vector}) (%(\w+)) \2 \2$", code, re.M)
@@ -102,3 +104,31 @@ def test_unsized_buffer_elements_need_no_descriptor_indexing(tmp_path):
     assert "RuntimeDescriptorArray" not in code
     assert "SPV_EXT_descriptor_indexing" not in code
     _spirv_val(tmp_path, code)
+
+
+@pytest.mark.parametrize(
+    "suffix, stage, expected",
+    [("hlsl", "", "N"), ("slang", '[shader("compute")]\n', "N"), ("comp", None, "F")],
+)
+def test_min_and_max_avoid_nan_where_the_source_says_so(
+    tmp_path, suffix, stage, expected
+):
+    # DXC and slangc write NMin and NMax; glslang writes FMin and FMax.
+    if stage is None:
+        source = (
+            "#version 450\nlayout(local_size_x = 1) in;\n"
+            "layout(std430, binding = 0) buffer B { vec4 b[]; };\n"
+            "void main() { b[0] = max(b[1], min(b[2], b[3])); }\n"
+        )
+    else:
+        source = (
+            f"RWStructuredBuffer<float4> b;\n{stage}[numthreads(1, 1, 1)]\n"
+            "void main() { b[0] = max(b[1], min(b[2], b[3])); }\n"
+        )
+    path = tmp_path / f"extrema.{suffix}"
+    path.write_text(source, encoding="utf-8")
+    assembly = crosstl.translate(str(path), backend="vulkan")
+    assert re.findall(r"OpExtInst %\w+ %\w+ (\w)(M\w\w) ", assembly) == [
+        (expected, "Min"),
+        (expected, "Max"),
+    ]

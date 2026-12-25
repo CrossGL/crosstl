@@ -10,6 +10,7 @@ from ..MetalAst import (
     MethodCallNode,
     VariableNode,
 )
+from ..texture_levels import selects_level
 from ..texture_types import combined_texture_type
 
 
@@ -332,9 +333,16 @@ class MetalTextureAccessMixin:
             return None
 
         option = method_args[compare_arg_count]
-        unsupported_option = self.unsupported_texture_compare_lod_option(obj, option)
-        if unsupported_option is not None:
-            return unsupported_option
+        # CrossGL's bias is the last operand, after an offset.
+        bias_arg = self.unwrap_texture_option_argument(option, "bias")
+        if bias_arg is not option:
+            bias = self.generate_expression(bias_arg, is_main)
+            if len(method_args) == compare_arg_count + 1:
+                return f"textureCompare({obj}, {', '.join(compare_args + [bias])})"
+            offset = self.generate_expression(
+                method_args[compare_arg_count + 1], is_main
+            )
+            return f"textureCompareOffset({obj}, {', '.join(compare_args + [offset, bias])})"
 
         level_arg = self.unwrap_texture_option_argument(option, "level")
         if level_arg is not option:
@@ -388,13 +396,21 @@ class MetalTextureAccessMixin:
             if option is not None
             else None
         )
-        if option is not None and gradient_args is None:
-            return self.unsupported_texture_compare_lod_option(obj, option) or (
-                self.refuse_import(
-                    f"Metal depth compare option combined with min_lod_clamp on {obj}: MSL clamps only a "
-                    "computed level of detail",
-                    "0.0",
-                )
+        bias_arg = (
+            self.unwrap_texture_option_argument(option, "bias")
+            if option is not None
+            else option
+        )
+        bias = (
+            [self.generate_expression(bias_arg, is_main)]
+            if bias_arg is not option
+            else []
+        )
+        if option is not None and gradient_args is None and not bias:
+            return self.refuse_import(
+                f"Metal depth compare option combined with min_lod_clamp on {obj}: MSL clamps only a "
+                "computed level of detail",
+                "0.0",
             )
         args = [obj, *compare_args]
         if gradient_args is not None:
@@ -406,20 +422,27 @@ class MetalTextureAccessMixin:
             "textureCompareGrad" if gradient_args is not None else "textureCompare"
         )
         if offset is not None:
-            return f"{function}OffsetClamp({', '.join(args + [offset, clamp])})"
-        return f"{function}Clamp({', '.join(args + [clamp])})"
+            return f"{function}OffsetClamp({', '.join(args + [offset, clamp, *bias])})"
+        return f"{function}Clamp({', '.join(args + [clamp, *bias])})"
 
-    def unsupported_texture_compare_lod_option(self, obj, option):
-        if not isinstance(option, FunctionCallNode):
-            return None
-        option_name = self.unscoped_function_name(option.name)
-        if option_name != "bias":
-            return None
-        return self.refuse_import(
-            f"Metal depth compare LOD option {option_name} on {obj}: CrossGL depth "
-            "compares have no bias operand",
-            "0.0",
+    def texture_level_query_call(self, obj, obj_expr, method, args, is_main=False):
+        """``calculate_clamped_lod`` and ``calculate_unclamped_lod``, the two values of ``textureQueryLod``."""
+        component = {"calculate_clamped_lod": "x", "calculate_unclamped_lod": "y"}.get(
+            method
         )
+        if component is None or len(args) != 2:
+            return None
+        mapped_type = self.resource_classification_type(
+            self.expression_mapped_type(obj_expr)
+        )
+        if not str(mapped_type).lstrip("iu").startswith("sampler"):
+            return None
+        sampler, coords = (self.generate_expression(arg, is_main) for arg in args)
+        # MSL takes the coordinate within a layer, CrossGL one with a layer, which no target reads.
+        constructor = self.sampled_array_coordinate_constructor(obj_expr)
+        if constructor:
+            coords = f"{constructor}({coords}, 0.0)"
+        return f"textureQueryLod({obj}, {sampler}, {coords}).{component}"
 
     def texture_gather_call(self, obj, texture_expr, method_args, is_main=False):
         args, offset = self.texture_gather_arguments(texture_expr, method_args, is_main)
@@ -531,6 +554,17 @@ class MetalTextureAccessMixin:
     def array_size_component(self, mapped_type):
         return "y" if mapped_type and "1DArray" in str(mapped_type) else "z"
 
+    def resource_size_component_count(self, mapped_type):
+        """How many components the size query of a texture type returns."""
+        mapped_type = str(self.resource_classification_type(mapped_type) or "")
+        if self.scalar_size_resource_type(mapped_type):
+            return 1
+        if "3D" in mapped_type:
+            return 3
+        if "Array" in mapped_type and "1DArray" not in mapped_type:
+            return 3
+        return 2
+
     def resource_size_query_info(self, expr, is_main=False):
         if not isinstance(expr, MethodCallNode):
             return None
@@ -565,6 +599,7 @@ class MetalTextureAccessMixin:
             "object": obj,
             "function": query_function,
             "component": components[method],
+            "component_count": self.resource_size_component_count(mapped_type),
             "lod": lod,
             "multisample": multisample,
         }
@@ -584,6 +619,12 @@ class MetalTextureAccessMixin:
         return f"{size_call}.{component}" if component else size_call
 
     def texture_size_constructor_expression(self, expr, is_main=False):
+        """Render a vector made of one texture's size queries as one query.
+
+        The query returns a signed vector with every size of the texture, so
+        the components that the source left out are dropped and the result is
+        converted to the type that the source built.
+        """
         infos = [
             self.resource_size_query_info(arg, is_main)
             for arg in getattr(expr, "args", [])
@@ -608,7 +649,15 @@ class MetalTextureAccessMixin:
         if len(lods) > 1:
             return None
         lod = next(iter(lods), None)
-        return self.resource_size_query_call(first, lod)
+        size_call = self.resource_size_query_call(first, lod)
+        if len(components) > first["component_count"]:
+            return None
+        if len(components) < first["component_count"]:
+            size_call = f"{size_call}.{''.join(components)}"
+        constructed_type = self.map_type(expr.type_name)
+        if constructed_type == f"ivec{len(components)}":
+            return size_call
+        return f"{constructed_type}({size_call})"
 
     def is_storage_image_expression(self, expr):
         mapped_type = self.expression_mapped_type(expr)
@@ -636,6 +685,18 @@ class MetalTextureAccessMixin:
         return self.refuse_import(
             f"Metal sampled texture write {method} on {texture}: a texture with "
             "access::sample cannot be written"
+        )
+
+    def refuse_storage_image_level(self, image_expr, method, args):
+        """Refuse an access to a level of a storage image, which holds one level in every other target."""
+        image_type = str(self.expression_mapped_type(image_expr))
+        if "Buffer" in image_type or not selects_level(
+            args, 2 if "Array" in image_type else 1
+        ):
+            return
+        self.refuse_import(
+            f"Metal texture {method} of a level: CrossGL's storage images hold one level of a texture; bind a view "
+            "of the level and leave the argument out"
         )
 
     def storage_image_coordinate_expression(self, image_expr, args):

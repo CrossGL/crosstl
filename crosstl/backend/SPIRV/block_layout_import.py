@@ -74,6 +74,11 @@ _SCALARS = {
     "uint": "uint",
     "i64": "long",
     "u64": "ulong",
+    "half": "float16",
+    "i16": "int16",
+    "u16": "uint16",
+    "i8": "int8",
+    "u8": "uint8",
 }
 
 
@@ -173,6 +178,8 @@ def _layout_type(module, type_id, row_major=False):
     kind = info.get("kind")
     if kind == "scalar":
         return scalar_type(_scalar(info))
+    if kind == "device_reference":  # an address, 64 bits
+        return scalar_type("ulong")
     if kind == "vector":
         component = module.types.get(info.get("component_type"), {})
         return vector_type(_scalar(component), int(info.get("component_count")))

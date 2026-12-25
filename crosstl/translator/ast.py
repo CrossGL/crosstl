@@ -110,6 +110,21 @@ FIELD_KINDS = {
 }
 
 
+class NodeFacts(dict):
+    """What an analysis found out about a node, such as the range of each variable there, kept in one of its fields.
+
+    It holds names and numbers and no nodes, so the walks over a program pass it by.
+    """
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo):
+        return NodeFacts(self)
+
+
+FIELD_KINDS[NodeFacts] = FIELD_LEAF
+
+
 def field_kind(value):
     """The structural kind (``FIELD_*``) of a field value, cached per type in :data:`FIELD_KINDS`.
 
@@ -137,15 +152,28 @@ def field_kind(value):
     return kind
 
 
+# The fields a node with a given attribute layout (its attribute names, in order) may hold children in. The nodes of
+# a program have a few dozen layouts, so one lookup of the layout replaces a test of every attribute's name.
+_CHILD_FIELDS = {}
+
+
 def _child_node_list(node):
     """A new list of ``node``'s direct structural children, in :meth:`ASTNode.child_nodes` order."""
     children = []
     append = children.append
-    yielded = set()
+    attributes = node.__dict__
+    layout = tuple(attributes)
+    fields = _CHILD_FIELDS.get(layout)
+    if fields is None:
+        fields = _CHILD_FIELDS[layout] = tuple(
+            name for name in layout if name not in AST_CHILD_FIELD_EXCLUSIONS
+        )
+    yielded = ()
     kinds = FIELD_KINDS
-    exclusions = AST_CHILD_FIELD_EXCLUSIONS
-    for field_name, value in vars(node).items():
-        if field_name in exclusions:
+    for field_name in fields:
+        value = attributes[field_name]
+        if not value:
+            # Most attributes are unset, or are empty lists, and a node is always true.
             continue
         kind = kinds.get(type(value))
         if kind is None:
@@ -155,7 +183,7 @@ def _child_node_list(node):
         value_id = id(value)
         if value_id in yielded:
             continue
-        yielded.add(value_id)
+        yielded += (value_id,)
         if kind == FIELD_NODE:
             append(value)
         elif kind == FIELD_LIST or kind == FIELD_TUPLE:
@@ -1835,7 +1863,12 @@ class CooperativeMatrixOpNode(ExpressionNode):
             "elementwise_add",
             "elementwise_subtract",
             "elementwise_multiply",
+            "elementwise_divide",
             "negate",
+            "scale",
+            "convert",
+            "lane_element",
+            "lane_length",
         }
     )
 
@@ -1858,9 +1891,18 @@ class CooperativeMatrixOpNode(ExpressionNode):
         self.operation = operation
         self.arguments = arguments
         self.result_type = result_type
+        # The component types of a product's two factors, and whether the result
+        # has that of the variable it is stored in.
+        self.factor_types = ()
+        self.result_is_given = False
 
         # Keep the common call-node alias available to existing visitors.
         self.args = arguments
+
+    def has_mixed_component_types(self) -> bool:
+        """Whether a product and its factors have more than one component type."""
+        types = [self.result_type.element_type, *self.factor_types]
+        return len({str(getattr(kind, "name", kind)) for kind in types}) > 1
 
     def set_result_contract(self, result_type: CooperativeMatrixType):
         """Set the matrix result contract and its expression-type aliases."""

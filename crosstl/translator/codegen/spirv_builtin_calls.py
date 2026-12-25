@@ -534,6 +534,17 @@ class SpirvBuiltinCallMixin:
                 f"{function_name} requires 32-bit floating-point "
                 "scalar or vector operand"
             )
+        if function_name in (
+            "sqrt",
+            "inversesqrt",
+            "floor",
+            "ceil",
+            "fract",
+            "trunc",
+            "round",
+            "roundEven",
+        ) and not self.metric_operand_is_valid(args[0]):
+            return f"{function_name} requires floating-point scalar or vector operand"
 
         if function_name == "length" and not self.metric_operand_is_valid(args[0]):
             return "length requires floating-point scalar or vector operand"
@@ -594,14 +605,6 @@ class SpirvBuiltinCallMixin:
             "log",
             "exp2",
             "log2",
-            "sqrt",
-            "inversesqrt",
-            "floor",
-            "ceil",
-            "fract",
-            "trunc",
-            "round",
-            "roundEven",
             "degrees",
             "radians",
         }
@@ -715,7 +718,8 @@ class SpirvBuiltinCallMixin:
             else:
                 constructor_args.append(self.default_value_for_type(member_type))
 
-        if len(args) < len(members):
+        # ``S()`` is the structure with every member zero.
+        if args and len(args) < len(members):
             self.refuse_lowering(
                 f"Constructor {struct_name} expected {len(members)} "
                 f"members but got {len(args)}"
@@ -1044,6 +1048,9 @@ class SpirvBuiltinCallMixin:
         condition = self.binary_operation(">", bool_type, value, zero_value)
         return self.select_operation(result_type, condition, one_value, zero_value)
 
+    # Whether ``min`` and ``max`` of the source return the operand that is not a NaN.
+    min_max_avoid_nan = False
+
     def call_min_max_clamp_function(
         self, function_name: str, args: List[SpirvId]
     ) -> Optional[SpirvId]:
@@ -1077,6 +1084,14 @@ class SpirvBuiltinCallMixin:
         if operands is None:
             return None
 
+        if (
+            prefix == "F"
+            and function_name != "clamp"
+            and self.min_max_avoid_nan
+            and component_type == "float"
+        ):
+            # The operand that is not a NaN, as DXC writes HLSL's ``min`` and ``max``.
+            prefix = "N"
         op_suffix = {
             "min": "Min",
             "max": "Max",

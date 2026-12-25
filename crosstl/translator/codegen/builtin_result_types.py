@@ -11,7 +11,7 @@ argument's family; ``None`` means the rule cannot decide, and the emitter must n
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..ast import ArrayAccessNode, FunctionCallNode
 
@@ -138,7 +138,7 @@ _COMPONENTWISE = frozenset(
     {
         "abs", "sign", "floor", "trunc", "round", "roundEven", "ceil", "fract", "frac", "mod", "fmod",
         "min", "max", "clamp", "mix", "lerp", "step", "smoothstep", "saturate", "fma", "ldexp", "frexp", "modf",
-        "pow", "exp", "exp2", "log", "log2", "sqrt", "inversesqrt", "rsqrt",
+        "pow", "exp", "exp2", "log", "log2", "log10", "sqrt", "inversesqrt", "rsqrt",
         "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
         "radians", "degrees", "normalize", "faceforward", "reflect", "refract", "cross",
         "dFdx", "dFdy", "dFdxFine", "dFdyFine", "dFdxCoarse", "dFdyCoarse", "fwidth", "fwidthFine", "fwidthCoarse",
@@ -156,7 +156,15 @@ _BOOL_VECTOR = frozenset(
 )  # fmt: skip
 _BOOL_SCALAR = frozenset({"any", "all"})
 # Built-ins with a bool result that every emitter types the same way (boolean_builtin_result_type).
-BOOLEAN_RESULT_BUILTINS = _BOOL_SCALAR | {"isnan", "isinf"}
+BOOLEAN_RESULT_BUILTINS = _BOOL_SCALAR | {"isnan", "isinf", "and", "or"}
+# Componentwise logical functions (HLSL 2021): a scalar operand applies to every component.
+_LOGICAL = frozenset({"and", "or"})
+# Functions of floating-point values only: an integer argument is converted, so it does not type the result.
+_FLOAT_ONLY = frozenset(
+    {"log10", "fmod", "ldexp", "step", "smoothstep", "length", "distance", "pow", "faceforward", "refract"}
+)  # fmt: skip
+# Built-ins that the HLSL generator types with builtin_call_result_type.
+_HLSL_TYPED = _LOGICAL | _FLOAT_ONLY | {"f16tof32", "f32tof16"}
 # Functions with a fixed result scalar and their argument's width (sections 8.3 and 8.8).
 _FIXED_SCALAR = {
     "floatBitsToInt": "int",
@@ -181,6 +189,9 @@ _PACKING = {
     "unpackHalf2x16": ("float", 2),
     "unpackUnorm4x8": ("float", 4),
     "unpackSnorm4x8": ("float", 4),
+    # Metal's own functions (semantics/metal_half_unpacks.py).
+    "unpack_unorm2x16_to_half": ("half", 2),
+    "unpack_snorm2x16_to_half": ("half", 2),
 }
 # Texture residency queries (texture_residency.py): an opaque int code, and whether it reports residency.
 _RESIDENCY = {"textureResidency": ("int", 1), "textureResident": ("bool", 1)}
@@ -200,6 +211,30 @@ _TEXTURE_SIZE_WIDTHS = (
 )
 
 
+def _as_floating(shape):
+    """``shape`` with ``float`` for an integer or boolean scalar type."""
+    if shape is None or shape.scalar not in {"int", "uint", "bool"}:
+        return shape
+    return replace(shape, scalar="float")
+
+
+def hlsl_typed_result(codegen, name, arguments):
+    """The HLSL result type of a call whose built-in changes its argument's scalar type, else ``None``."""
+    if name not in _HLSL_TYPED:
+        return None
+    types = [
+        codegen.map_type(codegen.expression_result_type(argument))
+        for argument in arguments
+    ]
+    return builtin_call_result_type(name, types, C_FAMILY)
+
+
+def packing_result_type(name, family):
+    """The type that the packing function ``name`` returns, or ``None`` when ``name`` is no packing function."""
+    result = _PACKING.get(name)
+    return None if result is None else format_type(*result, family)
+
+
 def builtin_call_result_type(name, argument_types, family):
     """The CrossGL result type of built-in ``name`` applied to ``argument_types``, spelled for the emitter.
 
@@ -217,6 +252,8 @@ def builtin_call_result_type(name, argument_types, family):
         return _texture_size_type(argument_types, family)
     if not shapes or shapes[0] is None:
         return None
+    if name in _FLOAT_ONLY:
+        shapes = [_as_floating(shape) for shape in shapes]
     first = shapes[0]
     result_family = next(
         (shape.family for shape in shapes if shape and shape.family), family
@@ -239,6 +276,11 @@ def builtin_call_result_type(name, argument_types, family):
         return format_type(first.scalar, 1, result_family)
     if name in _BOOL_SCALAR:
         return "bool"
+    if name in _LOGICAL:
+        if len(shapes) != 2 or any(shape is None for shape in shapes):
+            return None
+        width = max(shape.width for shape in shapes)
+        return format_type("bool", width, result_family)
     if name in _BOOL_VECTOR:
         return format_type("bool", first.width, result_family)
     if name in _FIXED_SCALAR:
@@ -255,12 +297,15 @@ def builtin_call_result_type(name, argument_types, family):
 
 
 def boolean_builtin_result_type(name, argument_types, family):
-    """``bool`` for ``any``/``all`` and the ``bool``/``boolN`` of the argument for ``isnan``/``isinf``, else ``None``.
+    """``bool`` for ``any``/``all`` and the ``bool``/``boolN`` of the arguments for the others, else ``None``.
 
     These are the built-ins a ``mix`` selector most often calls (GLSL 4.60 sections 8.3 and 8.7).  ``any`` and ``all``
-    return ``bool`` whatever their argument; ``isnan`` and ``isinf`` need the argument's type for their width.
+    return ``bool`` whatever their argument; ``isnan``, ``isinf``, ``and`` and ``or`` need the types of their arguments
+    for their width.
     """
-    if name not in BOOLEAN_RESULT_BUILTINS or len(argument_types) != 1:
+    if name not in BOOLEAN_RESULT_BUILTINS:
+        return None
+    if len(argument_types) != (2 if name in _LOGICAL else 1):
         return None
     if name in _BOOL_SCALAR:
         return "bool"

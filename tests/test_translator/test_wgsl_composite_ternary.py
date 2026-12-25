@@ -119,21 +119,36 @@ def test_scalar_and_vector_ternaries_keep_select(tmp_path):
     naga_accepts(output, tmp_path)
 
 
-def test_struct_ternary_inside_an_expression_is_refused():
-    with pytest.raises(ValueError, match="WGSL select takes scalars and vectors"):
-        compute(PAIRS + "data[2] = (data[1] > 7.0 ? p : q).a;")
-
-
-def test_struct_constructor_ternary_inside_an_expression_is_refused():
-    with pytest.raises(ValueError, match="of type Pair here"):
-        compute("data[2] = (data[1] > 7.0 ? Pair(1.0, 2.0) : Pair(3.0, 4.0)).a;")
-
-
-def test_array_constructor_ternary_inside_an_expression_is_refused():
-    with pytest.raises(ValueError, match=r"of type array<f32, 2> here"):
-        compute(
-            "data[2] = (data[1] > 7.0 ? float[2](1.0, 2.0) : float[2](3.0, 4.0))[1];"
-        )
+@pytest.mark.parametrize(
+    "statements, first, second",
+    [
+        (PAIRS + "data[2] = (data[1] > 7.0 ? p : q).a;", "p", "q"),
+        (
+            "data[2] = (data[1] > 7.0 ? Pair(1.0, 2.0) : Pair(3.0, 4.0)).a;",
+            "Pair(1.0, 2.0)",
+            "Pair(3.0, 4.0)",
+        ),
+        (
+            "data[2] = (data[1] > 7.0 ? float[2](1.0, 2.0) : float[2](3.0, 4.0))[1];",
+            "array<f32, 2>(1.0, 2.0)",
+            "array<f32, 2>(3.0, 4.0)",
+        ),
+    ],
+)
+def test_composite_ternary_inside_an_expression_uses_a_temporary(
+    statements, first, second, tmp_path
+):
+    output = compute(statements)
+    assert "select(" not in output
+    assert follows(
+        body_lines(output),
+        "if ((data[1] > 7.0))     {",
+        f"_crosstl_chosen_0 = {first};",
+        "} else     {",
+        f"_crosstl_chosen_0 = {second};",
+        "}",
+    )
+    naga_accepts(output, tmp_path)
 
 
 def test_array_constructor_initializer_becomes_if_else(tmp_path):
@@ -176,11 +191,18 @@ def test_struct_constructor_ternary_as_a_module_constant_is_refused():
         WGSLCodeGen().generate(Parser(Lexer(source).get_tokens()).parse())
 
 
-def test_struct_initializer_that_reads_the_name_it_declares_is_refused():
-    # The initializer reads the outer r; after the lowering it would read the new one.
-    with pytest.raises(ValueError, match="reads a variable named r"):
-        compute(
-            PAIRS
-            + "Pair r = p;\n{\n    Pair r = data[1] > 7.0 ? q : r;\n"
-            + "    data[2] = r.a;\n}\ndata[3] = r.a;"
-        )
+def test_struct_initializer_that_reads_the_name_it_declares_reads_the_outer_one(
+    tmp_path,
+):
+    output = compute(
+        PAIRS
+        + "Pair r = p;\n{\n    Pair r = data[1] > 7.0 ? q : r;\n"
+        + "    data[2] = r.a;\n}\ndata[3] = r.a;"
+    )
+    assert follows(
+        body_lines(output),
+        "_crosstl_chosen_0 = r;",
+        "}",
+        "var r: Pair = _crosstl_chosen_0;",
+    )
+    naga_accepts(output, tmp_path)

@@ -20,6 +20,7 @@ from .glsl_buffer_layout import (
     std430_array_stride,
     std430_value_type_info,
 )
+from .glsl_compute_derivative_groups import stage_takes_derivatives
 from .glsl_lane_queries import lane_query_expression
 from .glsl_subgroup_operands import subgroup_call_operands
 from .glsl_wave_extended import GLSL_QUAD_VOTE_FUNCTIONS
@@ -779,10 +780,10 @@ class OpenGLWaveOperationMixin:
                 f"OpenGL derivative operation '{func_name}' requires "
                 f"{expected_args} argument"
             )
-        if self.current_stage_entry_type not in (None, "fragment"):
+        if not stage_takes_derivatives(self):
             raise OpenGLRefusal(
                 f"OpenGL derivative operation '{func_name}' is only valid "
-                "in fragment stages"
+                "in fragment stages and in compute stages that declare a derivative group"
             )
 
         value_type = self.expression_result_type(args[0])
@@ -917,10 +918,7 @@ class OpenGLWaveOperationMixin:
         )
         if binding is not None and binding.get("element_type") is not None:
             source_element = binding.get("source_element_type")
-            if source_type and (
-                self.glsl_narrow_float_width(source_element) is not None
-                or self.glsl_narrow_integer_contract(source_element) is not None
-            ):
+            if source_type and self.glsl_is_narrow_element(source_element):
                 return source_element
             return binding["element_type"]
 

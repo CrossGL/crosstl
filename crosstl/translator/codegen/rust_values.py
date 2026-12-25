@@ -14,11 +14,14 @@ from ..float_limit_constants import float_limit_constant
 from ..refusals import RustRefusal
 from ..standard_constants import standard_math_constant
 from .char_literals import char_literal_code
+from .rust_integer_casts import integer_cast
 from .rust_narrow_integers import (
     RUST_EXACT_WIDTH_INTEGER_TYPES,
     RUST_SCALAR_RANKS,
     promoted_operand_type,
 )
+
+_INTEGER_WIDTHS = {f"{sign}{bits}": bits for sign in "iu" for bits in (8, 16, 32, 64)}
 
 
 class RustValueMixin:
@@ -362,6 +365,8 @@ class RustValueMixin:
             "float": "f32",
             "double": "f64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "i16": "i16",
             "u16": "u16",
             "i32": "i32",
@@ -379,6 +384,10 @@ class RustValueMixin:
         logical_ops = {"&&", "||"}
         if operator in comparison_ops or operator in logical_ops:
             return "bool"
+        if operator in {"<<", ">>"}:
+            # A shift has the type of its left operand, whatever counts its bits (GLSL 4.60 section 5.9).
+            left = self.normalize_scalar_type(left_type)
+            return left and promoted_operand_type(left, operator)
 
         return self.promoted_binary_operand_type(left_type, right_type, operator)
 
@@ -400,7 +409,9 @@ class RustValueMixin:
 
     def binary_composite_operand_type(self, left_type, right_type, operator=None):
         arithmetic_ops = {"+", "-", "*", "/", "%"}
-        bitwise_ops = {"&", "|", "^", "<<", ">>"}
+        bitwise_ops = {"&", "|", "^"}
+        if operator in {"<<", ">>"}:
+            return left_type if self.vector_type_info(left_type) is not None else None
 
         vector_type = self.promoted_vector_type(left_type, right_type)
         if vector_type is not None:
@@ -875,11 +886,11 @@ class RustValueMixin:
                 return f"{self.integer_literal_expression_value(expr)}.0"
             if target_type == "f16":
                 return f"({generated_expr} as f16)"
-            return generated_expr
+            return self.retyped_integer_literal(expr, generated_expr, target_type)
 
         if source_type == "bool" and target_type in {"f16", "f32", "f64"}:
             return f"(({generated_expr} as u32) as {target_type})"
-        return f"({generated_expr} as {target_type})"
+        return integer_cast(generated_expr, source_type, target_type)
 
     def is_integer_literal_expression(self, expr):
         if isinstance(expr, int) and not isinstance(expr, bool):
@@ -889,6 +900,22 @@ class RustValueMixin:
             and isinstance(expr.value, int)
             and not isinstance(expr.value, bool)
         )
+
+    def retyped_integer_literal(self, expr, generated_expr, target_type):
+        """The literal as a value of an integer ``target_type``.
+
+        A literal of the ``i32`` range has no suffix and takes the type of its place. The others carry one
+        (:meth:`format_literal`), which has to name that type: ``4294967295`` is a C ``long`` until it
+        initialises a ``u32``.
+        """
+        bits = _INTEGER_WIDTHS.get(target_type)
+        value = self.integer_literal_expression_value(expr)
+        if bits is None or -(2**31) <= value < 2**31:
+            return generated_expr
+        low = -(2 ** (bits - 1)) if target_type[0] == "i" else 0
+        if low <= value < low + 2**bits:
+            return f"{value}{target_type}"
+        return f"({generated_expr} as {target_type})"
 
     def integer_literal_expression_value(self, expr):
         return expr.value if isinstance(expr, LiteralNode) else expr
@@ -913,6 +940,8 @@ class RustValueMixin:
             "int64_t": "i64",
             "uint64_t": "u64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "float": "f32",
             "double": "f64",
             "i8": "i8",

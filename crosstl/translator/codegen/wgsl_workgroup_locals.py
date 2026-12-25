@@ -12,9 +12,10 @@ renames the entry's references. :class:`WGSLWorkgroupLocalError` refuses what th
 
 - a workgroup local of a helper function, which one module-scope variable would share between calls;
 - one with an initializer, which a workgroup variable cannot have (WGSL section 7.3);
-- one whose name the entry declares more than once, or the program declares at module scope, whose references
-  the move could not tell apart;
-- one whose type names a value the entry declares, which module scope cannot see.
+- one whose name the entry declares more than once, or uses for a module-scope variable as well, whose references the
+  move could not tell apart;
+- one whose type names a value the entry declares, which module scope cannot see. A ``const`` local with an integer
+  literal is written as the literal.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from collections import Counter
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from ..semantics.structured_layouts import _substitute
 
 __all__ = ["WGSLWorkgroupLocalError", "hoist_workgroup_locals"]
 
@@ -123,7 +125,9 @@ def _check_hoistable(local, function, entry_names, module_names) -> None:
             "initializer",
             "a workgroup variable has no initializer",
         )
-    if entry_names[name] > 1 or name in module_names:
+    if entry_names[name] > 1 or (
+        name in module_names and not _hides_the_module(local, function)
+    ):
         raise WGSLWorkgroupLocalError(
             name,
             function.name,
@@ -145,6 +149,37 @@ def _check_hoistable(local, function, entry_names, module_names) -> None:
             + ", ".join(local_names)
             + ", which the entry point declares",
         )
+
+
+def _hides_the_module(local, function) -> bool:
+    """Whether every use of the name of ``local`` in ``function`` means ``local``, not a variable of the module."""
+    for statement in getattr(function.body, "statements", None) or []:
+        if statement is local:
+            return True
+        if any(
+            isinstance(found, A.IdentifierNode) and found.name == local.name
+            for found in _walk(statement)
+        ):
+            return False
+    return False
+
+
+def _constant_locals(function) -> dict:
+    """The integer literals of the function's ``const`` locals, by name, for a name with one declaration."""
+    names = _declared_names(function)
+    return {
+        node.name: node.initial_value
+        for node in _walk(function.body)
+        if isinstance(node, A.VariableNode)
+        and names[node.name] == 1
+        and isinstance(node.initial_value, A.LiteralNode)
+        and type(node.initial_value.value) is int  # noqa: E721 - not bool
+        and _is_constant(node)
+    }
+
+
+def _is_constant(node) -> bool:
+    return not node.is_mutable or "const" in (node.qualifiers or [])
 
 
 def _rename(body, old, new) -> None:
@@ -186,7 +221,9 @@ def hoist_workgroup_locals(program, entry_stage) -> int:
     count = 0
     for function, locals_ in hoisted:
         entry_names = _declared_names(function)
+        constants = _constant_locals(function)
         for local in locals_:
+            local.var_type = local.vtype = _substitute(local.var_type, constants)
             _check_hoistable(local, function, entry_names, module_names)
         for local in locals_:
             name = local.name

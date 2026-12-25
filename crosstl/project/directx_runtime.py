@@ -541,6 +541,7 @@ def execute_buffer_views(
     sdk_version=None,
     tool_debug=False,
     debug_layer=False,
+    timeout_seconds=120,
 ):
     """Run unchanged DXIL using native CBV/SRV/UAV descriptors and shared buffers."""
     from .native_runtime_drivers import _buffer_readback, _input_observation_readback
@@ -576,7 +577,7 @@ def execute_buffer_views(
                     *(["--warp-tool-debug"] if tool_debug else []),
                     *(["--debug-layer"] if debug_layer else []),
                 ],
-                timeout=120,
+                timeout=timeout_seconds,
             )
             diagnostics = _output_details(result.stdout, result.stderr)
         except RuntimeAdapterSetupError as exc:
@@ -596,7 +597,7 @@ def execute_buffer_views(
             identity_error = exc
         runtime_details = {
             "runtime": "native-buffer-views",
-            "timeoutSeconds": 120,
+            "timeoutSeconds": timeout_seconds,
             "device": identity["name"],
             "adapterIdentity": identity,
             "requestSHA256": hashlib.sha256(payload).hexdigest(),

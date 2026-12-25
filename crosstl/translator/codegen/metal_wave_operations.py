@@ -15,6 +15,7 @@ from ..wave_operations import (
     wave_extended_result_type,
 )
 from .array_utils import split_array_type_suffix
+from .matrix_inverse import matrix_inverse_helper
 from .metal_grid_quads import (
     GRID_QUAD_OPERATIONS,
     metal_grid_quad_lane_move,
@@ -161,6 +162,11 @@ class MetalWaveOperationMixin:
         arg = self.generate_expression_with_expected(args[0], None)
         return f"as_type<{target_type}>({arg})"
 
+    # MSL defines popcount and reverse_bits for every integer type, at the type's own width.
+    METAL_INTEGER_BIT_TYPE_RE = re.compile(
+        r"(?:(?P<narrow>u?char|u?short)|u?int|u?long)[234]?"
+    )
+
     def metal_integer_bit_result_type(self, func_name, args):
         if (
             func_name not in self.METAL_INTEGER_BIT_FUNCTION_TARGETS
@@ -171,14 +177,14 @@ class MetalWaveOperationMixin:
 
         argument_type = self.expression_result_type(args[0])
         mapped_argument_type = self.map_type(argument_type)
-        component_type = self.vector_component_type(mapped_argument_type)
-        if component_type not in {"int", "uint"}:
+        if not self.METAL_INTEGER_BIT_TYPE_RE.fullmatch(str(mapped_argument_type)):
             return None
 
         return mapped_argument_type
 
     def generate_metal_integer_bit_call(self, func_name, args):
-        if self.metal_integer_bit_result_type(func_name, args) is None:
+        argument_type = self.metal_integer_bit_result_type(func_name, args)
+        if argument_type is None:
             return None
 
         intrinsic_name = self.METAL_INTEGER_BIT_FUNCTION_TARGETS[func_name]
@@ -188,6 +194,9 @@ class MetalWaveOperationMixin:
             else intrinsic_name
         )
         arg = self.generate_expression(args[0])
+        if self.METAL_INTEGER_BIT_TYPE_RE.fullmatch(argument_type).group("narrow"):
+            # The operation counts or reverses the bits of the argument's own width.
+            arg = f"{argument_type}({arg})"
         return f"{call_name}({arg})"
 
     def binary_precedence(self, operator):
@@ -681,6 +690,8 @@ class MetalWaveOperationMixin:
             return None, None, None
         mapped_type = self.map_type(argument_type)
         component_type = self.vector_component_type(mapped_type)
+        if mapped_type in self.METAL_WAVE_INTEGER_COMPONENT_TYPES:
+            component_type = mapped_type
         return mapped_type, component_type, split_array_type_suffix(mapped_type)[1]
 
     def metal_wave_validate_predicate_argument(self, operation, argument):
@@ -719,7 +730,7 @@ class MetalWaveOperationMixin:
         )
         if mapped_type is None:
             return None
-        if array_suffix or mapped_type not in {"int", "uint"}:
+        if array_suffix or mapped_type not in self.METAL_WAVE_INTEGER_COMPONENT_TYPES:
             return self.metal_wave_diagnostic_expression(
                 operation,
                 [argument],
@@ -968,141 +979,6 @@ class MetalWaveOperationMixin:
             self.metal_wave_default_value(operation, arguments),
         )
 
-    def generate_metal_ray_query_call(self, operation, query_expr, arguments):
-        self.require_metal_ray_query_runtime()
-        self.refuse_metal_ray_query(operation)
-        self.required_metal_ray_query_helpers.add(str(operation))
-        helper_name = self.metal_ray_query_helper_name(operation)
-        args = [self.generate_expression(query_expr)]
-        args.extend(self.generate_expression(arg) for arg in arguments or [])
-        return f"{helper_name}({', '.join(args)})"
-
-    def refuse_metal_ray_query(self, operation=None):
-        """Refuse inline ray queries: the ``cgl_ray_query_*`` helpers trace nothing and return default values."""
-        construct = f"RayQuery.{operation}" if operation else "RayQuery"
-        self.refuse_lowering(
-            f"ray query: {construct} has no Metal intersection_query lowering"
-        )
-
-    def metal_ray_query_default_value(self, return_type):
-        if return_type == "bool":
-            return "false"
-        if return_type == "float":
-            return "0.0"
-        if return_type == "float2":
-            return "float2(0.0)"
-        if return_type == "float3":
-            return "float3(0.0)"
-        if return_type == "float3x4":
-            return "float3x4(0.0)"
-        return "0u"
-
-    def generate_metal_ray_query_helpers(self):
-        if not (
-            self.required_metal_ray_query_runtime
-            or self.required_metal_ray_desc_runtime
-            or self.required_metal_ray_query_helpers
-        ):
-            return ""
-
-        code = ""
-        if self.required_metal_ray_desc_runtime:
-            code += (
-                "struct CglRayDesc {\n"
-                "    float3 origin;\n"
-                "    float t_min;\n"
-                "    float3 direction;\n"
-                "    float t_max;\n"
-                "\n"
-                "    CglRayDesc() {}\n"
-                "\n"
-                "    CglRayDesc(float3 origin_value, float t_min_value, "
-                "float3 direction_value, float t_max_value)\n"
-                "        : origin(origin_value),\n"
-                "          t_min(t_min_value),\n"
-                "          direction(direction_value),\n"
-                "          t_max(t_max_value) {}\n"
-                "};\n\n"
-            )
-        if (
-            self.required_metal_ray_query_runtime
-            or self.required_metal_ray_query_helpers
-        ):
-            code += "struct CglRayQuery {\n" "    uint state;\n" "};\n\n"
-
-        for operation in sorted(self.required_metal_ray_query_helpers):
-            return_type = self.metal_ray_query_method_return_type(operation)
-            if return_type is None:
-                continue
-            helper_name = self.metal_ray_query_helper_name(operation)
-            if operation == "TraceRayInline":
-                code += (
-                    "template <typename Accel, typename Flags, typename Mask, "
-                    "typename Ray>\n"
-                    f"inline void {helper_name}(\n"
-                    "    CglRayQuery query,\n"
-                    "    Accel acceleration_structure,\n"
-                    "    Flags ray_flags,\n"
-                    "    Mask instance_mask,\n"
-                    "    Ray ray) {\n"
-                    "    (void)query;\n"
-                    "    (void)acceleration_structure;\n"
-                    "    (void)ray_flags;\n"
-                    "    (void)instance_mask;\n"
-                    "    (void)ray;\n"
-                    "}\n\n"
-                    "template <typename Accel, typename Flags, typename Mask, "
-                    "typename Origin, typename MinDistance, typename Direction, "
-                    "typename MaxDistance>\n"
-                    f"inline void {helper_name}(\n"
-                    "    CglRayQuery query,\n"
-                    "    Accel acceleration_structure,\n"
-                    "    Flags ray_flags,\n"
-                    "    Mask instance_mask,\n"
-                    "    Origin origin,\n"
-                    "    MinDistance min_distance,\n"
-                    "    Direction direction,\n"
-                    "    MaxDistance max_distance) {\n"
-                    "    (void)query;\n"
-                    "    (void)acceleration_structure;\n"
-                    "    (void)ray_flags;\n"
-                    "    (void)instance_mask;\n"
-                    "    (void)origin;\n"
-                    "    (void)min_distance;\n"
-                    "    (void)direction;\n"
-                    "    (void)max_distance;\n"
-                    "}\n\n"
-                )
-                continue
-            if operation in {
-                "CommitProceduralPrimitiveHit",
-                "CandidateTriangleVertexPositions",
-                "CommittedTriangleVertexPositions",
-            }:
-                code += (
-                    "template <typename Arg>\n"
-                    f"inline void {helper_name}(CglRayQuery query, "
-                    "const Arg& arg) {\n"
-                    "    (void)query;\n"
-                    "    (void)arg;\n"
-                    "}\n\n"
-                )
-                continue
-            if return_type == "void":
-                code += (
-                    f"inline void {helper_name}(CglRayQuery query) {{\n"
-                    "    (void)query;\n"
-                    "}\n\n"
-                )
-                continue
-            code += (
-                f"inline {return_type} {helper_name}(CglRayQuery query) {{\n"
-                "    (void)query;\n"
-                f"    return {self.metal_ray_query_default_value(return_type)};\n"
-                "}\n\n"
-            )
-        return code
-
     def generate_metal_wave_helpers(self):
         code = ""
         if self.required_metal_wave_ballot_helper:
@@ -1209,82 +1085,16 @@ class MetalWaveOperationMixin:
         return code
 
     def generate_metal_inverse_helpers(self):
-        code = ""
-        required = getattr(self, "required_metal_inverse_helpers", set())
-        if "float2x2" in required:
-            code += (
-                "static inline float2x2 __crossgl_inverse_float2x2(float2x2 m) {\n"
-                "    float det = m[0][0] * m[1][1] - m[1][0] * m[0][1];\n"
-                "    if (abs(det) <= 1.0e-8) {\n"
-                "        return float2x2(1.0);\n"
-                "    }\n"
-                "    return float2x2(\n"
-                "        float2(m[1][1], -m[0][1]),\n"
-                "        float2(-m[1][0], m[0][0])) / det;\n"
-                "}\n\n"
+        return "".join(
+            matrix_inverse_helper(
+                f"__crossgl_inverse_{matrix}",
+                "float",
+                int(matrix[-1]),
+                qualifiers="static inline ",
             )
-        if "float3x3" in required:
-            code += (
-                "static inline float3x3 __crossgl_inverse_float3x3(float3x3 m) {\n"
-                "    float3 c0 = m[0];\n"
-                "    float3 c1 = m[1];\n"
-                "    float3 c2 = m[2];\n"
-                "    float3 r0 = cross(c1, c2);\n"
-                "    float3 r1 = cross(c2, c0);\n"
-                "    float3 r2 = cross(c0, c1);\n"
-                "    float det = dot(c0, r0);\n"
-                "    if (abs(det) <= 1.0e-8) {\n"
-                "        return float3x3(1.0);\n"
-                "    }\n"
-                "    return transpose(float3x3(r0, r1, r2)) / det;\n"
-                "}\n\n"
-            )
-        if "float4x4" in required:
-            code += (
-                "static inline float __crossgl_det3_float4x4(\n"
-                "    float a00, float a01, float a02,\n"
-                "    float a10, float a11, float a12,\n"
-                "    float a20, float a21, float a22) {\n"
-                "    return a00 * (a11 * a22 - a12 * a21)\n"
-                "         - a01 * (a10 * a22 - a12 * a20)\n"
-                "         + a02 * (a10 * a21 - a11 * a20);\n"
-                "}\n\n"
-                "static inline float __crossgl_cofactor_float4x4(\n"
-                "    float4x4 m, int column, int row) {\n"
-                "    float values[9];\n"
-                "    int index = 0;\n"
-                "    for (int c = 0; c < 4; ++c) {\n"
-                "        if (c == column) {\n"
-                "            continue;\n"
-                "        }\n"
-                "        for (int r = 0; r < 4; ++r) {\n"
-                "            if (r == row) {\n"
-                "                continue;\n"
-                "            }\n"
-                "            values[index++] = m[c][r];\n"
-                "        }\n"
-                "    }\n"
-                "    float minor_det = __crossgl_det3_float4x4(\n"
-                "        values[0], values[1], values[2],\n"
-                "        values[3], values[4], values[5],\n"
-                "        values[6], values[7], values[8]);\n"
-                "    return ((column + row) & 1) ? -minor_det : minor_det;\n"
-                "}\n\n"
-                "static inline float4x4 __crossgl_inverse_float4x4(float4x4 m) {\n"
-                "    float det = determinant(m);\n"
-                "    if (abs(det) <= 1.0e-8) {\n"
-                "        return float4x4(1.0);\n"
-                "    }\n"
-                "    float4x4 result;\n"
-                "    for (int c = 0; c < 4; ++c) {\n"
-                "        for (int r = 0; r < 4; ++r) {\n"
-                "            result[c][r] = __crossgl_cofactor_float4x4(m, r, c) / det;\n"
-                "        }\n"
-                "    }\n"
-                "    return result;\n"
-                "}\n\n"
-            )
-        return code
+            + "\n"
+            for matrix in sorted(getattr(self, "required_metal_inverse_helpers", ()))
+        )
 
     def generate_ray_tracing_op_expression(self, expr):
         raw_args = self.normalized_metal_intrinsic_args(expr.arguments)

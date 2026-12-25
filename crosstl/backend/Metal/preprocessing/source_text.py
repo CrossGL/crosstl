@@ -22,6 +22,7 @@ from .support import (
     METAL_ENTRY_FUNCTION_RE,
     METAL_STATEMENT_DELIMITER_RE,
     METAL_TEMPLATE_DELIMITER_RE,
+    METAL_TEMPLATE_ID_RE,
     MetalMacroExpansionError,
 )
 
@@ -167,7 +168,9 @@ class MetalSourceTextMixin:
         *,
         strip_specialization_arguments: bool = False,
     ) -> str:
-        pattern = re.compile(rf"\b(struct|class|union)\s+{re.escape(old_name)}\b")
+        pattern = re.compile(
+            rf"\b((?:struct|class|union)(?:\s+|\s*alignas\s*\([^{{}};]*?\)\s*)){re.escape(old_name)}\b"
+        )
         match = pattern.search(source)
         if match is None:
             return source
@@ -183,37 +186,41 @@ class MetalSourceTextMixin:
                 declaration_end = angle_end + 1
         return (
             source[: match.start()]
-            + f"{match.group(1)} {new_name}"
+            + f"{match.group(1).rstrip()} {new_name}"
             + source[declaration_end:]
         )
 
-    def _rename_materialized_struct_constructors(
+    def _rename_injected_class_name(
         self, source: str, old_name: str, new_name: str
     ) -> str:
-        """Rename constructor declarators with a materialized template owner."""
+        """Spell the structure's own bare name in its body, and so its constructors, as ``new_name``.
 
-        definitions = self._find_concrete_struct_definitions(source)
-        owner = next(
-            (
-                item
-                for item in definitions
-                if item.name == old_name or item.name == new_name
-            ),
-            None,
-        )
-        if owner is None:
+        In ``template <typename T> struct Vec { Vec add(Vec other) const; }`` the name ``Vec`` without arguments
+        means the instance itself ([temp.local]).
+        """
+
+        masked = self._mask_comments_and_literals(source)
+        body = masked.find("{")
+        if body < 0:
             return source
+        return self._apply_text_replacements(
+            source,
+            self._injected_class_name_edits(
+                source, old_name, new_name, body, len(source)
+            ),
+        )
 
-        replacements: List[Tuple[int, int, str]] = []
-        pattern = re.compile(rf"\b{re.escape(old_name)}\s*(?=\()")
-        for constructor in owner.constructors:
-            if constructor.span is None:
-                continue
-            start, end = constructor.span
-            match = pattern.search(source, start, end)
-            if match is not None:
-                replacements.append((match.start(), match.end(), new_name))
-        return self._apply_text_replacements(source, replacements)
+    def _injected_class_name_edits(
+        self, code: str, old_name: str, new_name: str, start: int, end: int
+    ) -> List[Tuple[int, int, str]]:
+        """The replacements :meth:`_rename_injected_class_name` makes between ``start`` and ``end``."""
+        name = old_name.rsplit("::", 1)[-1]
+        masked = self._mask_comments_and_literals(code)
+        pattern = re.compile(rf"(?<![\w.])(?<!->)(?<!::){re.escape(name)}\b(?!\s*<)")
+        return [
+            (match.start(), match.end(), new_name)
+            for match in pattern.finditer(masked, start, end)
+        ]
 
     def _materialized_function_identifier(self, host_name: str, fallback: str) -> str:
         identifier = re.sub(r"\W", "_", host_name)
@@ -476,13 +483,14 @@ class MetalSourceTextMixin:
         # Operator names still need their own angle-bracket handling below.
         delimiters = re.compile(
             "["
-            + re.escape("()[]\"'/" + target + stop_at + ("<>" if track_angles else ""))
+            + re.escape("()[]\"'/" + target + stop_at + ("<>;" if track_angles else ""))
             + "]"
             + (r"|\boperator" if track_angles else "")
         )
         paren_depth = 0
         bracket_depth = 0
         angle_depth = 0
+        enclosing_angle_depths: List[int] = []
         i = start
         while i < len(code):
             match = delimiters.search(code, i)
@@ -523,8 +531,15 @@ class MetalSourceTextMixin:
                     continue
             if ch == "(":
                 paren_depth += 1
+                enclosing_angle_depths.append(angle_depth)
             elif ch == ")":
                 paren_depth = max(0, paren_depth - 1)
+                # A `<` that a parenthesis leaves open is a comparison.
+                if enclosing_angle_depths:
+                    angle_depth = enclosing_angle_depths.pop()
+            elif ch == ";" and paren_depth == 0:
+                # No template argument list goes past the end of a statement.
+                angle_depth = 0
             elif ch == "[":
                 bracket_depth += 1
             elif ch == "]":
@@ -581,9 +596,9 @@ class MetalSourceTextMixin:
                 bracket_depth += 1
             elif ch == "]":
                 bracket_depth = max(0, bracket_depth - 1)
-            elif ch == "<":
+            elif ch == "<" and paren_depth == 0 and METAL_TEMPLATE_ID_RE.match(code, i):
                 angle_depth += 1
-            elif ch == ">":
+            elif ch == ">" and paren_depth == 0:
                 angle_depth = max(0, angle_depth - 1)
             elif ch == "{":
                 brace_depth += 1

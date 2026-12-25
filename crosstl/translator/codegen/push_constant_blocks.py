@@ -46,6 +46,7 @@ from .glsl_block_layout import (
     declared_buffer_layout,
     member_explicit_alignment,
 )
+from .glsl_buffer_references import holds_buffer_references
 from .glsl_hlsl_cbuffer import layout_scalar_offsets
 from .hlsl_buffer_layout import (
     HlslLayoutError,
@@ -54,6 +55,7 @@ from .hlsl_buffer_layout import (
     struct_type,
     vector_type,
 )
+from .slang_hlsl_cbuffer_layout import slang_block_layout_type
 
 __all__ = [
     "PUSH_CONSTANT_GUARD",
@@ -254,6 +256,8 @@ def glsl_push_constant_cbuffer(codegen, node, layout, block_name):
         _glsl_members(codegen, members, name_of, node.name, offsets=True),
         "",
     )
+    if holds_buffer_references(codegen, node):
+        return vulkan  # Buffer references exist only in Vulkan GLSL.
     if not hasattr(codegen, "glsl_hlsl_cbuffer_loaders"):
         codegen.reset_glsl_hlsl_cbuffers()
     loaders_before = list(codegen.glsl_hlsl_cbuffer_loaders)
@@ -474,8 +478,29 @@ def glsl_push_constant_struct_block(
 # Slang --------------------------------------------------------------------------------------------------------------
 
 
-def _slang_layout(node, name):
+def _slang_layouts_agree(codegen, node):
+    """Whether std140 and std430 put every value of the block ``node`` at the same byte."""
+    try:
+        block = slang_block_layout_type(codegen, node)
+        std140, std430 = (
+            [
+                offset
+                for placement in block_struct_placements(block, layout, root=True)[0]
+                for offset in layout_scalar_offsets(
+                    placement.layout_type, layout, placement.offset
+                )
+            ]
+            for layout in (STD140_LAYOUT, "std430")
+        )
+    except HlslLayoutError:
+        return False
+    return std140 == std430
+
+
+def _slang_layout(node, name, codegen=None):
     layout = push_constant_block_layout(node, "slang", name)
+    if layout == STD140_LAYOUT and codegen and _slang_layouts_agree(codegen, node):
+        return
     if layout != "std430":
         raise PushConstantBlockError(
             "slang",
@@ -506,7 +531,7 @@ def slang_push_constant_cbuffer(codegen, node):
     """
     if not is_push_constant(node):
         return None
-    _slang_layout(node, node.name)
+    _slang_layout(node, node.name, codegen)
     result = f"[[vk::push_constant]] cbuffer {node.name} {{\n"
     for member in _members(node):
         if hasattr(member, "member_type"):

@@ -102,3 +102,28 @@ def test_read_point_size_member_of_a_pixel_input_is_refused(tmp_path):
             "points.frag.hlsl",
             source_backend="directx",
         )
+
+
+def test_a_member_of_that_name_in_another_struct_is_not_a_read(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+struct Uniforms { float pointSize; };
+struct Point { float4 position [[position]]; float pointSize [[point_size]]; half4 color; };
+vertex Point vs(uint v [[vertex_id]], const device float4* p [[buffer(0)]], constant Uniforms& u [[buffer(1)]]) {
+    Point o;
+    o.position = p[v];
+    o.pointSize = u.pointSize;
+    o.color = half4(p[v]);
+    return o;
+}
+fragment half4 fs(Point in [[stage_in]]) { return in.color; }
+"""
+    code = _translate(tmp_path, source, "points.metal")
+    assert code.count("BuiltIn PointSize") == 1
+    _spirv_val(tmp_path, code)
+    with pytest.raises(TranslationDiagnostic, match="gl_PointSize"):
+        _translate(
+            tmp_path,
+            source.replace("return in.color", "return in.pointSize"),
+            "r.metal",
+        )

@@ -403,7 +403,7 @@ class MetalSynchronizationMixin:
         buffer = self.generate_without_structured_buffer_index_lowering(
             element.array, is_main
         )
-        place = f"{buffer}[{self.generate_expression(element.index, is_main)}]"
+        place = f"{buffer}[{self.generate_index(element.index, is_main)}]"
         for loaded in (self.generate_expression(element, is_main), f"(*{buffer})"):
             if target.startswith(loaded):
                 return place + target[len(loaded) :]

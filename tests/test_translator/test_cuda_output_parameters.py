@@ -3,7 +3,8 @@
 Both emitters wrote ``void setx(inout float x)`` as ``void setx(float x)``, so the callee's writes never reached the
 caller. They now write ``float& x``, and ``float (&v)[2]`` for an array. A reference binds the caller's object where
 CrossGL copies in and out, so a call that passes one variable to an ``out``/``inout`` parameter and to another
-parameter that reaches the caller is refused.
+parameter that reaches the caller copies the arguments into locals and back, as does a call that passes a matrix
+column, a swizzle or a value of another type.
 """
 
 import pytest
@@ -12,6 +13,7 @@ import crosstl
 from crosstl.translator.codegen.c_reference_parameters import reference_declarator
 from crosstl.translator.codegen.cuda_refusals import CudaLoweringRefused
 from crosstl.translator.codegen.hip_refusals import HipLoweringRefused
+from tools.coverage import validators
 
 DIRECTIONS = """
 shader main {
@@ -70,6 +72,12 @@ def test_reference_declarator(declarator, name, expected):
     assert reference_declarator(declarator, name) == expected
 
 
+def _validates(backend, code):
+    if not validators.missing(backend):
+        verdict = validators.validate(backend, code, "compute")
+        assert verdict.accepted, verdict.log + code
+
+
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_out_and_inout_parameters_are_references(tmp_path, backend):
     code = _translate(tmp_path, DIRECTIONS, backend)
@@ -85,14 +93,28 @@ def test_out_and_inout_parameters_are_references(tmp_path, backend):
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 @pytest.mark.parametrize(
-    ("signature", "call"),
+    ("signature", "call", "copied"),
     [
-        ("void two(inout float x, inout float y)", "two(a, a);"),
-        ("void two(inout float x, out float y)", "two(v.x, v.y);"),
-        ("void two(inout float x, float y[2])", "two(c[0], c);"),
+        (
+            "void two(inout float x, inout float y)",
+            "two(a, a);",
+            "float cgl_out_0 = a; float cgl_out_1 = a; two(cgl_out_0, cgl_out_1); a = cgl_out_0; a = cgl_out_1;",
+        ),
+        (
+            "void two(inout float x, out float y)",
+            "two(v.x, v.y);",
+            "float cgl_out_0 = v.x; float cgl_out_1; two(cgl_out_0, cgl_out_1); v.x = cgl_out_0; v.y = cgl_out_1;",
+        ),
+        (
+            "void two(inout float x, float y[2])",
+            "two(c[0], c);",
+            "float cgl_out_0 = c[0]; two(cgl_out_0, c); c[0] = cgl_out_0;",
+        ),
     ],
 )
-def test_overlapping_output_arguments_are_refused(tmp_path, backend, signature, call):
+def test_overlapping_output_arguments_are_copied(
+    tmp_path, backend, signature, call, copied
+):
     source = f"""
     shader main {{
         buffer float* results;
@@ -111,9 +133,9 @@ def test_overlapping_output_arguments_are_refused(tmp_path, backend, signature, 
         }}
     }}
     """
-    with pytest.raises(REFUSED[backend]) as error:
-        _translate(tmp_path, source, backend)
-    assert "overlapping out/inout arguments" in str(error.value)
+    code = _translate(tmp_path, source, backend)
+    assert f"[&]() {{ {copied} }}();" in code
+    _validates(backend, code)
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
@@ -157,23 +179,23 @@ shader main {{
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 @pytest.mark.parametrize(
-    ("call", "message"),
+    ("call", "copied"),
     [
-        ("bump<vec2>(v.xy, vec2(1.0));", "swizzle passed to an out/inout parameter"),
-        ("both<float>(a, a);", "overlapping out/inout arguments"),
+        ("bump<vec2>(v.xy, vec2(1.0));", "bump_vec2(cgl_out_0, "),
+        ("both<float>(a, a);", "both_float(cgl_out_0, cgl_out_1);"),
         # Deduced type arguments, an overload, and a call in a specialized body.
-        ("bump(v.xy, vec2(1.0));", "bump_vec2 receives '.xy' as argument 1"),
-        ("both(a, a);", "both_float receives a through more than one parameter"),
-        ("inc<vec2>(v.zw, w);", "inc_vec2_overload1 receives '.zw' as argument 1"),
-        ("twice<float>(a);", "both_float receives x through more than one parameter"),
+        ("bump(v.xy, vec2(1.0));", "bump_vec2(cgl_out_0, "),
+        ("both(a, a);", "both_float(cgl_out_0, cgl_out_1);"),
+        ("inc<vec2>(v.zw, w);", "inc_vec2_overload1(cgl_out_0, w);"),
+        ("twice<float>(a);", "both_float(cgl_out_0, cgl_out_1); x = cgl_out_0;"),
     ],
 )
-def test_generic_callees_get_the_reference_argument_checks(
-    tmp_path, backend, call, message
+def test_generic_callees_get_copies_of_unbindable_arguments(
+    tmp_path, backend, call, copied
 ):
-    with pytest.raises(REFUSED[backend]) as error:
-        _translate(tmp_path, GENERIC_CALLS.format(call=call), backend)
-    assert message in str(error.value)
+    code = _translate(tmp_path, GENERIC_CALLS.format(call=call), backend)
+    assert copied in code
+    _validates(backend, code)
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
@@ -189,22 +211,22 @@ def test_generic_callees_with_bindable_arguments_translate(tmp_path, backend):
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 @pytest.mark.parametrize(
-    ("signature", "call", "message"),
+    ("signature", "call", "copied"),
     [
         (
             "void count(out int k)",
             "count(f);",
-            "count receives argument 1 of type float for a parameter of type int",
+            "int cgl_out_0; count(cgl_out_0); f = float(cgl_out_0);",
         ),
         (
             "void count(inout float k)",
             "count(n);",
-            "count receives argument 1 of type int for a parameter of type float",
+            "float cgl_out_0 = float(n); count(cgl_out_0); n = int(cgl_out_0);",
         ),
     ],
 )
-def test_output_arguments_of_another_type_are_refused(
-    tmp_path, backend, signature, call, message
+def test_output_arguments_of_another_type_are_converted(
+    tmp_path, backend, signature, call, copied
 ):
     # Issue #3197: a C++ reference binds only an object of its own type.
     source = f"""
@@ -222,10 +244,9 @@ def test_output_arguments_of_another_type_are_refused(
         }}
     }}
     """
-    with pytest.raises(REFUSED[backend]) as error:
-        _translate(tmp_path, source, backend)
-    assert "out/inout argument of another type" in str(error.value)
-    assert message in str(error.value)
+    code = _translate(tmp_path, source, backend)
+    assert copied in code
+    _validates(backend, code)
 
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
@@ -254,3 +275,58 @@ def test_output_argument_types_of_overloads_and_generics_are_not_compared(
     }
     """
     _translate(tmp_path, source, backend)
+
+
+PATHS = """#version 460
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer A { float x[]; };
+layout(std430, binding = 1) buffer B { float o[]; };
+void add(inout vec2 v, float s) { v += s; }
+float take(inout vec2 v, out float w) { v *= 2.0; w = v.x; return v.y; }
+int next(inout int i) { return i++; }
+void main() {
+  mat2 m = mat2(x[0], x[1], x[2], x[3]);
+  add(m[1], 3.0);
+  int i = 0;
+  float w;
+  float r = take(m[next(i)], w);
+  vec4 v = vec4(1.0, 2.0, 3.0, 4.0);
+  add(v.zx, 0.5);
+  while (take(v.yw, w) < 40.0) { r += 1.0; }
+  o[0] = m[0].x + m[1].y + r + w + v.x;
+}
+"""
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_columns_and_swizzles_are_copied_where_the_call_stands(tmp_path, backend):
+    path = tmp_path / "paths.comp"
+    path.write_text(PATHS, encoding="utf-8")
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "add(cgl_out_0, 3.0f); m[1] = " in code
+    # The index is evaluated once, for the read and the write.
+    assert code.count("next(i)") == 1
+    assert "const auto cgl_index_0 = next(i);" in code
+    assert "auto cgl_value = take(cgl_out_1, w); m[cgl_index_0] = " in code
+    assert "while (([&]() {" in code
+    _validates(backend, code)
+
+
+@pytest.mark.parametrize("backend", ["cuda", "hip"])
+def test_metal_references_to_one_variable_stay_references(tmp_path, backend):
+    path = tmp_path / "alias.metal"
+    path.write_text(
+        """#include <metal_stdlib>
+using namespace metal;
+void two(thread float& a, thread float& b) { a += 1.0f; b += a; }
+kernel void probe(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float q = o[i];
+  two(q, q);
+  o[i] = q;
+}
+""",
+        encoding="utf-8",
+    )
+    code = crosstl.translate(str(path), backend=backend, format_output=False)
+    assert "two(q, q);" in code
+    _validates(backend, code)

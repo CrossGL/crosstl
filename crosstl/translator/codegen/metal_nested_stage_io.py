@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from ..ast import StructNode
 from .array_utils import split_array_type_suffix
+from .buffer_member_layout import member_attribute_names
+from .metal_imageblocks import IMAGEBLOCK_DATA
 
 __all__ = ["collect_metal_nested_stage_io_member_lowerings"]
 
@@ -74,6 +76,9 @@ def collect_metal_nested_stage_io_member_lowerings(
         for member in getattr(struct, "members", []) or []:
             nested_name = _member_struct_name(codegen, member, structs_by_name)
             if nested_name is None or nested_name in visited:
+                continue
+            if IMAGEBLOCK_DATA in member_attribute_names(member):
+                # Tile memory keeps the layout its explicit imageblock declares (metal_imageblocks.py).
                 continue
             visited.add(nested_name)
             nested = structs_by_name[nested_name]

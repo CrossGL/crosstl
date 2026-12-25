@@ -210,6 +210,135 @@ def test_mixed_records_execute(tmp_path, case, offset):
     _execute(request, expected, tmp_path, **options)
 
 
+NESTED_SOURCE = """#include <metal_stdlib>
+using namespace metal;
+struct Payload { long offset; int value; };
+struct Pair { float weights[2]; Payload payload; };
+struct Record { int before; Payload payload; int middle; Pair pairs[2]; uint after; };
+kernel void nested_storage(const device Record* values [[buffer(0)]],
+                           device Record* results [[buffer(1)]],
+                           uint tid [[thread_position_in_grid]]) {
+    uint j = tid + 1u;
+    results[j].before = values[tid].after + 1;
+    results[j].payload.offset = values[tid].pairs[1].payload.offset;
+    results[j].payload.value = values[tid].payload.value + values[tid].middle;
+    results[j].middle = values[tid].before;
+    for (int i = 0; i < 2; ++i) {
+        results[j].pairs[i].weights[0] = values[tid].pairs[1 - i].weights[1];
+        results[j].pairs[i].weights[1] = values[tid].pairs[i].weights[0];
+        results[j].pairs[i].payload.offset = values[tid].payload.offset;
+        results[j].pairs[i].payload.value = values[tid].pairs[i].payload.value;
+    }
+    results[j].after = 7u;
+}
+"""
+
+
+def _nested_request(root, target):
+    _, descriptor, package = _package(
+        root, target, "uint", (1, 1, 1), source=NESTED_SOURCE, software_subgroups=False
+    )
+    layout = next(
+        b["scalarLayout"]
+        for b in descriptor["bindings"]
+        if "values" in (b["name"], (b["scalarLayout"] or {}).get("memberName"))
+    )
+    assert layout["elementStrideBytes"] == 88
+    records = [
+        {
+            "before": 10 + i,
+            "payload": {"offset": -(2**40) - i, "value": 20 + i},
+            "middle": 30 + i,
+            "pairs": [
+                {
+                    "weights": [i + k + 0.5, i - k - 0.25],
+                    "payload": {"offset": 2**50 + i + k, "value": -i - k},
+                }
+                for k in range(2)
+            ],
+            "after": 40 + i,
+        }
+        for i in range(3)
+    ]
+    expected_records = [
+        {
+            "before": record["after"] + 1,
+            "payload": {
+                "offset": record["pairs"][1]["payload"]["offset"],
+                "value": record["payload"]["value"] + record["middle"],
+            },
+            "middle": record["before"],
+            "pairs": [
+                {
+                    "weights": [
+                        record["pairs"][1 - k]["weights"][1],
+                        record["pairs"][k]["weights"][0],
+                    ],
+                    "payload": {
+                        "offset": record["payload"]["offset"],
+                        "value": record["pairs"][k]["payload"]["value"],
+                    },
+                }
+                for k in range(2)
+            ],
+            "after": 7,
+        }
+        for record in records
+    ]
+    words = layout["elementStrideBytes"] // 4
+    guard = [0x5A1B2C3D] * words
+
+    def value(name, content):
+        return RuntimeValue(
+            name=name,
+            dtype="uint32",
+            shape=(len(content) // words, words),
+            values=content,
+        )
+
+    expected = guard + pack_storage_records(layout, expected_records) + guard
+    inputs = {
+        "values": value("values", pack_storage_records(layout, records)),
+        "results": value("results", guard + [0] * (3 * words) + guard),
+    }
+    request = build_native_loader_dispatch_request(
+        descriptor,
+        package,
+        _bound_values(descriptor, inputs),
+        _bound_values(descriptor, {"results": value("results", expected)}),
+        {"workgroupCount": [3, 1, 1], "workgroupSize": [1, 1, 1]},
+        expected_target=target,
+    )
+    assert not request.execution_plan.diagnostics
+    return request, _bound_values(
+        descriptor,
+        {"results": {"dtype": "uint32", "shape": [5, words], "values": expected}},
+    )
+
+
+@pytest.mark.parametrize("target", ("metal", "opengl", "directx"))
+def test_nested_record_package_compiles(tmp_path, target):
+    request, _ = _nested_request(tmp_path, target)
+    _compile(request.artifact_path.read_text(), target, tmp_path)
+
+
+def test_nested_records_execute(tmp_path):
+    if os.environ.get(REQUIRE_ENV) != "1":
+        pytest.skip(f"set {REQUIRE_ENV}=1 for required mixed-record execution")
+    target = {"linux": "opengl", "darwin": "metal", "win32": "directx"}[sys.platform]
+    request, expected = _nested_request(tmp_path, target)
+    options = (
+        {
+            "original_source": NESTED_SOURCE,
+            "original_entry": "nested_storage",
+            "metal_compile_flags": ("-Wall", "-Wextra", "-Werror"),
+        }
+        if target == "metal"
+        else {}
+    )
+    _execute(request, expected, tmp_path, **options)
+
+
 def test_mixed_records_are_required_in_native_ci():
     workflow = Path(".github/workflows/demo-project-testing.yml").read_text()
     step = workflow.split("- name: Validate collective helper arguments", 1)[1].split(

@@ -1,10 +1,14 @@
 """Struct, union and enum declarations, shared aggregates, out-of-class member definitions, struct methods and balanced-group skipping in the CUDA parser."""
 
+from crosstl.translator.refusals import CudaSyntaxError
+
 from ..CudaAst import (
     EnumNode,
     StructNode,
+    TypeAliasNode,
     VariableNode,
 )
+from ..static_members import enumerator_constants
 
 
 class CudaRecordMixin:
@@ -161,6 +165,9 @@ class CudaRecordMixin:
 
     def parse_struct(self):
         struct_index = self.current_index
+        pending = getattr(self, "pending_template_header", None)
+        is_template = pending is not None and pending[1] == struct_index
+        template_parameters = self.take_template_header(struct_index)
         aggregate_type = self.eat(self.current_token[0])[1]
         attributes = self.parse_cuda_struct_attribute_prefix()
         name = self.parse_name_component()
@@ -169,27 +176,46 @@ class CudaRecordMixin:
         self.struct_names.add(name)
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
-            return self.mark_union(
-                StructNode(name, [], attributes=attributes), aggregate_type
-            )
+            node = StructNode(name, [], attributes=attributes)
+            node.template_parameters = template_parameters
+            return self.mark_union(node, aggregate_type)
+        bases = []
         if self.current_token[0] == "COLON":
-            self.skip_struct_inheritance_clause()
+            bases = self.skip_struct_inheritance_clause()
         self.eat("LBRACE")
-        self.begin_struct_methods(name, struct_index)
+        self.begin_struct_methods(name, struct_index, is_template)
         try:
             members = self.parse_struct_members()
         finally:
             node = self.end_struct_methods(StructNode(name, [], attributes=attributes))
         node.members = members
+        node.has_virtual_functions = any(
+            token[0] == "VIRTUAL"
+            for token in self.tokens[struct_index : self.current_index]
+        )
+        node.base_classes = bases
+        node.template_parameters = template_parameters
         self.eat("RBRACE")
+        node.attributes = [
+            *attributes,
+            *self.skip_gnu_attributes(),
+            *self.pragma_pack.attributes(),
+        ]
         self.eat("SEMICOLON")
 
         return self.mark_union(node, aggregate_type)
 
     def skip_struct_inheritance_clause(self):
+        """Skip ``: public Base`` and return the base structures of the program that it names."""
         self.eat("COLON")
+        bases = []
         while self.current_token[0] not in {"LBRACE", "EOF"}:
-            self.eat(self.current_token[0])
+            name = self.eat(self.current_token[0])[1]
+            if name in self.struct_names:
+                if self.current_token[0] == "LESS_THAN":
+                    name += self.parse_template_suffix()
+                bases.append(name)
+        return bases
 
     def is_out_of_class_member_definition_start(self):
         index = self.current_index
@@ -359,7 +385,7 @@ class CudaRecordMixin:
                 continue
             if self.is_identifier_value("friend"):
                 if self.is_struct_method_start():
-                    self.skip_struct_method()
+                    self.parse_friend_function()
                 else:
                     self.skip_until_semicolon()
                 continue
@@ -378,19 +404,42 @@ class CudaRecordMixin:
                 self.parse_struct()
                 continue
             if self.current_token[0] == "ENUM":
-                self.parse_enum()
+                enum = self.parse_enum()
+                members.extend(enumerator_constants(enum))
+                if enum.name:
+                    self.keep_member_types(
+                        TypeAliasNode(enum.underlying_type or "int", enum.name)
+                    )
                 continue
             if self.is_struct_method_start():
                 self.parse_or_skip_struct_method()
                 continue
             if self.is_type_alias_start():
-                self.parse_type_alias()
+                self.keep_member_types(self.parse_type_alias())
+                continue
+
+            if self.is_function_pointer_declaration_start():
+                member = self.parse_function_pointer_variable_declaration()
+                if not str(member.vtype).endswith("]"):
+                    raise CudaSyntaxError(
+                        f"The member '{member.name}' points to a function, which no shading language has"
+                    )
+                members.append(member)
+                self.eat("SEMICOLON")
                 continue
 
             member_declarations = self.parse_variable_declaration_list()
             members.extend(member_declarations)
             self.eat("SEMICOLON")
         return members
+
+    def keep_member_types(self, aliases):
+        """Keep the types that a structure declares for :mod:`..record_templates`, which resolves ``S::type``."""
+        sink = self.struct_method_sinks[-1] if self.struct_method_sinks else None
+        if sink is not None:
+            for alias in aliases if isinstance(aliases, list) else [aliases]:
+                if isinstance(alias, TypeAliasNode):
+                    sink.member_types.append(alias)
 
     def is_templated_type_alias_start(self):
         if self.current_token[0] != "TEMPLATE":

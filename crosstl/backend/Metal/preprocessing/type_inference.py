@@ -11,6 +11,9 @@ from typing import (
 
 from ..arithmetic_conversions import builtin_arithmetic_conversion
 from ..array_element_receivers import array_element_receiver_end
+from ..builtin_type_spellings import one_word_integer_types
+from ..member_address_types import decayed_member_array_type
+from ..member_path_types import member_of_member_type
 from .support import (
     IDENTIFIER_RE,
     _MetalBufferTypeView,
@@ -41,7 +44,7 @@ class MetalTypeInferenceMixin:
             "mutable",
         }
         kept = [token for token in tokens if token not in dropped]
-        return " ".join(kept).strip()
+        return one_word_integer_types(" ".join(kept).strip())
 
     def _normalize_known_address_space_pointer_type(
         self, type_text: str
@@ -250,7 +253,14 @@ class MetalTypeInferenceMixin:
             return None
         match = re.match(r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\[", expr)
         if match is None:
-            return None
+            return member_of_member_type(
+                self,
+                expr,
+                buffer_element_types,
+                local_variable_types,
+                struct_field_types,
+                structs_by_name,
+            )
         element_end = array_element_receiver_end(expr, match.end() - 1, 1)
         if element_end is None:
             return None
@@ -303,8 +313,16 @@ class MetalTypeInferenceMixin:
             return None
         base = operand[:bracket].strip()
         if IDENTIFIER_RE.fullmatch(base) is None:
-            return None
-        pointer_type = self._buffer_pointer_type(buffer_element_types, base)
+            # `&messages->entries[index]`
+            pointer_type = decayed_member_array_type(
+                self,
+                base,
+                buffer_element_types,
+                local_variable_types,
+                struct_field_types,
+            )
+        else:
+            pointer_type = self._buffer_pointer_type(buffer_element_types, base)
         if pointer_type is None:
             return None
         # `&rows[i]` of `T rows[N][M]` points to a row array, not to a `T`.
@@ -360,7 +378,10 @@ class MetalTypeInferenceMixin:
             return None
         split = self._split_top_level_binary_arithmetic(expression)
         if split is None:
-            return None
+            # `loader.dst + 4`: a pointer member keeps its declared type.
+            return self._normalize_known_address_space_pointer_type(
+                self._struct_member_field_type(expression, struct_field_types) or ""
+            )
         left_expr, operator, right_expr = split
         if operator not in {"+", "-"}:
             return None

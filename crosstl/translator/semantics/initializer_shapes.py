@@ -85,6 +85,11 @@ def refuse_initializer_shape_mismatches(program, source, target) -> None:
     _ShapeWalker(program, target).run_program()
 
 
+def value_shape_walker(program, target):
+    """A walker whose ``value_shape`` tells the vector or matrix an expression is, for the names in its ``scope``."""
+    return _ShapeWalker(program, target)
+
+
 class _ShapeWalker(ScopedWalker):
     def __init__(self, program, target):
         super().__init__(program)

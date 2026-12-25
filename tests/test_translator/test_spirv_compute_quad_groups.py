@@ -283,3 +283,21 @@ def test_derivatives_read_the_declared_linear_quad_on_lavapipe(tmp_path, lavapip
         column = lanes.index(gi) & 1
         expected.append(inputs[lanes[2 + column]] - inputs[lanes[column]])
     assert values == expected
+
+
+@pytest.mark.parametrize(("size", "quad"), [((8, 8, 1), _quad), ((64, 1, 1), _linear)])
+def test_hlsl_quads_follow_the_thread_group_size_on_lavapipe(
+    tmp_path, lavapipe, size, quad
+):
+    path = tmp_path / "shader.hlsl"
+    path.write_text(
+        "RWStructuredBuffer<int> fin : register(u0);\n"
+        "RWStructuredBuffer<int> outp : register(u1);\n"
+        f"[numthreads({size[0]}, {size[1]}, {size[2]})]\n"
+        "void main(uint gi : SV_GroupIndex) { outp[gi] = QuadReadAcrossY(fin[gi]); }\n"
+    )
+    assembly = crosstl.translate(str(path), backend="vulkan", format_output=False)
+
+    values = _run(tmp_path, lavapipe, assembly, list(range(64)))
+
+    assert values == [quad(gi)[quad(gi).index(gi) ^ 2] for gi in range(64)]

@@ -141,7 +141,6 @@ def test_webgl_refuses_a_vertex_layer_output(tmp_path):
 @pytest.mark.parametrize(
     "builtin, value_type",
     [
-        ("gl_PrimitiveShadingRateEXT", "int"),
         ("gl_ViewportMaskNV", "int"),
         ("gl_SecondaryPositionNV", "vec4"),
         ("gl_SecondaryViewportMaskNV", "int"),
@@ -165,6 +164,56 @@ shader P {{
 """
     with pytest.raises(Exception, match=f"no vertex output built-in for @{builtin}"):
         translate(tmp_path, source)
+
+
+VERTEX_OUTPUT_PARAMETERS = """
+shader OutputParameters {
+    vertex {
+        void main(vec4 p @POSITION, out vec4 position @gl_Position, out %s) {
+            position = p;
+            %s
+        }
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "parameter, body, store",
+    [
+        ("int slice @gl_Layer", "slice = 1;", "gl_Layer = 1;"),
+        ("int view @gl_ViewportIndex", "view = 1;", "gl_ViewportIndex = 1;"),
+        ("uint slice @gl_Layer", "slice = uint(p.x);", "gl_Layer = int(uint(p.x));"),
+        ("int slice @gl_Layer", "slice = 1; slice += 2;", "gl_Layer += 2;"),
+        ("uint s @SV_RenderTargetArrayIndex", "s = 1u;", "gl_Layer = int(1u);"),
+    ],
+)
+def test_vertex_layer_and_viewport_parameters_write_the_builtins(
+    tmp_path, parameter, body, store
+):
+    # The parameter form declared ``flat out int gl_Layer;``, which GLSL does not allow.
+    glsl = translate(tmp_path, VERTEX_OUTPUT_PARAMETERS % (parameter, body))
+
+    assert glsl.splitlines()[1] == LAYER_EXTENSION
+    assert store in glsl
+    assert not re.search(r"\bout\s+\w+\s+gl_", glsl)
+    assert_compiles(tmp_path, glsl, "vert")
+
+
+def test_vertex_output_parameters_glsl_cannot_express_are_refused(tmp_path):
+    source = VERTEX_OUTPUT_PARAMETERS % ("int mask @gl_ViewportMaskNV", "mask = 1;")
+    with pytest.raises(Exception, match="no vertex output built-in for @gl_Viewport"):
+        translate(tmp_path, source)
+
+
+def test_a_vertex_shader_writes_the_shading_rate_of_its_primitive(tmp_path):
+    source = VERTEX_OUTPUT_PARAMETERS % (
+        "uint rate @gl_PrimitiveShadingRateEXT",
+        "rate = 1u;",
+    )
+    glsl = translate(tmp_path, source)
+    assert "#extension GL_EXT_fragment_shading_rate : require" in glsl
+    assert "gl_PrimitiveShadingRateEXT = int(1u);" in glsl
 
 
 @pytest.mark.parametrize(

@@ -17,6 +17,7 @@ from ..ast import (
     LiteralNode,
     MemberAccessNode,
     MeshOpNode,
+    PointerAccessNode,
     RayQueryOpNode,
     RayTracingOpNode,
     ReturnNode,
@@ -42,11 +43,16 @@ from .spirv_call_expressions import SpirvCallExpressionMixin
 from .spirv_control_flow import SpirvControlFlowMixin
 from .spirv_cooperative_matrices import SpirvCooperativeMatrixMixin
 from .spirv_default_uniforms import SpirvDefaultUniformMixin
+from .spirv_entry_bindings import restore_shadowed_globals, shadowed_global_state
 from .spirv_entry_locations import (
     interface_location_state,
     restore_interface_location_state,
 )
 from .spirv_entry_point_parameters import SpirvEntryPointParameterMixin
+from .spirv_entry_resources import (
+    release_bindings_of_other_entries,
+    scoped_block_members,
+)
 from .spirv_entry_selection import SpirvEntrySelectionMixin
 from .spirv_enums_and_structs import SpirvEnumStructMixin
 from .spirv_exact_lookups import spirv_builtin_call_key
@@ -541,14 +547,16 @@ class VulkanSPIRVCodeGen(
             self.restore_resource_binding_state(
                 self.entry_point_resource_binding_baseline
             )
+            release_bindings_of_other_entries(self, function_node.name)
         entry_interface_locations = (
             interface_location_state(self) if is_entry_point else None
         )
+        shadowed_globals = (
+            shadowed_global_state(self, function_node) if is_entry_point else None
+        )
         program_cbuffer_members = self.cbuffer_members
-        entry_cbuffer_members = (
-            self.entry_cbuffer_members.get(function_node.name, {})
-            if is_entry_point
-            else {}
+        entry_cbuffer_members = scoped_block_members(
+            self, function_node, is_entry_point
         )
         if entry_cbuffer_members:
             # The members of this kernel's own constant blocks (spirv_entry_resources).
@@ -638,6 +646,7 @@ class VulkanSPIRVCodeGen(
             self.restore_resource_binding_state(previous_entry_resource_binding_state)
         if entry_interface_locations is not None:
             restore_interface_location_state(self, entry_interface_locations)
+        restore_shadowed_globals(self, shadowed_globals)
         if entry_cbuffer_members:
             for name, member in self.cbuffer_members.items():
                 if name not in entry_cbuffer_members:
@@ -1007,6 +1016,10 @@ class VulkanSPIRVCodeGen(
 
         elif is_comma_expression(expr):
             return spirv_comma_expression(self, expr)
+
+        elif isinstance(expr, PointerAccessNode):
+            # A member through a pointer that is not the index of a buffer's element yet (word_view_fallback).
+            raise self.unsupported_pointer_dereference_error(expr)
 
         else:
             self.refuse_lowering(f"Unknown expression type {type(expr).__name__}")

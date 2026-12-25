@@ -80,7 +80,6 @@ def _translate(tmp_path, source, backend):
     [
         ("vertex", "gl_BaseInstance", "int"),
         ("vertex", "gl_BaseVertex", "int"),
-        ("vertex", "gl_DrawID", "int"),
         ("fragment", "gl_PointCoord", "vec2"),
         ("fragment", "gl_SamplePosition", "vec2"),
         ("compute", "gl_SMIDNV", "uint"),
@@ -95,7 +94,7 @@ def test_wgsl_refuses_a_builtin_it_has_no_value_for(tmp_path, stage, name, type_
 def test_wgsl_refuses_an_unbound_builtin_read_in_a_helper(tmp_path):
     source = """shader Probe {
     uint sm() {
-        return gl_SMIDNV;
+        return gl_QuadGroupID;
     }
     compute {
         buffer uint* outp;
@@ -106,7 +105,7 @@ def test_wgsl_refuses_an_unbound_builtin_read_in_a_helper(tmp_path):
     }
 }
 """
-    with pytest.raises(WGSLRefusal, match=r"built-in gl_SMIDNV\b"):
+    with pytest.raises(WGSLRefusal, match=r"built-in gl_QuadGroupID\b"):
         _translate(tmp_path, source, "wgsl")
 
 
@@ -169,9 +168,8 @@ def test_slang_reads_ray_flags_and_object_world_matrices_through_intrinsics(tmp_
 @pytest.mark.parametrize(
     "stage, name, type_name",
     [
-        ("fragment", "gl_SamplePosition", "vec2"),
-        ("compute", "gl_SMIDNV", "uint"),
-        ("compute", "gl_SMCountNV", "uint"),
+        ("compute", "gl_QuadGroupID", "uint"),
+        ("fragment", "gl_NumSamples", "int"),
     ],
 )
 def test_slang_refuses_a_builtin_it_has_no_value_for(tmp_path, stage, name, type_name):
@@ -182,7 +180,7 @@ def test_slang_refuses_a_builtin_it_has_no_value_for(tmp_path, stage, name, type
 def test_slang_refuses_an_unbound_builtin_read_in_a_helper(tmp_path):
     source = """shader Probe {
     uint sm() {
-        return gl_SMIDNV;
+        return gl_QuadGroupID;
     }
     compute {
         buffer uint* outp;
@@ -194,7 +192,7 @@ def test_slang_refuses_an_unbound_builtin_read_in_a_helper(tmp_path):
 }
 """
     with pytest.raises(
-        SlangLoweringRefused, match=r"built-in gl_SMIDNV in a helper function"
+        SlangLoweringRefused, match=r"built-in gl_QuadGroupID in a helper function"
     ):
         _translate(tmp_path, source, "slang")
 

@@ -24,6 +24,7 @@ from copy import deepcopy
 from .ast_walk import walk_ast_values
 from .hlsl_entry_arguments import (
     entry_argument_owner,
+    entry_argument_owners,
     rename_module_references,
     rename_references,
     separate_entry_argument_names,
@@ -95,9 +96,9 @@ class EntryResources:
         if len(kept) != len(variables):
             self.ast.global_variables = kept
         for block in blocks:
-            owner = entry_argument_owner(block)
-            if owner is not None:
-                self.pipelines.setdefault(block.name, set()).add(owner)
+            owners = entry_argument_owners(block)
+            if owners:
+                self.pipelines.setdefault(block.name, set()).update(owners)
 
     def bind(self, pipeline, node) -> None:
         """Record that an entry point of ``pipeline`` binds ``node``."""

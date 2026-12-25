@@ -2,6 +2,7 @@
 
 from ..ast import (
     ArrayAccessNode,
+    FunctionCallNode,
     IdentifierNode,
     VariableNode,
 )
@@ -44,11 +45,16 @@ class SlangTextureQueriesMixin:
             )
 
         resource_name = self.generate_expression(args[0])
-        base_helper_name = f"cgl_textureQueryLevels_{resource_type}"
+        resource_slang_type = self.resource_query_slang_type(args[0], resource_type)
+        base_helper_name = self.resource_query_helper_name(
+            "textureQueryLevels", resource_type, resource_slang_type
+        )
         helper_name = self.helper_function_name(base_helper_name)
         self.register_helper_function(
             helper_name,
-            self.build_texture_query_levels_helper(helper_name, resource_type, spec),
+            self.build_texture_query_levels_helper(
+                helper_name, spec, resource_slang_type
+            ),
         )
         return f"{helper_name}({resource_name})"
 
@@ -198,8 +204,7 @@ class SlangTextureQueriesMixin:
             "}"
         )
 
-    def build_texture_query_levels_helper(self, helper_name, resource_type, spec):
-        resource_slang_type = self.convert_type(resource_type)
+    def build_texture_query_levels_helper(self, helper_name, spec, resource_slang_type):
         declarations = self.query_local_declarations(spec)
         get_dimensions_args = self.texture_query_levels_args(spec)
         return (
@@ -248,6 +253,8 @@ class SlangTextureQueriesMixin:
             "sampler1D": (("width",), True, False),
             "sampler1DArray": (("width", "elements"), True, False),
             "sampler2D": (("width", "height"), True, False),
+            "sampler1DShadow": (("width",), True, False),
+            "sampler1DArrayShadow": (("width", "elements"), True, False),
             "sampler2DShadow": (("width", "height"), True, False),
             "sampler2DArray": (("width", "height", "elements"), True, False),
             "sampler2DArrayShadow": (
@@ -315,7 +322,9 @@ class SlangTextureQueriesMixin:
             "iimage2DMSArray": (("width", "height", "elements"), False, True),
             "uimage2DMSArray": (("width", "height", "elements"), False, True),
         }
-        spec = specs.get(type_name)
+        spec = specs.get(type_name) or specs.get(
+            self.sampled_texture_shape_type(type_name)
+        )
         if spec is None:
             return None
         dimensions, mip, samples, *rest = spec
@@ -378,6 +387,9 @@ class SlangTextureQueriesMixin:
         )
 
     def get_expression_type(self, node):
+        if isinstance(node, FunctionCallNode):
+            name = self.expression_root_identifier_name(node.function)
+            return self.user_function_return_types.get(name)
         name = self.get_expression_name(node)
         if name is None:
             return None
@@ -400,7 +412,11 @@ class SlangTextureQueriesMixin:
         type_name = self.type_name_string(type_name)
         if not isinstance(type_name, str):
             return None
-        return split_array_type_suffix(type_name)[0]
+        base = split_array_type_suffix(type_name)[0]
+        if base.startswith(("itexture", "utexture")):
+            # A separate integer texture answers the queries of its combined form.
+            return f"{base[0]}sampler{base[len('itexture'):]}"
+        return base
 
     def is_multisample_sampler_type(self, type_name):
         return self.sampled_texture_shape_type(type_name) in {
@@ -408,8 +424,12 @@ class SlangTextureQueriesMixin:
             "sampler2DMSArray",
         }
 
+    def texel_fetch_shape_type(self, type_name):
+        """The shape a texel is read from: a depth texture has the shape of the texture without comparison."""
+        return (self.sampled_texture_shape_type(type_name) or "").removesuffix("Shadow")
+
     def is_texel_fetch_sampler_type(self, type_name):
-        return self.sampled_texture_shape_type(type_name) in {
+        return self.texel_fetch_shape_type(type_name) in {
             "sampler1D",
             "sampler1DArray",
             "sampler2D",
@@ -429,7 +449,7 @@ class SlangTextureQueriesMixin:
         }
 
     def texel_fetch_coord_constructor(self, type_name):
-        base_type = self.sampled_texture_shape_type(type_name)
+        base_type = self.texel_fetch_shape_type(type_name)
         if base_type in {"sampler1D", "sampler1DArray"}:
             return "int2" if base_type == "sampler1D" else "int3"
         if base_type in {"sampler3D", "sampler2DArray"}:

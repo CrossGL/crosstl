@@ -84,14 +84,9 @@ _SUB_GROUP_RENAMES = {
     "sub_group_ballot_find_lsb": "subgroupBallotFindLSB",
     "sub_group_ballot_find_msb": "subgroupBallotFindMSB",
 }
-# DXC declares HLSL's WaveActiveBitAnd, WaveActiveBitOr and WaveActiveBitXor for unsigned integers only, and the HLSL
-# output does not yet convert a signed operand, so the bitwise sub-group reductions of cl_khr_subgroup_non_uniform_arithmetic
-# stay refused until it does; their scans and clustered reductions are lowered otherwise and keep their mapping.
-_UNCONVERTED_REDUCTIONS = frozenset({"and", "or", "xor"})
 for _op, _crossgl in _GROUP_OPERATIONS.items():
     for _kind in ("", "non_uniform_"):
-        if _op not in _UNCONVERTED_REDUCTIONS:
-            _SUB_GROUP_RENAMES[f"sub_group_{_kind}reduce_{_op}"] = f"subgroup{_crossgl}"
+        _SUB_GROUP_RENAMES[f"sub_group_{_kind}reduce_{_op}"] = f"subgroup{_crossgl}"
         _SUB_GROUP_RENAMES[f"sub_group_{_kind}scan_inclusive_{_op}"] = (
             f"subgroupInclusive{_crossgl}"
         )
@@ -205,16 +200,28 @@ def _shape(type_name):
 def _operand_shape(converter, argument):
     """``(lanes, element)`` of a scalar or short vector argument, or ``None``."""
     shape = converter.opencl_shape(argument)
-    return None if shape is None else (shape[1], shape[0])
+    if shape is None:
+        return converter.opencl_argument_shape(argument)
+    return shape[1], shape[0]
 
 
 def _typed(lanes, element):
     return element if lanes == 1 else f"vec{lanes}<{element}>"
 
 
+_ADDRESS_TYPES = {
+    "size_t": "u64",
+    "uintptr_t": "u64",
+    "ptrdiff_t": "i64",
+    "intptr_t": "i64",
+}
+
+
 def _reinterpret(converter, func_name, arg):
     """``as_<type>(arg)``, or ``None`` when ``func_name`` is not one or the sizes differ."""
-    target = converter.convert_hip_type_to_crossgl(func_name[3:])
+    name = func_name[3:]
+    # The importer computes with 32-bit sizes, but a cast keeps all 64 bits of its operand.
+    target = _ADDRESS_TYPES.get(name) or converter.convert_hip_type_to_crossgl(name)
     target_shape = _shape(target)
     source_shape = _operand_shape(converter, arg)
     if target_shape is None or source_shape is None:

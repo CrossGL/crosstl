@@ -2,6 +2,11 @@
 
 import re
 
+from ..aggregate_constructors import (
+    aggregate_constructor,
+    declare_aggregate_constructors,
+    has_every_member,
+)
 from ..constant_constructor_folding import (
     fold_constant_constructor_call,
     in_constant_initialization,
@@ -37,6 +42,18 @@ class MetalConstructorMixin:
         self.constructor_contracts_by_owner = {}
         self.constructor_factory_names = {}
         self.pending_constructor_factories = []
+        for node in structs or []:
+            # `constexpr S() = default;` leaves S an aggregate: only user-provided constructors
+            # make it none (C++14 [dcl.init.aggr]/1, [dcl.fct.def.default]/5).
+            constructors = getattr(node, "constructors", None) or []
+            if constructors and all(
+                getattr(constructor, "declaration_kind", None) == "default"
+                for constructor in constructors
+            ):
+                node.constructors = []
+        declare_aggregate_constructors(
+            self, [node for node in structs or [] if isinstance(node, StructNode)]
+        )
         for struct_node in structs or []:
             if not isinstance(struct_node, StructNode):
                 continue
@@ -327,8 +344,11 @@ class MetalConstructorMixin:
         constructors = [
             constructor
             for constructor in all_constructors
-            if self.constructor_receiver_address_space(constructor)
-            == receiver_address_space
+            if (
+                aggregate_constructor(all_constructors) is not None
+                or self.constructor_receiver_address_space(constructor)
+                == receiver_address_space
+            )
             and (
                 allow_explicit
                 or "explicit" not in {
@@ -608,6 +628,13 @@ class MetalConstructorMixin:
             )
         if folded is not None:
             return folded
+        aggregate = aggregate_constructor([constructor])
+        if aggregate is not None and has_every_member(aggregate):
+            values = [
+                self.generate_initializer_value(argument, is_main, parameter.vtype)
+                for argument, parameter in zip(completed_arguments, aggregate.params)
+            ]
+            return f"{self.map_type(owner)}({', '.join(values)})"
         helper = self.reserve_constructor_factory(
             struct_node,
             constructor,
@@ -621,8 +648,13 @@ class MetalConstructorMixin:
             self.template_type_bindings.append(type_bindings)
         try:
             rendered = ", ".join(
-                self.generate_expression(argument, is_main)
-                for argument in completed_arguments
+                (
+                    self.generate_initializer_value(argument, is_main, parameter.vtype)
+                    if isinstance(argument, InitializerListNode)
+                    and self.metal_constructor_contract(parameter.vtype) is not None
+                    else self.generate_expression(argument, is_main)
+                )
+                for argument, parameter in zip(completed_arguments, constructor.params)
             )
         finally:
             if type_bindings:
@@ -966,6 +998,9 @@ class MetalConstructorMixin:
         contract = self.metal_constructor_contract(owner)
         if contract is None:
             return
+        aggregate = aggregate_constructor(contract[1])
+        if initialized and aggregate is not None and has_every_member(aggregate):
+            return
         qualifiers = {
             str(qualifier).lower()
             for qualifier in getattr(declaration, "qualifiers", []) or []
@@ -1144,7 +1179,10 @@ class MetalConstructorMixin:
             vector_type = self.metal_vector_component_parts(element_type)
             matrix_type = self.metal_matrix_type_parts(element_type)
             wide_vector = self.wide_vector_type_info(element_type, source_location)
-            if scalar_type is not None:
+            if self.metal_cooperative_matrix_type_parts(element_type) is not None:
+                # ``simdgroup_matrix<T, C, R>(0)`` is zero everywhere.
+                value = FunctionCallNode(element_type, [0])
+            elif scalar_type is not None:
                 value = (
                     False
                     if self.normalized_metal_type(self.resolve_type_alias(element_type))

@@ -14,8 +14,10 @@ word and ``Load<float4>(a)`` into one word, so every target read different value
 scalar or vector ``T`` of ``float``, ``int``, ``uint`` or ``bool`` components as word accesses of ``T``'s width
 plus a bit cast: ``Load<float4>(a)`` is ``uintBitsToFloat(buffer_load4(b, a))``, ``Store(a, f)`` for a ``float f``
 is ``buffer_store(b, a, floatBitsToUint(f))``. A ``bool`` is stored as ``0u`` or ``1u`` and loaded as the word
-compared with zero, as DXC does. Other ``T`` (16- or 64-bit components, matrices, structures, arrays) and stored
-values whose type is not known are refused.
+compared with zero, as DXC does. A structure goes through a helper function
+(:mod:`~crosstl.backend.DirectX.byte_address_structs`), and so does a ``T`` of 64-bit components, each of which is
+two words with the low one first. A long vector (Shader Model 6.9) moves with ``coopVecLoad`` and ``coopVecStore``. Other ``T`` (16-bit components, matrices, arrays) and stored values whose type is
+not known are refused.
 """
 
 from __future__ import annotations
@@ -23,8 +25,15 @@ from __future__ import annotations
 import re
 
 from ..common_ast import BinaryOpNode, FunctionCallNode, TernaryOpNode, UnaryOpNode
+from .min_precision_storage import child_values, stored_type_name
 
-__all__ = ["byte_address_method_expression", "word_shape"]
+__all__ = [
+    "byte_address_method_expression",
+    "typed_load",
+    "wide_shape",
+    "word_shape",
+    "word_store",
+]
 
 _FAMILIES = {
     "float": "float",
@@ -49,8 +58,21 @@ def word_shape(raw_type):
     return _FAMILIES[match.group(1)], int(match.group(2) or 1)
 
 
+_WIDE_VECTOR = re.compile(r"(u?int64_t|double)([1-4])?")
+_WIDE_TEMPLATE_VECTOR = re.compile(r"vector\s*<\s*(u?int64_t|double)\s*,\s*([1-4])\s*>")
+
+
+def wide_shape(raw_type):
+    """``(component type, lanes)`` of a 64-bit scalar or vector HLSL type, or ``None``."""
+    text = str(raw_type or "").strip()
+    match = _WIDE_VECTOR.fullmatch(text) or _WIDE_TEMPLATE_VECTOR.fullmatch(text)
+    return None if match is None else (match.group(1), int(match.group(2) or 1))
+
+
 # HLSL intrinsics whose result shape the importer does not track, for deducing a stored value's type.
 _BITCASTS = {"asuint": "uint", "asint": "int", "asfloat": "float"}
+# The intrinsics that join the elements of a vector, or whose value is a vector of ``bool``.
+_JOINING = frozenset({"all", "any", "dot", "isfinite", "isinf", "isnan"})
 _UINT_LANES = frozenset({"f32tof16", "countbits"})
 _FLOAT_LANES = frozenset({"f16tof32"})
 _UINT_SCALARS = frozenset(
@@ -137,11 +159,30 @@ def _binary_shape(importer, expression):
     return None
 
 
+def _raw_type(importer, expression):
+    return importer.resolve_integer_alias(
+        importer.expression_value_raw_type(expression)
+    )
+
+
+def _computes_in_minimum_precision(importer, expression):
+    """Whether a value may have fewer bits than the ones it is stored with."""
+    if isinstance(expression, (list, tuple)):
+        parts = expression
+    elif expression is None or isinstance(expression, (bool, int, float)):
+        return False
+    else:
+        # A variable may be a plain name here.
+        name = _raw_type(importer, expression)
+        if name != stored_type_name(name):
+            return True
+        parts = () if isinstance(expression, str) else child_values(expression)
+    return any(_computes_in_minimum_precision(importer, part) for part in parts)
+
+
 def _value_shape(importer, expression):
     """``(family, lanes)`` of a stored value, for ``Store(a, v)``, which moves the bytes of ``v``'s type."""
-    shape = word_shape(
-        importer.resolve_integer_alias(importer.expression_value_raw_type(expression))
-    )
+    shape = word_shape(stored_type_name(_raw_type(importer, expression)))
     if shape is not None:
         return shape
     if isinstance(expression, FunctionCallNode) and isinstance(expression.name, str):
@@ -163,6 +204,55 @@ def _value_shape(importer, expression):
     return None
 
 
+def _long_vector(importer, raw_type):
+    """The CrossGL type of ``raw_type`` and its element count, if it is a vector longer than 4 whose bytes load."""
+    text = importer.canonical_composite_type(str(raw_type or ""))
+    if not re.match(r"vector\s*<", text):
+        return None
+    mapped = importer.long_vector_type("vector", text[text.index("<") + 1 : -1])
+    match = re.fullmatch(r"CoopVec<(\w+),(\d+)>", mapped or "")
+    if match is None or int(match.group(2)) <= 4 or match.group(1) == "bool":
+        return None
+    return mapped, f"{match.group(2)}, {match.group(1)}"
+
+
+def _long_vector_value(importer, expression):
+    """The HLSL type of ``expression``, where it is a long vector that an operator or intrinsic computes."""
+    raw_type = importer.canonical_composite_type(
+        str(_raw_type(importer, expression) or "")
+    )
+    if raw_type:
+        return raw_type if _long_vector(importer, raw_type) else None
+    if isinstance(expression, FunctionCallNode) and isinstance(expression.name, str):
+        name = importer.normalize_hlsl_intrinsic_name(expression.name)
+        arguments = list(expression.args or [])
+        if name in getattr(importer, "source_functions", {}) or name in _JOINING:
+            return None
+        if name == "select":
+            arguments = arguments[1:]
+        found = _first_long_vector(importer, arguments)
+        if found is not None and name in _BITCASTS:
+            return re.sub(r"<\s*\w+", f"<{_BITCASTS[name]}", found)
+        return found
+    if isinstance(expression, BinaryOpNode):
+        if importer.binary_operator_text(expression.op) in _COMPARISONS:
+            return None
+        return _first_long_vector(importer, [expression.left, expression.right])
+    if isinstance(expression, TernaryOpNode):
+        branches = [expression.true_expr, expression.false_expr]
+        return _first_long_vector(importer, branches)
+    if isinstance(expression, UnaryOpNode):
+        if importer.binary_operator_text(expression.op) == "!":
+            return None
+        return _long_vector_value(importer, expression.operand)
+    return None
+
+
+def _first_long_vector(importer, expressions):
+    found = (_long_vector_value(importer, expression) for expression in expressions)
+    return next((raw_type for raw_type in found if raw_type), None)
+
+
 def _crossgl_type(family, lanes):
     return family if lanes == 1 else f"{_PREFIXES[family]}vec{lanes}"
 
@@ -171,8 +261,13 @@ def _suffix(lanes):
     return "" if lanes == 1 else str(lanes)
 
 
-def _typed_load(shape, buffer, address):
+def typed_load(shape, buffer, address):
     family, lanes = shape
+    if family == "double":
+        return f"packDouble2x32(buffer_load2({buffer}, {address}))"
+    if family in ("uint64_t", "int64_t"):
+        bits = f"packUint2x32(buffer_load2({buffer}, {address}))"
+        return bits if family == "uint64_t" else f"int64_t({bits})"
     words = f"buffer_load{_suffix(lanes)}({buffer}, {address})"
     if family == "uint":
         return words
@@ -182,8 +277,13 @@ def _typed_load(shape, buffer, address):
     return f"{_crossgl_type(family, lanes)}({words})"
 
 
-def _word_store(shape, buffer, address, value, value_shape):
+def word_store(shape, buffer, address, value, value_shape):
     family, lanes = shape
+    if family == "double":
+        return f"buffer_store2({buffer}, {address}, uvec2(unpackDouble2x32({value})))"
+    if family in ("uint64_t", "int64_t"):
+        bits = value if family == "uint64_t" else f"uint64_t({value})"
+        return f"buffer_store2({buffer}, {address}, unpackUint2x32({bits}))"
     converted = (
         value if value_shape == shape else f"{_crossgl_type(family, lanes)}({value})"
     )
@@ -215,10 +315,20 @@ def byte_address_method_expression(
         if template is None:
             return None
         shape = word_shape(template)
+        if shape is None and len(rendered_args) == 1:
+            loaded = importer.byte_address_struct_access(
+                "load", template, buffer, rendered_args
+            )
+            if loaded is not None:
+                return loaded
+        long_vector = _long_vector(importer, template)
+        if long_vector is not None and len(rendered_args) == 1:
+            arguments = f"{buffer}, {rendered_args[0]}"
+            return f"coopVecLoad<{long_vector[1]}>({arguments})"
         if shape is None:
             return importer.refuse_import(
-                f"DirectX ByteAddressBuffer Load<{template}>: only 32-bit scalar and vector types of float, int, "
-                "uint or bool components are imported",
+                f"DirectX ByteAddressBuffer Load<{template}>: only scalar and vector types of 32- or 64-bit "
+                "components and structures of them are imported",
                 f"buffer_load({buffer}, 0u)",
             )
         if len(rendered_args) != 1:
@@ -227,23 +337,39 @@ def byte_address_method_expression(
             return importer.refuse_import(
                 f"DirectX ByteAddressBuffer Load<{template}> with a tiled-resource status output"
             )
-        return _typed_load(shape, buffer, rendered_args[0])
+        return typed_load(shape, buffer, rendered_args[0])
 
     if len(rendered_args) != 2:
         return None
     value_shape = _value_shape(importer, raw_args[1])
     shape = word_shape(template) if template is not None else value_shape
+    if _computes_in_minimum_precision(importer, raw_args[1]):
+        value_shape = None
     if shape == ("uint", 1) and value_shape == shape:
         return None
     if shape is None:
+        stored_type = importer.expression_value_raw_type(raw_args[1])
+        if template is None and not stored_type:
+            stored_type = _long_vector_value(importer, raw_args[1])
+        long_vector = _long_vector(importer, template or stored_type)
+        if long_vector is not None and value_shape is None:
+            value = f"{long_vector[0]}({rendered_args[1]})"
+            return f"coopVecStore({value}, {buffer}, {rendered_args[0]})"
+        stored = importer.byte_address_struct_access(
+            "store",
+            template or stored_type,
+            buffer,
+            rendered_args,
+        )
+        if stored is not None:
+            return stored
         if template is not None:
             described = f"Store<{template}>"
         else:
-            value_type = importer.expression_value_raw_type(raw_args[1])
-            described = f"Store of a {value_type or 'value of unknown type'}"
+            described = f"Store of a {stored_type or 'value of unknown type'}"
         return importer.refuse_import(
-            f"DirectX ByteAddressBuffer {described}: Store moves the bytes of its value's type, and only 32-bit "
-            "scalar and vector types of float, int, uint or bool components are imported",
+            f"DirectX ByteAddressBuffer {described}: Store moves the bytes of its value's type, and only "
+            "scalar and vector types of 32- or 64-bit components and structures of them are imported",
             f"buffer_store({buffer}, {rendered_args[0]}, 0u)",
         )
-    return _word_store(shape, buffer, rendered_args[0], rendered_args[1], value_shape)
+    return word_store(shape, buffer, rendered_args[0], rendered_args[1], value_shape)

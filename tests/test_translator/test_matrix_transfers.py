@@ -14,6 +14,7 @@ cross-lane exchange.
 """
 
 import os
+import shutil
 import struct
 import sys
 from fractions import Fraction
@@ -66,7 +67,9 @@ from crosstl.translator.parser import Parser
 from tests.cooperative_matrix_parsing import keeping_untyped_cooperative_matrices
 from tests.runtime_helpers import _validate
 from tests.test_translator.test_loop_updates import _execute
+from tests.test_translator.test_memory_views import _run, _vulkan_runtime
 from tests.test_translator.test_metal_builtin_ownership import _compile
+from tools.coverage import execution
 
 REQUIRE_ENV = "CROSTL_REQUIRE_MATRIX_TRANSFER_RUNTIME"
 TARGETS = ("opengl", "directx")
@@ -1410,7 +1413,8 @@ def test_a_lane_view_keeps_its_own_provenance():
 
 
 @pytest.mark.parametrize("target", TARGETS)
-def test_unviewed_matrices_need_the_mapping_for_software_lowering(tmp_path, target):
+def test_software_lowering_works_without_the_mapping(tmp_path, target):
+    # Without it every lane holds whole matrices (semantics.subgroup_matrices).
     report = translate_project(
         ProjectConfig(
             root=_write(tmp_path, OPAQUE_KERNEL),
@@ -1436,11 +1440,21 @@ def test_unviewed_matrices_need_the_mapping_for_software_lowering(tmp_path, targ
         ),
         format_output=False,
     ).to_json()
-    assert report["summary"]["translatedCount"] == 0
-    (diagnostic,) = report["diagnostics"]
-    assert diagnostic["code"] == (
-        f"project.translate.{target}-cooperative-matrix-unsupported"
-    )
+    assert report["diagnostics"] == []
+    (artifact,) = report["artifacts"]
+    text = (tmp_path / artifact["path"]).read_text()
+    runtime = _vulkan_runtime()
+    if runtime is None or not shutil.which("spirv-as"):
+        pytest.skip("requires a Vulkan driver")
+    module = execution.as_spirv({"directx": "hlsl", "opengl": "glsl"}[target], text)
+    if module is None:
+        pytest.skip(f"the {target} compiler is not installed")
+    src, size = _inputs(), 8 + 4 * 192
+    buffers = [
+        struct.pack(f"<{len(values)}f", *values) for values in (src, [GUARD] * size)
+    ]
+    _src, dst = _run(tmp_path, runtime, module, buffers)
+    assert list(struct.unpack(f"<{size}f", dst)) == _opaque_expected(src)
 
 
 def _write(root, source):

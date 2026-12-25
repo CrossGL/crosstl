@@ -61,6 +61,7 @@ from crosstl.translator.codegen.rust_refusals import RustLoweringRefused
 from crosstl.translator.lexer import Lexer
 from crosstl.translator.parser import Parser
 from crosstl.translator.refusals import RustRefusal
+from crosstl.translator.semantics import apply_rule_carrying
 from tools.coverage import rustgpu
 
 
@@ -11163,7 +11164,7 @@ def test_default_composite_statics_use_lazy_lock(tmp_path):
     assert "pub tint: Vec3," in generated_code
     assert "pub model: Mat4," in generated_code
     assert "fn DIRECTION() -> Vec3 {" in generated_code
-    assert "fn TRANSFORM() -> Mat4 {" in generated_code
+    assert "const TRANSFORM: Mat4 = Mat4::ZERO;" in generated_code
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
@@ -13918,7 +13919,7 @@ def test_matrix_intrinsics_infer_rust_value_types_and_smoke_compile(tmp_path):
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
-def test_rust_refuses_rectangular_matrix_parameters():
+def test_rust_refuses_rectangular_matrix_stage_inputs():
     code = """
     shader RectangularMatrix {
         fragment {
@@ -13930,7 +13931,7 @@ def test_rust_refuses_rectangular_matrix_parameters():
     }
     """
 
-    with pytest.raises(RustRefusal, match="glam has no 3x4 matrix of f32"):
+    with pytest.raises(RustLoweringRefused, match="holds as a structure of columns"):
         generate_code(parse_code(tokenize_code(code)))
 
 
@@ -14198,11 +14199,20 @@ def test_integer_bit_intrinsics_infer_result_types_and_smoke_compile(tmp_path):
     }
     """
 
+    # The generator alone writes the functions core has; the semantic passes define the others.
     with pytest.raises(
         RustLoweringRefused,
-        match="function: 'bitfieldReverse' has no rust-gpu lowering",
+        match="function: 'findLSB' has no rust-gpu lowering",
     ):
         generate_code(parse_code(tokenize_code(code)))
+    program = parse_code(tokenize_code(code))
+    apply_rule_carrying(program, "cgl", "rust")
+    generated_code = generate_code(program)
+
+    assert "u32::reverse_bits(__v.x)" in generated_code
+    assert "(u32::count_ones(scalarMask) as i32)" in generated_code
+    assert "cgl_rule_builtin_bitfieldExtract_i32_v3(signedMask" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_bit_reinterpret_intrinsics_preserve_shape_and_smoke_compile(tmp_path):
@@ -15253,10 +15263,11 @@ def test_double_vector_and_matrix_types_emit_rust_names(tmp_path):
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 3x4 matrix of f32 \(Mat3x4<f32>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+    assert "affine: Mat3x4" in generated_code
+    assert "jacobian: DMat4x3" in generated_code
+    assert "pub struct DMat4x3" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_matrix_constructors_flatten_vector_args_once(tmp_path):
@@ -15346,10 +15357,9 @@ def test_inferred_matrix_constructor_bindings_use_matrix_types(tmp_path):
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 3x4 matrix of f32 \(Mat3x4<f32>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+    assert "let affine: Mat3x4 = Mat3x4::from_cols_array(" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_inferred_matrix_binary_bindings_prefer_matrix_operands(tmp_path):
@@ -15506,7 +15516,7 @@ def test_mixed_vector_and_matrix_scalar_binary_operands_cast_to_components():
     assert "{ let __cgl_mat_arg_" not in generated_code
 
 
-def test_matrix_vector_binary_operands_promote_components_and_result_size():
+def test_matrix_vector_binary_operands_promote_components_and_result_size(tmp_path):
     code = """
     void probe(
         mat2 transform,
@@ -15521,10 +15531,10 @@ def test_matrix_vector_binary_operands_promote_components_and_result_size():
         let inferredMatVec = transform * preciseAmount;
         let inferredMatVecReverseComponents = preciseTransform * amount;
         let inferredMatIntVec = transform * pixel;
-        dvec2 declaredMatVec = transform * amount;
+        dvec2 declaredMatVec = dvec2(transform * amount);
         let inferredVecMat = preciseAmount * transform;
         let inferredVecMatReverseComponents = amount * preciseTransform;
-        dvec2 declaredVecMat = amount * transform;
+        dvec2 declaredVecMat = dvec2(amount * transform);
         let rectMatVec = affine * uv;
         let rectVecMat = normal * affine;
     }
@@ -15532,10 +15542,10 @@ def test_matrix_vector_binary_operands_promote_components_and_result_size():
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 2x3 matrix of f32 \(Mat2x3<f32>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+    assert "let rectMatVec: Vec3 = (affine * uv);" in generated_code
+    assert "let rectVecMat: Vec2 = ((affine).transpose() * normal);" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_vector_comparison_binary_operands_emit_boolean_lanes(tmp_path):
@@ -16254,10 +16264,11 @@ def test_narrow_generic_vector_constructors_emit_rust_names():
 
     tokens = tokenize_code(code)
     ast = parse_code(tokens)
-    with pytest.raises(
-        RustRefusal, match=r"spirv-std's glam has no vector of u8 \(Vec4<u8>\)"
-    ):
-        generate_code(ast)
+    generated_code = generate_code(ast)
+
+    for vector in ("U8Vec4", "I16Vec2", "F16Vec2"):
+        assert f": {vector} = {vector}::new(" in generated_code
+        assert f"pub struct {vector} {{" in generated_code
 
 
 def test_inferred_let_vector_declarations_preserve_vector_type():
@@ -17625,9 +17636,11 @@ def test_rust_cbuffer_basic_uniform_buffer(tmp_path):
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
     assert (
-        "#[repr(C)]\n#[derive(Debug, Clone, Copy, Default)]\npub struct SceneData {"
+        "#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct SceneData {"
         in generated_code
     )
+    # A glam matrix is the identity by default, and a structure without an initializer is zero.
+    assert "viewProjection: Mat4::ZERO" in generated_code
     assert "pub viewProjection: Mat4," in generated_code
     assert "pub cameraPosition: Vec3," in generated_code
     assert "pub time: f32," in generated_code
@@ -18120,9 +18133,11 @@ def test_rust_cbuffer_repr_c_and_derive(tmp_path):
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
     assert (
-        "#[repr(C)]\n#[derive(Debug, Clone, Copy, Default)]\npub struct CameraData {"
+        "#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct CameraData {"
         in generated_code
     )
+    # A glam matrix is the identity by default, and a structure without an initializer is zero.
+    assert "view: Mat4::ZERO" in generated_code
     assert "pub eyePosition: Vec3," in generated_code
     assert "pub nearPlane: f32," in generated_code
     assert "pub farPlane: f32," in generated_code
@@ -19525,15 +19540,14 @@ def test_rust_hlsl_matrix_alias_constructors_compile(tmp_path):
             half3x2 halfBasis = half3x2(1.0);
             min16float3x2 minBasis = min16float3x2(1.0);
             float16_t3x2 explicitBasis = float16_t3x2(1.0);
-            return basis.c0 + halfBasis.c0 + minBasis.c0 + explicitBasis.c0;
+            return basis[0] + halfBasis[0] + minBasis[0] + explicitBasis[0];
         }
     }
     """
 
-    with pytest.raises(
-        RustRefusal, match=r"glam has no 2x3 matrix of f32 \(Mat2x3<f32>\)"
-    ):
-        generate_code(parse_code(tokenize_code(code)))
+    generated_code = generate_code(parse_code(tokenize_code(code)))
+    assert "basis: Mat2x3" in generated_code
+    assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
 def test_rust_stage_local_function_captures_entry_params(tmp_path):

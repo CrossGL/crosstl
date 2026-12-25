@@ -22,7 +22,6 @@ from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.codegen.SPIRV_codegen import VulkanSPIRVCodeGen
 from crosstl.translator.codegen.spirv_refusals import SpirvLoweringRefused
 from crosstl.translator.codegen.wgsl_codegen import WGSLCodeGen
-from crosstl.translator.diagnostics import TranslationDiagnostic
 
 BITFIELDS = """shader Bitfields {
     RWStructuredBuffer<uint> words @register(u0);
@@ -495,7 +494,7 @@ def test_matrix_select_requires_a_scalar_bool_condition(generator, source):
         "return select(m1, m0, flag);",
     ],
 )
-def test_wgsl_nested_matrix_select_is_refused(statement):
+def test_wgsl_nested_matrix_select_becomes_if_else(statement, tmp_path):
     return_type = "mat3" if statement.startswith("return") else "void"
     source = f"""shader NestedMatrixSelect {{
         {return_type} choose(mat3 m0, mat3 m1, bool flag) {{
@@ -503,8 +502,9 @@ def test_wgsl_nested_matrix_select_is_refused(statement):
         }}
     }}"""
 
-    with pytest.raises(TranslationDiagnostic, match="matrix.*conditional"):
-        WGSLCodeGen().generate(parse(source))
+    generated = WGSLCodeGen().generate(parse(source))
+    assert "select(" not in generated and "if (flag)" in generated
+    _naga_validates(generated, tmp_path)
 
 
 def _slangc_compiles(code, tmp_path):

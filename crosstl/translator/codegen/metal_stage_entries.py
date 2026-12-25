@@ -3,6 +3,7 @@
 import re
 
 from ..ast import (
+    ExpressionNode,
     RayQueryOpNode,
     RayTracingOpNode,
 )
@@ -593,6 +594,7 @@ class MetalStageEntryMixin:
             depth = metal_conservative_depth_semantic(member)
             if depth is not None:
                 return depth
+        if struct_name in self.metal_colour_struct_names:
             color = metal_fragment_output_color_semantic(self, member)
             if color is not None:
                 return color
@@ -873,8 +875,17 @@ class MetalStageEntryMixin:
 
         return "triangle" if raw_return_type == "bool" else "bounding_box"
 
+    def metal_kernel_stage_attribute(self, func):
+        """The ``[[max_total_threads_per_threadgroup(N)]]`` that precedes a kernel which declares one, or ``""``.
+
+        The limit bounds the threadgroup size the host may choose, and a pipeline built without it may support a
+        smaller one than the kernel needs (MSL 3.2 section 5.1.3).
+        """
+        limit = self.metal_stage_threadgroup_limit(func, "compute")
+        return f"[[max_total_threads_per_threadgroup({limit})]] " if limit else ""
+
     def metal_stage_threadgroup_limit(self, func, shader_type, execution_config=None):
-        if shader_type not in {"mesh", "object", "task", "amplification"}:
+        if shader_type not in {"mesh", "object", "task", "amplification", "compute"}:
             return None
 
         arguments = self.metal_stage_attribute_arguments(
@@ -886,7 +897,7 @@ class MetalStageEntryMixin:
                     f"Metal {shader_type} stage max_total_threads_per_threadgroup "
                     "requires exactly one argument"
                 )
-            return self.attribute_value_to_string(arguments[0])
+            return self.metal_threadgroup_limit_text(arguments[0])
 
         if not execution_config:
             return None
@@ -898,6 +909,12 @@ class MetalStageEntryMixin:
             # function keeps the host's choice, so no limit is declared.
             return None
         return self.metal_local_size_threadgroup_total(execution_config)
+
+    def metal_threadgroup_limit_text(self, argument):
+        """The Metal text of a thread limit: a number, or an expression of program-scope constants."""
+        if isinstance(argument, ExpressionNode):
+            return self.generate_expression(argument)
+        return self.attribute_value_to_string(argument)
 
     def metal_stage_attribute_arguments(self, func, attribute_name):
         for attr in getattr(func, "attributes", []) or []:

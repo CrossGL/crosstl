@@ -249,6 +249,7 @@ class ParserProgramStructureMixin:
             elif self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             else:
+                self.refuse_untyped_var_declaration()
                 self.reject_unexpected_token("a shader declaration")
 
         self.eat("RBRACE")
@@ -392,6 +393,7 @@ class ParserProgramStructureMixin:
             elif self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             else:
+                self.refuse_untyped_var_declaration()
                 self.reject_unexpected_token(f"a {stage_type} stage block")
 
         self.eat("RBRACE")
@@ -555,6 +557,7 @@ class ParserProgramStructureMixin:
             elif self.current_token[0] == "SEMICOLON":
                 self.eat("SEMICOLON")
             else:
+                self.refuse_untyped_var_declaration()
                 self.reject_unexpected_token(f"a {stage_type} stage block")
 
         self.eat("RBRACE")

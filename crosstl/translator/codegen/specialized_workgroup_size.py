@@ -7,9 +7,8 @@ keeps ``local_size_{x,y,z}_id`` in the stage's execution metadata next to ``loca
 
 SPIR-V builds the ``WorkgroupSize`` built-in from those specialization constants, which overrides the ``LocalSize``
 execution mode (SPIR-V 1.6 section 3.21, BuiltIn WorkgroupSize). GLSL writes the layout back behind the SPIR-V guard,
-and a driver that compiles the source keeps the defaults, as for ``layout(constant_id)``. HLSL for Direct3D fixes
-``numthreads`` with literals and has no specialization constants, so it refuses a specialized size through
-:func:`require_fixed_workgroup_size`.
+and a driver that compiles the source keeps the defaults, as for ``layout(constant_id)``. HLSL names the constant
+that it declares for the id in ``numthreads`` (:mod:`.hlsl_specialized_workgroup_size`).
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ __all__ = [
     "SPECIALIZED_WORKGROUP_SIZE_KEYS",
     "SpecializedWorkgroupSizeError",
     "has_specialized_workgroup_size",
+    "WorkgroupSizeConstantName",
     "require_fixed_workgroup_size",
     "workgroup_size_specialization_ids",
 ]
@@ -34,6 +34,10 @@ SPECIALIZED_WORKGROUP_SIZE_KEYS = (
 # SpecId is a 32-bit literal, but GLSL writes the id as a signed int literal, so ids up to 2^31 - 1 are portable.
 _MAX_SPECIALIZATION_ID = 2**31 - 1
 _INTEGER = re.compile(r"[+]?[0-9]+")
+
+
+class WorkgroupSizeConstantName(str):
+    """A workgroup dimension that is the name of a constant which the output declares."""
 
 
 class SpecializedWorkgroupSizeError(ValueError):
@@ -83,27 +87,13 @@ def workgroup_size_specialization_ids(
 ) -> tuple[int | None, int | None, int | None]:
     """The SpecId of each workgroup dimension the pipeline sets, or ``None`` for a fixed dimension.
 
-    Two dimensions sharing one id would be one specialization constant setting both, which GLSL rejects; the
-    helper refuses it so no target silently ties them together.
+    Dimensions that name one id are set by one constant, as in WGSL's ``@workgroup_size(size, size)``.
     """
     config = execution_config or {}
     ids = tuple(
         _specialization_id(key, config[key], target) if key in config else None
         for key in SPECIALIZED_WORKGROUP_SIZE_KEYS
     )
-    given = [spec_id for spec_id in ids if spec_id is not None]
-    if len(given) != len(set(given)):
-        raise SpecializedWorkgroupSizeError(
-            "Two workgroup dimensions name the same specialization constant id: "
-            + ", ".join(
-                f"{key} = {spec_id}"
-                for key, spec_id in zip(SPECIALIZED_WORKGROUP_SIZE_KEYS, ids)
-                if spec_id is not None
-            ),
-            target=target,
-            specialization_ids=given,
-            reason="duplicate-specialization-id",
-        )
     return ids
 
 

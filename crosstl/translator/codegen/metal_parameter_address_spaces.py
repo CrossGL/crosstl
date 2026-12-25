@@ -4,8 +4,11 @@ import re
 
 from ..ast import (
     ArrayAccessNode,
+    ArrayType,
     BinaryOpNode,
+    FunctionCallNode,
     IdentifierNode,
+    LiteralNode,
     MemberAccessNode,
     PointerAccessNode,
     PointerReinterpretNode,
@@ -612,6 +615,13 @@ class MetalParameterAddressSpaceMixin:
             isinstance(raw_param_type, (PointerType, ReferenceType))
             or self.is_array_type_node(raw_param_type)
         ):
+            if {"out", "inout"} & self.parameter_qualifier_names(node):
+                # `inout threadgroup T v` becomes a reference in that address space.
+                return self.normalized_address_space(self.parameter_address_space(node))
+            # A type parameter bound to a pointer is written as the pointer's Metal spelling.
+            words = str(raw_param_type).replace("*", " * ").split()
+            if "*" in words and words[0] in {"constant", "device", "threadgroup"}:
+                return words[0]
             return None
         return self.normalized_address_space(
             self.effective_parameter_address_space(
@@ -901,6 +911,11 @@ class MetalParameterAddressSpaceMixin:
             # A nested view names its address space; lowering that view proves
             # it against the view's own source before this result is used.
             return getattr(getattr(arg, "target_type", None), "address_space", None)
+        if isinstance(arg, FunctionCallNode):
+            # A function that returns a pointer names the address space it points into.
+            returned = self.expression_result_type(arg)
+            if isinstance(returned, PointerType) and returned.address_space:
+                return self.normalized_address_space(returned.address_space)
         if isinstance(arg, TernaryOpNode):
             if self.argument_address_space_conflict(arg) is not None:
                 return None
@@ -921,12 +936,71 @@ class MetalParameterAddressSpaceMixin:
             return self.current_address_space_variables[arg_name]
         if arg_name in self.local_variable_types:
             return "thread"
-        if arg_name in self.metal_program_scope_constant_types or (
-            arg_name in self.metal_program_scope_value_globals
-            and arg_name not in self.metal_program_scope_groupshared_globals
+        if (
+            arg_name in self.metal_program_scope_constant_types
+            or arg_name in self.metal_program_scope_value_globals
         ):
             return "constant"
         return None
+
+    def call_argument_type_name(self, expr):
+        """The type of a call argument for generic deduction, with its address space.
+
+        A template parameter deduced from a pointer argument takes the whole
+        pointer type, so ``pick(params.lights, indices)`` with ``constant``
+        pointers specializes the helper for ``constant Light*`` and
+        ``constant uchar*``. The plain result type drops the address space,
+        and the specialized helper then declared bare ``Light*`` parameters,
+        which the Metal compiler rejects because a pointer parameter must
+        name the address space it points into. Only pointer and reference
+        arguments are named here; every other argument keeps the deduction
+        fallback, which knows more about value types than this does. A string literal decays to a pointer into constant
+        memory.
+        """
+        if (
+            isinstance(expr, LiteralNode)
+            and self.type_name_string(expr.literal_type) == "string"
+        ):
+            return "constant char*"
+        try:
+            address_space = self.normalized_address_space(
+                self.argument_address_space(expr)
+            )
+            if address_space is None:
+                return None
+            type_name = self.type_name_string(self.expression_result_type(expr))
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not type_name:
+            return None
+        text = str(type_name).strip()
+        if not text.endswith(("*", "&")):
+            return None
+        # Spell the pointee as Metal writes it before qualifying it: the
+        # result type of a ``constant uchar*`` local is ``uint8*``, and a
+        # qualified spelling is not mapped again when the specialized
+        # parameter is written, so ``constant uint8*`` would reach the
+        # Metal compiler unchanged.
+        try:
+            mapped = self.map_type(text)
+        except (AttributeError, TypeError, ValueError):
+            mapped = None
+        if isinstance(mapped, str) and mapped.strip().endswith(("*", "&")):
+            text = mapped.strip()
+        words = text.split()
+        if words and words[0] in {
+            "constant",
+            "device",
+            "thread",
+            "threadgroup",
+            "threadgroup_imageblock",
+            "object_data",
+            "ray_data",
+        }:
+            return text
+        if text.startswith("const "):
+            return f"const {address_space} {text[len('const ') :]}"
+        return f"{address_space} {text}"
 
     def address_space_qualified_member_address_space(self, expr):
         if isinstance(expr, UnaryOpNode) and getattr(expr, "operator", None) == "&":
@@ -1263,13 +1337,52 @@ class MetalParameterAddressSpaceMixin:
             "(void)0",
         )
 
+    def stores_through_member_pointer(self, target):
+        """Whether ``target`` lies behind a pointer a structure holds.
+
+        ``args.positions[i]`` writes the storage ``positions`` points at. The
+        structure, an argument buffer in ``constant`` memory for one, is read.
+        """
+        steps = 0
+        while target is not None:
+            if isinstance(target, (MemberAccessNode, PointerAccessNode)):
+                container = getattr(
+                    target,
+                    "pointer_expr",
+                    getattr(target, "object", getattr(target, "object_expr", None)),
+                )
+                member = self.struct_member_named_node(container, target.member)
+                held = getattr(
+                    member,
+                    "member_type",
+                    getattr(member, "vtype", getattr(member, "element_type", None)),
+                )
+                while steps and isinstance(held, ArrayType):
+                    held = held.element_type
+                    steps -= 1
+                if isinstance(held, ReferenceType) or (
+                    steps and isinstance(held, PointerType)
+                ):
+                    return self.is_mutable_metal_parameter(held, member)
+                steps = int(isinstance(target, PointerAccessNode))
+                target = container
+            elif isinstance(target, ArrayAccessNode):
+                steps += 1
+                target = getattr(target, "array", getattr(target, "array_expr", None))
+            elif isinstance(target, UnaryOpNode) and target.operator in {"&", "*"}:
+                steps += 1 if target.operator == "*" else -1
+                target = target.operand
+            else:
+                return False
+        return False
+
     def readonly_raw_buffer_assignment_diagnostic(self, target):
         root_name = self.assignment_target_root_name(target)
         if root_name not in self.current_readonly_raw_buffer_parameters:
             return None
-        if self.current_address_space_variables.get(
-            root_name
-        ) == "constant" and self.mutable_const_pointee_pointer_assignment(
+        if self.stores_through_member_pointer(target):
+            return None
+        if self.mutable_const_pointee_pointer_assignment(
             target, root_name, "constant address space"
         ):
             return None
@@ -1296,14 +1409,34 @@ class MetalParameterAddressSpaceMixin:
             "*" in local_type or self.is_crossgl_pointer_type(local_type)
         )
 
+    def stores_through_pointer_member(self, target):
+        """Whether ``target`` is what a pointer member of its root points to (``args.out[i]``).
+
+        A ``const`` structure keeps its pointer from changing, not the memory behind it.
+        """
+        while isinstance(target, (ArrayAccessNode, MemberAccessNode)):
+            if isinstance(target, MemberAccessNode):
+                target = target.object_expr
+                continue
+            target = target.array_expr
+            if isinstance(target, MemberAccessNode):
+                member_type = self.type_name_string(self.expression_result_type(target))
+                if isinstance(member_type, str) and "*" in member_type:
+                    return "const" not in member_type.split()
+        return False
+
     def readonly_metal_parameter_assignment_diagnostic(self, target):
         root_name = self.assignment_target_root_name(target)
         if root_name not in self.current_readonly_metal_parameters:
+            return None
+        if self.stores_through_member_pointer(target):
             return None
         reason = self.current_readonly_metal_parameter_reasons.get(
             root_name, "readonly"
         )
         if self.mutable_const_pointee_pointer_assignment(target, root_name, reason):
+            return None
+        if self.stores_through_pointer_member(target):
             return None
         return self.refuse_lowering(
             f"parameter store: parameter '{root_name}' is {reason}", "(void)0"

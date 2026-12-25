@@ -17,6 +17,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
+from .alias_template_types import before_replaced_type
+from .name_patterns import any_name
+
 _ALIAS_HEAD_RE = re.compile(r"\s*using\s+(?P<name>[A-Za-z_]\w*)\s*=")
 _REFERENCE_RE_CACHE: dict[tuple[str, ...], re.Pattern[str]] = {}
 _MAX_EXPANSION_ROUNDS = 8
@@ -102,8 +105,11 @@ def _reference_pattern(names: Sequence[str]) -> re.Pattern[str]:
     pattern = _REFERENCE_RE_CACHE.get(key)
     if pattern is None:
         pattern = re.compile(
-            r"(?<![\w.])(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
-            rf"(?P<name>{'|'.join(re.escape(name) for name in names)})\s*<"
+            r"(?<![\w.])"
+            # `constant ::lib::array<T>` qualifies the name globally: a keyword is no scope.
+            r"(?!(?:constant|const|device|thread|threadgroup|typename|volatile|return)\b)"
+            r"(?P<qualifier>(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*)"
+            rf"(?P<name>{any_name(names)})\s*<"
         )
         _REFERENCE_RE_CACHE[key] = pattern
     return pattern
@@ -149,7 +155,7 @@ def _expand_once(
         bindings = dict(zip(alias.parameters, arguments))
         target = preprocessor._replace_identifiers(alias.target, bindings)
         target = re.sub(r"^\s*typename\s+", "", target)
-        pieces.append(text[position : match.start()])
+        pieces.append(before_replaced_type(text[position : match.start()], target))
         pieces.append(target)
         position = angle_end + 1
     pieces.append(text[position:])

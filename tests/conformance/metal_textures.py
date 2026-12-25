@@ -6,8 +6,9 @@ takes the N slots from ``n``. :func:`declaration` reads one such argument into t
 :func:`bind` gives the encoder a resource for every record.
 
 Every texture holds texels that are a fixed function of its slot, layer and texel index, so two kernels read the same
-values only where they bind the same textures to the same slots. Every sampler has the same state: normalized
-coordinates, nearest filtering, repeat addressing and no mipmap filter. A native probe may sample several textures
+values only where they bind the same textures to the same slots. A texture a kernel only reads has 2 mipmap levels,
+whose texels differ at every coordinate, but for 1D textures and texture buffers, which have none in Metal. Every
+sampler has the same state: normalized coordinates, nearest filtering, also between levels, and repeat addressing. A native probe may sample several textures
 through one sampler where its CrossGL translation binds one sampler per combined sampler, as for each element of a
 ``sampler2D tex[2]``, and the host gives both the same state. That state differs from an inline
 ``sampler(mag_filter::linear, min_filter::linear)``, whose linear filter and clamp-to-edge addressing ignore the
@@ -29,6 +30,7 @@ from .interface import InterfaceChanged
 _WIDE = 64
 _SIDE = 4
 _LAYERS = 2
+_LEVELS = 2
 _SHAPES = {
     # type: (MTLTextureType name, width, height, depth, array length, slices per layer)
     "texture1d": ("MTLTextureType1D", _WIDE, 1, 1, 1, 1),
@@ -162,16 +164,31 @@ def resources(records: list[dict]) -> dict:
     return {"resources": ordered}
 
 
-def texels(record: dict, slot: int) -> list[bytes]:
-    """The contents of the texture ``record`` binds at ``slot``: one byte string per slice, in slice order."""
-    _, width, height, depth, layers, faces = _SHAPES[record["type"]]
+def levels(record: dict) -> int:
+    """How many mipmap levels the texture of ``record`` has. Metal gives 1D textures and texture buffers one."""
+    if record["access"] in {"write", "read_write"} or _SHAPES[record["type"]][2] == 1:
+        return 1
+    return _LEVELS
+
+
+def extent(record: dict, level: int) -> tuple[int, int, int]:
+    """The width, height and depth of ``level`` of the texture of ``record``."""
+    return tuple(max(1, size >> level) for size in _SHAPES[record["type"]][1:4])
+
+
+def texels(record: dict, slot: int, level: int = 0) -> list[bytes]:
+    """The contents of ``level`` of the texture ``record`` binds at ``slot``: one byte string per slice, in slice
+    order."""
+    width, height, depth = extent(record, level)
+    layers, faces = _SHAPES[record["type"]][4:]
     _, code, _ = _FORMATS[record["element"]]
     per_slice = width * height * depth * 4
     slices = []
     for index in range(layers * faces):
         values = []
         for texel in range(per_slice):
-            word = (texel * 7 + index * 13 + slot * 29) % 61
+            # 5 is no difference modulo 61 of two texels that one coordinate reads from the two levels.
+            word = (texel * 7 + index * 13 + slot * 29 + level * 5) % 61
             values.append(word * 0.125 + 0.0625 if code in "fe" else word + slot)
         slices.append(struct.pack(f"<{per_slice}{code}", *values))
     return slices
@@ -187,6 +204,7 @@ def _texture(Metal, device, record, slot):
     descriptor.setHeight_(height)
     descriptor.setDepth_(depth)
     descriptor.setArrayLength_(layers)
+    descriptor.setMipmapLevelCount_(levels(record))
     descriptor.setStorageMode_(Metal.MTLStorageModeShared)
     usage = Metal.MTLTextureUsageShaderRead
     if record["access"] in {"write", "read_write"}:
@@ -210,11 +228,14 @@ def _texture(Metal, device, record, slot):
     texture = device.newTextureWithDescriptor_(descriptor)
     if texture is None:
         raise RuntimeError(f"Metal {record['type']} allocation failed")
-    region = Metal.MTLRegionMake3D(0, 0, 0, width, height, depth)
-    for index, data in enumerate(texels(record, slot)):
-        texture.replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage_(
-            region, 0, index, data, row, row * height
-        )
+    for level in range(levels(record)):
+        size = extent(record, level)
+        row = size[0] * 4 * component
+        region = Metal.MTLRegionMake3D(0, 0, 0, *size)
+        for index, data in enumerate(texels(record, slot, level)):
+            texture.replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage_(
+                region, level, index, data, row, row * size[1]
+            )
     return texture, None
 
 
@@ -225,6 +246,7 @@ def _sampler(Metal, device, encoded=False):
     addressing = Metal.MTLSamplerAddressModeRepeat
     descriptor.setMinFilter_(filtering)
     descriptor.setMagFilter_(filtering)
+    descriptor.setMipFilter_(Metal.MTLSamplerMipFilterNearest)
     descriptor.setSAddressMode_(addressing)
     descriptor.setTAddressMode_(addressing)
     descriptor.setRAddressMode_(addressing)

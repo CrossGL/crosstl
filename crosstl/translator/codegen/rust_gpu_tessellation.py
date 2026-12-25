@@ -66,6 +66,7 @@ from ..semantics.tessellation_patches import lower_tessellation_patches
 from .ast_walk import walk_ast_values
 from .rust_gpu_geometry import STAGE_INPUT_KIND, STAGE_OUTPUT_KIND
 from .rust_gpu_interface import workgroup_type_name
+from .rust_gpu_per_vertex import per_vertex_builtins
 from .stage_io_semantic_locations import allocate_locations
 from .stage_utils import normalize_stage_name
 
@@ -484,10 +485,14 @@ def _plan_stage(generator, ast, name, stage, other, stage_names, interface):
             }
     referenced = _stage_identifiers(ast, stage)
     renamed = getattr(stage, "rust_renamed_levels", {})
-    for builtins, kind in (
-        (_INPUT_BUILTINS[name], STAGE_INPUT_KIND),
-        (_OUTPUT_BUILTINS[name], STAGE_OUTPUT_KIND),
-    ):
+    inputs = {
+        **_INPUT_BUILTINS[name],
+        **per_vertex_builtins("gl_in", MAX_PATCH_VERTICES),
+    }
+    outputs = _OUTPUT_BUILTINS[name]
+    if name == CONTROL and output_vertices:
+        outputs = {**outputs, **per_vertex_builtins("gl_out", output_vertices)}
+    for builtins, kind in ((inputs, STAGE_INPUT_KIND), (outputs, STAGE_OUTPUT_KIND)):
         for builtin_name in sorted(builtins):
             used = [alias for alias, base in renamed.items() if base == builtin_name]
             spelling = used[0] if used else builtin_name

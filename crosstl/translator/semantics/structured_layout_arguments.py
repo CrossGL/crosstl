@@ -4,7 +4,7 @@
 of it, or a member of one, is then no l-value, so it cannot be an ``out`` or ``inout`` argument. Such parameters are
 copies (GLSL 4.60 section 6.1.1, "Function Calling Conventions"; HLSL specification section 4.7.2): each argument is
 evaluated once, at the call, from left to right, an ``inout`` parameter starts with the argument's value, and the
-argument is written when the function returns. :func:`copy_element_arguments` writes these copies as statements, so
+argument is written when the function returns. :meth:`ElementArgumentCopies.rewrite` writes these copies as statements, so
 that ``total += grow(items[next()].size, 3)`` becomes::
 
     uint cgl_element_place0 = uint(next());
@@ -124,7 +124,7 @@ class ElementArgumentCopies:
         self.pure = pure_user_function_names(iter_functions(program))
         self.fixed = {item.name for item in program.constants or []}
         for block in program.cbuffers or []:
-            self.fixed.add(getattr(block, "name", None))
+            self.fixed.add(str(getattr(block, "name", "")))
             self.fixed.update(member.name for member in block.members or [])
         self.locals = set()
         self.taken = set()

@@ -12,7 +12,8 @@ argument buffers that the host binds, with the commands recorded on the host. Th
 12 and Vulkan expose no coordinate mapping. The type names are CrossGL built-ins so that the Metal generator can emit
 them, but the other generators would copy them verbatim. :func:`refuse_metal_runtime_types` raises
 :class:`MetalRuntimeTypeUnsupportedError` for a use reachable from a stage entry (directly, or through a structure
-that holds one) for every target other than Metal.
+that holds one) for every target other than Metal. A use behind a function constant is left out of HLSL and GLSL output
+instead (:mod:`.switched_off_constants`).
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ from __future__ import annotations
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .declared_types import _dead_functions, _nodes, _short
+from .switched_off_constants import switch_off_unsupported_constants
 
 __all__ = [
+    "METAL_RUNTIME_ENUMERATORS",
     "METAL_RUNTIME_TYPES",
     "MetalRuntimeTypeUnsupportedError",
     "metal_runtime_type_uses",
@@ -41,6 +44,12 @@ METAL_RUNTIME_TYPES = {
         _RATE_MAP,
     ),
 }
+# The enumerators that member functions of these types take, in the spelling CrossGL keeps for them (MSL 4.1 section
+# 6.17.1). Only the Metal runtime types above have a parameter of this enumeration.
+METAL_RUNTIME_ENUMERATORS = frozenset(
+    f"primitive_type::{name}"
+    for name in ("point", "line", "line_strip", "triangle", "triangle_strip")
+)
 _METAL_TARGETS = frozenset({"metal", "cgl", "crossgl"})
 
 
@@ -67,8 +76,12 @@ def _base_name(node):
 
 
 def _holding_structs(program):
-    """Structure name -> the Metal runtime type it holds, directly or through another structure."""
+    """The structures, the runtime type names no structure of the program takes, and the structures that hold one.
+
+    The last maps a structure name to the Metal runtime type it holds, directly or through another structure.
+    """
     structs = [node for node in _nodes(program) if isinstance(node, A.StructNode)]
+    runtime_types = METAL_RUNTIME_TYPES.keys() - {struct.name for struct in structs}
     holding = {}
     changed = True
     while changed:
@@ -80,24 +93,24 @@ def _holding_structs(program):
                 if not isinstance(node, (A.NamedType, A.PrimitiveType)):
                     continue
                 base = _base_name(node)
-                held = base if base in METAL_RUNTIME_TYPES else holding.get(base)
+                held = base if base in runtime_types else holding.get(base)
                 if held is not None:
                     holding[struct.name] = held
                     changed = True
                     break
-    return structs, holding
+    return structs, runtime_types, holding
 
 
 def metal_runtime_type_uses(program):
     """``(type name, node)`` for each use of a Metal runtime type in code a stage entry can reach."""
-    structs, holding = _holding_structs(program)
+    structs, runtime_types, holding = _holding_structs(program)
     skip = _dead_functions(program) | {id(struct) for struct in structs}
     uses = []
     for node in _nodes(program, skip):
         if not isinstance(node, (A.NamedType, A.PrimitiveType)):
             continue
         base = _base_name(node)
-        held = base if base in METAL_RUNTIME_TYPES else holding.get(base)
+        held = base if base in runtime_types else holding.get(base)
         if held is not None:
             uses.append((held, node))
     return uses
@@ -108,7 +121,22 @@ def refuse_metal_runtime_types(program, target):
     target = str(target or "").lower()
     if target in _METAL_TARGETS:
         return
-    for name, node in metal_runtime_type_uses(program):
+    uses = metal_runtime_type_uses(program)
+    if uses:
+        _structs, runtime_types, holding = _holding_structs(program)
+        what, _why = METAL_RUNTIME_TYPES[uses[0][0]]
+        switch_off_unsupported_constants(
+            program,
+            target,
+            lambda declared: any(
+                _base_name(node) in runtime_types or _base_name(node) in holding
+                for node in _nodes(declared)
+                if isinstance(node, (A.NamedType, A.PrimitiveType))
+            ),
+            f"it switches on {what}, which this target lacks",
+        )
+        uses = metal_runtime_type_uses(program)
+    for name, node in uses:
         raise MetalRuntimeTypeUnsupportedError(
             target, name, source_location=getattr(node, "source_location", None)
         )

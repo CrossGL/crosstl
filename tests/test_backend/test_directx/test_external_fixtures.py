@@ -962,7 +962,7 @@ EXTERNAL_FIXTURES = [
             "uint k_Packed : 6;",
             "uint i_Packed : 15;",
             "uint j_Packed : 11;",
-            "buffer_store(BufferOut, p.x, asuint(p.y));",
+            "buffer_store(BufferOut, p.x, uint(p.y));",
         ),
     ),
     ExternalFixture(
@@ -1059,7 +1059,7 @@ EXTERNAL_FIXTURES = [
             "uvec2 a;",
             "uint4x4 b;",
             "uint3x4 c;",
-            "u16vec3 d;",
+            "uvec3 d;",
             "u64vec2 e;",
         ),
     ),
@@ -1745,10 +1745,10 @@ EXTERNAL_FIXTURES = [
             }
         """).strip(),
         contains=(
-            "void S_operator_call()",
+            "void S_operator_call(in S __this)",
             "@ numthreads(8, 8, 1)",
             "void main(uvec3 gl_GlobalInvocationID @ gl_GlobalInvocationID)",
-            "s();",
+            "S_operator_call(s);",
         ),
     ),
     ExternalFixture(
@@ -1962,13 +1962,11 @@ LONG_VECTOR_TYPEDEF_FIXTURE = ExternalFixture(
 )
 
 
-def test_codegen_dxc_block_scope_long_vector_typedef_is_refused():
+def test_codegen_dxc_block_scope_long_vector_typedef():
     # DXC compiles its linalg tests with -enable-16bit-types, so ``half`` keeps its binary16 width.
     tokens = HLSLLexer(LONG_VECTOR_TYPEDEF_FIXTURE.code, enable_16bit_types=True)
-    with pytest.raises(
-        DirectXImportRefused, match=r"vector<half, 16> has 16 components"
-    ):
-        HLSLToCrossGLConverter().generate(HLSLParser(tokens.tokenize()).parse())
+    code = HLSLToCrossGLConverter().generate(HLSLParser(tokens.tokenize()).parse())
+    assert "typedef CoopVec<float16,16> " in code
 
 
 def test_codegen_dxc_template_value_path_is_refused():

@@ -1,5 +1,6 @@
 """Buffer attributes, stage entry buffer bindings and structured buffer access."""
 
+from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..atomic_result_conversions import (
     convert_atomic_result,
     is_atomic_result_call,
@@ -114,7 +115,8 @@ class MetalStructuredBufferMixin:
             if self.buffer_attribute_binding(param) is not None:
                 continue
             previous_attributes = list(getattr(param, "attributes", []) or [])
-            if previous_attributes:
+            # An argument with only ``[[function_constant(flag)]]`` takes the next index too.
+            if any(item.name != "function_constant" for item in previous_attributes):
                 continue
             while next_binding in used_bindings:
                 next_binding += 1
@@ -148,6 +150,16 @@ class MetalStructuredBufferMixin:
             return None
         return self.resolve_type_alias(element_type)
 
+    @staticmethod
+    def const_qualifies_only_the_pointer(var):
+        """Whether ``var`` is a const pointer to writable storage, ``device T* const p``."""
+        pointee_qualifiers = getattr(var, "pointee_qualifiers", None)
+        return bool(
+            "const" in (getattr(var, "indirection_qualifiers", None) or ())
+            and pointee_qualifiers is not None
+            and not {"const", "constant"} & set(pointee_qualifiers)
+        )
+
     def structured_buffer_pointer_type(self, var):
         element_type = self.structured_buffer_element_source_type(var)
         if not element_type:
@@ -155,8 +167,10 @@ class MetalStructuredBufferMixin:
         qualifiers = set(self.effective_declaration_qualifiers(var))
         # A ``device const`` buffer that the function stores through after a
         # const cast is still bound writable: keep the store.
-        read_only = qualifiers.intersection({"constant", "const"}) and not getattr(
-            var, "metal_storage_written", False
+        read_only = (
+            qualifiers.intersection({"constant", "const"})
+            and not self.const_qualifies_only_the_pointer(var)
+            and not getattr(var, "metal_storage_written", False)
         )
         buffer_type = "StructuredBuffer" if read_only else "RWStructuredBuffer"
         mapped_element_type = self.map_resource_pointer_element_type(var, element_type)
@@ -210,21 +224,21 @@ class MetalStructuredBufferMixin:
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         return f"{buffer}[{index}]"
 
     def generate_structured_buffer_load(self, access, is_main=False):
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         return f"buffer_load({buffer}, {index})"
 
     def generate_structured_buffer_store(self, access, value, operator, is_main=False):
         buffer = self.generate_without_structured_buffer_index_lowering(
             access.array, is_main
         )
-        index = self.generate_expression(access.index, is_main)
+        index = self.generate_index(access.index, is_main)
         converted = (
             converting_constructor_value(
                 self,
@@ -238,7 +252,9 @@ class MetalStructuredBufferMixin:
         )
         if converted is not None:
             return f"buffer_store({buffer}, {index}, {converted})"
-        rendered_value = self.generate_expression(value, is_main)
+        rendered_value = render_aggregate_scalar_conversion(
+            self, self.expression_metal_type(access), value, operator, is_main
+        ) or self.generate_expression(value, is_main)
         if operator == "=" and is_atomic_result_call(self, value):
             rendered_value = convert_atomic_result(
                 self, value, rendered_value, self.expression_metal_type(access)

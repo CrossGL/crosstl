@@ -36,7 +36,7 @@ def explicit_specialization_annotation(codegen, func):
     if match is None:
         return None
     primaries = _generic_primaries(codegen, match.group("base"))
-    if len(primaries) != 1:
+    if not primaries:
         return None
     arguments = split_template_arguments(match.group("arguments"))
     if not arguments:
@@ -51,7 +51,12 @@ def explicit_specialization_annotation(codegen, func):
         if not _SPELLING.fullmatch(mapped):
             return None
         spellings.append(mapped)
-    primary_name = codegen.sanitize_identifier(
-        codegen.function_output_name(primaries[0])
-    )
+    # Primaries of one name keep it, and the parameters tell which of them ``func`` specializes.
+    primary_names = {
+        codegen.sanitize_identifier(codegen.function_output_name(primary))
+        for primary in primaries
+    }
+    if len(primary_names) != 1:
+        return None
+    primary_name = primary_names.pop()
     return f"@explicit_specialization({primary_name}, {', '.join(spellings)})"

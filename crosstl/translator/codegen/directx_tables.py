@@ -141,6 +141,7 @@ class DirectXTableMixin:
         "exp": ("exp", 1, "bfloat"),
         "fabs": ("abs", 1, "bfloat"),
         "floor": ("floor", 1, "bfloat"),
+        "fma": ("__crossgl_bfloat16_fma", 3, "bfloat"),
         "fmod": ("fmod", 2, "bfloat"),
         "isfinite": ("isfinite", 1, "bool"),
         "isinf": ("isinf", 1, "bool"),
@@ -300,6 +301,12 @@ class DirectXTableMixin:
         "interpolate_at_offset": "EvaluateAttributeSnapped",
         "interpolate_at_centroid": "EvaluateAttributeCentroid",
     }
+    # Functions whose result has the type of their first argument.
+    HLSL_FIRST_ARGUMENT_TYPED_FUNCTIONS = frozenset(
+        {"normalize", "reflect", "GetAttributeAtVertex"}
+        | HLSL_INTERPOLATION_INTRINSICS.keys()
+        | set(HLSL_INTERPOLATION_INTRINSICS.values())
+    )
     HLSL_SYNCHRONIZATION_INTRINSICS = {
         "atomicThreadFence": "GroupMemoryBarrier",
         "barrier": "GroupMemoryBarrierWithGroupSync",
@@ -321,6 +328,10 @@ class DirectXTableMixin:
         "subgroupMemoryBarrierBuffer": "DeviceMemoryBarrier",
         "subgroupMemoryBarrierShared": "GroupMemoryBarrier",
         "subgroupMemoryBarrierImage": "DeviceMemoryBarrier",
+        # Direct3D executes the lanes of a wave simultaneously and needs no barrier for it ("Wave" in Microsoft's
+        # Shader Model 6.0 terminology), so a wave-scope control barrier only has to order memory.
+        "subgroupBarrier": "AllMemoryBarrier",
+        "subgroupExecutionBarrier": "GroupMemoryBarrier",
     }
     HLSL_ATOMIC_FENCE_MEMORY_FLAGS = frozenset(
         {
@@ -673,7 +684,10 @@ class DirectXTableMixin:
         "nonuniformEXT",
     }
     HLSL_GLSL_BUILTIN_INT_CONSTANTS = GLSL_BUILTIN_INT_LIMITS
-    HLSL_SPECIALIZATION_CONSTANT_TYPES = frozenset({"bool", "int", "uint", "float"})
+    HLSL_SPECIALIZATION_CONSTANT_TYPES = frozenset(
+        {"bool", "int", "uint", "float", "double", "int64_t", "uint64_t"}
+        | {"int16_t", "uint16_t", "float16_t"}
+    )
     HLSL_RELATIVE_WAVE_SHUFFLE_OUT_OF_RANGE_POLICIES = frozenset({"undefined", "self"})
     HLSL_SOFTWARE_SUBGROUP_SUPPORTED_WIDTH = 32
     HLSL_SOFTWARE_SUBGROUP_REDUCTIONS = {

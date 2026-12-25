@@ -1,7 +1,13 @@
 """CUDA Parser Implementation"""
 
+from crosstl.translator.loop_controls import (
+    directive_pragma_text,
+    hinted_loop,
+    pragma_loop_attribute,
+)
 from crosstl.translator.refusals import CudaSyntaxError
 
+from .comparison_tokens import mark_comparisons
 from .CudaAst import (
     BreakNode,
     ContinueNode,
@@ -12,11 +18,13 @@ from .CudaAst import (
     StructNode,
     TypeAliasNode,
 )
+from .CudaLexer import CudaLexer
 from .namespace_qualifiers import (
     parse_step_declarations,
     refuse_namespace_member_collisions,
     strip_namespace_qualifiers,
 )
+from .nested_records import name_anonymous_records, place_records
 from .parsing.aliases import CudaAliasMixin
 from .parsing.control_flow import CudaControlFlowMixin
 from .parsing.expressions import CudaExpressionMixin
@@ -31,6 +39,7 @@ from .parsing.statements import CudaStatementMixin
 from .parsing.struct_methods import CudaStructMethodMixin
 from .parsing.types import CudaTypeMixin
 from .parsing.variable_declarations import CudaVariableDeclarationMixin
+from .pragma_pack import PragmaPack
 
 
 class CudaParser(
@@ -355,6 +364,8 @@ class CudaParser(
         "__half2",
         "__nv_bfloat16",
         "__nv_bfloat162",
+        "nv_bfloat16",
+        "nv_bfloat162",
         "int8_t",
         "uint8_t",
         "int16_t",
@@ -374,9 +385,24 @@ class CudaParser(
         tokens, self.namespace_scopes = strip_namespace_qualifiers(
             tokens, kind=lambda token: token[0], value=lambda token: token[1]
         )
+        tokens = name_anonymous_records(
+            tokens,
+            lambda token: token[1],
+            lambda text: CudaLexer(text).tokenize()[:-1],
+        )
+        tokens = place_records(
+            tokens,
+            lambda token: token[1],
+            lambda token, text: (token[0], text, *token[2:]),
+            lambda text: CudaLexer(text).tokenize()[:-1],
+        )
+        tokens = mark_comparisons(
+            tokens, lambda token: token[1], lambda token: ("LESS_EQUAL", *token[1:])
+        )
         self.tokens = tokens
         self.current_index = 0
         self.current_token = tokens[0] if tokens else None
+        self.pragma_pack = PragmaPack()
         self.type_aliases = set()
         self.namespace_aliases = {}
         self.struct_names = self.collect_struct_names()
@@ -384,6 +410,8 @@ class CudaParser(
         self.block_depth = 0
         # Namespace-scope variables and constants parsed so far: ``const dim3 B(N, N);`` constructs B from N.
         self.namespace_value_names = set()
+        # ``scale<float>`` for each ``template __global__ void scale<float>(float*);``.
+        self.explicit_instantiations = []
 
     def parse(self):
         includes = []
@@ -490,6 +518,7 @@ class CudaParser(
         )
         shader.namespace_aliases = dict(self.namespace_aliases)
         shader.struct_method_names = sorted(self.struct_method_names)
+        shader.explicit_instantiations = list(self.explicit_instantiations)
         return shader
 
     def eat(self, expected_type):
@@ -514,7 +543,13 @@ class CudaParser(
             self.eat("SEMICOLON")
             return None
         if self.current_token[0] == "PREPROCESSOR":
-            return self.parse_preprocessor()
+            hint = pragma_loop_attribute(directive_pragma_text(self.current_token[1]))
+            directive = self.parse_preprocessor()
+            if hint is None or self.current_token[0] == "RBRACE":
+                return directive
+            statement = hinted_loop(hint, self.parse_statement())
+            following = statement if isinstance(statement, list) else [statement]
+            return [directive, *(item for item in following if item is not None)]
         if self.is_cpp_attribute_specifier_start():
             self.skip_cpp_attribute_specifiers()
             return self.parse_statement()
@@ -579,8 +614,13 @@ class CudaParser(
             self.skip_statement_macro_invocation()
             return None
         elif self.is_statement_directive_marker_start():
+            operator = self.tokens[self.current_index :][:3]
             self.skip_statement_directive_marker()
-            return self.parse_statement()
+            statement = self.parse_statement()
+            if len(operator) < 3 or operator[2][0] != "STRING":
+                return statement
+            hint = pragma_loop_attribute(operator[2][1].strip('"'))
+            return hinted_loop(hint, statement) if hint else statement
         elif self.is_variable_declaration():
             declarations = self.parse_variable_declaration_list()
             self.eat("SEMICOLON")

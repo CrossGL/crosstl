@@ -84,7 +84,7 @@ class QualifiedAliasRules:
         if names is None:
             struct, _alias = self.candidates[index]
             names = self._owner_names[index] = {
-                re.match(r"\w*", spelling.lstrip()).group()
+                re.search(r"\w+", spelling).group()
                 for spelling in self._owner_spellings(struct)
             }
         return any(name in text for name in names)

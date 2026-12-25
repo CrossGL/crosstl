@@ -6635,7 +6635,7 @@ def test_metal_fixed_width_scalar_array_aliases_map_in_aggregate_declarations():
     assert "constant int globalBytes[2] = {};" in generated_code
     assert "constant uint64_t globalCounters[2] = {};" in generated_code
     # The unmarked cbuffer takes std140: each array element fills a 16-byte slot.
-    assert "int4 smalls[2];" in generated_code
+    assert "array<short4, 2> smalls[2];" in generated_code
     assert "uint count;" in generated_code
     assert "int64_t delta;" in generated_code
     assert "uint64_t bump(uint64_t counters[2], AliasPayload payload)" in generated_code
@@ -6859,12 +6859,12 @@ def test_metal_fixed_width_nested_cbuffer_array_aliases_map_to_valid_types():
     assert "struct AliasNestedConstants" in generated_code
     # std140 gives every element of these arrays a 16-byte slot.
     assert "long2 signedGrid[2][3];" in generated_code
-    assert "uint4 unsignedGrid[2][3];" in generated_code
+    assert "array<ushort4, 2> unsignedGrid[2][3];" in generated_code
     assert "ulong2 offsets[2][3];" in generated_code
     assert "constant AliasNestedConstants& aliasNestedConstants" in generated_code
     assert "uint64_t readConstant(int row, int col" in generated_code
     assert "uint64_t(aliasNestedConstants.offsets[row][col].x)" in generated_code
-    assert "uint64_t(aliasNestedConstants.unsignedGrid[row][col].x)" in generated_code
+    assert "unsignedGrid[row][col][0].x)" in generated_code
     assert "int64_t[2] signedGrid[3]" not in generated_code
     assert "uint[2] unsignedGrid[3]" not in generated_code
     for invalid_token in (
@@ -34334,7 +34334,7 @@ def test_metal_ray_tracing_ignore_and_accept_hit_emit_diagnostics():
     assert "IgnoreHit();" not in generated
 
 
-def test_metal_ray_query_operations_lower_to_compile_safe_helpers():
+def test_metal_ray_query_operations_lower_to_intersection_query():
     code = """
     shader rt {
         accelerationStructureEXT topLevelAS @binding(0);
@@ -34351,13 +34351,11 @@ def test_metal_ray_query_operations_lower_to_compile_safe_helpers():
         }
     }
     """
-    generated, refusal = metal_partial_output(
-        generate_code, parse_code(tokenize_code(code))
-    )
+    generated = generate_code(parse_code(tokenize_code(code)))
 
     assert "using namespace metal::raytracing;" in generated
     assert "struct CglRayDesc" in generated
-    assert "struct CglRayQuery" in generated
+    assert "using CglRayQuery = metal::raytracing::intersection_query<" in generated
     assert (
         "CglRayDesc ray = CglRayDesc(float3(0.0), 0.001, "
         "float3(0.0, 0.0, 1.0), 100.0);" in generated

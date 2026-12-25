@@ -123,3 +123,18 @@ def test_unknown_argument_without_dependence_is_not_dependent():
     assert (
         dependent_builtin_result_type("same", [None], frozenset({"U"})) is NOT_DEPENDENT
     )
+
+
+def test_a_builtin_of_dependent_arithmetic_is_typed_per_instantiation(tmp_path):
+    source = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> float reflected(T x) { auto s = sin(M_PI_F * x); return s * s; }
+kernel void k(device float* a [[buffer(0)]], device int* b [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+  a[i] = reflected(a[i]) + reflected(b[i]);
+}
+"""
+    path = tmp_path / "kernel.metal"
+    path.write_text(source, encoding="utf-8")
+    output = crosstl.translate(str(path), backend="metal", format_output=False)
+    assert " s = sin(M_PI_F * x);" in output
+    assert " s = sin(float(M_PI_F * x));" in output

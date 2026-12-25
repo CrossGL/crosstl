@@ -12,8 +12,14 @@ from typing import (
     Tuple,
 )
 
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_TYPES
 from ..overload_ranking import shared_template_parameter_positions
-from ..reference_binding import argument_binds_parameter
+from ..pending_receiver_structs import (
+    functor_member_keeps_members,
+    receiver_keeps_members,
+)
+from ..reference_binding import argument_binds_parameter, resolve_qualified_aliases
+from ..source_analysis_cache import memoized
 from .member_typedef_receivers import member_typedef_target, names_library_template
 from .qualified_receivers import qualified_struct_receiver
 from .support import (
@@ -27,6 +33,11 @@ from .support import (
     _MetalStructDefinition,
     _MetalStructMethod,
     _MetalTypeAliasBinding,
+)
+
+_TYPE_ALIAS_DECLARATION_RE = re.compile(
+    r"\busing\s+(?P<using_name>[A-Za-z_]\w*)\s*=\s*(?P<using>[^;{}]+?)\s*;"
+    r"|\btypedef\s+(?P<typedef>[^;{}]+?)\s+(?P<typedef_name>[A-Za-z_]\w*)\s*;"
 )
 
 
@@ -137,6 +148,28 @@ class MetalReceiverMethodMixin:
             or receiver_declaration.declaration_position < nearest
         )
 
+    def _leaves_member_call_alone(
+        self,
+        code: str,
+        receiver: str,
+        position: int,
+        declaration: Optional[_MetalReceiverDeclaration],
+        member: str,
+        structs_by_name: Dict[str, _MetalStructDefinition],
+    ) -> bool:
+        """Whether a call of ``member`` on ``receiver``, of no struct lowered now, is for the library or a later pass."""
+        return (
+            self._receiver_has_builtin_member_type_at(
+                code, receiver, position, declaration
+            )
+            or self._receiver_member_typedef_names_library_type(
+                declaration, structs_by_name
+            )
+            or self._receiver_alias_names_library_type(code, declaration)
+            or receiver_keeps_members(self, declaration)
+            or functor_member_keeps_members(self, declaration, member, structs_by_name)
+        )
+
     def _receiver_member_typedef_names_library_type(
         self,
         receiver_declaration: Optional[_MetalReceiverDeclaration],
@@ -172,23 +205,42 @@ class MetalReceiverMethodMixin:
         if receiver_declaration is None:
             return False
         alias = (receiver_declaration.declared_type or "").strip()
+        if alias.removeprefix("metal::") in METAL_RUNTIME_TYPES:
+            return True
         if IDENTIFIER_RE.fullmatch(alias) is None:
             return False
-        escaped = re.escape(alias)
-        pattern = re.compile(
-            rf"\busing\s+{escaped}\s*=\s*(?P<using>[^;{{}}]+?)\s*;"
-            rf"|\btypedef\s+(?P<typedef>[^;{{}}]+?)\s+{escaped}\s*;",
-            re.DOTALL,
-        )
-        ignored_spans = self._find_comment_and_literal_spans(code)
         target = None
-        for match in pattern.finditer(code, 0, receiver_declaration.type_position):
-            if self._containing_span(match.start(), ignored_spans) is not None:
-                continue
-            target = match.group("using") or match.group("typedef")
+        declarations = memoized(
+            self._source_analysis(code).values,
+            "type_alias_declarations",
+            lambda: self._scan_type_alias_declarations(code),
+        )
+        for end, spelling in declarations.get(alias, ()):
+            if end > receiver_declaration.type_position:
+                break
+            target = spelling
         return target is not None and names_library_template(
             target.strip(), METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATE_RE
         )
+
+    def _scan_type_alias_declarations(
+        self, code: str
+    ) -> Dict[str, List[Tuple[int, str]]]:
+        """The end and the target of each ``using`` or ``typedef`` declaration in ``code``, in order, by alias name."""
+        ignored_spans = self._find_comment_and_literal_spans(code)
+        declarations: Dict[str, List[Tuple[int, str]]] = {}
+        match = _TYPE_ALIAS_DECLARATION_RE.search(code)
+        while match is not None:
+            position = match.end()
+            if self._containing_span(match.start(), ignored_spans) is None:
+                name = match.group("using_name") or match.group("typedef_name")
+                target = match.group("using") or match.group("typedef")
+                declarations.setdefault(name, []).append((match.end(), target))
+            else:
+                # A word of a comment. A declaration can follow before the next semicolon.
+                position = match.start() + 1
+            match = _TYPE_ALIAS_DECLARATION_RE.search(code, position)
+        return declarations
 
     def _builtin_member_receiver_template_references(
         self, code: str
@@ -412,8 +464,9 @@ class MetalReceiverMethodMixin:
                 or declared_type
                 for declared_type in declared_types
             ]
-        buffer_view = self._lazy_flattened_types_at(buffer_element_types, arg_open)
-        local_view = self._lazy_flattened_types_at(local_variable_types, arg_open)
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, buffer_element_types, local_variable_types, arg_open
+        )
         struct_field_types = self._lazy_struct_field_types_at(
             variable_types,
             structs_by_name,
@@ -457,6 +510,13 @@ class MetalReceiverMethodMixin:
                         )
                         or inferred_type
                     )
+            if "::" in inferred_type:
+                # ``Frag::frag_type`` names what the parameter's plain ``frag_type`` does.
+                resolved = resolve_qualified_aliases(
+                    self, inferred_type, structs_by_name
+                )
+                if resolved is not None:
+                    inferred_type = self._normalize_inferred_type(resolved)
             inferred_types.append(inferred_type)
         # A reference parameter binds an argument of its referenced type
         # (reference_binding.py), although the two spellings differ.

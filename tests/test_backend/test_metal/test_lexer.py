@@ -378,7 +378,11 @@ def test_tokenizes_advanced_types_and_qualifiers():
         int x = 0;
     }
     """
-    values = token_values(tokenize_code(code))
+    # The preprocessor writes the types that the SIMD library aliases name.
+    preprocessed_values = token_values(tokenize_code(code))
+    assert_contains(preprocessed_values, ["float3", "float4x4"])
+
+    values = token_values(MetalLexer(code, preprocess=False).tokenize())
     assert_contains(
         values,
         [
@@ -393,6 +397,7 @@ def test_tokenizes_advanced_types_and_qualifiers():
             "read_write",
         ],
     )
+    assert set(values) - {"simd_float3", "simd_float4x4"} <= set(preprocessed_values)
 
 
 def test_tokenizes_scoped_identifiers_and_access():

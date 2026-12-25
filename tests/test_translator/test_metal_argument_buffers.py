@@ -6,6 +6,7 @@ or constant buffer of such a struct, which DXC and glslang reject, or refused ev
 ``legalize_metal_argument_buffers`` gives each resource member its own declaration and keeps the data in the buffer.
 """
 
+import re
 import shutil
 import subprocess
 import textwrap
@@ -19,6 +20,7 @@ from crosstl.translator.semantics.metal_argument_buffers import (
     ArgumentBufferUnsupportedError,
     legalize_metal_argument_buffers,
 )
+from tests.spirv_friendly_names import translate_spirv
 
 SLOT_ARRAY = textwrap.dedent("""
     #include <metal_stdlib>
@@ -122,31 +124,11 @@ REFUSED = {
         }
         """
     ),
-    "passes the buffer to a function": (
+    "stores a whole element": (
         """
-        struct Args { texture2d<float> tex; float scale; };
-        float shade(constant Args& args) { return args.scale; }
-        kernel void probe(device float* outp [[buffer(0)]], constant Args& args [[buffer(1)]],
-                          uint3 id [[thread_position_in_grid]]) {
-            outp[id.x] = shade(args) + args.tex.read(uint2(0, 0)).x;
-        }
-        """
-    ),
-    "holds a pointer in an array of buffers": (
-        """
-        struct Slot { texture2d<float> tex; device float* data; };
-        kernel void probe(device float* outp [[buffer(0)]], device const Slot* slots [[buffer(1)]],
-                          uint3 id [[thread_position_in_grid]]) {
-            outp[id.x] = slots[id.x].tex.read(uint2(0, 0)).x;
-        }
-        """
-    ),
-    "holds an array of pointers": (
-        """
-        struct Args { texture2d<float> tex; array<device float*, 2> data; };
-        kernel void probe(device float* outp [[buffer(0)]], device Args& args [[buffer(1)]],
-                          uint3 id [[thread_position_in_grid]]) {
-            outp[id.x] = args.data[1][id.x] + args.tex.read(uint2(0, 0)).x;
+        struct Slot { texture2d<float> tex; float scale; };
+        kernel void probe(device Slot* slots [[buffer(0)]], uint3 id [[thread_position_in_grid]]) {
+            slots[id.x] = slots[id.x + 1];
         }
         """
     ),
@@ -158,6 +140,8 @@ TARGETS = ("directx", "opengl", "vulkan")
 def _translate(tmp_path, source, backend, name="probe.metal"):
     path = tmp_path / name
     path.write_text(source)
+    if backend == "vulkan":
+        return translate_spirv(path)
     return crosstl.translate(str(path), backend=backend)
 
 
@@ -212,6 +196,13 @@ def test_an_array_of_texture_slots_validates_as_glsl_and_spirv(tmp_path):
     assert "slots_tex[" in glsl
     _validate_glsl(tmp_path, glsl, "comp")
     _validate_spirv(tmp_path, _translate(tmp_path, SLOT_ARRAY, "vulkan"))
+
+
+def test_buffers_keep_their_bindings_next_to_texture_slots(tmp_path):
+    spirv = _translate(tmp_path, SLOT_ARRAY, "vulkan")
+    bindings = dict(re.findall(r"OpDecorate %(\w+) Binding (\d+)", spirv))
+    assert (bindings["fin"], bindings["outp"]) == ("0", "1")
+    assert sorted(bindings.values()) == ["0", "1", "2", "3"]
 
 
 def test_a_single_argument_buffer_keeps_only_its_data_in_the_buffer(tmp_path):

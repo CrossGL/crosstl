@@ -699,14 +699,6 @@ def test_indexed_compound_copyback_executes_once(tmp_path, storage, context):
         pytest.skip(f"set {REQUIRE_ENV}=1 for required indexed assignment execution")
     target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
     source = _indexed_compound_source(storage, context)
-    if target == "opengl":
-        from crosstl import translate
-
-        path = tmp_path / "indexed.metal"
-        path.write_text(source)
-        with pytest.raises(ValueError, match="side-effecting lvalue"):
-            translate(str(path), backend=target, format_output=False)
-        return
     source, descriptor, package = _package(
         tmp_path, target, "int64_t", (1, 1, 1), source=source, software_subgroups=False
     )
@@ -752,14 +744,6 @@ def test_mixed_integer_arithmetic_executes_with_source_signedness(
         pytest.skip(f"set {REQUIRE_ENV}=1 for required native integer arithmetic")
     target = {"darwin": "metal", "win32": "directx", "linux": "opengl"}[sys.platform]
     source = SIDE_EFFECT_SOURCE if side_effects else SOURCE
-    if target == "opengl" and side_effects:
-        from crosstl import translate
-
-        path = tmp_path / "side_effects.metal"
-        path.write_text(source)
-        with pytest.raises(ValueError, match="side-effecting lvalue"):
-            translate(str(path), backend=target, format_output=False)
-        return
     source, descriptor, package = _package(
         tmp_path, target, "int64_t", (1, 1, 1), source=source, software_subgroups=False
     )

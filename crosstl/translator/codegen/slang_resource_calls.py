@@ -286,7 +286,7 @@ class SlangResourceCallsMixin:
             image_type = self.resource_base_type(self.image_resource_type(resource_arg))
             if image_type:
                 return image_type
-        resource_name = self.expression_root_identifier_name(resource_arg)
+        resource_name = self.texture_declaration_name(resource_arg)
         if resource_name in self.explicit_sampler_texture_names:
             separated_type = self.separated_slang_texture_type(
                 self.resource_base_type(resource_type)
@@ -544,10 +544,18 @@ class SlangResourceCallsMixin:
             if func_name == "texelFetchOffset":
                 offset = self.generate_expression(extra_args[1])
                 return f"{texture_name}.Load({load_coord}, {offset})"
-            return f"{texture_name}.Load({load_coord})"
+            texel = f"{texture_name}.Load({load_coord})"
+            if str(self.sampled_texture_shape_type(texture_type)).endswith("Shadow"):
+                # A depth texture holds one value; CrossGL's texelFetch returns it as the x of a vec4.
+                return f"float4({texel}, 0.0, 0.0, 1.0)"
+            return texel
 
         if func_name in {"textureSize", "imageSize"}:
             return self.generate_dimension_query(func_name, args)
+
+        if func_name == "subpassLoad" and args:
+            attachment, *sample = (self.generate_expression(item) for item in args)
+            return f"{attachment}.SubpassLoad({', '.join(sample)})"
 
         if func_name in {"textureSamples", "imageSamples"}:
             return self.generate_sample_count_query(func_name, args)
@@ -684,7 +692,8 @@ class SlangResourceCallsMixin:
             or self.is_vector_value_type(expected_type)
         ):
             return None
-        if expected_type == result_type:
+        # Metal stores the float of a depth comparison in a half; Slang converts it.
+        if expected_type in {result_type, result_type.replace("float", "half")}:
             return None
         if self.resource_query_result_cast_type(result_type) is not None:
             return None
@@ -852,7 +861,7 @@ class SlangResourceCallsMixin:
         return self.generate_expression(args[1])
 
     def explicit_sampler_call_uses_separated_texture(self, texture_arg):
-        texture_name = self.expression_root_identifier_name(texture_arg)
+        texture_name = self.texture_declaration_name(texture_arg)
         if texture_name in self.explicit_sampler_texture_names:
             return True
         mapped_type = self.convert_type(self.get_expression_type(texture_arg))

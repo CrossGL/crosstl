@@ -1176,7 +1176,7 @@ class MetalTextureOperationMixin:
 
     def convert_type_node_to_string(self, type_node) -> str:
         """Convert new AST TypeNode to string representation."""
-        if isinstance(type_node, FunctionCallNode):
+        if isinstance(type_node, (BinaryOpNode, FunctionCallNode)):
             return self.safe_expression_to_string(type_node)
         if isinstance(type_node, IdentifierNode):
             return type_node.name
@@ -1268,6 +1268,8 @@ class MetalTextureOperationMixin:
 
     def safe_expression_to_string_with_precedence(self, expr, parent_precedence=0):
         if hasattr(expr, "value"):
+            if isinstance(expr.value, bool):
+                return "true" if expr.value else "false"
             return str(expr.value)
         elif isinstance(expr, FunctionCallNode):
             callee = self.safe_expression_to_string_with_precedence(expr.function)

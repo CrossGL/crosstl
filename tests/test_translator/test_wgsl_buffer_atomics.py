@@ -17,7 +17,9 @@ import pytest
 
 import crosstl
 from crosstl.translator.codegen.wgsl_buffer_atomics import WGSLAtomicLoweringError
-from crosstl.translator.codegen.wgsl_workgroup_locals import WGSLWorkgroupLocalError
+from crosstl.translator.semantics.workgroup_initializers import (
+    WorkgroupInitializerError,
+)
 
 PROGRAM = """shader main {
     struct B { uint head; int tail; uint data[]; };
@@ -267,10 +269,18 @@ def test_function_scope_workgroup_variables_move_to_module_scope(tmp_path):
     _validate(tmp_path, output)
 
 
+def test_shared_floats_with_atomics_are_words_that_a_loop_exchanges(tmp_path):
+    output = _translate(tmp_path, "gf = 0.5; atomicAdd(gf, 1.0); b.head = uint(gf);")
+    assert "var<workgroup> gf: atomic<u32>;" in output
+    assert "atomicCompareExchangeWeak" in output
+    assert "atomicStore(&gf, bitcast<u32>(" in output
+    _validate(tmp_path, output)
+
+
 @pytest.mark.parametrize(
     "body, helpers, reason",
     [
-        ("atomicAdd(gf, 1.0);", "", "atomic f32 memory"),
+        ("atomicOr(gf, 1.0);", "", "no meaning on the float"),
         ("atomicAdd(r.ro, 1u);", "", "read address space"),
         ("atomicAdd(h[0], 1); int c[4] = h;", "", "a value of h holds atomic memory"),
         ("uint x = 0u; atomicAdd(x, 1u); b.head = x;", "", "first argument"),
@@ -303,7 +313,7 @@ def test_atomic_accesses_wgsl_cannot_express_are_refused(
         _translate(tmp_path, body, helpers=helpers)
 
 
-def test_structure_with_atomic_members_in_read_only_storage_is_refused(tmp_path):
+def test_read_only_storage_keeps_the_plain_structure_of_an_atomic_one(tmp_path):
     source = """shader main {
     struct B { uint head; };
     B w @glsl_buffer_block(std430) @binding(0);
@@ -316,8 +326,10 @@ def test_structure_with_atomic_members_in_read_only_storage_is_refused(tmp_path)
     }
 }
 """
-    with pytest.raises(WGSLAtomicLoweringError, match="ro, of structure B"):
-        _translate(tmp_path, "", source=source)
+    wgsl = _translate(tmp_path, "", source=source)
+    assert "var<storage, read_write> w: B_atomic;" in wgsl
+    assert "var<storage, read> ro: B;" in wgsl
+    assert "atomicAdd(&w.head, ro.head);" in wgsl
 
 
 def test_workgroup_local_with_an_initializer_is_refused(tmp_path):
@@ -331,7 +343,7 @@ def test_workgroup_local_with_an_initializer_is_refused(tmp_path):
     }
 }
 """
-    with pytest.raises(WGSLWorkgroupLocalError, match="has no initializer"):
+    with pytest.raises(WorkgroupInitializerError, match="'seen' has an initial value"):
         _translate(tmp_path, "", source=source)
 
 

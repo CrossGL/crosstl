@@ -114,7 +114,6 @@ class MetalTypeMappingMixin:
 
         if self.is_metal_ray_query_type_name(vtype_str):
             self.require_metal_ray_query_runtime()
-            self.refuse_metal_ray_query()
             return "CglRayQuery"
 
         standard_array = self.split_metal_array_resource_type(vtype_str)
@@ -425,9 +424,12 @@ class MetalTypeMappingMixin:
                 pointer_operand, self.expression_result_type(pointer_operand)
             )
         if isinstance(expression, PointerReinterpretNode):
-            # A nested view is lowered with its own constness proof.
+            # A nested view is lowered with its own constness proof, and is const where its source is.
+            viewed = expression.expression
             return not getattr(
                 getattr(expression, "target_type", None), "is_mutable", True
+            ) or self.metal_storage_pointer_reinterpret_source_is_readonly(
+                viewed, self.expression_result_type(viewed)
             )
         member = self.metal_storage_pointer_reinterpret_member_node(expression)
         if member is not None:
@@ -529,7 +531,11 @@ class MetalTypeMappingMixin:
             source_pointee = self.structured_buffer_element_type(source_type)
 
         if contract.get("aggregateByteView"):
-            source_layout = scalar_storage_layout(source_pointee)
+            # An array, alone or in pointer arithmetic, decays to a pointer to its first element.
+            source_layout = scalar_storage_layout(
+                source_pointee
+                or self.metal_for_in_array_element_type(source_type, allow_unsized=True)
+            )
             required_alignment = contract.get("alignment")
             if (
                 source_layout is None

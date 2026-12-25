@@ -108,7 +108,6 @@ def test_struct_reflection_retains_exact_members(
         "",
         "float first[];",
         "float first[COUNT];",
-        "float2 first;",
         "Sample nested;",
         "float first; float first;",
         "float first; float second : TEXCOORD0;",
@@ -120,6 +119,14 @@ def test_struct_reflection_retains_exact_members(
 )
 def test_struct_reflection_leaves_unproven_layout_unavailable(tmp_path, target, body):
     assert "scalarLayout" not in _reflect(tmp_path, target, body)
+
+
+def test_vector_members_have_a_layout_only_in_structured_buffers(tmp_path):
+    # An HLSL structured buffer aligns a vector to its component; std430 members need more than their scalars.
+    assert "scalarLayout" not in _reflect(tmp_path, "opengl", "float2 first;")
+    layout = _reflect(tmp_path, "directx", "float2 first;")["scalarLayout"]
+    assert layout["elementStrideBytes"] == 8
+    assert layout["alignmentBytes"] == 4
 
 
 @pytest.mark.parametrize("target", ["directx", "opengl"])

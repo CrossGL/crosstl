@@ -13,6 +13,9 @@ from .slang_resource_memory import (
     slang_resource_parameter_memory_prefix,
 )
 from .slang_scalar_buffers import slang_scalar_buffer_type
+from .slang_value_calls import (
+    slang_array_constructor_type,
+)
 from .slang_varying_locations import (
     entry_parameter_location_prefix,
 )
@@ -42,7 +45,9 @@ class SlangFunctionPartsMixin:
         """Choose the return type and semantic, collect the body statements and parameters, and pick the fragment, hull and built-in return rewrites the stage needs."""
         if hasattr(node, "return_type"):
             ret_type_name = self.convert_type_node_to_string(node.return_type)
-            ret_type = self.convert_type(ret_type_name)
+            ret_type = self.map_explicit_sampler_base_type(
+                ret_type_name, node
+            ) or self.convert_type(ret_type_name)
         else:
             ret_type_name = "void"
             ret_type = "void"
@@ -127,6 +132,7 @@ class SlangFunctionPartsMixin:
         params = []
         local_alias_declarations = []
         emitted_param_names = set()
+        self.slang_constant_references = {}
         if effective_param_list:
             if effective_param_list and hasattr(effective_param_list[0], "name"):
                 for param in effective_param_list:
@@ -148,6 +154,11 @@ class SlangFunctionPartsMixin:
                         param_type_name = "float"
                         param_type = "float"
                     semantic = self.semantic_from_node(param)
+                    if shader_type is None and str(
+                        self.map_semantic(semantic) or ""
+                    ).startswith("gl_"):
+                        # Metal ignores the attribute on a parameter of a helper, which gets its value from the call.
+                        semantic = None
                     dispatch_thread_id_bridge = (
                         self.slang_compute_global_invocation_id_parameter_bridge(
                             param,
@@ -344,9 +355,7 @@ class SlangFunctionPartsMixin:
             result += f'[shader("{shader_stage}")]\n'
         function_name = entry_name or node.name
         precise_prefix = "precise " if self.slang_function_is_precise(node) else ""
-        signature = (
-            f"{precise_prefix}{ret_type} {function_name}({params_str}){semantic_str}"
-        )
+        signature = f"{precise_prefix}{slang_array_constructor_type(ret_type)} {function_name}({params_str}){semantic_str}"
         if getattr(node, "body", None) is None and not shader_type:
             # A prototype stays a forward declaration: an empty body would define the function a second time,
             # which slangc rejects once the definition follows.

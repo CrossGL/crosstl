@@ -165,8 +165,6 @@ def test_statement_level_updates_are_unchanged():
 @pytest.mark.parametrize(
     "body, message",
     [
-        ("int i = 0;\nbool b = (i > 0) && (i++ > 1);", "right operand of && or ||"),
-        ("int i = 0;\nint t = (i > 0) ? i++ : 0;", "ternary branch"),
         ("int arr[2];\nint v = arr[pick()]++;", "evaluate twice"),
     ],
 )

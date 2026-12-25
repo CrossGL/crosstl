@@ -207,7 +207,7 @@ def test_spirv_carries_a_padded_vector(tmp_path):
     run_tool([spirv_val, "--target-env", "vulkan1.1", str(binary)])
 
 
-@pytest.mark.parametrize("target", ["metal", "cuda", "hip", "cgl", "wgsl"])
+@pytest.mark.parametrize("target", ["metal", "cuda", "hip", "cgl"])
 def test_targets_with_unions_or_their_own_lowering_keep_the_members(target):
     program = parse()
     assert split_union_word_views(program, target) == 0

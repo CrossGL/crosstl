@@ -362,13 +362,8 @@ class MetalMathBuiltinMixin:
             return None
         normalized_value = self.normalized_metal_type(value_type)
         if normalized_value.startswith("packed_"):
-            return {
-                "value_type": value_type,
-                "category": "packed",
-                "width": 1,
-                "element_type": value_type,
-                "identity": self.metal_source_overload_type_identity(value_type),
-            }
+            # A packed vector converts implicitly to its aligned vector, the only form the library declares.
+            value_type = normalized_value.removeprefix("packed_")
 
         vector = self.metal_vector_component_parts(value_type)
         if vector is None:
@@ -473,8 +468,6 @@ class MetalMathBuiltinMixin:
         actual = self.metal_math_builtin_type_info(actual_type)
         expected = self.metal_math_builtin_type_info(expected_type)
         if actual is None or expected is None:
-            return None
-        if actual["category"] == "packed" or expected["category"] == "packed":
             return None
         if actual["identity"] == expected["identity"]:
             return 4

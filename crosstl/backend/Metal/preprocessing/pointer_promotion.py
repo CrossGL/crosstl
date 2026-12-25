@@ -1159,7 +1159,8 @@ class MetalPointerPromotionMixin:
         body = re.sub(r"\(\s*\*\s*this\s*\)\s*(?=\.|->)", "self", body)
         body = re.sub(r"\bthis\s*->\s*", "self.", body)
         body = re.sub(r"\bthis\s*\.\s*", "self.", body)
-        body = re.sub(r"\bthis\b", "self", body)
+        # ``self`` is a reference.
+        body = re.sub(r"(?:\*\s*)?\bthis\b", "self", body)
         body = self._substitute_static_data_member_initializers(struct, method, body)
         if method.is_static:
             return body
@@ -1383,7 +1384,8 @@ class MetalPointerPromotionMixin:
         body = re.sub(r"\(\s*\*\s*this\s*\)\s*(?=\.|->)", "self", body)
         body = re.sub(r"\bthis\s*->\s*", "self.", body)
         body = re.sub(r"\bthis\s*\.\s*", "self.", body)
-        body = re.sub(r"\bthis\b", "self", body)
+        # ``self`` is a reference.
+        body = re.sub(r"(?:\*\s*)?\bthis\b", "self", body)
         body = self._substitute_static_data_member_initializers(struct, method, body)
         if method.is_static:
             return body
@@ -1444,10 +1446,9 @@ class MetalPointerPromotionMixin:
                         ).get(ident, ())
                     )
                     and not self._is_member_identifier_context(body, i)
-                    and not self._identifier_is_declaration_or_call(
-                        body, i, i + consumed
-                    )
                 ):
+                    # A data member hides every free function of its name, so `op(x)` calls the member
+                    # ([basic.lookup.unqual]).
                     result.append(f"self.{ident}")
                 else:
                     result.append(ident)

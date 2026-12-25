@@ -628,6 +628,10 @@ class DirectXRayTracingMixin:
             "CandidateWorldToObject3x4": "float3x4",
             "CommittedObjectToWorld3x4": "float3x4",
             "CommittedWorldToObject3x4": "float3x4",
+            "CandidateObjectToWorld4x3": "float4x3",
+            "CandidateWorldToObject4x3": "float4x3",
+            "CommittedObjectToWorld4x3": "float4x3",
+            "CommittedWorldToObject4x3": "float4x3",
         }.get(operation)
 
     def hlsl_ray_query_method_names(self):
@@ -666,6 +670,10 @@ class DirectXRayTracingMixin:
                 "CandidateWorldToObject3x4",
                 "CommittedObjectToWorld3x4",
                 "CommittedWorldToObject3x4",
+                "CandidateObjectToWorld4x3",
+                "CandidateWorldToObject4x3",
+                "CommittedObjectToWorld4x3",
+                "CommittedWorldToObject4x3",
             )
         }
 

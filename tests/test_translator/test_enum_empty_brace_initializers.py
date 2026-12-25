@@ -11,6 +11,7 @@ import textwrap
 import pytest
 
 import crosstl
+from crosstl.translator.semantics import EnumInitializerError
 
 SHADER = textwrap.dedent("""
     shader P {
@@ -103,11 +104,8 @@ PAYLOAD_ENUM = textwrap.dedent("""
 """)
 
 
-@pytest.mark.parametrize("backend", ["metal", "hip", "slang"])
-def test_empty_brace_initializer_of_an_enum_with_payloads_keeps_its_braces(
-    tmp_path, backend
-):
-    # Such an enumeration is a structure on these targets, which value-initialize it from ``{}``.
-    output = translate(tmp_path, PAYLOAD_ENUM, backend, ".cgl")
-    assert "Mode m = {};" in output
-    assert "Mode m = 0;" not in output
+@pytest.mark.parametrize("backend", ["metal", "hip", "slang", "cuda"])
+def test_empty_brace_initializer_of_an_enum_with_payloads_is_refused(tmp_path, backend):
+    # No source language gives ``{}`` a meaning for such an enumeration (#3819).
+    with pytest.raises(EnumInitializerError):
+        translate(tmp_path, PAYLOAD_ENUM, backend, ".cgl")

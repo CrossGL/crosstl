@@ -380,6 +380,27 @@ def test_opengl_metal_math_diagnostics(expression, reason):
     assert error.value.source_location == call.source_location
 
 
+def test_opengl_metal_math_converts_integer_operands(tmp_path):
+    # MSL has fmin and fmax for floating values only (MSL 3.2 section 6.5).
+    path = tmp_path / "mixed.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+kernel void run(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    float x = o[i];
+    o[i] = x * fmax(0, fmin(1, x / 6 + 0.5f)) + fmin(x, i);
+    float4 v = fmax(0, float4(x));
+    o[i] += fmin(1.0f, v).w;
+}
+""")
+    code = translate(str(path), backend="opengl", format_output=False)
+    assert "crossgl_fmax_float(float(0), crossgl_fmin_float(float(1), " in code
+    assert "crossgl_fmin_float(x, float(i))" in code
+    assert "crossgl_fmax_vec4(vec4(0), " in code
+    assert "crossgl_fmin_vec4(vec4(1.0), v).w" in code
+    if shutil.which("glslangValidator"):
+        _compile(code, tmp_path)
+
+
 def test_opengl_metal_math_executes(tmp_path):
     if os.environ.get(REQUIRE_RUNTIME_ENV) != "1":
         pytest.skip(f"set {REQUIRE_RUNTIME_ENV}=1 to require native OpenGL execution")

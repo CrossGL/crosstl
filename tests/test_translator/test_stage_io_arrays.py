@@ -193,7 +193,7 @@ def test_per_vertex_inputs_take_three_elements(tmp_path):
     assert re.search(r"OpDecorate %\w+ PerVertexKHR", spirv)
 
 
-@pytest.mark.parametrize("target", ["hlsl", "metal"])
+@pytest.mark.parametrize("target", ["metal"])
 def test_per_vertex_inputs_are_refused_where_no_emitter_lowers_them(tmp_path, target):
     with pytest.raises(PerVertexInputUnsupportedError) as raised:
         translate(tmp_path, PER_VERTEX, ".frag", target)

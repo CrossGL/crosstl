@@ -15,6 +15,7 @@ import pytest
 
 import crosstl
 from crosstl.backend.SPIRV.image_texel_atomics import fold_image_texel_atomic
+from crosstl.backend.SPIRV.ray_tracing_import import SpirvInstructionUnsupportedError
 from crosstl.backend.SPIRV.VulkanAst import FunctionCallNode
 from crosstl.translator.codegen.wgsl_image_atomics import (
     WGSLImageAtomicUnsupportedError,
@@ -360,33 +361,32 @@ def test_image_atomics_from_spirv_compile_for_each_target(
 
 
 @pytest.mark.parametrize(
-    "backend", ["directx", "opengl", "metal", "vulkan", "wgsl", "cuda"]
+    "backend", ["directx", "opengl", "metal", "vulkan", "wgsl", "cuda", "cgl"]
 )
 def test_unsigned_minimum_on_a_signed_texel_is_refused(tmp_path, backend):
-    with pytest.raises(SpirvOperationUnsupportedError) as error:
+    """``imageAtomicMin`` compares as the image's element type, so no target may take the signed one for it."""
+    with pytest.raises(SpirvInstructionUnsupportedError, match="other signedness"):
         _translate(tmp_path, UNSIGNED_MIN_ON_SIGNED, backend)
-    assert error.value.operation == "spirvImageTexelPointer"
-    assert error.value.code.endswith(f"{backend}-spirv-operation-unsupported")
 
 
-def test_crossgl_keeps_an_operation_it_cannot_spell(tmp_path):
-    lines = _lines(_translate(tmp_path, UNSIGNED_MIN_ON_SIGNED, "cgl"))
-    assert (
-        "results[0].i[0] = atomicMin(spirvImageTexelPointer(levels, p, 0), -2);"
-        in lines
-    )
-
-
-@pytest.mark.parametrize("backend", ["directx", "opengl", "metal", "vulkan"])
-def test_sparse_residency_sample_is_refused(tmp_path, backend):
-    with pytest.raises(SpirvOperationUnsupportedError) as error:
-        _translate(tmp_path, SPARSE_SAMPLE, backend)
-    assert error.value.operation.startswith("spirvSparse")
-
-
-def test_crossgl_keeps_the_sparse_residency_sample(tmp_path):
-    code = _translate(tmp_path, SPARSE_SAMPLE, "cgl")
-    assert "spirvImageSparseSample(tex, uv)" in code
+@pytest.mark.parametrize(
+    ("backend", "read", "resident"),
+    [
+        ("directx", "tex.Sample(texSampler, input.uv, int2(0, 0), 0.0f, ", "Check"),
+        ("opengl", "sparseTextureARB(tex, uv, ", "sparseTexelsResidentARB(code)"),
+        ("metal", "tex.sparse_sample(", ".resident()"),
+        ("vulkan", "OpImageSparseSampleImplicitLod", "OpImageSparseTexelsResident"),
+        ("cgl", "textureResidency(texture(tex, uv), ", "textureResident(code)"),
+    ],
+)
+def test_sparse_residency_sample(tmp_path, backend, read, resident):
+    code = _translate(tmp_path, SPARSE_SAMPLE, backend)
+    assert read in code
+    assert resident in code
+    if backend == "opengl":
+        _compile(tmp_path, code, backend, "frag")
+    elif backend == "vulkan":
+        _compile(tmp_path, code, backend)
 
 
 def test_storage_images_import_with_crossgl_image_types(tmp_path):

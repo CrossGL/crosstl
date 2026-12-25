@@ -18,6 +18,9 @@
   8.1 and 8.2 for ``genFType`` only; ``sqrt`` and ``inversesqrt`` are the only functions of section 8.2 with a
   ``genDType`` overload. A 64-bit floating-point operand of one of them has no GLSL form, and converting it to
   ``float`` would change its range and precision, so the call is refused.
+- **Truth of combined comparisons.** ``&``, ``|`` and ``^`` take integers only in GLSL (section 5.9), so those of two
+  ``bvec`` operands are computed on ``ivec`` ones. ``all``, ``any`` and ``not`` take a ``bvec`` (section 8.7), so the
+  result is compared with zero there.
 """
 
 from __future__ import annotations
@@ -62,6 +65,7 @@ FLOAT_ONLY_FUNCTIONS = frozenset(
 )
 # Function -> positions of the operands GLSL declares as ``int``.
 _BITFIELD_INT_OPERANDS = {"bitfieldExtract": (1, 2), "bitfieldInsert": (2, 3)}
+_BOOLEAN_VECTOR_FUNCTIONS = frozenset({"all", "any", "not"})
 _LABEL_TYPES = frozenset({"int", "uint"})
 
 
@@ -182,6 +186,14 @@ def glsl_operand_form_call(generator, expr, func_name):
                 reason="non-3-component-operand",
             )
         return UNHANDLED
+    if func_name in _BOOLEAN_VECTOR_FUNCTIONS and len(args) == 1:
+        info = _type_info(generator, args[0])
+        if info is None or info["width"] == 1 or info["family"] == "bool":
+            return UNHANDLED
+        operand = generator.generate_expression_with_expected(
+            args[0], f"bvec{info['width']}"
+        )
+        return f"{func_name}({operand})"
     positions = _BITFIELD_INT_OPERANDS.get(func_name)
     if positions is None or len(args) != positions[-1] + 1:
         return UNHANDLED

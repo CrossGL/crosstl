@@ -85,7 +85,7 @@ class GLSLHlslResourceMixin:
         depend on declaration order. Overlapping registers of one class remain
         errors.
         """
-        source_ranges = {}
+        source_ranges, aliased = {}, {}
         ordered = sorted(
             deferred,
             key=lambda entry: (
@@ -107,9 +107,13 @@ class GLSLHlslResourceMixin:
                 )
             except ValueError as error:
                 raise HlslRegisterOverlapError(str(error)) from error
-            target = self.next_available_resource_binding_from(
-                used_bindings, namespace, register_index, count
-            )
+            target = aliased.get((namespace, register))
+            if target is None:
+                target = self.next_available_resource_binding_from(
+                    used_bindings, namespace, register_index, count
+                )
+            if name in self.aliased_buffer_names:
+                aliased[namespace, register] = target
             self.reserve_resource_binding_range(
                 used_bindings, "OpenGL", namespace, target, count, name
             )
@@ -310,6 +314,7 @@ class GLSLHlslResourceMixin:
         any depth of calls: an image that a helper updates atomically needs the single-channel format that image
         atomics require, and one a helper loads from is not ``writeonly``.
         """
+        self.glsl_es_read_images = {}
         functions = {}
         for function in self.glsl_image_usage_functions(ast):
             functions.setdefault(getattr(function, "name", None), []).append(function)

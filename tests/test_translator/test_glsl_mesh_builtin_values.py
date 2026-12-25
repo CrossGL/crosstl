@@ -98,7 +98,8 @@ def _glslang(tmp_path, code):
     path = tmp_path / "out.mesh"
     path.write_text(code)
     result = subprocess.run(
-        ["glslangValidator", "--target-env", "vulkan1.3", "-S", "mesh", str(path)],
+        ["glslangValidator", "--target-env", "vulkan1.3", "-S", "mesh", str(path)]
+        + ["-o", str(tmp_path / "out.spv")],
         capture_output=True,
         text=True,
     )

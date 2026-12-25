@@ -22,6 +22,8 @@ from ..member_address_types import merge_receiver_variable_types
 from ..scope_qualifier_keywords import NON_SCOPE_KEYWORDS
 from ..template_argument_text import normalize_template_argument_text
 from ..template_struct_receivers import add_template_struct_receivers
+from ..text_scanners import next_template_head
+from ..typedef_structs import typedef_struct_definitions
 from .support import (
     CONTAINING_SPAN_CACHE_LIMIT,
     SCAN_STOP_RE,
@@ -113,6 +115,7 @@ class MetalFunctionDefinitionMixin:
         structs: Sequence[_MetalStructDefinition],
         template_structs: Optional[Sequence[_MetalTemplateStruct]] = None,
     ) -> _MetalReachabilityTypeContext:
+        structs = [*typedef_struct_definitions(self, code), *structs]
         structs_by_name = {struct.name: struct for struct in structs}
         struct_names = set(structs_by_name)
         scan_skip_spans = sorted(
@@ -157,10 +160,15 @@ class MetalFunctionDefinitionMixin:
         buffer_element_types = self._collect_buffer_element_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            struct_type_aliases,
+            structs,
         )
         local_variable_types = self._collect_local_variable_types(
             code,
             scan_skip_spans,
+            source_type_aliases,
+            structs,
         )
         merge_receiver_variable_types(
             code, local_variable_types, receiver_variable_types
@@ -185,6 +193,7 @@ class MetalFunctionDefinitionMixin:
                 self._active_static_constexpr_functions,
                 include_file_scope=True,
             ),
+            receiver_variable_types=receiver_variable_types,
         )
         return _MetalReachabilityTypeContext(
             buffer_element_types=buffer_element_types,
@@ -513,13 +522,8 @@ class MetalFunctionDefinitionMixin:
             for argument in self._split_top_level_commas(code[arg_open + 1 : arg_close])
             if argument.strip()
         ]
-        buffer_view = self._lazy_flattened_types_at(
-            context.buffer_element_types,
-            arg_open,
-        )
-        local_view = self._lazy_flattened_types_at(
-            context.local_variable_types,
-            arg_open,
+        buffer_view, local_view = self._lazy_variable_type_views_at(
+            code, context.buffer_element_types, context.local_variable_types, arg_open
         )
         field_types = self._lazy_struct_field_types_at(
             context.receiver_variable_types,
@@ -541,6 +545,8 @@ class MetalFunctionDefinitionMixin:
         return inferred_types
 
     def _qualified_function_owner(self, header: str) -> Optional[str]:
+        if "::" not in header:
+            return None
         parameter_span = self._function_parameter_list_span(header)
         if parameter_span is None:
             return None
@@ -791,10 +797,9 @@ class MetalFunctionDefinitionMixin:
         spans: List[Tuple[int, int]] = []
         pos = 0
         while True:
-            match = re.search(r"\btemplate\s*<", code[pos:])
-            if match is None:
+            start = next_template_head(code, pos)
+            if start is None:
                 break
-            start = pos + match.start()
             angle_start = code.find("<", start)
             angle_end = self._find_matching_template_param_angle(code, angle_start)
             if angle_end is None:
@@ -945,6 +950,14 @@ class MetalFunctionDefinitionMixin:
                 match.start(),
                 body_end,
             )
+            result_type = " ".join(header[: name_match.start(1)].split())
+            if not arguments and specializations.get(key, {}).get("result") not in (
+                None,
+                result_type,
+            ):
+                # ``template <> float2 from_bool(bool)`` beside ``template <> float from_bool(bool)``: the results
+                # tell the omitted arguments apart ([temp.deduct.decl]).
+                key = (*key[:2], (*parameter_types, result_type))
             if key in specializations:
                 requested_signature = self._template_specialization_signature(
                     function_name,
@@ -970,6 +983,7 @@ class MetalFunctionDefinitionMixin:
                 "templateArgumentsExplicit": bool(arguments),
                 "parameterTypes": parameter_types,
                 "header": header,
+                "result": result_type,
                 "span": (match.start(), body_end),
                 "sourceLocation": source_location,
                 "source": source,
@@ -1035,7 +1049,12 @@ class MetalFunctionDefinitionMixin:
                 before_params[angle_start + 1 : angle_end]
             )
             keys.add(self._template_specialization_key(function_name, args))
-        return keys
+        # The materializer gives a call of these the specialization's body (namespaced_specialization_bodies.py).
+        return keys - {
+            (specialization["name"], specialization["arguments"])
+            for specializations in self._namespaced_specializations.values()
+            for specialization in specializations
+        }
 
     def _containing_span(
         self, position: int, spans: List[Tuple[int, int]]
@@ -1245,7 +1264,10 @@ class MetalFunctionDefinitionMixin:
         return canonical
 
     def _unique_struct_specialization_identifier(
-        self, struct_name: str, key: Tuple[str, Tuple[str, ...]]
+        self,
+        struct_name: str,
+        key: Tuple[str, Tuple[str, ...]],
+        named_arguments: Optional[List[str]] = None,
     ) -> str:
         """Name ``key``'s concrete struct without taking another key's name.
 
@@ -1253,7 +1275,9 @@ class MetalFunctionDefinitionMixin:
         as ``!flag`` and ``flag`` give the same text. A later key takes the
         first numbered suffix that no other specialization owns.
         """
-        preferred = self._template_specialization_identifier(struct_name, list(key[1]))
+        preferred = self._template_specialization_identifier(
+            struct_name, list(key[1]) or named_arguments or []
+        )
         owner = (key[0], tuple(key[1]))
         candidate, suffix = preferred, 2
         while self._materialized_struct_specializations.get(candidate, owner) != owner:

@@ -475,6 +475,92 @@ def test_compare_runtime_outputs_applies_tolerance():
 
     assert failed[0]["status"] == COMPARISON_FAILED
     assert failed[0]["mismatchCount"] == 1
+    assert "nonFinitePolicy" not in failed[0]
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual"),
+    [
+        (
+            ["nan", "+infinity", "-infinity", 1.25],
+            [float("nan"), float("inf"), float("-inf"), 1.25],
+        ),
+        (["nan"], [-float("nan")]),
+        (["nan", "+infinity", "-infinity"], ["nan", "+infinity", "-infinity"]),
+    ],
+)
+def test_compare_runtime_outputs_matches_nonfinite_float32_tokens(expected, actual):
+    comparisons = compare_runtime_outputs(
+        [
+            {
+                "name": "out",
+                "dtype": "float32",
+                "shape": [len(expected)],
+                "values": expected,
+            }
+        ],
+        {"out": {"dtype": "float32", "shape": [len(actual)], "values": actual}},
+    )
+
+    assert comparisons[0]["status"] == PASSED
+    assert comparisons[0]["mismatchCount"] == 0
+    assert comparisons[0]["maxAbsoluteError"] == 0.0
+    assert comparisons[0]["maxRelativeError"] == 0.0
+    assert comparisons[0]["nonFinitePolicy"] == "signed-infinity-and-nan-class"
+    assert json.dumps(comparisons, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("expected", "actual", "expected_token", "actual_token"),
+    [
+        ("+infinity", float("-inf"), "+infinity", "-infinity"),
+        ("-infinity", float("inf"), "-infinity", "+infinity"),
+        ("+infinity", 1.0e38, "+infinity", 1.0e38),
+        (1.0e38, float("inf"), 1.0e38, "+infinity"),
+        (1.0, float("-inf"), 1.0, "-infinity"),
+        ("nan", 1.0, "nan", 1.0),
+        (1.0, float("nan"), 1.0, "nan"),
+        ("nan", float("inf"), "nan", "+infinity"),
+        ("+infinity", float("nan"), "+infinity", "nan"),
+    ],
+)
+def test_compare_runtime_outputs_rejects_nonfinite_mismatches_and_keeps_json_safe(
+    expected, actual, expected_token, actual_token
+):
+    comparisons = compare_runtime_outputs(
+        [{"name": "out", "dtype": "float32", "shape": [1], "values": [expected]}],
+        {"out": {"dtype": "float32", "shape": [1], "values": [actual]}},
+        default_tolerance={"absolute": 1.0e39, "relative": 1.0e39},
+    )
+
+    assert comparisons[0]["status"] == COMPARISON_FAILED
+    assert comparisons[0]["mismatchCount"] == 1
+    assert comparisons[0]["maxAbsoluteError"] is None
+    assert comparisons[0]["maxRelativeError"] is None
+    assert comparisons[0]["nonFinitePolicy"] == "signed-infinity-and-nan-class"
+    assert comparisons[0]["firstMismatch"] == {
+        "index": 0,
+        "expected": expected_token,
+        "actual": actual_token,
+        "absoluteError": None,
+        "relativeError": None,
+    }
+    assert json.dumps(comparisons, allow_nan=False)
+
+
+def test_compare_runtime_outputs_rejects_noncanonical_nonfinite_tokens():
+    for token, actual in (
+        ("NaN", float("nan")),
+        ("inf", float("inf")),
+        ("-inf", float("-inf")),
+    ):
+        comparisons = compare_runtime_outputs(
+            [{"name": "out", "dtype": "float32", "shape": [1], "values": [token]}],
+            {"out": {"dtype": "float32", "shape": [1], "values": [actual]}},
+        )
+        assert comparisons[0]["status"] == COMPARISON_FAILED
+        assert comparisons[0]["mismatchCount"] == 1
+        assert json.dumps(comparisons, allow_nan=False)
 
 
 def test_prepare_runtime_execution_maps_artifact_metadata_to_plan(tmp_path):
@@ -3183,7 +3269,15 @@ def test_verify_runtime_test_manifest_reports_runtime_adapter_gap_as_unavailable
 def test_runtime_parity_native_factories_create_target_adapters():
     adapters = native_runtime_parity_adapters()
 
-    assert set(adapters) == {"directx", "opengl", "vulkan", "metal"}
+    assert set(adapters) == {
+        "directx",
+        "opengl",
+        "vulkan",
+        "metal",
+        "wgsl",
+        "cuda",
+        "hip",
+    }
     assert adapters["metal"].target == "metal"
     assert adapters["metal"].runtime.name == "metal-compute-runtime"
     assert isinstance(adapters["directx"], DirectXRuntimeParityAdapter)
@@ -3191,11 +3285,13 @@ def test_runtime_parity_native_factories_create_target_adapters():
     assert isinstance(adapters["opengl"], OpenGLRuntimeParityAdapter)
     assert adapters["opengl"].runtime.name == "opengl-compute-runtime"
     assert isinstance(adapters["vulkan"], VulkanRuntimeParityAdapter)
+    assert adapters["cuda"].runtime.name == "cuda-compute-runtime"
+    assert adapters["hip"].runtime.name == "hip-compute-runtime"
     assert isinstance(
         native_runtime_parity_adapter("DirectX"), DirectXRuntimeParityAdapter
     )
     with pytest.raises(RuntimeVerificationError, match="not available"):
-        native_runtime_parity_adapter("cuda")
+        native_runtime_parity_adapter("mojo")
 
 
 def test_runtime_parity_native_adapter_reports_unavailable_tooling(tmp_path):

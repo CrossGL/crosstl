@@ -1,5 +1,10 @@
 """Statements in the Metal parser: blocks, declaration detection, local variables, if, for, range-for, while, do-while, return, switch and case statements."""
 
+from crosstl.translator.loop_controls import (
+    directive_pragma_text,
+    hinted_loop,
+    pragma_loop_attribute,
+)
 from crosstl.translator.refusals import MetalSyntaxError
 
 from ...switch_clauses import record_default_position
@@ -57,7 +62,14 @@ class MetalStatementParsingMixin:
             self.known_types.difference_update(self.local_type_scopes.pop())
             self.local_variable_scopes.pop()
 
+    def skip_statement_attributes(self):
+        """Skip attributes of a statement that change no result: ``[[fallthrough]];``, ``[[likely]] return a;``."""
+        following = self.skip_leading_attribute_tokens_at(self.pos)
+        if following != self.pos and not self.is_declaration_start_at(following):
+            self.parse_attributes()
+
     def parse_statement_body(self):
+        self.skip_statement_attributes()
         if self.current_token[0] == "LBRACE":
             return self.parse_block()
         self.local_type_scopes.append(set())
@@ -243,7 +255,23 @@ class MetalStatementParsingMixin:
 
         return idx < len(self.tokens) and self.tokens[idx][0] == "LPAREN"
 
+    def parse_after_pragma(self, text):
+        """The loop that a pragma about unrolling belongs to; ``None`` for another pragma."""
+        attribute = pragma_loop_attribute(text)
+        if attribute is None:
+            return None
+        statement = None
+        while statement is None and (
+            self.current_token[0] == "PREPROCESSOR"
+            or self.current_token == ("IDENTIFIER", "_Pragma")
+        ):
+            statement = self.parse_statement()
+        if statement is None and self.current_token[0] not in ("RBRACE", "EOF"):
+            statement = self.parse_statement()
+        return hinted_loop(attribute, statement)
+
     def parse_statement(self):
+        self.skip_statement_attributes()
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
             return None
@@ -251,11 +279,11 @@ class MetalStatementParsingMixin:
             self.eat("IDENTIFIER")
             return None
         if self.current_token[0] == "PREPROCESSOR":
+            text = self.current_token[1]
             self.parse_preprocessor_directive()
-            return None
+            return self.parse_after_pragma(directive_pragma_text(text))
         if self.current_token == ("IDENTIFIER", "_Pragma"):
-            self.parse_pragma_statement()
-            return None
+            return self.parse_after_pragma(self.parse_pragma_statement())
         if self.current_token[0] == "USING":
             # Retain body-local ``using X = Y;`` aliases (parse_using_statement
             # returns a TypeAliasNode) so codegen can resolve declarations that
@@ -534,41 +562,37 @@ class MetalStatementParsingMixin:
         if self.is_range_for_statement():
             return self.parse_range_for_statement()
 
-        init = None
-        if self.current_token[0] != "SEMICOLON":
-            init = self.parse_for_init()
-            if self.current_token[0] == "COMMA":
-                init = self.parse_for_tail_items(init, "SEMICOLON")
-        self.eat("SEMICOLON")
+        init = self.parse_init_statement()
 
-        condition = None
+        condition, leading = None, []
         if self.current_token[0] != "SEMICOLON":
-            condition = self.parse_expression(allow_comma=True)
+            leading, condition = self.parse_loop_condition()
         self.eat("SEMICOLON")
 
         update = None
         if self.current_token[0] != "RPAREN":
             update = self.parse_expression(allow_comma=True)
             if self.current_token[0] == "COMMA":
-                update = self.parse_for_tail_items(update, "RPAREN")
+                update = self.parse_for_tail_items(update)
         self.eat("RPAREN")
 
         self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
-
+        body = self.with_loop_condition(leading, self.parse_statement_body())
+        if leading:
+            condition = None
+        if self.declares_several_types(init):
+            # One declaration of CrossGL has one type.
+            return BlockNode([*init, ForNode(None, condition, update, body)])
+        init = init[0] if len(init) == 1 else init or None
         return ForNode(init, condition, update, body)
 
-    def parse_for_tail_items(self, first_item, terminator):
+    def parse_for_tail_items(self, first_item):
         items = [first_item]
         while self.current_token[0] == "COMMA":
             self.eat("COMMA")
-            if self.current_token[0] == terminator:
+            if self.current_token[0] == "RPAREN":
                 break
-            items.append(
-                self.parse_for_init()
-                if terminator == "SEMICOLON"
-                else self.parse_expression()
-            )
+            items.append(self.parse_expression())
         return items
 
     def is_range_for_statement(self):
@@ -609,23 +633,50 @@ class MetalStatementParsingMixin:
         self.apply_declarator_metadata(node, type_suffix, grouped_suffix)
         return node
 
-    def parse_for_init(self):
+    def parse_init_statement(self):
+        """The declarations ``T a = x, *b = y;`` or the expressions of an init-statement, with its semicolon."""
+        items = []
+        if self.current_token[0] == "SEMICOLON":
+            self.eat("SEMICOLON")
+            return items
         if self.is_declaration_start():
             vtype, qualifiers = self.parse_type_specifier()
-            name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
-            init_type = self.apply_declarator_type_suffix(vtype, type_suffix)
-            var_node = VariableNode(init_type, name, qualifiers=qualifiers)
-            var_node.array_sizes = array_sizes
-            self.apply_declarator_metadata(var_node, type_suffix, grouped_suffix)
-            self.register_local_variable_name(name)
-            if "const" in qualifiers or "constexpr" in qualifiers:
-                var_node.is_const = True
-            if self.current_token[0] == "EQUALS":
-                self.eat("EQUALS")
-                init_value = self.parse_expression()
-                return AssignmentNode(var_node, init_value)
-            return var_node
-        return self.parse_expression(allow_comma=True)
+            items.append(self.parse_init_declarator(vtype, qualifiers))
+            vtype = self.base_type_for_remaining_declarators(vtype)
+            while self.current_token[0] == "COMMA":
+                self.eat("COMMA")
+                items.append(self.parse_init_declarator(vtype, qualifiers))
+        else:
+            items.append(self.parse_expression(allow_comma=True))
+        self.eat("SEMICOLON")
+        return items
+
+    @staticmethod
+    def declares_several_types(items):
+        """Whether the declarations ``items`` of one init-statement have different types."""
+        declared = [
+            item.left if isinstance(item, AssignmentNode) else item for item in items
+        ]
+        types = {
+            (node.vtype, str(node.array_sizes), str(node.qualifiers))
+            for node in declared
+            if isinstance(node, VariableNode) and node.vtype
+        }
+        return len(types) > 1
+
+    def parse_init_declarator(self, vtype, qualifiers):
+        name, array_sizes, type_suffix, grouped_suffix = self.parse_declarator()
+        declared_type = self.apply_declarator_type_suffix(vtype, type_suffix)
+        declaration = VariableNode(declared_type, name, qualifiers=list(qualifiers))
+        declaration.array_sizes = array_sizes
+        self.apply_declarator_metadata(declaration, type_suffix, grouped_suffix)
+        self.register_local_variable_name(name)
+        if "const" in qualifiers or "constexpr" in qualifiers:
+            declaration.is_const = True
+        if self.current_token[0] != "EQUALS":
+            return declaration
+        self.eat("EQUALS")
+        return AssignmentNode(declaration, self.parse_expression())
 
     def parse_return_statement(self):
         self.eat("RETURN")
@@ -637,13 +688,17 @@ class MetalStatementParsingMixin:
         return ReturnNode(value)
 
     def parse_while_statement(self):
-        self.eat("WHILE")
-        self.eat("LPAREN")
-        condition = self.parse_expression(allow_comma=True)
-        self.eat("RPAREN")
-        self.parse_control_statement_attributes()
-        body = self.parse_statement_body()
-        return WhileNode(condition, body)
+        self.local_variable_scopes.append(set())
+        try:
+            self.eat("WHILE")
+            self.eat("LPAREN")
+            leading, condition = self.parse_loop_condition()
+            self.eat("RPAREN")
+            self.parse_control_statement_attributes()
+            body = self.with_loop_condition(leading, self.parse_statement_body())
+            return WhileNode(condition, body)
+        finally:
+            self.local_variable_scopes.pop()
 
     def parse_do_while_statement(self):
         self.eat("DO")

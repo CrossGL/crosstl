@@ -70,8 +70,8 @@ def _validate(tmp_path, glsl):
 
 def test_untyped_globals_take_their_initializer_types(tmp_path):
     glsl = _translate(tmp_path, VECTOR)
-    assert "uniform vec3 v = vec3(1.0, 2.0, 3.0);" in glsl
-    assert "uniform float scale = 2.0;" in glsl
+    assert "const vec3 v = vec3(1.0, 2.0, 3.0);" in glsl
+    assert "const float scale = 2.0;" in glsl
     _validate(tmp_path, glsl)
 
 

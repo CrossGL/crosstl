@@ -12,6 +12,7 @@ import re
 
 from ..ast import FunctionCallNode
 from .array_utils import split_array_type_suffix
+from .builtin_result_types import GLSL_FAMILY, builtin_call_result_type
 from .float_remainder_assignment import float_remainder_assignment
 from .glsl_half_conversions import glsl_half_conversion_call
 from .glsl_packed_bytes import glsl_infinity_call, packed_byte_result_type
@@ -71,21 +72,17 @@ class GLSLHlslValueMixin:
         if left is None or right is None:
             return None
         families = {left["family"], right["family"]}
-        if not families & {"float", "double"} or families - {
-            "float",
-            "double",
-            "int",
-            "uint",
-        }:
+        if "float" not in families or families - {"float", "int", "uint"}:
             return None
-        family = "double" if "double" in families else "float"
+        bits = max(info["bits"] for info in (left, right) if info["family"] == "float")
+        family = "double" if bits == 64 else "float"
         width = max(left["width"], right["width"])
         if {left["width"], right["width"]} - {1, width}:
             return None
         value_type = self.glsl_vector_type_name(family, width)
         operands = []
         for expression, info in ((left_expr, left), (right_expr, right)):
-            if info["family"] == family and info["width"] == width:
+            if (info["family"], info["bits"], info["width"]) == ("float", bits, width):
                 operands.append(self.generate_expression(expression))
             else:
                 operands.append(self.glsl_converted_operand(expression, value_type))
@@ -102,7 +99,7 @@ class GLSLHlslValueMixin:
 
         def is_floating(vtype):
             info = self.glsl_value_type_info(vtype)
-            return info is not None and info["family"] in {"float", "double"}
+            return info is not None and info["family"] == "float"
 
         rewritten = float_remainder_assignment(
             target,
@@ -365,6 +362,15 @@ class GLSLHlslValueMixin:
         return common, width, operands
 
     def glsl_unified_builtin_result_type(self, func_name, args):
+        if func_name in {"and", "or"}:
+            return builtin_call_result_type(
+                func_name,
+                [
+                    self.type_name_string(self.glsl_source_expression_type(arg))
+                    for arg in args
+                ],
+                GLSL_FAMILY,
+            )
         packed_type = packed_byte_result_type(self, func_name)
         if packed_type is not None:
             return packed_type

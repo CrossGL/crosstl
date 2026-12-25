@@ -174,7 +174,7 @@ TOKENS = tuple(
         # Punctuation
         ("SEMICOLON", r";"),
         ("STRING", r'"(?:\\.|[^"\\])*"'),
-        ("CHAR_LITERAL", r"'(?:[^'\\]|\\.)'"),
+        ("CHAR_LITERAL", r"'(?:[^'\\\n]|\\(?:[xX][0-9a-fA-F]+|[0-7]{1,3}|.))'"),
         ("COMMA", r","),
         ("SCOPE", r"::"),
         ("COLON", r":"),
@@ -364,6 +364,7 @@ class MetalLexer:
         max_template_specializations: Optional[int] = None,
         template_specialization_limit_source: Optional[str] = None,
         promote_derived_pointer_members: bool = False,
+        cooperative_tensor_layout: Optional[str] = None,
     ):
         """Initialize the lexer with raw Metal source text."""
         if not isinstance(promote_derived_pointer_members, bool):
@@ -390,6 +391,10 @@ class MetalLexer:
             preprocessor_kwargs["promote_derived_pointer_members"] = (
                 promote_derived_pointer_members
             )
+            if cooperative_tensor_layout is not None:
+                preprocessor_kwargs["cooperative_tensor_layout"] = (
+                    cooperative_tensor_layout
+                )
             preprocessor = MetalPreprocessor(**preprocessor_kwargs)
             code = preprocessor.preprocess(code, file_path=file_path)
         self.code = code

@@ -7,6 +7,7 @@ from ..matrix_shape import (
     crossgl_matrix_shape,
     length_method_object,
 )
+from ..semantics.shader_execution_reordering import REORDER_THREAD_CALLS
 from ..unhandled import (
     UNHANDLED,
 )
@@ -32,10 +33,12 @@ from .spirv_fragment_interlock import INTERLOCK_CALLS, spirv_interlock_call
 from .spirv_geometry_streams import (
     STREAM_FUNCTIONS,
 )
+from .spirv_hit_objects import spirv_hit_object_call
 from .spirv_interpolation import (
     SPIRV_INTERPOLATION_FUNCTIONS,
     spirv_interpolation_call,
 )
+from .spirv_invocation_reorder import spirv_invocation_reorder_call
 from .spirv_shader_clock import (
     SPIRV_SHADER_CLOCKS,
     spirv_shader_clock_call,
@@ -143,6 +146,18 @@ class SpirvCallLoweringMixin:
             callee_name
         ):
             return spirv_debug_printf_call(self, callee_name, expr.args, SpirvId)
+
+        if callee_name in REORDER_THREAD_CALLS and not self.has_function_reference(
+            callee_name
+        ):
+            return spirv_invocation_reorder_call(self, list(expr.args))
+
+        if isinstance(callee_name, str) and not self.has_function_reference(
+            callee_name
+        ):
+            handled, value = spirv_hit_object_call(self, callee_name, list(expr.args))
+            if handled:
+                return value
 
         if callee_name in SPIRV_SHADER_CLOCKS and not self.has_function_reference(
             callee_name

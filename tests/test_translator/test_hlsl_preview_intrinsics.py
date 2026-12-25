@@ -65,7 +65,6 @@ _DEBUG_BREAK_REFUSING_TARGETS = (
     "wgsl",
     "cuda",
     "hip",
-    "slang",
     "rust",
     "mojo",
 )
@@ -112,6 +111,12 @@ def test_hlsl_round_trip_keeps_debug_break(tmp_path):
 def test_hlsl_output_writes_crossgl_debug_break(tmp_path):
     hlsl = _translate(tmp_path, "probe.cgl", CROSSGL_DEBUG_BREAK, "directx")
     assert "DebugBreak();" in hlsl
+
+
+def test_slang_output_writes_its_own_debug_break(tmp_path):
+    # slangc compiles it for CPU and CUDA and refuses the graphics targets itself.
+    slang = _translate(tmp_path, "probe.cgl", CROSSGL_DEBUG_BREAK, "slang")
+    assert "debugBreak();" in slang
 
 
 @pytest.mark.parametrize("backend", _DEBUG_BREAK_REFUSING_TARGETS)

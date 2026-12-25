@@ -10,6 +10,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..semantics.host_threadgroup_memory import EXTENT_MACROS
 from ..validation import expression_debug_name
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -17,7 +18,11 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .glsl_exact_lookups import GLSL_BITCAST_CANONICAL_NAMES
-from .glsl_shared_array_values import is_shared_array_value
+from .glsl_shared_array_values import (
+    allow_shared_array_value,
+    is_shared_array_value,
+    shared_array_value_root,
+)
 from .image_access_contracts import image_access_satisfies_requirement
 from .index_range_contracts import IntegerRange
 from .opengl_values import (
@@ -39,6 +44,11 @@ from .task_payload_variables import dispatch_mesh_payload_names
 
 class OpenGLWorkgroupPointerMixin:
     """Workgroup pointer members of ``GLSLCodeGen``."""
+
+    def reset_stage_entry_workgroup_pointer_state(self):
+        self.glsl_stage_entry_workgroup_pointer_declarations = []
+        self.stage_entry_workgroup_pointer_bindings = {}
+        self.stage_entry_storage_pointer_bindings = {}
 
     def glsl_storage_pointer_element_expression(self, expression, index=0):
         pointer_update = None
@@ -307,7 +317,7 @@ class OpenGLWorkgroupPointerMixin:
                 reason="backing-unresolved",
                 source_location=getattr(node, "source_location", None),
             )
-        if binding.get("array_size") is None:
+        if binding.get("array_size") is None and not binding.get("host_sized_extent"):
             raise OpenGLWorkgroupPointerError(
                 "OpenGL cannot lower workgroup pointer alias "
                 f"'{node.name}' because the backing array extent is unresolved",
@@ -347,6 +357,28 @@ class OpenGLWorkgroupPointerMixin:
         self.local_variable_source_types[offset_name] = "int"
         return f"{'    ' * indent}int {offset_name} = int({rendered_offset});\n"
 
+    def glsl_shared_variable_name(self, node):
+        """The emitted name of the workgroup variable ``node`` names, or ``None``."""
+        if not isinstance(node, (IdentifierNode, VariableNode)):
+            return None
+        alias = self.current_identifier_aliases.get(node.name)
+        if alias in self.glsl_hoisted_shared_alias_names:
+            return alias
+        if (
+            node.name in self.glsl_module_shared_names
+            and node.name not in self.local_variable_types
+        ):
+            return self.generate_expression(node)
+        return None
+
+    def generate_glsl_shared_array_assignment(self, binding, value, indent):
+        """Assign a whole shared array, whose elements the pointer lowering addresses."""
+        array_type = self.global_variable_types.get(binding["root"])
+        source = shared_array_value_root(self, value, array_type)
+        with allow_shared_array_value(self, source):
+            rendered = self.generate_expression_with_expected(value, array_type)
+        return f"{'    ' * indent}{binding['root']} = {rendered};\n"
+
     def generate_glsl_workgroup_pointer_assignment(self, node, indent):
         target = getattr(node, "target", getattr(node, "left", None))
         if not isinstance(target, (str, IdentifierNode, VariableNode)):
@@ -361,6 +393,12 @@ class OpenGLWorkgroupPointerMixin:
         )
         right = getattr(node, "value", getattr(node, "right", None))
         offset_name = current.get("offset")
+        if (
+            operator == "="
+            and offset_name in (0, "0")
+            and current["root"] in self.global_variable_types
+        ):
+            return self.generate_glsl_shared_array_assignment(current, right, indent)
         if not isinstance(offset_name, str) or not offset_name:
             raise OpenGLWorkgroupPointerError(
                 f"OpenGL cannot reassign workgroup pointer '{target_name}'",
@@ -392,7 +430,9 @@ class OpenGLWorkgroupPointerMixin:
                 reason="assignment-backing-unresolved",
                 source_location=getattr(node, "source_location", None),
             )
-        if replacement.get("array_size") is None:
+        if replacement.get("array_size") is None and not replacement.get(
+            "host_sized_extent"
+        ):
             raise OpenGLWorkgroupPointerError(
                 "OpenGL workgroup pointer assignment has an unresolved backing "
                 f"extent: {target_name}",
@@ -797,8 +837,11 @@ class OpenGLWorkgroupPointerMixin:
                     not delta_fits
                     or combined is None
                     or not combined.is_within(accepted)
-                ) and not self.glsl_asserted_complete_pointer_update(
-                    target, operator, right, proved_delta
+                ) and not (
+                    self.index_ranges == "assumed"
+                    or self.glsl_asserted_complete_pointer_update(
+                        target, operator, right, proved_delta
+                    )
                 ):
                     self.glsl_index_type_error(
                         right,
@@ -911,6 +954,17 @@ class OpenGLWorkgroupPointerMixin:
             )
             if getattr(node, "name", None)
         )
+        self.glsl_module_shared_names = {
+            node.name
+            for node in [
+                *(getattr(ast, "global_variables", None) or []),
+                *collect_stage_local_variables(
+                    ast, target_stage, self.glsl_declaration_has_shared_qualifier
+                ),
+            ]
+            if getattr(node, "name", None)
+            and self.glsl_declaration_has_shared_qualifier(node)
+        }
         declarations = []
         aliases_by_declaration = {}
         owners_by_declaration = {}
@@ -974,6 +1028,142 @@ class OpenGLWorkgroupPointerMixin:
             node._glsl_hoisted_shared_binding = (
                 self.glsl_hoisted_shared_bindings_by_declaration.get(id(node))
             )
+
+    # The extent a checker defines for a host sized threadgroup argument when
+    # it compiles the artifact on its own. It only has to cover the constant
+    # subscripts a program writes; the host defines the real extent.
+    GLSL_HOST_SIZED_THREADGROUP_DEFAULT_EXTENT = 1024
+
+    def collect_glsl_stage_entry_workgroup_pointer_declarations(
+        self, ast, target_stage=None
+    ):
+        """Back each stage entry workgroup pointer parameter with a shared array.
+
+        A Metal kernel takes threadgroup memory as a ``threadgroup T *``
+        argument whose length only the host knows, sized with
+        ``setThreadgroupMemoryLength:atIndex:`` at dispatch time. GLSL fixes a
+        ``shared`` array extent in the shader, so the extent reads a macro the
+        host defines after ``#version``, the way a host sized workgroup size
+        does, and the source stops at an ``#error`` that names it otherwise.
+        The binding carries no concrete ``array_size``: proofs must not treat
+        the checker default as the extent the host allocated.
+        """
+        declarations = []
+        bindings_by_entry = {}
+        used_names = set(self.global_variable_types)
+        used_names.update(self.glsl_hoisted_shared_alias_names)
+        used_macros = set()
+        for stage_name, func, _config in self.glsl_software_subgroup_stage_entries(
+            ast, target_stage
+        ):
+            if stage_name not in {"compute", "mesh", "task"}:
+                # GLSL ``shared`` storage exists only in those stages. Other
+                # stages keep the structured refusal in ``generate_function``.
+                continue
+            func_name = getattr(func, "name", None) or "shader"
+            parameters = getattr(func, "parameters", getattr(func, "params", [])) or []
+            for parameter in parameters:
+                element_type = self.glsl_workgroup_pointer_element_type(parameter)
+                if element_type is None:
+                    continue
+                name = getattr(parameter, "name", None)
+                if not name:
+                    continue
+                alias = self.glsl_unique_shared_identifier(
+                    f"{func_name}_{name}", used_names
+                )
+                used_names.add(alias)
+                self.glsl_module_used_identifier_names.add(alias)
+                macro_base = re.sub(r"[^A-Za-z0-9]+", "_", f"{func_name}_{name}").strip(
+                    "_"
+                )
+                macro = f"CROSSGL_THREADGROUP_{macro_base.upper()}_EXTENT"
+                suffix = 2
+                while macro in used_macros:
+                    macro = f"CROSSGL_THREADGROUP_{macro_base.upper()}_EXTENT_{suffix}"
+                    suffix += 1
+                used_macros.add(macro)
+                pointee_type = self.glsl_workgroup_pointer_pointee_type(parameter)
+                binding = {
+                    "kind": "workgroup-pointer",
+                    "root": alias,
+                    "offset": 0,
+                    "offset_interval": (0, 0),
+                    "array_size": None,
+                    "host_sized_extent": True,
+                    "extent_macro": macro,
+                    "element_type": element_type,
+                    "source_element_type": self.type_name_string(pointee_type),
+                    "entry_owner": f"{func_name}:{alias}",
+                    "backing_declaration": name,
+                    "backing_location": getattr(parameter, "source_location", None),
+                }
+                self.global_variable_types[alias] = f"{element_type}[{macro}]"
+                declarations.append((parameter, alias, macro, binding))
+                bindings_by_entry.setdefault(id(func), {})[name] = binding
+        self.glsl_stage_entry_workgroup_pointer_declarations = declarations
+        self.stage_entry_workgroup_pointer_bindings = bindings_by_entry
+
+    def generate_glsl_shared_declarations(self, ast, target_stage):
+        code = ""
+        for node, alias in self.glsl_hoisted_shared_declarations:
+            code += self.generate_glsl_hoisted_shared_declaration(node, alias)
+        self.collect_glsl_stage_entry_workgroup_pointer_declarations(ast, target_stage)
+        for (
+            parameter,
+            alias,
+            macro,
+            binding,
+        ) in self.glsl_stage_entry_workgroup_pointer_declarations:
+            code += self.generate_glsl_stage_entry_workgroup_pointer_declaration(
+                parameter, alias, macro, binding
+            )
+        return code
+
+    def glsl_stage_pointer_bindings(self, func, shader_type):
+        if shader_type is None:
+            return {}
+        return self.stage_entry_workgroup_pointer_bindings.get(id(func), {})
+
+    def generate_glsl_stage_entry_workgroup_pointer_declaration(
+        self, parameter, alias, macro, binding
+    ):
+        """Render the shared array backing one host sized threadgroup argument."""
+        element_type = binding.get("element_type") or "float"
+        storage_type = self.float_atomic_storage.declaration(element_type, alias)
+        qualifier = self.global_variable_qualifier(parameter)
+        if qualifier.strip() != "shared":
+            qualifier = "shared "
+        return (
+            self.float_atomic_storage.take_definitions()
+            + self.glsl_threadgroup_extent_guard(macro, alias)
+            + f"{qualifier}{storage_type} {alias}[{macro}];\n"
+        )
+
+    def generate_glsl_declared_threadgroup_extents(self, ast):
+        """The guards of the threadgroup arguments of the kernels in ``ast`` that :mod:`..semantics` has declared."""
+        macros = getattr(ast, "annotations", {}).get(EXTENT_MACROS)
+        if not macros:
+            return ""
+        used = {n.name for n in self.walk_ast(ast) if isinstance(n, IdentifierNode)}
+        return "".join(
+            self.glsl_threadgroup_extent_guard(macro, alias)
+            for macro, alias in macros.items()
+            if macro in used
+        )
+
+    def glsl_threadgroup_extent_guard(self, macro, alias):
+        """The lines that make the host define ``macro``, the element count of a threadgroup argument."""
+        default_extent = self.GLSL_HOST_SIZED_THREADGROUP_DEFAULT_EXTENT
+        return (
+            "/* CrossGL threadgroup extent metadata: "
+            f"name={alias}; required_override=true; "
+            f"encoding_default={default_extent}; source_macro={macro} */\n"
+            f"#ifndef {macro}\n"
+            f'#error "the host sizes this threadgroup memory: define {macro} '
+            'with its element count after #version"\n'
+            "#endif\n"
+        )
 
     def collect_glsl_local_int_constants(self, functions):
         """Collect function-local compile-time integer constants by name.

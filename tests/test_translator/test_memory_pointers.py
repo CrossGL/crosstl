@@ -17,6 +17,7 @@ import pytest
 import crosstl
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.diagnostics import TranslationDiagnostic
+from tests.conformance import vulkan_resources
 from tests.conformance.runtimes import provision
 from tools.coverage import execution, lowering
 
@@ -208,14 +209,8 @@ def test_imported_slang_pointers_into_structured_buffers(tmp_path):
 @pytest.mark.parametrize(
     "body, names",
     [
-        # A pointer into two buffers.
-        ("float* p = a; p = b; *p = 1.0;", ["main.p"]),
-        # A pointer set to one of two buffers.
-        ("float* p = a[0] > 1.0 ? a : b; *p = 1.0;", ["main.p"]),
         # A pointer passed to a function that returns it.
         ("float* p = pick(a); *p = 1.0;", ["main.p", "pick.p"]),
-        # A pointer tested as a condition.
-        ("float* p = a; if (p) { *p = 1.0; }", ["main.p"]),
     ],
 )
 def test_other_pointers_are_still_refused(tmp_path, body, names):
@@ -224,7 +219,7 @@ def test_other_pointers_are_still_refused(tmp_path, body, names):
         layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
         buffer float* a;
         buffer float* b;
-        float* pick(float* p) {{ return p; }}
+        float* pick(float* p) {{ if (p[0] > 1.0) {{ return p; }} return p + 1; }}
         void main() {{ {body} }}
     }}
 }}
@@ -373,8 +368,20 @@ def _vulkan_runtime():
     return None
 
 
-def _run(tmp_path, env, assembly, buffers):
-    """The contents of ``buffers`` after one invocation of the compute ``assembly``."""
+def _uniform_bindings(assembly):
+    """The bindings of the uniform buffers of ``assembly``."""
+    storage = set(re.findall(r"OpDecorate (%\S+) BufferBlock", assembly))
+    pointed = dict(re.findall(r"(%\S+) = OpTypePointer Uniform (%\S+)", assembly))
+    variables = dict(re.findall(r"(%\S+) = OpVariable (%\S+) Uniform\b", assembly))
+    return {
+        int(binding)
+        for name, binding in re.findall(r"OpDecorate (%\S+) Binding (\d+)", assembly)
+        if name in variables and pointed.get(variables[name]) not in storage
+    }
+
+
+def _run(tmp_path, env, assembly, buffers, groups=1):
+    """The contents of ``buffers`` after ``groups`` workgroups of the compute ``assembly``."""
     source, binary = tmp_path / "out.spvasm", tmp_path / "out.spv"
     source.write_text(assembly)
     subprocess.run(["spirv-as", str(source), "-o", str(binary)], check=True)
@@ -382,13 +389,26 @@ def _run(tmp_path, env, assembly, buffers):
     for path, (kind, values) in zip(files, buffers):
         path.write_bytes(struct.pack(f"<{len(values)}{kind}", *values))
     entry = re.search(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly).group(1)
+    images, slots, uniforms = [], range(len(files)), _uniform_bindings(assembly)
+    if "OpTypeImage" in assembly:
+        # Every resource of WGSL output has a binding of its own, so that images move the buffers.
+        records = vulkan_resources.declarations(assembly)
+        images = [f"res:{vulkan_resources.manifest(records, tmp_path)}"]
+        bindings = {
+            int(b) for b in re.findall(r"OpDecorate %\S+ Binding (\d+)", assembly)
+        }
+        slots = sorted(bindings - {record["binding"] for record in records})
     ran = subprocess.run(
         [
             env["CROSSTL_CONFORMANCE_VKRUN"],
             str(binary),
             entry,
-            *("1", "1", "1"),
-            *(f"{index}:inout:{path}" for index, path in enumerate(files)),
+            *(str(groups), "1", "1"),
+            *(
+                f"{slot}:{'uniform' if slot in uniforms else 'inout'}:{path}"
+                for slot, path in zip(slots, files)
+            ),
+            *images,
         ],
         capture_output=True,
         text=True,
@@ -536,15 +556,8 @@ def test_slices_a_rust_helper_takes_are_the_buffers(tmp_path):
 @pytest.mark.parametrize(
     "helper, call",
     [
-        # A pointer into two buffers.
-        (
-            "void f(__global float* p) { *p = 1.0f; }",
-            "__global float* r = a; if (i > 2) r = b; f(r);",
-        ),
-        # A pointer tested for null.
-        ("void f(__global float* p) { if (p != 0) *p = 1.0f; }", "f(a);"),
-        # Memory read as another type.
-        ("void f(__global int* p) { *p = 1; }", "f((__global int*)a);"),
+        # An atomic operation on memory of another type.
+        ("void f(__global int* p) { atomic_inc(p); }", "f((__global int*)a);"),
         # A pointer that moves over a scalar.
         ("void f(float* p) { p[1] = 1.0f; }", "float x; f(&x); a[0] = x;"),
     ],

@@ -6,6 +6,77 @@ Notable changes to CrossTL for people who install and use it, newest first. Inte
 
 ---
 
+## [3.10.0] - 2026-12-25
+
+The [full 3.10.0 notes](https://github.com/CrossGL/crosstl/blob/582ee26765ddace6fd0ffa537411637053623174/CHANGELOG.md#3100---2026-12-25) describe each of the release's 639 changes.
+
+### Breaking Changes
+
+- Host code that fills structures by byte offset may need a change. CUDA and HIP kernel arguments that are structures, `float3` or `bool` are now read at C's offsets in SPIR-V, DirectX, Metal, OpenGL, WGSL, Slang and Rust output: copy the C structure unchanged instead of padding it. For `(float scale, Params p, float3 tint, int n)` with `struct Params { float3 origin; float3 step; int wrap; }`, the SPIR-V offsets were 0, 16, 64 and 80 and are 0, 4, 32 and 44. Kernels that take only `int`, `uint` and `float` values do not change. In DirectX output of HIP, a `bool` passed on its own still takes four bytes.
+- Structures in Rust storage buffers, uniforms and push constants are read at rust-gpu's offsets, without std430 or std140 padding. `#[repr(C)] struct P { a: f32, v: Vec3, b: f32 }` took 32 bytes and takes 20.
+- Other layouts now match the source compiler: HLSL's minimum-precision types take 32 bits in buffers, GLSL's `layout(scalar)` arrays of `vec3` step 12 bytes, 8- and 16-bit members of uniform blocks are read at their own offsets in SPIR-V, WGSL and Slang output, and arrays of structured buffers follow std430 in HLSL output.
+- Some resources bind differently. In SPIR-V and WGSL output, loose HLSL constants are in a constant buffer `Globals` and loose Slang uniforms in a block `GlobalParams`; they always read zero before. HLSL output reads a Metal `constant T&` argument over 64 KB from a `t` register. Constant buffers and other resources of a Slang module take the bindings `slangc` gives them.
+
+### Added
+
+- Metal input translates lambdas, structures with operators of their own, and pointers that are null, choose between buffers or are swapped. Fragment functions that read colour attachments translate to HLSL, GLSL, GLSL ES, SPIR-V and Slang. MLX's matrix product, convolution and attention kernels translate to HLSL and GLSL without project options; they need subgroups of 32 lanes.
+- CUDA and HIP input reads class templates, parameter packs, lambdas, structured bindings, bit-fields, nested and derived structures, kernel templates, `std::array`, the half-precision library and the complex numbers of `cuComplex.h`.
+- Rust input reads tuples, `Option`, `Result` and enumerations with data, unions, operators, glam's affine transforms, ray queries, and mesh, geometry, tessellation and ray tracing stages. Rust output writes the same stages, 8-, 16- and 64-bit vectors, and matrices with different numbers of rows and columns.
+- Slang input reads interface values, functions passed as arguments, variadic generics, error handling, classes, parameter blocks, device pointers and automatic differentiation.
+- SPIR-V input accepts binary modules (`.spv`, `.spirv`). GLSL and SPIR-V input read cooperative matrices, and GLSL input reads subroutines, atomic counters and rectangle textures.
+- Buffer references and other pointers into device memory translate from GLSL, HLSL, SPIR-V and Slang to SPIR-V, Slang, Vulkan GLSL, Metal, CUDA, HIP and OpenCL C.
+- `bfloat16` values translate to WGSL, Slang, CUDA, HIP, OpenCL C, Rust and Mojo, which used to refuse them. Shader Model 6.6 descriptor heaps are read from HLSL and Slang.
+- WGSL output writes 64-bit integers as pairs of words. With wgpu's extensions it writes ray queries, mesh and task stages, and ray generation, miss, and hit shaders that do not read hit attributes. WebGL output writes storage buffers that a shader only reads, texture gathers and 64-bit integers.
+- OpenCL C input reads vectors of 8 and 16 components. OpenCL C output writes textures, images and samplers, and takes kernels whose entry takes buffers as parameters, as Metal and rust-gpu kernels do. Cube textures and comparison samplers are still refused.
+- Mojo output samples and stores textures with filtering, address modes and mip levels. Mojo input reads `LayoutTensor`.
+- `cbrt`, `expm1`, `log1p`, `erf`, `lgamma`, `tgamma`, `hypot`, `remainder` and similar functions translate to every target, with a definition where a language lacks them.
+
+### Improved
+
+- Large Metal, CUDA and GLSL programs, such as files with a hundred kernels, translate faster.
+- GLSL output that limits the level of detail of a sample no longer needs `GL_ARB_sparse_texture_clamp`, except for samples with an offset and most depth comparisons.
+
+### Fixed
+
+- 430 fixes across all languages. Many correct results that were wrong without an error: 8- and 16-bit unsigned arithmetic, which C computes in `int`, byte addresses in SPIR-V output, views of buffers as vectors of 8- and 16-bit elements in HLSL and GLSL output, writes through `device T&` parameters, and Metal kernels in one file that name their constants alike.
+- Some output needs a value from the host. Metal output reads the length of a storage block's runtime array from a buffer named in its `crosstl-buffer-sizes` header, OpenCL C output reads a buffer's length from an argument `<buffer>_length`, and GLSL output takes the size of a Metal threadgroup argument from a macro.
+- More programs that used to translate to wrong or invalid code are refused with an error, such as CUDA buffers of packed structures that no layout reproduces.
+
+---
+
+## [3.9.2] - 2026-12-24
+
+The [full 3.9.2 notes](https://github.com/CrossGL/crosstl/blob/5ccbd8a1322a4bae58c3460ff478a07bcc3eb0d2/CHANGELOG.md#392---2026-12-24) describe each of the release's 329 changes.
+
+### Added
+
+- Metal input translates `intersector` and `intersection_query` to inline ray queries, and Metal output writes inline ray queries of the other languages. `simdgroup_matrix` types and functions translate to every target but OpenCL C.
+- Metal unions in device and constant buffers translate to HLSL and GLSL with the bytes Metal gives them. Argument buffers may hold nested structures and arrays of buffer pointers. `threadgroup` pointer arguments whose size the host sets translate to HLSL, SPIR-V, WGSL and Slang. Tile functions with imageblocks translate back to Metal; other targets refuse them.
+- The fixed-width integer functions of Metal and OpenCL C, such as `addsat`, `mulhi` and `rotate`, and HLSL's `lit`, `dot2add`, `msad4` and `D3DCOLORtoUBYTE4` translate to the other languages. Many built-ins that a target lacks are now defined in its output instead of refused.
+- HLSL input instantiates more HLSL 2021 templates: alias templates, vector and matrix sizes, static members, partial specializations and member function templates. HLSL output accepts per-vertex fragment inputs and workgroup sizes set by a specialization constant.
+- GLSL output accepts pointers to another element type into buffers, functions that sample a texture through several samplers, and texture arrays without a length. WebGL output accepts `half` values and the bit, packing and exponent functions that GLSL ES 3.00 lacks. GLSL input reads the bit casts and packing functions of 16- and 64-bit values.
+- WGSL input reads modules with several entry points of one stage, pointers to storage and workgroup memory, and storage buffers that hold a structure. WGSL output accepts `match` and enumerations whose variants carry data.
+- Slang output writes GLSL and SPIR-V tessellation stages, and `exp`, `log`, `pow` and the trigonometric functions of `double` values. HLSL's `dx::MaybeReorderThread(hint, bits)` translates to GLSL, SPIR-V and Slang.
+- Rust output takes kernels whose host chooses the workgroup size, plain kernel values, textures and samplers passed as parameters, and buffers whose layout rust-gpu does not reproduce. Rust input reads glam's quaternions, about 340 more of its functions, and many functions of `spirv_std::arch`.
+- OpenCL C output takes compute entries with built-in inputs, so HLSL, Slang and WGSL kernels translate to it, and writes vectors of booleans. It still refuses kernels whose entry takes buffers as parameters, as Metal and rust-gpu kernels do. OpenCL C input imports `vloadn`, `vstoren` and many more integer and conversion functions.
+- Mojo input imports the functions of `std.bit`, `std.math` and `std.atomic` and the methods of `SIMD` values. Mojo output binds buffers that Mojo would lay out differently.
+- WGSL artifacts run in runtime tests with the optional `wgpu` package (`pip install "crosstl[webgpu-runtime]"`), and native compute runs have a deadline of 120 seconds for each operation, set with `--native-runtime-timeout`.
+- HIP and OpenCL import errors name the file, line and column, and `crosstl translate --diagnostics-format json` prints parse errors for tools. `--narrow-buffer-layout source` keeps 8- and 16-bit buffer values at the source's byte offsets in GLSL output.
+
+### Improved
+
+- HLSL output keeps typed structured buffers, with declared padding, for Metal and std430 elements that HLSL would lay out differently. It used to write `uint` words.
+- `crosstl.translate` writes 64-bit subscripts in OpenGL output when it cannot prove their range; pass `index_ranges="proved"` to refuse them as before.
+- GLSL, HLSL and Metal output write Slang pointers as indices, also in helper functions, and GLSL ES and WebGL output declare one-dimensional textures as two-dimensional ones of height one.
+
+### Fixed
+
+- 246 fixes, mainly to WGSL, GLSL, Slang, SPIR-V, HLSL, Rust and Mojo output and to Metal and HLSL input. Many correct results that were wrong without an error: the offsets of constant and storage buffer members, compound assignments between integers and floats, array parameters that a CUDA, HIP or OpenCL C function writes, one component of a shared vector written by several threads, half-precision matrices, and gathers with four offsets.
+- Some resource bindings change, so check host code that sets them by number. WGSL output no longer declares an extra sampler for a texture read with its own sampler, and the bindings after it move down. Slang output keeps the binding numbers of a Metal entry point. HLSL output declares a uniform with a binding as a constant buffer with that register.
+- More programs that used to translate to invalid code are refused with a typed error, such as built-in values that WGSL, Slang or Mojo cannot provide, and GLSL buffer references in every target but GLSL.
+
+---
+
 ## [3.9.1] - 2026-12-22
 
 The [full 3.9.1 notes](https://github.com/CrossGL/crosstl/blob/e4b234eac5b53d30571dfdcfe039af4c1d933996/CHANGELOG.md#391---2026-12-22) describe each of the release's 142 changes.

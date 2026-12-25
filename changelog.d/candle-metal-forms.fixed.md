@@ -1,0 +1,10 @@
+- Metal: a local reference to `results[i].thread_elements()`, a list that initializes an array of `simdgroup_matrix`, in a function or a class, and a program-scope `constant` integer as a template argument are read, as candle's kernels use them.
+- Slang output accepts Metal helper functions whose parameters carry `[[simdgroup_index_in_threadgroup]]`.
+- Metal: a static member initialized with a number in braces, and a function object called in an argument of another function object's call, are read. WGSL and Slang output choose between overloads for a `half` or `bfloat`, a structure and an integer as Metal does.
+- Slang output shuffles 8-, 16- and 64-bit values between the lanes of a subgroup.
+- WGSL output has the whole workgroup wait at a subgroup barrier that only some subgroups reach, and leaves out one that orders no memory.
+- Metal: a structure with a reference to a `constant` or `device` argument is built from the argument's address, in every target that writes such members as pointers. They refused the program.
+- WGSL and OpenCL C output write `return f();` in a function without a result as the call and a `return`.
+- WGSL output calls overloads that return different types, one of them a 64-bit integer. It refused the program.
+- Slang output reads a scalar constant buffer in `n < c ? n : c` as the number it holds, where slangc took the result for a vector.
+- `on ? vector : 0.0f` repeats the number in every lane, which WGSL, GLSL and SPIR-V output did not write.

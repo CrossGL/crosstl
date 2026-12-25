@@ -67,9 +67,9 @@ from .hlsl_matrix_column_writes import column_copy_back, dynamic_matrix_column
 from .wgsl_conditional_effects import (
     _callee_name,
     _nodes,
-    _parameter_writes_caller,
     _root_name,
     is_effectful_builtin,
+    parameter_writes_caller,
 )
 
 __all__ = ["hlsl_ordered_call_expression"]
@@ -178,6 +178,15 @@ def _shared_argument_type(sequencer, name, arguments):
     return types[0] if len(mapped) == 1 else None
 
 
+# Atomic functions that return the old value of the memory they name first.
+_MEMORY_ATOMICS = frozenset(
+    {
+        *("atomicAdd", "atomicMin", "atomicMax", "atomicAnd", "atomicOr"),
+        *("atomicXor", "atomicExchange", "atomicCompSwap"),
+    }
+)
+
+
 class _Effects:
     """Side effects of expressions and of the program's functions, for one HLSL generator."""
 
@@ -214,7 +223,7 @@ class _Effects:
 
     def _body(self, function, visiting):
         parameters = list(getattr(function, "parameters", None) or [])
-        if any(_parameter_writes_caller(parameter) for parameter in parameters):
+        if any(parameter_writes_caller(parameter) for parameter in parameters):
             return True
         body = getattr(function, "body", None)
         nodes = list(_nodes(body if not isinstance(body, list) else BlockNode(body)))
@@ -288,7 +297,7 @@ class _Effects:
                 function, "parameters", getattr(function, "params", None)
             )
             for index, parameter in enumerate(parameters or []):
-                if index < len(arguments) and _parameter_writes_caller(parameter):
+                if index < len(arguments) and parameter_writes_caller(parameter):
                     roots.add(_root_name(arguments[index]))
         return roots
 
@@ -685,6 +694,8 @@ class _Sequencer:
         source_type = self.source_type(argument)
         if source_type is None and isinstance(argument, FunctionCallNode):
             source_type = _builtin_result_type(_callee_name(argument))
+            if source_type is None and _callee_name(argument) in _MEMORY_ATOMICS:
+                source_type = self.source_type(argument.arguments[0])
         name = self.temporary(source_type) if source_type is not None else None
         if name is None:
             return None

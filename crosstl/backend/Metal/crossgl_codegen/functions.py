@@ -4,9 +4,11 @@ import re
 
 from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..default_samplers import is_default_sampler_local
+from ..enumerator_values import with_enumerator_values
 from ..MetalAst import (
     ArrayAccessNode,
     AssignmentNode,
+    AttributeNode,
     BinaryOpNode,
     BlockNode,
     BreakNode,
@@ -36,9 +38,17 @@ from ..MetalAst import (
     WhileNode,
 )
 from ..ordered_atomics import fenced_atomic_statement
-from ..pointer_return_handles import returns_whole_buffer_parameters
 from ..sparse_color import import_sparse_color_assignment
+from ..threadgroup_initializers import without_threadgroup_zero
 from ..vote_masks import vote_mask_default_initializer
+
+# Attributes of a kernel, mesh or object function whose argument is an integral constant expression.
+THREAD_LIMIT_ATTRIBUTES = frozenset(
+    {"max_total_threads_per_threadgroup", "max_total_threadgroups_per_mesh_grid"}
+)
+
+QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:\w+\s*::\s*)*([A-Za-z_]\w*)")
+INTEGER_CAST = re.compile(r"\b(?:u?int|u?short|u?long|size_t)\s*\(")
 
 
 class MetalFunctionMixin:
@@ -149,10 +159,9 @@ class MetalFunctionMixin:
             const = "const " if "const" in qualifier_names else ""
             space = "threadgroup" if "threadgroup" in qualifier_names else "thread"
             return f"{const}{space} {self.map_type(element_type)}*"
-        if function is not None and not returns_whole_buffer_parameters(
-            function, self.iter_ast_children
-        ):
-            # A buffer handle carries no offset: a function returning an interior pointer keeps its pointer type.
+        if function is not None:
+            # A buffer handle carries no offset, and even a function that returns its parameter returns the offset that
+            # its caller passed with it.
             const = "const " if "const" in qualifier_names else ""
             space = "constant" if "constant" in qualifier_names else "device"
             return f"{const}{space} {self.map_type(element_type)}*"
@@ -255,7 +264,7 @@ class MetalFunctionMixin:
 
     def function_semantic_attributes(self, func):
         return [
-            attr
+            self.folded_thread_limit_attribute(attr)
             for attr in getattr(func, "attributes", []) or []
             if getattr(attr, "name", None)
             not in (
@@ -264,6 +273,29 @@ class MetalFunctionMixin:
             )
             and "::" not in str(getattr(attr, "name", ""))
         ]
+
+    def folded_thread_limit_attribute(self, attr):
+        """``attr`` with the value of a thread limit such as ``max_total_threads_per_threadgroup(ns::kThreads * 2)``.
+
+        CrossGL has no namespaces and may rename a constant, so the attribute holds the number its integral constant
+        expression folds to.
+        """
+        if (
+            str(getattr(attr, "name", "")) not in THREAD_LIMIT_ATTRIBUTES
+            or len(attr.args or ()) != 1
+        ):
+            return attr
+        text = with_enumerator_values(
+            str(attr.args[0]), self.scoped_enumerator_constants
+        )
+        unscoped = getattr(self, "metal_enum_index_values", {})
+        text = QUALIFIED_NAME.sub(
+            lambda name: str(unscoped.get(name.group(1), name.group(0))), text
+        )
+        value = self.evaluate_concrete_array_extent(INTEGER_CAST.sub("(", text))
+        if isinstance(value, bool) or not isinstance(value, int):
+            return attr
+        return AttributeNode(attr.name, [str(value)])
 
     def generate_fragment_execution_layouts(self, func):
         layouts = []
@@ -472,7 +504,7 @@ class MetalFunctionMixin:
 
     def generate_function_body(self, body, indent=0, is_main=False):
         code = ""
-        for stmt in body:
+        for stmt in map(without_threadgroup_zero, body):
             code += "    " * indent
             fenced_atomic = fenced_atomic_statement(self, stmt, indent, is_main)
             if fenced_atomic is not None:
@@ -538,6 +570,7 @@ class MetalFunctionMixin:
                     declaration, "vtype", None
                 ):
                     self.local_integral_constant_bindings.pop(declaration.name, None)
+                    self.deduce_auto_reference(declaration, stmt.right)
                     inferred_type = self.inferred_metal_declaration_type(
                         declaration, stmt.right
                     )
@@ -645,12 +678,16 @@ class MetalFunctionMixin:
                 )
                 code += "    " * indent + "}\n"
             elif isinstance(stmt, RangeForNode):
+                code += stmt.loop_attribute
                 code += self.generate_range_for_loop(stmt, indent, is_main)
             elif isinstance(stmt, ForNode):
+                code += stmt.loop_attribute
                 code += self.generate_for_loop(stmt, indent, is_main)
             elif isinstance(stmt, WhileNode):
+                code += stmt.loop_attribute
                 code += self.generate_while_loop(stmt, indent, is_main)
             elif isinstance(stmt, DoWhileNode):
+                code += stmt.loop_attribute
                 code += self.generate_do_while_loop(stmt, indent, is_main)
             elif isinstance(stmt, IfNode):
                 code += self.generate_if_statement(stmt, indent, is_main)

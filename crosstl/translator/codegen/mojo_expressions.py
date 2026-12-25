@@ -432,6 +432,8 @@ class MojoExpressionMixin:
         mapped_type = (
             self.map_type(target_type) if target_type else self.map_type(type_name)
         )
+        if not expr.args:
+            return self.zero_struct_value(struct_type or type_name, fields, mapped_type)
         field_items = list(fields.items())
         context_type = self.type_name(target_type) if target_type else type_name
         base_context = context or f"constructor {context_type}"

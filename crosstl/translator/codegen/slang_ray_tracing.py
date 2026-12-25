@@ -15,6 +15,8 @@ from ..ast import (
 from ..refusals import SlangRefusal
 from .array_utils import split_array_type_suffix
 
+_NUMBERS = frozenset({"int", "uint", "half", "float", "double"})
+
 
 class SlangRayTracingMixin:
     """Ray-tracing members of ``SlangCodeGen``."""
@@ -462,7 +464,11 @@ class SlangRayTracingMixin:
             )
 
     def validate_slang_call_shader_callable_data_type(self, argument, shader_type):
-        if not self.slang_callable_data_parameter_types:
+        # A callable shader may call another one with data of its own.
+        if (
+            not self.slang_callable_data_parameter_types
+            or shader_type == "ray_callable"
+        ):
             return
 
         base_type, array_suffix = self.slang_expression_mapped_base_and_array_suffix(
@@ -480,7 +486,11 @@ class SlangRayTracingMixin:
         )
 
     def validate_slang_trace_ray_payload_type(self, argument, shader_type):
-        if not self.slang_ray_payload_parameter_types:
+        # A hit or miss shader may trace another ray, whose payload is not its own.
+        if (
+            not self.slang_ray_payload_parameter_types
+            or shader_type != "ray_generation"
+        ):
             return
 
         base_type, array_suffix = self.slang_expression_mapped_base_and_array_suffix(
@@ -748,6 +758,7 @@ class SlangRayTracingMixin:
             "WorldToObject": "float3x4",
             "WorldToObject3x4": "float3x4",
             "WorldToObject4x3": "float4x3",
+            "GetLssPositionsAndRadii": "float2x4",
         }.get(func_name)
 
     def slang_ray_tracing_expected_target_type(self):
@@ -768,7 +779,8 @@ class SlangRayTracingMixin:
             return None
         if result_type == "void":
             return f"returns void but target expects {expected_type}"
-        if expected_type == result_type:
+        if expected_type == result_type or {expected_type, result_type} <= _NUMBERS:
+            # Slang converts one number to another where it is used.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 
@@ -873,7 +885,8 @@ class SlangRayTracingMixin:
             return f"returns void but target expects {expected_type}"
         if not self.is_slang_ray_query_value_type(result_type):
             return None
-        if expected_type == result_type:
+        if expected_type == result_type or {expected_type, result_type} <= _NUMBERS:
+            # Slang converts one number to another where it is used.
             return None
         return f"returns {result_type} but target expects {expected_type}"
 

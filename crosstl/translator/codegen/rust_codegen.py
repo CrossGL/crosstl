@@ -54,9 +54,11 @@ from .rust_gpu_mesh import (
     lower_rust_mesh_stages,
     rust_mesh_stage_attribute,
 )
+from .rust_gpu_per_vertex import lower_per_vertex_builtins
 from .rust_gpu_ray_queries import (
     add_rust_gpu_ray_query_imports,
     prepare_rust_gpu_ray_queries,
+    register_rust_gpu_ray_query_parameter,
 )
 from .rust_gpu_ray_stages import (
     RAY_STAGES,
@@ -95,9 +97,10 @@ from .rust_precise_arithmetic import (
     rust_precise_function,
 )
 from .rust_program_analysis import RustProgramAnalysisMixin
+from .rust_rectangular_matrices import rectangular_matrix_definitions
 from .rust_refusals import RustLoweringRefused
 from .rust_resource_attributes import RustResourceAttributeMixin
-from .rust_resource_bindings import referenced_identifier_names
+from .rust_resource_bindings import free_identifier_names, referenced_identifier_names
 from .rust_resource_calls import RustResourceCallMixin
 from .rust_result_types import RustResultTypeMixin
 from .rust_return_values import RustReturnValueMixin
@@ -113,10 +116,11 @@ from .rust_tables import (
 from .rust_type_definitions import RustTypeDefinitionMixin
 from .rust_values import RustValueMixin
 from .rust_vector_elements import RustVectorElementMixin
+from .rust_vector_types import EXTRA_VECTOR_TYPES, vector_definitions
 from .rust_workgroup_references import RustWorkgroupReferenceMixin
 from .sampler_pairs import canonicalize_separate_textures
 from .spirv_union_storage import lower_union_storage
-from .stage_utils import is_fragment_output_parameter, normalize_stage_name
+from .stage_utils import normalize_stage_name
 
 
 def tail_expression_as_return(statements):
@@ -182,6 +186,8 @@ class RustCodeGen(
             "float": "f32",
             "double": "f64",
             "half": "f16",
+            "float16": "f16",
+            "float16_t": "f16",
             "f16": "f16",
             "bool": "bool",
             **RUST_EXACT_WIDTH_INTEGER_TYPES,
@@ -190,27 +196,13 @@ class RustCodeGen(
             # CrossGL char is a signed 8-bit integer; Rust's char is a Unicode scalar value.
             "char": "i8",
             # Vector Types (using GPU-style vector types)
-            "vec2<f16>": "Vec2<f16>",
-            "vec3<f16>": "Vec3<f16>",
-            "vec4<f16>": "Vec4<f16>",
+            **EXTRA_VECTOR_TYPES,
             "vec2<f32>": "Vec2<f32>",
             "vec3<f32>": "Vec3<f32>",
             "vec4<f32>": "Vec4<f32>",
             "vec2<f64>": "Vec2<f64>",
             "vec3<f64>": "Vec3<f64>",
             "vec4<f64>": "Vec4<f64>",
-            "vec2<i8>": "Vec2<i8>",
-            "vec3<i8>": "Vec3<i8>",
-            "vec4<i8>": "Vec4<i8>",
-            "vec2<u8>": "Vec2<u8>",
-            "vec3<u8>": "Vec3<u8>",
-            "vec4<u8>": "Vec4<u8>",
-            "vec2<i16>": "Vec2<i16>",
-            "vec3<i16>": "Vec3<i16>",
-            "vec4<i16>": "Vec4<i16>",
-            "vec2<u16>": "Vec2<u16>",
-            "vec3<u16>": "Vec3<u16>",
-            "vec4<u16>": "Vec4<u16>",
             "vec2<i32>": "Vec2<i32>",
             "vec3<i32>": "Vec3<i32>",
             "vec4<i32>": "Vec4<i32>",
@@ -378,6 +370,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -385,6 +378,7 @@ class RustCodeGen(
         self.rust_entry_resource_params_by_function_id = {}
         self.rust_promoted_resource_node_ids = set()
         self.rust_referenced_names = frozenset()
+        self.rust_free_names = frozenset()
         self.rust_resource_capture_params = {}
         self.rust_spec_constant_infos = {}
         self.rust_entry_resource_infos = {}
@@ -458,11 +452,13 @@ class RustCodeGen(
             ast = copy.deepcopy(ast)
         # HLSL-style hull and domain stages take GLSL's form, which rust-gpu entry points declare (on a copy).
         ast = lower_rust_tessellation_program(ast)
+        ast = lower_per_vertex_builtins(ast, program_stage_names(ast))
         ast = canonicalize_separate_textures(ast)
         rewrite_rust_gpu_lane_queries(ast)
         self.rust_current_program = ast
         code = self.refusals.run(self.generate_program, ast)
-        return glam_spelling(type_negative_literal_casts(code))
+        code = glam_spelling(type_negative_literal_casts(code))
+        return code + rectangular_matrix_definitions(code) + vector_definitions(code)
 
     def generate_program(self, ast):
         """Render the Rust program; refusals recorded on the way are raised by :meth:`generate`."""
@@ -478,6 +474,7 @@ class RustCodeGen(
         prepare_rust_gpu_ray_queries(self, ast)
         explicit_specialization_refusals(self, ast, "Rust")
         self.rust_referenced_names = referenced_identifier_names(ast)
+        self.rust_free_names = free_identifier_names(ast)
         self.struct_member_types = {}
         self.collect_rust_gpu_struct_nodes(ast)
         self.rust_stage_values = {}
@@ -493,6 +490,7 @@ class RustCodeGen(
         self.glsl_buffer_block_layouts = {}
         self.rust_resource_binding_cursors = {}
         self.rust_used_resource_bindings = {}
+        self.rust_split_blocks = frozenset()
         self.rust_emitted_binding_cursors = {}
         self.rust_used_emitted_bindings = set()
         self.rust_emitted_binding_by_node = {}
@@ -551,6 +549,7 @@ class RustCodeGen(
         self.force_move_lambda_depth = 0
         self.nested_lambda_capture_preclone_depth = 0
         self.rust_referenced_names = referenced_identifier_names(ast)
+        self.rust_free_names = free_identifier_names(ast)
         self.reserve_explicit_rust_resource_bindings(ast)
         self.rust_entry_resource_params_by_function_id = (
             self.collect_rust_entry_resource_params(ast)
@@ -801,6 +800,7 @@ class RustCodeGen(
         self.current_rust_stage_outputs = []
         self.current_generic_param_names = set(self.generic_param_names(func))
         self.current_shader_type = shader_type
+        self.current_function_name = getattr(func, "name", None)
         param_list = list(getattr(func, "parameters", getattr(func, "params", [])))
         if extra_params:
             param_list.extend(extra_params)
@@ -841,17 +841,12 @@ class RustCodeGen(
         return_semantic = self.node_semantic(func)
         fragment_output_info = None
         if self.map_type(return_type) == "()" and return_semantic is None:
-            for param in param_list:
-                semantic = self.node_semantic(param)
-                if is_fragment_output_parameter(shader_type, param, semantic):
-                    output_type = self.function_parameter_type(param)
-                    fragment_output_info = (param, output_type, semantic)
-                    return_type = output_type
-                    self.current_return_type = return_type
-                    return_semantic = semantic
-                    break
+            fragment_output_info = self.rust_single_fragment_output(
+                shader_type, param_list
+            )
         if fragment_output_info is not None:
-            output_param = fragment_output_info[0]
+            output_param, return_type, return_semantic = fragment_output_info
+            self.current_return_type = return_type
             param_list = [param for param in param_list if param is not output_param]
         if shader_type == GEOMETRY_STAGE:
             if param_list and not getattr(stage_node, "layout_qualifiers", None):
@@ -916,6 +911,7 @@ class RustCodeGen(
                     continue
 
             self.register_variable_type(source_param_name, param_type, scope="local")
+            register_rust_gpu_ray_query_parameter(self, p)
             param_name = self.rust_identifier(source_param_name)
             if shader_type is None and is_output_parameter(p):
                 # GLSL copy-in/copy-out; see rust_output_parameters.
@@ -950,8 +946,7 @@ class RustCodeGen(
                     info["node"].name, func, stage_node, shader_type
                 )
             else:
-                params.append(self.generate_rust_resource_parameter(info))
-                local = self.rust_resource_parameter_local(info)
+                local = self.add_rust_resource_parameter(params, info)
             if local is not None:
                 local_alias_declarations.append(local)
 
@@ -1032,7 +1027,7 @@ class RustCodeGen(
             body_statements = body.statements
         elif isinstance(body, list):
             body_statements = body
-        if self.current_rust_stage_outputs:
+        if self.current_rust_stage_outputs and self.map_type(return_type) != "()":
             # The entry's result goes to output parameters, so a trailing value expression is its return.
             body_statements = tail_expression_as_return(body_statements)
         for stmt in body_statements:
@@ -1041,6 +1036,10 @@ class RustCodeGen(
             body_statements
         ):
             code += self.rust_output_parameter_copy_back("    " * (indent + 1))
+        if any(
+            output[-1] for output in self.current_rust_stage_outputs
+        ) and not self.statement_body_terminates(body_statements):
+            code += self.generate_rust_stage_output_return("  " * (indent + 1), None)
         if fragment_output_info is not None and not self.statement_body_terminates(
             body_statements
         ):

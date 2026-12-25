@@ -128,20 +128,27 @@ class WGSLCallLoweringMixin:
     # packed 4x8-bit dot product of a and b to acc. WGSL has the dot product
     # alone, as dot4I8Packed and dot4U8Packed.
     PACKED_DOT4ADD_FUNCTIONS = {
-        "dot4add_i8packed": "dot4I8Packed",
-        "dot4add_u8packed": "dot4U8Packed",
+        "dot4add_i8packed": ("dot4I8Packed", "i32"),
+        "dot4add_u8packed": ("dot4U8Packed", "u32"),
     }
 
-    def generate_packed_dot4add_call(self, node, function_name, mapped_name):
+    def generate_packed_dot4add_call(self, node, function_name, mapped):
         """HLSL ``dot4add_*8packed(a, b, acc)`` as WGSL ``(acc + dot4*8Packed(a, b))``."""
         if len(node.arguments) != 3:
             raise WGSLRefusal(
                 f"WGSL target supports {function_name}() with exactly 3 arguments; "
                 f"got {len(node.arguments)}"
             )
-        left, right, accumulator = (
-            self.generate_expression(argument) for argument in node.arguments
-        )
+        mapped_name, result_type = mapped
+        rendered = []
+        for argument, scalar in zip(node.arguments, ("u32", "u32", result_type)):
+            given = self.integer_scalar_type(self.expression_type(argument))
+            value = self.generate_expression(argument)
+            constant = constant_integer_value(self, argument) is not None
+            rendered.append(
+                value if given in (scalar, None) or constant else f"{scalar}({value})"
+            )
+        left, right, accumulator = rendered
         return f"({accumulator} + {mapped_name}({left}, {right}))"
 
     def generate_declared_function_call(self, node, function):
@@ -220,6 +227,23 @@ class WGSLCallLoweringMixin:
             )
         return f"{helper_name}({arg_expr})"
 
+    def half_round_trip(self, argument, packing):
+        """The conversion of ``argument``, a call of ``packing``, back to ``f32``, or ``None`` for another argument.
+
+        A round trip through binary16 is WGSL's quantizeToF16 built-in, which naga lowers to OpQuantizeToF16.
+        unpack2x16float(pack2x16float(v)) means the same, but on lavapipe the SPIR-V naga writes for that pair returned
+        v unrounded.
+        """
+        if not (
+            isinstance(argument, FunctionCallNode)
+            and self.expression_name(argument.function) == packing
+            and not self.is_user_function_name(packing)
+            and len(argument.arguments) == 1
+        ):
+            return None
+        value, _width = self.half_conversion_float_operand(argument.arguments[0])
+        return f"quantizeToF16({value})"
+
     def generate_f16tof32_call(self, node):
         """HLSL ``f16tof32`` as WGSL ``unpack2x16float``."""
         if len(node.arguments) != 1:
@@ -228,20 +252,9 @@ class WGSLCallLoweringMixin:
                 f"got {len(node.arguments)}"
             )
         argument = node.arguments[0]
-        if (
-            isinstance(argument, FunctionCallNode)
-            and self.expression_name(argument.function) == "f32tof16"
-            and not self.is_user_function_name("f32tof16")
-            and len(argument.arguments) == 1
-        ):
-            # A round trip through binary16 is WGSL's quantizeToF16 built-in, which naga lowers to OpQuantizeToF16.
-            # unpack2x16float(pack2x16float(v)) means the same, but on lavapipe the SPIR-V naga writes for that pair
-            # returned v unrounded.
-            inner_expr, _width = self.half_conversion_float_operand(
-                argument.arguments[0]
-            )
-            return f"quantizeToF16({inner_expr})"
-
+        rounded = self.half_round_trip(argument, "f32tof16")
+        if rounded is not None:
+            return rounded
         arg_type = self.expression_type(argument)
         vector = self.vector_shape(arg_type)
         if vector is None:

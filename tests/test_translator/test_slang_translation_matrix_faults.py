@@ -5,12 +5,14 @@ for SPIR-V with slangc, with its SPIR-V validator on, when slangc is installed.
 """
 
 import os
+import re
 import shutil
 import subprocess
 
 import pytest
 
-import crosstl
+import crosstl.translator
+from crosstl.translator.codegen.slang_codegen import SlangCodeGen
 from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 from crosstl.translator.codegen.slang_value_calls import slang_empty_value_constructor
 
@@ -196,6 +198,7 @@ void main() {
 }
 """
     output = translate(tmp_path, source, ".frag", entry="main", stage="fragment")
+    output = " ".join(output.split())
     assert "float3 gl_BaryCoordEXT : SV_Barycentrics" in output
     assert "noperspective float3 gl_BaryCoordNoPerspEXT : SV_Barycentrics" in output
     assert "int gl_ShadingRateEXT : SV_ShadingRate" in output
@@ -263,11 +266,21 @@ CUDA_DOUBLE = """extern "C" __global__ void probe(double* fin, double* outp) {{
 """
 
 
-@pytest.mark.parametrize("call", ["cbrt(fin[i])", "log10(fin[i])"])
-def test_binary64_math_that_slangc_writes_as_glsl_std_450_is_refused(tmp_path, call):
-    name = call.split("(", 1)[0]
-    message = refusal(tmp_path, CUDA_DOUBLE.format(call=call), ".cu")
-    assert f"Slang {name}:" in message and "binary64" in message
+@pytest.mark.parametrize("name", ["cbrt", "log10"])
+def test_binary64_math_that_slangc_writes_as_glsl_std_450(tmp_path, name):
+    source = CUDA_DOUBLE.format(call=f"{name}(fin[i])")
+    output = translate(tmp_path, source, ".cu", entry="probe", stage="compute")
+    assert not re.search(rf"(?<![\w.]){name}\(", output)
+    # The generator alone has no 64-bit form to call instead.
+    program = crosstl.translator.parse(f"""shader S {{
+        compute {{
+            layout(local_size_x = 1) in;
+            buffer double* values;
+            void main() {{ values[0] = {name}(values[1]); }}
+        }}
+    }}""")
+    with pytest.raises(ValueError, match=f"Slang {name}: .*binary64"):
+        SlangCodeGen().generate(program)
 
 
 def test_binary64_word_access_uses_asuint_and_asdouble(tmp_path):

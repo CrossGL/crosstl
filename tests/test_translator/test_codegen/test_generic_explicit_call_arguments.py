@@ -330,6 +330,7 @@ def _assert_sel_overload(
     call_arg_pattern=None,
     vulkan_param_type="float",
     vulkan_operands=None,
+    has_data_enum=False,
 ):
     assert forbidden_prefix not in code
     assert "overload0" not in code
@@ -345,7 +346,11 @@ def _assert_sel_overload(
         assert specialized and all(wgsl_type in name for name in specialized)
     else:
         suffix = rf"\({call_arg_pattern}\)" if call_arg_pattern is not None else r"\b"
-        specialized = set(re.findall(rf"\bsel_(\w+?)_overload1{suffix}", code))
+        # A program with a match gets its concrete functions before Slang output, one name each.
+        # So does one with an enumeration that carries data before CUDA, HIP and Mojo output.
+        concrete = backend == "slang" or has_data_enum and backend in ("hip", "mojo")
+        numbered = "(?:_overload1)?" if concrete else "_overload1"
+        specialized = set(re.findall(rf"\bsel_(\w+?){numbered}{suffix}", code))
         assert specialized and specialized <= expected_types
 
 
@@ -535,11 +540,13 @@ def test_match_pattern_bindings_are_not_read_as_type_arguments(tmp_path, backend
             f"sel_{pattern_var}",
             {"float", "Float32"},
             "f32",
+            has_data_enum=True,
         )
     if backend == "vulkan":
         assert code.count("OpFunctionCall") >= 3
     else:
-        assert len(re.findall(r"=\s*sel_\w+_overload1\(", code)) == 3
+        numbered = "" if backend in ("hip", "mojo", "slang") else "_overload1"
+        assert len(re.findall(rf"=\s*sel_\w+{numbered}\(", code)) == 3
 
 
 CONCRETE_SHARING_GENERIC_NAME = """

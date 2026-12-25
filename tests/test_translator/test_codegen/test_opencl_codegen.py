@@ -150,6 +150,47 @@ def test_glsl_math_keeps_glsl_meaning(tmp_path):
     _compiles(tmp_path, code)
 
 
+def test_vectors_of_bool_are_integer_lanes(tmp_path):
+    code = _translate(
+        tmp_path,
+        _kernel(
+            """
+            vec3 a = v[0].xyz;
+            vec3 b = v[1].xyz;
+            bvec3 below = lessThan(a, b);
+            bvec3 made = bvec3(true, below.z, v[0].w > 0.0);
+            below.y = a.x > b.x;
+            bvec3 joined = not(below) && made;
+            dvec3 wide = dvec3(a);
+            if (any(joined) || all(isnan(a)) || any(greaterThan(wide, dvec3(b)))) {
+                v[2] = vec4(mix(a, b, below) + vec3(made), v[0][1] + float(below.x));
+            }
+            v[3] = vec4(mix(wide, dvec3(b), joined), 1.0);""",
+            "        buffer vec4* v;",
+        ),
+    )
+    assert "int3 below = (a < b);" in code
+    assert "(true ? -1 : 0), ((below.z != 0) ? -1 : 0)" in code
+    assert "below.y = ((a.x > b.x) ? -1 : 0);" in code
+    assert "convert_float3(-(made))" in code
+    assert "select(a, b, below)" in code
+    assert "convert_long3(joined)" in code
+    _compiles(tmp_path, code)
+
+
+def test_math_functions_keep_their_opencl_names(tmp_path):
+    unary = (
+        "exp10 log10 cbrt expm1 log1p erf erfc lgamma tgamma sinpi cospi rint".split()
+    )
+    binary = "fmin fmax fdim hypot nextafter copysign remainder".split()
+    lines = [f"v[1] = v[1] + {name}(v[0]) + {name}(v[0].x);" for name in unary]
+    lines += [f"v[1] = v[1] + {name}(v[0], v[1].x);" for name in binary]
+    code = _translate(tmp_path, _kernel("\n".join(lines), "        buffer vec4* v;"))
+    for name in unary + binary:
+        assert f"{name}(v[0]" in code
+    _compiles(tmp_path, code)
+
+
 def test_atomics_take_the_address_of_buffer_and_workgroup_values(tmp_path):
     code = _translate(
         tmp_path,
@@ -226,15 +267,8 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
         (
             "",
             "            outp[0] = 1.0;",
-            "        buffer float* outp;\n        uniform mat2 m;",
-            "matrix",
-        ),
-        ("", "            bvec2 b = bvec2(true, false);", "", "bool"),
-        (
-            "    float f(float x) { return x; }\n    float f(int x) { return 1.0; }",
-            "            outp[0] = f(1.0);",
-            "        buffer float* outp;",
-            "overloaded",
+            "        buffer float* outp;\n        uniform textureCube cube;",
+            "textureCube",
         ),
         (
             "    float f(float x) { return f(x); }",
@@ -243,22 +277,10 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
             "recursive",
         ),
         (
-            "    struct S { vec3 a; float b; };",
-            "            outp[0].b = 1.0;",
-            "        buffer S* outp;",
-            "3-lane",
-        ),
-        (
             "",
             "            outp[0] = undefinedCall(1.0);",
             "        buffer float* outp;",
             "undefinedCall",
-        ),
-        (
-            "",
-            "            outp[0] = 1.0;",
-            "        buffer float* outp;\n        uniform bool flag;",
-            "kernel argument",
         ),
     ],
 )
@@ -268,6 +290,14 @@ def test_constructs_without_an_opencl_spelling_are_refused(
     with pytest.raises(Exception) as caught:
         _translate(tmp_path, _kernel(body, declarations, program=program))
     assert reason in str(caught.value)
+
+
+def test_boolean_vectors_of_a_buffer_are_words(tmp_path):
+    body = "            if (any(flags[1])) flags[0] = bvec2(flags[1].y, true);"
+    code = _translate(tmp_path, _kernel(body, "        buffer bvec2* flags;"))
+    assert "__global uint2* flags" in code
+    assert "flags[1] != " in code
+    _compiles(tmp_path, code)
 
 
 def test_graphics_stages_are_refused(tmp_path):

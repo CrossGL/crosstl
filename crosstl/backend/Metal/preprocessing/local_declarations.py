@@ -23,6 +23,7 @@ from ..conditional_types import (
     select_conditional_type,
     select_nested_conditional_types,
 )
+from ..constructor_bodies import constructor_body_start
 from ..integral_binding_visibility import (
     IntegralBindingTable,
     indexed_visible_bindings,
@@ -32,6 +33,7 @@ from ..local_decltypes import (
     substitute_local_decltypes_in,
 )
 from ..member_declarator_lists import split_member_declarator_list
+from ..name_patterns import any_name
 from ..reopened_namespaces import ReopenedNamespaceIndex
 from ..signed_type_spellings import fold_integer_type_spellings
 from ..text_scanners import split_top_level_assignment
@@ -48,6 +50,17 @@ from .support import (
     _MetalStructMethod,
     _MetalTypeAliasBinding,
 )
+
+
+def _is_structure_scope(code, scope_start):
+    """Whether the braces whose text starts at ``scope_start`` hold the members of a structure."""
+    opening = code.rfind("{", 0, scope_start + 1)
+    start = max(code.rfind(mark, 0, max(opening, 0)) for mark in ";{}")
+    header = code[start + 1 : max(opening, 0)].rstrip()
+    return (
+        re.search(r"\b(?:struct|class|union)\b", header) is not None
+        and re.search(r"\)(?:\s*const)?$", header) is None
+    )
 
 
 class MetalLocalDeclarationMixin:
@@ -202,6 +215,8 @@ class MetalLocalDeclarationMixin:
         pending_reopened: List[Tuple[int, int, str, _MetalIntegralConstantBinding]] = []
         reopened_order = sequence_numbers()
 
+        program_scope = self._innermost_lexical_scope(lexical_scopes, 0, len(code))
+
         def record_pending_through(position: int) -> None:
             while pending_reopened and pending_reopened[0][0] <= position:
                 block_start, _order, reopened_name, reopened = heappop(pending_reopened)
@@ -222,10 +237,17 @@ class MetalLocalDeclarationMixin:
                 [token for token in type_tokens if token not in ignored_type_tokens]
             )
             auto_type = None
+            # A local ``const int n = 3;`` is a constant expression as well (C++14 [expr.const]/2.7.1), unlike a
+            # ``const`` member, which each object holds.
+            is_constant = "constexpr" in type_tokens or (
+                "const" in type_tokens
+                and not file_scope_only
+                and not _is_structure_scope(code, scope_start)
+            )
             if (
                 value_type_tokens == ["auto"]
                 and member.default is not None
-                and "constexpr" in type_tokens
+                and is_constant
             ):
                 auto_type = deduced_integral_auto_type(
                     member.default,
@@ -241,9 +263,13 @@ class MetalLocalDeclarationMixin:
                 )
                 if auto_type is not None:
                     value_type_tokens = [auto_type]
+            # A constant of the program that an integral constant initializes is one itself ([expr.const]/5).
+            is_program_constant = (
+                "constant" in type_tokens and (scope_start, scope_end) == program_scope
+            )
             is_constexpr_integral = (
                 member.default is not None
-                and "constexpr" in type_tokens
+                and (is_constant or is_program_constant)
                 and len(value_type_tokens) == 1
                 and value_type_tokens[0] in self._METAL_INTEGRAL_SCALAR_TYPES
                 and not member.array_suffix
@@ -314,6 +340,8 @@ class MetalLocalDeclarationMixin:
                     ),
                     type_alias=bool(type_tokens)
                     and type_tokens[0] in {"using", "typedef"},
+                    function=re.search(rf"\b{re.escape(name)}\s*\(", member.type_text)
+                    is not None,
                 ),
             )
             if is_constexpr_integral and value is not None:
@@ -712,9 +740,7 @@ class MetalLocalDeclarationMixin:
         # Function-style and braced casts name the type directly. Restrict this
         # to unqualified owner aliases so another struct's member alias and a
         # block-local alias keep their own scope.
-        alias_pattern = "|".join(
-            re.escape(alias) for alias in sorted(alias_names, key=len, reverse=True)
-        )
+        alias_pattern = any_name(sorted(alias_names, key=len, reverse=True))
         constructor_pattern = re.compile(
             rf"(?<![A-Za-z0-9_:])(?P<type>{alias_pattern})\s*(?=[({{])"
         )
@@ -931,6 +957,9 @@ class MetalLocalDeclarationMixin:
                 if method_body_start is not None and (
                     semicolon is None or method_body_start < semicolon
                 ):
+                    method_body_start = constructor_body_start(
+                        self, body, angle_end + 1, method_body_start
+                    )
                     method_body_end = self._find_matching_brace(body, method_body_start)
                     if method_body_end is not None:
                         member_function_body_spans.append(
@@ -1008,6 +1037,7 @@ class MetalLocalDeclarationMixin:
                 track_angles=False,
             )
             if brace is not None and (semicolon is None or brace < semicolon):
+                brace = constructor_body_start(self, body, i, brace)
                 method = self._parse_struct_method(struct_name, body, i, brace)
                 brace_end = self._find_matching_brace(body, brace)
                 if brace_end is None:
@@ -1207,7 +1237,8 @@ class MetalLocalDeclarationMixin:
         lhs, default, initializer_style = self._split_data_member_initializer(
             declaration
         )
-        lhs = lhs.strip()
+        # ``constant T* p [[id(1)]]``: the attribute is not part of the type or an array extent.
+        lhs = self._strip_trailing_metal_attributes(lhs.strip())
         # Peel trailing array extents (`data[N][M]`) off the declarator.
         array_suffix = ""
         while lhs.endswith("]"):

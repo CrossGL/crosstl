@@ -24,10 +24,10 @@ struct Uniforms {
 // Vertex Shader
 vertex VertexOutput vertex_main(VertexInput input [[stage_in]], constant Uniforms& uniforms [[buffer(0)]]) {
     VertexOutput output;
-    output.fragPosition = float3(uniforms.matModel * float4(input.vertexPosition, 1.0));
+    output.fragPosition = float3((uniforms.matModel * float4(input.vertexPosition, 1.0)).xyz);
     output.fragTexCoord = input.vertexTexCoord;
     output.fragColor = input.vertexColor;
-    output.fragNormal = normalize(float3(uniforms.matNormal * float4(input.vertexNormal, 1.0)));
+    output.fragNormal = normalize(float3((uniforms.matNormal * float4(input.vertexNormal, 1.0)).xyz));
     output.gl_Position = uniforms.mvp * float4(input.vertexPosition, 1.0);
     return output;
 }

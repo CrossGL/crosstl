@@ -11,6 +11,8 @@ from .generic_function_utils import (
     reject_unresolved_generic_function_call,
 )
 from .metal_builtin_call_forms import MetalBuiltinCallFormMixin
+from .metal_imageblocks import metal_imageblock_method_call
+from .pointer_device_memory import pointer_device_memory_call
 
 
 class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
@@ -36,6 +38,10 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
         if numeric_trait_call is not None:
             return numeric_trait_call
 
+        imageblock_call = metal_imageblock_method_call(self, func_expr, expr.args)
+        if imageblock_call is not None:
+            return imageblock_call
+
         func_name = None
         if hasattr(func_expr, "name") and isinstance(func_expr.name, str):
             func_name = func_expr.name
@@ -45,6 +51,12 @@ class MetalCallExpressionMixin(MetalBuiltinCallFormMixin):
             callee = func_expr
         else:
             callee = self.generate_expression(func_expr)
+
+        device_memory = pointer_device_memory_call(
+            self, func_name, expr.args, metal=True
+        )
+        if device_memory is not None:
+            return device_memory
 
         handled = self.generate_metal_matrix_select_call(expr, func_name)
         if handled is not UNHANDLED:

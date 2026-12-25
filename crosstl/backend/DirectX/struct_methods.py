@@ -12,7 +12,7 @@ reference semantics of an HLSL receiver within one invocation.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Iterator
 
 from ..common_ast import (
@@ -38,8 +38,14 @@ class StructMethod:
     name: str
     static: bool = False
     definition: FunctionNode | None = None
+    signature: tuple | None = None
     inline: bool = False
     mutates_receiver: bool = False
+    # Every member function with this name, itself included. The table holds the first one.
+    overloads: list = field(default_factory=list)
+
+    def __post_init__(self):
+        self.overloads.append(self)
 
     @property
     def qualified_name(self) -> str:
@@ -47,6 +53,35 @@ class StructMethod:
 
 
 StructMethodTable = Dict[str, Dict[str, StructMethod]]
+
+
+def struct_method_overloads(table: StructMethodTable) -> Iterator[StructMethod]:
+    """Every member function in ``table``."""
+    for owner_methods in table.values():
+        for method in owner_methods.values():
+            yield from method.overloads
+
+
+def _parameter_types(function: FunctionNode) -> tuple:
+    return tuple(
+        str(getattr(parameter, "vtype", None)).strip()
+        for parameter in getattr(function, "params", []) or []
+    )
+
+
+def _overload(owner_methods, owner, function, name):
+    """The table entry of ``function``, a new one when it overloads the functions of that name."""
+    signature = _parameter_types(function)
+    first = owner_methods.get(name)
+    if first is None:
+        entry = owner_methods[name] = StructMethod(owner=owner, name=name)
+    else:
+        entry = next((m for m in first.overloads if m.signature == signature), None)
+        if entry is None:
+            entry = StructMethod(owner=owner, name=name)
+            first.overloads.append(entry)
+    entry.signature = signature
+    return entry
 
 
 def _is_static(function: FunctionNode) -> bool:
@@ -76,9 +111,9 @@ def collect_struct_methods(structs, functions) -> StructMethodTable:
                 continue
             if getattr(method, "is_template", False) or "<" in method.name:
                 continue
-            if method.name.startswith("operator"):
-                # Operator overloads are invoked through expression syntax, which
-                # this lowering does not rewrite.
+            if method.name.startswith("operator "):
+                # A conversion operator: every overload with an operator symbol was
+                # given an ordinary name before.
                 continue
             if method.name in {
                 struct.name,
@@ -86,8 +121,8 @@ def collect_struct_methods(structs, functions) -> StructMethodTable:
             } or method.name.startswith("~"):
                 # Constructors and destructors keep their existing import path.
                 continue
-            entry = table.setdefault(struct.name, {}).setdefault(
-                method.name, StructMethod(owner=struct.name, name=method.name)
+            entry = _overload(
+                table.setdefault(struct.name, {}), struct.name, method, method.name
             )
             entry.static = entry.static or _is_static(method)
             if not getattr(method, "is_prototype", False):
@@ -101,6 +136,11 @@ def collect_struct_methods(structs, functions) -> StructMethodTable:
         entry = table.get(owner, {}).get(member)
         if entry is None:
             continue
+        signature = _parameter_types(function)
+        entry = next(
+            (method for method in entry.overloads if method.signature == signature),
+            entry,
+        )
         entry.static = entry.static or _is_static(function)
         if not getattr(function, "is_prototype", False):
             entry.definition = function
@@ -159,8 +199,7 @@ def analyze_receiver_mutations(
 
     methods = [
         method
-        for owner_methods in table.values()
-        for method in owner_methods.values()
+        for method in struct_method_overloads(table)
         if not method.static and method.definition is not None
     ]
     locals_by_method = {
@@ -220,7 +259,10 @@ def _body_modifies_receiver(
         name = node.name
         if isinstance(name, str) and name not in local_names:
             callee = owner_methods.get(name)
-            if callee is not None and not callee.static and callee.mutates_receiver:
+            if callee is not None and any(
+                not overload.static and overload.mutates_receiver
+                for overload in callee.overloads
+            ):
                 return True
         if (
             isinstance(name, MemberAccessNode)

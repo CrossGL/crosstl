@@ -82,9 +82,12 @@ def test_bit_and_math_functions(tmp_path, source, crossgl):
 
 
 def test_signed_floor_division_corrects_the_truncated_quotient(tmp_path):
-    imported = _import(tmp_path, "outp[i] = divmod(a, 3)[0] + divmod(a, 3)[1]")
-    assert "((a / 3) - ((((a % 3) != 0) && ((a < 0) != (3 < 0))) ? 1 : 0))" in imported
-    assert "((a % 3) + ((((a % 3) != 0) && ((a < 0) != (3 < 0))) ? 3 : 0))" in imported
+    imported = _import(
+        tmp_path, "outp[i] = divmod(a, 3)[0] + divmod(a, 3)[1] + divmod(3, a)[0]"
+    )
+    assert "((3 / a) - ((((3 % a) != 0) && ((3 < 0) != (a < 0))) ? 1 : 0))" in imported
+    assert "((a / 3) - (((a % 3) < 0) ? 1 : 0))" in imported
+    assert "((a % 3) + (((a % 3) < 0) ? 3 : 0))" in imported
 
 
 @pytest.mark.parametrize(
@@ -243,10 +246,9 @@ def test_helpers_take_pointers_and_generic_values(tmp_path):
 @pytest.mark.parametrize(
     ("source", "reason"),
     [
-        ("gamma(x)", "no gamma function"),
         ("scalb(x, x)", "integer exponent only"),
         ("sm_id()", "which processor"),
-        ("block.sum[block_size=64](x)", "whole block"),
+        ("block.sum[block_size=n](x)", "no literal number"),
         ("pop_count(a.cast[DType.int64]())", "take 32-bit integers"),
         ("ceildiv(unknown(), unknown())", "not known"),
         ("byte_swap(helper(a))", "operand twice"),
@@ -274,5 +276,5 @@ def test_a_method_of_the_programs_own_structure_is_not_a_simd_method(tmp_path):
         "@fieldwise_init\nstruct Pair(Copyable, Movable):\n    var p: Int32\n    var q: Int32\n\n"
         "    def lt(self, k: Int32) -> Int32:\n        return self.p + k\n\n"
     )
-    with pytest.raises(MojoImportRefused, match=r"s\.lt"):
-        _import(tmp_path, "var s = Pair(a, a)\noutp[i] = s.lt(3)", prelude)
+    code = _import(tmp_path, "var s = Pair(a, a)\noutp[i] = s.lt(3)", prelude)
+    assert "outp[i] = Pair_lt(s, 3);" in code

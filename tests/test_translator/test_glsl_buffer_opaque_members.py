@@ -15,7 +15,6 @@ import crosstl
 from crosstl.translator.codegen.glsl_block_opaque_members import (
     opaque_block_member,
 )
-from crosstl.translator.diagnostics import TranslationDiagnostic
 
 METAL_ARGUMENT_BUFFER = """
 #include <metal_stdlib>
@@ -99,14 +98,13 @@ def test_metal_argument_buffer_of_textures_becomes_a_texture_array(tmp_path, tar
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)
-def test_opaque_member_of_a_nested_structure_is_refused(tmp_path, target):
-    with pytest.raises(TranslationDiagnostic) as raised:
-        crosstl.translate(_write(tmp_path, "probe.cgl", NESTED_OPAQUE), backend=target)
+def test_opaque_member_of_a_nested_structure_leaves_the_buffer(tmp_path, target):
+    code = crosstl.translate(
+        _write(tmp_path, "probe.cgl", NESTED_OPAQUE), backend=target
+    )
 
-    message = str(raised.value)
-    assert "argument-buffer-unsupported" in message
-    assert "argument buffer 'slots'" in message
-    assert "member 'inner.tex'" in message
+    assert "Inner" not in code
+    assert "float weight;" in code
 
 
 @pytest.mark.parametrize("target", GLSL_TARGETS)

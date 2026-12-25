@@ -333,6 +333,7 @@ class SlangSemanticsMixin:
             "tessellation_control",
             "tessellation_evaluation",
             "vertex",
+            "wavesize",
             "workgroup_size",
         }
         if normalized in valid_names:
@@ -423,6 +424,9 @@ class SlangSemanticsMixin:
             target_index = semantic_name[len("gl_FragColor") :]
             if target_index.isdigit():
                 return f"SV_Target{target_index}"
+        distance = re.fullmatch(r"gl_(Clip|Cull)Distance(\d+)", semantic_name)
+        if distance:
+            return f"SV_{distance[1]}Distance{distance[2]}"
         frag_data = re.fullmatch(r"gl_FragData\[(\d+)\]", semantic_name)
         if frag_data:
             return f"SV_Target{frag_data.group(1)}"
@@ -549,7 +553,7 @@ class SlangSemanticsMixin:
         if kind in {"tess_factor", "inside_tess_factor"}:
             return
 
-        if kind == "color" and str(semantic).lower() != "gl_fragcolor":
+        if kind == "color":
             # A render target SV_Target<N> takes a float, half, int or uint scalar or vector, as in HLSL; GLSL
             # declares an integer colour output for an integer attachment.
             if self.is_slang_render_target_type(type_name):
@@ -558,7 +562,7 @@ class SlangSemanticsMixin:
                 f"Unsupported {semantic} {context} for Slang codegen; "
                 "expected a scalar or vector of float, half, int or uint"
             )
-        if kind in {"position", "color"}:
+        if kind == "position":
             if self.is_slang_float_vector_width(type_name, 4):
                 return
             raise SlangRefusal(

@@ -10,6 +10,11 @@ accepts it silently.
 For those targets, :func:`separate_initializer_scopes` renames each local whose initializer names the variable it
 declares to a fresh name, together with every later use of the declaration in its scope. Programs imported from C++
 sources never take this path in practice; the pass applies only to GLSL and CrossGL sources.
+
+HLSL has no pointers: output keeps the offset of a pointer ``k`` in a variable ``k_offset``, and writes ``++k`` as
+``k_offset += 1``. :func:`separate_local_names` renames a local that hides a pointer of that name, such as the counter
+of ``for (short k = 0; k < 4; ++k)`` in a kernel with a parameter ``device float* k``, whose increments moved the
+pointer instead.
 """
 
 from __future__ import annotations
@@ -19,8 +24,12 @@ from .hub_types import iter_functions
 
 __all__ = [
     "CXX_SCOPED_TARGETS",
+    "FreshNames",
     "ScopedRenamer",
+    "declared_names",
+    "read_names",
     "separate_initializer_scopes",
+    "separate_local_names",
     "separate_pointer_names",
 ]
 
@@ -38,6 +47,7 @@ CXX_SCOPED_TARGETS = frozenset(
         "slang",
     }
 )
+_HLSL_TARGETS = frozenset({"directx", "hlsl", "dx11", "dx12", "d3d11", "d3d12"})
 _GLSL_SCOPED_SOURCES = frozenset({"opengl", "glsl", "cgl", "crossgl", ""})
 _SKIPPED = frozenset({"parent", "annotations", "source_location", "expression_type"})
 _CALLEE_FIELDS = frozenset({"function", "name"})
@@ -61,7 +71,7 @@ def _children(node):
         yield value
 
 
-def _names(node):
+def read_names(node):
     """Identifier names read under ``node``."""
     found = set()
     stack = [node]
@@ -78,7 +88,8 @@ def _names(node):
     return found
 
 
-def _declared(program):
+def declared_names(program):
+    """The names of every variable and parameter under ``program``."""
     names = set()
     stack = [program]
     while stack:
@@ -99,7 +110,7 @@ def _declared(program):
 def _hazard(node) -> bool:
     """Whether ``node`` declares a local whose initializer reads the name it declares."""
     value = node.initial_value
-    return value is not None and node.name in _names(value)
+    return value is not None and node.name in read_names(value)
 
 
 def _has_hazard(roots) -> bool:
@@ -161,6 +172,10 @@ class ScopedRenamer:
         else:
             renames.pop(node.name, None)
 
+    def binding(self, node, scope):
+        """The loop ``node`` declares its binding in ``scope``, which hides an outer variable of that name."""
+        scope.pop(node.pattern, None)
+
     def visit(self, node, renames):
         if isinstance(node, list):
             for item in node:
@@ -181,12 +196,19 @@ class ScopedRenamer:
             return
         if isinstance(node, A.ForNode):
             scope = dict(renames)
-            if isinstance(node.init, A.VariableNode):
-                self.declaration(node.init, scope)
-            else:
-                self.visit(node.init, scope)
+            for first in node.init if isinstance(node.init, list) else [node.init]:
+                if isinstance(first, A.VariableNode):
+                    self.declaration(first, scope)
+                else:
+                    self.visit(first, scope)
             for field in ("condition", "update", "body"):
                 self.visit(getattr(node, field, None), scope)
+            return
+        if isinstance(node, A.ForInNode):
+            self.visit(node.iterable, renames)
+            scope = dict(renames)
+            self.binding(node, scope)
+            self.visit(node.body, scope)
             return
         for child in _children(node):
             if isinstance(child, list):
@@ -196,6 +218,42 @@ class ScopedRenamer:
                     self.visit(child, renames)
             elif isinstance(child, A.ASTNode):
                 self.visit(child, renames)
+
+
+def separate_local_names(program, source, target) -> None:
+    """Rename the locals that ``target`` would confuse with another variable of the same name."""
+    separate_initializer_scopes(program, source, target)
+    if str(target or "").lower() in _HLSL_TARGETS and isinstance(program, A.ShaderNode):
+        separate_pointer_names(program, _is_pointer_or_buffer)
+
+
+class BindingRenamer(ScopedRenamer):
+    """Renames the bindings of ``for ... in`` loops as well as variables."""
+
+    def binding(self, node, scope):
+        if self.is_renamed(A.VariableNode(node.pattern, node.binding_type)):
+            scope[node.pattern] = node.pattern = self.fresh(node.pattern)
+        else:
+            scope.pop(node.pattern, None)
+
+
+class FreshNames:
+    """Names that no declaration or read of ``program`` uses."""
+
+    def __init__(self, program):
+        self.taken = read_names(program) | declared_names(program)
+
+    def fresh(self, stem):
+        name, index = stem, 1
+        while name in self.taken:
+            name, index = f"{stem}_{index}", index + 1
+        self.taken.add(name)
+        return name
+
+    def hide(self, block, *names):
+        """Rename the declarations of ``names`` under ``block``, so that each read of one there is of the outer."""
+        renamer = BindingRenamer(self.taken, lambda node: node.name in names)
+        renamer.statements(block.statements, {})
 
 
 def separate_initializer_scopes(program, source, target) -> int:
@@ -215,7 +273,7 @@ def separate_initializer_scopes(program, source, target) -> int:
             bodies.append(body)
     if not _has_hazard(bodies):
         return 0
-    renamer = ScopedRenamer(_names(program) | _declared(program), _hazard)
+    renamer = ScopedRenamer(read_names(program) | declared_names(program), _hazard)
     for statements in bodies:
         renamer.statements(statements, {})
     return renamer.count
@@ -233,11 +291,12 @@ def _repeats(names, declared):
     return is_repeated
 
 
-def separate_pointer_names(program) -> None:
+def separate_pointer_names(program, is_pointer=None) -> None:
     """Give the locals of a function that share a name with one of its pointers names of their own.
 
-    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each.
+    ``device float* k`` and the ``short k`` of a loop, or the ``p`` of two blocks, then have one type each. ``is_pointer`` tells the types that count as pointers.
     """
+    is_pointer = is_pointer or _is_pointer
     taken = None
     for function in iter_functions(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
@@ -245,9 +304,9 @@ def separate_pointer_names(program) -> None:
         parameters = [p.name for p in function.parameters or []]
         kinds = {}
         for name, pointer in [
-            *((p.name, _is_pointer(p.param_type)) for p in function.parameters or []),
+            *((p.name, is_pointer(p.param_type)) for p in function.parameters or []),
             *(
-                (node.name, _is_pointer(node.var_type))
+                (node.name, is_pointer(node.var_type))
                 for node in function.body.walk()
                 if isinstance(node, A.VariableNode)
             ),
@@ -256,7 +315,7 @@ def separate_pointer_names(program) -> None:
         names = {name for name, found in kinds.items() if len(found) > 1 and any(found)}
         if names:
             if taken is None:
-                taken = _names(program) | _declared(program)
+                taken = read_names(program) | declared_names(program)
             renamer = ScopedRenamer(taken, _repeats(names, parameters))
             renamer.statements(function.body.statements or [], {})
 
@@ -265,3 +324,11 @@ def _is_pointer(node):
     if isinstance(node, A.ReferenceType):
         node = node.referenced_type
     return isinstance(node, A.PointerType)
+
+
+def _is_pointer_or_buffer(node):
+    """Whether ``node`` is a pointer, or the buffer that the pointer parameter of a Metal kernel becomes."""
+    return _is_pointer(node) or getattr(node, "name", None) in (
+        "StructuredBuffer",
+        "RWStructuredBuffer",
+    )

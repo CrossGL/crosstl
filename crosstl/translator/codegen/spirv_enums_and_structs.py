@@ -20,6 +20,7 @@ from ..ast import (
 )
 from ..matrix_shape import matrix_type_spelling
 from ..refusals import VulkanRefusal
+from ..semantics.enum_values import integer_value
 from .array_utils import (
     evaluate_literal_int_expression,
     prepend_array_dimension,
@@ -1006,18 +1007,16 @@ class SpirvEnumStructMixin:
         elif hasattr(type_node, "element_type") and hasattr(type_node, "size"):
             element_type = self.convert_type_node_to_string(type_node.element_type)
             size = type_node.size
-            if element_type in {"float", "f32"}:
-                return f"vec{size}"
-            elif element_type in {"int", "i32"}:
-                return f"ivec{size}"
-            elif element_type in {"uint", "u32"}:
-                return f"uvec{size}"
-            elif element_type in {"double", "f64"}:
-                return f"dvec{size}"
-            elif element_type == "bool":
-                return f"bvec{size}"
-            else:
-                return f"{element_type}{size}"
+            # The emitter gives an 8- or 16-bit element the 32-bit type of its kind, in a vector as alone.
+            element = self.normalize_primitive_name(element_type)
+            prefix = {
+                "float": "vec",
+                "int": "ivec",
+                "uint": "uvec",
+                "double": "dvec",
+                "bool": "bvec",
+            }.get(element)
+            return f"{prefix}{size}" if prefix else f"{element_type}{size}"
         else:
             return str(type_node)
 
@@ -1128,11 +1127,23 @@ class SpirvEnumStructMixin:
             self.enum_type_names.add(enum_node.name)
 
         next_value = 0
+        known = dict(self.enum_variant_values)
         for variant in variants:
-            explicit_value = self.literal_int_argument(getattr(variant, "value", None))
+            value = getattr(variant, "value", None)
+            explicit_value = self.literal_int_argument(value)
+            if explicit_value is None and value is not None:
+                explicit_value = integer_value(value, known)
             if explicit_value is not None:
                 next_value = explicit_value
+            elif value is not None:
+                raise UnsupportedSPIRVFeatureError(
+                    "enumerator-value",
+                    f"SPIR-V output cannot compute the value of the enumerator '{enum_node.name}::{variant.name}'",
+                )
             self.enum_variant_values[f"{enum_node.name}::{variant.name}"] = next_value
+            known[variant.name] = known[f"{enum_node.name}::{variant.name}"] = (
+                next_value
+            )
             next_value += 1
 
     def register_generic_enum_metadata(self):

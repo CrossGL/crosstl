@@ -22,14 +22,17 @@ from ..MetalParser import (
     TypeAliasNode,
     VariableNode,
 )
+from ..null_array_parameters import declare_null_array_parameters
 from ..portable_builtins import generate_portable_builtin_support_code
+from ..static_array_members import hoist_static_array_members
+from ..struct_packing import lower_struct_packing
 from ..unscoped_enums import (
     unscoped_enumerator_owners,
 )
 from ..unused_generic_definitions import (
     STAGE_QUALIFIERS,
-    raise_referenced_deferred_definitions,
     render_generic_definition,
+    without_deferred_definitions,
 )
 from ..vote_masks import generate_vote_mask_support_code
 
@@ -41,9 +44,9 @@ class MetalProgramRenderingMixin:
         self,
     ):
         """Clear the helper, alias-template and wide-vector state a previous program left behind."""
+        self.deduced_conversion_text = {}
         self.small_vector_index_types = {}
         self.small_vector_index_operations = set()
-        self.small_vector_resource_index_operations = {}
         self.metal_enum_arithmetic_types = {}
         self.metal_enum_member_types = {}
         self.wide_vector_types = {}
@@ -138,6 +141,7 @@ class MetalProgramRenderingMixin:
         self.global_integral_constant_bindings = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
+        self.local_aggregate_layouts = {}
         self.local_aggregate_reserved_names = set()
         self.struct_member_name_maps = {}
         functions = getattr(ast, "functions", []) or []
@@ -158,11 +162,18 @@ class MetalProgramRenderingMixin:
             if isinstance(function, FunctionNode) and function.name
         }
         self.user_function_overloads_by_name = {}
+        self.unread_operators = getattr(ast, "unread_operators", frozenset())
+        self.runtime_names_by_function = {}
         for function in effective_functions:
             if isinstance(function, FunctionNode) and function.name:
                 self.user_function_overloads_by_name.setdefault(
                     function.name, []
                 ).append(function)
+        # Whether a class may have a conversion operator to a scalar (..aggregate_scalar_conversions).
+        self.converts_classes = any(
+            "__operator_" in name and not name.endswith("__operator_call")
+            for name in self.user_function_overloads_by_name
+        )
         self.prepare_value_template_materializations(ast, effective_functions)
         self.prepare_alias_template_resolution(ast, typedefs)
         self.prepare_metal_source_overload_transport(ast)
@@ -235,12 +246,15 @@ class MetalProgramRenderingMixin:
             if isinstance(struct_node, StructNode)
             and getattr(struct_node, "name", None)
         }
+        lower_struct_packing(self, ast, structs)
         self.anonymous_member_paths = {
             name: paths
             for name, struct_node in self.struct_declarations.items()
             if (paths := anonymous_member_paths(struct_node, self.struct_declarations))
         }
         self.struct_member_types = self.collect_struct_member_types(structs)
+        hoist_static_array_members(self, ast, structs)
+        declare_null_array_parameters(functions)
         # Static constants resolve eagerly; constructor calls in their
         # initializers need the constructor contracts.
         self.prepare_metal_constructor_contracts(structs)
@@ -577,6 +591,7 @@ class MetalProgramRenderingMixin:
         ordinary_function_code = []
         deferred_template_functions = []
         self.deferred_generic_definition_errors = []
+        self.rendered_generic_definitions = []
         for f in functions:
             if id(f) in self.suppressed_out_of_line_call_operator_ids:
                 continue
@@ -701,7 +716,6 @@ class MetalProgramRenderingMixin:
             1,
         )
         code = self.propagate_cooperative_matrix_fragment_type_contracts(code)
-        raise_referenced_deferred_definitions(
+        return without_deferred_definitions(
             self, code, self.metal_program_has_entry_point
         )
-        return code

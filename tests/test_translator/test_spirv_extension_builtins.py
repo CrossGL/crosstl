@@ -116,9 +116,6 @@ UNMAPPED = [
     (COMPUTE_INPUT, "gl_NumSamples", "uint", ""),
     (FRAGMENT_INPUT, "gl_QuadGroupID", "uint", ""),
     (COMPUTE_INPUT, "gl_QuadGroupInvocationID", "uint", ""),
-    # SPIR-V reads the fragment's clip distances only through stage structure members (spirv_stage_distances).
-    (FRAGMENT_INPUT, "gl_ClipDistance", "float", ""),
-    (FRAGMENT_INPUT, "gl_CullDistance", "float", ""),
 ]
 
 VERTEX_OUTPUT = """shader Probe {

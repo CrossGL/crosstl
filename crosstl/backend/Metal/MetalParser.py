@@ -62,7 +62,10 @@ from .parsing.templates import MetalTemplateParsingMixin
 from .parsing.top_level import MetalTopLevelParsingMixin
 from .parsing.types import MetalTypeParsingMixin
 from .preprocessor import DEFAULT_EXPLICIT_TEMPLATE_SPECIALIZATION_LIMIT
-from .signed_type_spellings import fold_signed_type_spellings  # noqa: F401
+from .signed_type_spellings import (  # noqa: F401
+    fold_signed_type_spellings,
+    without_spelled_out_int,
+)
 from .simd_aliases import SIMD_TYPE_ALIASES
 from .string_literals import concatenate_string_literals  # noqa: F401
 
@@ -131,7 +134,7 @@ class MetalParser(
         max_template_specializations=None,
         template_specialization_limit_source=None,
     ):
-        self.tokens = tokens
+        self.tokens = without_spelled_out_int(tokens)
         self.pos = 0
         self.file_path = file_path
         self.explicit_entry_instantiations = []
@@ -233,9 +236,12 @@ class MetalParser(
         self.local_type_scopes = []
         self.pending_block_scope_names = []
         self.known_variable_templates = set()
+        # Spellings of the free operators whose declarations are skipped, being templates nothing instantiated.
+        self.unread_operators = set()
         self.known_function_templates = set()
         # Names of the function prototypes the parser drops (see external_functions).
         self.function_prototypes = {}
+        self.function_declarations = []
         self.known_value_template_parameters = set()
         self.declaration_context_stack = []
         self.namespace_aliases = {}
@@ -521,6 +527,11 @@ class MetalParser(
             elif self.current_token[0] == "CONSTANT":
                 if self.is_constant_buffer():
                     constants.append(self.parse_constant_buffer())
+                elif self.is_constant_pointer_function():
+                    # ``constant float* row(...)`` returns a pointer into constant memory.
+                    function = self.parse_function()
+                    if function is not None:
+                        functions.append(function)
                 else:
                     self.add_global_declaration(
                         global_variables, self.parse_global_variable()
@@ -567,8 +578,10 @@ class MetalParser(
         shader.using_namespace_directives = list(self.using_namespace_directives)
         shader.using_declarations = list(self.using_declarations)
         shader.namespace_aliases = dict(self.namespace_aliases)
+        shader.unread_operators = frozenset(self.unread_operators)
         shader.declared_namespaces = sorted(self.declared_namespaces)
         shader.function_prototypes = dict(self.function_prototypes)
+        shader.function_declarations = list(self.function_declarations)
         self.associate_out_of_line_call_operators(shader)
         return shader
 
@@ -611,6 +624,9 @@ class MetalParser(
             template_args = self.parse_template_argument_suffix()
             name += f"<{self.format_generic_type_tokens(template_args)}>"
 
+        # ``kernel void f [[max_total_threads_per_threadgroup(64)]] (...)``: attributes of the declared name.
+        attributes.extend(self.parse_attributes())
+
         self.push_declaration_context(f"function {name}")
         self.eat("LPAREN")
         params = self.parse_parameters()
@@ -627,13 +643,11 @@ class MetalParser(
         attribute_qualifier, attributes = self.extract_stage_attributes(attributes)
         if qualifier is None:
             qualifier = attribute_qualifier
+        if qualifier is None:
+            self.decay_unsized_array_parameters(params)
 
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
-            if not preserve_declaration:
-                self.function_prototypes.setdefault(name, len(self.function_prototypes))
-                self.pop_declaration_context()
-                return None
             body = None
         elif self.is_defaulted_or_deleted_function_declaration():
             self.skip_defaulted_or_deleted_function_declaration()
@@ -669,4 +683,9 @@ class MetalParser(
                 owner = f"{namespace}::{owner}"
             function.out_of_line_call_operator_owner = owner
         self.pop_declaration_context()
+        if body is None and not preserve_declaration:
+            # A declaration of an ordinary function matters only when no definition follows (external_functions.py).
+            self.function_prototypes.setdefault(name, len(self.function_prototypes))
+            self.function_declarations.append(function)
+            return None
         return function

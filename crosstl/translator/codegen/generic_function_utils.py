@@ -21,6 +21,7 @@ from ..ast import (
     MemberAccessNode,
     PointerAccessNode,
     ReturnNode,
+    UnaryOpNode,
     VariableNode,
 )
 from ..explicit_specializations import (
@@ -30,12 +31,14 @@ from ..explicit_specializations import (
 from ..refusals import TargetRefusal
 from ..semantics.builtin_type_names import BUILTIN_TYPE_NAMES
 from ..semantics.declared_types import declared_type_names
+from ..semantics.scalar_brace_values import zero_empty_scalars_of
 from .builtin_result_types import swizzle_access_type
 from .enum_utils import (
     generic_type_parts,
     sanitize_type_name,
     substitute_generic_type_name,
 )
+from .generic_argument_conflicts import is_conflicting_argument
 from .generic_body_types import substitute_body_types
 from .generic_call_collection_keys import (
     collected_generic_call_key,
@@ -61,6 +64,12 @@ from .generic_emission_order import (
     reject_late_generic_specialization,
     reset_generic_function_emission,
 )
+from .generic_operator_results import (
+    joined_type_name,
+    operand_typed_arguments,
+    operator_result_type_name,
+    unary_result_type_name,
+)
 from .generic_pointer_deduction import structured_buffer_element_type
 from .generic_prototypes import (
     reject_undefined_generic_instantiation,
@@ -84,6 +93,7 @@ from .image_access_contracts import (
     RESOURCE_QUERY_SIZE_INTRINSIC_NAMES,
     TEXTURE_RESOURCE_INTRINSIC_NAMES,
 )
+from .standard_constant_types import standard_constant_type
 
 BUFFER_RESOURCE_INTRINSIC_NAMES = frozenset(
     {
@@ -130,6 +140,30 @@ RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES = (
     | frozenset(RESOURCE_QUERY_SAMPLES_INTRINSIC_NAMES)
     | frozenset(RESOURCE_QUERY_SIZE_INTRINSIC_NAMES)
     | frozenset(TEXTURE_RESOURCE_INTRINSIC_NAMES)
+)
+
+
+# Words that qualify a whole type spelling without naming part of the type a
+# parameter deduces: address spaces and top level qualifiers.
+_TYPE_QUALIFIER_PREFIXES = frozenset(
+    {
+        "const",
+        "volatile",
+        "restrict",
+        "constant",
+        "device",
+        "thread",
+        "threadgroup",
+        "threadgroup_imageblock",
+        "object_data",
+        "ray_data",
+        "global",
+        "shared",
+        "local",
+        "private",
+        "workgroup",
+        "groupshared",
+    }
 )
 
 
@@ -727,6 +761,17 @@ def _call_argument_type_accepts_expected(generator, expected_type, actual_type):
     return expected_base == actual_base and not actual_args
 
 
+def _passed_value_type(type_name):
+    """The type that a parameter ``T x`` deduces from an argument: that of a copy, without where the argument is.
+
+    ``constant int& n`` gives ``int`` (C++ [temp.deduct.call]/2). A pointer's address space is a part of its type.
+    """
+    text = str(type_name).strip()
+    if "*" in text or "[" in text:
+        return type_name  # An array becomes a pointer into its own memory.
+    return _DECLARED_PLACE.sub("", text.rstrip("&").rstrip())
+
+
 def _generic_function_candidate_call_match(
     generator, func, func_name, args, explicit_types=None
 ):
@@ -767,6 +812,21 @@ def _generic_function_candidate_call_match(
     matched_params = len(substitutions)
     exact_matches = 0
     compatible_params = 0
+    conflicts = 0
+
+    def conflicting(argument, expected_type, actual_type):
+        deduced = {}
+        _collect_type_parameter_bindings(
+            expected_type, actual_type, deduced, generic_param_set
+        )
+        return is_conflicting_argument(
+            argument,
+            substitute_generic_type_name(expected_type, substitutions),
+            actual_type,
+            substitutions,
+            deduced,
+            lambda name: _normalize_signature_type_name(generator, name),
+        )
 
     for param, arg in zip(param_list, value_args):
         expected_type = _raw_generic_signature_type_name(
@@ -782,7 +842,10 @@ def _generic_function_candidate_call_match(
                 {},
             ).get(expected_type)
         if not actual_type:
+            conflicts += conflicting(arg, expected_type, actual_type)
             continue
+        if expected_type in generic_param_set:
+            actual_type = _passed_value_type(actual_type)
 
         before = dict(substitutions)
         _collect_type_parameter_bindings(
@@ -794,6 +857,7 @@ def _generic_function_candidate_call_match(
         if substitutions != before:
             matched_params += 1
 
+        conflicts += conflicting(arg, expected_type, actual_type)
         concrete_expected = substitute_generic_type_name(
             expected_type,
             substitutions,
@@ -851,6 +915,7 @@ def _generic_function_candidate_call_match(
         ),
         "value_arguments": value_args,
         "rank": (
+            -conflicts,
             matched_params,
             exact_matches,
             compatible_params,
@@ -980,6 +1045,59 @@ def generate_static_generic_numeric_call(generator, func_name):
     return str(value)
 
 
+def _declared_address_space(generator, node, type_value, initial_value=None):
+    """The address space a parameter or local declaration points into, or ``None``.
+
+    The type spelling a generator keeps for a declaration drops the address
+    space, so collection records it beside the local types: a generic call
+    that receives the variable deduces the qualified pointer type from it.
+    """
+    address_space = getattr(type_value, "address_space", None)
+    if address_space:
+        return str(address_space).strip().lower() or None
+    qualifiers = {
+        str(qualifier).lower()
+        for qualifier in list(getattr(node, "qualifiers", []) or []) + list(
+            getattr(type_value, "qualifiers", []) or []
+        )
+    }
+    for space in (
+        "constant",
+        "device",
+        "threadgroup_imageblock",
+        "threadgroup",
+        "object_data",
+        "ray_data",
+        "thread",
+    ):
+        if space in qualifiers:
+            return space
+    if isinstance(type_value, str):
+        word = type_value.strip().split(" ", 1)[0]
+        if word in _TYPE_QUALIFIER_PREFIXES and word != "const":
+            return word
+    type_name = generator.type_name_string(type_value)
+    if type_name and not str(type_name).strip().endswith(("*", "&")):
+        if str(type_name).strip() != "auto":
+            return None
+    argument_address_space = getattr(generator, "argument_address_space", None)
+    if initial_value is not None and callable(argument_address_space):
+        try:
+            return argument_address_space(initial_value)
+        except (AttributeError, TypeError, ValueError):
+            return None
+    return None
+
+
+def _record_collected_address_space(generator, name, address_space):
+    spaces = getattr(generator, "current_address_space_variables", None)
+    if isinstance(spaces, dict) and name:
+        if address_space:
+            spaces[name] = address_space
+        else:
+            spaces.pop(name, None)
+
+
 def _collect_from_function(generator, func, substitutions):
     previous_local_variable_types = getattr(generator, "local_variable_types", {})
     previous_expected_type = getattr(
@@ -990,17 +1108,32 @@ def _collect_from_function(generator, func, substitutions):
         "current_generic_function_substitutions",
         {},
     )
+    previous_address_space_variables = getattr(
+        generator, "current_address_space_variables", None
+    )
     generator.local_variable_types = dict(
         getattr(generator, "generic_collection_global_types", None) or {}
     )
+    if isinstance(previous_address_space_variables, dict):
+        # Program scope buffers keep the address spaces recorded for them;
+        # this function's parameters and locals override names they shadow.
+        generator.current_address_space_variables = dict(
+            previous_address_space_variables
+        )
     generator.current_expression_expected_type = None
     generator.current_generic_function_substitutions = substitutions
     try:
         for param in getattr(func, "parameters", getattr(func, "params", [])) or []:
+            param_type = getattr(param, "param_type", getattr(param, "vtype", None))
             generator.local_variable_types[param.name] = substituted_generic_type_name(
                 generator,
-                getattr(param, "param_type", getattr(param, "vtype", None)),
+                param_type,
                 substitutions,
+            )
+            _record_collected_address_space(
+                generator,
+                param.name,
+                _declared_address_space(generator, param, param_type),
             )
         before = set(getattr(generator, "generic_function_specializations", {}) or {})
         recording = begin_generic_callee_recording(generator)
@@ -1017,6 +1150,8 @@ def _collect_from_function(generator, func, substitutions):
         generator.current_generic_function_substitutions = (
             previous_generic_function_substitutions
         )
+        if isinstance(previous_address_space_variables, dict):
+            generator.current_address_space_variables = previous_address_space_variables
 
 
 def _analyze_statement(generator, stmt, substitutions):
@@ -1045,6 +1180,16 @@ def _analyze_statement(generator, stmt, substitutions):
                 generator,
                 declared_value,
                 substitutions,
+            )
+            _record_collected_address_space(
+                generator,
+                stmt.name,
+                _declared_address_space(
+                    generator,
+                    stmt,
+                    getattr(stmt, "var_type", None) or declared_value,
+                    initial_value,
+                ),
             )
         return
     if isinstance(stmt, AssignmentNode):
@@ -1143,6 +1288,8 @@ def _ensure_generic_function_specialization(generator, func, key, substitutions)
     )
     reject_expression_result_type(func, key, clone.return_type)
     for param in getattr(clone, "parameters", getattr(clone, "params", [])) or []:
+        # ``T values[N]``: the size of an array parameter is a value.
+        substitute_value_parameters(param, substitutions, key[0])
         concrete_type = substituted_generic_type(
             generator,
             getattr(param, "param_type", getattr(param, "vtype", None)),
@@ -1155,6 +1302,7 @@ def _ensure_generic_function_specialization(generator, func, key, substitutions)
     # Values first: a local array's size (``T values[N]``) is part of the type substituted next.
     substitute_value_parameters(getattr(clone, "body", None), substitutions, key[0])
     substitute_body_types(generator, getattr(clone, "body", None), substitutions)
+    zero_empty_scalars_of(getattr(clone, "body", None))
     clone._generic_source_name = key[0]
     clone._generic_source_function_id = id(func)
     clone._generic_substitutions = dict(substitutions)
@@ -1178,6 +1326,37 @@ def generic_function_specialization_name(
 
 def is_reserved_generic_function_builtin_name(func_name):
     return str(func_name) in RESERVED_GENERIC_FUNCTION_BUILTIN_NAMES
+
+
+def _outer_array_parts(type_name):
+    """The element type and the extent of ``float[4][2]``, ``("float[2]", "4")``, or ``(None, None)``."""
+    match = re.fullmatch(r"([^\[\]]*[^\[\]\s])\s*\[([^\[\]]*)\](.*)", type_name.strip())
+    if match is None:
+        return None, None
+    return match.group(1) + match.group(3), match.group(2).strip()
+
+
+_ARRAY_SPELLING = re.compile(r"([^\[\]]+?)\s*((?:\[[^\[\]]*\]\s*)+)")
+_ARRAY_SIZE = re.compile(r"\[([^\[\]]*)\]")
+_UNDERSCORED_ARRAY = re.compile(r"array_(.+)_(\d+)")
+
+
+def _bracketed_array_type(type_name):
+    """``float[2][3]`` for the SPIR-V generator's ``array_array_float_3_2``; other spellings are returned as is."""
+    sizes = []
+    element = type_name.strip()
+    while (match := _UNDERSCORED_ARRAY.fullmatch(element)) is not None:
+        element = match.group(1)
+        sizes.append(f"[{match.group(2)}]")
+    return element + "".join(sizes) if sizes else type_name
+
+
+def array_type_spelling(type_name):
+    """``(element, sizes)`` of an array type in either spelling, such as ``("float", "[3]")``, or ``None``."""
+    match = _ARRAY_SPELLING.fullmatch(_bracketed_array_type(str(type_name)).strip())
+    return (
+        None if match is None else (match.group(1), re.sub(r"\s+", "", match.group(2)))
+    )
 
 
 def _collect_type_parameter_bindings(
@@ -1206,14 +1385,59 @@ def _collect_type_parameter_bindings(
         substitutions.setdefault(expected_type, actual_type)
         return
 
+    # The parameter names a shape inside the type, so an address space or a
+    # top level qualifier on either side is not part of what is deduced:
+    # ``T*`` and ``constant T*`` both deduce ``T`` from ``constant Light*``
+    # as ``Light``, and a body local of type ``T`` stays a value. A parameter
+    # that is the whole type was bound above and keeps the qualified type.
+    expected_type = _strip_type_qualifier_prefix(expected_type)
+    actual_type = _strip_type_qualifier_prefix(actual_type)
+    expected_array = _ARRAY_SPELLING.fullmatch(expected_type.strip())
+    if expected_array is not None:
+        actual_type = _bracketed_array_type(actual_type)
+    actual_array = _ARRAY_SPELLING.fullmatch(actual_type.strip())
+    if expected_array is not None and actual_array is not None:
+        expected_sizes = _ARRAY_SIZE.findall(expected_array.group(2))
+        actual_sizes = _ARRAY_SIZE.findall(actual_array.group(2))
+        if len(expected_sizes) != len(actual_sizes):
+            return
+        for expected_size, actual_size in zip(expected_sizes, actual_sizes):
+            if expected_size.strip() in generic_params and actual_size.strip():
+                substitutions.setdefault(expected_size.strip(), actual_size.strip())
+        _collect_type_parameter_bindings(
+            expected_array.group(1),
+            actual_array.group(1),
+            substitutions,
+            generic_params,
+        )
+        return
+
     expected_pointee = _pointer_pointee_type(expected_type)
     actual_pointee = _pointer_pointee_type(actual_type)
     if expected_pointee is not None and actual_pointee is None:
-        actual_pointee = structured_buffer_element_type(actual_type)
+        actual_pointee = structured_buffer_element_type(
+            actual_type
+        ) or _array_element_type(actual_type)
     if expected_pointee is not None and actual_pointee is not None:
         _collect_type_parameter_bindings(
             expected_pointee,
             actual_pointee,
+            substitutions,
+            generic_params,
+        )
+        return
+
+    expected_element, expected_extent = _outer_array_parts(expected_type)
+    actual_element, actual_extent = _outer_array_parts(actual_type)
+    if expected_element is not None or (
+        expected_pointee is not None and actual_element is not None
+    ):
+        # An array parameter takes an array or a pointer to its elements, and an array argument decays to a pointer.
+        if expected_extent in generic_params and actual_extent:
+            substitutions.setdefault(expected_extent, actual_extent)
+        _collect_type_parameter_bindings(
+            expected_pointee if expected_element is None else expected_element,
+            actual_pointee if actual_element is None else actual_element,
             substitutions,
             generic_params,
         )
@@ -1279,9 +1503,12 @@ def _fallback_expression_result_type(generator, expr):
         name = getattr(expr, "name", None)
         if not name:
             return None
-        return (getattr(generator, "local_variable_types", {}) or {}).get(name) or (
+        declared = (getattr(generator, "local_variable_types", {}) or {}).get(name) or (
             getattr(generator, "variable_types", {}) or {}
         ).get(name)
+        if declared is None and standard_constant_type(name) == "float":
+            return "float"  # ``M_PI`` without a suffix has the type of the source language.
+        return declared
 
     if isinstance(expr, ConstructorNode):
         return _constructor_result_type(generator, expr)
@@ -1294,6 +1521,18 @@ def _fallback_expression_result_type(generator, expr):
 
     if isinstance(expr, BinaryOpNode):
         return _binary_expression_result_type(generator, expr)
+
+    if isinstance(expr, UnaryOpNode):
+        operand_type = _safe_expression_result_type(generator, expr.operand)
+        if expr.operator == "*":
+            element = structured_buffer_element_type(
+                generator.type_name_string(operand_type)
+            )
+            if element:
+                return element
+        return unary_result_type_name(
+            expr.operator, generator.type_name_string(operand_type)
+        )
 
     return None
 
@@ -1397,22 +1636,20 @@ def _function_call_result_type(generator, expr):
     if func_name in {"float2", "float3", "float4"}:
         return func_name
 
-    if func_name in {"normalize", "reflect", "cross"} and args:
-        return generator.type_name_string(
-            _safe_expression_result_type(generator, args[0])
-        )
-
     if func_name in {"dot", "length", "distance"} and args:
         arg_type = generator.type_name_string(
             _safe_expression_result_type(generator, args[0])
         )
         return _scalar_component_type_name(generator, arg_type) or "float"
 
-    if func_name in {"sqrt", "pow", "max", "min", "clamp", "abs"} and args:
-        return generator.type_name_string(
-            _safe_expression_result_type(generator, args[0])
+    operands = args[: operand_typed_arguments(func_name)]
+    if operands:
+        return joined_type_name(
+            [
+                generator.type_name_string(_safe_expression_result_type(generator, arg))
+                for arg in operands
+            ]
         )
-
     return None
 
 
@@ -1423,15 +1660,8 @@ def _binary_expression_result_type(generator, expr):
     right_type = generator.type_name_string(
         _safe_expression_result_type(generator, getattr(expr, "right", None))
     )
-    if _is_vector_type_name(left_type):
-        return left_type
-    if _is_vector_type_name(right_type):
-        return right_type
-    if left_type in {"double", "float"}:
-        return left_type
-    if right_type in {"double", "float"}:
-        return right_type
-    return left_type or right_type
+    result = operator_result_type_name(expr.operator, left_type, right_type)
+    return result or left_type or right_type
 
 
 def _scalar_component_type_name(generator, type_name):
@@ -1462,17 +1692,6 @@ def _vector_type_name(component_type, size):
     if component_type == "float":
         return f"vec{size}"
     return f"{component_type}{size}"
-
-
-def _is_vector_type_name(type_name):
-    if not type_name:
-        return False
-    type_text = str(type_name)
-    return (
-        type_text in {"vec2", "vec3", "vec4"}
-        or type_text.endswith(("2", "3", "4"))
-        and type_text.startswith(("float", "double", "int", "uint"))
-    )
 
 
 def _infer_generic_constructor_type_name(generator, expr):
@@ -1604,12 +1823,20 @@ def _safe_call_argument_type_name(generator, expr):
 def _safe_generator_argument_type_name(generator, call_argument_type_name, expr):
     if call_argument_type_name is not None:
         try:
-            return generator.type_name_string(call_argument_type_name(expr))
+            actual_type = generator.type_name_string(call_argument_type_name(expr))
         except (AttributeError, TypeError, ValueError):
-            return None
+            actual_type = None
+        if actual_type:
+            return actual_type
+        # A generator that names only some argument forms, such as Metal
+        # naming pointer arguments with their address space, leaves the
+        # rest to the expression typing below.
     return generator.type_name_string(_safe_expression_result_type(generator, expr))
 
 
+_DECLARED_PLACE = re.compile(
+    r"^(?:(?:const|constant|device|thread|threadgroup|volatile)\s+)+"
+)
 _ARRAY_SUFFIXES = re.compile(r"(?:\s*\[[^\[\]]*\])+\Z")
 
 
@@ -1753,9 +1980,31 @@ def _strip_reference_wrappers(type_text):
     return type_text
 
 
+def _array_element_type(type_text):
+    """The element type of an array, which it is a pointer to where a function takes one, or ``None``."""
+    array = _ARRAY_SPELLING.fullmatch(_bracketed_array_type(type_text).strip())
+    if array is None:
+        return None
+    inner = array.group(2)[array.group(2).index("]") + 1 :]
+    return f"{array.group(1).strip()}{inner}"
+
+
 def _pointer_pointee_type(type_text):
     type_text = _strip_reference_wrappers(type_text)
+    base, arguments = generic_type_parts(type_text)
+    if base == "ptr" and len(arguments) == 1:
+        return arguments[0]
     if not type_text.endswith("*"):
         return None
     pointee_type = type_text[:-1].strip()
     return pointee_type or None
+
+
+def _strip_type_qualifier_prefix(type_text):
+    """``type_text`` without leading address space and qualifier words."""
+    text = str(type_text or "").strip()
+    while True:
+        word, separator, rest = text.partition(" ")
+        if not separator or word not in _TYPE_QUALIFIER_PREFIXES:
+            return text
+        text = rest.strip()

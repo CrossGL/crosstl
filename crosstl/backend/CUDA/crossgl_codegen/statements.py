@@ -6,14 +6,17 @@ from ...assignment_operands import grouped_operand
 from ...pointer_elements import pointed_element
 from ..CudaAst import (
     CastNode,
-    InitializerListNode,
     MemberAccessNode,
     VariableNode,
 )
+from ..keyword_renames import spells_built_in_type
 
 
 class CudaImportStatementMixin:
     """Statement members of ``CudaToCrossGLConverter``."""
+
+    # Aliases that name what CrossGL calls so anyway, ``typedef unsigned long ulong;``, and their types.
+    built_in_aliases = {}
 
     def format_vector_constructor(self, vector_name, args, element_type="f32"):
         if vector_name == "vec1":
@@ -143,6 +146,12 @@ class CudaImportStatementMixin:
                 and not getattr(node, "declarator_type_suffix", "")
             ):
                 layouts.alias(alias_name, alias_type)
+            if spells_built_in_type(alias_name, alias_type):
+                self.built_in_aliases = {
+                    **self.built_in_aliases,
+                    node.name: alias_type,
+                }
+                return
         self.emit(f"typedef {alias_type} {alias_name};")
 
     def format_atomic_argument(self, arg, index):
@@ -321,7 +330,7 @@ class CudaImportStatementMixin:
         condition = self.visit(node.condition) if node.condition else ""
         update = self.format_statement_fragment(node.update)
 
-        self.emit(f"for ({init}; {condition}; {update}) {{")
+        self.emit(f"{node.loop_attribute}for ({init}; {condition}; {update}) {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -338,7 +347,7 @@ class CudaImportStatementMixin:
 
     def visit_RangeForNode(self, node):
         iterable = self.visit(node.iterable)
-        self.emit(f"for {node.name} in {iterable} {{")
+        self.emit(f"{node.loop_attribute}for {node.name} in {iterable} {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -352,7 +361,7 @@ class CudaImportStatementMixin:
 
     def visit_WhileNode(self, node):
         condition = self.visit(node.condition)
-        self.emit(f"while ({condition}) {{")
+        self.emit(f"{node.loop_attribute}while ({condition}) {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -366,7 +375,7 @@ class CudaImportStatementMixin:
 
     def visit_DoWhileNode(self, node):
         condition = self.visit(node.condition)
-        self.emit("do {")
+        self.emit(f"{node.loop_attribute}do {{")
 
         self.indent_level += 1
         if isinstance(node.body, list):
@@ -425,12 +434,6 @@ class CudaImportStatementMixin:
                 for comment in comments:
                     self.emit(comment)
                 self.emit(f"return {value};")
-                return
-
-            if isinstance(node.value, InitializerListNode):
-                elements = getattr(node.value, "elements", None) or []
-                fallback = self.visit(elements[0]) if len(elements) == 1 else "0"
-                self.emit(f"return {fallback} /* CUDA initializer list return */;")
                 return
 
             value = self.visit(node.value)

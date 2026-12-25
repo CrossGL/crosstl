@@ -62,21 +62,23 @@ from .enum_utils import (
 )
 from .glsl_block_layout import (
     BLOCK_LAYOUTS,
-    METAL_LAYOUT,
     crossgl_struct_layout_type,
     declared_buffer_layout,
     hlsl_packoffsets_for_block,
     member_explicit_alignment,
 )
+from .glsl_hlsl_cbuffer import WORD_SIZE
 from .hlsl_buffer_layout import (
+    HLSL_CBUFFER_LAYOUT,
     HlslLayoutError,
     cbuffer_placement,
 )
 from .hlsl_glsl_block_registers import (
     HlslRegisterBlockPlan,
+    hlsl_byte_block_plan,
     hlsl_cbuffer_register_plan,
     hlsl_members_hold_struct_placements,
-    with_byte_booleans,
+    with_byte_integers,
 )
 from .hlsl_host_workgroup_size import hlsl_host_numthreads
 from .hlsl_push_constants import (
@@ -85,7 +87,6 @@ from .hlsl_push_constants import (
 )
 from .hlsl_refusals import DirectXBufferLayoutError
 from .host_workgroup_size_ids import is_host_sized_workgroup
-from .specialized_workgroup_size import require_fixed_workgroup_size
 from .stage_utils import (
     collect_stage_local_cbuffers,
     collect_stage_local_structs,
@@ -1004,7 +1005,7 @@ class DirectXCompileTimeGlobalMixin:
             if words is not None:
                 return [(*word, False, None, None) for word in words]
             return [
-                self.hlsl_block_member(member)
+                with_byte_integers(self.hlsl_block_member(member))
                 for member in getattr(struct, "members", []) or []
                 if getattr(member, "name", None)
                 and not isinstance(member, FunctionNode)
@@ -1014,7 +1015,11 @@ class DirectXCompileTimeGlobalMixin:
             layout_type = crossgl_struct_layout_type(
                 node.name,
                 [
-                    self.hlsl_block_member(member)
+                    (
+                        self.hlsl_block_member(member)
+                        if is_push_constant(node)
+                        else with_byte_integers(self.hlsl_block_member(member))
+                    )
                     for member in getattr(node, "members", []) or []
                     if getattr(member, "name", None)
                 ],
@@ -1024,10 +1029,9 @@ class DirectXCompileTimeGlobalMixin:
             )
         except HlslLayoutError as exc:
             raise DirectXBufferLayoutError(node.name, layout, exc) from exc
-        if layout == METAL_LAYOUT:
-            with_bytes = with_byte_booleans(layout_type)
-            if with_bytes is not None:
-                return HlslRegisterBlockPlan(layout, with_bytes)
+        plan = hlsl_byte_block_plan(layout, layout_type)
+        if plan is not None:
+            return plan
         try:
             offsets = hlsl_packoffsets_for_block(layout_type, layout)
         except HlslLayoutError:
@@ -1036,6 +1040,9 @@ class DirectXCompileTimeGlobalMixin:
             return HlslRegisterBlockPlan(layout, layout_type)
         if offsets is None:
             return {}
+        if any(offset % WORD_SIZE for offset in offsets):
+            # packoffset names words, and a 16-bit member may start inside one.
+            return HlslRegisterBlockPlan(layout, layout_type)
         return {
             name: packoffset_text(offset)
             for (name, _member_type), offset in zip(layout_type.members, offsets)
@@ -1122,6 +1129,8 @@ class DirectXCompileTimeGlobalMixin:
                 cursor = start + size
             if offsets == natural:
                 return {}
+            if any(offset % WORD_SIZE for offset in offsets):
+                return HlslRegisterBlockPlan(HLSL_CBUFFER_LAYOUT, layout_type)
             return {
                 name: packoffset_text(offset)
                 for (name, _member_type), offset in zip(layout_type.members, offsets)
@@ -1167,13 +1176,14 @@ class DirectXCompileTimeGlobalMixin:
                 source_member_type = member.member_type
             else:
                 source_member_type = getattr(member, "vtype", "float")
-            member_type = self.hlsl_bfloat16_storage_type(
-                source_member_type,
-                operation=f"cbuffer member '{member.name}'",
-                source_location=getattr(member, "source_location", None),
-            )
             if (getattr(member, "annotations", {}) or {}).get("directx.half_storage"):
                 member_type = self.hlsl_half_storage.physical_type(source_member_type)
+            else:
+                member_type = self.hlsl_bfloat16_storage_type(
+                    source_member_type,
+                    operation=f"cbuffer member '{member.name}'",
+                    source_location=getattr(member, "source_location", None),
+                )
             declaration = format_c_style_array_declaration(member_type, member.name)
 
         layout_qualifier = self.hlsl_cbuffer_member_layout_qualifier(member)
@@ -1208,11 +1218,6 @@ class DirectXCompileTimeGlobalMixin:
         return None
 
     def generate_compute_numthreads(self, execution_config=None):
-        require_fixed_workgroup_size(
-            execution_config,
-            "HLSL",
-            "Direct3D has no specialization constants, and numthreads takes literals",
-        )
         if is_host_sized_workgroup(execution_config):
             return hlsl_host_numthreads()
         x, y, z = self.validate_hlsl_compute_workgroup_size(

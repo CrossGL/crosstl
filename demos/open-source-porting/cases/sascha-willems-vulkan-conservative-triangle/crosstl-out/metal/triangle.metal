@@ -3,7 +3,7 @@
 using namespace metal;
 
 struct gl_PerVertex {
-    float4 gl_Position;
+    float4 gl_Position [[position]];
 };
 struct VertexInput {
     float3 inPos [[attribute(0)]];

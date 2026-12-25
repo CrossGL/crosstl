@@ -16,7 +16,10 @@ from dataclasses import dataclass
 
 from .. import ast as A
 from ..float_limit_constants import float_limit_constant
+from ..standard_constants import standard_math_constant
 from ..workgroup_operations import WORKGROUP_COLLECTIVES, WORKGROUP_VOTES
+from .builtin_results import builtin_result, matrix_vector_product
+from .constant_buffers import constant_buffer_element
 from .rule_table import CONVERSION_SIGNATURES, CONVERT_SAT_GENERIC
 
 
@@ -88,7 +91,7 @@ _SCALARS = {
     "uint64": HubType("u", 64),
     "uint64_t": HubType("u", 64),
 }
-_GLSL_VECTOR = re.compile(r"(ivec|uvec|vec|bvec|dvec|i64vec|u64vec|f16vec)([234])")
+_GLSL_VECTOR = re.compile(r"([biud]?vec|[iu](?:8|16|64)vec|f16vec)([234])")
 # Matrix constructors (``mat3``, ``dmat2x4``) are value constructors too, but
 # ``type_from_name`` cannot represent them: a HubType has lanes, not rows and
 # columns, so it returns ``None`` for matrices and ``is_pure_callee`` must
@@ -100,6 +103,10 @@ _GLSL_VECTOR_KIND = {
     "vec": FLOAT32,
     "bvec": BOOL,
     "dvec": HubType("f", 64),
+    "i8vec": HubType("i", 8),
+    "u8vec": HubType("u", 8),
+    "i16vec": HubType("i", 16),
+    "u16vec": HubType("u", 16),
     "i64vec": HubType("i", 64),
     "u64vec": HubType("u", 64),
     "f16vec": HubType("f", 16),
@@ -137,10 +144,17 @@ _BUILTIN_VARIABLES = {
     "gl_PrimitiveID": INT32,
     "gl_FragCoord": FLOAT32.with_lanes(4),
     "gl_Position": FLOAT32.with_lanes(4),
+    "gl_PointCoord": FLOAT32.with_lanes(2),
+    "gl_TessCoord": FLOAT32.with_lanes(3),
+    "gl_HitTEXT": FLOAT32,
+    "gl_RayTminEXT": FLOAT32,
+    "gl_RayTmaxEXT": FLOAT32,
 }
 _BOOL_RESULT_CALLS = frozenset({"any", "all", "isnan", "isinf", "isfinite"})
+# The boolean calls whose result has the lanes of their operands.
+_OPERAND_LANE_CALLS = frozenset({"isnan", "isinf", "isfinite", "and", "or"})
 _FLOAT_RESULT_CALLS = frozenset({"length", "distance"})
-_SAME_AS_ARGUMENTS = frozenset(
+SAME_AS_ARGUMENTS = frozenset(
     {
         "min",
         "max",
@@ -198,8 +212,31 @@ _SAME_AS_ARGUMENTS = frozenset(
         "copysign",
     }
 )
-# Calls whose result has the first operand's type: ldexp(x, exponent) and frexp(x, out exponent).
-_SAME_AS_FIRST = frozenset({"ldexp", "frexp"})
+# Calls whose result has the first operand's type: ldexp(x, exponent), frexp(x, out exponent), modf(x, out whole),
+# the vector functions, the bit fields and the derivatives.
+_SAME_AS_FIRST = frozenset(
+    {"ldexp", "frexp", "modf", "cross", "reflect", "refract", "faceforward"}
+    | {"bitfieldExtract", "bitfieldInsert", "uaddCarry", "usubBorrow"}
+    | {
+        f"{name}{detail}"
+        for name in ("dFdx", "dFdy", "fwidth")
+        for detail in ("", "Fine", "Coarse")
+    }
+    | {
+        f"{name}{detail}"
+        for name in ("ddx", "ddy")
+        for detail in ("", "_fine", "_coarse")
+    }
+)
+# GLSL's vector relations, which give a ``bool`` per component, and its bit counts, which give an ``int``.
+_VECTOR_RELATIONS = frozenset(
+    {"lessThan", "lessThanEqual", "greaterThan", "greaterThanEqual"}
+    | {"equal", "notEqual", "not"}
+)
+_BIT_COUNTS = frozenset({"bitCount", "findLSB", "findMSB"})
+# Reads of a byte-address buffer; the plain ``buffer_load`` reads an element of whatever buffer it names.
+_WORD_LOADS = {"buffer_load2": 2, "buffer_load3": 3, "buffer_load4": 4}
+_PACKED_DOTS = {"dot4add_i8packed": INT32, "dot4add_u8packed": UINT32}
 _CONVERSION_RESULTS = {
     name: {"int": INT32, "uint": UINT32}[result]
     for name, result in [
@@ -226,10 +263,13 @@ def type_from_name(name) -> HubType | None:
     return None
 
 
+_NARROW_VECTOR = re.compile(r"([iu])(8|16)vec([234])")
+
+
 def type_from_node(node) -> HubType | None:
     """The value type of a ``TypeNode`` (or spelling); ``None`` for aggregates, matrices and unknown types."""
-    if node is None:
-        return None
+    if node is None or isinstance(node, HubType):
+        return node
     if isinstance(node, str):
         return type_from_name(node)
     if isinstance(node, A.PrimitiveType):
@@ -247,6 +287,14 @@ def type_from_node(node) -> HubType | None:
     return None
 
 
+def buffer_value_type(node) -> HubType | None:
+    """:func:`type_from_node`, which does not name GLSL's ``u8vec4`` and its kin."""
+    match = _NARROW_VECTOR.fullmatch(str(getattr(node, "name", "") or ""))
+    if match is None or getattr(node, "generic_args", None):
+        return type_from_node(node)
+    return HubType(match.group(1), int(match.group(2)), int(match.group(3)))
+
+
 def element_type_node(node):
     """The element ``TypeNode`` of an array, buffer, pointer or reference type, or ``None``."""
     if isinstance(node, A.ArrayType):
@@ -255,6 +303,8 @@ def element_type_node(node):
         return node.pointee_type
     if isinstance(node, A.ReferenceType):
         return element_type_node(node.referenced_type)
+    if _is_pointer(node):
+        return node.generic_args[0]
     if (
         isinstance(node, A.NamedType)
         and node.name in _BUFFER_WRAPPERS
@@ -262,6 +312,20 @@ def element_type_node(node):
     ):
         return node.generic_args[0]
     return None
+
+
+def _is_pointer(node) -> bool:
+    if isinstance(node, A.ReferenceType):
+        return _is_pointer(node.referenced_type)
+    if isinstance(node, A.PointerType):
+        return True
+    # ``ptr<T>``, as CrossGL's own function parameters spell it.
+    return (
+        isinstance(node, A.NamedType)
+        and node.name == "ptr"
+        and len(node.generic_args or ()) == 1
+        and isinstance(node.generic_args[0], A.TypeNode)
+    )
 
 
 def _struct_name(node):
@@ -300,7 +364,32 @@ _SHADOW_GATHER_CALLS = frozenset(
 _TEXEL_RESOURCE = re.compile(
     r"([iu]?)(image|sampler|texture|subpassInput)\w*?(Shadow)?"
 )
+_SIZE_QUERIES = frozenset({"textureSize", "imageSize"})
+_RESOURCE_QUERIES = _SIZE_QUERIES | {
+    "textureQueryLevels",
+    "textureSamples",
+    "imageSamples",
+}
+RESOURCE_VALUE_CALLS = _TEXEL_READ_CALLS | _RESOURCE_QUERIES
+_RESOURCE_SHAPE = re.compile(
+    r"[iu]?(?:image|sampler|texture)(1D|2DRect|2D|3D|Cube|Buffer)(?:MS)?(Array)?"
+)
+_SIZE_LANES = {"1D": 1, "Buffer": 1, "2D": 2, "2DRect": 2, "Cube": 2, "3D": 3}
 _TEXEL_KINDS = {"": FLOAT32, "i": INT32, "u": UINT32}
+
+
+def _constant_block_value(declared):
+    """The type of the value a ``ConstantBuffer<T>`` holds; any other type as it is."""
+    held = constant_buffer_element(declared)
+    return declared if held is None else held
+
+
+# Subgroup operations whose result has the type of their first operand.
+_WAVE_OPERATIONS_OF_THEIR_VALUE = frozenset(
+    "WaveActiveSum WaveActiveProduct WaveActiveMin WaveActiveMax WaveActiveBitAnd WaveActiveBitOr WaveActiveBitXor "
+    "WavePrefixSum WavePrefixProduct WaveReadLaneAt WaveReadLaneFirst WaveShuffleDown WaveShuffleUp WaveShuffleXor "
+    "WaveShuffleAndFillUp QuadReadLaneAt QuadReadAcrossX QuadReadAcrossY QuadReadAcrossDiagonal".split()
+)
 
 
 class TypeScope:
@@ -331,6 +420,11 @@ class TypeScope:
             self.functions[function.name] = function.return_type
         for name in overloaded:
             self.functions[name] = None
+        # The functions of each name whose overloads return different types.
+        self.overloads = {name: [] for name in overloaded}
+        for function in iter_functions(program) if overloaded else ():
+            if function.name in overloaded:
+                self.overloads[function.name].append(function)
 
     # Scopes ---------------------------------------------------------------------------------------------------
     def push(self):
@@ -371,28 +465,77 @@ class TypeScope:
     def node_type(self, expr):
         """The ``TypeNode`` of a named, indexed or member expression (aggregates included), or ``None``."""
         if isinstance(expr, A.IdentifierNode):
-            return self.lookup(expr.name)
+            return _constant_block_value(self.lookup(expr.name))
         if isinstance(expr, A.ArrayAccessNode):
             base = self.node_type(expr.array_expr)
-            return element_type_node(base) if base is not None else None
-        if isinstance(expr, A.MemberAccessNode):
-            members = self.structs.get(_struct_name(self.node_type(expr.object_expr)))
+            if base is None:
+                return None
+            return _constant_block_value(element_type_node(base))
+        if isinstance(expr, (A.MemberAccessNode, A.PointerAccessNode)):
+            members = self.structs.get(_struct_name(self._object_type(expr)))
             if members is not None:
                 return members.get(expr.member)
+        if isinstance(expr, A.UnaryOpNode) and expr.op == "*":
+            pointer = self.node_type(expr.operand)
+            return element_type_node(pointer) if pointer is not None else None
+        if isinstance(expr, (A.PointerReinterpretNode, A.CastNode)):
+            return expr.target_type
+        if self._loads_an_element(expr):
+            return element_type_node(self.node_type(expr.arguments[0]))
+        if isinstance(expr, A.FunctionCallNode):
+            returned = self.functions.get(call_name(expr))
+            return (
+                returned if isinstance(returned, (A.ArrayType, A.MatrixType)) else None
+            )
+        if isinstance(expr, A.BinaryOpNode) and expr.op in ("+", "-"):
+            # ``p + n`` and ``n + p`` point into the memory of ``p``, a pointer or a buffer or array that decays to
+            # one. The difference of two pointers is a number.
+            left, right = self.node_type(expr.left), self.node_type(expr.right)
+            points = [element_type_node(node) is not None for node in (left, right)]
+            if points[0] != points[1]:
+                return left if points[0] else right
         return None
+
+    def _loads_an_element(self, expr) -> bool:
+        """Whether ``expr`` is CrossGL's read of a buffer element, ``buffer_load(buffer, index)``."""
+        return (
+            isinstance(expr, A.FunctionCallNode)
+            and call_name(expr) == "buffer_load"
+            and "buffer_load" not in self.functions
+            and bool(expr.arguments)
+        )
+
+    def _object_type(self, access):
+        """The type a member access reads from: the pointee for ``p->member`` and for ``p.member`` of a pointer,
+        and ``T`` for a member of a ``ConstantBuffer<T>``."""
+        if isinstance(access, A.PointerAccessNode):
+            return element_type_node(self.node_type(access.pointer_expr))
+        declared = self.node_type(access.object_expr)
+        if declared is None and isinstance(access.object_expr, A.FunctionCallNode):
+            name = call_name(access.object_expr)
+            if name in self.structs and name not in self.functions:
+                return A.NamedType(name)  # a structure built in place
+        if _is_pointer(declared):
+            return element_type_node(declared)
+        return constant_buffer_element(declared) or declared
 
     def infer(self, expr) -> HubType | None:
         """The value type of an expression, or ``None`` when it cannot be inferred."""
         if isinstance(expr, A.LiteralNode):
             return _literal_type(expr)
         if isinstance(expr, A.IdentifierNode):
-            declared = self.lookup(expr.name)
+            declared = self.node_type(expr)
             if declared is not None:
                 return type_from_node(declared)
             if not self.is_declared(expr.name):
                 if float_limit_constant(expr.name) is not None:
                     # INFINITY, NAN, FLT_MAX, ...: binary32 constants of the source environments.
                     return FLOAT32
+                constant = standard_math_constant(expr.name)
+                if constant is not None:
+                    return (
+                        FLOAT32 if constant.scalar_type == "float" else HubType("f", 64)
+                    )
                 return _BUILTIN_VARIABLES.get(expr.name)
             return None
         if isinstance(expr, A.BinaryOpNode):
@@ -401,13 +544,21 @@ class TypeScope:
             if expr.op == "!":
                 operand = self.infer(expr.operand)
                 return BOOL.with_lanes(operand.lanes) if operand else BOOL
+            if expr.op == "*":
+                return type_from_node(self.node_type(expr))
+            if expr.op == "&":
+                return None  # an address, not a value of the operand's type
             return self.infer(expr.operand)
         if isinstance(expr, A.TernaryOpNode):
-            return _common_type(self.infer(expr.true_expr), self.infer(expr.false_expr))
+            return self._infer_selection(
+                expr.condition, expr.true_expr, expr.false_expr
+            )
         if isinstance(expr, A.ArrayAccessNode):
             return self._infer_index(expr)
         if isinstance(expr, A.MemberAccessNode):
             return self._infer_member(expr.object_expr, expr.member, expr)
+        if isinstance(expr, A.PointerAccessNode):
+            return type_from_node(self.node_type(expr))
         if isinstance(expr, A.SwizzleNode):
             return self._infer_member(expr.vector_expr, expr.components, None)
         if isinstance(expr, A.CastNode):
@@ -416,9 +567,44 @@ class TypeScope:
             return type_from_node(expr.constructor_type)
         if isinstance(expr, A.FunctionCallNode):
             return self._infer_call(expr)
+        if isinstance(expr, A.WaveOpNode):
+            arguments = expr.arguments or []
+            if expr.operation in _WAVE_OPERATIONS_OF_THEIR_VALUE and arguments:
+                return self.infer(arguments[0])
+            return None
         if isinstance(expr, A.AssignmentNode):
             return self.infer(expr.target)
         return None
+
+    def infer_certain(self, expr) -> HubType | None:
+        """:meth:`infer`, or ``None`` where it takes the lanes of a boolean result from an operand it cannot type."""
+        value = self.infer(expr)
+        if value is None or value.kind != "b" or self._lanes_are_known(expr):
+            return value
+        return None
+
+    def _lanes_are_known(self, expr) -> bool:
+        if isinstance(expr, A.BinaryOpNode):
+            operands = [expr.left, expr.right]
+        elif isinstance(expr, A.UnaryOpNode):
+            operands = [expr.operand]
+        elif isinstance(expr, A.TernaryOpNode):
+            operands = [expr.true_expr, expr.false_expr]
+        elif isinstance(expr, A.FunctionCallNode):
+            name = call_name(expr)
+            if name in self.functions or name not in _OPERAND_LANE_CALLS:
+                return True
+            operands = expr.arguments or []
+        else:
+            return True
+        return all(self.infer_certain(operand) is not None for operand in operands)
+
+    def _infer_selection(self, condition, first, second):
+        """The values' common type; a vector condition selects by component and repeats scalar values."""
+        value, mask = _common_type(self.infer(first), self.infer(second)), None
+        if value is not None and value.lanes == 1:
+            mask = self.infer(condition)
+        return value.with_lanes(mask.lanes) if mask is not None else value
 
     def _infer_binary(self, expr):
         op = expr.op
@@ -440,6 +626,8 @@ class TypeScope:
             return promoted
         if op in ("&", "|", "^"):
             return _common_type(left, right)
+        if op == "*" and (left is None) != (right is None):
+            return matrix_vector_product(self, expr.left, expr.right)
         if op in ("+", "-", "*", "/", "%"):
             return arithmetic_result(left, right)
         return None
@@ -474,12 +662,15 @@ class TypeScope:
             return carried
         name = call_name(expr)
         arguments = expr.arguments or []
+        reinterpreted = _reinterpreted_type(name, expr)
+        if reinterpreted is not None:
+            return reinterpreted
         converted = _CONVERSION_RESULTS.get(name)
         if converted is not None:
             # A rule conversion's result has its own scalar type and the operand's lanes.
             first = self.infer(arguments[0]) if arguments else None
             return converted.with_lanes(first.lanes) if first is not None else None
-        if name.startswith("__cgl_"):
+        if name.startswith("__cgl_") and name not in self.functions:
             result = self.infer(arguments[0]) if arguments else None
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
@@ -503,6 +694,14 @@ class TypeScope:
             return INT32.with_lanes(lanes)
         if name in ("asfloat", "intBitsToFloat", "uintBitsToFloat"):
             return FLOAT32.with_lanes(lanes)
+        if name in ("asuint16", "asint16", "asfloat16"):
+            return HubType(name[2], 16, lanes)
+        if name == "doubleBitsToLong":
+            return HubType("i", 64, lanes)
+        if name == "longBitsToDouble":
+            return HubType("f", 64, lanes)
+        if name in ("unpackDouble2x32", "packDouble2x32"):
+            return UINT32.with_lanes(2) if name[0] == "u" else HubType("f", 64)
         if name in _BOOL_RESULT_CALLS:
             return BOOL.with_lanes(lanes) if name.startswith("is") else BOOL
         if name in _FLOAT_RESULT_CALLS:
@@ -511,26 +710,67 @@ class TypeScope:
             return first.scalar if first is not None else None
         if name in _SAME_AS_FIRST and name not in self.functions:
             return first
+        if name in _VECTOR_RELATIONS and name not in self.functions:
+            return BOOL.with_lanes(lanes) if first is not None else None
+        if name in _BIT_COUNTS and name not in self.functions:
+            return INT32.with_lanes(lanes) if first is not None else None
+        if name in _PACKED_DOTS and name not in self.functions:
+            return _PACKED_DOTS[name]
         if name == "ilogb" and name not in self.functions:
             return INT32.with_lanes(lanes)
-        if name in _SAME_AS_ARGUMENTS and arguments:
+        if name == "select" and len(arguments) == 3 and name not in self.functions:
+            return self._infer_selection(arguments[2], *arguments[:2])
+        if name in SAME_AS_ARGUMENTS and arguments:
             result = first
             for argument in arguments[1:]:
                 result = arithmetic_result(result, self.infer(argument))
             return result
+        if name.startswith("textureCompare") and name not in self.functions:
+            # A depth comparison returns how much of the footprint passed.
+            return FLOAT32
         if name == "textureSamplePosition" and name not in self.functions:
             # A multisample texture's sample position relative to the pixel centre (:mod:`.texture_operands`).
             return FLOAT32.with_lanes(2)
+        if name.startswith("textureCompare") and name not in self.functions:
+            # CrossGL's depth comparisons (:mod:`.shadow_samples`) each return one filtered result.
+            return FLOAT32
         texel = self._infer_texel_call(name, arguments)
+        if texel is None:
+            texel = self._infer_resource_query(name, arguments)
         if texel is not None:
             return texel
-        if name == "buffer_load" and arguments and name not in self.functions:
-            # CrossGL's read of a buffer element: ``buffer_load(buffer, index)`` has the element's type.
-            element = element_type_node(self.node_type(arguments[0]))
+        if self._loads_an_element(expr):
+            element = self.node_type(expr)
             return type_from_node(element) if element is not None else None
+        if name in _WORD_LOADS and name not in self.functions:
+            return UINT32.with_lanes(_WORD_LOADS[name])
+        if name in self.overloads:
+            return self._infer_overload(name, expr)
         if name in self.functions:
             return type_from_node(self.functions[name])
-        return None
+        return builtin_result(name, self, arguments)
+
+    def _infer_resource_query(self, name, arguments):
+        """The ``int`` or ``ivec`` of a size, level or sample count (GLSL 4.60 sections 8.9.1 and 8.12)."""
+        if name not in _RESOURCE_QUERIES or not arguments or name in self.functions:
+            return None
+        resource = self.node_type(arguments[0])
+        shape = _RESOURCE_SHAPE.match(str(getattr(resource, "name", "") or ""))
+        if shape is None:
+            return None
+        if name not in _SIZE_QUERIES:
+            return INT32
+        return INT32.with_lanes(_SIZE_LANES[shape[1]] + (shape[2] is not None))
+
+    def _infer_overload(self, name, expr):
+        """The type that the overloads fitting the arguments of ``expr`` best return, if it is one type."""
+        from .overloaded_functions import fitting_overloads
+
+        results = {
+            type_from_node(function.return_type)
+            for function in fitting_overloads(self.overloads[name], expr, self)
+        }
+        return results.pop() if len(results) == 1 else None
 
     def _infer_texel_call(self, name, arguments):
         """The four-component texel a texture or storage-image read returns.
@@ -555,13 +795,14 @@ class TypeScope:
         return _TEXEL_KINDS[match.group(1)].with_lanes(4)
 
 
-# The ``x++``/``--x`` helpers (``step_values.STEP_HELPER_PREFIX``) write their operand.
-_WRITING_RULE_PREFIX = "cgl_rule_wrap_"
+# The ``x++``/``--x`` helpers (``step_values.STEP_HELPER_PREFIX``) write their operand,
+# and so do the definitions of the built-in functions with an ``out`` parameter (:mod:`.builtin_definitions`).
+_WRITING_RULE_PREFIXES = ("cgl_rule_wrap_", "cgl_rule_builtin_out_")
 
 
 def is_pure_callee(name: str) -> bool:
     """Value constructors, bit casts, rule intrinsics and math built-ins that neither write nor read memory."""
-    if name.startswith(_WRITING_RULE_PREFIX):
+    if name.startswith(_WRITING_RULE_PREFIXES):
         return False
     return (
         type_from_name(name) is not None
@@ -569,9 +810,24 @@ def is_pure_callee(name: str) -> bool:
         or name.startswith(("__cgl_", "cgl_rule_"))
         or name in ("asint", "asuint", "asfloat", "floatBitsToInt", "floatBitsToUint")
         or name in ("intBitsToFloat", "uintBitsToFloat", "dot", "length", "distance")
-        or name in _SAME_AS_ARGUMENTS
-        or name in ("ldexp", "ilogb")
+        or name in SAME_AS_ARGUMENTS
+        or name in ("ldexp", "ilogb", "doubleBitsToLong", "longBitsToDouble")
+        or name in ("asuint16", "asint16", "asfloat16")
+        or name in ("packDouble2x32", "unpackDouble2x32")
+        or name in ("NonUniformResourceIndex", "nonuniformEXT")
     )
+
+
+_REINTERPRETATION = re.compile(r"(?:as_type|bitcast)<(.+)>")
+
+
+def _reinterpreted_type(name, expr):
+    """The type ``as_type<T>(x)`` or ``bitcast<T>(x)`` gives, however the call was parsed."""
+    generic = getattr(expr, "generic_args", None) or []
+    if name in ("as_type", "bitcast"):
+        return type_from_node(generic[0]) if len(generic) == 1 else None
+    match = None if generic else _REINTERPRETATION.fullmatch(name)
+    return type_from_name(match.group(1)) if match else None
 
 
 def call_name(expr) -> str:
@@ -584,8 +840,14 @@ def call_name(expr) -> str:
 
 
 def promote(value: HubType) -> HubType:
-    """Integer promotion: booleans and integers narrower than 32 bits compute as ``int``."""
-    if value.kind == "b" or (value.kind in ("i", "u") and value.bits < 32):
+    """Integer promotion: booleans and integers narrower than 32 bits compute as ``int``.
+
+    A vector of narrow integers keeps its width in every source language (MSL 2.2.3, OpenCL C 6.3, the explicit
+    arithmetic types of GLSL and HLSL).
+    """
+    if value.kind == "b" or (
+        value.kind in ("i", "u") and value.bits < 32 and value.lanes == 1
+    ):
         return INT32.with_lanes(value.lanes)
     return value
 
@@ -600,7 +862,7 @@ def arithmetic_result(left: HubType | None, right: HubType | None) -> HubType | 
             left.bits if left.kind == "f" else 0, right.bits if right.kind == "f" else 0
         )
         return HubType("f", bits, lanes)
-    left, right = promote(left), promote(right)
+    left, right = promote(left.with_lanes(lanes)), promote(right.with_lanes(lanes))
     if left.kind == right.kind:
         return HubType(left.kind, max(left.bits, right.bits), lanes)
     unsigned, signed = (left, right) if left.kind == "u" else (right, left)

@@ -299,9 +299,11 @@ def _geometry(
             _geometry("int s = 1; gl_Position = v[0]; EmitStreamVertex(s);"),
             "stream-index",
         ),
-        (_geometry("gl_PointSize = 2.0; EmitVertex();"), "point-size"),
         (
-            _geometry("gl_Position = vec4(gl_in[0].gl_ClipDistance[0]); EmitVertex();"),
+            _geometry(
+                "int n = gl_PrimitiveIDIn; "
+                "gl_Position = vec4(gl_in[0].gl_ClipDistance[n]); EmitVertex();"
+            ),
             "clip-distance",
         ),
         (

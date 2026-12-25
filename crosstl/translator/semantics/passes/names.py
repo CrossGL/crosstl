@@ -6,44 +6,159 @@ free function, and that each type, function and identifier a body names exists.
 
 from __future__ import annotations
 
+from ...workgroup_operations import WORKGROUP_COLLECTIVES
+from .. import declared_types
+from ..atomic_counter_buffers import lower_atomic_counters
+from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
+from ..block_parameters import specialize_block_parameters
+from ..component_addresses import write_component_subscripts
+from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
+from ..descriptor_heaps import lower_descriptor_heaps
+from ..device_pointers import write_pointers_as_references
+from ..endless_generic_structs import refuse_endless_generic_structs
+from ..external_functions import resolve_external_functions
+from ..function_shadows import rename_function_shadows
 from ..generic_struct_defaults import fill_generic_struct_defaults
+from ..host_functions import drop_host_functions
+from ..host_pointer_structures import bind_host_pointers
+from ..inferred_locals import type_inferred_locals
+from ..lane_bit_casts import lower_lane_bit_casts
+from ..lane_matrices import lower_lane_matrices
+from ..launch_sized_memory import pass_launch_sized_memory
+from ..leading_type_arguments import name_leading_type_arguments
+from ..library_type_names import rename_library_type_names
 from ..local_structs import hoist_local_structs
+from ..matrix_array_lists import assign_matrix_lists
+from ..metal_half_unpacks import lower_metal_half_unpacks
+from ..one_dimensional_textures import widen_one_dimensional_arrays
+from ..overloaded_functions import rename_overloaded_functions
+from ..pointer_places import point_into_arrays
+from ..program_words import STATIC_ASSERTIONS
+from ..raw_buffer_access import write_raw_buffer_access_as_references
+from ..rectangle_textures import lower_rectangle_textures
+from ..render_target_samples import lower_render_target_samples
+from ..resource_shadows import rename_resource_shadows
+from ..shared_atomic_types import (
+    ATOMIC_TYPE_WORDS,
+    write_atomic_types_as_scalars,
+)
+from ..shared_pointer_offsets import select_shared_elements
+from ..sized_type_names import respell_sized_types
 from ..stage_bound_functions import bind_stage_functions
 from ..stage_constant_blocks import hoist_stage_constant_blocks
 from ..struct_declarations import refuse_conflicting_structs
 from ..struct_methods import lower_struct_methods
+from ..subgroup_matrices import SUBGROUP_MATRIX_NODES, lower_subgroup_matrices
+from ..subroutines import lower_subroutines
+from ..switch_scopes import declare_switch_locals_first
 from ..template_assertions import resolve_template_assertions
+from ..text_literals import write_character_literals, write_text_arguments
 from ..tuple_fields import refuse_tuple_fields
+from ..unread_pointer_members import keep_places_of_unread_pointers
+from ..unsized_parameters import resolve_unsized_parameters
+from ..untyped_declarations import type_untyped_declarations
 from ..void_casts import lower_void_casts
+from ..void_returns import split_void_returns
 from ..void_values import refuse_void_values
-from ..work_graph_nodes import check_work_graph_nodes, refuse_work_graph_nodes
+from ..warp import WARP_INTRINSICS, refuse_returning_cuda_warp_helpers
+from ..work_graph_nodes import (
+    WORK_GRAPH_NAMES,
+    check_work_graph_nodes,
+    refuse_work_graph_nodes,
+)
 from ..workgroup_collectives import lower_workgroup_collectives
+from ..wrapping_counters import lower_wrapping_counters
 
 __all__ = ["run"]
 
 
+def _refuse_kernel_libraries(program, report, entry_point) -> None:
+    """Refuse a whole file of kernels for GLSL before the other passes; its generator refuses it too, but at the end."""
+    if (
+        report.target != "opengl"
+        or entry_point
+        or report.source not in {"cuda", "hip", "opencl"}
+    ):
+        return
+    from ...codegen.glsl_stage_entries import (
+        GLSL_STAGE_ENTRY_TYPES,
+        refuse_repeated_stage_entries,
+    )
+
+    refuse_repeated_stage_entries(program, None, GLSL_STAGE_ENTRY_TYPES)
+
+
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    drop_host_functions(program, report.target)
+    write_character_literals(program, report.target)
+    write_text_arguments(program, report.target)
+    respell_sized_types(program, report.target)
+    if report.may_use(WARP_INTRINSICS):
+        refuse_returning_cuda_warp_helpers(program, report.target, entry_point)
+    lower_metal_half_unpacks(program, report.target)
+    lower_render_target_samples(program, report.target)
     hoist_local_structs(program, report.target)
+    declare_switch_locals_first(program)
     refuse_conflicting_structs(program, report.target)
+    rename_library_type_names(program, report.target)
     fill_generic_struct_defaults(program, report.target)
-    lower_workgroup_collectives(program, report.target)
+    refuse_endless_generic_structs(program)
+    if report.may_use(WORKGROUP_COLLECTIVES):
+        lower_workgroup_collectives(program, report.target)
+    lower_subroutines(program, report.target)
     bind_stage_functions(program)
+    lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
+    lower_descriptor_heaps(program, report.target, report.source)
+    pass_launch_sized_memory(program, report.target)
+    bind_host_pointers(program, report.target)
+    keep_places_of_unread_pointers(program, report.target)
+    write_component_subscripts(program, report.target)
+    select_shared_elements(program, report.target)
+    point_into_arrays(program)
+    write_pointers_as_references(program, report.target, report.source)
+    write_raw_buffer_access_as_references(program, report.target)
+    assign_matrix_lists(program)
+    lower_lane_matrices(program, report.target)
+    if report.may_use(SUBGROUP_MATRIX_NODES):
+        lower_subgroup_matrices(program, report.target)
+    specialize_block_parameters(program, report.target)
+    if report.may_use(ATOMIC_TYPE_WORDS):
+        write_atomic_types_as_scalars(program, report.target)
+    lower_atomic_counters(program, report.target)
+    lower_wrapping_counters(program, report.target)
+    lower_rectangle_textures(program, report.target)
+    widen_one_dimensional_arrays(program, report.target)
+    rename_resource_shadows(program, report.target)
+    rename_function_shadows(program, report.target)
+    split_void_returns(program, report.target)
     hoist_stage_constant_blocks(program, report.target)
     distribute_block_matrix_orders(program, report.target)
-    resolve_template_assertions(program, report.target)
-    refuse_work_graph_nodes(program, report.target)
-    check_work_graph_nodes(program, report.target)
-    # These three passes only read the program, so they share one computation of its unreachable functions.
+    if report.may_use(STATIC_ASSERTIONS):
+        resolve_template_assertions(program, report.target)
+    if report.may_use(WORK_GRAPH_NAMES):
+        refuse_work_graph_nodes(program, report.target)
+        check_work_graph_nodes(program, report.target)
+    name_leading_type_arguments(program)
+    lower_bit_reinterpretations(program, report.target)
+    lower_lane_bit_casts(program, report.target)
+    # These passes do not change what is reachable in the program, so they share one computation of its unreachable functions.
     with shared_dead_functions():
-        refuse_undeclared_types(program, report.target, entry_point)
-        record_undeclared_identifiers(program, report.target, entry_point)
-        refuse_undeclared_functions(program, report.target, entry_point)
+        with declared_types.shared_child_lists():
+            refuse_undeclared_types(program, report.target, entry_point)
+            record_undeclared_identifiers(program, report.target, entry_point)
+            refuse_undeclared_functions(program, report.target, entry_point)
+        _refuse_kernel_libraries(program, report, entry_point)
+        resolve_external_functions(program, report.target, entry_point)
+    type_untyped_declarations(program, report.target)
+    type_inferred_locals(program, report.target)
+    resolve_unsized_parameters(program, report.target)
+    rename_overloaded_functions(program, report.target)
     lower_void_casts(program, report.target)
     refuse_void_values(program, report.target)
     refuse_tuple_fields(program, report.target)

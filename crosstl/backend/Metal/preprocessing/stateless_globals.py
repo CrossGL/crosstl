@@ -3,6 +3,7 @@
 import re
 from typing import (
     Dict,
+    Iterable,
     List,
     Mapping,
     Optional,
@@ -13,6 +14,9 @@ from typing import (
 
 from crosstl.translator.codegen.metal_library_functions import MSL_LIBRARY_FUNCTIONS
 
+from ..explicit_specialization_aliases import (
+    resolve_explicit_specialization_aliases,
+)
 from ..function_specialization import _metal_function_parameter_declarations
 from ..library_fallback_lookup import (
     library_fallback_obstacle,
@@ -23,6 +27,8 @@ from ..library_overloads import (
     library_overload_precedence,
     library_type_spelling,
 )
+from ..name_patterns import any_name
+from ..numeric_limits_specializations import name_numeric_limits_specializations
 from ..simd_group_template_overloads import simd_group_library_overload_selected
 from .support import (
     IDENTIFIER_RE,
@@ -254,6 +260,8 @@ class MetalStatelessGlobalMixin:
         max_iterations = self.max_template_specializations + 1
         for _ in range(max_iterations):
             working = self._canonicalize_struct_static_alias_owners(working)
+            working = resolve_explicit_specialization_aliases(self, working)
+            working = name_numeric_limits_specializations(self, working)
             templates = self._find_template_structs(
                 working, include_forward_declarations=True
             )
@@ -446,8 +454,15 @@ class MetalStatelessGlobalMixin:
                             length=max(first_span[1] - first_span[0], 0),
                             context=context,
                         )
+                # `Params<>`, or a list that repeats every default, has no argument to be named after; the bare name is
+                # the primary template's.
                 specialized_name = self._unique_struct_specialization_identifier(
-                    struct_name, key
+                    struct_name,
+                    key,
+                    template_arguments
+                    or self._template_arguments_with_resolved_defaults(
+                        primary_template, []
+                    ),
                 )
                 if partial_selection is None:
                     materialized = self._materialize_template_struct_with_name(
@@ -511,10 +526,7 @@ class MetalStatelessGlobalMixin:
             name: set() for name in declarations_by_name
         }
         live_names: Set[str] = set()
-        names_pattern = "|".join(
-            re.escape(name)
-            for name in sorted(declarations_by_name, key=len, reverse=True)
-        )
+        names_pattern = any_name(sorted(declarations_by_name, key=len, reverse=True))
         reference_pattern = re.compile(rf"\b(?P<name>{names_pattern})\s*<")
         for match in reference_pattern.finditer(code):
             if self._containing_span(match.start(), ignored_spans) is not None:
@@ -632,10 +644,7 @@ class MetalStatelessGlobalMixin:
         }
         if not spellings:
             return []
-        type_pattern = "|".join(
-            self._qualified_type_pattern(spelling)
-            for spelling in sorted(spellings, key=len, reverse=True)
-        )
+        type_pattern = self._any_type_pattern(spellings)
         declaration_pattern = re.compile(
             r"(?<![A-Za-z0-9_])"
             r"(?P<qualifiers>(?:(?:static|inline|constexpr|const|constant|"
@@ -747,10 +756,7 @@ class MetalStatelessGlobalMixin:
         namespace_scopes: Set[Tuple[int, int]],
         namespace_spans: List[Tuple[int, int, str]],
     ) -> List[Tuple[int, int]]:
-        type_pattern = "|".join(
-            self._qualified_type_pattern(spelling)
-            for spelling in sorted(expected_type_names, key=len, reverse=True)
-        )
+        type_pattern = self._any_type_pattern(expected_type_names)
         pattern = re.compile(
             r"(?<![A-Za-z0-9_])"
             r"(?P<qualifiers>(?:(?:static|inline|constexpr|const|constant|"
@@ -783,8 +789,17 @@ class MetalStatelessGlobalMixin:
         return declarations
 
     @staticmethod
-    def _qualified_type_pattern(type_name: str) -> str:
-        return r"\s*::\s*".join(re.escape(part) for part in type_name.split("::"))
+    def _any_type_pattern(type_names: Iterable[str]) -> str:
+        """An expression for one of the possibly qualified ``type_names``; what follows it ends an identifier."""
+        plain = {name for name in type_names if "::" not in name}
+        qualified = sorted(set(type_names) - plain, key=len, reverse=True)
+        patterns = [
+            r"\s*::\s*".join(re.escape(part) for part in name.split("::"))
+            for name in qualified
+        ]
+        if plain:
+            patterns.append(any_name(sorted(plain, key=len, reverse=True)))
+        return "|".join(patterns)
 
     @staticmethod
     def _struct_namespace(struct: _MetalStructDefinition) -> str:

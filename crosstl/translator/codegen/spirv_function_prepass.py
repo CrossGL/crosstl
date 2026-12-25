@@ -17,11 +17,13 @@ from .enum_utils import (
 )
 from .generic_concrete_call_results import concrete_call_overload
 from .generic_function_utils import (
+    array_type_spelling,
     generic_function_emission_list,
     generic_function_parameters,
 )
 from .spirv_entry_interfaces import ray_storage_class
 from .spirv_generic_structs import generic_struct_instance_spelling
+from .spirv_hit_objects import is_hit_object_type_name
 from .spirv_image_texels import image_load_in_context
 from .spirv_ray_locations import ray_variable_location
 from .spirv_storage_subscripts import reads_storage_buffer_element
@@ -791,7 +793,13 @@ class SpirvFunctionPrepassMixin:
             return False
 
         type_name = str(type_name).strip()
-        return type_name.startswith("&") or type_name.endswith("&")
+        # SPIR-V cannot load a ray query: every operation takes a pointer to it, so a callee uses the caller's.
+        return (
+            type_name.startswith("&")
+            or type_name.endswith("&")
+            or self.is_ray_query_type_name(type_name)
+            or is_hit_object_type_name(type_name)
+        )
 
     def function_parameter_requires_pointer_alias(self, param) -> bool:
         return self.function_parameter_is_reference_like(
@@ -960,6 +968,11 @@ class SpirvFunctionPrepassMixin:
         if type_name is None:
             return None
         type_name = self.normalize_reference_type_name(type_name)
+        # A registered array type is named ``array_float_3``: spelled ``float[3]`` it compares equal too.
+        array_type = array_type_spelling(type_name)
+        if array_type is not None:
+            element, sizes = array_type
+            return f"{self.normalize_signature_type_name(element)}{sizes}"
         # Registered vector types are named ``v4float``; spell them as CrossGL
         # does so call keys and declared signatures compare equal.
         registered_vector = re.fullmatch(

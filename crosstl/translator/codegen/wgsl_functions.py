@@ -16,6 +16,7 @@ from .wgsl_stage_io import (
     interpolation_qualifiers,
     with_interpolation,
 )
+from .wgsl_stage_kinds import WORKGROUP_STAGES
 from .wgsl_subgroup_operations import wgsl_wave_builtin_inputs
 
 
@@ -196,6 +197,8 @@ class WGSLFunctionMixin:
             )
         sampled_texture_type = self.sampled_texture_type(node.param_type)
         if sampled_texture_type is not None:
+            if id(node) in self._bare_texture_parameters:
+                return f"{prefix}{parameter_name}: {sampled_texture_type}"
             return (
                 f"{prefix}{parameter_name}: {sampled_texture_type}, "
                 f"{self.texture_sampler_name(parameter_name)}: "
@@ -222,17 +225,17 @@ class WGSLFunctionMixin:
         return parameter
 
     def stage_implicit_builtin_parameters(self, function, stage_name):
+        existing = self.existing_parameter_builtin_names(function)
+        self._entry_builtin_names = existing
         referenced = self.stage_direct_builtin_references(function)
         workgroup_size_references = self.direct_workgroup_size_references(function)
         if not referenced and not workgroup_size_references:
             return ()
 
-        if workgroup_size_references and stage_name != "compute":
+        if workgroup_size_references and stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target does not support gl_WorkGroupSize outside compute stages"
             )
-
-        existing = self.existing_parameter_builtin_names(function)
 
         unsupported = sorted(
             original
@@ -303,7 +306,7 @@ class WGSLFunctionMixin:
             )
 
         barrier_calls = self.function_barrier_call_names(function)
-        if barrier_calls and self._current_stage_name != "compute":
+        if barrier_calls and self._current_stage_name not in WORKGROUP_STAGES:
             raise WGSLRefusal(
                 "WGSL target does not support barrier() inside helper function "
                 f"{function.name}, which is not reached only from compute entry "
@@ -354,11 +357,12 @@ class WGSLFunctionMixin:
         return referenced
 
     def existing_parameter_builtin_names(self, function):
-        builtin_names = set()
+        """The parameter that carries each built-in input ``function`` declares, by the built-in's WGSL name."""
+        builtin_names = {}
         for param in function.parameters:
             for attr in getattr(param, "attributes", []) or []:
                 key = self.semantic_key(str(getattr(attr, "name", attr)))
                 builtin = self.BUILTIN_SEMANTICS.get(key)
                 if builtin:
-                    builtin_names.add(builtin)
+                    builtin_names[builtin] = self.identifier_name(param.name)
         return builtin_names

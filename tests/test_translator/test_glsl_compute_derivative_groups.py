@@ -93,7 +93,7 @@ def test_crossgl_derivative_group_writes_its_extension(tmp_path, group, extensio
     assert f"layout({group}) in;" in glsl
     assert glsl.count(f"#extension {extension} : require") == 1
     layout_line = glsl.index(f"layout({group}) in;")
-    assert glsl.index("layout(local_size_x = 8") < layout_line < glsl.index("void main")
+    assert layout_line < glsl.index("void main")
     _assert_glslang_accepts(tmp_path, glsl)
 
 

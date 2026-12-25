@@ -43,6 +43,7 @@ from .metal_array_copies import (
     render_metal_split_member_constructor_arguments,
 )
 from .metal_grid_quads import metal_grid_quad_lane_requirements
+from .metal_imageblocks import metal_pixel_format_type, with_raster_order_group
 from .metal_library_structs import is_metal_library_struct
 from .metal_member_attributes import attach_member_attributes
 from .metal_nested_stage_io import collect_metal_nested_stage_io_member_lowerings
@@ -185,7 +186,7 @@ class MetalStageIOStructMixin:
                     or node.name not in self.metal_stage_io_struct_names
                 ),
             )
-            code += member_code
+            code += with_raster_order_group(self, member, member_code)
             dependencies.update(member_dependencies)
         fallback_position = self.metal_vertex_output_position_fallback_member_name(node)
         if fallback_position is not None:
@@ -357,11 +358,14 @@ class MetalStageIOStructMixin:
             return array_initializer
         raw_type = self.resolve_metal_type_alias(self.type_name_string(field_type))
         base_type, array_suffix = split_array_type_suffix(raw_type)
+        if expr is None and (array_suffix or base_type in self.structs_by_name):
+            # A type name with a size is no constructor in Metal.
+            return "{}"
         native = self.metal_native_narrow_bitcast_storage_type(base_type)
         if native is None or not re.fullmatch(r"(?:u?char|u?short)[234]?", native):
             return None
         if expr is None:
-            return "{}" if array_suffix else f"{native}(0)"
+            return f"{native}(0)"
         if array_suffix:
             if not isinstance(expr, ArrayLiteralNode):
                 return None
@@ -397,6 +401,11 @@ class MetalStageIOStructMixin:
         constructor_name = self.metal_aggregate_constructor_name(function_name)
         if constructor_name is None:
             return None
+        arguments = getattr(expr, "arguments", None)
+        if isinstance(arguments, list) and len(arguments) == 1:
+            # `U(value)` of a generic function copies a value that already is a U (semantics/struct_copies.py).
+            if self.expression_result_type(arguments[0]) == constructor_name:
+                return self.generate_expression(arguments[0])
 
         fields = list(self.struct_member_types[constructor_name].items())
         rendered_args = render_metal_split_member_constructor_arguments(
@@ -725,6 +734,7 @@ class MetalStageIOStructMixin:
         A packed vector is aligned to its scalar and takes exactly its components (MSL 3.2 section 2.2.3), the
         layout an MSL source declared with ``packed_float3``; the value is the ordinary vector.
         """
+        type_text = metal_pixel_format_type(self, member, type_text)
         if not member_is_packed(member) or str(type_text).startswith("packed_"):
             return type_text
         template = self.metal_array_template_parts(str(type_text).strip())

@@ -23,6 +23,14 @@ PRESERVED_INCLUDE_SENTINEL = "__CROSSGL_METAL_PRESERVED_INCLUDE__ "
 # Macros the Metal compiler predefines for every source (`metal -dM -E`): the language version as
 # major * 100 + minor * 10, and __METAL__. MSL 3.1 is the importer's default language version.
 METAL_PREDEFINED_MACROS = {"__METAL_VERSION__": "310", "__METAL__": "1"}
+
+
+def language_feature_macros(version):
+    """The feature macros the Metal compiler defines for language ``version``, the text of ``__METAL_VERSION__``."""
+    text = str(version).strip()
+    return {"__HAVE_BFLOAT__": "1"} if text.isdigit() and int(text) >= 310 else {}
+
+
 CLANG_FEATURE_TEST_MACROS = {
     "__has_attribute",
     "__has_builtin",
@@ -50,6 +58,8 @@ METAL_ANGLE_OPERATOR_RE = re.compile(
     r"(?:<<=|>>=|<=>|<<|>>|<=|>=|<|>)"
 )
 METAL_STATEMENT_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
+# The `<` of `Box<float>`. A comparison such as `N < 4` or `N <= 4` ends with its statement.
+METAL_TEMPLATE_ID_RE = re.compile(r"(?<=\w)<(?![=<])")
 METAL_TEMPLATE_DELIMITER_RE = re.compile(r"[()\[\]<>{};\"'/]")
 METAL_COMMENT_LITERAL_RE = re.compile(r"[\"'/]")
 METAL_SCOPE_DELIMITER_RE = re.compile(r"[{}\"'/]")
@@ -66,7 +76,7 @@ METAL_ENTRY_FUNCTION_RE = re.compile(
 )
 MLX_INSTANTIATE_KERNEL_RE = re.compile(r"\binstantiate_kernel\s*\(")
 MLX_HOST_NAME_DECL_RE = re.compile(
-    r"\btemplate\s+\[\[\s*host_name\s*\(\s*(?P<host>"
+    r"\btemplate\s*\[\[\s*host_name\s*\(\s*(?P<host>"
     + METAL_STRING_EXPRESSION_PATTERN
     + r")\s*\)\s*\]\]\s*"
     r"\[\[\s*kernel\s*\]\]\s*decltype\s*\(\s*(?P<function>"
@@ -104,8 +114,12 @@ METAL_RECEIVER_DECLARATION_RE = re.compile(
 # Struct-method lowering leaves calls on receivers declared with them alone.
 METAL_BUILTIN_MEMBER_RECEIVER_TEMPLATES = frozenset(
     {
+        # An inline ray query (raytracing_library.py).
+        "RayQuery",
         # <metal_array>: size(), empty(), front(), back() (array_members.py).
         "array",
+        # The memory of a tile (imageblocks.py).
+        "imageblock",
         # A mesh function's output object (mesh_import.py), a post-tessellation function's control points
         # (post_tessellation_import.py) and a sparse texture read's result (sparse_color.py).
         "mesh",
@@ -514,6 +528,13 @@ class _MetalIntegralConstantBinding:
     # ``using``/``typedef`` names a type: it shadows outer constants but is no
     # unresolved value.
     type_alias: bool = False
+    # A function's own name, a complete template argument that needs no value.
+    function: bool = False
+
+    @property
+    def unresolved(self) -> bool:
+        """Whether the name is a value that isn't known."""
+        return self.value is None and not self.type_alias and not self.function
 
 
 @dataclass(frozen=True)
@@ -533,6 +554,8 @@ class _MetalSourceAnalysis:
     comment_and_literal_spans: Optional[List[Tuple[int, int]]] = None
     lexical_brace_scopes: Optional[List[Tuple[int, int]]] = None
     template_declaration_spans: Optional[List[Tuple[int, int]]] = None
+    # Where the text sets the constant of each name, in order (local_template_arguments.py).
+    constant_values: Optional[Dict[str, List[int]]] = None
     namespace_spans: Optional[List[Tuple[int, int, str]]] = None
     anonymous_namespace_spans: List[Tuple[int, int]] = field(default_factory=list)
     receiver_declarations: Optional[Dict[str, List[_MetalReceiverDeclaration]]] = None
@@ -730,6 +753,7 @@ class _MetalStructMethod:
     body: str
     span: Tuple[int, int]
     is_conversion_operator: bool = False
+    is_explicit: bool = False
     is_const: bool = False
     is_volatile: bool = False
     ref_qualifier: str = ""
@@ -993,9 +1017,3 @@ class _PromotedFunctionDefinition:
     function: _MetalFunctionDefinition
     parameter_count: int
     promoted_parameters: Tuple[_PromotedFunctionParameter, ...]
-
-
-# Characters `_find_static_constexpr_calls` acts on: quotes, a slash that may
-# open a comment, and every word character that is not a decimal digit (a
-# superset of the identifier starts it reads).
-_CONSTEXPR_CALL_SCAN_STOPS = re.compile(r"[\"'/]|[^\W\d]")

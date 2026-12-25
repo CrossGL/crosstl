@@ -116,10 +116,10 @@ def _value_uses(body, names):
 
 
 def _array_size_slots(body, names):
-    """Local array declarations whose size is a value parameter: ``T values[N]``."""
+    """Array declarations and parameters whose size is a value parameter: ``T values[N]``."""
     slots = []
     for node in _nodes(body):
-        for field in ("var_type", "vtype"):
+        for field in ("var_type", "vtype", "param_type"):
             value = getattr(node, field, None)
             while isinstance(value, ArrayType):
                 size = value.size

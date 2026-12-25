@@ -1,5 +1,7 @@
 """Texture operations in the HLSL generator: gather, query, compare, sample offsets, multisample access, stores, projected coordinates and refusals of unsupported forms."""
 
+import re
+
 from ..ast import LiteralNode
 from ..refusals import DirectXRefusal
 from ..validation import expression_debug_name
@@ -423,6 +425,17 @@ class DirectXTextureOperationMixin:
             return f"textureSize({texture_name})"
         lod = self.generate_expression(lod_arg) if lod_arg is not None else "0"
         return f"textureSize({texture_name}, {lod})"
+
+    def null_texture_expression(self, texture_arg):
+        """Whether nothing is bound to a texture, MSL's ``is_null_texture``.
+
+        ``GetDimensions`` returns 0 for a register that has nothing, or a null descriptor, bound to it (Direct3D's
+        ``resinfo`` instruction), and a bound texture has at least one texel.
+        """
+        size = self.hlsl_texel_buffers.size_of(texture_arg)
+        if size is None:
+            size = self.texture_query_size_expression(texture_arg)
+        return f"all({size} == 0)"
 
     def texture_query_levels_expression(self, texture_arg):
         texture_name = self.generate_expression(texture_arg)
@@ -984,6 +997,40 @@ class DirectXTextureOperationMixin:
         method_args = [sampler_name, coord] + [
             self.generate_expression(offset_arg) for offset_arg in offset_args
         ]
+        if len(offset_args) == 4:
+            return self.texture_gather_offsets_expression(
+                func_name, texture_name, method_args, component_arg, texture_type
+            )
+        return self.texture_gather_method_expression(
+            func_name, texture_name, method_args, component_arg
+        )
+
+    def texture_gather_offsets_expression(
+        self, func_name, texture_name, method_args, component_arg, texture_type
+    ):
+        """One gather per offset, each giving the texel that ``textureGatherOffsets`` reads there.
+
+        That texel is ``T_i0_j0`` of the footprint at the offset (GLSL 4.60, section 8.9.4), which a gather returns in
+        ``w``. The HLSL method with four offsets reads others: it takes component ``i`` of the gather at offset ``i``.
+        """
+        sampler_and_coord, offsets = method_args[:2], method_args[2:]
+        texels = [
+            self.texture_gather_method_expression(
+                func_name, texture_name, [*sampler_and_coord, offset], component_arg
+            )
+            + ".w"
+            for offset in offsets
+        ]
+        texel_type = re.search(
+            r"<\s*([A-Za-z]\w*?)[1-4]?\s*>",
+            str(self.map_resource_type_with_format(texture_type)),
+        )
+        component_type = texel_type.group(1) if texel_type else "float"
+        return f"{component_type}4({', '.join(texels)})"
+
+    def texture_gather_method_expression(
+        self, func_name, texture_name, method_args, component_arg
+    ):
         method = self.texture_gather_method(component_arg)
         if method is not None:
             return f"{texture_name}.{method}({', '.join(method_args)})"

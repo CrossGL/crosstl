@@ -335,10 +335,12 @@ def test_hoisted_groupshared_extent_keeps_the_global_it_names(tmp_path):
 
 def test_hoisted_groupshared_extent_takes_a_local_constant_value(tmp_path):
     assert "groupshared float k_tile[4];" in _hoisted_tile(tmp_path, "const int N = 4;")
+    code = _hoisted_tile(tmp_path, "constexpr int N = int(4.0f);")
+    assert "groupshared float k_tile[4];" in code
 
 
 def test_hoisted_groupshared_extent_naming_an_unknown_local_is_refused(tmp_path):
     # Valid Metal the generator cannot fold. At global scope `N` names the global 2, not the local 4; the
     # extent used to be written unchanged, so threads 2 and 3 wrote past a two-element array.
     with pytest.raises(DirectXLoweringRefused, match="its extent names 'N'"):
-        _hoisted_tile(tmp_path, "constexpr int N = int(4.0f);")
+        _hoisted_tile(tmp_path, "constexpr int N = int(float2(4.0f, 1.0f).x);")

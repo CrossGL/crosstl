@@ -15,7 +15,6 @@ import subprocess
 import pytest
 
 import crosstl
-from crosstl.translator.codegen.slang_refusals import SlangLoweringRefused
 
 METAL_SOURCE = """
 #include <metal_stdlib>
@@ -43,17 +42,15 @@ def test_constant_references_become_constant_buffers(tmp_path):
     assert "&offset" not in slang and "&range" not in slang
 
 
-def test_device_references_are_refused(tmp_path):
+def test_device_references_become_structured_buffers(tmp_path):
     source = METAL_SOURCE.replace(
         "constant float& offset [[buffer(0)]]", "device float& offset [[buffer(0)]]"
     )
 
-    with pytest.raises(SlangLoweringRefused) as excinfo:
-        _translate(tmp_path, source)
+    slang = _translate(tmp_path, source)
 
-    assert "Slang entry parameter 'offset' has the reference type float&" in str(
-        excinfo.value
-    )
+    assert "RWStructuredBuffer<float> offset" in slang
+    assert "out_[index] = offset[0] + range.start + index * range.step;" in slang
 
 
 def _metal():
@@ -117,3 +114,25 @@ def test_constant_buffers_keep_the_metal_bindings_on_the_gpu(tmp_path):
     actual = _run(metal, device, metal_path.read_text(encoding="utf-8"))
 
     assert actual == expected
+
+
+@pytest.mark.parametrize("operator", ("+=", "-=", "*=", ">>="))
+def test_compound_assignments_read_a_constant_buffer(tmp_path, operator):
+    slang = _translate(
+        tmp_path,
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void arange(constant uint& step [[buffer(0)]], device uint* out [[buffer(1)]]) {\n"
+        f"  uint t = 9; t {operator} step; out[0] = t;\n}}\n",
+    )
+
+    assert f"t {operator} uint(step);" in slang
+    if shutil.which("slangc") is None:
+        pytest.skip("slangc is not available")
+    path = tmp_path / "arange.slang"
+    path.write_text(slang, encoding="utf-8")
+    result = subprocess.run(
+        ["slangc", str(path), "-target", "spirv", "-o", str(tmp_path / "out.spv")],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

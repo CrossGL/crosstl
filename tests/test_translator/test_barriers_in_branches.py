@@ -1,0 +1,158 @@
+"""A barrier in a branch that some invocations take is reached by all of them in targets that need it."""
+
+import re
+
+import pytest
+
+import crosstl
+from tests.test_translator.test_memory_views import _results
+from tools.coverage import validators
+
+KERNEL = """#include <metal_stdlib>
+using namespace metal;
+kernel void k(device float* o [[buffer(0)]], threadgroup float* m [[threadgroup(0)]],
+              constant int& n [[buffer(1)]], uint l [[thread_index_in_threadgroup]]) {
+  float s = l;
+  if (CONDITION) {
+    const int at = l / 2;
+    m[at] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    s += m[at ^ 1];
+  } ELSE
+  o[l] = s;
+}
+"""
+
+
+def _translate(tmp_path, target, condition, otherwise=""):
+    path = tmp_path / "k.metal"
+    path.write_text(KERNEL.replace("CONDITION", condition).replace("ELSE", otherwise))
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if target == "wgsl" and validators.command("naga"):
+        result = validators.validate("wgsl", code, "compute")
+        assert result.accepted, result.log
+    return re.sub(r"\s+", " ", code)
+
+
+def test_the_branch_closes_before_the_barrier(tmp_path):
+    code = _translate(tmp_path, "wgsl", "(l & 1) == 0", "else { s = 5; }")
+    assert re.search(
+        r"var taken: bool = \(\(l & 1\) == 0\); var at: i32 = 0; if \(taken\) \{ at = [^;]*; m\[at\] = s; \} "
+        r"else \{ s = [^;]*; \} workgroupBarrier\(\); if \(taken\) \{ s \+= m\[\(at \^ 1\)\]; \}",
+        code,
+    ), code
+
+
+def test_a_condition_the_workgroup_shares_keeps_the_branch(tmp_path):
+    code = _translate(tmp_path, "wgsl", "n > 2")
+    assert "taken" not in code
+
+
+@pytest.mark.parametrize(
+    "target", ["vulkan", "slang", "directx", "opengl", "cuda", "mojo"]
+)
+def test_the_other_targets_close_it_too(tmp_path, target):
+    code = _translate(tmp_path, target, "(l & 1) == 0")
+    assert "taken" in code
+
+
+@pytest.mark.parametrize(
+    "flags, taken", [("mem_none", False), ("mem_threadgroup", True)]
+)
+def test_a_subgroup_barrier_waits_for_the_workgroup_in_wgsl(
+    tmp_path, monkeypatch, flags, taken
+):
+    source = KERNEL.replace(
+        "threadgroup_barrier(mem_flags::mem_threadgroup)",
+        f"simdgroup_barrier(mem_flags::{flags})",
+    )
+    monkeypatch.setitem(globals(), "KERNEL", source)
+    code = _translate(tmp_path, "wgsl", "(l & 1) == 0")
+    # One that orders no memory has no effect to keep.
+    assert ("taken" in code, "workgroupBarrier" in code) == (taken, taken)
+
+
+def test_metal_keeps_the_branch(tmp_path):
+    assert "taken" not in _translate(tmp_path, "metal", "(l & 1) == 0")
+
+
+def test_an_early_return_in_a_kernel_with_subgroup_operations_reaches_the_barrier(
+    tmp_path,
+):
+    path = tmp_path / "k.metal"
+    path.write_text("""#include <metal_stdlib>
+using namespace metal;
+static void run(device float* o, threadgroup float* m, int n, uint l, uint lane) {
+  float s = l;
+  if (int(l) >= n) return;
+  s += simd_shuffle_down(s, 1);
+  if (lane == 0) { m[l] = s; threadgroup_barrier(mem_flags::mem_threadgroup); s = m[l]; }
+  o[l] = s;
+}
+kernel void k(device float* o [[buffer(0)]], threadgroup float* m [[threadgroup(0)]],
+              constant int& n [[buffer(1)]], uint l [[thread_index_in_threadgroup]],
+              uint lane [[thread_index_in_simdgroup]]) { run(o, m, n, l, lane); }
+""")
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    flat = re.sub(r"\s+", " ", code)
+    assert "} } workgroupBarrier(); if (still_running) { if (taken) {" in flat, code
+    if validators.command("naga"):
+        result = validators.validate("wgsl", code, "compute")
+        assert result.accepted, result.log
+
+
+LOOPS = """RWStructuredBuffer<uint> o : register(u0);
+RWStructuredBuffer<uint> v : register(u1);
+cbuffer C : register(b2) { uint limit; uint size; };
+groupshared uint m[8];
+void run(uint l, uint n, uint total) {
+  uint blocks = total / 4, sum = 0;
+  m[l] = 0;
+  if (v[l] == 9) return;
+  if (l < n) {
+    uint left = total - blocks * 4;
+    for (uint i = 0; i < blocks; ++i) {
+      uint t = v[i * 4 + l % 4];
+      m[l] = t + sum;
+      GroupMemoryBarrierWithGroupSync();
+      sum += m[(l + 1) % 8];
+      GroupMemoryBarrierWithGroupSync();
+    }
+    if (left > 0) sum += 100;
+  } else {
+    sum = 7;
+  }
+  o[l] = sum + 1;
+}
+[numthreads(8, 1, 1)]
+void main(uint l : SV_GroupIndex) { run(l, limit, size); }
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "opengl", "directx", "wgsl", "slang"])
+def test_a_loop_in_a_branch_keeps_the_workgroup_together(tmp_path, target):
+    values = [1, 2, 3, 4, 5, 9, 6, 7, 8, 10, 11, 12]
+    out, *_ = _results(
+        tmp_path, target, LOOPS, ".hlsl", [[0] * 8, values, [7, 9, 0, 0]]
+    )
+    taking = [lane < 7 and values[lane] != 9 for lane in range(8)]
+    sums, shared = [0] * 8, [0] * 8
+    for block in range(2):
+        for lane in range(8):
+            if taking[lane]:
+                shared[lane] = values[block * 4 + lane % 4] + sums[lane]
+        sums = [
+            x + (shared[(lane + 1) % 8] if taking[lane] else 0)
+            for lane, x in enumerate(sums)
+        ]
+    expected = [x + 101 for x in sums]
+    expected[5], expected[7] = 0, 8
+    assert out == expected
+
+
+def test_a_loop_whose_length_the_branch_computes_stays(tmp_path):
+    source = LOOPS.replace("uint left =", "blocks += v[l]; uint left =")
+    path = tmp_path / "k.hlsl"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend="wgsl", format_output=False)
+    assert "taken" not in code

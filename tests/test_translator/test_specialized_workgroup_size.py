@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 import crosstl
+from crosstl.project.host_reflection import reflect_target_host_interface
 from crosstl.translator.codegen.specialized_workgroup_size import (
     SpecializedWorkgroupSizeError,
     workgroup_size_specialization_ids,
@@ -44,6 +45,19 @@ HELPER_READ = """shader Probe {
 
 X_AND_Z = "local_size_x = 64, local_size_x_id = 4, local_size_z_id = 7"
 READ_SIZE = "float(gl_WorkGroupSize.x + gl_WorkGroupSize.z)"
+
+
+def _hlsl_group_size(tmp_path, code, *options):
+    """The group size of the compiled entry, or ``None`` without DXC."""
+    if shutil.which("dxc") is None:
+        return None
+    path = tmp_path / "shader.hlsl"
+    path.write_text(code)
+    command = ["dxc", "-T", "cs_6_0", "-E", "CSMain", *options, str(path)]
+    listing = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    return tuple(
+        map(int, re.search(r"NumThreads=\((\d+),(\d+),(\d+)\)", listing).groups())
+    )
 
 
 def _source(layout, body=READ_SIZE, template=SPECIALIZED):
@@ -257,18 +271,77 @@ def test_slang_reads_the_workgroup_size_in_a_helper(tmp_path):
         _run([slangc, str(shader), "-target", "spirv", "-entry", "main", "-o", output])
 
 
-def test_hlsl_refuses_a_specialized_size(tmp_path):
+def test_hlsl_names_a_constant_for_each_specialized_dimension(tmp_path):
+    code = _translate(tmp_path, _source(X_AND_Z), "directx")
+    for spec_id, default in ((4, 64), (7, 1)):
+        assert (
+            f"/* CrossGL DirectX specialization constant id {spec_id} fixed to its default. */\n"
+            f"static const uint crossgl_workgroup_size_{spec_id} = {default}u;" in code
+        )
+    size = "crossgl_workgroup_size_4, 1, crossgl_workgroup_size_7"
+    assert f"[numthreads({size})]" in code
+    assert f"uint3({size}).x + uint3({size}).z" in code
+    assert _hlsl_group_size(tmp_path, code) in (None, (64, 1, 1))
+    # A host that compiles a variant changes the constant, and the group size follows.
+    variant = code.replace("workgroup_size_4 = 64u", "workgroup_size_4 = 16u")
+    assert _hlsl_group_size(tmp_path, variant) in (None, (16, 1, 1))
+
+
+@pytest.mark.parametrize(
+    "default, declaration",
+    [
+        (" = 8u", "static const uint width = 8u;"),
+        ("", "static const uint width = (uint)(CROSSGL_SPECIALIZE_width);"),
+    ],
+    ids=["default", "macro"],
+)
+def test_hlsl_dimension_names_the_constant_that_the_program_declares(
+    tmp_path, default, declaration
+):
+    source = _source("local_size_x_id = 0, local_size_y = 2", "float(width)")
+    source = source.replace(
+        "{", f"{{\n    constant uint width @constant_id(0){default};", 1
+    )
+    code = _translate(tmp_path, source, "directx")
+    assert declaration in code
+    assert "[numthreads(width, 2, 1)]" in code
+    assert "crossgl_workgroup_size" not in code
+    size = _hlsl_group_size(tmp_path, code, "-D", "CROSSGL_SPECIALIZE_width=8")
+    assert size in (None, (8, 2, 1))
+
+
+def test_hlsl_refuses_a_dimension_of_a_constant_that_is_no_integer(tmp_path):
+    source = _source("local_size_x_id = 0", "width")
+    source = source.replace("{", "{\n    const float width @constant_id(0) = 8.0;", 1)
     with pytest.raises(SpecializedWorkgroupSizeError) as error:
-        _translate(tmp_path, _source(X_AND_Z), "directx")
-    assert error.value.target == "HLSL"
-    assert error.value.specialization_ids == (4, 7)
-    assert error.value.reason == "target-has-no-specialized-workgroup-size"
+        _translate(tmp_path, source, "directx")
+    assert error.value.specialization_ids == (0,)
+    assert error.value.reason == "non-integer-specialization-constant"
+
+
+def test_hlsl_refuses_two_defaults_of_one_dimension_constant(tmp_path):
+    entry = (
+        "    compute %s { layout(local_size_x = %d, local_size_x_id = 1) in;"
+        " void %s() { o[0] = gl_WorkGroupSize.x; } }\n"
+    )
+    source = "shader Probe {\n    RWStructuredBuffer<uint> o @binding(0);\n"
+    source += entry % ("a", 4, "a") + entry % ("b", 8, "b") + "}\n"
+    with pytest.raises(SpecializedWorkgroupSizeError) as error:
+        _translate(tmp_path, source, "directx")
+    assert error.value.reason == "conflicting-defaults"
+
+
+def test_hlsl_reflection_gives_the_default_size(tmp_path):
+    path = tmp_path / "shader.hlsl"
+    path.write_text(_translate(tmp_path, _source(X_AND_Z), "directx"))
+    record = reflect_target_host_interface(path, target="directx")
+    entry = record["entryPoints"][0]
+    assert entry["executionConfig"]["numthreads"] == [64, 1, 1]
 
 
 @pytest.mark.parametrize(
     "layout, reason",
     [
-        ("local_size_x_id = 1, local_size_y_id = 1", "duplicate-specialization-id"),
         ("local_size_x_id = -1", "non-literal-specialization-id"),
         ("local_size_x_id = 2147483648", "specialization-id-out-of-range"),
     ],

@@ -10,7 +10,7 @@ lowest version of its profile (:mod:`.glsl_version_floor`):
 - the ``precise`` and ``sample`` qualifiers (GLSL 4.00, section 4.7 and 4.5), the fragment-depth redeclaration
   (GLSL 4.20, section 4.4.2.3), ``early_fragment_tests`` (GLSL 4.20), geometry ``invocations`` and ``stream``
   (GLSL 4.00), the transform-feedback, ``offset`` and ``align`` layouts (GLSL 4.40, section 4.4.2.1 and 4.4.5);
-- initializer lists (GLSL 4.20, section 4.1.11) and a sampler array indexed by a non-constant expression (GLSL
+- initializer lists (GLSL 4.20, section 4.1.11) and a sampler or image array indexed by a non-constant expression (GLSL
   4.00 made it dynamically uniform, section 4.1.7.1);
 - a redeclared ``gl_PerVertex`` block (GLSL 4.10 section 7.1, with separate shader objects; GLSL ES 3.20 or
   GL_EXT_shader_io_blocks).
@@ -23,15 +23,22 @@ and GL_EXT_fragment_shading_rate variables from GLSL 4.50.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
-from .glsl_es_extensions import NOPERSPECTIVE_EXTENSION
+from .glsl_es_extensions import (
+    CLIP_CULL_EXTENSION,
+    NOPERSPECTIVE_EXTENSION,
+    WEBGL_CLIP_CULL_EXTENSION,
+)
 from .glsl_version_requirements import GLSLRequirement
 
 __all__ = [
     "INITIALIZER_LIST",
     "PER_VERTEX_REDECLARATION",
+    "block_array_names",
     "interface_line_requirements",
+    "integer_constant_names",
     "sampler_array_names",
 ]
 
@@ -40,6 +47,7 @@ _ES_GPU_SHADER5 = ("GL_EXT_gpu_shader5", "GL_OES_gpu_shader5")
 _SAMPLE_SHADING = ("GL_ARB_sample_shading",)
 _ES_SAMPLE_VARIABLES = ("GL_OES_sample_variables",)
 _ES_GEOMETRY = ("GL_EXT_geometry_shader", "GL_OES_geometry_shader")
+_ES_DISTANCES = (CLIP_CULL_EXTENSION, WEBGL_CLIP_CULL_EXTENSION)
 _ANY_STAGE = "*"
 
 
@@ -72,18 +80,20 @@ _BUILTIN_VARIABLES = {
         "vertex": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
+    # GLSL ES has the variable through GL_OES_viewport_array, which needs GLSL ES 3.20 and which the output enables
+    # where it uses the variable (:mod:`.glsl_es_extensions`).
     "gl_ViewportIndex": {
-        "fragment": (430, None, (), ("GL_OES_viewport_array",)),
-        "geometry": (410, None, ("GL_ARB_viewport_array",), ("GL_OES_viewport_array",)),
+        "fragment": (430, 320),
+        "geometry": (410, 320, ("GL_ARB_viewport_array",)),
         "vertex": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
         "tessellation_evaluation": (410, None, ("GL_ARB_shader_viewport_layer_array",)),
     },
     "gl_HelperInvocation": {"fragment": (450, 310)},
     # GL_NV_conservative_raster_underestimation is a desktop extension; glslang declares its variable from 4.30.
     "gl_FragFullyCoveredNV": {"fragment": (430, None)},
-    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance.
-    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), ("GL_EXT_clip_cull_distance",))},
-    "gl_CullDistance": {_ANY_STAGE: (450, None, (), ("GL_EXT_clip_cull_distance",))},
+    # GLSL ES declares the distances only through GL_EXT_clip_cull_distance, and WebGL through its own extension.
+    "gl_ClipDistance": {_ANY_STAGE: (130, None, (), _ES_DISTANCES)},
+    "gl_CullDistance": {_ANY_STAGE: (450, None, (), _ES_DISTANCES)},
     "gl_InvocationID": {"geometry": (400, 320, _GPU_SHADER5, _ES_GEOMETRY)},
     "gl_BaseVertexARB": {_ANY_STAGE: (440, None)},
     "gl_BaseInstanceARB": {_ANY_STAGE: (440, None)},
@@ -101,6 +111,15 @@ _VARIABLE_USE = re.compile(
 )
 
 
+# What a program can do about a variable its profile lacks.
+_NOTES = {
+    "gl_BaseVertex": (
+        " (HLSL's SV_VertexID reads it, unless the source option zero_base_vertex declares that every draw has a "
+        "base vertex of zero)"
+    ),
+}
+
+
 def _variable_requirement(name, stage):
     """The requirement of built-in variable ``name`` in ``stage`` (the highest of its stages when unknown)."""
     stages = _BUILTIN_VARIABLES[name]
@@ -111,7 +130,12 @@ def _variable_requirement(name, stage):
         entry = max(stages.values(), key=lambda item: item[0] or 0)
     if entry is None:
         return None
-    return _variable(name, *entry)
+    requirement = _variable(name, *entry)
+    if name in _NOTES and requirement.es is None:
+        return dataclasses.replace(
+            requirement, feature=requirement.feature + _NOTES[name]
+        )
+    return requirement
 
 
 _QUALIFIER_REQUIREMENTS = {
@@ -178,16 +202,28 @@ INITIALIZER_LIST = GLSLRequirement(
 # an ``=``).
 _INITIALIZER_LIST = re.compile(r"=\s*\{")
 DYNAMIC_SAMPLER_INDEX = GLSLRequirement(
-    "a sampler array indexed by a non-constant expression",
+    "a sampler or image array indexed by a non-constant expression",
     400,
     320,
     _GPU_SHADER5,
     _ES_GPU_SHADER5,
 )
 _SAMPLER_ARRAY_DECLARATION = re.compile(
-    r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?[iu]?sampler\w*\s+([A-Za-z_]\w*)\s*\["
+    r"\buniform\s+(?:(?:highp|mediump|lowp)\s+)?[iu]?(?:sampler|image)\w*\s+([A-Za-z_]\w*)\s*\["
 )
-_LITERAL_INDEX = re.compile(r"\s*\d+[uU]?\s*")
+# GLSL 3.30 and GLSL ES 3.10 index an array of blocks with constants alone (section 4.3.9).
+DYNAMIC_BLOCK_INDEX = GLSLRequirement(
+    "a block array indexed by a non-constant expression",
+    400,
+    320,
+    _GPU_SHADER5,
+    _ES_GPU_SHADER5,
+)
+_BLOCK_ARRAY_DECLARATION = re.compile(
+    r"\b(?:uniform|buffer)\s+[A-Za-z_]\w*\s*\{[^{}]*\}\s*([A-Za-z_]\w*)\s*\["
+)
+_INTEGER_LITERAL = re.compile(r"\b(?:0[xX][0-9a-fA-F]+|[0-9]+)[uU]?\b")
+_INTEGER_CONSTANT = re.compile(r"^const\s+u?int\s+([A-Za-z_]\w*)\s*=", re.MULTILINE)
 # Redeclaring the built-in ``gl_PerVertex`` input or output block came with separate shader objects (GLSL 4.10
 # section 7.1); glslang refuses it below GLSL 4.10 without GL_ARB_separate_shader_objects. GLSL ES has stage
 # interface blocks, and so the redeclaration, from GLSL ES 3.20 or GL_EXT_shader_io_blocks (on GLSL ES 3.10).
@@ -202,16 +238,45 @@ _PER_VERTEX_REDECLARATION = re.compile(
     r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:[a-z]+\s+)*(?:in|out)\s+gl_PerVertex\b"
 )
 
+# A block of stage inputs or outputs: a baseline construct on desktop.
+STAGE_BLOCK = GLSLRequirement(
+    "a stage interface block",
+    150,
+    320,
+    (),
+    ("GL_EXT_shader_io_blocks", "GL_OES_shader_io_blocks"),
+)
+_STAGE_BLOCK = re.compile(
+    r"^(?:layout\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*)?(?:[a-z]+\s+)*(?:in|out)\s+[A-Za-z_]\w*\s*(?:\{|$)"
+)
+
 
 def sampler_array_names(body):
     """The names of the sampler arrays a rendered program declares."""
     return frozenset(_SAMPLER_ARRAY_DECLARATION.findall(body))
 
 
-def _indexes_sampler_array_dynamically(stripped, sampler_arrays):
-    if not sampler_arrays or _SAMPLER_ARRAY_DECLARATION.search(stripped):
+def block_array_names(body):
+    """The names of the uniform and storage block arrays a rendered program declares."""
+    return frozenset(_BLOCK_ARRAY_DECLARATION.findall(body))
+
+
+def integer_constant_names(body):
+    """The names of the integer constants a rendered program declares at module scope."""
+    return frozenset(_INTEGER_CONSTANT.findall(body))
+
+
+def _is_constant_index(index, constants):
+    """Whether ``index`` is written with integer literals, ``constants`` and arithmetic alone."""
+    rest = _INTEGER_LITERAL.sub(" ", index)
+    names = set(re.findall(r"[A-Za-z_]\w*", rest))
+    return names <= constants and not re.search(r"[^\w\s()+*/%-]", rest)
+
+
+def _indexes_dynamically(stripped, arrays, constants=frozenset()):
+    if not arrays or _SAMPLER_ARRAY_DECLARATION.search(stripped):
         return False
-    for name in sampler_arrays:
+    for name in arrays:
         for match in re.finditer(rf"\b{re.escape(name)}\s*\[", stripped):
             start = match.end()
             depth = 1
@@ -222,17 +287,26 @@ def _indexes_sampler_array_dynamically(stripped, sampler_arrays):
                 elif char == "]":
                     depth -= 1
                     if depth == 0:
-                        if not _LITERAL_INDEX.fullmatch(stripped[start:index]):
+                        if not _is_constant_index(stripped[start:index], constants):
                             return True
                         break
     return False
 
 
-def interface_line_requirements(stripped, stage, layout_ids=None, sampler_arrays=()):
+def interface_line_requirements(
+    stripped,
+    stage,
+    layout_ids=None,
+    sampler_arrays=(),
+    constants=frozenset(),
+    block_arrays=(),
+):
     """The requirements of one rendered, comment-free line of ``stage`` that the resource tables do not cover.
 
     ``layout_ids`` are the line's layout qualifier ids when it starts with ``layout(...)``, and
-    ``sampler_arrays`` the program's sampler array names (:func:`sampler_array_names`).
+    ``sampler_arrays`` the program's sampler array names (:func:`sampler_array_names`); ``constants`` are its
+    integer constants (:func:`integer_constant_names`), and ``block_arrays`` its block arrays
+    (:func:`block_array_names`).
     """
     requirements = []
     for match in _VARIABLE_USE.finditer(stripped):
@@ -247,8 +321,12 @@ def interface_line_requirements(stripped, stage, layout_ids=None, sampler_arrays
                 requirements.append(requirement)
     if _INITIALIZER_LIST.search(stripped):
         requirements.append(INITIALIZER_LIST)
-    if _indexes_sampler_array_dynamically(stripped, sampler_arrays):
+    if _indexes_dynamically(stripped, sampler_arrays, constants):
         requirements.append(DYNAMIC_SAMPLER_INDEX)
+    if _indexes_dynamically(stripped, block_arrays, constants):
+        requirements.append(DYNAMIC_BLOCK_INDEX)
     if _PER_VERTEX_REDECLARATION.match(stripped):
         requirements.append(PER_VERTEX_REDECLARATION)
+    elif _STAGE_BLOCK.match(stripped):
+        requirements.append(STAGE_BLOCK)
     return requirements

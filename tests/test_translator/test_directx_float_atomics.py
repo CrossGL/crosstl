@@ -233,7 +233,7 @@ def test_float_atomic_helper_avoids_identifiers_in_later_functions(tmp_path):
         ),
         (
             "RWStructuredBuffer<float> counters @register(u0);",
-            "float old = atomicMin(counters[0], 1.5);",
+            "float old = atomicXor(counters[0], 1.5);",
             "int or uint target",
         ),
         (

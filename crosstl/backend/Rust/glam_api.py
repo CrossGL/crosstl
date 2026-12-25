@@ -84,8 +84,8 @@ _FLOAT_CONSTANTS = {
     "neg_infinity": "uintBitsToFloat(0xff800000u)",
     "neg_zero": "uintBitsToFloat(0x80000000u)",
     "epsilon": "1.1920929e-7",
-    "max_value": "3.40282347e+38",
-    "min_value": "-3.40282347e+38",
+    "max_value": "3.4028234663852886e+38",
+    "min_value": "-3.4028234663852886e+38",
     "min_positive_value": "1.17549435e-38",
 }
 _FLOAT_TYPE_PATHS = frozenset({"f32", "spirv_std::num_traits::Float", "Float"})
@@ -98,6 +98,7 @@ GLAM_METHOD_NAMES = frozenset(
     | set(_MATRIX_SCALAR_OPERATORS)
     | _MATRIX_FUNCTIONS
     | {
+        "wrapping_neg",
         "col",
         "row",
         "test",
@@ -201,6 +202,14 @@ class RustGlamApiMixin:
         )
         return None if vector is None else _SCALARS[vector[0]]
 
+    def swizzled_type(self, receiver_type, method_name):
+        """The CrossGL type of the components ``v.zyx()`` of a vector, or ``None``."""
+        vector = _vector_shape(self.glam_mapped_type(receiver_type))
+        if vector is None:
+            return None
+        width = len(method_name)
+        return _SCALARS[vector[0]] if width == 1 else f"{vector[0]}vec{width}"
+
     def infer_glam_method_return_type(self, method_name, receiver_type, args):
         """The CrossGL result type of glam method ``method_name`` on ``receiver_type``, else ``None``."""
         if not isinstance(method_name, str):
@@ -252,11 +261,21 @@ class RustGlamApiMixin:
                 return _SCALARS[prefix]
             if method_name in _ELEMENTWISE and prefix != "b":
                 return mapped
-            if method_name in _WRAPPING or _WRAPPING_MIXED.match(method_name):
+            if self._is_wrapping_method(method_name):
                 return mapped
             if method_name in {"saturate", "midpoint", "copysign"}:
                 return mapped
+        if mapped in _INTEGER_SCALARS and self._is_wrapping_method(method_name):
+            return mapped
         return None
+
+    @staticmethod
+    def _is_wrapping_method(method_name):
+        return (
+            method_name == "wrapping_neg"
+            or method_name in _WRAPPING
+            or _WRAPPING_MIXED.match(method_name) is not None
+        )
 
     # Methods ----------------------------------------------------------------------------------------------------
 
@@ -368,7 +387,10 @@ class RustGlamApiMixin:
         return self._format_wrapping(method_name, obj, args, arg_nodes, mapped)
 
     def _format_wrapping(self, method_name, obj, args, arg_nodes, mapped):
-        """``wrapping_add/sub/mul`` of an integer scalar or vector as CrossGL's wrapping integer operators."""
+        """``wrapping_add/sub/mul/neg`` of an integer scalar or vector as CrossGL's wrapping integer operators."""
+        if method_name == "wrapping_neg" and not args:
+            zero = "0u" if mapped.startswith("u") else "0"
+            return f"({zero if mapped in ('int', 'uint') else f'{mapped}({zero})'} - {obj})"
         if len(args) != 1:
             return None
         if method_name in _WRAPPING:

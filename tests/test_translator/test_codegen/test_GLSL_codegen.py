@@ -89,6 +89,7 @@ from tests.lowering_refusal_helpers import (
     refused_glsl,
     shared_refusal,
 )
+from tests.test_translator.test_memory_views import _results
 
 
 def glsl_body_identifiers(code):
@@ -891,14 +892,19 @@ def test_glsl_floating_remainder_rejects_unrepresentable_operands(left, right, r
 
 
 @pytest.mark.parametrize(
-    "value_type", ["half", "float16_t", "half2", "bfloat", "bfloat3"]
+    "value_type,helper",
+    [
+        ("half", "float"),
+        ("float16_t", "float"),
+        ("half2", "vec2"),
+        ("bfloat", "float"),
+        ("bfloat3", "vec3"),
+    ],
 )
-def test_glsl_floating_remainder_rejects_unproven_narrow_profiles(value_type):
+def test_glsl_floating_remainder_widens_narrow_operands(value_type, helper):
     source = f"shader NarrowRemainder {{ {value_type} apply({value_type} a, {value_type} b) {{ return fmod(a, b); }} }}"
-    with pytest.raises(OpenGLFloatingRemainderError) as caught:
-        GLSLCodeGen().generate(crosstl.translator.parse(source))
-    assert caught.value.reason == "unsupported-narrow-remainder-profile"
-    assert caught.value.operand_types == (value_type, value_type)
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(source))
+    assert f"crossgl_fmod_{helper}(a, b)" in generated
 
 
 def test_glsl_floating_remainder_nested_calls_evaluate_operands_once(tmp_path):
@@ -3983,10 +3989,99 @@ def test_opengl_workgroup_pointer_synthetic_offset_name_is_hygienic(tmp_path):
     )
 
 
-def test_opengl_unsized_stage_threadgroup_pointer_reports_structured_error():
+def test_opengl_host_sized_stage_threadgroup_pointer_uses_shared_array(tmp_path):
+    shader = """
+    shader HostSizedWorkgroupPointer {
+        void fill(threadgroup float* values, uint index) {
+            values[index] = 2.0;
+        }
+
+        compute {
+            layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+            void main(threadgroup float* scratch) {
+                uint index = gl_LocalInvocationID.x;
+                scratch[index] = 1.0;
+                threadgroup float* view = scratch;
+                fill(view, index);
+                scratch[0] = view[index];
+            }
+        }
+    }
+    """
+
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+
+    macro = "CROSSGL_THREADGROUP_MAIN_SCRATCH_EXTENT"
+    assert f"shared float main_scratch[{macro}];" in generated
+    assert f"source_macro={macro}" in generated
+    assert f"#ifndef {macro}" in generated
+    assert "main_scratch[index] = 1.0;" in generated
+    assert "_None" not in generated
+    assert re.search(r"\bscratch\[", generated) is None
+    assert "threadgroup float" not in generated
+    defined = re.sub(
+        r"(#version[^\n]*\n)",
+        rf"\1#define {macro} 64\n",
+        generated,
+        count=1,
+    )
+    assert_glsl_compute_validates_if_available(
+        defined, tmp_path, "host_sized_stage_threadgroup_pointer"
+    )
+
+
+@pytest.mark.parametrize(
+    "stage,stage_layout",
+    [
+        (
+            "mesh",
+            "layout(triangles, max_vertices = 64, max_primitives = 126) out;",
+        ),
+        ("task", ""),
+    ],
+)
+def test_opengl_host_sized_mesh_task_threadgroup_pointer_uses_shared_array(
+    stage, stage_layout
+):
+    shader = f"""
+    shader HostSizedWorkgroupPointer {{
+        void fill(threadgroup float* values, uint index) {{
+            values[index] = 2.0;
+        }}
+
+        {stage} {{
+            layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+            {stage_layout}
+
+            void main(threadgroup float* scratch) {{
+                uint index = gl_LocalInvocationID.x;
+                scratch[index] = 1.0;
+                threadgroup float* view = scratch;
+                fill(view, index);
+                scratch[0] = view[index];
+            }}
+        }}
+    }}
+    """
+
+    generated = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+
+    macro = "CROSSGL_THREADGROUP_MAIN_SCRATCH_EXTENT"
+    assert "#extension GL_EXT_mesh_shader : require" in generated
+    assert f"shared float main_scratch[{macro}];" in generated
+    assert f"#ifndef {macro}" in generated
+    assert "main_scratch[index] = 1.0;" in generated
+    assert "shared in" not in generated
+    assert "float* scratch" not in generated
+    assert re.search(r"\bscratch\[", generated) is None
+    assert "threadgroup float" not in generated
+
+
+def test_opengl_unsized_stage_threadgroup_pointer_outside_compute_refuses():
     shader = """
     shader UnsizedWorkgroupPointer {
-        compute {
+        fragment {
             void main(threadgroup float* scratch) {
                 scratch[0] = 1.0;
             }
@@ -6551,10 +6646,7 @@ def _assert_glsl_mixed_compound_assignments_before_writeback(tmp_path):
     assert "signedValue = int((uint(signedValue) - (lane * 2u)));" in generated
     assert "signedValue = int((uint(signedValue) * lane));" in generated
     assert "wideSigned = (wideSigned * int64_t(lane));" in generated
-    assert (
-        "narrow = bitfieldExtract(uint((int(narrow) + "
-        "bitfieldExtract(int(2), 0, 16))), 0, 16);" in generated
-    )
+    assert "narrow = bitfieldExtract(uint((int(narrow) + 2)), 0, 16);" in generated
     assert "+=" not in generated
     assert "-=" not in generated
     assert "*=" not in generated
@@ -10530,7 +10622,7 @@ def test_glsl_private_pointer_view_rejects_unresolved_address_base():
     generated = GLSLCodeGen().generate(
         crosstl.translator.parse(code.replace("ROW", "1"))
     )
-    assert "fill(backing[1], int(0));" in generated
+    assert "fill(backing[1], 0);" in generated
     # A row outside the array has no fixed backing array to pass.
     code = code.replace("ROW", "2")
     with pytest.raises(
@@ -11241,27 +11333,6 @@ def test_glsl_metal_private_scalar_struct_view_materializes_exact_value(tmp_path
             "unsupported-private-scalar-struct-layout",
             id="multiple-members",
         ),
-        pytest.param(
-            "uint8_t",
-            "uint8_t bits[1];",
-            "View value = *(thread View*)(&source);",
-            "unsupported-private-scalar-struct-layout",
-            id="array-member",
-        ),
-        pytest.param(
-            "uint16_t",
-            "uint8_t bits;",
-            "View value = *(thread View*)(&source);",
-            "private-scalar-struct-layout-mismatch",
-            id="layout-mismatch",
-        ),
-        pytest.param(
-            "uint8_t",
-            "uint8_t bits;",
-            "View value; *(thread View*)(&source) = value;",
-            "private-scalar-struct-view-write-unsupported",
-            id="write",
-        ),
     ],
 )
 def test_glsl_metal_private_scalar_struct_view_fails_closed(
@@ -11798,44 +11869,31 @@ def test_glsl_storage_to_workgroup_byte_array_copy_checks_expanded_bounds(tmp_pa
     assert diagnostic.backing_name == "copy_values_shared"
 
 
-def test_glsl_storage_to_workgroup_byte_array_copy_rejects_mismatched_backings(
+def test_glsl_storage_to_workgroup_byte_array_copy_keeps_the_bits_of_other_backings(
     tmp_path,
 ):
-    metal_source = tmp_path / "storage_to_workgroup_byte_copy_mismatch.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct alignas(sizeof(float)) ByteBlock {
-            uchar bytes[sizeof(float) * 2];
-        };
+    struct alignas(sizeof(float)) ByteBlock {
+        uchar bytes[sizeof(float) * 2];
+    };
 
-        kernel void copy_values(
-            const device uint* input [[buffer(0)]],
-            device float* output [[buffer(1)]]) {
-            threadgroup float shared[2];
-            *((threadgroup ByteBlock*)(&shared[0])) =
-                *((const device ByteBlock*)(&input[0]));
-            output[0] = shared[0];
-        }
-        """,
-        encoding="utf-8",
+    kernel void copy_values(
+        const device uint* input [[buffer(0)]],
+        device float* output [[buffer(1)]]) {
+        threadgroup float shared[2];
+        *((threadgroup ByteBlock*)(&shared[0])) =
+            *((const device ByteBlock*)(&input[0]));
+        output[0] = shared[0];
+    }
+    """
+
+    _input, output = _results(
+        tmp_path, "opengl", source, ".metal", [[0x3F800000, 5], [0]]
     )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-            source_options={"threadgroup_size": 32},
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.reason == "storage-workgroup-aggregate-backing-mismatch"
-    assert diagnostic.source_type == "uint"
-    assert diagnostic.target_type == "ByteBlock"
+    assert output == [0x3F800000]
 
 
 def test_glsl_metal_storage_struct_reinterpret_materializes_word_arrays(tmp_path):
@@ -11913,188 +11971,126 @@ def test_glsl_metal_storage_struct_reinterpret_materializes_word_arrays(tmp_path
     )
 
 
-def test_glsl_storage_struct_reinterpret_rejects_writes(tmp_path):
-    metal_source = tmp_path / "storage_struct_word_write.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_storage_struct_reinterpret_writes_words(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        kernel void storage_struct_word_write(
-            device uint* input [[buffer(0)]]) {
-            thread WordBlock local;
-            *((device WordBlock*)input) = local;
-        }
-        """,
-        encoding="utf-8",
-    )
+    kernel void storage_struct_word_write(
+        device uint* input [[buffer(0)]]) {
+        thread WordBlock local;
+        local.words[0] = 7;
+        local.words[1] = 8;
+        *((device WordBlock*)input) = local;
+    }
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint"
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.alignment == 4
-    assert diagnostic.access == "write"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == "storage-aggregate-write-unsupported"
+    (words,) = _results(tmp_path, "opengl", source, ".metal", [[0, 0, 9]])
+    assert words == [7, 8, 9]
 
 
 @pytest.mark.parametrize(
-    ("source_type", "member_declarations", "reason"),
+    ("source_type", "member_declarations", "words", "second"),
     [
         (
             "uint",
             "ushort words[2];",
-            "unsupported-storage-aggregate-layout",
+            [0x00020001, 9],
+            2,
         ),
         (
             "ushort",
             "uint words[2];",
-            "unsupported-storage-aggregate-source-layout",
+            [5, 6],
+            6,
         ),
     ],
 )
-def test_glsl_storage_struct_reinterpret_rejects_unsupported_word_layouts(
+def test_glsl_storage_struct_reinterpret_reads_other_word_layouts(
     tmp_path,
     source_type,
     member_declarations,
-    reason,
+    words,
+    second,
 ):
-    metal_source = tmp_path / f"invalid_storage_struct_{reason}.metal"
-    metal_source.write_text(
-        f"""
-        #include <metal_stdlib>
-        using namespace metal;
+    source = f"""
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {{
-            {member_declarations}
-        }};
+    struct WordBlock {{
+        {member_declarations}
+    }};
 
-        kernel void invalid_storage_struct(
-            const device {source_type}* input [[buffer(0)]],
-            device uint* output [[buffer(1)]]) {{
-            thread WordBlock local;
-            local = *((const device WordBlock*)input);
-            output[0] = uint(local.words[0]);
-        }}
-        """,
-        encoding="utf-8",
-    )
+    kernel void invalid_storage_struct(
+        const device {source_type}* input [[buffer(0)]],
+        device uint* output [[buffer(1)]]) {{
+        thread WordBlock local;
+        local = *((const device WordBlock*)input);
+        output[0] = uint(local.words[1]);
+    }}
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "read"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == reason
+    _input, output = _results(tmp_path, "opengl", source, ".metal", [words, [0]])
+    assert output == [second]
 
 
-def test_glsl_storage_struct_reinterpret_rejects_side_effecting_offset(tmp_path):
-    metal_source = tmp_path / "storage_struct_side_effecting_offset.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_storage_struct_reinterpret_evaluates_its_offset_once(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        inline uint take_offset(thread uint& evaluations) {
-            evaluations += 1;
-            return 1;
-        }
+    inline uint take_offset(thread uint& evaluations) {
+        evaluations += 1;
+        return 1;
+    }
 
-        kernel void storage_struct_side_effecting_offset(
-            const device uint* input [[buffer(0)]],
-            device uint* output [[buffer(1)]]) {
-            thread uint evaluations = 0;
-            thread WordBlock local;
-            local = *((const device WordBlock*)(
-                input + take_offset(evaluations)));
-            output[0] = local.words[0] + evaluations;
-        }
-        """,
-        encoding="utf-8",
-    )
+    kernel void storage_struct_side_effecting_offset(
+        const device uint* input [[buffer(0)]],
+        device uint* output [[buffer(1)]]) {
+        thread uint evaluations = 0;
+        thread WordBlock local;
+        local = *((const device WordBlock*)(
+            input + take_offset(evaluations)));
+        output[0] = local.words[0] + evaluations;
+    }
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint"
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.alignment == 4
-    assert diagnostic.access == "read"
-    assert diagnostic.reason == "storage-aggregate-offset-side-effecting"
+    _input, output = _results(tmp_path, "opengl", source, ".metal", [[1, 2, 3], [0]])
+    assert output == [2 + 1]
 
 
-def test_glsl_storage_struct_reinterpret_rejects_unproven_resource_selection(
-    tmp_path,
-):
-    metal_source = tmp_path / "storage_struct_unproven_selection.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+@pytest.mark.parametrize("choose_left", [0, 1])
+def test_glsl_storage_struct_reinterpret_of_either_buffer(tmp_path, choose_left):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        struct WordBlock {
-            uint words[2];
-        };
+    struct WordBlock {
+        uint words[2];
+    };
 
-        kernel void storage_struct_unproven_selection(
-            const device uint* left [[buffer(0)]],
-            const device uint* right [[buffer(1)]],
-            constant bool& choose_left [[buffer(2)]],
-            device uint* output [[buffer(3)]]) {
-            thread WordBlock local;
-            local = *((const device WordBlock*)(choose_left ? left : right));
-            output[0] = local.words[0];
-        }
-        """,
-        encoding="utf-8",
-    )
-
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.target_type == "WordBlock"
-    assert diagnostic.address_space == "storage"
-    assert diagnostic.access == "read"
-    assert diagnostic.target_backend == "opengl"
-    assert diagnostic.reason == "storage-aggregate-backing-unresolved"
+    kernel void storage_struct_selection(
+        const device uint* left [[buffer(0)]],
+        const device uint* right [[buffer(1)]],
+        const device uint* choose_left [[buffer(2)]],
+        device uint* output [[buffer(3)]]) {
+        thread WordBlock local;
+        local = *((const device WordBlock*)(choose_left[0] ? left : right));
+        output[0] = local.words[0];
+        output[1] = local.words[1];
+    }
+    """
+    buffers = [[1, 2], [3, 4], [choose_left], [0, 0]]
+    *_inputs, output = _results(tmp_path, "opengl", source, ".metal", buffers)
+    assert output == ([1, 2] if choose_left else [3, 4])
 
 
 def test_glsl_boolean_ternary_preserves_boolean_branch_types():
@@ -21698,7 +21694,7 @@ def test_glsl_narrow_integer_aliases_lower_to_standard_glsl_integer_types():
     generated_code = generate_code(parse_code(tokenize_code(shader)))
 
     assert "int signedScalar(int input_)" in generated_code
-    assert "int one = bitfieldExtract(int(1), 0, 8);" in generated_code
+    assert "int one = bitfieldExtract(1, 0, 8);" in generated_code
     assert "uint unsignedScalar(uint input_)" in generated_code
     assert "uint one = bitfieldExtract(uint(1u), 0, 8);" in generated_code
     assert "ivec2 signedPair(ivec2 input_)" in generated_code
@@ -23155,8 +23151,14 @@ def test_glsl_combined_advanced_stage_entries_use_distinct_names():
     geometry_code = GLSLCodeGen().generate_stage(ast, "geometry")
 
     assert "#ifdef GL_GEOMETRY_SHADER" in combined_code
-    assert "#ifdef GL_TESS_CONTROL_SHADER" in combined_code
-    assert "#ifdef GL_TESS_EVALUATION_SHADER" in combined_code
+    assert (
+        "#if defined(GL_TESS_CONTROL_SHADER) || defined(GL_TESSELLATION_CONTROL_SHADER)"
+        in combined_code
+    )
+    assert (
+        "#if defined(GL_TESS_EVALUATION_SHADER) || defined(GL_TESSELLATION_EVALUATION_SHADER)"
+        in combined_code
+    )
     assert "void geometry_main()" not in combined_code
     assert "void tessellation_control_main()" not in combined_code
     assert "void tessellation_evaluation_main()" not in combined_code
@@ -24717,7 +24719,10 @@ def test_glsl_ray_stage_entries_use_distinct_names():
     combined_code = GLSLCodeGen().generate(ast)
     ray_miss_code = GLSLCodeGen().generate_stage(ast, "ray_miss")
 
-    assert "#ifdef GL_RAYGEN_SHADER_EXT" in combined_code
+    assert (
+        "#if defined(GL_RAYGEN_SHADER_EXT) || defined(GL_RAY_GENERATION_SHADER_EXT)"
+        in combined_code
+    )
     assert "#ifdef GL_CLOSEST_HIT_SHADER_EXT" in combined_code
     assert "#ifdef GL_ANY_HIT_SHADER_EXT" in combined_code
     assert "#ifdef GL_MISS_SHADER_EXT" in combined_code
@@ -28225,14 +28230,14 @@ def test_glsl_software_subgroup_accepts_helper_calls_in_uniform_halving_loop(
             "width / 2u",
             "offset > 0u",
             "offset /= 2u",
-            "float neighbor = shuffleValue(value, offset); break;",
+            "float neighbor = shuffleValue(value, offset); if (neighbor > 3.0) { break; }",
             "potentially-divergent-control-flow",
         ),
         (
             "width / 2u",
             "offset > 0u",
             "offset /= 2u",
-            "float neighbor = shuffleValue(value, offset); return;",
+            "float neighbor = shuffleValue(value, offset); if (neighbor > 3.0) { return; }",
             "potentially-divergent-control-flow",
         ),
         (
@@ -29802,9 +29807,25 @@ def test_glsl_software_subgroup_accepts_workgroup_uniform_runtime_loop(
             "gl_LocalInvocationID.x",
             "",
         ),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "break;"),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "continue;"),
-        ("uint rowEnd = nRows;", "0u", "rowEnd", "return;"),
+        # Exits every invocation takes together are proven; these are not.
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { break; }",
+        ),
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { continue; }",
+        ),
+        (
+            "uint rowEnd = nRows;",
+            "0u",
+            "rowEnd",
+            "if (gl_LocalInvocationID.x == 0u) { return; }",
+        ),
     ],
 )
 def test_glsl_software_subgroup_runtime_loop_proof_fails_closed(
@@ -36727,12 +36748,13 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         "layout(binding = 5) uniform usamplerCubeArray unsignedCubeArray;"
         in generated_code
     )
+    # textureProjLod(cube, ...) names no sampler, so it reads the cube's own state and the others read linearSampler.
     assert (
-        "ivec4 signedProjected(isampler2D map, isamplerCube cube, isamplerCubeArray cubeArray, vec3 uvq, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset)"
+        "ivec4 signedProjected(isampler2D map, isamplerCube cube, isamplerCubeArray cubeArray, vec3 uvq, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset, isamplerCube cube_own)"
         in generated_code
     )
     assert (
-        "uvec4 unsignedProjected(usampler2DArray mapArray, usamplerCube cube, usamplerCubeArray cubeArray, vec4 uvLayerQ, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset)"
+        "uvec4 unsignedProjected(usampler2DArray mapArray, usamplerCube cube, usamplerCubeArray cubeArray, vec4 uvLayerQ, vec4 cubeProj, float lod, vec3 ddx, vec3 ddy, ivec2 offset, usamplerCube cube_own_2)"
         in generated_code
     )
     assert "ivec4 planar = textureProj(map, uvq);" in generated_code
@@ -36746,11 +36768,11 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         in generated_code
     )
     assert (
-        "ivec4 cubeLod = textureLod(cube, cubeProj.xyz / cubeProj.w, lod);"
+        "ivec4 cubeLod = textureLod(cube_own, cubeProj.xyz / cubeProj.w, lod);"
         in generated_code
     )
     assert (
-        "uvec4 cubeLod = textureLod(cube, cubeProj.xyz / cubeProj.w, lod);"
+        "uvec4 cubeLod = textureLod(cube_own_2, cubeProj.xyz / cubeProj.w, lod);"
         in generated_code
     )
     assert (
@@ -36778,12 +36800,12 @@ def test_opengl_integer_projected_textures_lower_supported_forms_and_diagnose_cu
         in generated_code_refusal
     )
     assert (
-        "unsignedProjected(unsignedLayerMap, unsignedCube, unsignedCubeArray, uvLayerQ, cubeProj, lod, ddx, ddy, offset)"
-        in generated_code
+        "unsignedProjected(unsignedLayerMap, unsignedCube_linearSampler, unsignedCubeArray, uvLayerQ, cubeProj, lod, "
+        "ddx, ddy, offset, unsignedCube)" in generated_code
     )
     assert (
-        "signedProjected(signedMap, signedCube, signedCubeArray, uvq, cubeProj, lod, ddx, ddy, offset)"
-        in generated_code
+        "signedProjected(signedMap, signedCube_linearSampler, signedCubeArray, uvq, cubeProj, lod, ddx, ddy, offset, "
+        "signedCube)" in generated_code
     )
     assert "linearSampler" not in glsl_body_identifiers(generated_code)
     assert "textureProj(cube" not in generated_code
@@ -43845,36 +43867,31 @@ def test_opengl_explicit_as_type_scalar_vector_bitcasts_validate_with_glslang(
     assert output_path.is_file()
 
 
-@pytest.mark.parametrize(
-    ("preprocessor", "message"),
-    [
-        pytest.param(
-            "#version 320 es",
-            "does not support GL_ARB_gpu_shader_int64",
-            id="opengl-es",
-        ),
-        pytest.param(
-            "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable",
-            "requires GL_ARB_gpu_shader_int64",
-            id="disabled-extension",
-        ),
-    ],
-)
-def test_opengl_int64_rejects_profiles_without_required_capability(
-    preprocessor, message
-):
-    shader = f"""
+def _int64_increment(preprocessor):
+    return crosstl.translator.parse(f"""
     {preprocessor}
-    shader OpenGLInt64UnsupportedProfile {{
+    shader OpenGLInt64Profile {{
         uint64 increment(uint64 value) {{
             return value + uint64(1u);
         }}
     }}
-    """
+    """)
 
-    profile = "gles" if preprocessor.endswith(" es") else None
-    with pytest.raises(ValueError, match=message):
-        GLSLCodeGen(target_profile=profile).generate(crosstl.translator.parse(shader))
+
+def test_opengl_int64_rejects_a_disabled_extension():
+    shader = _int64_increment(
+        "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable"
+    )
+    with pytest.raises(ValueError, match="requires GL_ARB_gpu_shader_int64"):
+        GLSLCodeGen().generate(shader)
+
+
+def test_opengl_es_writes_int64_as_two_words():
+    generated = GLSLCodeGen(target_profile="gles").generate(
+        _int64_increment("#version 320 es")
+    )
+    assert "uvec2 increment(uvec2 value)" in generated
+    assert "int64" not in generated
 
 
 def test_opengl_int64_upgrades_legacy_desktop_profile_to_extension_minimum():
@@ -45848,10 +45865,23 @@ def test_opengl_reports_unsupported_vector_to_scalar_conversion():
     assert diagnostic.reason == "vector-to-scalar"
 
 
+@pytest.mark.parametrize(
+    "scalar, bits", [("uint16_t", 16), ("int16_t", 16), ("uint8_t", 8)]
+)
+def test_opengl_keeps_the_result_of_a_narrow_postfix_step(scalar, bits):
+    shader = f"shader S {{ {scalar} update({scalar} value) {{ return value++; }} }}"
+    code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+    assert re.search(
+        rf"\(\(value = bitfieldExtract\(.+, 0, {bits}\)\), "
+        rf"bitfieldExtract\(\(value - 1u?\), 0, {bits}\)\)",
+        code,
+    ), code
+
+
 def test_opengl_reports_narrow_postfix_result_conversion():
     shader = """
     shader NarrowPostfixResult {
-        uint16_t update(uint16_t value) {
+        half update(half value) {
             return value++;
         }
     }
@@ -45861,8 +45891,8 @@ def test_opengl_reports_narrow_postfix_result_conversion():
         GLSLCodeGen().generate(crosstl.translator.parse(shader))
 
     diagnostic = exc_info.value
-    assert diagnostic.source_type == "uint16_t"
-    assert diagnostic.target_type == "uint16_t"
+    assert diagnostic.source_type == "half"
+    assert diagnostic.target_type == "half"
     assert diagnostic.reason == "narrow-postfix-result"
 
 
@@ -47886,11 +47916,15 @@ GLSL_ES_READ_WRITE_IMAGE_BODY = (
 )
 
 
-def test_glsl_es_refuses_a_read_write_storage_image_of_another_format():
-    with pytest.raises(
-        ValueError, match="read-write access only to r32f, r32i and r32ui images"
-    ):
-        glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+def test_glsl_es_declares_a_read_write_storage_image_of_another_format_twice():
+    generated_code = glsl_es_storage_image_code(GLSL_ES_READ_WRITE_IMAGE_BODY)
+
+    layout = r"layout\(rgba32f, ([^)]*\)?)\) "
+    written = re.search(layout + "writeonly uniform image2D img;", generated_code)
+    read = re.search(layout + "readonly uniform image2D img_read;", generated_code)
+    assert written and read and written.group(1) == read.group(1)
+    assert "imageStore(img, " in generated_code
+    assert "imageLoad(img_read, " in generated_code
 
 
 def test_glsl_es_read_write_storage_image_keeps_a_single_channel_format_unqualified():
@@ -49685,10 +49719,10 @@ def test_glsl_isfinite_uses_exact_exponent_mask_and_evaluates_once(tmp_path):
     )
 
 
-def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
+def test_glsl_isfinite_rejects_non_float_operand_with_metadata():
     source = """
     shader InvalidIsFinite {
-        bool invalid(double value) {
+        bool invalid(int value) {
             return isfinite(value);
         }
     }
@@ -49707,7 +49741,7 @@ def test_glsl_isfinite_rejects_non_float32_operand_with_metadata():
     )
     assert diagnostic.missing_capabilities == ("opengl.isfinite-lowering",)
     assert diagnostic.operation == "isfinite"
-    assert diagnostic.operand_type == "double"
+    assert diagnostic.operand_type == "int"
     assert diagnostic.target_profile == "glsl-460"
     assert diagnostic.reason == "unsupported-operand-type"
     assert diagnostic.source_location == source_location
@@ -50068,39 +50102,26 @@ def test_glsl_metal_storage_byte_view_materializes_private_byte_array(tmp_path):
     )
 
 
-def test_glsl_storage_byte_view_rejects_mismatched_private_array_layout(tmp_path):
-    metal_source = tmp_path / "storage_byte_view_layout_mismatch.metal"
-    metal_source.write_text(
-        """
-        #include <metal_stdlib>
-        using namespace metal;
+def test_glsl_storage_byte_view_reads_a_record_of_halves(tmp_path):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
 
-        typedef struct {
-            uint16_t values[2];
-        } HalfBlock;
+    typedef struct {
+        uint16_t values[2];
+    } HalfBlock;
 
-        kernel void storage_byte_view_layout_mismatch(
-            const device uint* words [[buffer(0)]],
-            device uint* output [[buffer(1)]]) {
-            const device uint8_t* bytes = (const device uint8_t*)words;
-            thread HalfBlock local = *((const device HalfBlock*)bytes);
-            output[0] = local.values[0];
-        }
-        """,
-        encoding="utf-8",
-    )
+    kernel void storage_byte_view_layout_mismatch(
+        const device uint* words [[buffer(0)]],
+        device uint* output [[buffer(1)]]) {
+        const device uint8_t* bytes = (const device uint8_t*)words;
+        thread HalfBlock local = *((const device HalfBlock*)bytes);
+        output[0] = local.values[0];
+    }
+    """
 
-    with pytest.raises(PointerReinterpretationError) as exc_info:
-        crosstl.translate(
-            str(metal_source),
-            backend="opengl",
-            format_output=False,
-            source_backend="metal",
-        )
-
-    diagnostic = exc_info.value
-    assert diagnostic.reason == "unsupported-storage-aggregate-source-layout"
-    assert "does not exactly match" in str(diagnostic)
+    _words, output = _results(tmp_path, "opengl", source, ".metal", [[0x00020001], [0]])
+    assert output == [1]
 
 
 def test_glsl_non_square_matrix_subscripts_select_columns(tmp_path):
@@ -50193,15 +50214,21 @@ def test_opengl_stage_block_texture_array_is_sized_from_its_indices(tmp_path, bo
     )
 
 
-def test_opengl_stage_block_texture_array_refuses_an_unbounded_index():
+def test_opengl_stage_block_texture_array_takes_every_unit_for_an_unbounded_index(
+    tmp_path,
+):
     shader = stage_block_texture_array_shader(
         "int k = int(fin[0]);"
         " outp[i] = textureLod(tex[k], vec2(fin[i], 0.5), 0.0).x;"
     )
 
     # As for a shader-scope array, no bound reaches the index.
-    with pytest.raises(ResourceArrayIndexUnboundedError, match="tex"):
-        GLSLCodeGen().generate(crosstl.translator.parse(shader))
+    code = GLSLCodeGen().generate(crosstl.translator.parse(shader))
+
+    assert "tex[gl_MaxComputeTextureImageUnits];" in code
+    assert_glsl_compute_validates_if_available(
+        code, tmp_path, "stage_block_texture_array_unbounded"
+    )
 
 
 def test_glsl_shader_clock_builtins_request_their_extensions(tmp_path):

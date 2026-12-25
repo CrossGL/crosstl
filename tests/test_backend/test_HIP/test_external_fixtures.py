@@ -527,7 +527,7 @@ def test_external_rocm_host_memory_size_multiword_integer_cast_codegen_reparse()
     assert isinstance(outer_cast, CastNode)
     assert outer_cast.target_type == "double"
     assert isinstance(outer_cast.expression, CastNode)
-    assert outer_cast.expression.target_type == "long long unsigned int"
+    assert outer_cast.expression.target_type == "unsigned long long"
     assert "f64(u64(total_global_mem))" in crossgl
 
 
@@ -1236,9 +1236,7 @@ def test_external_rocm_occupancy_unsigned_long_suffix_literals_crossgl_reparse()
 
     _, crossgl = assert_crossgl_reparses(source)
 
-    assert "const u64 fully_allocate_lds = ((64u * 1024u) / 8);" in crossgl
-    assert "64ul" not in crossgl
-    assert "1024ul" not in crossgl
+    assert "const u64 fully_allocate_lds = ((64ul * 1024ul) / 8);" in crossgl
 
 
 def test_external_rocm_vulkan_interop_numeric_limits_max_codegen_reparse():
@@ -1249,14 +1247,14 @@ def test_external_rocm_vulkan_interop_numeric_limits_max_codegen_reparse():
     constexpr uint64_t frame_timeout = std::numeric_limits<uint64_t>::max();
     """
 
-    ast, crossgl = assert_crossgl_reparses(source)
-    declaration = ast.statements[0]
+    _ast, crossgl = assert_crossgl_reparses(source)
+    declaration = parse_hip_source(source).statements[0]
 
     assert isinstance(declaration, VariableNode)
     assert declaration.name == "frame_timeout"
     assert declaration.vtype == "uint64_t"
     assert declaration.value.name == "std::numeric_limits<uint64_t>::max"
-    assert "var frame_timeout: u64 = numeric_limits_max<u64>();" in crossgl
+    assert "const u64 frame_timeout = u64(18446744073709551615ul);" in crossgl
     assert "std::numeric_limits<uint64_t>::max()" not in crossgl
 
 
@@ -1371,7 +1369,7 @@ def test_external_hip_tests_bare_atomic_compat_block_macro_codegen_reparse():
     assert isinstance(branch, IfNode)
     assert len(branch.if_body) == 1
     assert "HIP_TEST_ATOMIC_BACKWARD_COMPAT_MEMORY" not in crossgl
-    assert "__hip_atomic_fetch_add" in crossgl
+    assert "return atomicAdd(mem[0], val);" in crossgl
     assert "return 0;" in crossgl
 
 
@@ -1556,7 +1554,7 @@ def test_external_hip_examples_histogram_dynamic_shared_crossgl_reparse():
     _, crossgl = assert_crossgl_reparses(source)
 
     assert "var<workgroup> sharedArray: array<u8>;" in crossgl
-    assert "var input: ptr<vec4<u8>> = ptr<vec4<u8>>(sharedArray);" in crossgl
+    assert "var input: ptr<vec4<u8>> = ((vec4<u8>*)sharedArray);" in crossgl
     assert "workgroupBarrier();" in crossgl
     assert "var binCount: vec4<u32> = vec4<u32>(0, 0, 0, 0);" in crossgl
 
@@ -1574,7 +1572,7 @@ def test_external_hip_examples_histogram_newline_split_c_style_cast_reparse():
 
     _, crossgl = assert_crossgl_reparses(source)
 
-    assert "var input: ptr<vec4<u8>> = ptr<vec4<u8>>(sharedArray);" in crossgl
+    assert "var input: ptr<vec4<u8>> = ((vec4<u8>*)sharedArray);" in crossgl
     assert "sharedArray;" not in crossgl
 
 
@@ -1679,7 +1677,7 @@ def test_external_hpc_training_double2_launch_codegen():
     assert launch.kernel_name == "kernel_5"
     assert "// HIP launch bounds: (256, 1)" in crossgl
     assert "array<vec2<f64>>" in crossgl
-    assert "ptr<vec2<f64>>(d_x)" in crossgl
+    assert "((vec2<f64>*)d_x)" in crossgl
 
 
 def test_external_llvm_amdgpu_attribute_before_global_codegen_reparse():
@@ -2096,7 +2094,7 @@ def test_external_hip_tests_multiword_integer_spellings_codegen_reparse():
     assert ast.statements[0].params[0]["type"] == "signed char"
     assert "vec2<i8> make_vector2(i8 a)" in crossgl
     assert "u64 ticks(i64 x)" in crossgl
-    assert "var y: u64 = 1u;" in crossgl
+    assert "var y: u64 = 1ul;" in crossgl
     assert "u64(x)" in crossgl
 
 
@@ -2511,8 +2509,8 @@ def test_rocm_math_api_fast_float_intrinsics_codegen_reparse():
 
     with pytest.raises(DirectedRoundingUnsupportedError):
         assert_crossgl_reparses(
-            "#include <hip/hip_fp16.h>\n"
-            "__device__ __half f(float a) { return __float2half_rd(a); }"
+            "#include <hip/hip_bf16.h>\n"
+            "__device__ __hip_bfloat16 f(long long x) { return __ll2bfloat16_rz(x); }"
         )
 
 
@@ -2916,10 +2914,12 @@ def test_external_llvm_amdgpu_numeric_template_kernel_name_codegen_reparse():
     template __global__ void template_flat_work_group_size_32_64<32, 64>();
     """
 
-    ast, crossgl = assert_crossgl_reparses(source)
+    _ast, crossgl = assert_crossgl_reparses(source)
+    # Writing the CrossGL replaces the template and its instantiation by the instance.
+    ast = parse_hip_source(source)
 
-    assert ast.statements[0].name == "template_flat_work_group_size_32_64"
+    assert ast.statements[0].name.startswith("template_flat_work_group_size_32_64")
     assert ast.statements[1].name == "template_flat_work_group_size_32_64<32, 64>"
-    # The explicit instantiation has no body, so it adds no second entry point of the same name.
-    assert crossgl.count("fn template_flat_work_group_size_32_64(") == 1
+    # The one instantiation is the one entry point, named after its arguments.
+    assert crossgl.count("fn template_flat_work_group_size_32_64") == 1
     assert "fn template_flat_work_group_size_32_64<32, 64>" not in crossgl

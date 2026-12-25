@@ -3,6 +3,8 @@
 import re
 
 from ....translator.codegen.array_utils import evaluate_literal_int_expression
+from ....translator.semantics.metal_runtime_types import METAL_RUNTIME_ENUMERATORS
+from ..initialized_array_extents import declarator_array_parts
 from ..MetalAst import (
     EnumNode,
     FunctionCallNode,
@@ -18,7 +20,8 @@ from ..narrow_float_constants import (
 )
 from ..partial_struct_specializations import UndecidedPartialSpecialization
 from ..scalar_type_identity import canonical_scalar_type_spelling
-from ..type_layout import metal_type_layout
+from ..static_array_members import static_array_constant
+from ..type_layout import metal_operand_layout, metal_type_layout
 from .support import (
     MetalSizeofResolutionError,
     MetalStaticConstantResolutionError,
@@ -148,11 +151,17 @@ class MetalIdentifierMixin:
         ):
             # E::A of a declared enum is CrossGL's own spelling.
             return f"{scoped[0]}::{self.sanitize_identifier(scoped[1])}"
+        runtime_enumerator = str(name).removeprefix("metal::")
+        if runtime_enumerator in METAL_RUNTIME_ENUMERATORS:
+            return runtime_enumerator
         narrow_constant = narrow_float_constant(name)
         if narrow_constant is not None and not self.unscoped_enumerator_is_shadowed(
             name
         ):
             return render_narrow_float_constant(self, narrow_constant)
+        if name == "NULL" and not self.unscoped_enumerator_is_shadowed(name):
+            # The null pointer constant of <metal_stddef>.
+            return "nullptr"
         return self.sanitize_identifier(name)
 
     def unscoped_enumerator_is_shadowed(self, name):
@@ -251,6 +260,9 @@ class MetalIdentifierMixin:
         # member alias `Tile::Frag_t` denotes ([class.qual]); follow the alias
         # chain from a visible concrete struct, or give up with None.
         owner, aliases = qualified_name.split("::", 1)
+        # `using tile_t = decltype(tile);` in the function names the struct too.
+        if owner in self.local_struct_type_aliases:
+            owner = self.local_struct_type_aliases[owner]
         if owner not in self.struct_name_map:
             return None
         target = self.resolve_concrete_struct_member_aliases(owner, f"::{aliases}")
@@ -260,6 +272,9 @@ class MetalIdentifierMixin:
         return target if target in self.struct_name_map else None
 
     def static_struct_member_type(self, name):
+        array = static_array_constant(self, name)
+        if array is not None:
+            return self.global_variable_types.get(array)
         owner = self.static_struct_member_owner(name)
         if owner is None:
             return None
@@ -280,6 +295,9 @@ class MetalIdentifierMixin:
         return self.normalized_metal_type(self.resolve_type_alias(member.vtype))
 
     def render_static_struct_member_identifier(self, name, require_constant=False):
+        array = static_array_constant(self, name)
+        if array is not None:
+            return self.render_identifier(array)
         owner = self.static_struct_member_owner(name)
         if owner is None:
             return None
@@ -368,13 +386,14 @@ class MetalIdentifierMixin:
                 self.current_elided_parameter_uses.add(name)
 
     def render_metal_sizeof_expression(self, expr):
-        if str(getattr(expr, "name", "")) != "sizeof":
+        operator = str(getattr(expr, "name", ""))
+        if operator not in {"sizeof", "alignof"}:
             return None
         arguments = getattr(expr, "args", None) or []
         if len(arguments) != 1:
             raise MetalSizeofResolutionError(
                 "expression",
-                "sizeof requires exactly one operand",
+                f"{operator} requires exactly one operand",
                 getattr(expr, "source_location", None),
             )
 
@@ -388,10 +407,25 @@ class MetalIdentifierMixin:
         if operand_type in self.local_struct_type_aliases:
             local_alias = self.local_struct_type_aliases[operand_type]
         resolved_type = self.resolve_type_alias(local_alias)
+        array = declarator_array_parts(resolved_type)
+        while (
+            operator == "alignof" and array is not None
+        ):  # An array is aligned as its elements are.
+            resolved_type = self.resolve_type_alias(array[0])
+            array = declarator_array_parts(resolved_type)
         layout = self.metal_concrete_type_layout(resolved_type)
+        if layout is None:
+            layout = metal_operand_layout(str(resolved_type))
         if layout is not None:
             self.record_elided_parameter_uses(operand)
-            return str(layout[0])
+            return str(layout[0 if operator == "sizeof" else 1])
+        size = self.metal_sizeof_bytes(resolved_type) if operator == "sizeof" else None
+        if size is not None:
+            self.record_elided_parameter_uses(operand)
+            return str(size)
+        if operator == "alignof":
+            # Metal output keeps the operator, whose value only Metal knows here.
+            return None
 
         normalized_type = self.normalized_metal_type(resolved_type)
         if normalized_type in self.struct_name_map:
@@ -407,6 +441,19 @@ class MetalIdentifierMixin:
                 getattr(expr, "source_location", None),
             )
         return None
+
+    def metal_sizeof_bytes(self, resolved_type):
+        """The size of a type or of a C array ``T[N]``, which has no padding, or ``None`` when it is not known."""
+        layout = self.metal_concrete_type_layout(resolved_type)
+        if layout is not None:
+            return layout[0]
+        array = declarator_array_parts(resolved_type)
+        if array is None:
+            return None
+        element, extent = array
+        extent = self.evaluate_concrete_array_extent(extent)
+        size = self.metal_sizeof_bytes(self.resolve_type_alias(element))
+        return extent * size if isinstance(extent, int) and size else None
 
     def metal_concrete_type_layout(self, metal_type, resolving=None):
         resolved_type = self.resolve_type_alias(metal_type)
@@ -443,6 +490,8 @@ class MetalIdentifierMixin:
             return (total, alignment) if total < (1 << 63) else None
 
         struct_name = self.normalized_metal_type(resolved_type)
+        if struct_name in self.local_aggregate_layouts:
+            return self.local_aggregate_layouts[struct_name]
         if struct_name in self.ambiguous_struct_names:
             return None
         struct_node = self.struct_declarations.get(struct_name)

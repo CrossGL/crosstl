@@ -234,6 +234,16 @@ class HipExpressionMixin:
             operand = self.parse_unary_expression()
             return UnaryOpNode(op, operand)
 
+        if (
+            self.match("IDENTIFIER")
+            and self.current_token.value == "sizeof"
+            and self.peek()
+            and self.peek().type not in {"LPAREN", "ELLIPSIS", "DOT"}
+        ):
+            # ``sizeof x``: an expression may stand without parentheses, and a type may not.
+            self.advance()
+            return FunctionCallNode("sizeof", [self.parse_unary_expression()])
+
         return self.parse_postfix_expression()
 
     def parse_postfix_expression(self):
@@ -286,6 +296,29 @@ class HipExpressionMixin:
                 break
 
         return expr
+
+    def is_fold_expression(self):
+        """Whether the parentheses at the current token hold a fold expression, ``(xs + ...)``."""
+        depth = 0
+        for token in self.tokens[self.pos :]:
+            if token.type == "ELLIPSIS" and depth == 1:
+                return True
+            depth += (token.type == "LPAREN") - (token.type == "RPAREN")
+            if depth == 0:
+                return False
+        return False
+
+    def parse_fold_expression(self):
+        """A fold expression as its text, which ``CUDA.parameter_packs`` expands."""
+        depth, words = 0, []
+        while self.current_token is not None:
+            depth += self.match("LPAREN") - self.match("RPAREN")
+            if not self.match("NEWLINE"):
+                words.append(str(self.current_token.value))
+            self.advance()
+            if depth == 0:
+                break
+        return FunctionCallNode("cuda_fold_expression", [" ".join(words)])
 
     def parse_member_name(self):
         if self.match("TEMPLATE"):
@@ -371,6 +404,11 @@ class HipExpressionMixin:
         depth = 0
         while index < len(self.tokens):
             token_type = self.tokens[index].type
+            if token_type == "LPAREN":
+                index = self.closing_parenthesis_at_pos(index)
+                if index is None:
+                    return False
+                continue
             if token_type == "LT":
                 depth += 1
             elif token_type == "GT":
@@ -450,6 +488,15 @@ class HipExpressionMixin:
                 self.error("Unterminated template argument list: expected '>'")
             token_type = self.current_token.type
             token_value = self.current_token.value
+            if token_type == "LPAREN":
+                # A ``>`` in parentheses compares and closes nothing ([temp.names]p3).
+                end = self.closing_parenthesis_at_pos(self.pos)
+                if end is None:
+                    self.error("Unterminated template argument list: expected ')'")
+                while self.pos < end:
+                    parts.append(self.current_token.value)
+                    self.advance()
+                continue
             if token_type == "LT" and self.is_nested_template_lt_at_pos(self.pos):
                 depth += 1
                 parts.append(token_value)
@@ -711,7 +758,11 @@ class HipExpressionMixin:
             self.advance()
             return value
 
-        elif self.match("TRUE", "FALSE", "NULL", "NULLPTR", "HIPSUCCESS"):
+        elif self.match("NULL", "NULLPTR"):
+            self.advance()
+            return "nullptr"
+
+        elif self.match("TRUE", "FALSE", "HIPSUCCESS"):
             value = self.current_token.value
             self.advance()
             return value
@@ -725,6 +776,8 @@ class HipExpressionMixin:
             return value
 
         elif self.match("LPAREN"):
+            if self.is_fold_expression():
+                return self.parse_fold_expression()
             if self.is_cast_expression():
                 self.consume("LPAREN")
                 self.skip_newlines()

@@ -22,7 +22,7 @@ Structured buffers place every member at its component alignment with no
 rounded up to that alignment.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 
 from ..refusals import TranslationRefusal
@@ -34,12 +34,20 @@ HLSL_BUFFER_LAYOUTS = (HLSL_CBUFFER_LAYOUT, HLSL_STRUCTURED_LAYOUT)
 
 CBUFFER_REGISTER_SIZE = 16
 
-# A boolean of MSL memory, whose nonzero byte is true (MSL 3.2 section 2.1). A layout names it only where the reader
-# extracts bytes.
+# A boolean of MSL memory, whose nonzero byte is true (MSL 3.2 section 2.1), and the scalars smaller than a word. A
+# layout names them only where the reader extracts bytes.
 BYTE_BOOL = "byte_bool"
+NARROW_SCALARS = {
+    ("i", 8): "int8",
+    ("u", 8): "uint8",
+    ("i", 16): "int16",
+    ("u", 16): "uint16",
+    ("f", 16): "float16",
+}
 HLSL_SCALAR_SIZES = {
     "bool": 4,
     BYTE_BOOL: 1,
+    **{name: bits // 8 for (_kind, bits), name in NARROW_SCALARS.items()},
     "int": 4,
     "uint": 4,
     "float": 4,
@@ -392,3 +400,24 @@ def struct_placements(layout_type, layout):
         return cbuffer_struct_placements(layout_type)
     placements, size, _alignment = structured_struct_placements(layout_type)
     return placements, size
+
+
+def with_byte_booleans(layout_type):
+    """``layout_type`` with MSL's one-byte booleans, or ``None`` when it holds no boolean."""
+    if layout_type.scalar == "bool":
+        return replace(layout_type, scalar=BYTE_BOOL)
+    if layout_type.kind == "array":
+        element = with_byte_booleans(layout_type.element)
+        return None if element is None else replace(layout_type, element=element)
+    changed = [
+        (name, with_byte_booleans(member)) for name, member in layout_type.members
+    ]
+    if not any(member for _name, member in changed):
+        return None
+    return replace(
+        layout_type,
+        members=tuple(
+            (name, new or old)
+            for (name, new), (_name, old) in zip(changed, layout_type.members)
+        ),
+    )

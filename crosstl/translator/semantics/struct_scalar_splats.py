@@ -13,6 +13,8 @@ scalar is evaluated once per component, so the rewrite only applies when it is p
 splat only from a literal zero, because a one-argument matrix constructor fills the diagonal alone. Calls the
 rewrite cannot write member by member are left as they are, and the generators keep refusing them.
 
+``S[2](x)``, the import of ``(S[2])x``, is an array constructor whose every element is that structure.
+
 The rewrite carries an HLSL and Slang rule, so it applies to programs imported from those languages only: Metal's
 ``S{x}`` imports as the same one-argument call but initializes the first member alone. Structures with a
 registered scalar conversion (:mod:`crosstl.translator.structure_conversions`) keep their own contract and are not
@@ -21,8 +23,11 @@ rewritten.
 
 from __future__ import annotations
 
+import re
+
 from .. import ast as A
 from ..structure_conversions import registered_structure_conversion_for_identity
+from .buffer_references import is_buffer_reference
 from .hub_types import call_name, type_from_node
 from .rewrite import call, clone, is_pure
 from .scoped_walk import ScopedWalker, program_stages
@@ -37,6 +42,8 @@ _VECTOR_PREFIXES = {
     "bool": "bvec",
 }
 _MATRIX_PREFIXES = {"float": "mat", "double": "dmat"}
+# The callee of an array constructor, such as ``S[2]``.
+_STRUCT_ARRAY = re.compile(r"\s*(\w+)\s*\[\s*(\d+)\s*\]\s*")
 # Source languages whose one-scalar structure conversion is a splat.
 _SPLATTING_SOURCES = frozenset({"directx", "hlsl", "slang"})
 
@@ -62,7 +69,7 @@ def expand_struct_scalar_splats(program, source, target) -> int:
 
 
 def struct_member_types(program):
-    """``{struct name: [(member name, member type), ...]}`` for the program's structures, in declaration order."""
+    """``{struct name: [(member name, member type), ...]}`` for the structures a constructor builds from members."""
     structs = {}
     declared = list(getattr(program, "structs", None) or [])
     for stage in program_stages(program):
@@ -72,6 +79,8 @@ def struct_member_types(program):
             continue
         if getattr(struct, "is_forward_declaration", False):
             continue
+        if is_buffer_reference(struct):
+            continue  # its constructor takes an address, not members
         members = []
         for member in getattr(struct, "members", None) or []:
             member_type = getattr(member, "member_type", None)
@@ -92,8 +101,12 @@ class _SplatWalker(ScopedWalker):
         if not isinstance(node, A.FunctionCallNode):
             return
         name = call_name(node)
-        members = self.structs.get(name)
         arguments = node.arguments
+        array = _STRUCT_ARRAY.fullmatch(str(name or ""))
+        if array and array.group(1) in self.structs:
+            self.expand_array(node, array.group(1), int(array.group(2)))
+            return
+        members = self.structs.get(name)
         if not members or not isinstance(arguments, list) or len(arguments) != 1:
             return
         if registered_structure_conversion_for_identity(name) is not None:
@@ -109,6 +122,24 @@ class _SplatWalker(ScopedWalker):
         if expanded is None:
             return
         arguments[:] = expanded
+        self.rewritten += 1
+
+    def expand_array(self, node, struct_name, size):
+        """Write ``S[2](0)``, the import of ``(S[2])0``, with each element's members."""
+        arguments = node.arguments
+        if not isinstance(arguments, list) or len(arguments) != 1 or not size:
+            return
+        source = arguments[0]
+        source_type = self.scope.infer(source)
+        if source_type is None or source_type.lanes != 1 or not is_pure(source):
+            return
+        elements = [
+            _splat_value(A.NamedType(struct_name), source, self.structs, ())
+            for _ in range(size)
+        ]
+        if None in elements:
+            return
+        arguments[:] = elements
         self.rewritten += 1
 
 

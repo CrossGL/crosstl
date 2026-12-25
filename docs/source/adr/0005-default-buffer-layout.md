@@ -3,7 +3,8 @@
 - Status: accepted
 - Date: 2026-10-27
 - Scope: `crosstl/translator/semantics/default_buffer_layouts.py`,
-  `crosstl/translator/semantics/structured_layouts.py`, `crosstl/translator/codegen/metal_hlsl_resources.py`,
+  `crosstl/translator/semantics/structured_layouts.py`,
+  `crosstl/translator/semantics/padded_layouts.py`, `crosstl/translator/codegen/metal_hlsl_resources.py`,
   `crosstl/translator/codegen/metal_hlsl_buffer_layout.py`, and every importer that marks `@buffer_layout`
 
 ## Context
@@ -46,6 +47,8 @@ the host, rather than in std430's 32 bits.
   differs from std430, which were wrong before.
 - HLSL structured buffers align vectors to their scalar, so for the HLSL targets the marker also adds
   `@buffer_layout(std430)` where the HLSL layout differs (`struct { float a; vec3 b; }`, `vec3 v[]`, `mat3`), and
-  `legalize_structured_layouts` stores such buffers as 32-bit words read and written at their std430 offsets. A
-  stage's own buffers are lowered too, and their helper functions belong to that stage.
+  `pad_structured_layouts` gives such buffers an element type that declares the std430 padding. Where padding cannot
+  express the layout, as between the columns of a `mat3`, `legalize_structured_layouts` stores the buffer as 32-bit
+  words read and written at their std430 offsets. A stage's own buffers are lowered too, and the helper functions of
+  their words belong to that stage.
 - An importer that produces a buffer with a non-std430 layout must mark it; an unmarked buffer is a std430 claim.

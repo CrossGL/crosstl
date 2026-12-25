@@ -330,6 +330,7 @@ STORAGE_IMAGE_TYPE_NAMES = frozenset(
         "imagecubearray",
         "image2darray",
         "image2dms",
+        "image2drect",
         "image2dmsarray",
         "imagebuffer",
         "iimage1d",
@@ -340,6 +341,7 @@ STORAGE_IMAGE_TYPE_NAMES = frozenset(
         "iimagecubearray",
         "iimage2darray",
         "iimage2dms",
+        "iimage2drect",
         "iimage2dmsarray",
         "iimagebuffer",
         "uimage1d",
@@ -350,6 +352,7 @@ STORAGE_IMAGE_TYPE_NAMES = frozenset(
         "uimagecubearray",
         "uimage2darray",
         "uimage2dms",
+        "uimage2drect",
         "uimage2dmsarray",
         "uimagebuffer",
     }
@@ -1584,15 +1587,11 @@ def _function_return_stage_interface_entries(function, struct_map, stage_name):
     return_type = getattr(function, "return_type", None)
     return_struct = _resolve_stage_interface_struct(return_type, struct_map)
     if return_struct is not None:
-        return [
-            _stage_interface_entry(
-                member,
-                getattr(member, "member_type", None),
-                f"{stage_name} stage return member "
-                f"'{return_struct.name}.{getattr(member, 'name', '<anonymous>')}'",
-            )
-            for member in getattr(return_struct, "members", []) or []
-        ]
+        return _struct_stage_interface_entries(
+            return_struct,
+            struct_map,
+            f"{stage_name} stage return member '{return_struct.name}",
+        )
 
     return [
         _stage_interface_entry(
@@ -1602,6 +1601,29 @@ def _function_return_stage_interface_entries(function, struct_map, stage_name):
             f"'{getattr(function, 'name', '<anonymous>')}'",
         )
     ]
+
+
+def _struct_stage_interface_entries(struct, struct_map, context, enclosing=()):
+    """The entries of ``struct``'s members, those of a member that is a structure without a semantic included."""
+    entries = []
+    for member in getattr(struct, "members", []) or []:
+        name = f"{context}.{getattr(member, 'name', '<anonymous>')}"
+        member_type = getattr(member, "member_type", None)
+        inner = _resolve_stage_interface_struct(member_type, struct_map)
+        if (
+            inner is None
+            or inner.name in enclosing
+            or inner is struct
+            or _stage_interface_keys(member)
+        ):
+            entries.append(_stage_interface_entry(member, member_type, f"{name}'"))
+        else:
+            entries.extend(
+                _struct_stage_interface_entries(
+                    inner, struct_map, name, (*enclosing, struct.name)
+                )
+            )
+    return entries
 
 
 _GEOMETRY_STREAM_TYPES = frozenset({"PointStream", "LineStream", "TriangleStream"})
@@ -1627,13 +1649,11 @@ def _stream_parameter_stage_interface_entries(function, struct_map, stage_name):
             if element_struct is None:
                 continue
             entries.extend(
-                _stage_interface_entry(
-                    member,
-                    getattr(member, "member_type", None),
-                    f"{stage_name} stage stream vertex member "
-                    f"'{element_struct.name}.{getattr(member, 'name', '<anonymous>')}'",
+                _struct_stage_interface_entries(
+                    element_struct,
+                    struct_map,
+                    f"{stage_name} stage stream vertex member '{element_struct.name}",
                 )
-                for member in getattr(element_struct, "members", []) or []
             )
     return entries
 
@@ -1671,14 +1691,12 @@ def _function_parameter_stage_interface_entries(
         parameter_struct = _resolve_stage_interface_struct(parameter_type, struct_map)
         if parameter_struct is not None:
             entries.extend(
-                _stage_interface_entry(
-                    member,
-                    getattr(member, "member_type", None),
+                _struct_stage_interface_entries(
+                    parameter_struct,
+                    struct_map,
                     f"{stage_name} stage parameter "
-                    f"'{getattr(parameter, 'name', '<anonymous>')}."
-                    f"{getattr(member, 'name', '<anonymous>')}'",
+                    f"'{getattr(parameter, 'name', '<anonymous>')}",
                 )
-                for member in getattr(parameter_struct, "members", []) or []
             )
         else:
             entries.append(
@@ -1923,7 +1941,7 @@ def _node_allows_resource_access_metadata(node):
         or _is_resource_buffer_type(node_type)
         or _type_has_access_qualifier(node_type)
         or "buffer" in names
-        or "glsl_buffer_block" in names
+        or names & {"glsl_buffer_block", "buffer_reference"}
         or bool(_normalized_metadata_names(names, ADDRESS_SPACE_METADATA_NAMES))
         or any(name in {"buffer", "texture", "sampler", "uav"} for name in names)
     )

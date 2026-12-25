@@ -6,6 +6,7 @@ import re
 from typing import Any, Container, Iterable, Mapping, Sequence
 
 from .scalar_type_identity import canonical_scalar_type_spelling
+from .signed_type_spellings import fold_integer_spellings_in_type
 
 
 def _strip_metal_attribute_blocks(text: str) -> str:
@@ -23,7 +24,7 @@ def _normalize_metal_type_text(type_text: str) -> str:
     text = re.sub(r"\b(?:struct|class|typename)\s+", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"\s*([<>,*&\[\]()])\s*", r"\1", text)
-    return text.strip()
+    return fold_integer_spellings_in_type(text.strip())
 
 
 def _metal_declared_type_and_name(declaration: str) -> tuple[str, str] | None:
@@ -638,6 +639,19 @@ def _canonical_explicit_specialization(
     return canonical_specialization
 
 
+def function_body_start(source: str) -> int:
+    """Where the body of the function that ``source`` starts with opens, or the length of ``source``.
+
+    A brace between parentheses belongs to a default argument, as in ``f(Tag<N> tag = {})``.
+    """
+    body_start = source.find("{")
+    while body_start != -1:
+        if source.count("(", 0, body_start) <= source.count(")", 0, body_start):
+            return body_start
+        body_start = source.find("{", body_start + 1)
+    return len(source)
+
+
 def deducible_template_parameters(preprocessor: Any, template: Any) -> set[str]:
     """Template parameters of ``template`` that its function parameter types can deduce.
 
@@ -646,8 +660,7 @@ def deducible_template_parameters(preprocessor: Any, template: Any) -> set[str]:
     arguments before any default applies.
     """
     source = str(getattr(template, "source", "") or "")
-    body = source.find("{")
-    header = source if body == -1 else source[:body]
+    header = source[: function_body_start(source)]
     span = preprocessor._function_parameter_list_span(header)
     if span is None:
         return set()

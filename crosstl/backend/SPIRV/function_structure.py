@@ -26,6 +26,7 @@ _OPAQUE_KINDS = frozenset(
         "sampled_image",
         "runtime_array",
         "acceleration_structure",
+        "hit_object",
         "ray_query",
         "named_barrier",
     }
@@ -194,6 +195,15 @@ class SpirvFunctionStructure:
             type_name or "", f"{name}{suffix}", spirv_type_id=type_id
         )
         return declaration, VariableNode("", name)
+
+    def leave_flag(self, label):
+        name = stem = f"leave_{str(label).lstrip('%')}"
+        count = 0
+        while name in self._taken_names:
+            count += 1
+            name = f"{stem}_{count}"
+        self._taken_names.add(name)
+        return VariableNode("bool", name), VariableNode("", name)
 
     def structured_body(self, statements, expressions):
         body = self._structured_body(statements, expressions)

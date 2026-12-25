@@ -32,10 +32,10 @@ from .declared_identifiers import (
 from .declared_types import UndeclaredTypeError, VectorElementTypeError
 from .descriptor_arrays import DescriptorArrayUnsupportedError
 from .device_private_globals import DevicePrivateGlobalUnsupportedError
-from .device_references import DeviceReferenceUnsupportedError
 from .device_variables import DeviceVariableUnsupportedError
 from .dxr_ray_interfaces import DxrRayInterfaceUnsupportedError
 from .feedback_textures import FeedbackTextureUnsupportedError
+from .flat_arrays import WalkedArrayError
 from .fragment_colour_outputs import (
     FragmentColourOutputUnsupportedError,
     name_fragment_colour_outputs,
@@ -62,19 +62,22 @@ from .matrix_spellings import AmbiguousMatrixSpellingError
 from .metal_ray_dispatch import MetalRayDispatchUnsupportedError
 from .metal_runtime_types import MetalRuntimeTypeUnsupportedError
 from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
+from .nested_stage_interfaces import NestedStageInterfaceError
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError
 from .partitioned_waves import PartitionedWaveUnsupportedError
 from .passes import GROUPS
 from .portable_math import PortableMathError
 from .powi_helpers import PowiUnsupportedError
+from .program_words import ProgramWords, program_words
 from .relative_vertex_ids import RelativeVertexIdUnsupportedError
+from .returned_pointers import WrittenCallError
 from .row_major_members import RowMajorMemberError
 from .row_major_struct_members import RowMajorStructMemberUnsupportedError
 from .rule_pragmas import take_declared_families
 from .rule_table import FAMILIES, SOURCE_RULES, TARGET_ENTRIES
 from .sampler_states import FixedSamplerStateUnsupportedError
-from .scalar_brace_values import ScalarBraceInitializerError
+from .scalar_brace_values import EnumInitializerError, ScalarBraceInitializerError
 from .shader_execution_reordering import ShaderExecutionReorderingUnsupportedError
 from .shader_records import ShaderRecordBufferUnsupportedError
 from .shadow_samples import ShadowSampleUnsupportedError, legalize_shadow_samples
@@ -117,6 +120,7 @@ from .unsized_arrays import (
     StorageBufferParameterUnsupportedError,
     UnsizedArrayUnsupportedError,
 )
+from .untyped_declarations import UntypedDeclarationError
 from .vertex_input_positions import VertexInputPositionUnsupportedError
 from .void_casts import VoidCastError
 from .void_values import VoidValueError
@@ -126,6 +130,7 @@ from .workgroup_collectives import WorkgroupCollectiveError
 from .workgroup_uniform_load import WorkgroupUniformLoadError
 
 __all__ = [
+    "EnumInitializerError",
     "ConflictingConstantError",
     "ConflictingStructError",
     "AggregateEqualityOperandError",
@@ -141,6 +146,7 @@ __all__ = [
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
+    "NestedStageInterfaceError",
     "PackedMemberLayoutError",
     "StageInterfaceUnsupportedError",
     "TessFactorUnsupportedError",
@@ -152,7 +158,6 @@ __all__ = [
     "DebugPrintfUnsupportedError",
     "DebugPrintfValueUnsupportedError",
     "DescriptorArrayUnsupportedError",
-    "DeviceReferenceUnsupportedError",
     "DeviceVariableUnsupportedError",
     "DxrRayInterfaceUnsupportedError",
     "FAMILIES",
@@ -167,6 +172,8 @@ __all__ = [
     "WorkGraphUnsupportedError",
     "WorkgroupCollectiveError",
     "WorkgroupUniformLoadError",
+    "WalkedArrayError",
+    "WrittenCallError",
     "HlslGeometryStreamUnsupportedError",
     "RowMajorStructMemberUnsupportedError",
     "HlslRayPayloadUnsupportedError",
@@ -218,6 +225,7 @@ __all__ = [
     "UndeclaredTypeError",
     "UnionWordViewError",
     "UnsizedArrayUnsupportedError",
+    "UntypedDeclarationError",
     "VectorElementTypeError",
     "VoidCastError",
     "VoidValueError",
@@ -239,9 +247,18 @@ class RuleReport:
     unresolved: int = 0
     configurations: set = field(default_factory=set)
     declared_families: frozenset = frozenset()
+    words: ProgramWords = None
 
     def count(self, family):
         self.annotated[family] = self.annotated.get(family, 0) + 1
+
+    def may_use(self, names) -> bool:
+        """Whether the program held one of ``names`` before the first pass; true when its words were not read."""
+        return self.words is None or self.words.any_of(names)
+
+    def may_use_part(self, *parts) -> bool:
+        """Whether a word of the program contained one of the lower-case ``parts``, as :meth:`may_use`."""
+        return self.words is None or self.words.any_containing(*parts)
 
     def to_json(self) -> dict:
         return {
@@ -266,6 +283,7 @@ def apply_rule_carrying(program, source, target, entry_point=None) -> RuleReport
     """
     report = RuleReport(source=str(source or ""), target=str(target or ""))
     report.declared_families = take_declared_families(program, report.target)
+    report.words = program_words(program)
     for group in GROUPS:
         group.run(program, report, entry_point)
     annotations = getattr(program, "annotations", None)

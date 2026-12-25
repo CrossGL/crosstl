@@ -48,6 +48,10 @@ from .metal_buffer_component_stores import (
 )
 from .metal_buffer_resource_types import metal_generic_buffer_resource_types
 from .metal_grid_quads import collect_metal_grid_quad_widths
+from .metal_imageblocks import (
+    metal_attachment_imageblock_struct_names,
+    metal_imageblock_layout_struct_names,
+)
 from .metal_matrix_builtins import (
     MetalMatrixBuiltins,
 )
@@ -125,6 +129,7 @@ class MetalProgramStateMixin:
         self.metal_mesh_primitive_struct_names = set()
         self.metal_fragment_entry_input_struct_names = set()
         self.metal_fragment_entry_output_struct_names = set()
+        self.metal_colour_struct_names = set()
         self.metal_stage_io_struct_names = set()
         self.metal_stage_io_member_lowerings = {}
         self.metal_signed_builtin_members = {}
@@ -244,6 +249,7 @@ class MetalProgramStateMixin:
         self.unsupported_glsl_buffer_block_struct_names = set()
         self.required_image_atomic_compare_helpers = set()
         self.required_pointer_atomic_compare_helpers = set()
+        self.metal_float_atomic_helpers = set()
         self.required_metal_inverse_helpers = set()
         self.metal_matrix_builtins = MetalMatrixBuiltins(self)
         self.metal_array_arguments = MetalArrayArguments(self)
@@ -358,6 +364,14 @@ class MetalProgramStateMixin:
             | set(self.metal_vertex_entry_output_struct_names)
             | set(self.metal_fragment_entry_input_struct_names)
             | set(self.metal_fragment_entry_output_struct_names)
+        )
+        # A structure with explicit imageblock layout is storage, not an interface (:mod:`.metal_imageblocks`).
+        imageblock_layouts = metal_imageblock_layout_struct_names(self, ast, structs)
+        self.metal_fragment_entry_input_struct_names -= imageblock_layouts
+        self.metal_stage_io_struct_names -= imageblock_layouts
+        self.metal_colour_struct_names = (
+            self.metal_fragment_entry_output_struct_names
+            | metal_attachment_imageblock_struct_names(self, ast)
         )
         self.metal_ray_payload_parameter_types = (
             self.collect_metal_ray_payload_parameter_types(getattr(ast, "stages", {}))

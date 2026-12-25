@@ -22,6 +22,7 @@ from ..ast import (
     VariableNode,
     WhileNode,
 )
+from ..ray_query_vocabulary import ray_query_result_type
 from ..refusals import OpenGLRefusal
 from .array_utils import format_c_style_array_declaration
 from .glsl_exact_lookups import glsl_ray_tracing_intrinsic_call
@@ -126,6 +127,20 @@ class OpenGLStageFunctionMixin:
         if operation == "CandidateProceduralPrimitiveNonOpaque":
             return f"(!{call})"
         return call
+
+    def glsl_ray_query_result_type(self, expr):
+        """A ray query method's type; ``None`` for an index, which is an ``int`` in GLSL and a ``uint`` in DXR."""
+        if isinstance(expr, RayQueryOpNode):
+            operation = expr.operation
+        else:
+            callee = getattr(expr, "function", None)
+            if not isinstance(callee, MemberAccessNode) or not self.is_ray_query_type(
+                self.expression_result_type(callee.object)
+            ):
+                return None
+            operation = callee.member
+        result = ray_query_result_type(operation)
+        return None if result == "uint" else result
 
     def is_bool_ray_query_call(self, expr):
         if isinstance(expr, RayQueryOpNode):
@@ -868,12 +883,14 @@ class OpenGLStageFunctionMixin:
                 seen_entries.add(id(func))
                 if entry_declares_parameter_struct(func):
                     return True
-                # Only vertex and fragment entry points flatten their interface structure locals into stage
-                # variables; any other stage's local of that type is an ordinary structure value.
-                if stage_name not in {
-                    "vertex",
-                    "fragment",
-                } and self.function_body_declares_type(func, struct_name):
+                # Only vertex and fragment entry points flatten the locals of the structure they return into stage
+                # variables; any other local of that type is an ordinary structure value.
+                flattened = stage_name in {"vertex", "fragment"} and struct_name == (
+                    self.type_node_name(getattr(func, "return_type", None))
+                )
+                if not flattened and self.function_body_declares_type(
+                    func, struct_name
+                ):
                     return True
 
         for func in getattr(ast, "functions", []) or []:

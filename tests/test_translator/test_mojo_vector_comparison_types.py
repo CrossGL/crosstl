@@ -65,7 +65,7 @@ def test_boolean_reductions_run_with_native_mojo(tmp_path, width):
     # compiler. Compile the unchanged generated return expressions in current
     # syntax wrappers; this validates mask semantics, not whole-module syntax.
     expressions = {
-        name: re.search(rf"fn {name}\([^\n]*\n\s+return (.+)", output).group(1)
+        name: re.search(rf"def {name}\([^\n]*\n\s+return (.+)", output).group(1)
         for name in ("either", "every")
     }
     output = f"""
@@ -130,8 +130,16 @@ def test_mismatched_vector_comparison_is_refused(tmp_path):
     with pytest.raises(ValueError, match="matching element types and widths"):
         translate(
             tmp_path,
-            "shader Probe { bvec2 compare(ivec2 a, vec2 b) { return a < b; } }",
+            "shader Probe { bvec2 compare(ivec2 a, ivec3 b) { return a < b; } }",
         )
+
+
+def test_vector_comparison_converts_the_integer_operand(tmp_path):
+    output = translate(
+        tmp_path,
+        "shader Probe { bvec2 compare(ivec2 a, vec2 b) { return a < b; } }",
+    )
+    assert "a[0].cast[DType.float32](), a[1].cast[DType.float32]())).lt(b)" in output
 
 
 def test_user_defined_any_is_not_replaced(tmp_path):
@@ -225,7 +233,7 @@ shader Probe {{
     # As in the reduction test above, compile the generated return expressions
     # in current-syntax wrappers.
     expressions = {
-        name: re.search(rf"fn {name}\([^\n]*\n\s+return (.+)", output).group(1)
+        name: re.search(rf"def {name}\([^\n]*\n\s+return (.+)", output).group(1)
         for name in ("not_eq", "either", "every")
     }
     program = f"""

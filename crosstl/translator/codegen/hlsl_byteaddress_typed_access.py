@@ -1,9 +1,9 @@
 """Byte-address access to GLSL buffer members whose components are 16 or 64 bits wide.
 
-A std140 or std430 block lowered to a ``ByteAddressBuffer`` reads a 32-bit member with ``Load``/``Load2``/...,
+A std140, std430 or scalar block lowered to a ``ByteAddressBuffer`` reads a 32-bit member with ``Load``/``Load2``/...,
 which return ``uint`` words. Those methods cannot read an ``int16_t``, ``float16_t`` or ``int64_t`` member: a
 ``Load`` at the member's offset returns 32 bits whatever the member's width, and ``Load2`` of a ``u64vec2``
-returns its first component split into two words. The templated forms ``Load<T>`` and ``Store<T>`` (HLSL 2018,
+returns its first component split into two words, as it does for a ``double``. The templated forms ``Load<T>`` and ``Store<T>`` (HLSL 2018,
 Shader Model 6.0; 16-bit ``T`` needs Shader Model 6.2 and ``-enable-16bit-types``) move exactly ``sizeof(T)``
 bytes, so each member is read and written at its own width.
 
@@ -13,10 +13,12 @@ which is how ``hlsl_half_storage`` keeps binary16 structured-buffer elements too
 
 HLSL has no 8-bit load or store, and a byte written through a 32-bit word would race with the writes other
 invocations make to its neighbours, so 8-bit members stay refused. Slang's ``ByteAddressBuffer`` has the same
-templated methods, so the Slang generator uses these helpers too.
+templated methods, so the Slang generator uses these helpers too. slangc loads and stores 8-bit types with them.
 """
 
 from __future__ import annotations
+
+import re
 
 from .glsl_buffer_layout import glsl_buffer_member_leaves
 
@@ -25,16 +27,23 @@ __all__ = [
     "hlsl_byteaddress_is_typed_access",
     "hlsl_byteaddress_typed_load",
     "hlsl_byteaddress_typed_store",
+    "hlsl_byteaddress_wide_column",
+    "is_stored_value_path",
 ]
 
 # CrossGL component type -> the HLSL scalar its bytes move as.
 _STORAGE_SCALARS = {
+    "int8_t": "int8_t",
+    "uint8_t": "uint8_t",
     "int16_t": "int16_t",
     "uint16_t": "uint16_t",
     "float16_t": "uint16_t",
     "int64_t": "int64_t",
     "uint64_t": "uint64_t",
+    "double": "double",
 }
+_VALUE_PATH = re.compile(r"[A-Za-z_]\w*(?:\.\w+|\[\d+\])*")
+_EIGHT_BIT = frozenset({"int8_t", "uint8_t"})
 _SIXTEEN_BIT = frozenset({"int16_t", "uint16_t", "float16_t"})
 
 
@@ -54,7 +63,10 @@ def hlsl_byteaddress_component_refusal(codegen, member_info):
         component_type = leaf.get("component_type")
         if size == 4:
             continue
-        if component_type not in _STORAGE_SCALARS:
+        if component_type not in _STORAGE_SCALARS or (
+            component_type in _EIGHT_BIT
+            and not getattr(codegen, "byte_address_8_bit_access", False)
+        ):
             return (
                 f"{size * 8}-bit {component_type} components have no ByteAddressBuffer "
                 "load or store (it has no 8-bit memory access)"
@@ -125,3 +137,22 @@ def hlsl_byteaddress_typed_store(codegen, buffer_name, offset, value, access):
             buffer_name, offset, stored, storage=_STORAGE_SCALARS[component_type]
         )
     return f"{buffer_name}.Store<{storage}>({offset}, {stored})"
+
+
+def hlsl_byteaddress_wide_column(access):
+    """The access of one column of the ``double`` matrix ``access``, or ``None`` for a matrix of 32-bit components."""
+    if access["component_type"] not in _STORAGE_SCALARS:
+        return None
+    return {
+        "component_type": access["component_type"],
+        "components": access["matrix_rows"],
+    }
+
+
+def is_stored_value_path(value):
+    """Whether ``value`` names a variable, a member of it or a constant element, which is read again at no cost.
+
+    A matrix is stored a column at a time. Any other value is stored through a temporary: ``m[0] = transpose(m[0])``
+    evaluated once for each column would read the columns it has already written.
+    """
+    return _VALUE_PATH.fullmatch(str(value)) is not None

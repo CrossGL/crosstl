@@ -139,3 +139,53 @@ def test_late_lowered_unused_member_is_pruned_for_targets(tmp_path):
         assert "rotate" not in code and "u3c" not in code, backend
     hlsl = crosstl.translate(str(path), backend="directx", format_output=False)
     assert "twiddle_float(" in hlsl
+
+
+# Templates that nothing instantiates call `apply` and `store` on a value of their parameter's type.
+TEMPLATE_CALLS = """#include <metal_stdlib>
+using namespace metal;
+
+template <typename T>
+struct Scale {
+  T scale;
+  T apply(T x) const { return scale * x; }
+  T shift(T x) const { return scale + x; }
+};
+
+template <typename T, typename Op>
+struct Block {
+  T values[4];
+  T store(T x) thread { values[0] = x; return x; }
+  template <typename Other>
+  void each(thread const Other& op) { values[0] = op.apply(values[0]); }
+};
+
+template <typename Op>
+float later(thread Op& op, float x) { return op.apply(x) + op.store(x); }
+
+kernel void k(device float* values [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  Scale<float> scale{2.0f};
+  Block<float, Scale<float>> block;
+  block.values[0] = values[i];
+  values[i] = scale.shift(block.values[0]);
+}
+"""
+
+
+def test_a_member_that_only_templates_call_on_a_value_is_dropped(tmp_path):
+    path = tmp_path / "kernel.metal"
+    path.write_text(TEMPLATE_CALLS)
+    for target in ("cgl", "metal"):
+        code = crosstl.translate(str(path), backend=target)
+        assert "shift" in code
+        assert not re.search(r"__(?:apply|store)\b", code), code
+
+
+def test_an_attributed_entry_point_reaches_members():
+    """MLX writes ``[[kernel, max_total_threads_per_threadgroup(n)]] void``; that is an entry point like ``kernel``."""
+    attributed = SOURCE.replace(
+        "kernel void k(", "[[kernel, max_total_threads_per_threadgroup(32)]] void k("
+    )
+    definitions = _definitions(MetalPreprocessor().preprocess(attributed))
+    assert "Scan_float__total" in definitions
+    assert "Scan_pair2__total" not in definitions

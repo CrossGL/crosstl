@@ -9,9 +9,9 @@ The side effects run first, in left-to-right order, and the rest of the
 statement then reads the updated l-values, or a ``let`` copy of the prior value
 for a postfix operator. Reads that the source leaves unsequenced against those
 side effects (``i + i++``) are undefined in C, GLSL and HLSL, so any order is
-faithful. Conditional evaluation is not: a side effect in the right operand of
-``&&`` or ``||`` or in a ternary branch raises ``ValueError`` rather than
-running unconditionally. A ``for`` update with such side effects runs in the
+faithful. Conditional evaluation is not: ``wgsl_conditional_temporaries`` first
+moves a side effect in the right operand of ``&&`` or ``||`` or in a ternary
+branch into an ``if``, so that it does not run unconditionally. A ``for`` update with such side effects runs in the
 ``continuing`` block of a ``loop`` (``wgsl_loop_continuing``). So does a side effect whose
 l-value calls a function, because the lowering evaluates that l-value twice.
 
@@ -59,6 +59,7 @@ from ..ast import (
     iter_ast_child_nodes,
 )
 from ..refusals import WGSLRefusal
+from ..semantics.hub_types import call_name, type_from_name
 
 INCREMENT_OPERATORS = ("++", "--")
 SHORT_CIRCUIT_OPERATORS = ("&&", "||")
@@ -381,6 +382,11 @@ class WGSLValueSideEffectsMixin:
                 node
             ):
                 continue
+            if (
+                isinstance(node, FunctionCallNode)
+                and type_from_name(call_name(node)) is not None
+            ):
+                continue  # a conversion such as uint(i)
             raise WGSLRefusal(
                 f"WGSL target cannot lower {context} used as a value: its l-value "
                 f"contains {describe(node)}, which the lowering would evaluate twice"

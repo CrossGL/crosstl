@@ -76,14 +76,15 @@ def test_mutable_references_import_as_inout_parameters():
     assert "int Counter_value(Counter self)" in crossgl
 
 
-def test_mutable_slices_are_not_inout_values():
+def test_mutable_slices_are_inout_arrays():
     crossgl = _compact(_import("""
             pub fn fill(values: &mut [f32], x: &mut f32) {
                 values[0] = *x;
             }
             """))
     assert "inout float x" in crossgl
-    assert "inout float values" not in crossgl
+    # The writes reach the caller, and the array stays one: its length comes from each call.
+    assert "inout float values[]" in crossgl
 
 
 def _run_rust(tmp_path, name, program_text):

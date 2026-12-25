@@ -24,6 +24,19 @@ from .generic_function_utils import (
 from .slang_projected_compare import SLANG_PROJECTED_COMPARE_FORMS
 from .slang_texture_arguments import link_texture_arguments
 from .stage_utils import normalize_stage_name
+from .texture_lod_clamp import (
+    TEXTURE_COMPARE_LOD_CLAMP_INTRINSIC_NAMES,
+    TEXTURE_SAMPLE_LOD_CLAMP_INTRINSIC_NAMES,
+)
+
+
+def _names_type(name, code):
+    """Whether ``code`` uses ``name`` as a type; a structure member or variable may be called ``T`` as well."""
+    name = re.escape(name)
+    return re.search(
+        rf"(?<!\.)\b{name}\s+[A-Za-z_]|(?<!\.)\b{name}\(|[<,(]\s*{name}\s*(?:>|,[^()]*>|\)\s*[\w(])",
+        code,
+    )
 
 
 class SlangProgramSymbolsMixin:
@@ -69,7 +82,7 @@ class SlangProgramSymbolsMixin:
             for param in generic_function_parameters(func)
         }
         for name in sorted(generic_names):
-            if re.search(rf"\b{re.escape(name)}\b", result):
+            if _names_type(name, result):
                 raise SlangRefusal(
                     "Slang codegen cannot emit unresolved generic parameter "
                     f"'{name}'; specialize generic declarations before Slang "
@@ -701,6 +714,12 @@ class SlangProgramSymbolsMixin:
             return self.expression_root_identifier_name(node.object)
         return None
 
+    def texture_declaration_name(self, node):
+        """The variable, parameter or function that declares which kind of texture ``node`` is."""
+        if isinstance(node, FunctionCallNode):
+            return self.expression_root_identifier_name(node.function)
+        return self.expression_root_identifier_name(node)
+
     def collect_explicit_sampler_resource_names(self, node):
         declared_types = self.collect_declared_type_names(node)
         explicit_texture_names = set()
@@ -723,8 +742,10 @@ class SlangProgramSymbolsMixin:
             "textureGatherOffset",
             "textureGatherOffsets",
             "textureQueryLod",
+            *TEXTURE_SAMPLE_LOD_CLAMP_INTRINSIC_NAMES,
         }
         compare_calls = {
+            *TEXTURE_COMPARE_LOD_CLAMP_INTRINSIC_NAMES,
             "textureCompare",
             "textureCompareLod",
             "textureCompareLodOffset",
@@ -752,9 +773,11 @@ class SlangProgramSymbolsMixin:
             if len(args) < 2:
                 continue
             texture_name = self.expression_root_identifier_name(args[0])
-            sampler_name = self.expression_root_identifier_name(args[1])
+            sampler_name = self.texture_declaration_name(args[1])
             has_explicit_sampler = self.is_sampler_state_type(
-                declared_types.get(sampler_name)
+                self.user_function_return_types.get(sampler_name)
+                if isinstance(args[1], FunctionCallNode)
+                else declared_types.get(sampler_name)
             )
             if not has_explicit_sampler:
                 if texture_name:
@@ -777,6 +800,7 @@ class SlangProgramSymbolsMixin:
             is not None,
             explicit_texture_names,
             implicit_texture_names,
+            self.separate_texture_functions,
         )
         separated_texture_names = explicit_texture_names - implicit_texture_names
         comparison_sampler_names = {

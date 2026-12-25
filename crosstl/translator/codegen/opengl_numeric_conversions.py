@@ -24,6 +24,7 @@ from ..ast import (
     UnaryOpNode,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.buffer_references import is_buffer_reference
 from ..structure_conversions import StructureConversionKind
 from .array_utils import (
     evaluate_literal_int_expression,
@@ -95,11 +96,18 @@ class OpenGLNumericConversionMixin:
                 "constructor-arguments-have-side-effects",
             )
         if not arguments:
-            return self.glsl_registered_default_struct_construction(expr, constructor)
+            registered = self.glsl_registered_default_struct_construction(
+                expr, constructor
+            )
+            return registered or self.glsl_value_initialized_expression(
+                expr, constructor
+            )
         if len(arguments) != 1:
             return None
 
         argument = arguments[0]
+        if is_buffer_reference(struct_node):
+            return f"{constructor}({self.generate_expression(argument)})"
         source_type = self.glsl_source_expression_type(argument)
         if source_type is not None and self.map_type(source_type) == constructor:
             return self.generate_expression(argument)
@@ -368,6 +376,52 @@ class OpenGLNumericConversionMixin:
         match = re.fullmatch(r"(?:bfloat|bfloat16vec)([234])", source_type)
         return int(match.group(1)) if match else None
 
+    @staticmethod
+    def _glsl_common_floating_operand(infos):
+        """The operand of ``fmin`` or ``fmax`` whose type the others convert to: the widest floating one."""
+        floating = [info for info in infos if info["family"] == "float"]
+        return max(floating, key=lambda info: info["width"], default=None)
+
+    def glsl_common_floating_operands(self, infos, rendered):
+        """The operands of ``fmin`` or ``fmax``, which take floating values of one type, at that type.
+
+        A scalar converts to a floating vector and an integer to a floating value, as in MSL.
+        """
+        common = self._glsl_common_floating_operand(infos)
+        if common is None or any(
+            info["mapped"] != common["mapped"]
+            and info["width"] != 1
+            and (info["family"] == "float" or info["width"] != common["width"])
+            or info["bits"] > common["bits"]
+            and info["family"] == "float"
+            for info in infos
+        ):
+            return infos, rendered
+        return [common] * len(infos), [
+            (
+                text
+                if info["mapped"] == common["mapped"]
+                else f"{common['mapped']}({text})"
+            )
+            for info, text in zip(infos, rendered)
+        ]
+
+    def glsl_common_floating_type(self, args):
+        """The result type of ``fmin`` or ``fmax`` of ``args``."""
+        types = [self.expression_result_type(arg) for arg in args]
+        infos = [self.glsl_value_type_info(item) if item else None for item in types]
+        if any(info is None for info in infos):
+            return types[0]
+        common = self._glsl_common_floating_operand(infos)
+        return types[0] if common is None else types[infos.index(common)]
+
+    def glsl_is_narrow_element(self, vtype):
+        """Whether a pointer to ``vtype`` points at a value held in a wider GLSL type, which its uses must know."""
+        return (
+            self.glsl_narrow_float_width(vtype) is not None
+            or self.glsl_narrow_integer_contract(vtype) is not None
+        )
+
     def glsl_narrow_float_width(self, vtype):
         return self.glsl_half_width(vtype) or self.glsl_bfloat_width(vtype)
 
@@ -581,8 +635,8 @@ class OpenGLNumericConversionMixin:
             return value
         source_type = self.glsl_source_expression_type(source_node)
         info = self.glsl_value_type_info(source_type)
-        # The rounding helper needs findMSB: GLSL 4.00 or GLSL ES 3.10.
-        if self.GLSL_TARGET_DISPLAY_NAME != "OpenGL" or not glsl_version_reaches(
+        # The rounding helper needs findMSB (GLSL 4.00 or GLSL ES 3.10); WebGL 2 output finds the leading bit itself.
+        if self.GLSL_TARGET_DISPLAY_NAME != "WebGL" and not glsl_version_reaches(
             self, "a half conversion", 400, es=310
         ):
             self.glsl_scalar_conversion_error(
@@ -890,7 +944,7 @@ class OpenGLNumericConversionMixin:
                 source_element = binding.get("source_element_type")
                 return (
                     source_element
-                    if self.glsl_narrow_float_width(source_element) is not None
+                    if self.glsl_is_narrow_element(source_element)
                     else binding["element_type"]
                 )
 
@@ -1012,6 +1066,10 @@ class OpenGLNumericConversionMixin:
         narrow = self.glsl_narrow_integer_contract(value_type)
         if narrow is None:
             return generated
+        literal = re.fullmatch(r"int\((\d+)\)", generated)
+        if literal is not None and int(literal[1]) < 1 << (narrow["bits"] - 1):
+            # The initializer of a global constant may not call ``bitfieldExtract``.
+            return literal[1]
         return f"bitfieldExtract({generated}, 0, {narrow['bits']})"
 
     def glsl_explicit_literal_conversion(self, generated, expected):

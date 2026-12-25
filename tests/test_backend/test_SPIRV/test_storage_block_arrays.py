@@ -98,6 +98,23 @@ def test_header_block_arrays_translate_to_checked_glsl(tmp_path):
     check_natively(tmp_path, "opengl", translate(HEADER, "opengl"))
 
 
-def test_uniform_block_arrays_are_refused():
+@pytest.mark.parametrize("backend", ["directx", "vulkan", "opengl"])
+def test_uniform_block_arrays_keep_their_layout(tmp_path, backend):
+    crossgl = translate(UNIFORM, "cgl")
+    assert (
+        "ConstantBuffer<U> ubos[2] @set(0) @binding(0) @buffer_layout(std140);"
+        in crossgl
+    )
+    assert "(ubos[0].v + ubos[1].v)" in crossgl
+    check_natively(tmp_path, backend, translate(UNIFORM, backend))
+
+
+def test_uniform_block_arrays_with_offsets_of_their_own_are_refused(tmp_path):
+    source = tmp_path / "placed.spvasm"
+    text = UNIFORM.read_text(encoding="utf-8")
+    assert "OpMemberDecorate %25 0 Offset 0" in text
+    source.write_text(
+        text.replace("%25 0 Offset 0", "%25 0 Offset 32"), encoding="utf-8"
+    )
     with pytest.raises(SpirvBlockArrayUnsupportedError, match="'ubos'.*Uniform blocks"):
-        translate(UNIFORM, "cgl")
+        translate(source, "cgl")

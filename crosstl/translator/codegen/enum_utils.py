@@ -163,6 +163,21 @@ def collect_generic_enum_specializations(nodes, definitions, type_name_string):
     )
 
 
+def add_specialized_function_enums(generator, functions):
+    """Add the generic enum instances that only the specialized ``functions`` name, such as a returned
+    ``Result<T, int>`` that is ``Result<float, int>`` in ``wrap<float>``, to the ones ``generator`` declares.
+    """
+    specializations = collect_generic_enum_specializations(
+        functions, generator.generic_enum_struct_definitions, generator.type_name_string
+    )
+    for type_text, specialization in specializations.items():
+        generator.generic_enum_specializations.setdefault(type_text, specialization)
+        generator.enum_struct_type_names.add(specialization["struct_name"])
+    generator.struct_member_types.update(
+        collect_generic_enum_specialization_member_types(generator, specializations)
+    )
+
+
 def collect_generic_parameter_names(value):
     names = {"Self"}
     visited = set()
@@ -222,7 +237,10 @@ def type_text_contains_generic_parameter(type_text, generic_names):
         return False
     base_name, generic_args = generic_type_parts(type_text)
     if not generic_args:
-        return base_name in generic_names
+        # An integer argument may compute with a parameter: `D-1`.
+        return any(
+            word in generic_names for word in re.findall(r"[A-Za-z_]\w*", base_name)
+        )
     return any(
         type_text_contains_generic_parameter(arg, generic_names) for arg in generic_args
     )
@@ -935,7 +953,9 @@ def generic_enum_specialization_name(type_name):
 
 
 def sanitize_type_name(type_name):
-    return re.sub(r"_+", "_", re.sub(r"[^0-9A-Za-z_]", "_", str(type_name))).strip("_")
+    # `Step<-3>` and `Step<3>` are two types.
+    text = re.sub(r"-\s*(?=\d)", "negative_", str(type_name))
+    return re.sub(r"_+", "_", re.sub(r"[^0-9A-Za-z_]", "_", text)).strip("_")
 
 
 def _strip_reference_wrappers(type_name):

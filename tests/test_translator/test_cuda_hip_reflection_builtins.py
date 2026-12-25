@@ -5,6 +5,7 @@ type, so the emitters wrote calls nvcc and hipcc rejected as undeclared identifi
 generate a helper per type that follows GLSL 4.60 section 8.5, as they already do for ``normalize``.
 """
 
+import re
 import shutil
 import subprocess
 
@@ -226,16 +227,22 @@ def test_half2_operands_get_helpers(tmp_path, backend):
     code = translate(tmp_path, backend, HALF2_KERNEL)
     lines = {line.strip() for line in kernel_body(code).splitlines()}
 
-    assert REFLECT_HALF2 in code
+    reflect = REFLECT_HALF2
+    half2 = "cgl_half2" if backend == "hip" else "half2"
+    if backend == "hip":
+        reflect = reflect.replace("__floats2half2_rn", "cgl_make_half2")
+        reflect = re.sub(r"(?<![_\w])half2 ", "cgl_half2 ", reflect)
+        reflect = reflect.replace("cgl_half2_reflect", "cgl_cgl_half2_reflect")
+    assert reflect in code
     for signature in (
-        "__device__ inline half2 cgl_half2_refract(half2 i, half2 n, float eta)",
-        "__device__ inline half2 cgl_half2_faceforward(half2 n, half2 i, half2 nref)",
+        f"__device__ inline {half2} cgl_{half2}_refract({half2} i, {half2} n, float eta)",
+        f"__device__ inline {half2} cgl_{half2}_faceforward({half2} n, {half2} i, {half2} nref)",
     ):
         assert signature in code
     for statement in (
-        "half2 r = cgl_half2_reflect(a, b);",
-        "half2 t = cgl_half2_refract(a, b, 0.5f);",
-        "half2 g = cgl_half2_faceforward(a, b, a);",
+        f"{half2} r = cgl_{half2}_reflect(a, b);",
+        f"{half2} t = cgl_{half2}_refract(a, b, 0.5f);",
+        f"{half2} g = cgl_{half2}_faceforward(a, b, a);",
     ):
         assert statement in lines
 
@@ -245,20 +252,12 @@ def test_half2_operands_get_helpers(tmp_path, backend):
     ("statements", "call"),
     [
         (
-            "ivec2 a = ivec2(1, -1); ivec2 b = ivec2(0, 1); ivec2 r = reflect(a, b);",
-            "reflect(",
-        ),
-        (
             "vec3 a = vec3(1.0); vec2 b = vec2(1.0); vec3 r = reflect(a, b);",
             "reflect(",
         ),
         (
             "vec3 a = vec3(1.0); vec3 b = vec3(1.0); vec3 r = refract(a, b, vec3(0.5));",
             "refract(",
-        ),
-        (
-            "ivec3 a = ivec3(1); vec3 r = faceforward(a, a, a);",
-            "faceforward(",
         ),
         ("vec3 a = vec3(1.0); vec3 r = reflect(a);", "reflect takes 2 arguments"),
     ],
@@ -272,6 +271,19 @@ def test_uncovered_operands_are_refused(tmp_path, backend, label, statements, ca
     assert refused.value.code == f"project.translate.{backend}-lowering-unsupported"
     assert refused.value.target == backend
     assert f"{label} cannot lower 1 construct: {call}" in str(refused.value)
+
+
+@pytest.mark.parametrize(("backend", "label"), [("cuda", "CUDA"), ("hip", "HIP")])
+def test_integer_vectors_become_floats(tmp_path, backend, label):
+    """GLSL's implicit conversion of ``ivec3`` to ``vec3`` applies to the operands of these functions."""
+    statements = (
+        "ivec3 a = ivec3(1); vec3 r = faceforward(a, a, a); vec3 q = reflect(a, r);"
+    )
+    code = translate(tmp_path, backend, REFUSED_KERNEL.format(statements=statements))
+
+    converted = "make_float3(a.x, a.y, a.z)"
+    assert f"cgl_float3_faceforward({converted}, {converted}, {converted})" in code
+    assert f"cgl_float3_reflect({converted}, r)" in code
 
 
 def _compile(tmp_path, tool, args, code, suffix):

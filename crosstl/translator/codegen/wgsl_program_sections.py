@@ -12,6 +12,7 @@ from ..semantics.enum_values import (
 )
 from ..semantics.rewrite import pure_user_function_names
 from .ast_walk import walk_ast_values
+from .dual_source_outputs import DUAL_SOURCE_ENABLE_DIRECTIVE, declares_second_source
 from .enum_utils import (
     collect_enum_type_names,
     collect_enum_variant_constants,
@@ -27,9 +28,17 @@ from .wgsl_clip_distances import (
     CLIP_DISTANCES_ENABLE_DIRECTIVE,
     collect_clip_distance_members,
 )
+from .wgsl_derivative_uniformity import (
+    DERIVATIVE_UNIFORMITY_DIRECTIVE,
+    takes_conditional_derivatives,
+)
 from .wgsl_enums import (
     generate_enum_constants,
     split_enums,
+)
+from .wgsl_extension_inputs import (
+    RAY_PIPELINE_ENABLE_DIRECTIVE,
+    extension_input_directives,
 )
 from .wgsl_frexp_modf import (
     wgsl_frexp_modf_helpers,
@@ -52,6 +61,7 @@ from .wgsl_pointer_locals import addressable_module_names
 from .wgsl_primitive_index import (
     PRIMITIVE_INDEX_ENABLE_DIRECTIVE,
 )
+from .wgsl_ray_queries import RAY_QUERY_ENABLE_DIRECTIVE
 from .wgsl_read_only_globals import (
     read_only_module_names,
 )
@@ -62,6 +72,7 @@ from .wgsl_specialized_workgroup_size import (
     WorkgroupSizeOverrides,
 )
 from .wgsl_stage_io import (
+    WGSLStageIOUnsupportedError,
     vertex_output_interpolation,
 )
 from .wgsl_uniform_registers import (
@@ -85,11 +96,13 @@ class WGSLProgramSectionMixin:
         self._location_counters = {"in": 0, "out": 0, "generic": 0}
         self._next_implicit_binding_by_group = {}
         self._identifier_scopes = []
+        self._entry_resource_names = set()
         self._identifier_alias_scopes = []
         self._pointer_identifier_scopes = []
         self._parameter_plan_stack = []
         self._value_type_scopes = []
         self._local_mutability_scopes = []
+        self._local_constant_scopes = []
         self._resource_alias_scopes = []
         self._function_return_types = {}
         self._function_return_types_by_signature = {}
@@ -107,6 +120,8 @@ class WGSLProgramSectionMixin:
         self._generic_struct_definitions = {}
         self._generic_struct_specializations = {}
         self._generic_struct_specialized_names = {}
+        self._program_generic_parameter_names = set()
+        self._requested_generic_structs = []
         self._cbuffer_member_types = {}
         self._struct_resource_paths = {}
         self._glsl_buffer_block_struct_names = set()
@@ -156,6 +171,8 @@ class WGSLProgramSectionMixin:
         self._builtin_option_specializations = {}
         self._generic_function_specializer = None
         self._uses_primitive_index = False
+        self._uses_ray_queries = False
+        self._blends_two_sources = declares_second_source(ast)
         self._uses_clip_distances = False
         self._clip_distance_members = set()
         self._scalar_clip_distance_members = set()
@@ -493,6 +510,10 @@ class WGSLProgramSectionMixin:
                 helper_section_index + (1 if helper_functions else 0),
                 "\n\n".join(specialized_functions),
             )
+        if self._requested_generic_structs:
+            emitted_sections.insert(
+                helper_section_index, "\n\n".join(self._requested_generic_structs)
+            )
         if stage_functions:
             emitted_sections.append("\n\n".join(stage_functions))
 
@@ -537,14 +558,36 @@ class WGSLProgramSectionMixin:
                 "\n\n".join(section for section in emitted_sections if section)
             )
 
+        if any("@vertex" in line for line in lines) and not any(
+            "@builtin(position)" in line for line in lines
+        ):
+            raise WGSLStageIOUnsupportedError(
+                "WGSL target cannot write a vertex stage without a position: every WebGPU vertex stage returns one, "
+                "and there is no tessellation or geometry stage that could compute it later"
+            )
+
         # Enable directives come before every declaration.
         enable_directives = [
             directive
             for used, directive in (
                 (self._uses_clip_distances, CLIP_DISTANCES_ENABLE_DIRECTIVE),
                 (self._uses_primitive_index, PRIMITIVE_INDEX_ENABLE_DIRECTIVE),
+                (self._uses_ray_queries, RAY_QUERY_ENABLE_DIRECTIVE),
+                (self._blends_two_sources, DUAL_SOURCE_ENABLE_DIRECTIVE),
             )
             if used
         ]
+        enable_directives += extension_input_directives(lines)
+        if RAY_PIPELINE_ENABLE_DIRECTIVE in enable_directives and not any(
+            ": ray_query" in line for line in lines
+        ):
+            # An acceleration structure needs one of the two ray extensions.
+            enable_directives = [
+                directive
+                for directive in enable_directives
+                if directive != RAY_QUERY_ENABLE_DIRECTIVE
+            ]
+        if takes_conditional_derivatives(lines):
+            enable_directives.append(DERIVATIVE_UNIFORMITY_DIRECTIVE)
         if enable_directives:
             lines[1:1] = ["", *enable_directives]

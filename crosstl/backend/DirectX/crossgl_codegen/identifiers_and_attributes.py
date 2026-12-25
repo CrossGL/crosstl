@@ -8,6 +8,8 @@ from crosstl.translator.codegen.hlsl_buffer_layout import (
 )
 
 from ...common_ast import ArrayAccessNode
+from ..aggregate_casts import ArrayRank
+from ..compute_quad_groups import thread_group_size_arguments
 from ..DirectxAst import (
     EnumNode,
     FunctionNode,
@@ -17,7 +19,7 @@ from ..DirectxAst import (
     VariableNode,
 )
 from ..vk_constant_ids import has_vk_constant_id
-from ..vk_locations import vk_location_suffix
+from ..vk_locations import blend_source_attributes, vk_location_suffix
 from ..work_graph_import import crossgl_work_graph_parameter_attributes
 
 
@@ -140,8 +142,20 @@ class IdentifierAttributeMixin:
             if size is None:
                 parts.append("[]")
             else:
-                parts.append(f"[{self.generate_expression(size, is_main)}]")
+                extent = self.computed_array_extent(node, size)
+                if extent is None:
+                    extent = self.generate_expression(size, is_main)
+                parts.append(f"[{extent}]")
         return "".join(parts)
+
+    def declare_local_type_alias(self, alias):
+        """Resolve a function's own alias until the end of the function."""
+        alias_type = getattr(alias, "alias_type", None) or alias.original_type
+        self.source_type_aliases = {**self.source_type_aliases, alias.name: alias_type}
+        self.type_alias_array_sizes = {
+            **self.type_alias_array_sizes,
+            alias.name: getattr(alias, "array_sizes", None) or (),
+        }
 
     def generate_type_alias_declaration(self, alias):
         """Write an HLSL ``typedef`` or ``using`` alias as a CrossGL ``typedef``.
@@ -166,10 +180,11 @@ class IdentifierAttributeMixin:
             if member_value is None:
                 code += "    " * (indent + 1) + f"{member_name},\n"
             else:
-                code += (
-                    "    " * (indent + 1)
-                    + f"{member_name} = {self.generate_expression(member_value)},\n"
-                )
+                # CrossGL has no enumerator names inside an initializer, so ``Z = X | Y`` gets its value.
+                value = self.enumerator_values.get(f"{enum.name}::{member_name}")
+                if value is None or not self.reads_named_constant(member_value):
+                    value = self.generate_expression(member_value)
+                code += "    " * (indent + 1) + f"{member_name} = {value},\n"
         code += "    " * indent + "}\n"
         return code
 
@@ -219,6 +234,8 @@ class IdentifierAttributeMixin:
             args = getattr(attr, "args", getattr(attr, "arguments", []))
             if args:
                 rendered_args = ", ".join(self.generate_expression(arg) for arg in args)
+                if attr_name.lower() == "numthreads":
+                    rendered_args = ", ".join(thread_group_size_arguments(self, args))
                 lines += "    " * indent + f"{prefix}{attr_name}({rendered_args})\n"
             else:
                 lines += "    " * indent + f"{prefix}{attr_name}\n"
@@ -248,6 +265,9 @@ class IdentifierAttributeMixin:
                 f"{part}0" if part.lower() in {"b", "s", "t", "u"} else part
                 for part in parts
             ]
+            if str(getattr(node, "vtype", "")).startswith("Sampler"):
+                # DXC takes the number of ``SamplerState s : register(t0)`` and ignores the class.
+                parts[0] = re.sub(r"^[tT](?=\d)", "s", parts[0])
             rendered = ", ".join(parts)
             lines += "    " * indent + f"@ register({rendered})\n"
         if packoffset:
@@ -380,14 +400,23 @@ class IdentifierAttributeMixin:
 
     def format_semantic_and_interpolation_attributes(self, node, semantic):
         attributes = []
-        mapped_semantic = self.map_semantic(semantic, parameter=node)
-        if mapped_semantic:
-            attributes.append(mapped_semantic)
-        location = vk_location_suffix(
+        overlap_location = self.overlapping_semantic_location(node)
+        blend_source = blend_source_attributes(
             self, node, semantic, f"'{getattr(node, 'name', '<member>')}'"
-        ).strip()
-        if location:
-            attributes.append(location)
+        )
+        if overlap_location is not None:
+            attributes.append(f"@location({overlap_location})")
+        elif blend_source is not None:
+            attributes.append(blend_source)
+        else:
+            mapped_semantic = self.map_semantic(semantic, parameter=node)
+            if mapped_semantic:
+                attributes.append(mapped_semantic)
+            location = vk_location_suffix(
+                self, node, semantic, f"'{getattr(node, 'name', '<member>')}'"
+            ).strip()
+            if location:
+                attributes.append(location)
         interpolation_attributes = self.format_interpolation_attributes(node)
         if interpolation_attributes:
             attributes.append(interpolation_attributes)
@@ -498,19 +527,31 @@ class IdentifierAttributeMixin:
             parameter_type = self.map_variable_type(parameter)
             parameter_array_suffix = self.format_array_suffixes(parameter)
         parameter_text = f"{parameter_type} {parameter_name}{parameter_array_suffix}"
-        semantic = self.map_semantic(
-            self.infer_ray_parameter_semantic(
-                function_qualifier, parameter, parameter_index
-            ),
-            function_qualifier=function_qualifier,
-            parameter=parameter,
-        )
-        location = vk_location_suffix(
+        overlap_location = getattr(parameter, "interface_location", None)
+        blend_source = blend_source_attributes(
             self,
             parameter,
             getattr(parameter, "semantic", None),
             f"parameter '{parameter_name}'",
-        ).strip()
+        )
+        if overlap_location is not None:
+            semantic, location = None, f"@location({overlap_location})"
+        elif blend_source is not None:
+            semantic, location = None, blend_source
+        else:
+            semantic = self.map_semantic(
+                self.infer_ray_parameter_semantic(
+                    function_qualifier, parameter, parameter_index
+                ),
+                function_qualifier=function_qualifier,
+                parameter=parameter,
+            )
+            location = vk_location_suffix(
+                self,
+                parameter,
+                getattr(parameter, "semantic", None),
+                f"parameter '{parameter_name}'",
+            ).strip()
         interpolation_attributes = self.format_interpolation_attributes(parameter)
         if semantic or location or interpolation_attributes:
             parameter_text += " " + " ".join(
@@ -552,7 +593,7 @@ class IdentifierAttributeMixin:
         if array_dim_map is None:
             array_dim_map = self.current_resource_array_dims
         type_map[name] = getattr(node, "vtype", None)
-        array_dim_map[name] = len(getattr(node, "array_sizes", None) or [])
+        array_dim_map[name] = ArrayRank(getattr(node, "array_sizes", None))
 
     def expression_base_name(self, expr):
         if isinstance(expr, str):
@@ -586,7 +627,7 @@ class IdentifierAttributeMixin:
             if getattr(struct, "is_forward_declaration", False):
                 continue
             member_array_dims[struct.name] = {
-                member.name: len(getattr(member, "array_sizes", None) or [])
+                member.name: ArrayRank(getattr(member, "array_sizes", None))
                 for member in getattr(struct, "members", []) or []
             }
         return member_array_dims

@@ -45,6 +45,7 @@ from .glsl_invariant_builtins import (
     has_invariant_attribute,
     invariant_builtin_redeclaration,
 )
+from .glsl_spirv_varying_locations import linked_location, spirv_location_prefixed
 from .glsl_tessellation_input_arrays import implicit_tessellation_input_type
 from .opengl_values import (
     OpenGLCompileTimeGlobalError,
@@ -888,7 +889,10 @@ class OpenGLGlobalInitializerMixin:
             )
         initializer = ""
         initial_value = getattr(node, "initial_value", None)
-        if initial_value is not None and not runtime_initializer:
+        if initial_value is not None and qualifier.strip() == "shared":
+            # The null initializer of GL_EXT_null_initializer, the only one that shared memory takes.
+            initializer = " = {}"
+        elif initial_value is not None and not runtime_initializer:
             initializer_type = (
                 mapped_type_for_layout if mapped_type_for_layout is not None else vtype
             )
@@ -1020,7 +1024,9 @@ class OpenGLGlobalInitializerMixin:
                 prefix = self.with_flat_stage_io_declaration_prefix(prefix)
             layout = self.glsl_variable_layout_prefix(node)
             self.reserve_global_stage_io_layout(node, f"{prefix} ", layout, mapped_type)
-            return f"{prefix} {declaration};\n"
+            return spirv_location_prefixed(
+                self, f"{prefix} {declaration};\n", linked_location(node)
+            )
 
         return self.generate_global_variable_declaration(
             node, declaration, vtype, mapped_type_for_layout=mapped_type
@@ -1123,6 +1129,8 @@ class OpenGLGlobalInitializerMixin:
                 add("rayPayloadInEXT")
             elif normalized in {"hitattribute", "hitattributeext"}:
                 add("hitAttributeEXT")
+            elif normalized == "hitobjectattributeext":
+                add("hitObjectAttributeEXT")
             elif normalized in {"callabledata", "callabledataext"}:
                 add("callableDataEXT")
             elif normalized in {"callabledatain", "callabledatainext"}:
@@ -1178,6 +1186,7 @@ class OpenGLGlobalInitializerMixin:
             "hitAttributeEXT": 19,
             "callableDataEXT": 20,
             "callableDataInEXT": 21,
+            "hitObjectAttributeEXT": 22,
         }
         emitted.sort(key=lambda qualifier: order.get(qualifier, len(order)))
         return " ".join(emitted)

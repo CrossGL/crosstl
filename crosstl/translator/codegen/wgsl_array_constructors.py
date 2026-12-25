@@ -173,10 +173,14 @@ def wgsl_array_constructor(codegen, node):
         )
     element = codegen.type_name_string(element_type)
     padding = 0
+    expected = (
+        int(size)
+        if size.isdigit()
+        else codegen.resolve_integer_expression(IdentifierNode(size))
+    )
     if not size:
         size = str(len(arguments))
-    elif size.isdigit():
-        expected = int(size)
+    elif expected is not None:
         if len(arguments) > expected:
             array_type = f"array<{element}, {expected}>"
             raise _aggregate_error(
@@ -187,7 +191,7 @@ def wgsl_array_constructor(codegen, node):
                 expected_element_count=expected,
             )
         padding = expected - len(arguments)
-        size = str(expected)
+        size = str(expected) if size.isdigit() else codegen.identifier_name(size)
     else:
         size = codegen.identifier_name(size)
     values = [

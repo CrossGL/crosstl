@@ -50,10 +50,10 @@ __global__ void k(unsigned long long* s) {
 """
 
 
-def _translate(tmp_path, source, backend, suffix=".cu"):
+def _translate(tmp_path, source, backend, suffix=".cu", **options):
     path = tmp_path / f"kernel{suffix}"
     path.write_text(source, encoding="utf-8")
-    return translate(str(path), backend=backend, format_output=False)
+    return translate(str(path), backend=backend, format_output=False, **options)
 
 
 @pytest.mark.parametrize("suffix", [".cu", ".hip"])
@@ -78,7 +78,7 @@ def test_size_t_index_arithmetic_is_64_bit_on_metal_and_spirv(tmp_path):
 
 def test_opengl_refuses_a_64_bit_index_instead_of_truncating_it(tmp_path):
     with pytest.raises(Exception) as raised:
-        _translate(tmp_path, INDEX_KERNEL, "opengl")
+        _translate(tmp_path, INDEX_KERNEL, "opengl", index_ranges="proved")
     assert getattr(raised.value, "project_diagnostic_code", None), raised.value
     assert "u64" in str(raised.value)
 
@@ -143,7 +143,7 @@ def test_other_calls_are_not_bfloat16_conversions(name, args):
 
 
 def test_directed_bfloat16_rounding_stays_refused(tmp_path):
-    source = "#include <cuda_bf16.h>\n__global__ void k(__nv_bfloat16* a, float* o) { a[0] = __float2bfloat16_rz(o[0]); }\n"
+    source = "#include <cuda_bf16.h>\n__global__ void k(__nv_bfloat16* a, float* o) { a[0] = __ll2bfloat16_rz((long long)o[0]); }\n"
     with pytest.raises(Exception) as raised:
         _translate(tmp_path, source, "cgl")
     assert getattr(raised.value, "code", "").endswith("directed-rounding-unsupported")

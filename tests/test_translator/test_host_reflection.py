@@ -1,6 +1,8 @@
 import textwrap
 
-from crosstl.project import host_reflection
+import pytest
+
+from crosstl.project import ProjectConfig, host_reflection, translate_project
 from crosstl.project.host_reflection import reflect_target_host_interface
 
 
@@ -86,6 +88,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
                 "memberName": "exposure",
                 "blockSizeBytes": 16,
             },
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         },
         {
             "name": "sourceTexture",
@@ -94,6 +97,10 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "set": 3,
             "binding": 1,
             "access": "read",
+            "metadata": {
+                "entryPoint": "GeneratedKernel",
+                "entryPointScope": "entry-point",
+            },
         },
         {
             "name": "outputValues",
@@ -112,6 +119,10 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
                 "storageLayout": "hlsl-structured-buffer",
                 "runtimeSized": True,
             },
+            "metadata": {
+                "entryPoint": "GeneratedKernel",
+                "entryPointScope": "entry-point",
+            },
         },
         {
             "name": "linearSampler",
@@ -120,6 +131,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "set": 0,
             "binding": 5,
             "access": None,
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         },
     ]
     assert reflection["constants"] == [
@@ -130,6 +142,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "value": 16,
             "required": False,
             "source": "hlsl.const",
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         }
     ]
 
@@ -195,9 +208,60 @@ def test_metal_reflection_records_entries_resources_and_function_constants(tmp_p
             "overrideStatus": "not-overridden",
             "status": "required",
             "source": "metal.function_constant",
+            "metadata": {"entryPoint": "first", "entryPointScope": "entry-point"},
         }
     ]
     assert reflection["diagnostics"] == []
+
+
+@pytest.mark.parametrize(
+    "header,stage",
+    {
+        "[[max_total_threads_per_threadgroup(64)]] kernel void": "compute",
+        "kernel [[max_total_threads_per_threadgroup(64)]] void": "compute",
+        "[[kernel, max_total_threads_per_threadgroup(64)]]\nvoid": "compute",
+        "[[patch(quad, 4)]] vertex float4": "vertex",
+        "[[early_fragment_tests]]\n[[fragment]] float4": "fragment",
+        "[[mesh, max_total_threads_per_threadgroup(64)]] void": "mesh",
+        "[[object]] void": "task",
+    }.items(),
+)
+def test_metal_reflection_reads_attributes_around_the_stage(tmp_path, header, stage):
+    artifact = tmp_path / "entry.metal"
+    artifact.write_text(
+        "[[visible]] float helper(device float* data [[buffer(3)]]);\n"
+        f"{header} entry(device float* data [[buffer(1)]]) {{}}\n"
+    )
+    reflection = reflect_target_host_interface(artifact, target="metal")
+    assert reflection["entryPoints"] == [
+        {"name": "entry", "stage": stage, "executionConfig": {}}
+    ]
+    assert [resource["binding"] for resource in reflection["resources"]] == [1]
+
+
+def test_a_metal_kernel_with_a_thread_limit_keeps_its_workgroup_size(tmp_path):
+    (tmp_path / "limited.metal").write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "template <int N>\n"
+        "[[kernel, max_total_threads_per_threadgroup(N * 32)]] void limited(\n"
+        "    device uint* data [[buffer(0)]], uint id [[thread_position_in_grid]]) {\n"
+        "  data[id] += 1u;\n}\n"
+        'template [[host_name("limited_2")]] [[kernel]] void limited<2>(\n'
+        "    device uint*, uint);\n"
+    )
+    report = translate_project(
+        ProjectConfig(
+            root=tmp_path,
+            include_patterns=("limited.metal",),
+            targets=("metal",),
+            output_dir="out",
+            entry_points={"limited.metal": ("limited_2",)},
+            workgroup_size_rules={"limited.metal": (32, 2, 1)},
+        ),
+        format_output=False,
+    ).to_json()
+    assert report["diagnostics"] == []
+    assert report["summary"]["translatedCount"] == 1
 
 
 def test_glsl_reflection_canonicalizes_c_family_specialization_ids(tmp_path):
@@ -588,7 +652,11 @@ def test_source_reflection_does_not_guess_aggregate_or_implicit_layouts(tmp_path
         [numthreads(1, 1, 1)] void CSMain() {}
         """,
     )
-    assert all("scalarLayout" not in resource for resource in hlsl["resources"])
+    layouts = {r["name"]: r.get("scalarLayout") for r in hlsl["resources"]}
+    # A structured buffer has no implicit layout: vectors are aligned to their component.
+    pairs = layouts.pop("pairs")
+    assert (pairs["elementStrideBytes"], pairs["alignmentBytes"]) == (20, 4)
+    assert not any(layouts.values()), layouts
 
     artifact = tmp_path / "unsupported.comp"
     artifact.write_text(

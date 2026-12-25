@@ -9261,13 +9261,13 @@ def test_generated_metal_ray_tracing_helper_trace_ray_compiles_with_metal3(
     )
 
 
-def test_generated_metal_ray_query_refusal_placeholders_compile_with_metal3(tmp_path):
+def test_generated_metal_ray_queries_compile_with_metal3(tmp_path):
     xcrun = shutil.which("xcrun")
     if xcrun is None:
         pytest.skip("xcrun is not installed")
 
-    source = tmp_path / "ray_query_placeholders.metal"
-    output = tmp_path / "ray_query_placeholders.air"
+    source = tmp_path / "ray_queries.metal"
+    output = tmp_path / "ray_queries.air"
     shader = """
     shader MetalRayQueryValidation {
         accelerationStructureEXT topLevelAS @binding(0);
@@ -9285,18 +9285,7 @@ def test_generated_metal_ray_query_refusal_placeholders_compile_with_metal3(tmp_
         }
     }
     """
-    code, refusal = metal_partial_output(
-        MetalCodeGen().generate, crosstl.translator.parse(shader)
-    )
-    # The cgl_ray_query_* helpers trace nothing, so every inline ray query is refused.
-    assert (
-        "ray query: RayQuery.TraceRayInline has no Metal intersection_query lowering"
-        in refusal
-    )
-    assert (
-        "ray query: RayQuery.Proceed has no Metal intersection_query lowering"
-        in refusal
-    )
+    code = MetalCodeGen().generate(crosstl.translator.parse(shader))
     assert "CglRayDesc ray = CglRayDesc" in code
     assert "CglRayQuery rq;" in code
     assert "cgl_ray_query_trace_ray_inline(rq, topLevelAS, 0u, 255, ray)" in code

@@ -40,6 +40,8 @@ class FloatAtomicStorage:
         "atomicStore": 2,
         "atomicExchange": 2,
         "atomicAdd": 2,
+        "atomicMin": 2,
+        "atomicMax": 2,
         "atomicCompareExchangeWeak": 3,
         "atomicCompSwap": 3,
     }
@@ -197,7 +199,11 @@ class FloatAtomicStorage:
             name in g.local_variable_types
             and alias not in g.glsl_hoisted_shared_alias_names
             and not g.is_structured_buffer_type(g.local_variable_types[name])
-            and "*" not in g.type_name_string(g.local_variable_types[name])
+            and "*" not in (
+                declared := g.type_name_string(g.local_variable_types[name])
+            )
+            # Only a buffer has no extent.
+            and not declared.endswith("[]")
         ):
             return None
         binding = g.glsl_workgroup_pointer_binding(
@@ -456,9 +462,19 @@ class FloatAtomicStorage:
                     body += f"    bool {matched} = {observed} == floatBitsToUint({expected});\n    if (!{matched}) {expected} = uintBitsToFloat({observed});\n    return {matched};"
                 else:
                     body += f"    return uintBitsToFloat({observed});"
-            elif operation == "atomicAdd":
+            elif operation in {"atomicAdd", "atomicMin", "atomicMax"}:
                 compared = names["compared"]
-                body = f"uint {observed} = atomicOr({target}, 0u);\n    while (true) {{\n        uint {compared} = {observed};\n        {observed} = atomicCompSwap({target}, {compared}, floatBitsToUint(uintBitsToFloat({compared}) + {desired}));\n        if ({observed} == {compared}) return uintBitsToFloat({observed});\n    }}"
+                stored = f"uintBitsToFloat({compared})"
+                if operation == "atomicAdd":
+                    stored = f"{stored} + {desired}"
+                else:
+                    stored = f"{operation[-3:].lower()}({stored}, {desired})"
+                body = (
+                    f"uint {observed} = atomicOr({target}, 0u);\n    while (true) {{\n"
+                    f"        uint {compared} = {observed};\n"
+                    f"        {observed} = atomicCompSwap({target}, {compared}, floatBitsToUint({stored}));\n"
+                    f"        if ({observed} == {compared}) return uintBitsToFloat({observed});\n    }}"
+                )
             else:
                 result = names["result"]
                 if operation.startswith(("pre", "post")):

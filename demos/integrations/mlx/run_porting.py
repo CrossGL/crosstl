@@ -4417,12 +4417,12 @@ def _reference_accessor_nested_const_alias_evidence(
     helper_read = None
     if direct_read is None:
         helper_read = re.search(
-            r"\bCrossGLMetalVectorIndex_[A-Za-z0-9_]+_set\s*\(\s*stored\s*,\s*"
-            rf"{lane}\s*,\s*"
+            r"(?:\bCrossGLMetalVectorIndex_[A-Za-z0-9_]+_set\s*\(\s*stored\s*,\s*"
+            rf"{lane}\s*,|\bstored\s*\[\s*{lane}\s*\]\s*=)\s*"
             r"\bCrossGLMetalVectorIndex_[A-Za-z0-9_]+_get\s*\(\s*"
             r"(?P<storage>self\s*\.\s*nestedTile\s*\.\s*val_frags\s*"
             r"\[[^\]\n;]+\])\s*,\s*"
-            rf"{lane}\s*\)\s*\)",
+            rf"{lane}\s*\)",
             store_body,
         )
     storage_read = direct_read or helper_read

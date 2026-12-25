@@ -1,7 +1,5 @@
 """delete, label, goto, throw and try statements, preprocessor lines, pragma pack and linkage specifications in the HIP parser."""
 
-import re
-
 from ..HipAst import (
     DeleteNode,
     FunctionCallNode,
@@ -107,44 +105,12 @@ class HipSpecialStatementMixin:
             self.advance()
 
         content_text = " ".join(content)
-        self.update_pragma_pack_state(directive, content_text)
+        if str(directive).lower() == "pragma":
+            self.pragma_pack.read(content_text)
         return PreprocessorNode(directive, content_text)
 
-    def update_pragma_pack_state(self, directive, content):
-        if str(directive).lower() != "pragma":
-            return
-        compact = re.sub(r"\s+", "", str(content))
-        match = re.fullmatch(r"pack\((.*)\)", compact, re.IGNORECASE)
-        if match is None:
-            return
-
-        arguments = [part for part in match.group(1).split(",") if part]
-        if not arguments:
-            self.pragma_pack_alignment = None
-            return
-
-        command = arguments[0].lower()
-        if command == "push":
-            self.pragma_pack_stack.append(self.pragma_pack_alignment)
-            numeric = next(
-                (part for part in reversed(arguments[1:]) if part.isdigit()), None
-            )
-            if numeric is not None:
-                self.pragma_pack_alignment = int(numeric)
-            return
-        if command == "pop":
-            self.pragma_pack_alignment = (
-                self.pragma_pack_stack.pop() if self.pragma_pack_stack else None
-            )
-            return
-        if command.isdigit():
-            self.pragma_pack_alignment = int(command)
-
     def current_record_layout_attributes(self, attributes):
-        attributes = list(attributes or [])
-        if self.pragma_pack_alignment is not None:
-            attributes.append(f"pragma_pack({self.pragma_pack_alignment})")
-        return attributes
+        return [*(attributes or []), *self.pragma_pack.attributes()]
 
     def is_linkage_specifier_start(self):
         return (
