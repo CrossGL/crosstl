@@ -11926,7 +11926,7 @@ class TestHipCodeGen:
         assert (
             "var wrote: bool = "
             "((/* HIP stream write value64: stream: stream, address: ptr64, "
-            "value: 2u, flags: 0 */ hipSuccess) == hipSuccess);"
+            "value: 2ul, flags: 0 */ hipSuccess) == hipSuccess);"
         ) in result
         assert (
             "var selected: hipError_t = "
