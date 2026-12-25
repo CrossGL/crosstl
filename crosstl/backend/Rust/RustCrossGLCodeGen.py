@@ -50,6 +50,7 @@ from .reference_locals import RustReferenceLocalMixin
 from .RustAst import *
 from .RustLexer import *
 from .RustParser import *
+from .slice_byte_buffers import RustSliceByteBufferMixin
 from .spirv_arch_calls import RustSpirvArchCallMixin
 from .stage_interfaces import RustStageInterfaceMixin
 from .try_operator import RustTryOperatorMixin
@@ -58,6 +59,7 @@ from .type_mapping import RustTypeMappingMixin
 from .unions import RustUnionMixin
 from .value_types import RustValueTypeMixin
 from .variant_values import RustVariantMixin
+from .workgroup_helpers import RustWorkgroupHelperMixin, place_workgroup_helpers
 
 
 class RustToCrossGLConverter(
@@ -91,6 +93,8 @@ class RustToCrossGLConverter(
     RustControlFlowMixin,
     RustMatchMixin,
     RustGenericInstanceMixin,
+    RustWorkgroupHelperMixin,
+    RustSliceByteBufferMixin,
     RustLoopControlMixin,
     RustLiteralWidthMixin,
     RustLiteralLocalMixin,
@@ -429,6 +433,10 @@ class RustToCrossGLConverter(
         add_affine_types(
             ast, lambda source: RustParser(RustLexer(source).tokenize()).parse()
         )
+        place_workgroup_helpers(
+            ast, lambda f: self.get_shader_type_from_attributes(f.attributes)
+        )
+        self.start_program_workgroup()
         self.type_aliases = {}
         self.imported_type_aliases = {}
         self.imported_module_aliases = {}
@@ -602,7 +610,8 @@ class RustToCrossGLConverter(
             ),
         )
         code += "}\n"
-        library = self.generate_glam_library(indent=1)
+        library = self.program_workgroup_declarations()
+        library += self.generate_glam_library(indent=1)
         library += self.generate_variant_helpers(indent=1)
         library += self.generate_union_constructors()
         code = code[:functions_start] + library + code[functions_start:]
@@ -779,6 +788,11 @@ class RustToCrossGLConverter(
                 param_types.append((aliases[param.name], param_type))
                 if declaration is not None:
                     declarations.append(declaration)
+                continue
+            memory = self.declare_program_workgroup(param, param_type, name)
+            if memory is not None:
+                aliases[param.name] = memory
+                param_types.append((memory, param_type))
                 continue
             if TASK_PAYLOAD in self.spirv_attribute_args(param):
                 name = self.declare_task_payload(param_type, name, used_names)

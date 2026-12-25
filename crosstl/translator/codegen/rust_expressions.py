@@ -30,6 +30,7 @@ from .rust_gpu_images import generate_rust_gpu_image_call
 from .rust_gpu_mesh import generate_rust_mesh_call
 from .rust_gpu_ray_queries import (
     generate_rust_gpu_ray_query_member_call,
+    rust_gpu_ray_query_column,
     rust_gpu_ray_query_constant,
 )
 from .rust_gpu_ray_stages import generate_rust_ray_call
@@ -107,6 +108,9 @@ class RustExpressionMixin:
         elif hasattr(expr, "__class__") and "ArrayAccess" in str(expr.__class__):
             array_expr = getattr(expr, "array_expr", getattr(expr, "array", ""))
             index_expr = getattr(expr, "index_expr", getattr(expr, "index", ""))
+            column = rust_gpu_ray_query_column(self, array_expr, index_expr)
+            if column is not None:
+                return column
             self.array_object_depth += 1
             try:
                 array = self.generate_expression(array_expr)
