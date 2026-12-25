@@ -59,6 +59,7 @@ def deduced(argument):
         ("c ? u : 1", "uint"),
         ("c ? f : n", "float"),
         ("c ? v : w", "float4"),
+        ("c ? v : 0.0f", "float4"),
         ("(c ? (c ? 1 : 2) : 3)", "int"),
         ("u < 3u ? f * 2.0f : 0", "float"),
     ],
@@ -100,7 +101,6 @@ def test_operator_arguments_select_the_constrained_overload(argument, floating):
     "argument",
     [
         "c ? h : b",  # half and bfloat have equal rank and no common type
-        "c ? v : 0.0f",  # a vector arm and a scalar arm
         "c ? p : f",  # a struct arm and a scalar arm
         "-p",  # a user-defined operator- chooses its own result type
         "c ? f : undeclared",

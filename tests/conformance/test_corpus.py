@@ -6,7 +6,7 @@ import pytest
 
 from .corpus import checks, manifest, run
 from .corpus.manifest import Unit, load, project_files, rebuild
-from .corpus.worker import markers
+from .corpus.worker import markers, translate_job
 
 COMPUTE_GLSL = """#version 450
 layout(local_size_x = 1) in;
@@ -479,6 +479,61 @@ def test_latency_counts_timeouts_at_the_limit_and_checks_budgets():
     )
 
 
+def test_a_translation_over_its_budget_is_timed_again_alone(tmp_path):
+    """Other work on the machine only adds time, so a cell counts with the lower of two times."""
+    times = {"slow.cu": (2.0, 1.5), "noisy.cu": (0.4, 0.3)}
+    started = []
+
+    class Again:
+        def __init__(self, timeout):
+            assert timeout == 300
+
+        def translate(self, job):
+            started.append(Path(job["source"]).name)
+            assert "again" in Path(job["artifact"]).parts
+            seconds, cpu_seconds = times[started[-1]]
+            return {
+                "status": "translated",
+                "seconds": seconds,
+                "cpuSeconds": cpu_seconds,
+            }
+
+        def stop(self):
+            started.append("stopped")
+
+    units = [
+        Unit("slice", "cuda", "tuning", name, "", ("compute",), tmp_path / name)
+        for name in ("quick.cu", "slow.cu", "noisy.cu")
+    ]
+    records = [
+        {
+            "cell": run.cell_id(unit, "metal"),
+            "language": "cuda",
+            "target": "metal",
+            "feasibility": "feasible",
+            "outcome": "usable",
+            "seconds": seconds,
+            "cpuSeconds": seconds,
+        }
+        for unit, seconds in zip(units, (0.1, 1.8, 3.0))
+    ]
+    within = {"p95CpuSeconds": {"cuda": 4}, "maxSeconds": {"cuda": 4}}
+    assert run.time_again(records, units, tmp_path, within, 300, Again) == 0
+    assert started == []
+
+    budgets = {"p95CpuSeconds": {"cuda": 1}, "maxSeconds": {"cuda": 1}}
+    assert run.time_again(records, units, tmp_path, budgets, 300, Again) == 2
+    # The first translation of a new process also imports the package, so it is not timed.
+    assert started == ["noisy.cu", "noisy.cu", "slow.cu", "stopped"]
+    assert [record["seconds"] for record in records] == [0.1, 1.8, 0.4]
+    assert [record["cpuSeconds"] for record in records] == [0.1, 1.5, 0.3]
+    failures = run.check_budgets(run.summarize(records, 300), budgets)
+    assert failures == [
+        "Latency budget exceeded for cuda: wall max 1.8 s > 1 s",
+        "Latency budget exceeded for cuda: CPU p95 1.5 s > 1 s",
+    ]
+
+
 def test_committed_budgets_and_scoreboards_match_the_manifest():
     budgets = json.loads(run.BUDGETS.read_text())
     assert budgets["timeoutSeconds"] > 0
@@ -695,3 +750,44 @@ def test_units_option_measures_only_the_named_programs(tmp_path, monkeypatch):
 def test_unit_identity():
     unit = Unit("s", "glsl", "held-out", "a/b.comp", "0" * 64, ("compute",), Path("/x"))
     assert unit.id == "s:a/b.comp" and run.cell_id(unit, "spirv") == "s:a/b.comp|spirv"
+
+
+def test_mlx_nax_units_declare_the_layout_they_assume(tmp_path):
+    # The MLX neural accelerator kernels index cooperative tensors by the
+    # 16x16 fragment lane layout instead of reading each element coordinate,
+    # so the corpus must pass the source option that names that layout.
+    data = load()
+    units = data["slices"]["mlx"]["units"]
+    declared = {
+        unit["path"]: unit["sourceOptions"] for unit in units if "sourceOptions" in unit
+    }
+    assert declared
+    assert all("nax" in Path(path).name for path in declared)
+    assert all(
+        options == {"cooperative_tensor_layout": "fragments_16x16"}
+        for options in declared.values()
+    )
+    assert len(declared) == 9
+
+    seen = {}
+
+    class Artifact:
+        entry_point = None
+        code = "kernel void k() {}"
+
+    def translate(source, backend, **options):
+        seen.update(options)
+        return (Artifact(),)
+
+    result = translate_job(
+        {
+            "source": "kernel.metal",
+            "sourceBackend": "metal",
+            "backend": "opengl",
+            "artifact": str(tmp_path / "out.glsl"),
+            "sourceOptions": {"cooperative_tensor_layout": "fragments_16x16"},
+        },
+        translate,
+    )
+    assert result["status"] == "translated"
+    assert seen["source_options"] == {"cooperative_tensor_layout": "fragments_16x16"}

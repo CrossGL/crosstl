@@ -23,6 +23,7 @@ from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
+from ..packed_functions import lower_packed_functions
 from ..portable_math import lower_portable_math
 from ..powi_helpers import lower_powi_calls
 from ..runtime_global_initializers import lower_runtime_global_initializers
@@ -36,6 +37,7 @@ from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
+from ..vector_value_conversions import write_vector_conversions
 
 __all__ = ["run"]
 
@@ -49,10 +51,13 @@ def run(program, report, entry_point=None) -> None:
     type_brace_initializers(program, report.source, report.target)
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
+    # The helpers these calls become have declared result types, which the conversions read.
+    lower_hlsl_intrinsics(program, report.target)
+    write_vector_conversions(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
-    lower_hlsl_intrinsics(program, report.target)
+    lower_packed_functions(program, report.target)
     rewrite_hlsl_call_forms(program, report.target)
     lower_metal_math_spellings(program, report.target)
     lower_powi_calls(program, report.target)

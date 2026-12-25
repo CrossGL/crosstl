@@ -41,7 +41,7 @@ CASES = {
     "two parameters": (
         "buffer Pair<vec2, float>* boxes;",
         "results[0] = boxes[0].a.y * boxes[0].b;",
-        "__device__ Pair_float2_float* boxes;",
+        "__device__ Pair_vec2_float_float* boxes;",
         42,
     ),
     "nested": (

@@ -142,14 +142,15 @@ class HipTypeMixin:
             return wide_vector_type
         indirect_info = self.hip_pointer_or_reference_type_info(type_str)
         if indirect_info is not None:
-            # A vector or matrix pointee is a CrossGL type too: ``buffer mat4* m`` points to the generated
+            # The pointee is a CrossGL type too: ``buffer mat4* m`` points to the generated
             # ``float4x4``, and ``buffer bvec2* b`` to ``uchar2``. ``Box<float>*`` points to the generated ``Box_float``.
             pointee = indirect_info["pointee_type"]
             pointee_type = wide_integer_vector_type(
                 pointee
             ) or generic_struct_specialized_type_name(self, pointee)
             if pointee_type is None and (
-                matrix_shape(pointee) is not None
+                (pointee in self.type_map and pointee not in HIP_TYPE_NAMES)
+                or matrix_shape(pointee) is not None
                 or self.vector_type_info(pointee) is not None
                 or self.native_vector_component_type(pointee) is not None
             ):
@@ -243,6 +244,8 @@ class HipTypeMixin:
 
     def hip_mapped_type_result(self, mapped_type):
         base_type = str(mapped_type).split("[", 1)[0].strip()
+        if base_type == "cgl_half2":
+            self.require_hip_half_vector_helper(2)
         if base_type == "cgl_half3":
             self.require_hip_half3_helper()
         if base_type == "cgl_half4":

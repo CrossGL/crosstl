@@ -1,0 +1,1 @@
+The host interface of an artifact with several kernels names the entry points that use each buffer, texture and specialization constant. A runtime plan asks the host only for what the selected kernel uses, instead of reporting the constants of all kernels as ambiguous.

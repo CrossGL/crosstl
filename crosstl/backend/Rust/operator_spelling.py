@@ -50,6 +50,9 @@ class RustOperatorSpellingMixin:
 
     def format_crossgl_unary(self, expression, operand):
         """``(op operand)``, converted back to a narrow integer operand's type when it negates or complements."""
+        call = self.format_unary_operator_impl(expression, operand)
+        if call is not None:
+            return call
         op = self.crossgl_unary_operator(expression)
         code = f"({op}{operand})"
         if op in {"-", "~"}:
@@ -70,11 +73,19 @@ class RustOperatorSpellingMixin:
     def format_crossgl_binary(self, expression, left, right):
         """``(left op right)``, reduced with ``all``/``any`` when the operation compares two whole vectors."""
         op = getattr(expression, "op", None)
+        call = self.format_operator_impl(
+            op, expression.left, expression.right, left, right
+        )
+        if call is not None:
+            return call
         rotation = self.format_quaternion_binary(
             op, expression.left, expression.right, left, right
         )
         if rotation is not None:
             return rotation
+        comparison = self.format_variant_comparison(expression, left, right)
+        if comparison is not None:
+            return comparison
         code = f"({left} {op} {right})"
         if op in _WRAPPING_BINARY_OPERATORS:
             return self.wrap_narrow_integer_result(

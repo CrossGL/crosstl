@@ -1,5 +1,7 @@
 """Texture operations in the HLSL generator: gather, query, compare, sample offsets, multisample access, stores, projected coordinates and refusals of unsupported forms."""
 
+import re
+
 from ..ast import LiteralNode
 from ..refusals import DirectXRefusal
 from ..validation import expression_debug_name
@@ -984,6 +986,40 @@ class DirectXTextureOperationMixin:
         method_args = [sampler_name, coord] + [
             self.generate_expression(offset_arg) for offset_arg in offset_args
         ]
+        if len(offset_args) == 4:
+            return self.texture_gather_offsets_expression(
+                func_name, texture_name, method_args, component_arg, texture_type
+            )
+        return self.texture_gather_method_expression(
+            func_name, texture_name, method_args, component_arg
+        )
+
+    def texture_gather_offsets_expression(
+        self, func_name, texture_name, method_args, component_arg, texture_type
+    ):
+        """One gather per offset, each giving the texel that ``textureGatherOffsets`` reads there.
+
+        That texel is ``T_i0_j0`` of the footprint at the offset (GLSL 4.60, section 8.9.4), which a gather returns in
+        ``w``. The HLSL method with four offsets reads others: it takes component ``i`` of the gather at offset ``i``.
+        """
+        sampler_and_coord, offsets = method_args[:2], method_args[2:]
+        texels = [
+            self.texture_gather_method_expression(
+                func_name, texture_name, [*sampler_and_coord, offset], component_arg
+            )
+            + ".w"
+            for offset in offsets
+        ]
+        texel_type = re.search(
+            r"<\s*([A-Za-z]\w*?)[1-4]?\s*>",
+            str(self.map_resource_type_with_format(texture_type)),
+        )
+        component_type = texel_type.group(1) if texel_type else "float"
+        return f"{component_type}4({', '.join(texels)})"
+
+    def texture_gather_method_expression(
+        self, func_name, texture_name, method_args, component_arg
+    ):
         method = self.texture_gather_method(component_arg)
         if method is not None:
             return f"{texture_name}.{method}({', '.join(method_args)})"
