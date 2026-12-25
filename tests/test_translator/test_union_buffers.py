@@ -30,7 +30,11 @@ def translate(tmp_path, body, target):
 
 def run(tmp_path, body, target, compiler, buffers):
     code = translate(tmp_path, body, target)
-    if not (validators.available(compiler) and validators.command("spirv-as")):
+    if not (
+        validators.available(compiler)
+        and validators.command("spirv-as")
+        and validators.command("spirv-dis")
+    ):
         pytest.skip(f"no compiler for {compiler} is installed")
     assembly = execution.as_spirv(compiler, code)
     assert assembly, code

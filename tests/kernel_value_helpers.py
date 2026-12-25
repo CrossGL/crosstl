@@ -20,7 +20,7 @@ VALUE_TARGETS = {
 def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
     """The contents of ``buffers``, ``(struct format, values)`` each, after ``groups`` workgroups of ``source``."""
     from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
-    from tools.coverage import execution
+    from tools.coverage import execution, validators
 
     path = tmp_path / f"kernel{suffix}"
     path.write_text(source)
@@ -32,5 +32,7 @@ def kernel_values(tmp_path, source, target, buffers, groups, suffix=".metal"):
             "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and Tint"
         )
     language = VALUE_TARGETS[target]
+    if language and not validators.available(language):
+        pytest.skip(f"needs the {language} compiler")
     assembly = execution.as_spirv(language, code) if language else code
     return _run(tmp_path, env, assembly, buffers, groups)

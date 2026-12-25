@@ -62,7 +62,14 @@ class MetalStatementParsingMixin:
             self.known_types.difference_update(self.local_type_scopes.pop())
             self.local_variable_scopes.pop()
 
+    def skip_statement_attributes(self):
+        """Skip attributes of a statement that change no result: ``[[fallthrough]];``, ``[[likely]] return a;``."""
+        following = self.skip_leading_attribute_tokens_at(self.pos)
+        if following != self.pos and not self.is_declaration_start_at(following):
+            self.parse_attributes()
+
     def parse_statement_body(self):
+        self.skip_statement_attributes()
         if self.current_token[0] == "LBRACE":
             return self.parse_block()
         self.local_type_scopes.append(set())
@@ -264,6 +271,7 @@ class MetalStatementParsingMixin:
         return hinted_loop(attribute, statement)
 
     def parse_statement(self):
+        self.skip_statement_attributes()
         if self.current_token[0] == "SEMICOLON":
             self.eat("SEMICOLON")
             return None
