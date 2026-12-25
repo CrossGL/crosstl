@@ -327,7 +327,9 @@ class CudaFunctionMixin:
             self.parse_parameters()
         array_suffix = self.parse_array_suffix()
 
-        if array_suffix:
+        if array_suffix and pointer_prefix.strip() == "*":
+            param_type = f"{return_type} (*){array_suffix}"
+        elif array_suffix:
             param_type = f"{return_type} {pointer_prefix} {array_suffix}".strip()
         else:
             param_type = f"{return_type} ({pointer_prefix})".strip()
