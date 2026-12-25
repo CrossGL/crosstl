@@ -69,9 +69,10 @@ _POINTER_REFUSALS = (
     OpenGLWorkgroupPointerError,
     ResourceAggregateError,
 )
-# The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
+# The reasons that name a fault of the program itself or a conversion to ``half``, which another form of its pointers
+# doesn't mend. A second translation of a large file takes as long as the first one.
 _PROGRAM_FAULT = re.compile(
-    r"out-of-bounds|read-?only|access-contract|conflicting-access"
+    r"out-of-bounds|read-?only|access-contract|conflicting-access|^half-"
 )
 _SPIRV_POINTER_FEATURES = frozenset(
     {
@@ -82,9 +83,11 @@ _SPIRV_POINTER_FEATURES = frozenset(
 )
 _SPIRV_POINTER_REFUSAL = re.compile(
     r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
-    r"|^Unknown type [^,]*\*, using|^cannot point SPIR-V pointer \S+ into another resource"
-    r"|^Unsupported LHS type in assignment: PointerAccessNode"
+    r"|^Unknown type [^,]*\*, using|^Unsupported LHS type in assignment: PointerAccessNode"
+    r"|^cannot point SPIR-V pointer \S+ into another resource"
+    r"|^Pointer-bearing aggregate member|^runtime-array aggregate values cannot be loaded"
 )
+_POINTER_CONSTRUCTS = ("generic pointer:", "comparison of buffer pointer")
 
 
 def request_word_views(program):
@@ -102,7 +105,7 @@ def _refuses_a_pointer(error):
     if isinstance(error, OpenCLLoweringRefused):
         return any(reason.startswith(BLOCK_ADDRESS) for reason in error.reasons)
     if isinstance(error, (DirectXLoweringRefused, OpenGLLoweringRefused)):
-        return all(reason.startswith("generic pointer:") for reason in error.reasons)
+        return all(reason.startswith(_POINTER_CONSTRUCTS) for reason in error.reasons)
     if isinstance(error, GeneratedAstTextError):
         return error.node_text.startswith("PointerAccessNode(")
     return isinstance(error, _POINTER_REFUSALS) and not _PROGRAM_FAULT.search(

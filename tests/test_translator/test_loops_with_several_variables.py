@@ -56,3 +56,49 @@ def test_around_warp_functions(tmp_path, target):
     for _ in range(3):
         lanes = [v + lanes[max(lane - 1, 0)] for lane, v in enumerate(lanes)]
     assert out == lanes
+
+
+POINTERS = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void walks(const device float* a [[buffer(0)]], const device float* b [[buffer(1)]],
+                  device float* out [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    float same = 0, other = 0;
+    for (const device float *p = a + i, *q = b + i; p < a + i + 3; ++p, ++q) { same += *p * *q; }
+    for (int j = 0, seen[2] = {3, 4}; j < 2; ++j) { other += seen[j] * a[i + j]; }
+    for (const device float *p = a, *end = a + 3; p != end; ++p) { other += 100 * *p; }
+    out[i] = same + 1000 * other;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_each_variable_keeps_its_own_type(tmp_path, target):
+    a, b = [1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]
+    buffers = [("f", a), ("f", b), ("f", [0.0] * 2)]
+    *_in, out = kernel_values(tmp_path, POINTERS, target, buffers, 2)
+    expected = []
+    for i in range(2):
+        same = sum(x * y for x, y in zip(a[i : i + 3], b[i : i + 3]))
+        other = 3 * a[i] + 4 * a[i + 1] + 100 * sum(a[:3])
+        expected.append(same + 1000 * other)
+    assert out == expected
+
+
+TO_THE_END = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void sums(const device float* in [[buffer(0)]], device float* out [[buffer(1)]]) {
+    float first = 0, second = 0;
+    for (const device float *p = in, *q = in + 3; p != q; ++p) { first += *p; }
+    for (const device float* p = in; p[0] > 0; ++p) { second += *p; }
+    out[0] = first;
+    out[1] = second;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_the_variables_may_be_pointers(tmp_path, target):
+    buffers = [("f", [1.0, 2.0, 4.0, 8.0, 0.0, 16.0]), ("f", [0.0] * 2)]
+    assert kernel_values(tmp_path, TO_THE_END, target, buffers, 1)[1] == [7.0, 15.0]

@@ -196,10 +196,11 @@ class ScopedRenamer:
             return
         if isinstance(node, A.ForNode):
             scope = dict(renames)
-            if isinstance(node.init, A.VariableNode):
-                self.declaration(node.init, scope)
-            else:
-                self.visit(node.init, scope)
+            for first in node.init if isinstance(node.init, list) else [node.init]:
+                if isinstance(first, A.VariableNode):
+                    self.declaration(first, scope)
+                else:
+                    self.visit(first, scope)
             for field in ("condition", "update", "body"):
                 self.visit(getattr(node, field, None), scope)
             return

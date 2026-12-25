@@ -12,6 +12,7 @@ from ..builtin_stages import refuse_misplaced_builtins
 from ..compiler_hints import drop_compiler_hints
 from ..device_variables import refuse_device_variables
 from ..direct3d_draw_bases import add_direct3d_draw_bases
+from ..double_constants import write_double_constants
 from ..hit_objects import declare_hit_objects_locally, refuse_hit_objects
 from ..interpolation_qualifiers import canonicalize_interpolation_qualifiers
 from ..matrix_spellings import MATRIX_WORDS, refuse_ambiguous_matrix_spellings
@@ -36,6 +37,8 @@ def run(program, report, entry_point=None) -> None:
     resolve_builtin_names(program, report.target)
     canonicalize_interpolation_qualifiers(program, report.target)
     type_adaptive_literals(program, report.source)
+    if report.may_use_part("double", "f64", "dvec", "dmat"):
+        write_double_constants(program, report.source, report.target)
     refuse_misplaced_builtins(program, report.target)
     refuse_misplaced_builtin_identifiers(program, report.target)
     refuse_misplaced_builtin_functions(program, report.target)
