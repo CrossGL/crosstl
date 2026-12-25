@@ -9453,21 +9453,21 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
             using namespace metal;
 
             void select_row(
-                const device float* input,
-                device float* output,
+                device atomic_uint* input,
+                device atomic_uint* other,
                 int selected) {
-              const device float* rows[2];
+              device atomic_uint* rows[2];
               for (int i = 0; i < 2; ++i) {
-                rows[i] = input + i * 4;
+                rows[i] = i == 0 ? input : other;
               }
-              output[0] = rows[selected][0];
+              atomic_fetch_add_explicit(rows[selected], 1, memory_order_relaxed);
             }
 
             kernel void pointer_array(
-                const device float* input [[buffer(0)]],
-                device float* output [[buffer(1)]],
-                constant int& selected [[buffer(2)]]) {
-              select_row(input, output, selected);
+                device atomic_uint* input [[buffer(0)]],
+                constant int& selected [[buffer(2)]],
+                device atomic_uint* other [[buffer(3)]]) {
+              select_row(input, other, selected);
             }
             """).strip(),
         encoding="utf-8",
@@ -9502,9 +9502,8 @@ def test_translate_project_reports_directx_resource_pointer_array_contract(tmp_p
         "resourcePointerArray": {
             "addressSpace": "device",
             "array": "rows",
-            "backingRoot": "input",
             "function": "select_row",
-            "reason": "index-unproven",
+            "reason": "backing-contract-unproven",
         },
         "sourcePath": "pointer_array.metal",
         "targetArtifact": "translated/directx/pointer_array.hlsl",
@@ -9650,10 +9649,10 @@ def test_translate_project_reports_directx_dynamic_workgroup_pointer_backing(tmp
                     layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
 
                     void main(uint lid @ gl_LocalInvocationIndex) {
-                        threadgroup float left[8];
-                        threadgroup float right[8];
-                        threadgroup float* selected = (lid == 0u) ? left : right;
-                        selected[0] = 1.0;
+                        threadgroup atomic_uint left[8];
+                        threadgroup atomic_uint right[8];
+                        threadgroup atomic_uint* selected = (lid == 0u) ? left : right;
+                        atomicAdd(selected[0], 1u);
                     }
                 }
             }
@@ -53206,7 +53205,7 @@ def test_translate_project_parses_generic_metal_pointer_reinterpretation(tmp_pat
     }
 
 
-def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
+def test_translate_project_writes_reinterpreted_pointers_by_word(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "reinterpret_write.metal").write_text(
@@ -53231,31 +53230,12 @@ def test_translate_project_reports_reinterpreted_pointer_writes(tmp_path):
         format_output=False,
     ).to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 2
-    assert all(artifact["status"] == "failed" for artifact in payload["artifacts"])
-    diagnostics = [
-        diagnostic
-        for diagnostic in payload["diagnostics"]
-        if diagnostic["code"] == "project.translate.pointer-reinterpret-unsupported"
-    ]
-    assert {diagnostic["target"] for diagnostic in diagnostics} == {
-        "directx",
-        "opengl",
-    }
-    for diagnostic in diagnostics:
-        assert diagnostic["missingCapabilities"] == ["pointer.reinterpretation"]
-        details = diagnostic["details"]
-        assert details["sourcePath"] == "reinterpret_write.metal"
-        assert details["targetArtifact"]
-        assert details["pointerReinterpretation"] == {
-            "access": "write",
-            "addressSpace": "storage",
-            "alignment": 1,
-            "reason": "write-requires-byte-address-storage",
-            "sourceType": "uint",
-            "targetType": "uint8",
-        }
+    assert payload["summary"]["translatedCount"] == 2, payload["diagnostics"]
+    assert payload["summary"]["failedCount"] == 0
+    exchange = {"directx": "InterlockedOr(words[", "opengl": "atomicOr(words["}
+    for artifact in payload["artifacts"]:
+        code = (repo / artifact["path"]).read_text(encoding="utf-8")
+        assert exchange[artifact["target"]] in code
 
 
 def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_path):

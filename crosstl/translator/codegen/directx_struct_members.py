@@ -226,6 +226,17 @@ class DirectXStructMemberMixin:
                 )
         return None
 
+    def refuse_hlsl_union_reference(self, expression):
+        """Refuse the member of a union that a call may write, unless the union's words hold it as it is."""
+        info = self.hlsl_union_access_ancestor(expression)
+        if info is not None and not info["member"]["kind"].startswith("uint32"):
+            raise self.hlsl_union_usage_error(
+                info,
+                expression,
+                "member-reference-unsupported",
+                "an out or inout argument must be an lvalue of the member's own type",
+            )
+
     def generate_hlsl_union_assignment(self, target, value, operator):
         lane_target = self.hlsl_union_small_vector_lane_target(target)
         if lane_target is not None:

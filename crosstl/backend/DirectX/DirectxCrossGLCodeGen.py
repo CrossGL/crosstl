@@ -19,6 +19,7 @@ from ..common_ast import (
     TextureSampleNode,
 )
 from ..import_refusals import DirectXImportRefused, ImportRefusalMixin
+from ..switch_scope_declarations import share_switch_declarations
 from .aggregate_casts import HLSLAggregateCastMixin
 from .byte_address_structs import HLSLByteAddressStructMixin
 from .compute_quad_groups import compute_quad_group_layout
@@ -690,6 +691,7 @@ class HLSLToCrossGLConverter(
 
         Raises :class:`DirectXImportRefused` listing every HLSL construct CrossGL cannot represent faithfully.
         """
+        share_switch_declarations(ast)
         return self.refusals.run(self.render_program, ast)
 
     def resolve_names(self, ast):

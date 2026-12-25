@@ -1,0 +1,888 @@
+"""Lambda expressions of function bodies become free functions.
+
+CrossGL has no closures. A lambda whose every use is a call needs none either: its body can be a function that takes
+the captured variables as further parameters ([expr.prim.lambda.closure], [expr.prim.lambda.capture])::
+
+    float k = d[i];                                 float scale_lambda(float x, float k) { return x * k; }
+    auto scale = [&](float x) { return x * k; };
+    d[i] = scale(2.0f);                             d[i] = scale_lambda(2.0f, k);
+
+:func:`lift_local_lambdas` rewrites the functions of a unit that are not templates, before their templates are
+instantiated and their member calls lowered, so the new functions pass through every later step like the source's own.
+
+- An ``auto`` parameter makes the call operator a template. Each call gets a function for its argument types.
+- A variable captured by reference that the body may change is passed by reference; any other by value. One captured
+  by value that the enclosing function changes later is copied where the lambda stands.
+- The result type is the one the lambda states, ``void`` without a returned value, or the type of the returned value.
+- A lambda passed to a function template (``apply(scale, 2.0f)``) gives a copy of that template whose calls of the
+  parameter are calls of the lambda's function.
+- Local type aliases, constants and structures the body names are repeated in the function.
+
+A lambda is left as it is, for the importer's typed refusal, when one of its uses is none of these, or when the type of
+a capture, an argument or the result is not known.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .local_scope_declarations import (
+    ScopeDeclaration,
+    matching_close,
+    split_arguments,
+    visible_declarations,
+)
+
+__all__ = ["instantiate_lambda_templates", "lift_local_lambdas"]
+
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+_LITERAL = re.compile(r"(?<![\w\])\[])\s*\[(?!\s*\[)")
+_DECLARATION = re.compile(
+    r"(?P<head>(?:(?:const|constexpr)\s+)*auto\s+(?:const\s+)?(?P<name>[A-Za-z_]\w*)\s*=\s*)\Z"
+)
+_ADDRESS_SPACE = re.compile(r"\b(?:thread|threadgroup|device|constant)\b")
+_HANDLE = re.compile(
+    r"(?:metal::|raytracing::)*(?:texture|depth|sampler|acceleration_structure|instance_acceleration|"
+    r"primitive_acceleration|intersection_function_table|visible_function_table|imageblock|command_buffer)\w*"
+)
+_COMPARISON = re.compile(r"&&|\|\||[=!<>]=|(?<!<)<(?!<)|(?<!>)>(?!>)")
+_VALUE_TYPE = re.compile(
+    r"(?:bool|char|uchar|short|ushort|int|uint|long|ulong|half|float|bfloat|size_t|ptrdiff_t|"
+    r"u?int(?:8|16|32|64)_t|packed_\w+)(?:[234](?:x[234])?)?"
+)
+
+
+class _NotLifted(Exception):
+    """This lambda has a use, a capture or a result the rewrite does not cover."""
+
+
+@dataclass(frozen=True)
+class _Lambda:
+    """A lambda expression in the text of one function."""
+
+    start: int
+    end: int
+    captures: str
+    parameters: str
+    result: str
+    mutable: bool
+    body: str
+
+
+@dataclass(frozen=True)
+class _Capture:
+    """One further parameter of the lifted function and the variable each call passes for it."""
+
+    name: str
+    parameter: str
+    argument: str
+
+
+@dataclass
+class _Lifted:
+    """The functions one lambda became, by the types of its deduced arguments."""
+
+    name: str
+    expression: _Lambda
+    captures: list[_Capture]
+    prelude: str
+    snapshots: str
+    functions: dict[tuple[str, ...], str] = field(default_factory=dict)
+    definitions: list[str] = field(default_factory=list)
+
+
+def lift_local_lambdas(preprocessor: Any, code: str) -> str:
+    """Turn the lambda expressions of ``code``'s functions into functions (see the module docstring)."""
+    if not _has_lambda(preprocessor._mask_comments_and_literals(code)):
+        return code
+    given_up: set[str] = set()
+    copied: set[str] = set()
+    while True:
+        template_spans = preprocessor._find_template_declaration_spans(code)
+        for function in preprocessor._find_non_template_function_definitions(
+            code, template_spans
+        ):
+            start, end = function.span
+            text = code[start:end]
+            if text in given_up:
+                continue
+            body = function.body_span[0] - start
+            if not _has_lambda(preprocessor._mask_comments_and_literals(text[body:])):
+                continue
+            rewrite = _FunctionRewrite(preprocessor, code, text, body)
+            lifted = rewrite.run()
+            if lifted is None:
+                given_up.add(text)
+                continue
+            definitions, text = lifted
+            copied |= rewrite.copied
+            lead = len(text) - len(text.lstrip())
+            code = (
+                code[:start]
+                + "\n"
+                + "\n".join(definitions)
+                + "\n"
+                + text[lead:]
+                + code[end:]
+            )
+            break
+        else:
+            return _without_unused_templates(preprocessor, code, copied)
+
+
+def instantiate_lambda_templates(
+    preprocessor: Any, code: str, instantiate: Callable[[str, set[str]], str]
+) -> str:
+    """Lift the lambdas of ``code``, those of called function templates once ``instantiate`` gave them concrete types.
+
+    ``instantiate(code, names)`` instantiates the calls of the templates ``names`` alone. The calls in an instantiated
+    body are bound after its lambdas are lifted, because the arguments may be parameters of a lambda.
+    """
+    while True:
+        code = lift_local_lambdas(preprocessor, code)
+        names = _lambda_template_names(
+            preprocessor, preprocessor._find_template_functions(code)
+        )
+        with preprocessor._call_result_scope.active(code):
+            instantiated = instantiate(code, names) if names else code
+        if instantiated == code:
+            return code
+        code = instantiated
+
+
+def _lambda_template_names(preprocessor: Any, templates: Any) -> set[str]:
+    """The function templates with a lambda in their body, which only an instantiation gives concrete types."""
+    return {
+        template.name
+        for template in templates
+        if "[" in template.source
+        and _has_lambda(preprocessor._mask_comments_and_literals(template.source))
+    }
+
+
+def _without_unused_templates(preprocessor: Any, code: str, copied: set[str]) -> str:
+    """``code`` without the ``copied`` function templates whose every call took a lambda.
+
+    What is left of them has a parameter no concrete type names. A unit without entry points keeps them, because the
+    files that include it may call them.
+    """
+    if not copied or not any(
+        function.is_entry
+        for function in preprocessor._find_non_template_function_definitions(
+            code, preprocessor._find_template_declaration_spans(code)
+        )
+    ):
+        return code
+    for template in reversed(preprocessor._find_template_functions(code)):
+        start, end = template.span
+        rest = preprocessor._mask_comments_and_literals(code[:start] + code[end:])
+        if template.name in copied and not re.search(rf"\b{template.name}\b", rest):
+            code = code[:start] + code[end:]
+    return code
+
+
+def _has_lambda(masked: str) -> bool:
+    return next(_lambda_expressions(masked, masked), None) is not None
+
+
+def _lambda_expressions(text: str, masked: str, start: int = 0):
+    """The lambda expressions of ``text`` in source order, an outer one before those in its body."""
+    for match in _LITERAL.finditer(masked, start):
+        opening = match.end() - 1
+        previous = masked[: match.start() + 1].rstrip()
+        if re.search(r"(?:\w|\]|\))\Z", previous) and not re.search(
+            r"\breturn\Z", previous
+        ):
+            continue
+        closing = matching_close(masked, opening)
+        if closing is None:
+            continue
+        position = closing + 1
+        parameters = ""
+        opened = re.compile(r"\s*\(").match(masked, position)
+        if opened:
+            end = matching_close(masked, opened.end() - 1)
+            if end is None:
+                continue
+            parameters = text[opened.end() : end]
+            position = end + 1
+        head = re.compile(
+            r"\s*(?P<specifiers>(?:(?:mutable|constexpr|noexcept)\b\s*)*)(?:->\s*(?P<result>[^{};()=]+?)\s*)?(?=\{)"
+        ).match(masked, position)
+        if head is None:
+            continue
+        body_end = matching_close(masked, head.end())
+        if body_end is None:
+            continue
+        yield _Lambda(
+            opening,
+            body_end + 1,
+            text[opening + 1 : closing].strip(),
+            parameters,
+            text[head.start("result") : head.end("result")] if head["result"] else "",
+            "mutable" in head["specifiers"],
+            text[head.end() + 1 : body_end],
+        )
+
+
+def _free_identifiers(masked: str):
+    """``(name, position)`` of the identifiers of ``masked`` that are no member and no qualified name."""
+    for match in _IDENTIFIER.finditer(masked):
+        before = masked[: match.start()].rstrip()
+        if before.endswith((".", "->", "::")) and not before.endswith("..."):
+            continue
+        yield match.group(), match.start()
+
+
+def _is_changed(masked: str, name: str) -> bool:
+    """Whether ``masked`` may change ``name``: an assignment, ``&name``, a method call or a call argument."""
+    path = rf"(?<![\w.]){re.escape(name)}\b(?:\s*(?:\.\s*\w+|\[[^\[\]]*\]))*"
+    return bool(
+        re.search(rf"{path}\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--|\()", masked)
+        or re.search(rf"(?:\+\+|--|(?<![\w\])&\s])\s*&)\s*{path}", masked)
+        or re.search(rf"[(,]\s*{path}\s*(?=[,)])", masked)
+    )
+
+
+class _FunctionRewrite:
+    """Lifts the first lambda of one function that can be lifted."""
+
+    def __init__(self, preprocessor: Any, code: str, text: str, body: int):
+        self.preprocessor = preprocessor
+        self.code = code
+        self.text = text
+        self.body = body
+        self.masked = preprocessor._mask_comments_and_literals(text)
+        self.taken = set(_IDENTIFIER.findall(code))
+        self.copied: set[str] = set()
+
+    def run(self) -> tuple[list[str], str] | None:
+        for expression in _lambda_expressions(self.text, self.masked, self.body):
+            try:
+                return self.lift(expression)
+            except _NotLifted:
+                continue
+        return None
+
+    # Names and types
+
+    def fresh(self, name: str) -> str:
+        candidate, index = name, 2
+        while candidate in self.taken:
+            candidate, index = f"{name}_{index}", index + 1
+        self.taken.add(candidate)
+        return candidate
+
+    def inferrer(self, text: str, position: int):
+        """A function that types an expression written at ``position`` of the function ``text``."""
+        preprocessor = self.preprocessor
+        probe = f"{self.code}\n{text}"
+        position += len(self.code) + 1
+        structs = preprocessor._find_concrete_struct_definitions(probe)
+        context = preprocessor._reachability_type_context(
+            probe,
+            preprocessor._find_template_declaration_spans(probe),
+            structs,
+            preprocessor._find_template_structs(probe),
+        )
+        views = (
+            *preprocessor._lazy_variable_type_views_at(
+                probe,
+                context.buffer_element_types,
+                context.local_variable_types,
+                position,
+            ),
+            preprocessor._lazy_struct_field_types_at(
+                context.receiver_variable_types, context.structs_by_name, position
+            ),
+        )
+
+        def infer(expression: str) -> str | None:
+            expression = re.sub(r"\A\s*(?:\+\+|--)|(?:\+\+|--)\s*\Z", "", expression)
+            with preprocessor._call_result_scope.active(probe):
+                found = preprocessor._infer_argument_type(
+                    expression, *views, context.structs_by_name
+                )
+            if found is None and _is_condition(expression):
+                return "bool"
+            return None if found is None else str(found)
+
+        return infer
+
+    # One lambda
+
+    def lift(self, expression: _Lambda) -> tuple[list[str], str]:
+        declared = _DECLARATION.search(self.masked, 0, expression.start)
+        invoked = re.compile(r"\s*\(").match(self.masked, expression.end)
+        callee = None
+        if declared:
+            name = declared["name"]
+            finish = re.compile(r"\s*;").match(self.masked, expression.end)
+            if finish is None:
+                raise _NotLifted
+        elif invoked:
+            name = "invoked"
+        else:
+            callee = self.enclosing_call(expression.start)
+            name = callee[0]
+        lifted = _Lifted(
+            self.fresh(f"{name}_lambda"),
+            expression,
+            *self.captured(expression, name, bool(declared)),
+        )
+        if declared:
+            edits = self.rewritten_uses(lifted, name, finish.end())
+            edits.append((declared.start("head"), finish.end(), lifted.snapshots))
+        elif invoked:
+            opening = invoked.end() - 1
+            closing = matching_close(self.masked, opening)
+            arguments = split_arguments(self.text, self.masked, opening, closing)
+            call = self.call(lifted, arguments, self.text, opening)
+            edits = [(expression.start, closing + 1, call)]
+        else:
+            edits = [self.rewritten_template_call(callee, {expression.start: lifted})]
+        if lifted.snapshots and not declared:
+            raise _NotLifted
+        text = self.text
+        for start, end, replacement in sorted(edits, reverse=True):
+            text = text[:start] + replacement + text[end:]
+        return lifted.definitions, text
+
+    def rewritten_uses(self, lifted: _Lifted, name: str, start: int) -> list:
+        """The edits that replace each use of the closure ``name`` after ``start``."""
+        edits = []
+        done = -1
+        for found, position in _free_identifiers(self.masked):
+            if found != name or position < start or position < done:
+                continue
+            declaration = visible_declarations(self.masked, self.body, position).get(
+                name
+            )
+            if declaration is None or declaration.position > lifted.expression.start:
+                continue
+            if declaration.end < lifted.expression.start - 1:
+                continue
+            self.require_visible(lifted, position)
+            opened = re.compile(r"\s*\(").match(self.masked, position + len(name))
+            if opened is None:
+                callee = self.enclosing_call(position)
+                edits.append(self.rewritten_template_call(callee, {position: lifted}))
+                done = edits[-1][1]
+                continue
+            closing = matching_close(self.masked, opened.end() - 1)
+            arguments = split_arguments(
+                self.text, self.masked, opened.end() - 1, closing
+            )
+            if any(re.search(rf"\b{name}\b", argument) for argument in arguments):
+                raise _NotLifted
+            call = self.call(lifted, arguments, self.text, position)
+            edits.append((position, closing + 1, call))
+            done = closing + 1
+        return edits
+
+    def require_visible(self, lifted: _Lifted, position: int) -> None:
+        """Refuse a call where another declaration hides a captured variable."""
+        there = visible_declarations(self.masked, self.body, position)
+        here = visible_declarations(self.masked, self.body, lifted.expression.start)
+        for capture in lifted.captures:
+            if capture.argument in here and (
+                capture.argument not in there
+                or there[capture.argument].position != here[capture.argument].position
+            ):
+                raise _NotLifted
+
+    # Captures
+
+    def captured(
+        self, expression: _Lambda, name: str, declared: bool
+    ) -> tuple[list[_Capture], str, str]:
+        """``(captures, prelude, snapshots)``: the further parameters, repeated declarations and copies.
+
+        Only a ``declared`` lambda can run after a variable it copied has changed.
+        """
+        by_value, explicit, copied = _capture_list(expression.captures)
+        visible = visible_declarations(self.masked, self.body, expression.start)
+        body = self.preprocessor._mask_comments_and_literals(expression.body)
+        own = {
+            declaration.name
+            for declaration in _parameter_declarations(expression.parameters)
+        }
+        infer = None
+        captures: dict[str, _Capture] = {}
+        prelude: dict[str, tuple[int, str]] = {}
+        snapshots = []
+        uses = list(_free_identifiers(body))
+        uses += [
+            (used, -1)
+            for used, _ in _free_identifiers(
+                f"{expression.parameters} {expression.result}"
+            )
+        ]
+        hidden: set[str] = set()
+        # A parameter that refers to thread storage may refer to a captured variable.
+        aliased = any(
+            re.search(r"[&*]", parameter)
+            and not re.search(r"\b(?:const|device|constant|threadgroup)\b", parameter)
+            for parameter in split_arguments(expression.parameters)
+        )
+        for used, position in uses:
+            if position >= 0 and used not in visible and used not in copied:
+                continue
+            inner = visible_declarations(body, 0, position) if position >= 0 else {}
+            if used in own or used in inner:
+                if position >= 0 and used in inner and inner[used].depth == 0:
+                    hidden.add(used)
+                continue
+            if used in captures or used in prelude:
+                continue
+            if used in copied:
+                infer = infer or self.inferrer(self.text, expression.start)
+                value_type = infer(copied[used])
+                if value_type is None:
+                    raise _NotLifted
+                copy = self.fresh(f"{name}_{used}")
+                snapshots.append(f"{value_type} {copy} = {copied[used]};")
+                captures[used] = _by_type(
+                    used,
+                    value_type,
+                    copy,
+                    expression.mutable and _is_changed(body, used),
+                )
+                continue
+            declaration = visible.get(used)
+            if declaration is None:
+                continue
+            if declaration.kind == "definition" or (
+                "constexpr" in declaration.type_text.split()
+            ):
+                self.repeat(declaration, visible, prelude)
+                continue
+            if declaration.type_text.split()[-1:] == ["auto"]:
+                infer = infer or self.inferrer(self.text, expression.start)
+                found = infer(used)
+                if found is None:
+                    raise _NotLifted
+                declaration = ScopeDeclaration(
+                    used, found, "", "", declaration.position, declaration.end, 0
+                )
+            value = explicit.get(used, by_value)
+            changed = _is_changed(body, used)
+            argument = used
+            later = self.masked[expression.end :] if declared else ""
+            if value and (_is_changed(later, used) or (expression.mutable and changed)):
+                if declaration.extents or "&" in declaration.pointer:
+                    raise _NotLifted
+                argument = self.fresh(f"{name}_{used}")
+                written = f"{_without_storage(declaration.type_text)} {declaration.pointer}".strip()
+                snapshots.append(f"{written} {argument} = {used};")
+            captures[used] = _capture_parameter(
+                declaration,
+                argument,
+                changed and not (value and not expression.mutable),
+                aliased and not value,
+            )
+        if hidden & captures.keys():
+            raise _NotLifted
+        repeated = "".join(text for _, text in sorted(prelude.values()))
+        return list(captures.values()), repeated, " ".join(snapshots)
+
+    def repeat(
+        self,
+        declaration: ScopeDeclaration,
+        visible: dict[str, ScopeDeclaration],
+        prelude: dict[str, tuple[int, str]],
+    ) -> None:
+        """Repeat a local alias, structure or constant, and those it names, in the lifted function."""
+        if declaration.name in prelude:
+            return
+        text = self.text[declaration.position : declaration.end].strip()
+        prelude[declaration.name] = (declaration.position, f" {text}")
+        masked = self.masked[declaration.position : declaration.end]
+        for used, _ in _free_identifiers(masked):
+            other = visible.get(used)
+            if other is None or used == declaration.name:
+                continue
+            if other.kind != "definition" and (
+                "constexpr" not in other.type_text.split()
+            ):
+                raise _NotLifted
+            self.repeat(other, visible, prelude)
+
+    # Functions
+
+    def call(
+        self,
+        lifted: _Lifted,
+        arguments: list[str],
+        text: str,
+        position: int,
+        names: dict[str, str] | None = None,
+    ) -> str:
+        """The call of the function for ``arguments``, written at ``position`` of ``text``."""
+        parameters = split_arguments(lifted.expression.parameters)
+        if len(arguments) != len(parameters):
+            raise _NotLifted
+        deduced = []
+        infer = None
+        for parameter, argument in zip(parameters, arguments):
+            if re.search(r"\bauto\b", parameter):
+                infer = infer or self.inferrer(text, position)
+                found = infer(argument)
+                if found is None:
+                    raise _NotLifted
+                deduced.append(found)
+        key = tuple(deduced)
+        if key not in lifted.functions:
+            name = lifted.name
+            if lifted.functions:
+                name = self.fresh(f"{lifted.name}_{len(lifted.functions) + 1}")
+            self.define(lifted, name, parameters, deduced)
+            lifted.functions[key] = name
+        passed = [
+            (names or {}).get(capture.name, capture.argument)
+            for capture in lifted.captures
+        ]
+        return f"{lifted.functions[key]}({', '.join([*arguments, *passed])})"
+
+    def define(
+        self, lifted: _Lifted, name: str, parameters: list[str], deduced: list[str]
+    ) -> None:
+        types = iter(deduced)
+        written = []
+        for parameter in parameters:
+            if re.search(r"\bauto\b", parameter):
+                parameter = _bound_parameter(parameter, next(types))
+            written.append(parameter)
+        written += [capture.parameter for capture in lifted.captures]
+        written = [_without_aliases(value, lifted.prelude) for value in written]
+        head = f"{name}({', '.join(written)}) {{{lifted.prelude}"
+        body = f"{lifted.expression.body}}}"
+        result = lifted.expression.result.strip()
+        if not result or result == "auto":
+            typed = _without_aliases(body, lifted.prelude)
+            result = self.result_type(f"void {head}", typed)
+        result = _without_aliases(result, lifted.prelude)
+        if lifted.prelude:
+            _require_file_scope_types(f"{result} {', '.join(written)}", lifted.prelude)
+        lifted.definitions.append(f"inline {result} {head}{body}\n")
+
+    def result_type(self, head: str, body: str) -> str:
+        """The type of the values ``body`` returns: every ``return`` of a lambda has the same one."""
+        text = head + body
+        masked = self.preprocessor._mask_comments_and_literals(text)
+        for inner in _lambda_expressions(text, masked, len(head)):
+            blank = " " * (inner.end - inner.start)
+            masked = masked[: inner.start] + blank + masked[inner.end :]
+        returns = [
+            (match.start(), text[match.end() : masked.index(";", match.end())].strip())
+            for match in re.finditer(r"\breturn\b", masked)
+        ]
+        values = [(position, value) for position, value in returns if value]
+        if not values:
+            return "void"
+        for position, value in values:
+            infer = self.inferrer(text, position)
+            found = infer(value) or self.template_result(value, infer)
+            if found is not None:
+                return found
+        raise _NotLifted
+
+    def template_result(self, value: str, infer: Any) -> str | None:
+        """The type of a call of overloaded templates that all return the type of the same argument."""
+        called = re.match(r"([A-Za-z_]\w*)\s*\(", value)
+        if called is None or matching_close(value, called.end() - 1) != len(value) - 1:
+            return None
+        arguments = split_arguments(value[called.end() : -1])
+        results = set()
+        for template in self.preprocessor._find_template_functions(self.code):
+            if template.name != called.group(1):
+                continue
+            result = re.match(
+                r"\s*(?:(?:inline|static|constexpr|METAL_FUNC)\s+)*(\w+)\s+\w+\s*\(",
+                template.source,
+            )
+            parameters = split_arguments(
+                self.preprocessor._template_function_parameter_text(template) or ""
+            )
+            bound = [
+                argument
+                for parameter, argument in zip(parameters, arguments)
+                if result and re.fullmatch(rf"{result[1]}\s+\w+", parameter)
+            ]
+            if not bound or result[1] not in template.template_parameters:
+                return None
+            results.add(infer(bound[0]))
+        return results.pop() if len(results) == 1 else None
+
+    # Lambdas passed to function templates
+
+    def enclosing_call(self, position: int) -> tuple[str, int, int]:
+        """``(name, start, opening)`` of the call whose argument list holds ``position``."""
+        depth = 0
+        for index in range(position - 1, self.body - 1, -1):
+            character = self.masked[index]
+            if character in ")]}":
+                depth += 1
+            elif character in "([{":
+                if depth:
+                    depth -= 1
+                    continue
+                named = re.search(r"([A-Za-z_]\w*)\s*\Z", self.masked[:index])
+                if character != "(" or named is None:
+                    break
+                before = self.masked[: named.start()].rstrip()
+                if before.endswith((".", "->", "::")):
+                    break
+                return named.group(1), named.start(), index
+        raise _NotLifted
+
+    def rewritten_template_call(
+        self, callee: tuple[str, int, int], closures: dict[int, _Lifted]
+    ) -> tuple[int, int, str]:
+        """The edit that calls a copy of the template ``callee`` with the lambda bound to its parameter."""
+        name, start, opening = callee
+        ((position, lifted),) = closures.items()
+        closing = matching_close(self.masked, opening)
+        arguments = split_arguments(self.text, self.masked, opening, closing)
+        written = lifted.expression
+        spellings = {self.text[written.start : written.end].strip()}
+        used = _IDENTIFIER.match(self.masked, position)
+        if used:
+            spellings = {used.group()}
+        slots = [
+            index for index, value in enumerate(arguments) if value.strip() in spellings
+        ]
+        templates = [
+            template
+            for template in self.preprocessor._find_template_functions(self.code)
+            if template.name == name
+        ]
+        if len(slots) != 1 or len(templates) != 1:
+            raise _NotLifted
+        copy = self.copied_template(templates[0], slots[0], len(arguments), lifted)
+        passed = [
+            argument for index, argument in enumerate(arguments) if index != slots[0]
+        ]
+        passed += [capture.argument for capture in lifted.captures]
+        return start, closing + 1, f"{copy}({', '.join(passed)})"
+
+    def copied_template(
+        self, template: Any, slot: int, count: int, lifted: _Lifted
+    ) -> str:
+        text = self.preprocessor._mask_comments_and_literals(
+            self.code[template.span[0] : template.span[1]]
+        )
+        introduced = re.match(r"\s*template\s*<", text)
+        if introduced is None or template.namespace:
+            raise _NotLifted
+        angle = self.preprocessor._find_matching_angle(text, introduced.end() - 1)
+        opening = re.compile(rf"\b{template.name}\s*\(").search(text, angle)
+        if opening is None:
+            raise _NotLifted
+        closing = matching_close(text, opening.end() - 1)
+        parameters = split_arguments(text[opening.end() : closing])
+        if len(parameters) != count:
+            raise _NotLifted
+        closure = re.fullmatch(
+            r"(?:const\s+|thread\s+)*(?P<type>[A-Za-z_]\w*)(?:\s+const)?\s*&{0,2}\s*(?P<name>[A-Za-z_]\w*)",
+            parameters[slot].strip(),
+        )
+        declared = split_arguments(text[introduced.end() : angle])
+        bound = [
+            parameter
+            for parameter in declared
+            if closure
+            and re.fullmatch(
+                rf"(?:typename|class)\s+{closure['type']}", parameter.strip()
+            )
+        ]
+        if len(bound) != 1:
+            raise _NotLifted
+        rest = text[closing + 1 :]
+        result = text[angle + 1 : opening.start()]
+        if re.search(rf"\b{closure['type']}\b", result + rest):
+            raise _NotLifted
+        extra = []
+        names = {}
+        for capture in lifted.captures:
+            names[capture.name] = self.fresh(f"{lifted.name}_{capture.name}")
+            extra.append(
+                re.sub(
+                    rf"\b{capture.name}\b(?=\W*(?:\[|\)|\Z))",
+                    names[capture.name],
+                    capture.parameter,
+                )
+            )
+        kept = [value for index, value in enumerate(parameters) if index != slot]
+        name = self.fresh(f"{template.name}_{lifted.name}")
+        remaining = [value for value in declared if value is not bound[0]]
+        lead = f"template <{', '.join(remaining)}>" if remaining else ""
+        head = f"{result} {name}({', '.join([*kept, *extra])})"
+        body = self.with_calls(lifted, closure["name"], f"{head}{rest}", names)
+        lifted.definitions.append(f"{lead}{body}\n")
+        self.copied.add(template.name)
+        return name
+
+    def with_calls(
+        self, lifted: _Lifted, parameter: str, text: str, names: dict[str, str]
+    ) -> str:
+        """``text`` with every call of ``parameter`` calling the lambda's function."""
+        position = 0
+        while True:
+            found = re.compile(rf"(?<![\w.]){parameter}\b").search(text, position)
+            if found is None:
+                return text
+            opened = re.compile(r"\s*\(").match(text, found.end())
+            if opened is None:
+                raise _NotLifted
+            closing = matching_close(text, opened.end() - 1)
+            arguments = split_arguments(text[opened.end() : closing])
+            call = self.call(lifted, arguments, text, found.start(), names)
+            text = text[: found.start()] + call + text[closing + 1 :]
+            position = found.start() + call.index("(")
+
+
+def _is_condition(expression: str) -> bool:
+    """Whether ``expression`` is a comparison or a logical expression."""
+    depth = 0
+    outer = []
+    for character in expression:
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif not depth:
+            outer.append(character)
+    text = "".join(outer)
+    if "?" in text or "," in text:
+        return False
+    return text.lstrip().startswith("!") or bool(_COMPARISON.search(text))
+
+
+def _capture_list(text: str) -> tuple[bool, dict[str, bool], dict[str, str]]:
+    """``(by_value, explicit, copied)``: the default, the captures that name a variable, those with an initializer."""
+    by_value = False
+    explicit: dict[str, bool] = {}
+    copied: dict[str, str] = {}
+    for entry in split_arguments(text):
+        entry = entry.strip()
+        if entry in {"&", "="}:
+            by_value = entry == "="
+            continue
+        name, _, value = entry.partition("=")
+        name = name.strip()
+        if value.strip() and not name.startswith("&"):
+            copied[name] = value.strip()
+        elif not value and _IDENTIFIER.fullmatch(name.lstrip("&").strip()):
+            explicit[name.lstrip("&").strip()] = not name.startswith("&")
+        else:
+            raise _NotLifted
+    return by_value, explicit, copied
+
+
+def _parameter_declarations(parameters: str) -> list[ScopeDeclaration]:
+    text = f"({parameters}) {{"
+    return list(visible_declarations(text, len(text), len(text)).values())
+
+
+def _without_storage(type_text: str) -> str:
+    kept = [word for word in type_text.split() if word not in {"static", "constexpr"}]
+    return " ".join(kept)
+
+
+def _by_type(name: str, value_type: str, argument: str, changed: bool) -> _Capture:
+    base, star, _ = value_type.partition("*")
+    return _capture_parameter(
+        ScopeDeclaration(name, base.strip(), star, "", 0, 0, 0), argument, changed
+    )
+
+
+def _capture_parameter(
+    declaration: ScopeDeclaration, argument: str, changed: bool, aliased: bool = False
+) -> _Capture:
+    """The parameter that receives the variable ``declaration`` declares.
+
+    It is a reference when the body may change the variable, or see a change made through an ``aliased`` parameter.
+    """
+    name = declaration.name
+    base = _without_storage(declaration.type_text)
+    pointer = "".join(declaration.pointer.split())
+    if base.endswith("*"):
+        base, pointer = base[:-1].strip(), "*"
+    if "[[" in base or pointer not in {"", "*", "&", "*const"}:
+        raise _NotLifted
+    spaced = base if _ADDRESS_SPACE.search(base) else f"thread {base}"
+    if declaration.extents:
+        if pointer == "&":
+            return _Capture(name, f"{spaced} (&{name}){declaration.extents}", argument)
+        if pointer:
+            raise _NotLifted
+        if declaration.extents.count("[") > 1:
+            return _Capture(name, f"{spaced} (&{name}){declaration.extents}", argument)
+        return _Capture(name, f"{spaced}* {name}", argument)
+    if pointer.startswith("*"):
+        reference = " thread&" if changed and pointer == "*" else ""
+        return _Capture(name, f"{spaced}*{reference} {name}", argument)
+    if pointer == "&":
+        return _Capture(name, f"{spaced}& {name}", argument)
+    plain = re.sub(r"\b(?:const|thread)\b", "", base).strip()
+    if _HANDLE.match(plain) or (
+        not changed and not aliased and _VALUE_TYPE.fullmatch(plain)
+    ):
+        if not _ADDRESS_SPACE.search(base.replace("thread ", "")):
+            return _Capture(name, f"{plain} {name}", argument)
+    if not changed and "const" not in spaced.split():
+        spaced = f"const {spaced}"
+    return _Capture(name, f"{spaced}& {name}", argument)
+
+
+def _bound_parameter(parameter: str, bound: str) -> str:
+    """``parameter`` with the type ``bound`` deduced for its ``auto`` ([temp.deduct.call])."""
+    pattern = re.search(r"\bauto\b(?P<rest>[^=]*)", parameter)
+    rest = pattern["rest"].strip()
+    if rest.startswith("*"):
+        if not bound.rstrip().endswith("*"):
+            raise _NotLifted
+        bound = bound.rstrip()[:-1].strip()
+    outer = set(parameter[: pattern.start()].split())
+    if rest.startswith(("*", "&")) and outer:
+        # `device auto* p` deduces `float` from a `device float*`: the qualifiers are the parameter's own.
+        kept = [
+            word
+            for word in bound.split()
+            if word not in outer and not _ADDRESS_SPACE.fullmatch(word)
+        ]
+        bound = " ".join(kept) if not bound.endswith("*") else bound
+    elif rest.startswith("&") and not _ADDRESS_SPACE.search(parameter):
+        bound = f"thread {bound}"
+        rest = rest.replace("&&", "&")
+    return f"{parameter[: pattern.start()]}{bound} {rest}"
+
+
+def _without_aliases(text: str, prelude: str) -> str:
+    """``text`` with the aliases ``prelude`` declares replaced by the types they name."""
+    aliases = re.findall(r"\busing\s+([A-Za-z_]\w*)\s*=\s*([^;]+);", prelude)
+    aliases += [
+        (name, named)
+        for named, name in re.findall(
+            r"\btypedef\s+([^;]*?[\w>*])\s*\b([A-Za-z_]\w*)\s*;", prelude
+        )
+    ]
+    for name, named in reversed(aliases):
+        text = re.sub(rf"\b{name}\b", named.strip(), text)
+    return text
+
+
+def _require_file_scope_types(signature: str, prelude: str) -> None:
+    """Refuse a signature that names a declaration only the function's body repeats."""
+    declared = {
+        match.group(1)
+        for match in re.finditer(
+            r"\b(?:using|struct|enum(?:\s+class)?)\s+([A-Za-z_]\w*)|\btypedef\b[^;]*?([A-Za-z_]\w*)\s*;",
+            prelude,
+        )
+    }
+    if declared & set(_IDENTIFIER.findall(signature)):
+        raise _NotLifted

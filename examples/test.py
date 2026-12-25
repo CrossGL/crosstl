@@ -103,14 +103,6 @@ BACKEND_COMPATIBILITY = {
 }
 EXPECTED_REJECTIONS = {
     (
-        "advanced",
-        "GenericPatternMatching",
-        "mojo",
-    ): (
-        "Mojo codegen intentionally rejects generic payload enum specializations "
-        "until they can be lowered to concrete payload layouts."
-    ),
-    (
         "compute",
         "ParticleSimulation",
         "webgl",

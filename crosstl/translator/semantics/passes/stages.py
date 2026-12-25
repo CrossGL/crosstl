@@ -55,6 +55,7 @@ from ..struct_scalar_splats import expand_struct_scalar_splats
 from ..subgroup_rotations import lower_wave_rotations
 from ..task_payload_storage import declare_task_payload_storage
 from ..tessellation_patches import lower_tessellation_patches
+from ..union_word_views import split_unions_after_pointers
 from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 
@@ -94,6 +95,7 @@ def run(program, report, entry_point=None) -> None:
     declare_host_threadgroup_memory(program, report.target, report.source)
     point_aliased_references(program, report.target)
     lower_memory_pointers(program, report.target, report.source)
+    split_unions_after_pointers(program, report.target)
     resolve_object_pointers(program, report.target)
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)

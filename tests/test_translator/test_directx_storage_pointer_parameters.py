@@ -163,19 +163,27 @@ def test_output_is_deterministic_across_generations(tmp_path):
     )
 
 
-def test_writable_overload_limit_is_a_typed_diagnostic(monkeypatch, tmp_path):
-    monkeypatch.setattr(HLSLCodeGen, "HLSL_RESOURCE_ACCESS_VARIANT_LIMIT", 1)
+@pytest.mark.parametrize(
+    ("limit", "value", "reason"),
+    (
+        ("VARIANT", 0, "resource-access-variant-limit-exceeded"),
+        ("PASS", 1, "resource-access-variants-unresolved"),
+    ),
+)
+def test_limits_on_overloads_are_typed_diagnostics(
+    monkeypatch, tmp_path, limit, value, reason
+):
+    monkeypatch.setattr(HLSLCodeGen, f"HLSL_RESOURCE_ACCESS_{limit}_LIMIT", value)
     with pytest.raises(DirectXResourcePointerParameterError) as error:
-        _metal_hlsl(METAL_CONST_HELPERS, tmp_path)
-    assert error.value.reason == "resource-access-variant-limit-exceeded"
-    assert error.value.function_name == "mid"
-
-
-def test_unconverged_overloads_are_a_typed_diagnostic(monkeypatch, tmp_path):
-    monkeypatch.setattr(HLSLCodeGen, "HLSL_RESOURCE_ACCESS_PASS_LIMIT", 1)
-    with pytest.raises(DirectXResourcePointerParameterError) as error:
-        _metal_hlsl(METAL_CONST_HELPERS, tmp_path)
-    assert error.value.reason == "resource-access-variants-unresolved"
+        _hlsl(CONST_HELPER)
+    assert error.value.reason == reason
+    # A translation then writes the helpers for the buffers they get.
+    code = _metal_hlsl(METAL_CONST_HELPERS, tmp_path)
+    assert "StructuredBuffer<float> v" not in code
+    if shutil.which("dxc"):
+        (tmp_path / "out.hlsl").write_text(code)
+        command = ["dxc", "-T", "cs_6_2", "-E", "CSMain", "out.hlsl"]
+        subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
 
 
 @pytest.mark.parametrize(
