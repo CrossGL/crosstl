@@ -27,6 +27,7 @@ from .hub_types import (
     HubType,
     arithmetic_result,
     iter_functions,
+    iter_structs,
     promote,
 )
 from .narrow_arithmetic import is_element
@@ -110,6 +111,8 @@ class _CompoundConversions(ScopedWalker):
         super().__init__(program)
         self.source, self.target = source, target
         self.pure = pure_user_function_names(iter_functions(program))
+        # A constructor of a structure, or of a buffer reference, has no effect of its own.
+        self.pure |= {struct.name for struct in iter_structs(program)}
         self.values = CompoundValueHoister(program)
         self.function = None
         # The declarations that go before a rewritten assignment, by the id of the assignment.
