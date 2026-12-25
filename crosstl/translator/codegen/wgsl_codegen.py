@@ -47,6 +47,7 @@ from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .enum_utils import (
     generic_enum_specialization_name,
 )
+from .fixed_sampler_contracts import fixed_sampler_records, with_wgsl_fixed_samplers
 from .precise_evaluation import refuse_precise_evaluation
 from .relational_builtins import lower_relational_builtins, wgsl_logical_not_operand
 from .sampler_pairs import canonicalize_separate_textures, separate_texture_names
@@ -938,6 +939,7 @@ class WGSLCodeGen(
         self._next_implicit_binding_by_group = {}
         self._cbuffer_member_accesses = {}
         self._function_texture_parameters = {}
+        self._bare_texture_parameters = set()
         self._function_pointer_parameters = {}
         self._function_return_types = {}
         self._function_return_types_by_signature = {}
@@ -1107,7 +1109,10 @@ class WGSLCodeGen(
             stage_resource_parameters,
         )
         add_subgroup_directives(lines)
-        return self.refuse_written_foreign_wgsl_types("\n".join(lines).rstrip() + "\n")
+        code = self.refuse_written_foreign_wgsl_types("\n".join(lines).rstrip() + "\n")
+        return with_wgsl_fixed_samplers(
+            code, fixed_sampler_records(ast), ast, self.identifier_name
+        )
 
     def stage_output_lowerings(self, ast, target_stage, existing_structs):
         used_struct_names = {

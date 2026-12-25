@@ -580,6 +580,7 @@ class MetalExpressionMixin:
                 return option_call
         if descriptor and descriptor["storage_operation"] == "read":
             if self.is_storage_image_expression(expr.object):
+                self.refuse_storage_image_level(expr.object, method, expr.args)
                 coord = self.storage_image_coordinate_expression(expr.object, expr.args)
                 return f"imageLoad({obj}, {coord})" if coord else f"{obj}.read()"
             sampled_read = self.sampled_texture_read_expression(
@@ -592,6 +593,7 @@ class MetalExpressionMixin:
             )
         if descriptor and descriptor["storage_operation"] == "write":
             if self.is_storage_image_expression(expr.object):
+                self.refuse_storage_image_level(expr.object, method, expr.args[1:])
                 coord = self.storage_image_coordinate_expression(
                     expr.object, expr.args[1:]
                 )

@@ -25,6 +25,22 @@ def shadow_texture_type(resource_type):
     return f"{resource_type}Shadow" if resource_type in _COMPARABLE else resource_type
 
 
+# The scalars that slangc converts to the ``float`` level of detail or bias of a texture function.
+_CONVERTED_SCALARS = frozenset(
+    {
+        "int8_t",
+        "uint8_t",
+        "int16_t",
+        "uint16_t",
+        "int",
+        "uint",
+        "half",
+        "float",
+        "double",
+    }
+)
+
+
 class SlangTextureSamplingMixin:
     """Texture-sampling members of ``SlangCodeGen``."""
 
@@ -905,10 +921,12 @@ class SlangTextureSamplingMixin:
             return None
 
         mapped_type = self.convert_type(type_name)
-        if mapped_type in {"float", "double"}:
+        if mapped_type in {"half", "float", "double"}:
             return None
 
-        return f"compare reference must be scalar float or double, got {mapped_type}"
+        return (
+            f"compare reference must be scalar half, float or double, got {mapped_type}"
+        )
 
     def texture_offset_type_unsupported_reason(self, offset, array_element=False):
         type_name = self.type_name_string(self.expression_result_type(offset))
@@ -986,7 +1004,7 @@ class SlangTextureSamplingMixin:
             return None
 
         mapped_type = self.convert_type(type_name)
-        if mapped_type in {"int", "uint", "float", "double"}:
+        if mapped_type in _CONVERTED_SCALARS:
             return None
 
         return f"{role} must be scalar int, uint, float, or double, got {mapped_type}"

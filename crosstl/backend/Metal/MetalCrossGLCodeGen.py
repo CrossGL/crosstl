@@ -123,6 +123,7 @@ from .simd_aliases import SIMD_TYPE_ALIASES
 from .sparse_color import (
     refuse_sparse_color_reference,
 )
+from .texture_levels import reads_texture_levels
 from .unreachable_recursion import drop_unused_recursive_functions
 
 __all__ = [
@@ -508,6 +509,7 @@ class MetalToCrossGLConverter(
         lower_array_pointers(ast)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
+        self.read_textures_are_sampled = reads_texture_levels(ast)
         return self.refusals.run(self.render_program, ast)
 
     def render_program(self, ast):

@@ -8,7 +8,9 @@ must be uint"). The sample index, the view index and the coverage mask are read 
 bits, so a 16-bit parameter (MSL's ``ushort amp [[amplification_id]]``) fails too ("DXIL intrinsic overload must be
 valid").
 
-For HLSL targets :func:`deliver_unsigned_system_values` declares each such parameter of a stage entry point as a
+slangc takes ``int`` parameters, and no 16-bit ones for any of these values.
+
+For HLSL and Slang targets :func:`deliver_unsigned_system_values` declares each such parameter of a stage entry point as a
 ``uint`` parameter with a fresh name and converts it into the original name once at the start of the entry point
 (``int vid = int(vid_bits);``), so the body and the helpers it calls keep reading the type the source declares. An
 index is never negative and fits the type the source gives it, so the conversion keeps its value.
@@ -35,6 +37,7 @@ _UNSIGNED = frozenset(
 
 
 _READ_BY_OPERATION = frozenset({"gl_SampleID", "gl_SampleMaskIn", "gl_ViewIndex"})
+_SLANG = "slang"
 _NARROW = frozenset({"int8", "uint8", "int16", "uint16", "short", "ushort"})
 
 
@@ -51,12 +54,15 @@ def _builtin(parameter):
     return None
 
 
-def _converted_type(parameter):
+def _converted_type(parameter, target):
     """The type in which the body reads ``parameter`` when DXIL cannot deliver that type, or ``None``."""
     type_node, builtin = parameter.param_type, _builtin(parameter)
     if getattr(type_node, "generic_args", None):
         return None
     name = str(getattr(type_node, "name", type_node))
+    if target == _SLANG:
+        delivered = builtin in _UNSIGNED or builtin in _READ_BY_OPERATION
+        return name if name in _NARROW and delivered else None
     if name == "int" and builtin in _UNSIGNED:
         return name
     return name if name in _NARROW and builtin in _READ_BY_OPERATION else None
@@ -85,10 +91,11 @@ def declared_names(function):
 
 
 def deliver_unsigned_system_values(program, target) -> int:
-    """Declare the system-value parameters of ``program``'s entry points that DXIL delivers as ``uint`` so, in place."""
-    if str(target or "").lower() not in TARGETS or not isinstance(
-        program, A.ShaderNode
-    ):
+    """Declare the system-value parameters of ``program``'s entry points that DXIL or slangc delivers as ``uint`` so, in place."""
+    target = str(target or "").lower()
+    if target not in TARGETS and target != _SLANG:
+        return 0
+    if not isinstance(program, A.ShaderNode):
         return 0
     changed = 0
     for stage in _stages(program):
@@ -99,7 +106,7 @@ def deliver_unsigned_system_values(program, target) -> int:
         taken = None
         conversions = []
         for parameter in list(entry.parameters or []):
-            declared = _converted_type(parameter)
+            declared = _converted_type(parameter, target)
             if declared is None:
                 continue
             if taken is None:
