@@ -33,8 +33,10 @@ def crossgl_legacy_octal(text):
 
 def crossgl_integer_literal(digits, suffix):
     """Return a C++ integer literal in CrossGL; ``u`` and ``l`` keep its sign and its 64 bits."""
-    suffix = suffix.lower()
-    kept = ("u" if "u" in suffix else "") + ("l" if "l" in suffix else "")
+    sign = "U" if "U" in suffix else "u"
+    kept = (sign if "u" in suffix.lower() else "") + (
+        "l" if "l" in suffix.lower() else ""
+    )
     return crossgl_legacy_octal(f"{digits}{kept}")
 
 
