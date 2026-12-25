@@ -1,0 +1,1 @@
+CUDA and HIP output compiles arithmetic between a half-precision vector and a scalar, the built-in functions of half-precision vectors and conversions between them and other vectors. HIP output writes `f16vec2` as a structure of its own, because the vector type of ROCm has no public lanes or operators.

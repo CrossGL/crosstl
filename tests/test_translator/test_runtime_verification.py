@@ -3183,7 +3183,15 @@ def test_verify_runtime_test_manifest_reports_runtime_adapter_gap_as_unavailable
 def test_runtime_parity_native_factories_create_target_adapters():
     adapters = native_runtime_parity_adapters()
 
-    assert set(adapters) == {"directx", "opengl", "vulkan", "metal", "wgsl"}
+    assert set(adapters) == {
+        "directx",
+        "opengl",
+        "vulkan",
+        "metal",
+        "wgsl",
+        "cuda",
+        "hip",
+    }
     assert adapters["metal"].target == "metal"
     assert adapters["metal"].runtime.name == "metal-compute-runtime"
     assert isinstance(adapters["directx"], DirectXRuntimeParityAdapter)
@@ -3191,11 +3199,13 @@ def test_runtime_parity_native_factories_create_target_adapters():
     assert isinstance(adapters["opengl"], OpenGLRuntimeParityAdapter)
     assert adapters["opengl"].runtime.name == "opengl-compute-runtime"
     assert isinstance(adapters["vulkan"], VulkanRuntimeParityAdapter)
+    assert adapters["cuda"].runtime.name == "cuda-compute-runtime"
+    assert adapters["hip"].runtime.name == "hip-compute-runtime"
     assert isinstance(
         native_runtime_parity_adapter("DirectX"), DirectXRuntimeParityAdapter
     )
     with pytest.raises(RuntimeVerificationError, match="not available"):
-        native_runtime_parity_adapter("cuda")
+        native_runtime_parity_adapter("mojo")
 
 
 def test_runtime_parity_native_adapter_reports_unavailable_tooling(tmp_path):

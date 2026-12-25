@@ -28,7 +28,7 @@ from ..semantics.structured_layouts import (
     declared_layout,
     metal_alignment,
 )
-from .buffer_member_layout import member_is_packed
+from .buffer_member_layout import member_explicit_offset, member_is_packed
 from .glsl_buffer_layout import align_to
 
 __all__ = ["layout_mismatch", "storage_buffer_rule"]
@@ -230,6 +230,9 @@ class _Calculator:
             if not self.rust and self.rule == METAL and member_is_packed(node):
                 inner = self.packed_member(inner, member_type)
             offset = align_to(offset, inner.align)
+            explicit = None if self.rust else member_explicit_offset(node)
+            if explicit is not None:
+                offset = explicit
             offsets.append((member_path, offset))
             offsets += [
                 (name, offset + inner_offset) for name, inner_offset in inner.offsets
