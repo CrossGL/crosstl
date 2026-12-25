@@ -62,6 +62,10 @@ class DeferredConstrainedCall(NamedTuple):
     qualified_name: str
     position: int
 
+    @classmethod
+    def of(cls, call: Any, position: int) -> "DeferredConstrainedCall":
+        return cls(call.name, call.qualified_name, position)
+
     @property
     def span(self) -> Span:
         return (self.position, self.position)

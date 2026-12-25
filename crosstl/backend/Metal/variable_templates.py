@@ -6,7 +6,8 @@ templates, so each concrete use becomes the definition's initializer with the te
 substituted: a folded literal of the declared type when the initializer is an integral constant
 expression, and otherwise the initializer converted to the declared type.
 
-Boolean variable templates keep their own constraint machinery. A name with a partial or explicit
+A boolean variable template (``is_complex_v<T>``) also selects constrained overloads, and its definition stays for
+that; ``fold_boolean_variable_templates`` writes ``true`` or ``false`` for its uses in concrete code. A name with a partial or explicit
 specialization, or with more than one primary definition, is left untouched for the existing
 fail-closed paths, as is every use that still sits inside an unmaterialized template.
 """
@@ -16,6 +17,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
 from crosstl.translator.refusals import TranslationRefusal
+
+from .constraint_variables import ConstraintVariables, variable_template_condition
 
 _DEFINITION = re.compile(
     r"\s*(?:static\s+)?constexpr\s+(?:static\s+)?(?:constant\s+)?(?:const\s+)?"
@@ -172,6 +175,45 @@ def _render_value(
                 return f"({literal})" if value < 0 else literal
             return f"{value_type}({value})"
     return f"{value_type}({expression})"
+
+
+def fold_boolean_variable_templates(preprocessor, code: str) -> str:
+    """``code`` with each concrete use of its boolean variable templates replaced by the value it has there.
+
+    A use whose arguments no trait is known for stays, and is refused where it is needed.
+    """
+    variables = ConstraintVariables(code)
+    names = {
+        name
+        for name, definitions in variables.at(preprocessor)[0].items()
+        if not any(definition.member for definition in definitions)
+    }
+    if not names:
+        return code
+    ignored = preprocessor._find_comment_and_literal_spans(code)
+    template_spans = preprocessor._find_template_declaration_spans(code)
+    pattern = re.compile(
+        r"(?<![\w.:])(?:::\s*)?(?:[A-Za-z_]\w*\s*::\s*)*(?:"
+        + "|".join(re.escape(name) for name in sorted(names))
+        + r")\s*(?=<)"
+    )
+    replacements = []
+    for match in pattern.finditer(code):
+        start = match.start()
+        if (
+            preprocessor._containing_span(start, ignored) is not None
+            or preprocessor._containing_span(start, template_spans) is not None
+        ):
+            continue
+        angle_end = preprocessor._find_matching_angle(code, match.end())
+        if angle_end is None:
+            continue
+        value = variable_template_condition(
+            preprocessor, variables, code[start : angle_end + 1], start
+        )
+        if value is not None:
+            replacements.append((start, angle_end + 1, "true" if value else "false"))
+    return preprocessor._apply_text_replacements(code, replacements)
 
 
 def materialize_value_variable_templates(preprocessor, code: str) -> str:
