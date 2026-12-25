@@ -7,3 +7,4 @@
 - WGSL and OpenCL C output write `return f();` in a function without a result as the call and a `return`.
 - WGSL output calls overloads that return different types, one of them a 64-bit integer. It refused the program.
 - Slang output reads a scalar constant buffer in `n < c ? n : c` as the number it holds, where slangc took the result for a vector.
+- `on ? vector : 0.0f` repeats the number in every lane, which WGSL, GLSL and SPIR-V output did not write.

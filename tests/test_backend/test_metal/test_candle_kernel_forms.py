@@ -194,6 +194,16 @@ void put(device float* o, uint i, float v) { o[i] = v; }
 void both(device float* o, uint i) { if (i > 3) return put(o, i, 1.0f); put(o, i, 2.0f); }
 kernel void k(device float* o [[buffer(0)]], uint i [[thread_position_in_grid]]) { if (i == 1) { return both(o, i); } o[i] += 1; return put(o, i + 9, 0); }
 """
+NUMBERS = """#include <metal_stdlib>
+using namespace metal;
+template <typename T> kernel void k(device const T* m [[buffer(0)]], device float4* o [[buffer(1)]], constant float& slope [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+  const bool some = i > 2;
+  o[i] = fmax(o[i], o[i + 1] * 2 + float4(some ? slope * m[i] : 0.0f));
+  o[i + 2] = some ? slope : float4(m[i]);
+}
+template [[host_name("kh")]] kernel void k<half4>(device const half4*, device float4*, constant float&, uint);
+template [[host_name("kf")]] kernel void k<float4>(device const float4*, device float4*, constant float&, uint);
+"""
 CHOICES = """#include <metal_stdlib>
 using namespace metal;
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
@@ -211,6 +221,7 @@ kernel void k(device int* o [[buffer(0)]], constant int64_t& IH [[buffer(1)]], c
         RETURNS,
         STATICS,
         CHOICES,
+        NUMBERS,
         REDUCERS,
         SHUFFLE,
         OVERLOADS,
