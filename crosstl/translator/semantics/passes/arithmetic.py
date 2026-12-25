@@ -15,7 +15,7 @@ from ..bool_storage import legalize_bool_storage
 from ..builtin_definitions import define_builtin_functions
 from ..compound_conversions import write_compound_conversions
 from ..converted_reference_arguments import convert_reference_arguments
-from ..double_literals import round_suffixed_double_literals
+from ..double_literals import round_suffixed_double_literals, type_double_literals
 from ..double_narrowing import narrow_double_arithmetic
 from ..glsl_es_stage_arrays import flatten_stage_arrays
 from ..half import HALF_TARGETS, legalize_half_floats
@@ -70,8 +70,8 @@ def run(program, report, entry_point=None) -> None:
     Lowerer(program, report.target, report).run()
     if report.may_use_part("_rte"):
         # A conversion that rounds to even calls a function that some targets lack.
-        define_builtin_functions(program, report.target)
-    lower_binary64_math(program, report.target)
+        define_builtin_functions(program, report.target, report.source)
+    lower_binary64_math(program, report.target, report.source)
     discharge_program_families(
         program, source_families(report.source) | report.declared_families, report
     )
@@ -80,6 +80,8 @@ def run(program, report, entry_point=None) -> None:
     lower_webgl_bit_functions(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
     round_suffixed_double_literals(program, report.target)
+    if report.target == "slang":
+        type_double_literals(program)
     flatten_stage_arrays(program, report.target)
     wrap_nested_arrays(program, report.target)
     # The functions that passes add have parameters and locals too.

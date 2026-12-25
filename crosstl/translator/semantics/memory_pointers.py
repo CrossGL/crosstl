@@ -39,7 +39,10 @@ from typing import NamedTuple
 
 from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
-from ..codegen.hlsl_entry_arguments import ENTRY_ARGUMENT_ANNOTATION
+from ..codegen.hlsl_entry_arguments import (
+    ENTRY_ARGUMENT_ANNOTATION,
+    rename_entry_arguments,
+)
 from ..codegen.pointer_reinterpret import PointerReinterpretationError
 from ..codegen.stage_utils import STAGE_QUALIFIER_NAMES, function_stage_name
 from ..codegen.union_layout import union_size
@@ -1934,6 +1937,9 @@ def lowered_program(work, target, source, blocks=frozenset()):
     except TypeAliasUnsupportedError:
         return None
     drop_constant_branches(work)
+    rename_entry_arguments(
+        work
+    )  # A pointer names its buffer, so ``src`` of two kernels has to be two names.
     separate_pointer_names(work)
     aim_references(work)
     _point_references(work)

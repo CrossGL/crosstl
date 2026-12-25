@@ -15,6 +15,7 @@ from ..wave_operations import (
     wave_extended_result_type,
 )
 from .array_utils import split_array_type_suffix
+from .matrix_inverse import matrix_inverse_helper
 from .metal_grid_quads import (
     GRID_QUAD_OPERATIONS,
     metal_grid_quad_lane_move,
@@ -1084,82 +1085,16 @@ class MetalWaveOperationMixin:
         return code
 
     def generate_metal_inverse_helpers(self):
-        code = ""
-        required = getattr(self, "required_metal_inverse_helpers", set())
-        if "float2x2" in required:
-            code += (
-                "static inline float2x2 __crossgl_inverse_float2x2(float2x2 m) {\n"
-                "    float det = m[0][0] * m[1][1] - m[1][0] * m[0][1];\n"
-                "    if (abs(det) <= 1.0e-8) {\n"
-                "        return float2x2(1.0);\n"
-                "    }\n"
-                "    return float2x2(\n"
-                "        float2(m[1][1], -m[0][1]),\n"
-                "        float2(-m[1][0], m[0][0])) / det;\n"
-                "}\n\n"
+        return "".join(
+            matrix_inverse_helper(
+                f"__crossgl_inverse_{matrix}",
+                "float",
+                int(matrix[-1]),
+                qualifiers="static inline ",
             )
-        if "float3x3" in required:
-            code += (
-                "static inline float3x3 __crossgl_inverse_float3x3(float3x3 m) {\n"
-                "    float3 c0 = m[0];\n"
-                "    float3 c1 = m[1];\n"
-                "    float3 c2 = m[2];\n"
-                "    float3 r0 = cross(c1, c2);\n"
-                "    float3 r1 = cross(c2, c0);\n"
-                "    float3 r2 = cross(c0, c1);\n"
-                "    float det = dot(c0, r0);\n"
-                "    if (abs(det) <= 1.0e-8) {\n"
-                "        return float3x3(1.0);\n"
-                "    }\n"
-                "    return transpose(float3x3(r0, r1, r2)) / det;\n"
-                "}\n\n"
-            )
-        if "float4x4" in required:
-            code += (
-                "static inline float __crossgl_det3_float4x4(\n"
-                "    float a00, float a01, float a02,\n"
-                "    float a10, float a11, float a12,\n"
-                "    float a20, float a21, float a22) {\n"
-                "    return a00 * (a11 * a22 - a12 * a21)\n"
-                "         - a01 * (a10 * a22 - a12 * a20)\n"
-                "         + a02 * (a10 * a21 - a11 * a20);\n"
-                "}\n\n"
-                "static inline float __crossgl_cofactor_float4x4(\n"
-                "    float4x4 m, int column, int row) {\n"
-                "    float values[9];\n"
-                "    int index = 0;\n"
-                "    for (int c = 0; c < 4; ++c) {\n"
-                "        if (c == column) {\n"
-                "            continue;\n"
-                "        }\n"
-                "        for (int r = 0; r < 4; ++r) {\n"
-                "            if (r == row) {\n"
-                "                continue;\n"
-                "            }\n"
-                "            values[index++] = m[c][r];\n"
-                "        }\n"
-                "    }\n"
-                "    float minor_det = __crossgl_det3_float4x4(\n"
-                "        values[0], values[1], values[2],\n"
-                "        values[3], values[4], values[5],\n"
-                "        values[6], values[7], values[8]);\n"
-                "    return ((column + row) & 1) ? -minor_det : minor_det;\n"
-                "}\n\n"
-                "static inline float4x4 __crossgl_inverse_float4x4(float4x4 m) {\n"
-                "    float det = determinant(m);\n"
-                "    if (abs(det) <= 1.0e-8) {\n"
-                "        return float4x4(1.0);\n"
-                "    }\n"
-                "    float4x4 result;\n"
-                "    for (int c = 0; c < 4; ++c) {\n"
-                "        for (int r = 0; r < 4; ++r) {\n"
-                "            result[c][r] = __crossgl_cofactor_float4x4(m, r, c) / det;\n"
-                "        }\n"
-                "    }\n"
-                "    return result;\n"
-                "}\n\n"
-            )
-        return code
+            + "\n"
+            for matrix in sorted(getattr(self, "required_metal_inverse_helpers", ()))
+        )
 
     def generate_ray_tracing_op_expression(self, expr):
         raw_args = self.normalized_metal_intrinsic_args(expr.arguments)
