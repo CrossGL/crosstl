@@ -3,6 +3,7 @@
 import re
 
 from ...translator.precise_power import binary32_power_support
+from ...translator.semantics.external_functions import EXTERNAL_FUNCTION_ATTRIBUTE
 from ..import_refusals import ImportRefusalMixin, MetalImportRefused
 from .alignment_specifiers import MetalAlignmentSpecifiers
 from .buffer_layout_import import MetalBufferLayoutImport
@@ -101,7 +102,7 @@ from .crossgl_codegen.type_mapping import MetalTypeMappingMixin
 from .crossgl_codegen.value_templates import MetalValueTemplateMixin
 from .crossgl_codegen.vector_types import MetalVectorTypeMixin
 from .explicit_specialization_annotations import explicit_specialization_annotation
-from .external_functions import refuse_external_function_calls
+from .external_functions import declare_external_functions
 from .function_constants import import_function_constant_defaults
 from .intersection_import import MetalIntersectionImport
 from .library_structs import declare_referenced_library_structs
@@ -353,9 +354,22 @@ class MetalToCrossGLConverter(
         if name == "this":
             return getattr(function, "constructor_owner", None)
         member_types = getattr(function, "constructor_member_types", {}) or {}
-        if name not in member_types or self.constructor_identifier_is_shadowed(name):
+        if not isinstance(name, str) or self.constructor_identifier_is_shadowed(name):
             return None
-        return member_types[name]
+        if name in member_types:
+            return member_types[name]
+        # An unqualified static constant of the owner, as the constructor's
+        # initializers and body see it; render_constructor_member_identifier
+        # resolves its value the same way.
+        owner = getattr(function, "constructor_owner", None)
+        member = (
+            self.struct_static_constant_members.get((self.map_struct_name(owner), name))
+            if owner
+            else None
+        )
+        if member is None or not getattr(member, "vtype", None):
+            return None
+        return self.normalized_metal_type(self.resolve_type_alias(member.vtype))
 
     def prepare_metal_atomic_fence_transport_constants(self, ast):
         """Identify enum constants that exist only to name a fence operand."""
@@ -474,7 +488,7 @@ class MetalToCrossGLConverter(
         several namespaces declare and lookup cannot bind to one of them.
         """
         resolve_namespace_scope_variables(ast)
-        refuse_external_function_calls(ast)
+        declare_external_functions(ast)
         declare_referenced_library_structs(ast, parse_metal_structs)
         mark_const_cast_written_buffers(ast)
         import_function_constant_defaults(ast)
@@ -611,6 +625,8 @@ class MetalToCrossGLConverter(
             for qualifier in ("static", "inline"):
                 if qualifier in qualifiers:
                     linkage_annotations.append(f"@metal_{qualifier}")
+            if getattr(func, "is_external_declaration", False):
+                linkage_annotations.append(f"@{EXTERNAL_FUNCTION_ATTRIBUTE}")
             specialization = explicit_specialization_annotation(self, func)
             if specialization is not None:
                 linkage_annotations.append(specialization)

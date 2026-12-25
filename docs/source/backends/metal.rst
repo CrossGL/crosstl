@@ -76,6 +76,16 @@ The backend focuses on Apple GPU shader integration:
   mappings
 * Metal-specific handling for char-like types through ``CharTypeMapper``
 
+Tile functions that take an ``imageblock<T>`` or ``imageblock<T,
+imageblock_layout_explicit>``, fragment functions with ``[[imageblock_data]]``
+inputs and outputs, pixel data types on structure members and
+``[[raster_order_group(N)]]`` on colour inputs translate to CrossGL and back to
+Metal. CrossGL writes ``rgba8unorm<half4> c;`` as ``f16vec4 c
+@pixel_format(rgba8unorm);``. No other target gives a shader tile memory, so the
+other targets refuse such a program with
+``project.translate.imageblock-unsupported``. A pointer to values of a pixel data
+type and ``imageblock::slice`` are refused on input.
+
 Primitive ``using`` and ``typedef`` chains retain their declaration context,
 including namespace imports, qualified names, declaration order and local
 shadowing. Scalar ``half`` and ``bfloat`` aliases retain their logical types

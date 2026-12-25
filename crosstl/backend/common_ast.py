@@ -345,6 +345,9 @@ class IfNode(ASTNode):
 class ForNode(ASTNode):
     """Node representing a for loop"""
 
+    # The CrossGL hint to unroll the loop, such as ``@unroll ``; see ``loop_controls``.
+    loop_attribute = ""
+
     def __init__(self, init, condition, update, body):
         self.init = init
         self.condition = condition
@@ -357,6 +360,9 @@ class ForNode(ASTNode):
 
 class RangeForNode(ASTNode):
     """Node representing a C++ range-based for loop"""
+
+    # The CrossGL hint to unroll the loop, such as ``@unroll ``; see ``loop_controls``.
+    loop_attribute = ""
 
     def __init__(self, vtype, name, iterable, body, qualifiers=None):
         self.vtype = vtype
@@ -372,6 +378,9 @@ class RangeForNode(ASTNode):
 class WhileNode(ASTNode):
     """Node representing a while loop"""
 
+    # The CrossGL hint to unroll the loop, such as ``@unroll ``; see ``loop_controls``.
+    loop_attribute = ""
+
     def __init__(self, condition, body):
         self.condition = condition
         self.body = body
@@ -382,6 +391,9 @@ class WhileNode(ASTNode):
 
 class DoWhileNode(ASTNode):
     """Node representing a do-while loop"""
+
+    # The CrossGL hint to unroll the loop, such as ``@unroll ``; see ``loop_controls``.
+    loop_attribute = ""
 
     def __init__(self, body, condition):
         self.body = body

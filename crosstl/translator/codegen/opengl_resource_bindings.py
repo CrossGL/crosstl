@@ -780,6 +780,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             "samplerCubeShadow",
             "samplerCubeArrayShadow",
             "sampler2DRect",
+            "sampler2DRectShadow",
             "samplerBuffer",
             "sampler2DMS",
             "sampler2DMSArray",
@@ -813,6 +814,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             "imageCubeArray",
             "image2DArray",
             "image2DMS",
+            "image2DRect",
             "image2DMSArray",
             "imageBuffer",
             "iimage1D",
@@ -823,6 +825,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             "iimageCubeArray",
             "iimage2DArray",
             "iimage2DMS",
+            "iimage2DRect",
             "iimage2DMSArray",
             "iimageBuffer",
             "uimage1D",
@@ -833,6 +836,7 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
             "uimageCubeArray",
             "uimage2DArray",
             "uimage2DMS",
+            "uimage2DRect",
             "uimage2DMSArray",
             "uimageBuffer",
             "atomic_uint",
@@ -929,13 +933,22 @@ class OpenGLResourceBindingMixin(GLSLESImageMixin):
                 return raw_source[0]
         return None
 
+    @staticmethod
+    def is_hlsl_tbuffer_block(node):
+        return any(
+            str(getattr(attribute, "name", "")).lower() == "tbuffer"
+            for attribute in getattr(node, "attributes", None) or []
+        )
+
     def expected_resource_register_prefix(self, node):
         if (
             hasattr(node, "members")
             and not hasattr(node, "var_type")
             and not hasattr(node, "param_type")
         ):
-            return "b", "uniform buffer binding"
+            # A tbuffer is a uniform block here, with a register of HLSL's texture class.
+            register_class = "t" if self.is_hlsl_tbuffer_block(node) else "b"
+            return register_class, "uniform buffer binding"
 
         vtype = self.resource_node_type(node)
 

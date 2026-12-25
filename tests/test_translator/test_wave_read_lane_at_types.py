@@ -75,7 +75,7 @@ def test_slang_wave_read_lane_at_vector_value(tmp_path, val_type):
             [
                 slangc,
                 "-target",
-                "spirv",
+                "spirv-asm",
                 "-stage",
                 "compute",
                 "-entry",

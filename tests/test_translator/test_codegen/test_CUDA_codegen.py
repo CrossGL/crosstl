@@ -2739,6 +2739,32 @@ class TestCudaCodeGen:
         assert "(lhs.x % rhs.x)" not in cuda_code
         assert "(lhs.x % rhs)" not in cuda_code
 
+    def test_half_abs_and_sign_compute_in_float(self):
+        source_code = """
+        shader Sign {
+            half s(half a) { return sign(a); }
+            f16vec3 b(f16vec3 v) { return abs(v); }
+            f16vec4 t(f16vec4 v) { return sign(v); }
+        }
+        """
+
+        ast = Parser(Lexer(source_code).tokens).parse()
+        cuda_code = CudaCodeGen().generate(ast)
+
+        # abs(__half) and __half compared with a literal are ambiguous in the half headers.
+        assert (
+            "return __float2half((__half2float(a)) > 0.0f ? 1.0f : "
+            "((__half2float(a)) < 0.0f ? -1.0f : 0.0f));"
+        ) in cuda_code
+        assert "__float2half(fabsf(__half2float(value.z)))" in cuda_code
+        assert (
+            "__float2half((__half2float(value.w)) > 0.0f ? 1.0f : "
+            "((__half2float(value.w)) < 0.0f ? -1.0f : 0.0f))"
+        ) in cuda_code
+        assert "abs(value.x)" not in cuda_code
+        assert "(value.x) > 0 ?" not in cuda_code
+        assert "(a) > 0.0f" not in cuda_code
+
     @pytest.mark.parametrize("spelling", ["f16vec2", "half2", "vec2<f16>"])
     def test_native_half2_math_builtins_compute_each_lane_in_float(
         self, spelling, tmp_path
@@ -16205,7 +16231,10 @@ class TestCudaCodeGen:
         assert "__device__ float bumpScalar(float weight)" in cuda_code
         assert "weight = (weight + 1.0f);" in cuda_code
         assert "return (weight * 2.0f);" in cuda_code
-        assert "__device__ float bumpArray(float values[3], int slot)" in cuda_code
+        assert (
+            "__device__ float bumpArray(float values_crosstl_input[3], int slot)"
+            in cuda_code
+        )
         assert "values[slot] = (values[slot] + 1.0f);" in cuda_code
         assert "values[0] = (values[slot] * 0.5f);" in cuda_code
         assert "return (values[slot] + values[0]);" in cuda_code
@@ -16259,7 +16288,7 @@ class TestCudaCodeGen:
         assert "struct Payload {" in cuda_code
         assert "float values[3];" in cuda_code
         assert (
-            "__device__ float bumpNested(float values[2][3], int row, int col)"
+            "__device__ float bumpNested(float values_crosstl_input[2][3], int row, int col)"
             in cuda_code
         )
         assert "values[row][col] = (values[row][col] + 1.0f);" in cuda_code

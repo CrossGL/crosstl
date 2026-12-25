@@ -61,6 +61,7 @@ from .matrix_spellings import AmbiguousMatrixSpellingError
 from .metal_ray_dispatch import MetalRayDispatchUnsupportedError
 from .metal_runtime_types import MetalRuntimeTypeUnsupportedError
 from .narrow import NarrowIntegerUnsupportedError, legalize_narrow_integers
+from .nested_stage_interfaces import NestedStageInterfaceError
 from .opaque_structs import OpaqueStructUnsupportedError, legalize_opaque_struct_members
 from .packed_members import PackedMemberLayoutError
 from .partitioned_waves import PartitionedWaveUnsupportedError
@@ -143,6 +144,7 @@ __all__ = [
     "ComputeInputParameterError",
     "ConstantReferenceLayoutError",
     "DevicePrivateGlobalUnsupportedError",
+    "NestedStageInterfaceError",
     "PackedMemberLayoutError",
     "StageInterfaceUnsupportedError",
     "TessFactorUnsupportedError",

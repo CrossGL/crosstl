@@ -458,30 +458,47 @@ class SlangTextureSamplingMixin:
         if component_reason:
             return self.unsupported_texture_gather_call(func_name, component_reason)
 
-        method_args = self.slang_texture_method_args(
-            args,
-            coord,
-            *[self.generate_expression(offset_arg) for offset_arg in offset_args],
-        )
-        method = self.texture_gather_method(component_arg)
-        if method is not None:
-            expected_reason = self.texture_result_expected_type_unsupported_reason(
-                func_name, "float4"
-            )
-            if expected_reason:
-                return self.unsupported_texture_gather_call(func_name, expected_reason)
-            return f"{texture_name}.{method}({', '.join(method_args)})"
-        if isinstance(component_arg, LiteralNode):
+        if (
+            isinstance(component_arg, LiteralNode)
+            and self.texture_gather_method(component_arg) is None
+        ):
             return self.unsupported_texture_gather_call(
                 func_name, "component literal must be 0, 1, 2, or 3"
             )
-
+        value_type = self.sampled_texture_value_type(self.get_expression_type(args[0]))
         expected_reason = self.texture_result_expected_type_unsupported_reason(
-            func_name, "float4"
+            func_name, value_type
         )
         if expected_reason:
             return self.unsupported_texture_gather_call(func_name, expected_reason)
 
+        offsets = [self.generate_expression(offset_arg) for offset_arg in offset_args]
+        if len(offsets) != 4:
+            return self.texture_gather_method_expression(
+                texture_name,
+                self.slang_texture_method_args(args, coord, *offsets),
+                component_arg,
+            )
+        # Component i of textureGatherOffsets is texel T_i0_j0 of the footprint at offset i (GLSL 4.60, section 8.9.4),
+        # which a gather returns in w. Slang's method with four offsets reads others, as HLSL's does: it takes
+        # component i of the gather at offset i.
+        texels = [
+            self.texture_gather_method_expression(
+                texture_name,
+                self.slang_texture_method_args(args, coord, offset),
+                component_arg,
+            )
+            + ".w"
+            for offset in offsets
+        ]
+        return f"{value_type}({', '.join(texels)})"
+
+    def texture_gather_method_expression(
+        self, texture_name, method_args, component_arg
+    ):
+        method = self.texture_gather_method(component_arg)
+        if method is not None:
+            return f"{texture_name}.{method}({', '.join(method_args)})"
         component = self.generate_expression(component_arg)
         return self.texture_gather_component_expression(
             texture_name, method_args, component

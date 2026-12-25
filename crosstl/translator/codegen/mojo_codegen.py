@@ -426,6 +426,7 @@ class MojoCodeGen(
             "str": "String",
             # CrossGL char is a signed 8-bit integer, not text.
             "char": "Int8",
+            "uchar": "UInt8",
             **{
                 name: f"SIMD[{dtype}, {storage_width}]"
                 for name, (dtype, _, storage_width, _) in MOJO_VECTOR_TYPES.items()

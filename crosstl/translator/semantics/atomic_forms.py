@@ -36,7 +36,9 @@ HLSL output keeps the interlocked argument lists, which are its native form. For
 DirectX generator writes value-returning atomics on buffer elements only and printed ``uint o = InterlockedAdd(g,
 1u);`` for a group-shared ``g``, which DXC rejects: ``T o = atomicOp(dest, value);`` becomes ``T o;
 atomicOp(dest, value, o);`` and ``o = atomicOp(dest, value);`` becomes ``atomicOp(dest, value, o);``, and the same
-for ``atomicCompSwap(dest, compare, value)``.
+for ``atomicCompSwap(dest, compare, value)``. Of the operations on a ``float``, only the exchange has an interlocked
+function, so the others stay as they are. A ``const`` variable that an atomic initializes loses its ``const``, because
+HLSL writes the original value through an ``out`` argument.
 """
 
 from __future__ import annotations
@@ -235,6 +237,10 @@ class _OutArgumentWalker(ScopedWalker):
             return None
         if _root_name(arguments[0]) not in self.shared:
             return None
+        destination = self.scope.infer(arguments[0])
+        if name != "atomicExchange" and getattr(destination, "kind", None) == "f":
+            # Direct3D has no such operation on a float; the generator writes a compare-exchange loop.
+            return None
         return (
             name,
             arguments,
@@ -250,9 +256,26 @@ class _OutArgumentWalker(ScopedWalker):
         operands = [*arguments] if original is None else [*arguments, original]
         return A.ExpressionStatementNode(call(_HLSL_INTERLOCKED[name], operands))
 
+    def release_constant(self, variable):
+        """Drop ``const`` from a variable that an atomic initializes: HLSL writes it through an ``out`` argument."""
+        value = variable.initial_value
+        name = call_name(value) if isinstance(value, A.FunctionCallNode) else None
+        if name in self.defined or not (
+            name in _HLSL_INTERLOCKED
+            or name == "atomicLoad"
+            or str(name).startswith("imageAtomic")
+        ):
+            return
+        variable.qualifiers = [
+            qualifier
+            for qualifier in variable.qualifiers or []
+            if str(qualifier).lower() != "const"
+        ]
+
     def statement_forms(self, statement):
         """The statements that replace ``statement``, or ``None`` to keep it."""
         if isinstance(statement, A.VariableNode):
+            self.release_constant(statement)
             found = self.atomic_call(statement.initial_value)
             if found is None or len(found[1]) != found[2]:
                 return None

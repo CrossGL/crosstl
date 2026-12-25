@@ -3688,6 +3688,15 @@ into the merged dispatch, so either missing side of the runtime contract can be
 completed from the other. This completion does not hide a disagreement when
 both sides are present.
 
+In an artifact with several entry points, each reflected resource and constant
+of HLSL, Metal and SPIR-V output names the entry points that use it in
+``metadata.entryPoint``, or in ``metadata.entryPoints`` when there are several
+or none. ``metadata.entryPointScope`` is ``entry-point``, ``shared`` or
+``unused``. The planner asks the host only for the records of the selected
+entry. A record whose users cannot be determined is left out and reported as
+``project.runtime-verification.entry-point-resource-scope-ambiguous`` or
+``project.runtime-verification.entry-point-constant-scope-ambiguous``.
+
 Downstream runtimes implement the ``RuntimeAdapter`` protocol or subclass
 ``RuntimeExecutor`` and receive the merged contract in ``run(request)``. For
 example, an MLX validation adapter can consume translated Metal artifacts and
@@ -3712,8 +3721,8 @@ factory returning an object with ``run(request)`` or the parity-adapter methods
 ``prepare_buffers(state)``, ``dispatch(state, buffers)``, and
 ``collect_outputs(state, result)``.
 
-For the built-in DirectX, OpenGL, Vulkan, Metal, and WebGPU native parity adapters,
-callers can also pass ``--native-runtime-adapter TARGET`` or
+For the built-in DirectX, OpenGL, Vulkan, Metal, WebGPU, CUDA and HIP native parity
+adapters, callers can also pass ``--native-runtime-adapter TARGET`` or
 ``--native-runtime-adapter TARGET=MODULE:OBJECT``. The optional object is the
 backend runtime driver consumed by the native adapter after artifact validation.
 Use ``--no-native-runtime-validation`` only when the caller has already handled
@@ -3731,8 +3740,8 @@ Native Runtime Deadlines
 ------------------------
 
 A call into a graphics driver can block for ever, and Python cannot interrupt
-it. The built-in native adapters therefore run the Direct3D, OpenGL, Vulkan and
-WebGPU drivers in a Python process of their own. Each operation (the
+it. The built-in native adapters therefore run the Direct3D, OpenGL, Vulkan,
+WebGPU, CUDA and HIP drivers in a Python process of their own. Each operation (the
 availability check, one dispatch, or a sequence of dispatches) has a deadline of
 120 seconds. Set another one with ``--native-runtime-timeout SECONDS`` or with
 ``native_runtime_parity_adapter(target, timeout_seconds=...)``. The Metal driver
@@ -4441,6 +4450,33 @@ bindings may view one allocation at offsets that are multiples of the device's
 binding alignment, which is 256 bytes or less. A shader that needs 16-bit floats
 or subgroups runs only on a device with those features.
 
+Native CUDA and HIP Execution
+-----------------------------
+
+``CudaRuntimeParityAdapter`` compiles a CUDA artifact to PTX with ``nvcc``, and
+``CudaComputeRuntime`` runs it through the CUDA driver library.
+``HipRuntimeParityAdapter`` compiles a HIP artifact to a code object with
+``hipcc``, and ``HipComputeRuntime`` runs it through the HIP runtime library. No
+Python package is needed. Without the compiler, the library or a device, the
+adapter reports itself unavailable. ``HipRuntimeParityAdapter(offload_arch=...)``
+names the AMD target; by default it is the one of the machine.
+
+A request names a kernel parameter, or a buffer or block by its name or its set
+and binding. The runtime places each value where the artifact reads it: in a
+kernel argument, behind a pointer in device memory, or in ``__constant__``
+variables. The value of a uniform or storage block has the layout of the source:
+HLSL registers for a ``cbuffer`` with column-major matrices, std430 for a storage
+block or a ``push-constant`` resource, and std140 otherwise. The runtime converts
+it to the layout of the C++ declarations, and back for an output. The value of a
+kernel parameter or of a structured buffer has the bytes of its C++ type, where
+``float3`` has 12. Textures, samplers and memory that the host sizes for each
+workgroup are reported as unsupported.
+
+The dispatch needs ``workgroupSize``, because a CUDA or HIP kernel does not
+declare one. A Metal function constant is set in its variable. Other
+specialization constants are fixed when the artifact is translated, so a
+different value is an error.
+
 Native Metal Package Execution
 ------------------------------
 
@@ -4525,11 +4561,11 @@ definitions and implicit template instantiations retain repeatable linkage, and
 generated constructors and lowered member helpers remain artifact-private.
 Required native tests also link unrelated modules with identical private helper
 names, verify their distinct results and exercise exported visible callables.
-Declaration-only external functions remain a separate limitation: the Metal
-frontend currently drops those declarations, so a translated caller cannot link
-against a definition in another source file. This is tracked in
-`issue #1978 <https://github.com/CrossGL/crosstl/issues/1978>`_; the selected MLX
-library proof does not exercise or establish that capability.
+A function that one Metal file declares and another defines keeps its declaration
+in Metal output, so the translated files link like the originals. Other targets
+refuse a call to such a function, as do declarations in a namespace, of a
+template or with internal linkage; the selected MLX library proof does not
+exercise this capability.
 Eight array layouts execute three datasets with 402 retained complex readbacks,
 including both signed-zero branch cuts. Per-dataset traces must account for each
 selected entry exactly once, and the verifier recomputes references independently

@@ -13,12 +13,15 @@ from ..fixed_samplers import bind_fixed_samplers
 from ..hlsl_ray_payloads import annotate_hlsl_ray_payloads
 from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
 from ..image_parameter_formats import format_image_parameters
+from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
+from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
 from ..runtime_array_lengths import declare_runtime_array_lengths
 from ..sampler_states import legalize_sampler_states
 from ..shader_records import refuse_shader_record_buffers
 from ..shadow_samples import legalize_shadow_samples
+from ..texel_offsets import legalize_texel_offsets
 from ..texture_float_operands import convert_texture_operands
 from ..texture_lod_clamp import refuse_texture_lod_clamp
 from ..texture_operands import check_texture_operands
@@ -31,6 +34,7 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     bind_fixed_samplers(program, report.target)
+    refuse_imageblocks(program, report.target, entry_point)
     refuse_colour_attachment_inputs(program, report.target)
     legalize_sampler_states(program, report.target)
     refuse_shader_record_buffers(program, report.target)
@@ -52,5 +56,7 @@ def run(program, report, entry_point=None) -> None:
     flatten_descriptor_arrays(program, report.target)
     format_image_parameters(program, report.target)
     legalize_shadow_samples(program, report.target)
+    if legalize_offset_gathers(program, report.target):
+        legalize_texel_offsets(program, report.target)
     legalize_implicit_lod(program, report.target)
     select_sampler_array_elements(program, report.target)

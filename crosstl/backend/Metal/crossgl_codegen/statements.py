@@ -4,6 +4,11 @@ import re
 
 from ....translator.integer_literals import integer_literal_parts
 from ...switch_clauses import ordered_switch_clauses
+from ..aggregate_constructors import (
+    aggregate_constructor,
+    aggregate_constructor_arguments,
+    has_every_member,
+)
 from ..aggregate_scalar_conversions import render_aggregate_scalar_conversion
 from ..atomic_result_conversions import (
     convert_atomic_result,
@@ -43,8 +48,16 @@ class MetalStatementMixin:
         self.current_variable_type_qualifiers = dict(previous_variable_type_qualifiers)
         self.template_binding_shadow_scopes.append(set())
         try:
-            for declaration in self.for_initializer_declarations(node.init):
-                self.current_variable_types[declaration.name] = declaration.vtype
+            for declaration, initializer in self.for_initializer_declarations(
+                node.init
+            ):
+                declared_type = declaration.vtype
+                if self.is_plain_metal_auto_type(declared_type):
+                    # `for (auto i = first; ...)`: the body reads `i` with its deduced type.
+                    declared_type = self.inferred_metal_declaration_type(
+                        declaration, initializer
+                    )
+                self.current_variable_types[declaration.name] = declared_type
                 self.current_variable_type_qualifiers[declaration.name] = (
                     self.metal_declaration_type_qualifiers(declaration)
                 )
@@ -63,17 +76,20 @@ class MetalStatementMixin:
             self.current_variable_type_qualifiers = previous_variable_type_qualifiers
 
     def for_initializer_declarations(self, initializer):
+        """The variables a ``for`` statement declares, each with its initializer or None."""
         if isinstance(initializer, (list, tuple)):
             return [
                 declaration
                 for item in initializer
                 for declaration in self.for_initializer_declarations(item)
             ]
-        declaration = (
-            initializer.left if isinstance(initializer, AssignmentNode) else initializer
+        declaration, value = (
+            (initializer.left, initializer.right)
+            if isinstance(initializer, AssignmentNode)
+            else (initializer, None)
         )
         if isinstance(declaration, VariableNode) and declaration.vtype:
-            return [declaration]
+            return [(declaration, value)]
         return []
 
     def generate_for_clause(self, expr, is_main):
@@ -209,6 +225,19 @@ class MetalStatementMixin:
         helper = self.small_vector_index_helper_name(info, "get")
         return f"{helper}({vector}, {index})"
 
+    def shared_vector_component(self, target, is_main=False):
+        """``target``, a subscripted vector component, as the place itself where other threads may write its vector.
+
+        The helpers write a copy of the whole vector back, which would undo what another thread writes to the other
+        components meanwhile. ``None`` for a component of a value in thread storage.
+        """
+        if self.metal_private_compound_lvalue(target.array):
+            return None
+        vector = self.generate_with_structured_buffer_lvalue(
+            target.array, lambda: self.generate_postfix_operand(target.array, is_main)
+        )
+        return f"{vector}[{self.generate_expression(target.index, is_main)}]"
+
     def generate_small_vector_component_assignment(
         self,
         target,
@@ -234,17 +263,9 @@ class MetalStatementMixin:
                 self.metal_index_expression_text(target.index),
             )
 
-        resource_operation = self.generate_small_vector_resource_component_operation(
-            target,
-            info,
-            operation,
-            rendered_value,
-            right_type=right_type,
-            computation_type=computation_type,
-            is_main=is_main,
-        )
-        if resource_operation is not None:
-            return resource_operation
+        component = self.shared_vector_component(target, is_main)
+        if component is not None:
+            return f"{component} {operator} {rendered_value}"
 
         vector = self.generate_postfix_operand(target.array, is_main)
         index = self.generate_expression(target.index, is_main)
@@ -269,15 +290,9 @@ class MetalStatementMixin:
             return None
         operation = f"{'post' if postfix else 'pre'}_{update}"
         computation_type = self.small_vector_update_computation_type(info, target)
-        resource_operation = self.generate_small_vector_resource_component_operation(
-            target,
-            info,
-            operation,
-            computation_type=computation_type,
-            is_main=is_main,
-        )
-        if resource_operation is not None:
-            return resource_operation
+        component = self.shared_vector_component(target, is_main)
+        if component is not None:
+            return f"{component}{operator}" if postfix else f"({operator}{component})"
         vector = self.generate_postfix_operand(target.array, is_main)
         index = self.generate_expression(target.index, is_main)
         helper = self.small_vector_index_helper_name(
@@ -668,6 +683,11 @@ class MetalStatementMixin:
             self.metal_constructor_contract(expected_type) if expected_type else None
         )
         if constructor_contract and expected_array:
+            elements = self.generate_aggregate_array_initializer(
+                expr, is_main, expected_type, constructor_contract[1]
+            )
+            if elements is not None:
+                return elements
             raise MetalConstructorContractError(
                 expected_type,
                 (),
@@ -749,6 +769,15 @@ class MetalStatementMixin:
                         allow_explicit=False,
                     )
         if isinstance(expr, InitializerListNode):
+            aggregate = (
+                aggregate_constructor(constructor_contract[1])
+                if constructor_contract
+                else None
+            )
+            if aggregate is not None:
+                return self.generate_aggregate_initializer_list(
+                    aggregate, expr, is_main, expected_type, receiver_address_space
+                )
             if constructor_contract:
                 designated = [
                     element
@@ -787,6 +816,55 @@ class MetalStatementMixin:
                 getattr(expr, "source_location", None),
             )
         return value
+
+    def generate_aggregate_array_initializer(
+        self, expr, is_main, element_type, constructors
+    ):
+        """The list of a global array of structures whose members have default initializers, or None."""
+        aggregate = aggregate_constructor(constructors)
+        sizes = list(
+            getattr(self.current_type_resolution_context, "array_sizes", None) or []
+        )
+        if (
+            aggregate is None
+            or not has_every_member(aggregate)
+            or not isinstance(expr, InitializerListNode)
+            or len(sizes) != 1
+        ):
+            return None
+        elements = list(expr.elements)
+        if sizes[0] is not None:
+            extent = self.evaluate_concrete_array_extent(
+                self.format_array_extent(sizes[0])
+            )
+            if not isinstance(extent, int):
+                return None
+            elements += [InitializerListNode([])] * (extent - len(elements))
+        values = [
+            self.generate_initializer_value(element, is_main, element_type)
+            for element in elements
+        ]
+        return "{" + ", ".join(values) + "}"
+
+    def generate_aggregate_initializer_list(
+        self, constructor, expr, is_main, expected_type, receiver_address_space
+    ):
+        """An initializer list of a structure whose members have default initializers."""
+        location = getattr(expr, "source_location", None)
+        arguments, reason = aggregate_constructor_arguments(constructor, expr.elements)
+        if reason is not None:
+            raise MetalConstructorContractError(
+                expected_type,
+                (),
+                [self.constructor_candidate_signature(constructor)],
+                reason,
+                location,
+            )
+        if arguments is None:
+            return self.generate_initializer_list(expr, is_main, expected_type)
+        return self.generate_explicit_constructor_call(
+            expected_type, arguments, is_main, location, receiver_address_space
+        )
 
     def generate_initializer_list(
         self, node, is_main=False, expected_type=None, expected_array=False
@@ -892,13 +970,16 @@ class MetalStatementMixin:
     def normalize_literal_string(self, value):
         if "'" in value and re.match(r"^(?:0[xX][0-9a-fA-F]|0[bB][01]|\d|\.\d)", value):
             value = value.replace("'", "")
-        if re.fullmatch(
-            r"(?:(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?"
-            r"|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+)[hH]",
+        narrow = re.fullmatch(
+            r"((?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?"
+            r"|0[xX](?:[0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)[pP][+-]?\d+)([hH]|[bB][fF])",
             value,
-        ):
-            # A half literal keeps its type: `h * 0.5h` is half arithmetic, `h * 0.5` float (MSL section 2.1).
-            return f"float16({value[:-1]})"
+        )
+        if narrow:
+            # A half or bfloat literal keeps its type: `h * 0.5h` is half arithmetic, `h * 0.5` float (MSL section
+            # 2.1).
+            digits, suffix = narrow.groups()
+            return f"{'float16' if suffix in 'hH' else 'bfloat16'}({digits})"
         if re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)[uUlL]*", value):
             digits, type_name = integer_literal_parts(value, legacy_octal=True)
             suffix = {"int": "", "uint": "u", "int64_t": "l", "uint64_t": "ul"}[

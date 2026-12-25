@@ -7333,10 +7333,14 @@ def test_hlsl_float16_matrix_ir_aliases_map_to_native_matrices():
 
     assert "float16_t2x3 passMatrix(float16_t2x3 input)" in generated_code
     assert (
-        "float16_t2x3 m = float16_t2x3(1.0, 0.0, 0.0, 1.0, 2.0, 3.0);" in generated_code
+        "float16_t2x3 m = transpose(float16_t3x2(1.0, 0.0, 0.0, 1.0, 2.0, 3.0));"
+        in generated_code
     )
     assert "float16_t3x3 passSquare(float16_t3x3 input)" in generated_code
-    assert "float16_t3x3 m = float16_t3x3(1.0);" in generated_code
+    assert (
+        "float16_t3x3 m = float16_t3x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);"
+        in generated_code
+    )
     assert "return mul(input, m);" in generated_code
     assert "f16mat3x2" not in generated_code
     assert "f16mat3" not in generated_code
@@ -7389,9 +7393,9 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     shader = """
     shader DiagnosticVectorFallbacks {
         struct UnsupportedDiagnosticBlock {
-            double flag;
+            float flag;
             vec2 uv;
-            dvec2 precise;
+            i8vec2 precise;
             vec3 normal;
             vec4 color;
             ivec2 pixel;
@@ -7410,7 +7414,7 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
         fragment {
             vec4 main() @ gl_FragColor {
                 vec2 uv = block.uv;
-                dvec2 precise = block.precise;
+                i8vec2 precise = block.precise;
                 vec3 normal = readNormal(block);
                 vec4 color = block.color;
                 ivec2 pixel = block.pixel;
@@ -7429,7 +7433,7 @@ def test_hlsl_unsupported_buffer_block_vector_members_are_refused():
     }
     """
 
-    # The double member has no ByteAddressBuffer lowering: the block is refused instead of every
+    # ByteAddressBuffer has no 8-bit access: the block is refused instead of every
     # use being replaced by a zero vector.
     with pytest.raises(
         BufferBlockUnsupportedError,
@@ -9054,6 +9058,309 @@ def test_hlsl_non_entry_compute_helper_drops_threads_per_grid_parameter_semantic
     assert ": threads_per_grid" not in generated_code
     assert ": gl_" not in generated_code
     assert not re.search(r"\bgl_[A-Z]", generated_code)
+
+
+def test_hlsl_compute_local_threads_per_grid_is_preserved(tmp_path):
+    shader = """
+    shader Owned {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint threads_per_grid = 7u;
+                output[0] = threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "uint threads_per_grid = 7u;" in generated_code
+    assert "output[0] = threads_per_grid;" in generated_code
+    assert "CrossGLDispatchInfo" not in generated_code
+    assert "crossglNumWorkGroups" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_source_owned_threads_per_grid_scopes_are_preserved(tmp_path):
+    cases = [
+        (
+            "entry-param",
+            """
+            shader OwnedParam {
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main(uint threads_per_grid) {
+                        output[0] = threads_per_grid;
+                    }
+                }
+            }
+            """,
+            "uint threads_per_grid",
+            False,
+        ),
+        (
+            "entry-param-semantic",
+            """
+            shader OwnedParamSemantic {
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main(uint threads_per_grid @SV_GroupIndex) {
+                        output[0] = threads_per_grid;
+                    }
+                }
+            }
+            """,
+            "uint threads_per_grid : SV_GroupIndex",
+            True,
+        ),
+        (
+            "helper-param",
+            """
+            shader OwnedHelper {
+                RWStructuredBuffer<uint> output @register(u0);
+                uint helper(uint threads_per_grid) {
+                    return threads_per_grid + 1u;
+                }
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main() {
+                        output[0] = helper(3u);
+                    }
+                }
+            }
+            """,
+            "uint helper(uint threads_per_grid)",
+            True,
+        ),
+        (
+            "for-decl",
+            """
+            shader OwnedLoop {
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main() {
+                        uint total = 0u;
+                        for (uint threads_per_grid = 0u; threads_per_grid < 4u; ++threads_per_grid) {
+                            total = total + threads_per_grid;
+                        }
+                        output[0] = total;
+                    }
+                }
+            }
+            """,
+            "for (uint threads_per_grid = 0u; (threads_per_grid < 4u); ++threads_per_grid)",
+            True,
+        ),
+        (
+            "global",
+            """
+            shader OwnedGlobal {
+                uint threads_per_grid;
+                RWStructuredBuffer<uint> output @register(u0);
+                compute {
+                    @numthreads(1, 1, 1)
+                    void main() {
+                        output[0] = threads_per_grid;
+                    }
+                }
+            }
+            """,
+            "output[0] = threads_per_grid;",
+            True,
+        ),
+    ]
+
+    for label, shader, expected, check_dxc in cases:
+        generated_code = generate_code(parse_code(tokenize_code(shader)))
+        assert expected in generated_code, f"{label}:\n{generated_code}"
+        assert (
+            "CrossGLDispatchInfo" not in generated_code
+        ), f"{label}:\n{generated_code}"
+        assert (
+            "crossglNumWorkGroups" not in generated_code
+        ), f"{label}:\n{generated_code}"
+        HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+        if check_dxc:
+            case_dir = tmp_path / label
+            case_dir.mkdir(parents=True, exist_ok=True)
+            assert_directx_warnings_clean_if_available(
+                generated_code, case_dir, profile="cs_6_5"
+            )
+
+
+def test_hlsl_compute_nested_shadow_preserves_outer_threads_per_grid(tmp_path):
+    shader = """
+    shader OwnedShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                {
+                    uint threads_per_grid = 7u;
+                    output[0] = threads_per_grid;
+                }
+                output[1] = threads_per_grid.x;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert "uint threads_per_grid = 7u;" in generated_code
+    assert "output[0] = threads_per_grid;" in generated_code
+    assert "output[1] = (crossglNumWorkGroups * uint3(1, 1, 1)).x;" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_self_init_threads_per_grid_reads_outer_builtin(tmp_path):
+    shader = """
+    shader SelfInitShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint threads_per_grid = threads_per_grid.x;
+                output[0] = threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert (
+        "uint threads_per_grid = (crossglNumWorkGroups * uint3(1, 1, 1)).x;"
+        in generated_code
+    )
+    assert "output[0] = threads_per_grid;" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_annotated_threads_per_grid_parameter_kept_with_same_name(
+    tmp_path,
+):
+    shader = """
+    shader AnnotatedThreadsPerGrid {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(2, 1, 1)
+            void main(uint3 threads_per_grid @threads_per_grid) {
+                output[0] = threads_per_grid.x;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert (
+        "uint3 threads_per_grid = (crossglNumWorkGroups * uint3(2, 1, 1));"
+        in generated_code
+    )
+    assert "output[0] = threads_per_grid.x;" in generated_code
+    assert ": threads_per_grid" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_builtin_scan_dedupes_nested_call_aliases():
+    class CountingIdentifier(IdentifierNode):
+        def __init__(self, target):
+            super().__init__(target)
+            self.reads = 0
+
+        @property
+        def name(self):
+            self.reads += 1
+            return self._target_name
+
+        @name.setter
+        def name(self, value):
+            self._target_name = value
+
+    leaf = CountingIdentifier("threads_per_grid")
+    expr = leaf
+    for _ in range(16):
+        expr = FunctionCallNode("f", [expr])
+
+    used = HLSLCodeGen().used_hlsl_compute_builtin_names([expr], set())
+
+    assert used == {"threads_per_grid"}
+    assert leaf.reads == 1
+
+
+def test_hlsl_compute_codegen_tolerates_bind_parent_links(tmp_path):
+    shader = """
+    shader ParentLinks {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                output[0] = 2u;
+            }
+        }
+    }
+    """
+    ast = parse_code(tokenize_code(shader))
+    ast.bind_parent_links()
+
+    generated_code = generate_code(ast)
+
+    assert "output[0] = 2u;" in generated_code
+    assert "CrossGLDispatchInfo" not in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
+
+
+def test_hlsl_compute_hoisted_groupshared_shadowing_threads_per_grid(tmp_path):
+    shader = """
+    shader HoistedGroupsharedShadow {
+        RWStructuredBuffer<uint> output @register(u0);
+        compute {
+            @numthreads(1, 1, 1)
+            void main() {
+                uint a = threads_per_grid.x;
+                groupshared uint threads_per_grid;
+                threads_per_grid = 7u;
+                output[0] = a + threads_per_grid;
+            }
+        }
+    }
+    """
+
+    generated_code = generate_code(parse_code(tokenize_code(shader)))
+
+    assert "cbuffer CrossGLDispatchInfo" in generated_code
+    assert "uint a = (crossglNumWorkGroups * uint3(1, 1, 1)).x;" in generated_code
+    assert "groupshared uint main_threads_per_grid;" in generated_code
+    assert "main_threads_per_grid = 7u;" in generated_code
+    assert "output[0] = (a + main_threads_per_grid);" in generated_code
+    HLSLParser(HLSLLexer(generated_code).tokenize()).parse()
+    assert_directx_warnings_clean_if_available(
+        generated_code, tmp_path, profile="cs_6_5"
+    )
 
 
 def test_hlsl_stage_entry_buffer_pointer_params_promote_to_resources():
@@ -14572,7 +14879,7 @@ def test_hlsl_glsl_buffer_block_fixed_width_aliases_lower_to_byteaddressbuffer()
     assert "size_t" not in generated_code
 
 
-def test_directx_glsl_buffer_block_scalar_layout_is_refused():
+def test_directx_glsl_buffer_block_unknown_layout_is_refused():
     shader = """
     shader ScalarLayoutGlslBufferBlockHLSL {
         struct ScalarLayoutBlock {
@@ -14581,14 +14888,14 @@ def test_directx_glsl_buffer_block_scalar_layout_is_refused():
             float values[];
         };
 
-        ScalarLayoutBlock block @glsl_buffer_block(scalar) @binding(12);
+        ScalarLayoutBlock block @glsl_buffer_block(shared) @binding(12);
 
         float readScalar(uint index) {
             return block.scale + block.normal.x + block.values[index];
         }
 
         float readParam(
-            ScalarLayoutBlock localBlock @glsl_buffer_block(scalar),
+            ScalarLayoutBlock localBlock @glsl_buffer_block(shared),
             uint index
         ) {
             return localBlock.values[index];
@@ -14598,8 +14905,8 @@ def test_directx_glsl_buffer_block_scalar_layout_is_refused():
 
     with pytest.raises(
         BufferBlockUnsupportedError,
-        match=r"unsupported layout scalar: DirectX ByteAddressBuffer lowering "
-        r"currently supports std140 and std430 only",
+        match=r"unsupported layout shared: DirectX ByteAddressBuffer lowering "
+        r"currently supports std140, std430 and scalar only",
     ):
         generate_code(parse_code(tokenize_code(shader)))
 
@@ -15717,7 +16024,7 @@ def test_directx_typed_buffer_atomics_reject_unsupported_float_operations():
         compute {
             @numthreads(1, 1, 1)
             void main(uvec3 tid @gl_GlobalInvocationID) {
-                float original = atomicMin(values[tid.x], 1.0);
+                float original = atomicOr(values[tid.x], 1.0);
             }
         }
     }
@@ -15726,7 +16033,7 @@ def test_directx_typed_buffer_atomics_reject_unsupported_float_operations():
     with pytest.raises(
         ValueError,
         match=(
-            "DirectX typed buffer atomic 'atomicMin' requires a scalar "
+            "DirectX typed buffer atomic 'atomicOr' requires a scalar "
             "int or uint target, got float"
         ),
     ):
@@ -35825,6 +36132,26 @@ def test_directx_texture_dimension_descriptors():
     expect("RWTexture3D<float4>", coordinate_dimension=3)
 
 
+def _offset_gathers(call, offsets):
+    """GLSL's gather with four offsets: the last texel of one gather per offset, where ``call`` stops before it."""
+    return f"float4({', '.join(f'{call}{offset}).w' for offset in offsets)})"
+
+
+def _dynamic_offset_gathers(component, texture, operands, offsets):
+    """:func:`_offset_gathers` of the channel that ``component`` selects at run time."""
+    texels = []
+    for offset in offsets:
+        calls = [
+            f"{texture}.Gather{channel}({operands}, {offset})"
+            for channel in ("Red", "Green", "Blue", "Alpha")
+        ]
+        texels.append(
+            f"({component} == 0 ? {calls[0]} : {component} == 1 ? {calls[1]} : "
+            f"{component} == 2 ? {calls[2]} : {calls[3]}).w"
+        )
+    return f"float4({', '.join(texels)})"
+
+
 def test_directx_texture_gather_offset_variants_keep_sampler_arguments():
     shader = """
     shader GatherOffsetVariants {
@@ -35924,10 +36251,10 @@ def test_directx_texture_gather_offset_variants_keep_sampler_arguments():
         "float4 gatherArrayOffsets(Texture2DArray layers, SamplerState s, float3 uvLayer, int2 offsets[4])"
         in generated_code
     )
-    assert (
-        "return layers.GatherBlue(s, uvLayer, offsets[0], offsets[1], offsets[2], offsets[3]);"
-        in generated_code
+    gathers = _offset_gathers(
+        "layers.GatherBlue(s, uvLayer, ", [f"offsets[{index}]" for index in range(4)]
     )
+    assert f"return {gathers};" in generated_code
     assert (
         "float4 gatherOps(Texture2D tex, Texture2DArray layers, SamplerState s, float2 uv, float3 uvLayer, int2 offset, int2 offset0, int2 offset1, int2 offset2, int2 offset3, int component)"
         in generated_code
@@ -35946,12 +36273,9 @@ def test_directx_texture_gather_offset_variants_keep_sampler_arguments():
         "component == 2 ? tex.GatherBlue(s, uv, offset) : "
         "tex.GatherAlpha(s, uv, offset)" in generated_code
     )
-    assert (
-        "component == 0 ? layers.GatherRed(s, uvLayer, offset0, offset1, offset2, offset3) : "
-        "component == 1 ? layers.GatherGreen(s, uvLayer, offset0, offset1, offset2, offset3) : "
-        "component == 2 ? layers.GatherBlue(s, uvLayer, offset0, offset1, offset2, offset3) : "
-        "layers.GatherAlpha(s, uvLayer, offset0, offset1, offset2, offset3)"
-        in generated_code
+    offsets = [f"offset{index}" for index in range(4)]
+    assert _dynamic_offset_gathers("component", "layers", "s, uvLayer", offsets) in (
+        generated_code
     )
     assert (
         "implicitGatherOffset(colorMap, colorMapSampler, input.uv, input.offset)"
@@ -36025,19 +36349,10 @@ def test_directx_texture_gather_offsets_mix_literal_and_dynamic_offsets():
         in generated_code
     )
     assert "textureGatherOffsets(" not in generated_code
-    methods = {
-        0: "GatherRed",
-        1: "GatherGreen",
-        2: "GatherBlue",
-        3: "GatherAlpha",
-    }
-    for component, method in methods.items():
-        call = (
-            f"layers.{method}(s, uvLayer, int2(-1, 0), dynamic0, int2(1, -1), dynamic1)"
-        )
-        assert call in generated_code
-        if component < 3:
-            assert f"component == {component} ? {call}" in generated_code
+    offsets = ["int2(-1, 0)", "dynamic0", "int2(1, -1)", "dynamic1"]
+    assert _dynamic_offset_gathers("component", "layers", "s, uvLayer", offsets) in (
+        generated_code
+    )
     assert (
         "gatherOps(layerMap, linearSampler, input.uvLayer, input.dynamic0, input.dynamic1, input.component)"
         in generated_code
@@ -36101,13 +36416,10 @@ def test_directx_direct_stage_gather_offsets_use_input_members():
         "input.component == 2 ? colorMap.GatherBlue(linearSampler, input.uv, input.offset) : "
         "colorMap.GatherAlpha(linearSampler, input.uv, input.offset)" in generated_code
     )
-    assert (
-        "input.component == 0 ? layerMap.GatherRed(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3) : "
-        "input.component == 1 ? layerMap.GatherGreen(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3) : "
-        "input.component == 2 ? layerMap.GatherBlue(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3) : "
-        "layerMap.GatherAlpha(linearSampler, input.uvLayer, input.offset0, input.offset1, input.offset2, input.offset3)"
-        in generated_code
-    )
+    offsets = [f"input.offset{index}" for index in range(4)]
+    assert _dynamic_offset_gathers(
+        "input.component", "layerMap", "linearSampler, input.uvLayer", offsets
+    ) in (generated_code)
     assert "textureGather(" not in generated_code
     assert "textureGatherOffset(" not in generated_code
     assert "textureGatherOffsets(" not in generated_code

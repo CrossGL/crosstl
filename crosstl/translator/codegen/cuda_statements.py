@@ -10,6 +10,7 @@ from ..ast import (
     UnaryOpNode,
     VariableNode,
 )
+from ..loop_controls import emit_loop_hint
 from ..refusals import (
     CudaRefusal,
     supersedes_pending_refusals,
@@ -333,6 +334,7 @@ class CudaStatementMixin:
         if node.update:
             update_str = self.format_for_clause_expression(node.update)
 
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit(f"for ({init_str}; {condition_str}; {update_str}) {{")
 
         self.indent_level += 1
@@ -357,6 +359,7 @@ class CudaStatementMixin:
             end = self.visit(iterable)
             comparator = "<"
 
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit(
             f"for (int {pattern} = {start}; {pattern} {comparator} {end}; ++{pattern}) {{"
         )
@@ -368,6 +371,7 @@ class CudaStatementMixin:
     def visit_WhileNode(self, node):
         """Visit while loop"""
         condition = self.visit(node.condition) if node.condition else ""
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit(f"while ({condition}) {{")
 
         self.indent_level += 1
@@ -380,6 +384,7 @@ class CudaStatementMixin:
 
     def visit_DoWhileNode(self, node):
         """Visit do-while loop."""
+        emit_loop_hint(self.emit, node, "cuda")
         self.emit("do {")
 
         self.indent_level += 1

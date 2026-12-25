@@ -10,6 +10,7 @@ from ..aggregate_scalar_conversions import (
     render_explicit_aggregate_scalar_conversion,
 )
 from ..array_members import import_array_member_call
+from ..imageblocks import import_imageblock_call
 from ..implicit_constructor_conversions import convert_user_call_arguments
 from ..instance_static_members import render_instance_static_struct_member
 from ..matrix_columns import MetalMatrixColumnsError, matrix_columns_object
@@ -28,6 +29,7 @@ from ..non_uniform_resource_indices import mark_non_uniform_resource_index
 from ..ordered_atomics import refuse_unfenced_atomic_call
 from ..portable_builtins import render_portable_builtin_call
 from ..quad_lane_moves import render_quad_lane_move
+from ..simd_group_template_overloads import unqualified_simd_group_function
 from ..simdgroup_lane_queries import generate_simdgroup_lane_query
 from ..sparse_color import METAL_SPARSE_TEXTURE_METHODS, import_sparse_color_member
 from ..static_member_calls import (
@@ -379,6 +381,9 @@ class MetalExpressionMixin:
         """Render a call that no special form claimed: its storage-wrapper and widened arguments, its transported
         overload name, and the ``fast::`` or ``precise::`` namespace of a math builtin.
         """
+        materialized_name = unqualified_simd_group_function(
+            materialized_name, self.user_function_names
+        )
         wrapper_arguments = self.generate_storage_wrapper_call_arguments(
             materialized_name, expr, is_main
         )
@@ -504,6 +509,9 @@ class MetalExpressionMixin:
         array_member = import_array_member_call(self, expr, is_main)
         if array_member is not None:
             return array_member
+        imageblock_call = import_imageblock_call(self, expr, is_main)
+        if imageblock_call is not None:
+            return imageblock_call
         wide_vector = self.wide_vector_expression_info(expr.object)
         if wide_vector is not None:
             raise MetalWideVectorLoweringError(

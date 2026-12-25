@@ -1,1 +1,0 @@
-Mojo output renames variables and buffers named `out`, `read`, `deinit` or `del`, which Mojo does not accept as argument names, and passes a renamed buffer to a helper function by its new name. A GLSL block `buffer Out { ... }` without an instance name becomes a kernel argument `out`, so its kernel did not compile.
