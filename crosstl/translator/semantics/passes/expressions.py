@@ -6,6 +6,7 @@ from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..atomic_operand_types import convert_atomic_operands
+from ..atomic_subtraction import lower_atomic_subtraction
 from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
@@ -96,6 +97,7 @@ def run(program, report, entry_point=None) -> None:
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
     lower_float_bit_atomics(program, report.target)
+    lower_atomic_subtraction(program, report.target)
     canonicalize_atomic_calls(program, report.target)
     convert_atomic_operands(program, report.target)
     lower_weak_compare_exchange(program, report.target)
