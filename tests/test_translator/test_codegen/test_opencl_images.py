@@ -1,5 +1,7 @@
 """Textures, storage images and samplers in OpenCL C output (OpenCL C 3.0 section 6.15.15)."""
 
+import re
+
 import pytest
 
 from crosstl.translator.codegen.opencl_refusals import OpenCLLoweringRefused
@@ -120,9 +122,58 @@ RWStructuredBuffer<float> o : register(u0);
     [
         ("uniform samplerCube s;", "textureLod(s, vec3(1.0), 0.0).x"),
         ("uniform sampler2DShadow s;", "textureLod(s, vec3(0.5), 0.0)"),
-        ("uniform sampler2D s;", "textureGather(s, vec2(0.5)).x"),
+        (
+            "uniform sampler2D s;",
+            "textureGatherOffsets(s, vec2(0.5), ivec2[4](ivec2(0), ivec2(1), ivec2(2), ivec2(3))).x",
+        ),
     ],
 )
 def test_reads_opencl_c_does_not_have_are_refused(tmp_path, declaration, read):
     with pytest.raises(OpenCLLoweringRefused):
         _glsl(tmp_path, f"layout(binding = 0) {declaration}", f"o[0] = {read};")
+
+
+def test_a_gather_reads_the_four_texels_of_the_linear_filter(tmp_path):
+    code = _metal(
+        tmp_path,
+        "constexpr sampler fixed_state(address::repeat, filter::linear);",
+        "texture2d<float> t [[texture(0)]], texture2d_array<uint> a [[texture(1)]], sampler s [[sampler(0)]]",
+        "float2 p = float2(id) / 8.0f; o[0] = t.gather(s, p) + t.gather(s, p, int2(1, 2), component::w)"
+        " + float4(a.gather(fixed_state, p, 2));",
+    )
+    assert "cgl_gather_float_x(t, s, p, (int2)(0, 0))" in code
+    assert "cgl_gather_float_w(t, s, p, " in code
+    assert "cgl_gather_layer_uint_x(a, fixed_state, " in code
+    body = code.split("float4 cgl_gather_float_x(", 1)[1].split("}\n", 1)[0]
+    texels = re.findall(r"corner \+ \(float2\)(\([^)]*\))", body)
+    assert texels == ["(0.0f, 1.0f)", "(1.0f, 1.0f)", "(1.0f, 0.0f)", "(0.0f, 0.0f)"]
+
+
+@pytest.mark.parametrize(
+    "samplers, parameter, value, reason",
+    [
+        (
+            "constexpr sampler s(coord::pixel);",
+            "texture2d<float> t [[texture(0)]]",
+            "t.gather(s, float2(id))",
+            "at pixel coordinates",
+        ),
+        (
+            "constexpr sampler s(filter::linear);",
+            "texturecube<float> t [[texture(0)]]",
+            "t.sample(s, float3(1.0f), level(0.0f))",
+            "OpenCL C has no 'textureCube'",
+        ),
+        (
+            "constexpr sampler s(compare_func::less);",
+            "depth2d<float> t [[texture(0)]]",
+            "float4(t.sample_compare(s, float2(0.5f), 0.5f))",
+            "compares or clamps levels",
+        ),
+    ],
+)
+def test_images_that_opencl_c_cannot_read_are_refused(
+    tmp_path, samplers, parameter, value, reason
+):
+    with pytest.raises(OpenCLLoweringRefused, match=reason):
+        _metal(tmp_path, samplers, parameter, f"o[0] = {value};")

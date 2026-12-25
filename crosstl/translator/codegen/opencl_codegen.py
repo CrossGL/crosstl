@@ -27,6 +27,7 @@ from ..semantics.double_literals import type_double_literals
 from ..semantics.helpers import helper_resource_names, is_helper
 from .host_workgroup_size_ids import is_host_sized_workgroup
 from .opencl_aggregates import RESULT, OpenCLAggregateMixin, copy_lines
+from .opencl_buffer_lengths import lower_buffer_lengths
 from .opencl_builtins import WORK_ITEM_VALUES as _BUILTIN_VALUES
 from .opencl_builtins import convert, helper_definition, needs_subgroups
 from .opencl_calls import OpenCLCallMixin
@@ -152,6 +153,7 @@ class OpenCLCodeGen(
         functions, which OpenCL C compiles as it is (``clCompileProgram`` needs no kernel).
         """
         type_double_literals(ast)
+        lower_buffer_lengths(ast)
         stages, entries = self._entries(ast)
         if len(stages) <= 1:
             return self._assemble(
@@ -250,6 +252,7 @@ class OpenCLCodeGen(
         self.scopes = [{}]
         self.structs = {}
         self.struct_order = []
+        self.pixel_samplers = set()
         self.struct_fields = {}
         self.constant_values = {}
         self.constants = []
@@ -704,11 +707,6 @@ class OpenCLCodeGen(
                 # A kernel argument may not be a bool (section 6.11), so the host passes a uint.
                 t = replace(t, stored=value("u", 32, t.lanes))
                 return Resource(node.name, kind, t, member_declaration(t, cl))
-            if t.kind == "value" and t.value.bits == 16:
-                refuse(
-                    f"resource: the uniform '{node.name}' is a {spell(t)}, which an OpenCL C kernel argument "
-                    "may not be (section 6.11)"
-                )
             if t.kind == "struct":
                 self._place_uniform(node, t)
             elif t.kind not in ("value", "matrix"):
@@ -1031,6 +1029,13 @@ class OpenCLCodeGen(
             refuse("stage: the compute stage has no entry function")
         for parameter in entry.parameters or []:
             if entry_resource(parameter) is None:
+                texture = str(getattr(parameter.param_type, "name", ""))
+                if (
+                    texture.lower()
+                    .lstrip("u")
+                    .startswith(("texture", "sampler", "image"))
+                ):
+                    refuse(f"image: OpenCL C has no '{texture}' ('{parameter.name}')")
                 refuse(
                     f"stage: the parameter '{parameter.name}' of the compute entry is neither a resource nor a "
                     "built-in input"
@@ -1227,9 +1232,7 @@ class OpenCLCodeGen(
             resource = self._resource(node, kind, qualifiers)
             self.declare(parameter.name, resource.symbol())
             return resource.parameter, None
-        if t.kind in ("void", "pointer", "array") or (
-            t.is_value and not t.is_bool and t.value.bits == 16
-        ):
+        if t.kind in ("void", "pointer", "array"):
             refuse(
                 f"stage: the parameter '{parameter.name}' of '{entry.name}' has a type an OpenCL C kernel "
                 "argument may not have (section 6.11)"

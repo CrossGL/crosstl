@@ -17,6 +17,7 @@ from ..semantics.hub_types import type_from_name
 from ..semantics.rewrite import is_pure
 from ..standard_constants import standard_math_constant
 from .generic_pointer_spaces import is_null_pointer
+from .opencl_buffer_lengths import BUFFER_DIMENSIONS
 from .opencl_builtins import (
     WORK_ITEM_VALUES,
     common_type,
@@ -28,7 +29,17 @@ from .opencl_builtins import (
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
-from .opencl_types import BOOL, FLOAT, NULL, CLType, convert_type, lane, spell
+from .opencl_types import (
+    BOOL,
+    FLOAT,
+    NULL,
+    UINT,
+    CLType,
+    convert_type,
+    declaration,
+    lane,
+    spell,
+)
 
 __all__ = ["Symbol", "OpenCLExpressionMixin"]
 
@@ -611,6 +622,8 @@ class OpenCLExpressionMixin:
         read = self.image_call(name, arguments)
         if read is not None:
             return read
+        if name == BUFFER_DIMENSIONS and len(arguments) == 4:
+            return self.buffer_dimensions(*arguments)
         computed = self.matrix_call(name, arguments)
         if computed is not None:
             return computed
@@ -623,6 +636,16 @@ class OpenCLExpressionMixin:
         refuse(
             f"function: '{name}' is neither a program function nor an OpenCL C built-in"
         )
+
+    def buffer_dimensions(self, buffer, count, stride, length):
+        """HLSL's ``GetDimensions``: assignments of the length and of the size of an element."""
+        element = self.expression(buffer)[1].element
+        size = f"(uint)sizeof({declaration(element, '').strip()})"
+        parts = []
+        for target, text in ((count, self.expression(length)[0]), (stride, size)):
+            place, t, _space = self.lvalue(target)
+            parts.append(f"{place} = {self.converted(text, UINT, t)}")
+        return f"({', '.join(parts)})", CLType("void")
 
     def _expr_ConstructorNode(self, node):
         t = convert_type(node.constructor_type, self.structs, self.constant_values)
