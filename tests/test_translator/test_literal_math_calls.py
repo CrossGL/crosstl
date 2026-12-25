@@ -10,11 +10,12 @@ SOURCE = """
 constant float H = 0.5f;
 kernel void k(global float* o) {
   o[0] = pow(2.0f, 3.0f) * o[7] + powr(H, 2.0f) / (4.0f * powr(H, 3.f));
-  o[1] = sqrt(4.0f) * o[7] + mix(2.0f, 4.0f, 0.5f) * o[7];
+  o[1] = sqrt(4.0f) * o[7];
   o[2] = fabs(-2.0f) * o[7] + floor(H) * o[7] + fmod(5.0f, 3.0f) * o[7];
   o[3] = fma(5.0f, 2.0f, 1.0f) * o[7] + step(5.0f, 2.0f) * o[7];
   o[4] = hypot(3.0f, 4.0f) * o[7] + rsqrt(4.0f) * o[7];
   o[5] = clamp(2.0f, 0.5f, 1.0f) * o[7] + fmin(2.0f, 0.5f) * o[7];
+  o[6] = mix(2.0f, 4.0f, 0.5f) * o[7];
 }
 """
 
@@ -24,8 +25,10 @@ def test_values(tmp_path, target):
     buffers = [("f", [0.0] * 7 + [2.0])]
     # OpenCL C input numbers the buffers of a kernel after the constants of the program.
     source = SOURCE.replace("constant float H = 0.5f;", "#define H 0.5f")
+    if target == "wgsl":  # Naga refuses a mix of literals alone, which WGSL allows.
+        source = source.replace("mix(2.0f", "mix(2.0f * o[7] / 2.0f")
     (values,) = kernel_values(tmp_path, source, target, buffers, 1, suffix=".cl")
-    assert values[:6] == pytest.approx([16.5, 10, 8, 22, 11, 3], abs=1e-5)
+    assert values[:7] == pytest.approx([16.5, 4, 8, 22, 11, 3, 6], abs=1e-5)
 
 
 @pytest.mark.parametrize("target", ["mojo", "opencl", "cuda", "hip"])
