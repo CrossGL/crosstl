@@ -1,6 +1,6 @@
 """Visitor dispatch, C++ numeric and string literals, and line emission in the HIP to CrossGL converter."""
 
-from ....translator.integer_literals import crossgl_legacy_octal
+from ....translator.integer_literals import crossgl_integer_literal
 
 
 class HipLiteralMixin:
@@ -41,10 +41,7 @@ class HipLiteralMixin:
         integer_literal = self.CPP_INTEGER_LITERAL.match(value)
         if integer_literal:
             body = integer_literal.group("body").replace("'", "")
-            suffix = integer_literal.group("suffix").lower()
-            if "u" in suffix:
-                return crossgl_legacy_octal(f"{body}u")
-            return crossgl_legacy_octal(body)
+            return crossgl_integer_literal(body, integer_literal.group("suffix"))
 
         if "'" in value and self.CPP_NUMERIC_LITERAL_WITH_SEPARATOR.match(value):
             return value.replace("'", "")

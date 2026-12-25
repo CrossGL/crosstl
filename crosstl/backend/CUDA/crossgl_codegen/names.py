@@ -2,7 +2,10 @@
 
 import re
 
-from ....translator.integer_literals import crossgl_legacy_octal
+from ....translator.integer_literals import (
+    crossgl_integer_literal,
+    crossgl_legacy_octal,
+)
 from ..array_extents import (
     crossgl_array_extent,
     expression_extent,
@@ -40,11 +43,7 @@ class CudaImportNameMixin:
         if match is None:
             return crossgl_legacy_octal(text)
 
-        digits, suffix = match.groups()
-        if "u" in suffix.lower():
-            unsigned_suffix = "U" if "U" in suffix else "u"
-            return crossgl_legacy_octal(f"{digits}{unsigned_suffix}")
-        return crossgl_legacy_octal(digits)
+        return crossgl_integer_literal(*match.groups())
 
     def is_cuda_char_literal_text(self, value):
         return re.fullmatch(r"(?:u8|u|U|L)?'(?:[^'\\\n]|\\.)+'", str(value)) is not None
