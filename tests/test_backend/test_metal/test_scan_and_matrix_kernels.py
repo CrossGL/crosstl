@@ -165,31 +165,37 @@ def test_a_longer_array_than_the_source_has_is_refused(tmp_path):
         _translate(tmp_path, source, "directx")
 
 
-# Two kernels declare an array of one name, whose size is a constant at file scope.
+# Two kernels pass arrays of one name, whose size is a constant at file scope, and two buffers each to a helper.
 NAMED_SIZE = HEADER + """
 constant constexpr auto lanes = 32u;
 inline void rotate(device float* o, threadgroup float* sums, float v, uint lane) {
     sums[lane] = v;
     o[lane] = sums[(lane + 1) % lanes];
 }
-kernel void first(device float* o [[buffer(0)]], uint i [[thread_index_in_simdgroup]]) {
+kernel void first(device float* o [[buffer(0)]], device float* p [[buffer(1)]],
+                  uint i [[thread_index_in_simdgroup]]) {
     threadgroup float sums[lanes];
     rotate(o, sums, 1, i);
+    rotate(p, sums, 2, i);
 }
-kernel void second(device float* o [[buffer(0)]], uint i [[thread_index_in_simdgroup]]) {
+kernel void second(device float* o [[buffer(0)]], device float* p [[buffer(1)]],
+                   uint i [[thread_index_in_simdgroup]]) {
     threadgroup float sums[lanes];
-    rotate(o, sums, 2, i);
+    rotate(o, sums, 3, i);
+    rotate(p, sums, 4, i);
 }
 """
 
 
-def test_a_threadgroup_array_is_sized_by_a_named_constant(tmp_path):
-    code = _translate(tmp_path, NAMED_SIZE, "directx")
-    # The arrays stand above the constant, so their size is written as a number.
+@pytest.mark.parametrize("size", ["32", "lanes"])
+def test_a_helper_is_written_once_for_a_threadgroup_array(tmp_path, size):
+    source = NAMED_SIZE.replace("sums[lanes];", f"sums[{size}];")
+    code = _translate(tmp_path, source, "directx")
     assert re.findall(r"groupshared float (\w+)\[(\w+)\];", code) == [
-        ("first_sums", "32"),
-        ("second_sums", "32"),
+        ("first_sums", size),
+        ("second_sums", size),
     ]
+    assert len(re.findall(r"void rotate\w*\([^;{]*\)\s*\{", code)) == 2
 
 
 # ``lib::min`` takes no part in a call of ``min`` in code that uses only the namespace ``metal``.

@@ -1129,10 +1129,6 @@ class DirectXMeshDispatchMixin:
     def collect_hlsl_function_local_groupshared_declarations(
         self, ast, target_stage=None
     ):
-        # The size of an array may be a constant that is declared at file scope.
-        self.collect_directx_integer_globals(
-            self.global_resource_declaration_nodes(ast, target_stage)
-        )
         emitted_stage_groupshared = collect_stage_local_variables(
             ast,
             target_stage,
@@ -1169,6 +1165,10 @@ class DirectXMeshDispatchMixin:
         )
         self.hlsl_hoisted_groupshared_scope_names_by_declaration = (
             scope_names_by_declaration
+        )
+        # Pointers need the size of an array that a constant at file scope gives. Its declaration keeps the name.
+        self.collect_directx_integer_globals(
+            self.global_resource_declaration_nodes(ast, target_stage)
         )
         global_aliases = {}
         for node in emitted_stage_groupshared:
