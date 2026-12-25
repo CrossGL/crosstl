@@ -253,11 +253,11 @@ def test_rust_probes_pointer_sized_integers():
     )
     extract = features["vector_extract_dynamic"]
     source = probes.build(extract, "rust").source
-    assert "let a1: usize = (uin[i + 0]) as usize;" in source
+    assert "let a1: usize = ((uin[i + 0]) as usize) % 3;" in source
     assert "let r: f32 = unsafe { vector_extract_dynamic(a0, a1) };" in source
     # rust-gpu's usize is 32 bits wide, and the Rust importer writes it as CrossGL's uint.
     crossgl = probes.build(extract, "crossgl").source
-    assert "uint a1 = uint(uin[i + 0u]);" in crossgl
+    assert "uint a1 = (uint(uin[i + 0u])) % 3;" in crossgl
     assert "float r = a0[a1];" in crossgl
     with pytest.raises(probes.ProbeError, match="no pointer-sized integer type"):
         probes.spell(Type("usize"), "glsl")
@@ -288,7 +288,7 @@ def test_rust_probes_read_the_first_value_of_a_tuple_or_an_option():
     features = parse()
     vec3 = probes.build(features["Vec3::sin_cos"], "rust").source
     assert "let r: Vec3 = a0.sin_cos().0;" in vec3
-    assert "outp[i] = r.extend(0.0);" in vec3
+    assert "outp[i] = r.extend(outp[i].w);" in vec3
     decoded = probes.build(features["Float::integer_decode"], "rust").source
     assert "let r: u64 = a0.integer_decode().0;" in decoded
     assert "outp[i] = (r) as u32;" in decoded
