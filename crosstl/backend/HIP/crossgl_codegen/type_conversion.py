@@ -517,6 +517,9 @@ class HipTypeConversionMixin:
         suffix = (
             f" : {self.convert_hip_type_to_crossgl(underlying)}" if underlying else ""
         )
+        layouts = getattr(self, "emitted_buffer_layouts", None)
+        if layouts is not None:
+            layouts.alias(name, suffix.removeprefix(" : ") or "i32")
         self.emit(f"enum {name}{suffix} {{")
         self.indent_level += 1
 
