@@ -1,10 +1,9 @@
 """Storage buffers with 8- and 16-bit values in the source's own layout, as 32-bit words read and written at byte
 offsets.
 
-GLSL and SPIR-V have 8- and 16-bit storage only through Vulkan extensions, and WGSL has only ``f16``, so their output
-gives every ``uchar``, ``short`` and ``half`` of a storage buffer 32 bits, and the runtime binding manifest reports
-that layout to the host. HLSL has 16-bit types and no 8-bit one, so HLSL output gives a ``uchar`` 32 bits. A host that
-keeps the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
+GLSL has 8- and 16-bit storage only through Vulkan extensions, so GLSL output gives every ``uchar``, ``short`` and
+``half`` of a storage buffer 32 bits, and the runtime binding manifest reports that layout to the host. HLSL has 16-bit
+types and no 8-bit one, so HLSL output gives a ``uchar`` 32 bits. A host that keeps the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
 in Metal, CUDA, HIP, OpenCL C and HLSL and 16 in the output.
 
 ``narrow_buffer_layout="source"`` asks for the source's bytes. :func:`legalize_narrow_storage` then rewrites each
@@ -74,9 +73,7 @@ __all__ = [
 
 LAYOUTS = ("widened", "source")
 
-TARGETS = frozenset(
-    {"opengl", "glsl", "directx", "hlsl", "vulkan", "spirv", "spir-v", "wgsl", "webgpu"}
-)
+TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
 # Targets with 16-bit storage and no 8-bit type. Their buffers of 16-bit values keep the source's layout without words
 # (:mod:`.padded_layouts`).
 _HALFWORD_TARGETS = frozenset({"directx", "hlsl"})
@@ -599,7 +596,7 @@ def check_narrow_buffer_layout(layout, target) -> None:
         )
     if layout == "source" and str(target or "").lower() not in TARGETS:
         raise NarrowBufferLayoutError(
-            f"narrow_buffer_layout='source' is supported only by the OpenGL, DirectX, SPIR-V and WGSL targets, not by {target!r}",
+            f"narrow_buffer_layout='source' is supported only by the OpenGL and DirectX targets, not by {target!r}",
             target=target,
         )
 

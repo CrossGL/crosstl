@@ -1,6 +1,6 @@
-"""``narrow_buffer_layout="source"``: storage buffers keep the source's 8- and 16-bit values.
+"""``narrow_buffer_layout="source"``: storage buffers keep the source's 8- and 16-bit values in GLSL and HLSL output.
 
-GLSL, SPIR-V and WGSL output widens ``uchar``, ``short`` and ``half`` to 32 bits by default and HLSL output ``uchar``, so a struct of 8
+GLSL output widens ``uchar``, ``short`` and ``half`` to 32 bits by default and HLSL output ``uchar``, so a struct of 8
 bytes is read as a longer one. With the setting the output reads the source program's bytes. The kernels run on Mesa's
 Vulkan driver, on bytes that numpy lays out by the C rules.
 """
@@ -20,9 +20,7 @@ from crosstl.translator.semantics.narrow_storage import NarrowBufferLayoutError
 from crosstl.translator.semantics.structured_layouts import (
     StructuredLayoutUnsupportedError,
 )
-from crosstl.translator.semantics.wide_integers import WideIntegerUnsupportedError
 from tests.conformance.runtimes import provision
-from tools.coverage import execution, lowering
 
 COUNT = 8
 PIXEL = np.dtype([("a", "u1"), ("b", "u1"), ("c", "<u2"), ("d", "<u4")])
@@ -57,7 +55,7 @@ def _translate(tmp_path, source, suffix, backend="opengl", layout="source"):
     )
 
 
-@pytest.fixture(params=["opengl", "directx", "vulkan", "wgsl"])
+@pytest.fixture(params=["opengl", "directx"])
 def backend(request):
     return request.param
 
@@ -82,18 +80,6 @@ def _spirv(tmp_path, code, backend):
         command = [_tool("glslangValidator"), "-V", "--target-env", "vulkan1.1"]
         _compile([*command, "-S", "comp", str(source), "-o", str(binary)])
         return binary
-    if backend in ("vulkan", "wgsl"):
-        if not shutil.which("spirv-as") or not (
-            backend == "vulkan" or lowering.can_lower(backend)
-        ):
-            pytest.skip(f"the {backend} compiler or spirv-as is not installed")
-        assembly = tmp_path / "out.spvasm"
-        text = code if backend == "vulkan" else execution.as_spirv(backend, code)
-        assert text, code
-        assembly.write_text(text)
-        environment = ["--target-env", "vulkan1.1"]
-        _compile(["spirv-as", *environment, str(assembly), "-o", str(binary)])
-        return binary
     source = tmp_path / "out.hlsl"
     source.write_text(code)
     command = [_tool("dxc"), "-T", "cs_6_2", "-E", "CSMain", "-WX", str(source)]
@@ -111,10 +97,7 @@ def _spirv(tmp_path, code, backend):
 def _run(tmp_path, code, *arrays, backend="opengl"):
     """The buffers at bindings 0, 1, ... after ``COUNT`` invocations of ``code``."""
     binary = _spirv(tmp_path, code, backend)
-    entry = {"opengl": "main", "directx": "CSMain"}.get(backend)
-    if entry is None:
-        assembly = (tmp_path / "out.spvasm").read_text()
-        (entry,) = re.findall(r'OpEntryPoint GLCompute %\S+ "([^"]+)"', assembly)
+    entry = "main" if backend == "opengl" else "CSMain"
     provisioned = provision("vulkan-lavapipe")
     runner = dict(provisioned.env or {}).get("CROSSTL_CONFORMANCE_VKRUN")
     if not provisioned.available or provisioned.mode != "host" or not runner:
@@ -344,10 +327,6 @@ def test_64_bit_members_beside_narrow_ones(tmp_path, backend):
         }
     )
     records = _random(dtype)
-    if backend == "wgsl":  # It has no vectors of 64-bit integers.
-        with pytest.raises(WideIntegerUnsupportedError):
-            _translate(tmp_path, source, "metal", backend)
-        return
     (out,) = _run(
         tmp_path,
         _translate(tmp_path, source, "metal", backend),
@@ -486,9 +465,9 @@ def test_the_default_widens(tmp_path):
 def test_the_setting_is_checked(tmp_path):
     with pytest.raises(NarrowBufferLayoutError, match="must be 'widened' or 'source'"):
         _translate(tmp_path, MIXED["metal"], "metal", layout="packed")
-    for backend in ("cgl", "metal"):
+    for backend in ("cgl", "vulkan"):
         with pytest.raises(
-            NarrowBufferLayoutError, match="only by the OpenGL, DirectX, SPIR-V"
+            NarrowBufferLayoutError, match="only by the OpenGL and DirectX"
         ):
             _translate(tmp_path, MIXED["metal"], "metal", backend=backend)
 

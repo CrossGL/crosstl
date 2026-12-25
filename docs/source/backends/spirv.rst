@@ -35,22 +35,6 @@ The backend focuses on Vulkan shader module structure:
 * deterministic module ordering for capabilities, extensions, imports,
   decorations, types, constants, globals, functions, and entry points
 
-8- and 16-Bit Storage Buffers
------------------------------
-
-By default each ``uchar``, ``short`` and ``half`` of a storage buffer takes 32 bits in
-SPIR-V output, and a project's runtime manifest reports that layout to the host. With
-``narrow_buffer_layout="source"`` such a buffer becomes a buffer of ``uint`` words that
-is read and written at the source's byte offsets, so the host can bind the bytes it
-already has:
-
-.. code-block:: python
-
-    crosstl.translate("blend.metal", backend="vulkan", narrow_buffer_layout="source")
-
-A write to part of a word uses atomic operations, so invocations can write neighbouring
-bytes. The command line and project options are those of :doc:`glsl`.
-
 Implementation Notes
 --------------------
 

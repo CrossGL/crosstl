@@ -107,22 +107,6 @@ the output names the extension of wgpu (naga) that has them, such as ``enable wg
 naga traces rays with hit group offset, stride and miss shader 0 only, and has no
 intersection or callable shaders; other uses are refused. Such a module needs the matching wgpu feature and does not run in a browser.
 
-8- and 16-Bit Storage Buffers
------------------------------
-
-By default each ``uchar``, ``short`` and ``half`` of a storage buffer takes 32 bits in
-WGSL output, and a project's runtime manifest reports that layout to the host. With
-``narrow_buffer_layout="source"`` such a buffer becomes a buffer of ``uint`` words that
-is read and written at the source's byte offsets, so the host can bind the bytes it
-already has:
-
-.. code-block:: python
-
-    crosstl.translate("blend.metal", backend="wgsl", narrow_buffer_layout="source")
-
-A write to part of a word uses atomic operations, so invocations can write neighbouring
-bytes. The command line and project options are those of :doc:`glsl`.
-
 Implementation Notes
 --------------------
 
