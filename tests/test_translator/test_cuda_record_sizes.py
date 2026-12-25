@@ -3,6 +3,8 @@
 The expected values are those that clang++ computes for the same source with the alignments of ``vector_types.h``.
 """
 
+import struct
+
 import pytest
 
 import crosstl
@@ -59,12 +61,11 @@ def test_sizes_equal_cpp(tmp_path, target, suffix):
 @pytest.mark.parametrize(
     "record",
     (
-        "struct S { int a : 3; int b : 5; };",
         "struct S { int a; virtual int get() { return a; } };",
         "struct B { double d; char c; }; struct S : B { char e; };",
         "struct alignas(alignof(double)) S { int a; };",
     ),
-    ids=("bit-field", "virtual", "base-padding", "alignment-expression"),
+    ids=("virtual", "base-padding", "alignment-expression"),
 )
 def test_an_unknown_layout_is_refused(tmp_path, record, suffix):
     source = record + " __global__ void k(int* o) { o[0] = sizeof(S); }"
@@ -82,13 +83,26 @@ def test_an_unknown_layout_is_refused(tmp_path, record, suffix):
         "typedef struct { char t; float f; } __attribute__((packed)) S;",
         "struct S { char t; float f; virtual int g(); };",
         "struct B { virtual int g(); char t; }; struct S : B { float f; };",
-        "struct S { int t : 3; int u : 5; float f; };",
     ),
 )
 def test_a_buffer_of_a_structure_with_another_layout_is_refused(tmp_path, record):
     source = record + " __global__ void k(const S* s, float* o) { o[0] = s[1].f; }"
     with pytest.raises(KernelBufferLayoutError):
         crossgl(tmp_path, source, ".cu")
+
+
+@pytest.mark.parametrize("suffix", LANGUAGES)
+def test_a_structure_with_bit_fields_has_the_layout_of_its_words(tmp_path, suffix):
+    source = (
+        "struct S { int t : 3; int u : 5; float f; };"
+        "__global__ void k(float* o, const S* s) { o[0] = s[1].f; o[1] = s[1].u; o[2] = sizeof(S); }"
+    )
+    words = [0, 0.0, (-4 & 31) << 3 | 2, 7.5]
+    data = struct.unpack("4f", struct.pack("IfIf", *words))
+    values = kernel_values(
+        tmp_path, source, "opengl", [("f", [0.0] * 3), ("f", data)], 1, suffix=suffix
+    )
+    assert list(values[0]) == [7.5, -4, 8]
 
 
 def test_a_pack_pragma_ends_with_its_pop(tmp_path):

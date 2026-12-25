@@ -20,10 +20,15 @@ _FIELDS = ("vtype", "target_type")
 
 def names_deduced_types(function):
     """Whether the types in ``function`` depend on an expression, so that a copy for each argument has to tell them."""
-    return "auto" in str(function.return_type).split() or any(
-        "decltype" in str(getattr(node, field, ""))
-        for node in walk(function.body)
-        for field in _FIELDS
+    returned = str(function.return_type)
+    return (
+        "auto" in returned.split()
+        or "decltype" in returned
+        or any(
+            "decltype" in str(getattr(node, field, ""))
+            for node in walk(function.body)
+            for field in _FIELDS
+        )
     )
 
 
@@ -57,6 +62,9 @@ class DeducedTypes:
             vtype = None if node is None else self.types.type_of(node, function)
             return match[0] if vtype is None else str(vtype)
 
+        returned = str(function.return_type)
+        if "decltype" in returned and "decltype(auto)" not in returned:
+            function.return_type = _DECLTYPE.sub(named, returned)
         for node in walk(function.body):
             for field in _FIELDS:
                 vtype = getattr(node, field, None)

@@ -31,6 +31,7 @@ from ..common_ast import (
 from .array_extents import fold_integer_constant
 from .function_templates import TemplateParameter, template_parameters
 from .keyword_renames import source_identifier_names, unused_identifier_name
+from .parameter_packs import takes_arguments
 from .record_types import parameter_name, parameter_type, type_words, walk
 
 __all__ = ["lower_lambdas"]
@@ -394,7 +395,9 @@ class _Lambdas:
         found = [
             item
             for item in self.types.functions.get(str(node.name), ())
-            if len(item.params or []) == len(node.args or []) and item.body
+            if item.body
+            and takes_arguments(item, len(node.args or []))
+            and index < len(item.params)
         ]
         if len(found) != 1:
             return None

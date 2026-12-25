@@ -287,6 +287,29 @@ class HipExpressionMixin:
 
         return expr
 
+    def is_fold_expression(self):
+        """Whether the parentheses at the current token hold a fold expression, ``(xs + ...)``."""
+        depth = 0
+        for token in self.tokens[self.pos :]:
+            if token.type == "ELLIPSIS" and depth == 1:
+                return True
+            depth += (token.type == "LPAREN") - (token.type == "RPAREN")
+            if depth == 0:
+                return False
+        return False
+
+    def parse_fold_expression(self):
+        """A fold expression as its text, which ``CUDA.parameter_packs`` expands."""
+        depth, words = 0, []
+        while self.current_token is not None:
+            depth += self.match("LPAREN") - self.match("RPAREN")
+            if not self.match("NEWLINE"):
+                words.append(str(self.current_token.value))
+            self.advance()
+            if depth == 0:
+                break
+        return FunctionCallNode("cuda_fold_expression", [" ".join(words)])
+
     def parse_member_name(self):
         if self.match("TEMPLATE"):
             self.advance()
@@ -743,6 +766,8 @@ class HipExpressionMixin:
             return value
 
         elif self.match("LPAREN"):
+            if self.is_fold_expression():
+                return self.parse_fold_expression()
             if self.is_cast_expression():
                 self.consume("LPAREN")
                 self.skip_newlines()

@@ -61,6 +61,7 @@ from .keyword_renames import source_identifier_names, unused_identifier_name
 from .member_templates import MemberTemplates, member_templates
 from .minifloats import MINIFLOAT
 from .numeric_limits import NUMERIC_LIMITS
+from .parameter_packs import expanded, pack_length
 from .record_templates import RecordTemplates, is_record_template, strip_declarator
 
 __all__ = ["TypeReader", "explicit_instantiation_name", "instantiate_templates"]
@@ -251,6 +252,7 @@ class _Instances:
             elif "template" in (getattr(item, "qualifiers", None) or []):
                 self.requested.append(item.name)
         self.made, self.instances, self.pending = {}, {}, []
+        self.expanded = {}
         self.records = RecordTemplates(program, self)
         self.members = MemberTemplates(self)
         self.needed = self.needed_templates()
@@ -261,6 +263,7 @@ class _Instances:
         for name, functions in self.templates.items():
             if any(
                 _is_kernel(function)
+                or _has_pack(function)
                 or any(
                     not item.is_type
                     and (
@@ -579,8 +582,9 @@ class _Instances:
         candidates = [
             item
             for item in self.templates[name]
-            if caller is None or len(item.params or []) == len(arguments)
-        ]
+            if (caller is None or len(item.params or []) == len(arguments))
+            and not _has_pack(item)
+        ] or self.expansions(name, given, arguments)
         found = [
             (item, bound)
             for item in candidates
@@ -628,6 +632,24 @@ class _Instances:
         self.instances.setdefault(id(template), []).append(clone)
         self.pending.append(clone)
         return spelled
+
+    def expansions(self, name, given, arguments):
+        """The templates ``name`` with a parameter pack, written for as many elements as a call gives."""
+        made = []
+        for item in filter(_has_pack, self.templates[name]):
+            count = pack_length(item, given, arguments)
+            if count is None or self.parsed is None:
+                continue
+            key = id(item), count
+            if key not in self.expanded:
+                self.expanded[key] = expanded(item, count, self.parsed)
+                if self.expanded[key] is not None:
+                    self.instances[id(self.expanded[key])] = self.instances.setdefault(
+                        id(item), []
+                    )
+            if self.expanded[key] is not None:
+                made.append(self.expanded[key])
+        return made
 
     def specialization(self, name, bound):
         wanted = list(map(self.canonical, bound))
@@ -979,6 +1001,10 @@ def _replace_words(text, bound):
         return text
     pattern = rf"\b(?:{'|'.join(map(re.escape, bound))})\b"
     return re.sub(pattern, lambda match: bound[match[0]], text)
+
+
+def _has_pack(function):
+    return any(item.pack for item in template_parameters(function))
 
 
 def _substitute(node, bound):
