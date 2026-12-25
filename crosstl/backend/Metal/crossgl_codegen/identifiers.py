@@ -484,6 +484,8 @@ class MetalIdentifierMixin:
             return (total, alignment) if total < (1 << 63) else None
 
         struct_name = self.normalized_metal_type(resolved_type)
+        if struct_name in self.local_aggregate_layouts:
+            return self.local_aggregate_layouts[struct_name]
         if struct_name in self.ambiguous_struct_names:
             return None
         struct_node = self.struct_declarations.get(struct_name)
