@@ -806,11 +806,15 @@ class MetalSourceOverloadMixin:
         free helper named ``Struct__operator_*``. Once the member is removed,
         built-in expressions must call that helper explicitly. Admit only one
         exact receiver helper with a readonly thread reference and a native
-        arithmetic scalar result; ambiguous or mutating conversions remain
-        unsupported.
+        arithmetic scalar result that needs no cast; ambiguous or mutating
+        conversions remain unsupported.
         """
 
-        candidates = self.metal_lowered_readonly_scalar_conversions(metal_type)
+        candidates = [
+            candidate
+            for candidate in self.metal_lowered_readonly_scalar_conversions(metal_type)
+            if not getattr(candidate[0], "is_explicit_conversion", False)
+        ]
         return candidates[0] if len(candidates) == 1 else None
 
     def metal_lowered_readonly_scalar_conversions(self, metal_type):

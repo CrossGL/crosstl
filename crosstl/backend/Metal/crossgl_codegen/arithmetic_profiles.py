@@ -366,7 +366,7 @@ class MetalArithmeticProfileMixin:
                 self.generate_without_structured_buffer_index_lowering(
                     node.left.array, is_main
                 ),
-                self.generate_expression(node.left.index, is_main),
+                self.generate_index(node.left.index, is_main),
                 right,
             ]
         else:

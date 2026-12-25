@@ -61,7 +61,8 @@ native probe runs as HLSL that calls ``frexp``, a translated word also matches w
 argument (:func:`mantissas`). rust-gpu sets the overflow flag of a signed add or subtract when its other operand is
 0, so its ``i32::saturating_add_unsigned`` and ``saturating_sub_unsigned``, and glam's vector methods that call them,
 saturate where the sum is exact. Where a Rust native probe calls one of them, a translated word also matches when it
-is the exact saturated sum or difference (:func:`saturations`). rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
+is the exact saturated sum or difference (:func:`saturations`), and one of a ``checked_add`` or ``checked_sub``, which
+the flag makes ``None``, when it is the exact one (:func:`checked_sums`). rust-gpu also lowers ``f32``'s ``cbrt``, ``exp_m1``,
 ``ln_1p`` and ``powi`` to less precise instructions that are undefined for a negative base, so a translated word matches
 there when it is the function's exact value within :data:`_FUNCTION_ERROR` (:func:`functions`). Any other word still
 differs.
@@ -190,6 +191,14 @@ _RUST_GPU_SATURATIONS = {"saturating_add_unsigned": 1, "saturating_sub_unsigned"
 # powi multiplies up to 15 times, and each product rounds.
 _RUST_GPU_FUNCTIONS = frozenset({"cbrt", "exp_m1", "ln_1p", "powi"})
 _FUNCTION_ERROR = 1e-6
+# The same flag makes i32's checked_add and checked_sub, and glam's methods that call them, return None where the second
+# operand is 0.
+_RUST_GPU_CHECKED = {
+    "checked_add": 1,
+    "checked_sub": -1,
+    "checked_add_unsigned": 1,
+    "checked_sub_unsigned": -1,
+}
 DIVERGED = "computes different results from the native probe"
 REBOUND = "binds other resources than the native probe"
 # How the detail of a matrix cell's failed run says that :func:`stands_in` chose its native probe.
@@ -530,6 +539,44 @@ def saturations(feature: Feature):
     return words.reshape(-1)
 
 
+def checked_sums(feature: Feature):
+    """The output words a Rust probe of ``feature`` writes when it computes the exact checked sum or difference of two
+    integers, or ``None`` when ``feature`` is not one of :data:`_RUST_GPU_CHECKED` of a signed integer scalar or
+    vector.
+
+    The probe reads its operands as the one of :func:`saturations` does, and the second one after the first when both
+    are signed. It stores the sum, or 0 in every component where one of them overflows.
+    """
+    import numpy as np
+
+    signature = feature.signature
+    sign = _RUST_GPU_CHECKED.get(feature.name.rpartition("::")[2])
+    if feature.language != "rust" or sign is None or signature is None:
+        return None
+    kinds = [param.type for param in signature.params]
+    if (
+        len(kinds) != 2
+        or kinds[0].scalar != "int"
+        or kinds[1].scalar not in ("int", "uint")
+        or kinds[0].shape != kinds[1].shape
+        or any(kind.opaque or kind.count or len(kind.shape) > 1 for kind in kinds)
+    ):
+        return None
+    width = kinds[0].shape[0] if kinds[0].shape else 1
+    elements = np.arange(THREADS)[:, None] + np.arange(width)[None, :]
+    lhs = inputs("iin")[elements].astype(np.int64)
+    signed = kinds[1].scalar == "int"
+    rhs = inputs("iin" if signed else "uin")[elements + width * signed]
+    exact = lhs + sign * rhs.astype(np.int64)
+    bounds = np.iinfo(np.int32)
+    overflows = ((exact < bounds.min) | (exact > bounds.max)).any(axis=1)
+    exact[overflows] = 0
+    words = exact.astype(np.int32).view(np.uint32)
+    if width == 3:
+        words = np.pad(words, ((0, 0), (0, 1)), constant_values=_UNWRITTEN)
+    return words.reshape(-1)
+
+
 def functions(feature: Feature):
     """The output words a Rust probe of ``feature`` writes when it computes the function's exact value, rounded to a
     float, or ``None`` when ``feature`` is not one of :data:`_RUST_GPU_FUNCTIONS` of an ``f32``.
@@ -590,8 +637,8 @@ def exact_words(feature: Feature, runs_as: str, native: str):
         return mantissas(feature)
     if runs_as == "spirv" and feature.language == "rust":
         # rust-gpu lowered the native probe (:data:`_RUST_GPU_SATURATIONS`).
-        words = saturations(feature)
-        return functions(feature) if words is None else words
+        found = (find(feature) for find in (saturations, checked_sums, functions))
+        return next((words for words in found if words is not None), None)
     return None
 
 
