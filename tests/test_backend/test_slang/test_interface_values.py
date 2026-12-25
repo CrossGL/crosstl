@@ -67,6 +67,31 @@ def test_methods_are_those_of_the_value_held(tmp_path, target):
         assert list(values[start : start + len(expected)]) == expected
 
 
+GENERIC = """interface IVal<T> { T get(T x); T twice(T x) { return get(get(x)); } }
+interface IBoth : IVal<float> { int id(); }
+struct A : IBoth { float a; float get(float x) { return a * x; } int id() { return 7; } }
+struct B : IBoth { float b; float get(float x) { return b + x; } int id() { return 9; } }
+struct M<T : IFloat> : IVal<T> { T k; T get(T x) { return k * x + k; } }
+struct V : IVal<float3> { float3 k; float3 get(float3 x) { return k * x; } }
+struct S<int N> : IBoth { float get(float x) { return x + N; } int id() { return N; } }
+RWStructuredBuffer<float> o;
+IVal<float> make(uint k) { if (k == 0) { A a; a.a = 3; return a; } if (k == 1) { M<float> m; m.k = 4; return m; } B b; b.b = 5; return b; }
+float use<T : IVal<float>>(T v) { return v.get(10); }
+float run(IVal<float3> v) { return v.get(float3(1, 2, 3)).z; }
+[shader("compute")][numthreads(1,1,1)] void main(uint3 id : SV_DispatchThreadID) {
+  for (uint i = 0; i < 3; i++) { IVal<float> v = make(i + id.x); o[i] = v.get(2); o[3 + i] = v.twice(3); }
+  V v; v.k = float3(4, 5, 6); o[6] = run(v); IBoth q = S<5>(); o[7] = q.id() + q.get(1); A a; a.a = 2; q = a; o[8] = q.id() + q.get(1); o[9] = use(a);
+}
+"""
+
+
+@pytest.mark.parametrize("target", ["vulkan", "wgsl", "slang"])
+def test_values_of_generic_interfaces_and_structures(tmp_path, target):
+    found = _results(tmp_path, target, GENERIC, ".slang", [[0] * 16])[0]
+    values = struct.unpack("<10f", struct.pack("<10I", *found[:10]))
+    assert list(values) == [6, 12, 7, 27, 68, 13, 18, 11, 9, 20]
+
+
 REFUSED = {
     "a_buffer": (
         SHAPES

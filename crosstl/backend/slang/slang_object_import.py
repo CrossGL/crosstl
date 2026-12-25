@@ -31,6 +31,7 @@ from .slang_atomic_type_import import (
 from .slang_byte_address_import import ByteAddressImport
 from .slang_expression_types import ExpressionTypes
 from .slang_generic_copies import GenericCopies
+from .slang_generic_interfaces import name_interface_copies
 from .slang_interface_values import InterfaceValues, uses_interface_values
 from .slang_member_types import member_aliases
 from .slang_object_nodes import (
@@ -110,6 +111,7 @@ _POINTER = re.compile(r"\w>?\s*\*+$|\bPtr<")
 
 def import_objects(ast) -> None:
     """Rewrite the structures of ``ast`` in place; leaves a module alone that uses none of the forms above."""
+    name_interface_copies(ast)
     if _uses_objects(ast):
         _Importer(ast).run()
 

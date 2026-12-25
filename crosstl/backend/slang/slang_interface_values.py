@@ -15,9 +15,11 @@ which this form does not reproduce, so a resource that holds one is refused.
 from __future__ import annotations
 
 import copy
+import re
 
 from .slang_object_nodes import (
     ObjectProblem,
+    generic_parameters_of,
     is_static,
     nodes_below,
     plain_function,
@@ -77,6 +79,7 @@ class InterfaceValues:
         interface = self.interfaces[name]
         if getattr(interface, "generic_parameters", None):
             raise ObjectProblem(f"a value of the generic interface '{name}'")
+        self.make_generic_conformers(name)
         held = [
             struct
             for struct in self.structs.values()
@@ -103,6 +106,39 @@ class InterfaceValues:
             )
         self.write_struct(struct)
 
+    def make_generic_conformers(self, name):
+        """Make the copies of generic structures that the module names and that conform to the interface ``name``."""
+        conforming = [
+            struct
+            for struct in self.generic_structs.values()
+            if self.conforms(getattr(struct, "conformances", None) or [], name)
+            or self.conforms(
+                getattr(struct, "conformances", None) or [],
+                self.generic_interface(name),
+            )
+        ]
+        if not conforming:
+            return
+        spelled = re.compile(
+            rf"(?<![\w.:])(?:{'|'.join(re.escape(item.name) for item in conforming)})<[^<>]*>"
+        )
+        parameters = {
+            item.name
+            for node in nodes_below([self.ast.functions, self.ast.structs])
+            for item in generic_parameters_of(node)
+        }
+        for text in sorted(texts([vars(self.ast)], set())):
+            for found in spelled.findall(text):
+                if not parameters & set(re.findall(r"[A-Za-z_]\w*", found)):
+                    self.lower_type(found)
+
+    def generic_interface(self, name):
+        """The generic interface that the interface ``name`` is a copy of, or ``None``."""
+        for spelling, made in self.ast.interface_copies.items():
+            if made == name:
+                return split_generic(spelling)[0]
+        return None
+
     def interface_members(self, name):
         """The methods and properties a value of the interface ``name`` has, those of its bases included."""
         methods, properties, waiting, seen = [], [], [name], set()
@@ -111,6 +147,8 @@ class InterfaceValues:
             if interface is None or interface.name in seen:
                 continue
             seen.add(interface.name)
+            if getattr(interface, "generic_parameters", None):
+                continue
             waiting.extend(getattr(interface, "conformances", None) or [])
             own = {"This"} | {
                 getattr(item, "name", str(item))

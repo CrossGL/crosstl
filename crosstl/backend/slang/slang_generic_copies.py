@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import re
 
+from .slang_generic_interfaces import interface_spelling
 from .slang_member_types import alias_target
 from .slang_object_nodes import (
     GenericParameter,
@@ -370,8 +371,10 @@ class GenericCopies:
     def conforms(self, declared, bound):
         waiting, seen = list(declared), set()
         while waiting:
-            name = split_generic(waiting.pop())[0]
-            if name == bound:
+            spelled = waiting.pop()
+            name = split_generic(spelled)[0]
+            made = self.ast.interface_copies.get(interface_spelling(spelled))
+            if bound in (name, made):
                 return True
             if name in seen or name not in self.interfaces:
                 continue

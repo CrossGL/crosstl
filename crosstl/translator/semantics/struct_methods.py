@@ -176,7 +176,9 @@ class _MethodBody:
         scoped = isinstance(node, (A.BlockNode, A.ForNode))
         if scoped:
             self.shadowed.append(set())
-        for child_slot in list(child_slots(node)):
+        # The arguments come before the callee, whose rewrite puts the receiver in front of them.
+        slots = sorted(child_slots(node), key=lambda found: found[0] == "function")
+        for child_slot in slots:
             self._walk(get_child(node, *child_slot), node, child_slot)
         if isinstance(node, A.VariableNode):
             self.shadowed[-1].add(node.name)

@@ -253,3 +253,19 @@ def test_texture_methods_named_like_member_functions_are_left_alone(tmp_path):
     code = _flat(_translate(tmp_path, source, "directx"))
     assert "tex.Sample(samp, uv)" in code
     assert "Lookup_Sample(l, 1.0)" in code
+
+
+def test_arguments_of_a_method_called_without_an_object_are_rewritten(tmp_path):
+    source = """shader main {
+        struct Scale {
+            float by;
+            float at(float x) { return by * x; }
+            float square() { return at(by); }
+            float twice(float x) { return at(at(x)); }
+        }
+        RWStructuredBuffer<float> o;
+        compute { void main() { Scale s; s.by = 2.0; o[0] = s.twice(3.0) + s.square(); } }
+    }"""
+    code = _translate(tmp_path, source, "opengl")
+    assert "Scale_at(receiver, receiver.by)" in code
+    assert "Scale_at(receiver, Scale_at(receiver, x))" in code
