@@ -29,6 +29,7 @@ import re
 
 from ..ast import ArrayAccessNode, IdentifierNode
 from ..stage_utils import normalize_stage_name
+from .glsl_version_choices import compared_version
 from .glsl_vulkan_resources import NONUNIFORM_EXTENSION
 from .resource_array_bounds import (
     DynamicIndexSizes,
@@ -180,7 +181,7 @@ class UnboundedResourceArrays:
         line = codegen.current_glsl_version_line
         return (
             not codegen.glsl_version_is_es(line)
-            or (codegen.glsl_version_number(line) or 0) >= 310
+            or compared_version(codegen, codegen.glsl_version_number(line) or 0) >= 310
         )
 
     def _refusal(self, name, advice=""):
