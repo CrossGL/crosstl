@@ -1,0 +1,1 @@
+SPIR-V, WGSL, Slang, HLSL and GLSL output reads and writes a local variable of any scalar or vector type through a pointer to another type, for example `(thread uchar*)scales` where `scales` is `ushort[4]`. Only variables of 32-bit elements were accepted.

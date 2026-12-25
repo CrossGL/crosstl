@@ -1,0 +1,1 @@
+HLSL and GLSL output writes `device T&` and `threadgroup T&` parameters of Metal helpers in place. They were copied in and out of the helper, so writes of other threads to the same object were lost. Pointers to a member of a buffer's element, to one threadgroup variable and to a uniform structure translate to HLSL, GLSL, SPIR-V, WGSL and Slang too.

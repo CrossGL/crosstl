@@ -1,7 +1,8 @@
 """Arithmetic: warp and wave operations, 16-bit and 8-bit types, and the source language's operation rules.
 
 The source's rules are annotated and lowered after the narrow types are legalized. Binary64 math comes after the rule
-intrinsics, and the rules a target meets for the whole program come last.
+intrinsics, the rules a target meets for the whole program after it, and the arrays of arrays that WebGL holds in
+structures come last, when no pass adds another.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..warp import legalize_cuda_warp_intrinsics
 from ..webgl_bit_functions import lower_webgl_bit_functions
+from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
 
 __all__ = ["run"]
@@ -53,3 +55,4 @@ def run(program, report, entry_point=None) -> None:
     )
     legalize_wide_integers(program, report.target)
     legalize_bool_storage(program, report.source, report.target)
+    wrap_nested_arrays(program, report.target)

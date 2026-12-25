@@ -17,6 +17,7 @@ and adds the helper to the program once, ahead of the program's functions.
   ``fmin``, ``fmax`` and ``rint``. ``fmin`` and ``fmax`` return the other operand where one is NaN. ``ldexp`` scales
   in steps that do not round before the last one. Metal's and Slang's ``min3``, ``max3``, ``median3``, their ``fmin3``
   forms and ``divide`` are defined as MSL 4.1 sections 6.4 and 6.5 do.
+- C's math functions that no shading language has, from ``cbrt`` to ``tgamma`` (:mod:`.special_functions`).
 - Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
 
@@ -47,6 +48,7 @@ from .integer_types import replace_call
 from .metal_packed_colors import METAL_PACKS, metal_pack_definition
 from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
+from .special_functions import CORE_FUNCTIONS, SPECIAL_FUNCTIONS
 from .wide_bit_casts import WIDE_BIT_CASTS
 
 __all__ = ["BuiltinDefinitionError", "MISSING", "PREFIX", "define_builtin_functions"]
@@ -67,7 +69,9 @@ _RELATIONS = "lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual
 # Metal has these alone, and Metal and Slang the three-operand functions.
 _METAL = f"distance_squared length_squared signbit {' '.join(METAL_PACKS)}"
 _THREE = "min3 max3 median3 fmin3 fmax3 fmedian3 divide"
-_CUDA = f"{_THREE} degrees radians rcp smoothstep.v {_FIELDS} {_EXTENDED} {_PACKS}"
+_SPECIAL = "cbrt expm1 log1p erf erfc lgamma tgamma hypot remainder"
+_ARC = "asinpi acospi atanpi atan2pi"
+_CUDA = f"{_THREE} degrees radians rcp smoothstep.v tanpi {_ARC} {_FIELDS} {_EXTENDED} {_PACKS}"
 
 
 def _names(text):
@@ -83,17 +87,17 @@ MISSING = {
     ),
     "rust": _names(
         f"{_THREE} roundEven rint findLSB findMSB {_FIELDS} {_EXTENDED} faceforward outerProduct not modf frexp ldexp "
-        "fmin fmax"
+        f"fmin fmax tanpi {_ARC} {_SPECIAL}"
     ),
-    "slang": _names(_EXTENDED),
-    "wgsl": _names(f"{_THREE} rcp rint mad sincos {_EXTENDED}"),
-    "vulkan": _names(f"{_THREE} rcp rint mad sincos"),
-    "opengl": _names(f"{_THREE} sincos"),
-    "directx": _names(_THREE),
-    "metal": _names("rcp mad"),
+    "slang": _names(f"sinpi cospi tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
+    "wgsl": _names(f"{_THREE} rcp rint mad sincos tanpi {_ARC} {_EXTENDED} {_SPECIAL}"),
+    "vulkan": _names(f"{_THREE} rcp rint mad sincos tanpi {_ARC} {_SPECIAL}"),
+    "opengl": _names(f"{_THREE} sincos tanpi {_ARC} {_SPECIAL}"),
+    "directx": _names(f"{_THREE} tanpi {_ARC} {_SPECIAL}"),
+    "metal": _names(f"rcp mad {_ARC} {_SPECIAL}"),
     "mojo": _names(
         f"{_THREE} sign rint fmin fmax mad {_FIELDS} {_EXTENDED} {_PACKS} distance faceforward {_RELATIONS} not "
-        "sincos smoothstep.v mix.b"
+        f"sincos smoothstep.v mix.b tanpi {_ARC}"
     ),
 }
 
@@ -104,6 +108,12 @@ for _target in MISSING:
         MISSING[_target] |= WIDE_BIT_CASTS.keys()
 # The WGSL generator writes these itself, the sign bit as a test of one bit.
 MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
+
+# Targets with a way to compute a function in the order it is written, which the error bounds of
+# :mod:`.special_functions` rest on. WGSL and Mojo have none.
+PRECISE_TARGETS = frozenset(
+    {"cuda", "directx", "hip", "metal", "opengl", "rust", "slang", "vulkan"}
+)
 
 # The definitions of one component: (the kinds of ``T``, the result type, the parameters, the body). ``T`` is the
 # type of the operands, ``I`` and ``U`` are the 32-bit integers and ``B`` is ``bool``. A parameter of a lower-case
@@ -303,6 +313,7 @@ _COMPONENTS = {
 for _name, _operator in zip(_RELATIONS.split(), ("<", "<=", ">", ">=", "==", "!=")):
     _COMPONENTS[_name] = ("fiub", "B", "T x, T y", f"return x {_operator} y;")
 _COMPONENTS["not"] = ("b", "B", "T x", "return !x;")
+_COMPONENTS.update(SPECIAL_FUNCTIONS)
 
 # binary16 from binary32 and back, on the bits. The first rounds to the nearest value, ties to even.
 _HALF_BITS = """uint {p}half_bits(float x) {
@@ -445,6 +456,18 @@ def _letter_type(letter, value, lanes=1):
     }[letter].with_lanes(lanes)
 
 
+def _core_definitions(text):
+    """The sources of the shared functions ``text`` calls, each after the ones it calls."""
+    definitions = {}
+    for name in re.findall(r"\{p\}(\w+)\(", text):
+        if name in CORE_FUNCTIONS and PREFIX + name not in definitions:
+            source = CORE_FUNCTIONS[name]
+            header, _, body = source.partition("{\n")
+            definitions.update(_core_definitions(body))
+            definitions[PREFIX + name] = source.replace("{p}", PREFIX)
+    return definitions
+
+
 def _component_definitions(name, value):
     """The sources of the helper of ``name`` for one component of ``value``, and for all of them."""
     _kinds, result, parameters, body = _COMPONENTS[name]
@@ -485,7 +508,10 @@ def _component_definitions(name, value):
     )
     if not body.startswith("    "):
         body = "    " + body
-    definitions = {helper: f"{signature(helper, 1)} {{\n{body}\n}}"}
+    definitions = _core_definitions(body)
+    definitions[helper] = f"{signature(helper, 1)} {{\n{body}\n}}".replace(
+        "{p}", PREFIX
+    )
     if value.lanes == 1:
         return helper, definitions
     lift = f"{helper}_v{value.lanes}"
@@ -597,9 +623,10 @@ class _Calls(ScopedWalker):
 
     infers_locals = True
 
-    def __init__(self, program, missing, user_names):
+    def __init__(self, program, target, user_names):
         super().__init__(program)
-        self.missing = missing
+        self.missing = MISSING[target]
+        self.keeps_order = target in PRECISE_TARGETS
         self.user_names = user_names
         self.definitions = {}
 
@@ -714,6 +741,10 @@ class _Calls(ScopedWalker):
             if letter != "int"
         )
         common = common.with_lanes(lanes)
+        narrow = None
+        if name in SPECIAL_FUNCTIONS and common.scalar == HubType("f", 16):
+            # binary32 holds the operands, and the result rounds once more.
+            narrow, common = common, HubType("f", 32, lanes)
         if not _takes(kinds, common) or lanes not in (1, 2, 3, 4):
             return
         operands = []
@@ -727,23 +758,33 @@ class _Calls(ScopedWalker):
                 argument = call(value_spelling(wanted), [argument])
                 argument.annotations["cgl_rule_type"] = wanted
             operands.append(argument)
+        helper, definitions = _component_definitions(name, common)
+        if name in SPECIAL_FUNCTIONS and self.keeps_order:
+            definitions = {
+                defined: f"@precise\n{text}" for defined, text in definitions.items()
+            }
         self._write(
             node,
-            _component_definitions(name, common),
+            (helper, definitions),
             operands,
             None if result == "void" else _letter_type(result, common, lanes),
         )
+        if narrow is not None:
+            wide = call(call_name(node), node.arguments)
+            wide.annotations.update(node.annotations)
+            replacement = call(_spelling(narrow), [wide])
+            replacement.annotations["cgl_rule_type"] = narrow
+            replace_call(node, replacement)
 
 
 def define_builtin_functions(program, target) -> int:
     """Rewrite the calls of the functions ``target`` lacks; returns the number of helpers added."""
     target = str(target or "").lower()
-    missing = MISSING.get(target)
-    if missing is None:
+    if target not in MISSING:
         return 0
     functions = list(iter_functions(program))
     names = {getattr(function, "name", None) or "" for function in functions}
-    walker = _Calls(program, missing, names)
+    walker = _Calls(program, target, names)
     walker.run_program()
     if not walker.definitions:
         return 0

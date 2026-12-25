@@ -46,12 +46,12 @@ ALL_CALLS = """
 """
 
 LOWERING_TARGETS = {
-    "opengl": {"sinpi", "cospi", "tanpi", "fdim", "nextafter", "ilogb"},
-    "directx": {"sinpi", "cospi", "tanpi", "fdim", "nextafter", "ilogb"},
+    "opengl": {"sinpi", "cospi", "fdim", "nextafter", "ilogb"},
+    "directx": {"sinpi", "cospi", "fdim", "nextafter", "ilogb"},
     "vulkan": set(P.FUNCTIONS),
     "wgsl": set(P.FUNCTIONS),
-    "rust": {"sinpi", "cospi", "tanpi", "fdim", "nextafter", "ilogb"},
-    "mojo": {"sinpi", "cospi", "tanpi", "fdim", "ilogb"},
+    "rust": {"sinpi", "cospi", "fdim", "nextafter", "ilogb"},
+    "mojo": {"sinpi", "cospi", "fdim", "ilogb"},
 }
 
 
@@ -73,7 +73,7 @@ def test_targets_without_the_functions_call_helpers(tmp_path, backend):
     assert f"{P.PREFIX}ilogb_v3" in code
 
 
-def test_slang_lowers_the_functions_it_defines_differently(tmp_path):
+def test_slang_lowers_ilogb_and_the_pi_functions_it_defines_differently(tmp_path):
     body = """
             outp[i] = fdim(x, y) + nextafter(x, y) + copysign(x, y);
             vec3 c = fdim(a, b) + nextafter(a, b) + copysign(a, b);
@@ -84,11 +84,12 @@ def test_slang_lowers_the_functions_it_defines_differently(tmp_path):
     code = _translate(tmp_path, body, "slang")
     for name in P.FUNCTIONS:
         assert (P.PREFIX + name in code) == (name == "ilogb"), name
-    # Slang computes its own sinpi and cospi as sin(pi * x) and cos(pi * x) outside Metal. CrossGL's get
-    # the exact functions, and a program read from Slang keeps Slang's.
-    for name in ("sinpi", "cospi", "tanpi"):
+    # Slang computes its own sinpi and cospi as sin(pi * x) and cos(pi * x) outside Metal, which is not exact at
+    # integers and half-integers, so its output defines them.
+    for name in ("sinpi", "cospi"):
         code = _translate(tmp_path, f"outp[i] = {name}(x);", "slang")
-        assert f"outp[i] = {P.PREFIX}{name}(x);" in code
+        assert f"cgl_rule_builtin_{name}_f32(x)" in code
+    # A program read from Slang keeps Slang's own.
     path = tmp_path / "probe.slang"
     path.write_text("""RWStructuredBuffer<float> o;
 [shader("compute")] [numthreads(1, 1, 1)] void main() { o[0] = sinpi(o[0]) + cospi(o[1]); }
@@ -96,7 +97,7 @@ def test_slang_lowers_the_functions_it_defines_differently(tmp_path):
     code = crosstl.translate(str(path), backend="slang")
     assert (
         "sin(3.14159274 * o[0]) + cos(3.14159274 * o[1])" in code
-        and P.PREFIX not in code
+        and "cgl_rule_" not in code
     )
 
 
@@ -115,7 +116,7 @@ def test_metal_keeps_the_calls(tmp_path):
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_cuda_and_hip_keep_their_library_calls(tmp_path, backend):
     code = _translate(tmp_path, ALL_CALLS, backend)
-    assert f"{P.PREFIX}tanpi(" in code
+    assert "cgl_rule_builtin_tanpi_f32(" in code
     for name in ("fdim", "nextafter", "ilogb", "copysign"):
         # The generator writes a vector call per component with the library's scalar function; no lift is added.
         assert P.native_lift_name(name, ("f", 32), 3) not in code, name

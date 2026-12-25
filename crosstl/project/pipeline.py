@@ -46,6 +46,11 @@ from crosstl.backend.Metal.auto_placeholders import (
     is_auto_placeholder,
 )
 from crosstl.backend.Metal.bool_dispatch_callbacks import expand_bool_dispatch_callbacks
+from crosstl.backend.Metal.class_scope_calls import (
+    class_scope_definitions,
+    definitions_with_calls,
+    with_class_scope_spans,
+)
 from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
@@ -63,6 +68,7 @@ from crosstl.backend.Metal.function_specialization import (
 from crosstl.backend.Metal.integral_constant_tags import (
     concretize_integral_constant_tags,
 )
+from crosstl.backend.Metal.local_lambdas import lift_local_lambdas
 from crosstl.backend.Metal.member_lowering_layers import (
     lower_members_with_late_specializations,
 )
@@ -245,6 +251,10 @@ from crosstl.translator.semantics.declared_identifiers import (
 from crosstl.translator.semantics.narrow_storage import (
     check_narrow_buffer_layout,
     request_narrow_buffer_layout,
+)
+from crosstl.translator.semantics.word_view_fallback import (
+    generate_or_view_words,
+    request_word_views,
 )
 from crosstl.translator.source_registry import (
     SOURCE_REGISTRY,
@@ -12934,6 +12944,7 @@ def _set_crossgl_stage_subgroup_width(stage: Any, subgroup_width: int) -> None:
             [LiteralNode(subgroup_width, PrimitiveType("int"))],
         )
     )
+    stage.annotations["project_subgroup_width"] = subgroup_width
 
 
 def _project_subgroup_width_rule_execution_metadata(
@@ -15156,10 +15167,7 @@ def _metal_find_implicit_template_function_calls(
 ) -> list[tuple[str, list[str], tuple[int, int]]]:
     calls: list[tuple[str, list[str], tuple[int, int]]] = []
     environment_cache = type_cache or _MetalMaterializationTypeEnvironmentCache()
-    functions = preprocessor._find_non_template_function_definitions(
-        source,
-        list(excluded_spans),
-    )
+    functions = definitions_with_calls(preprocessor, source, list(excluded_spans))
     constant_owner_spans = [(0, len(source))]
     constant_type_aliases = preprocessor._collect_local_type_alias_bindings(
         source,
@@ -15547,7 +15555,7 @@ def _materialize_implicit_template_function_calls(
         materialized,
         templates_by_name,
         template_spans,
-        reachable_function_spans,
+        with_class_scope_spans(preprocessor, materialized, reachable_function_spans),
         return_types,
         type_cache=type_cache,
         work_budget=work_budget,
@@ -18671,7 +18679,9 @@ def _materialize_plain_template_helper_calls(
             )
         )
         concrete_function_names = {function.name for function in functions}
-        reachable = set(reachable_function_spans)
+        class_scopes = class_scope_definitions(preprocessor, working)
+        functions = functions + class_scopes
+        reachable = {*reachable_function_spans, *(scope.span for scope in class_scopes)}
         replacements: list[tuple[int, int, str]] = []
         new_materializations: list[str] = []
         unresolved_template_names: set[str] = set()
@@ -22452,7 +22462,9 @@ def _project_template_materialization_for_artifact(
         if cached is not None:
             return cached
         preprocessor._configure_integral_constant_contracts(preprocessed)
-        preprocessed = expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        preprocessed = lift_local_lambdas(
+            preprocessor, expand_bool_dispatch_callbacks(preprocessor, preprocessed)
+        )
         preprocessed = lower_matmul2d_operations(preprocessor, preprocessed)
         preprocessed = _canonicalize_metal_struct_template_aliases(
             preprocessor,
@@ -22720,6 +22732,7 @@ def _project_template_materialization_for_artifact(
         fail_closed_static_assertions=True,
         host_names={entry_point} if entry_point is not None else None,
     )
+    preprocessed = lift_local_lambdas(preprocessor, preprocessed)
 
     templates = preprocessor._find_template_functions(preprocessed)
     templates_by_name = {template.name: template for template in templates}
@@ -27357,6 +27370,7 @@ def _set_crossgl_stage_workgroup_size(
         }
     )
     stage.execution_config = execution_config
+    stage.annotations["project_workgroup_size"] = tuple(workgroup_size)
 
 
 def _crossgl_ast_for_project_target(
@@ -27371,6 +27385,7 @@ def _crossgl_ast_for_project_target(
     source_is_materialized: bool = False,
     frozen_constants: Sequence[Mapping[str, Any]] = (),
     entry_point: str | None = None,
+    word_views: bool = False,
     narrow_buffer_layout: str = "widened",
 ) -> Any:
     register_default_sources()
@@ -27426,6 +27441,8 @@ def _crossgl_ast_for_project_target(
         intermediate.encode("utf-8")
     ).hexdigest()
     ast = fold_frozen_specialization_branches(ast, frozen_constants)
+    if word_views:
+        request_word_views(ast)
     request_narrow_buffer_layout(ast, narrow_buffer_layout, target)
     apply_rule_carrying(ast, original_source_backend, target, entry_point)
     return ast
@@ -27465,6 +27482,7 @@ def _apply_project_workgroup_linearization(
     )
     if not records:
         return execution
+    ast.annotations["project_linearized_entry"] = selected_entry_point
     updated = record_workgroup_linearization(execution, records)
     if entries:
         refreshed = []
@@ -28287,6 +28305,50 @@ def _generate_project_target_from_crossgl_ast(
     with output_path.open("w", encoding="utf-8", newline="") as output_file:
         output_file.write(generated)
     return generated
+
+
+def _generate_project_target_or_view_words(
+    *, ast: Any, import_ast: Callable[..., Any], target: str, **options: Any
+) -> str:
+    """Generate the artifact of ``ast``, which ``import_ast()`` returned.
+
+    A program whose reinterpreted pointers the generator refuses is imported again with those pointers as words
+    (:mod:`crosstl.translator.semantics.word_view_fallback`) and gets the workgroup and subgroup sizes that the
+    project set on the first one. A project with metadata preconditions keeps the refusal: the generator proves from
+    them that each pointer stays in its buffer, and the second form has no such proof.
+    """
+
+    def generate(program):
+        return _generate_project_target_from_crossgl_ast(
+            ast=program, target=target, **options
+        )
+
+    if options.get("metadata_preconditions"):
+        return generate(ast)
+
+    def import_word_views():
+        program = import_ast(word_views=True)
+        originals = {
+            stage.entry_point.name: stage
+            for stage in _crossgl_compute_stages(ast, None)
+        }
+        for stage in _crossgl_compute_stages(program, None):
+            original = originals.get(stage.entry_point.name)
+            for name, configure in (
+                ("project_workgroup_size", _set_crossgl_stage_workgroup_size),
+                ("project_subgroup_width", _set_crossgl_stage_subgroup_width),
+            ):
+                if name in getattr(original, "annotations", {}):
+                    configure(stage, original.annotations[name])
+        if "project_linearized_entry" in ast.annotations:
+            linearize_compute_workgroups(
+                program,
+                target=target,
+                entry_point=ast.annotations["project_linearized_entry"],
+            )
+        return program
+
+    return generate_or_view_words(ast, generate, import_word_views)
 
 
 def _entry_immutable_storage(function, contracts, ast, entry_point):
@@ -29852,6 +29914,20 @@ def _translate_project_impl(
                         translate_kwargs["source_options"] = translation_source_options
                     generated_source = None
                     crossgl_ast = None
+                    import_crossgl_ast = functools.partial(
+                        _crossgl_ast_for_project_target,
+                        input_path=translation_input_path,
+                        source_backend=translation_source_backend,
+                        original_source_backend=unit.source_backend,
+                        target=target,
+                        include_paths=translation_include_paths,
+                        defines=translation_defines,
+                        source_options=translation_source_options,
+                        source_is_materialized=template_materialization is not None,
+                        frozen_constants=specialization_constants,
+                        entry_point=selected_entry_point,
+                        narrow_buffer_layout=narrow_buffer_layout,
+                    )
                     configured_workgroup_rule = (
                         _configured_workgroup_size_rule(config, unit.relative_path)
                         is not None
@@ -29906,21 +29982,7 @@ def _translate_project_impl(
                         or directx_groupshared_bool_storage is not None
                         or dispatch_region is not None
                     ):
-                        crossgl_ast = _crossgl_ast_for_project_target(
-                            input_path=translation_input_path,
-                            source_backend=translation_source_backend,
-                            original_source_backend=unit.source_backend,
-                            target=target,
-                            include_paths=translation_include_paths,
-                            defines=translation_defines,
-                            source_options=translation_source_options,
-                            source_is_materialized=(
-                                template_materialization is not None
-                            ),
-                            frozen_constants=specialization_constants,
-                            entry_point=selected_entry_point,
-                            narrow_buffer_layout=narrow_buffer_layout,
-                        )
+                        crossgl_ast = import_crossgl_ast()
                         workgroup_execution = _project_workgroup_execution_metadata(
                             ast=crossgl_ast,
                             config=config,
@@ -30069,11 +30131,12 @@ def _translate_project_impl(
                                     )
                                     split_artifact["execution"] = split_execution
                                     try:
-                                        split_source = _generate_project_target_from_crossgl_ast(
+                                        split_source = _generate_project_target_or_view_words(
                                             dispatch_region=dispatch_region,
                                             provenance=split_artifact["provenance"],
                                             index_ranges=index_ranges,
                                             ast=crossgl_ast,
+                                            import_ast=import_crossgl_ast,
                                             target=target,
                                             output_path=split_output_path,
                                             entry_point=materialized_entry,
@@ -30171,11 +30234,12 @@ def _translate_project_impl(
                             else:
                                 artifact["execution"] = execution
                                 try:
-                                    generated_source = _generate_project_target_from_crossgl_ast(
+                                    generated_source = _generate_project_target_or_view_words(
                                         dispatch_region=dispatch_region,
                                         provenance=artifact["provenance"],
                                         index_ranges=index_ranges,
                                         ast=crossgl_ast,
+                                        import_ast=import_crossgl_ast,
                                         target=target,
                                         output_path=output_path,
                                         entry_point=selected_entry_point,
@@ -30247,30 +30311,17 @@ def _translate_project_impl(
                         or directx_groupshared_bool_storage is not None
                         or dispatch_region is not None
                     ):
-                        crossgl_ast = crossgl_ast or _crossgl_ast_for_project_target(
-                            input_path=translation_input_path,
-                            source_backend=translation_source_backend,
-                            original_source_backend=unit.source_backend,
-                            target=target,
-                            include_paths=translation_include_paths,
-                            defines=translation_defines,
-                            source_options=translation_source_options,
-                            source_is_materialized=(
-                                template_materialization is not None
-                            ),
-                            frozen_constants=specialization_constants,
-                            entry_point=selected_entry_point,
-                            narrow_buffer_layout=narrow_buffer_layout,
-                        )
+                        crossgl_ast = crossgl_ast or import_crossgl_ast()
                         if dispatch_region is not None:
                             _validate_project_dispatch_region_execution(
                                 dispatch_region, artifact.get("execution")
                             )
-                        generated_source = _generate_project_target_from_crossgl_ast(
+                        generated_source = _generate_project_target_or_view_words(
                             dispatch_region=dispatch_region,
                             provenance=artifact["provenance"],
                             index_ranges=index_ranges,
                             ast=crossgl_ast,
+                            import_ast=import_crossgl_ast,
                             target=target,
                             output_path=output_path,
                             entry_point=selected_entry_point,

@@ -625,6 +625,7 @@ class OpenGLCallArgumentMixin:
         parameter_qualifiers = set(param_qualifiers)
         if parameter_qualifiers.intersection({"out", "inout"}):
             self.float_atomic_storage.validate_reference(arg)
+            self.validate_glsl_storage_pointer_mutation_target(arg, "write")
             if (
                 "inout" in parameter_qualifiers
                 and self.glsl_reference_parameter_type_name(param_type)

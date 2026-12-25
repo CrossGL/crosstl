@@ -1,5 +1,4 @@
-"""C math functions that only some targets declare: ``sinpi``, ``cospi``, ``tanpi``, ``fdim``, ``nextafter``, ``ilogb``
-and ``copysign``.
+"""C math functions that only some targets declare: ``sinpi``, ``cospi``, ``fdim``, ``nextafter``, ``ilogb``, ``copysign``.
 
 CrossGL takes these functions from C (C17 section 7.12, IEEE 754-2019 section 9.2 for ``sinPi`` and ``cosPi``), as
 the CUDA and HIP math libraries, OpenCL C and the Metal standard library declare them, component by component on
@@ -7,8 +6,6 @@ vectors:
 
 * ``sinpi(x)`` is ``sin(pi * x)`` and ``cospi(x)`` is ``cos(pi * x)``, exact at integers and half-integers:
   ``sinpi(n)`` is a zero with the sign of ``n``, ``cospi(n + 1/2)`` is ``+0``; infinities and NaN give NaN.
-* ``tanpi(x)`` is ``sinpi(x) / cospi(x)``: a zero at integers and an infinity at half-integers, whose signs are those
-  of the quotient (C23 section F.10.1.14). Metal and OpenCL C declare it.
 * ``fdim(x, y)`` is ``x - y`` when ``x > y`` and ``+0`` otherwise; a NaN operand gives NaN.
 * ``nextafter(x, y)`` is the representable value next to ``x`` in the direction of ``y``: ``y`` when the two are
   equal, NaN when either is NaN.
@@ -33,7 +30,7 @@ comparisons enters the result.
   coefficient). The coefficients are Lawson minimax fits of the binary64 functions rounded to binary32. Evaluated in
   binary32 over every binary32 ``t`` with ``|t| <= 1/4``, with and without fused multiply-add, the largest error is
   0.81 ulp for the sine and 0.90 ulp for the cosine (the reduction adds none), within the 1 ulp the CUDA math library
-  bounds ``sinpif`` and ``cospif`` by. ``tanpi`` rounds their quotient once more, within Metal's bound of 6 ulp.
+  bounds ``sinpif`` and ``cospif`` by.
 * ``fdim``, ``nextafter``, ``ilogb`` and ``copysign`` test NaN from the bits, and ``nextafter`` steps through the
   ordered integer image of the encoding, so subnormal operands are exact as long as the target keeps them.
 
@@ -72,7 +69,6 @@ PREFIX = "cgl_rule_pm_"
 FUNCTIONS = {
     "sinpi": 1,
     "cospi": 1,
-    "tanpi": 1,
     "fdim": 2,
     "nextafter": 2,
     "ilogb": 1,
@@ -87,8 +83,7 @@ ANY = None
 
 # Target -> {function: the (kind, bits) operand scalars it declares, or ANY}. CrossGL output writes the calls as they
 # stand. Metal (MSL 3.2 section 6.5), CUDA and HIP (their math libraries: sinpif/sinpi, fdimf/fdim, ...) and OpenCL C
-# (section 6.15.2) declare every function, CUDA and HIP all but tanpi; Slang its fdim, nextafter and copysign (its sinpi(x) is sin(PI * x),
-# which the importer writes); Mojo's std.math nextafter and
+# (section 6.15.2) declare every function; Slang its fdim, nextafter and copysign; Mojo's std.math nextafter and
 # copysign; Rust's f32::copysign. The GLSL and HLSL generators write binary32 copysign from the bits.
 _ALL = {name: ANY for name in FUNCTIONS}
 _NATIVE: dict[str, dict[str, frozenset | None]] = {
@@ -96,8 +91,8 @@ _NATIVE: dict[str, dict[str, frozenset | None]] = {
     "cgl": dict(_ALL),
     "crossgl": dict(_ALL),
     "metal": dict(_ALL),
-    "cuda": {name: ANY for name in FUNCTIONS if name != "tanpi"},
-    "hip": {name: ANY for name in FUNCTIONS if name != "tanpi"},
+    "cuda": dict(_ALL),
+    "hip": dict(_ALL),
     "opencl": dict(_ALL),
     "slang": {"fdim": ANY, "nextafter": ANY, "copysign": ANY},
     "mojo": {"nextafter": ANY, "copysign": ANY},
@@ -118,6 +113,12 @@ _SCALAR_ONLY: dict[str, set[str]] = {}
 # sinpi(-0) = +0, sinpi(1) = -0 and cospi(1.5) = -0 on an Apple M2 Max (conformance case x_portable_pi); the nonzero
 # values are within 1 ulp.
 _SIGNED_ZERO: dict[str, frozenset] = {"metal": frozenset({"sinpi", "cospi"})}
+# Target -> functions it declares under CrossGL's name with another definition, whose calls this pass leaves to the
+# target's own refusal. Slang's core module (hlsl.meta.slang, Slang 2026.20) calls Metal's sinpi and cospi on Metal
+# and computes sin(pi * x) and cos(pi * x) everywhere else, which are not exact at integers and half-integers. Its
+# importer reads Slang's sinpi as CrossGL's, so a helper here would give a Slang program's own sinpi other values
+# than slangc computes for it; the call keeps the refusal of lower_metal_math_spellings until the two are told apart.
+_DEFERRED: dict[str, frozenset] = {"slang": frozenset({"sinpi", "cospi"})}
 
 
 def register_native_portable_math(target, functions, scalars=ANY, vectors=True):
@@ -225,14 +226,6 @@ _DEFINITIONS = {
     return ((quadrant + 1) & 2) == 0 ? value : -value;
 }}"""
     ),
-    "tanpi": (
-        """float {p}tanpi(float x) {
-    float sine = {p}sinpi(x);
-    float cosine = {p}cospi(x);
-    if (cosine == 0.0) { return asfloat((asuint(sine) & 0x80000000u) | 0x7f800000u); }
-    return sine / cosine;
-}"""
-    ),
     "fdim": (
         """float {p}fdim(float x, float y) {
     if ((asuint(x) & 0x7fffffffu) > 0x7f800000u) { return x; }
@@ -277,11 +270,11 @@ _DEFINITIONS = {
 }
 # Parameters and locals take the reserved prefix too, so that no helper declaration shadows a program global.
 _LOCALS = (
-    "t x y a r sine cosine high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
+    "t x y a r high low z tail square rest bits magnitude sign twice nearest quadrant value xbits ybits from to next"
 ).split()
 _LOCAL_PATTERN = re.compile(r"\b(" + "|".join(_LOCALS) + r")\b")
 # Functions whose binary16 operands compute in binary32 (nextafter would need binary16 steps).
-_WIDENED = frozenset({"sinpi", "cospi", "tanpi", "fdim", "ilogb", "copysign"})
+_WIDENED = frozenset({"sinpi", "cospi", "fdim", "ilogb", "copysign"})
 
 
 def _source(text):
@@ -368,8 +361,6 @@ def _dependencies(name):
     """The binary32 definitions ``name``'s binary32 helper calls, in dependency order, ending with its own."""
     if name in ("sinpi", "cospi"):
         return ["sin_kernel", "cos_kernel", name]
-    if name == "tanpi":
-        return ["sin_kernel", "cos_kernel", "sinpi", "cospi", name]
     return [name]
 
 
@@ -462,6 +453,8 @@ class _Calls(ScopedWalker):
             return
         name = call_name(node)
         if name not in FUNCTIONS or name in self.user_names:
+            return
+        if name in _DEFERRED.get(self.target, ()):
             return
         arguments = list(node.arguments or [])
         if len(arguments) != FUNCTIONS[name]:

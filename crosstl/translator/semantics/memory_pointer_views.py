@@ -6,7 +6,7 @@ import copy
 
 from .. import ast as A
 from ..renames import renamed
-from .hub_types import call_name, is_pure_callee
+from .hub_types import call_name, is_pure_callee, type_from_node
 from .memory_places import (
     NULL,
     Buffer,
@@ -15,12 +15,14 @@ from .memory_places import (
     Scaled,
     Slot,
     _NeedsGlobal,
+    array_elements,
     literal_int,
 )
 from .memory_views import (
     ViewLeaf,
     ViewWords,
     _ViewError,
+    _WordsNeeded,
     converted,
     holds_union,
     lanes_of,
@@ -202,7 +204,12 @@ class ViewWriter:
         """The declared type of the memory ``place`` is in."""
         if place.space == "global":
             return self.lowering.globals[place.root]
-        return self.info.storage[place.root][1]
+        declared = self.info.storage[place.root][1]
+        if place.space != "local" or word_kind(declared) is not None:
+            return declared
+        if any(parameter.name == place.root for parameter in self.info.parameters):
+            raise _PointerFormError(place.root)
+        return self._words(place.root, declared)
 
     def _kind(self, place):
         if place.space == "entry":
@@ -210,11 +217,50 @@ class ViewWriter:
             raise _NeedsGlobal(self.info, place.root)
         memory = self._memory(place)
         if place.space == "local":
-            kind = word_kind(memory)
-            if kind is None:
-                raise _PointerFormError(place.root)
-            return kind
+            return word_kind(memory)
         return self.lowering.word_kind(place.root, memory)
+
+    def _words(self, name, declared):
+        """The array of 32-bit words that holds the local variable ``name`` of type ``declared``."""
+        types, element, count = self.lowering.types, declared, 1
+        if types.is_array(declared):
+            element = types.element(declared)
+            count = literal_int(declared.size)
+        scalar = type_from_node(element)
+        if count is None or scalar is None:
+            raise _PointerFormError(name)
+        views = self.lowering.views
+        size = count * views.stride(views.shape(element))
+        word = {"f": "float", "i": "int"}.get(scalar.kind if scalar.bits == 32 else "")
+        return A.ArrayType(A.PrimitiveType(word or "uint"), _int(-(-size // 4)))
+
+    def declared_words(self, node):
+        """The statements that declare a viewed variable whose elements are no words, or ``None`` for another."""
+        if (id(self.info.function), node.name) not in self.lowering.viewed:
+            return None
+        if word_kind(node.var_type) is not None:
+            return None
+        variable = A.IdentifierNode(node.name)
+        words = self._memory(self.lowering.place(self.instance, variable))
+        declared = [
+            A.VariableNode(renamed(self.renames, node.name), words, None),
+        ]
+        if node.initial_value is None:
+            return declared
+        given = [(variable, node.initial_value)]
+        if self.lowering.types.is_array(node.var_type):
+            count = literal_int(node.var_type.size)
+            values = array_elements(node.initial_value)
+            if len(values) != count:
+                raise _PointerFormError(node.name)
+            given = [
+                (A.ArrayAccessNode(variable, _int(index)), value)
+                for index, value in enumerate(values)
+            ]
+        for element, value in given:
+            written = A.AssignmentNode(element, value, "=")
+            declared += self.stored(A.ExpressionStatementNode(written))
+        return declared
 
     def _helper(self, action, place, kind, shape):
         if place.space != "global":
@@ -274,8 +320,10 @@ class ViewWriter:
         return A.MemberAccessNode(value, leaf.swizzle) if leaf.swizzle else value
 
     def _lane_names(self, leaf):
-        """The components of the vector ``leaf`` at a constant address, or ``""``."""
-        if leaf.shape.form not in ("vector", "opaque") or leaf.terms:
+        """The components of the vector ``leaf`` at an address that may be written several times, or ``""``."""
+        if leaf.shape.form not in ("vector", "opaque"):
+            return ""
+        if not all(_repeatable(term) for _factor, term in leaf.terms):
             return ""
         return "xyzw"[: lanes_of(leaf.shape) or 0]
 
@@ -333,7 +381,7 @@ class ViewWriter:
             target, value = _element(node, "buffer_store", 3), node.arguments[2]
             operator = ""
         else:
-            return None
+            return self._copied_back(node) if statement else None
         place = self.viewed_place(target)
         if place is None:
             return None
@@ -422,7 +470,7 @@ class ViewWriter:
         else:
             loaded = self._loaded(source, start, self._kind(source))
         if place.members:
-            self._refuse_read_only(place)
+            self.refuse_read_only(place)
             store = self._choosing_helper("store", place, piece)
             written = [call(store, [self._which(place), self._address(to), loaded])]
         else:
@@ -438,9 +486,12 @@ class ViewWriter:
         )
         return A.BlockNode(steps)
 
-    def _refuse_read_only(self, place):
-        for name in place.members:
+    def refuse_read_only(self, place):
+        """Raise where ``place`` may be in a buffer that shaders only read."""
+        for name in place.members or (place.root,):
             memory = self.lowering.globals.get(name)
+            if place.space == "entry":
+                memory = self.info.storage.get(name, (None, None))[1]
             if isinstance(memory, Buffer) and not memory.spelling.startswith("RW"):
                 raise _PointerFormError(name)
 
@@ -449,7 +500,7 @@ class ViewWriter:
         leaf = self._leaf(place)
         if leaf.swizzle or operator and not is_pure(target):
             raise _PointerFormError(place.root)
-        self._refuse_read_only(place)
+        self.refuse_read_only(place)
         if operator:
             value = A.BinaryOpNode(self.load(place), operator, value)
         if leaf.shape.form not in ("struct", "array", "matrix"):
@@ -457,13 +508,51 @@ class ViewWriter:
         name = self._choosing_helper("store", place, leaf.shape)
         return [call(name, [self._which(place), self._address(leaf), value])]
 
-    def _pinned(self, leaf):
+    def _copied_back(self, node):
+        """The block that calls ``node`` with copies of the views its ``out`` and ``inout`` parameters write."""
+        written = self._written_views(node)
+        if not written:
+            return None
+        used = set(self.names) | self.info.declared
+        declarations, stores, arguments = [], [], list(node.arguments)
+        for index in written:
+            place = self.viewed_place(arguments[index])
+            if not isinstance(place.type, A.TypeNode):
+                raise _PointerFormError(str(call_name(node)))
+            copied = A.IdentifierNode(self._unique("passed", used))
+            if place.members:
+                if not is_pure(arguments[index]):
+                    raise _PointerFormError(str(call_name(node)))
+                pinned, loaded = [], self.load(place)
+                stores += self._stored_in_one(place, arguments[index], "", copied)
+            else:
+                pinned, leaf = self._pinned(self._leaf(place), used)
+                kind = self._kind(place)
+                loaded = self._loaded(place, leaf, kind)
+                stores += self._store(place, leaf, kind, copied)
+            local = A.VariableNode(copied.name, copy.deepcopy(place.type), loaded)
+            declarations += [*pinned, local]
+            arguments[index] = copied
+        passed, node.arguments = node.arguments, arguments
+        try:
+            called = _statement(self.node(node))
+        finally:
+            node.arguments = passed
+        return [A.BlockNode([*declarations, called, *map(_statement, stores)])]
+
+    def _pinned(self, leaf, used=None):
         """``leaf`` at an address a new local holds, and the statement that declares it."""
-        name = self._unique("place", set(self.names) | self.info.declared)
+        if len(leaf.terms) == 1 and id(leaf.terms[0][1]) in self.pinned:
+            return [], leaf
+        if used is None:
+            used = set(self.names) | self.info.declared
+        name = self._unique("place", used)
         local = A.VariableNode(
             name, A.PrimitiveType("int"), self._sum(leaf.terms, leaf.offset)
         )
-        return [local], leaf._replace(terms=((1, A.IdentifierNode(name)),), offset=0)
+        address = A.IdentifierNode(name)
+        self.pinned[id(address)] = address
+        return [local], leaf._replace(terms=((1, address),), offset=0)
 
     def _store(self, place, leaf, kind, value):
         shape = leaf.shape
@@ -523,18 +612,28 @@ class ViewWriter:
             return compared
         return A.BinaryOpNode(compared, "/", _int(stride))
 
-    def check_arguments(self, node):
-        """Refuse a view passed to a parameter that writes it."""
-        if not self.lowering.viewed:
-            return
+    def _written_views(self, node):
+        """The indices of the arguments of ``node`` that are views and that ``out`` or ``inout`` parameters write."""
+        if not self.lowering.viewed or not isinstance(node, A.FunctionCallNode):
+            return []
+        written = set()
         for callee in self.lowering.by_name.get(call_name(node), ()):
-            for index, (parameter, argument) in enumerate(
+            for index, (parameter, _) in enumerate(
                 zip(callee.parameters, node.arguments)
             ):
                 qualifiers = {str(q).lower() for q in parameter.qualifiers or []}
-                written = index not in callee.kinds and qualifiers & {"out", "inout"}
-                if written and self.viewed_place(argument) is not None:
-                    raise _PointerFormError(parameter.name)
+                if index not in callee.kinds and qualifiers & {"out", "inout"}:
+                    written.add(index)
+        return [
+            index
+            for index in sorted(written)
+            if self.viewed_place(node.arguments[index]) is not None
+        ]
+
+    def check_arguments(self, node):
+        """Refuse a view passed to a parameter that writes it, which a statement of its own copies back."""
+        if self._written_views(node):
+            raise _PointerFormError(str(call_name(node)))
 
     def length(self, node):
         """``view.length()``, or the element count of a buffer: how many elements the memory after it holds."""
@@ -582,6 +681,8 @@ class ViewWriter:
         if mine == kind:
             return call(name, [word, *arguments])
         if "f" in (mine, kind) or name not in _SIGNLESS_ATOMICS:
+            if mine == "u" and place.space == "global":
+                raise _WordsNeeded(place.root)
             raise _PointerFormError(name)
         names = {"i": "int", "u": "uint"}
         arguments = [call(names[kind], [call(names[mine], [a])]) for a in arguments]
