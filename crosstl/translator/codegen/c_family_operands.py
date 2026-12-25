@@ -12,11 +12,14 @@ that is not recognised as a primary or postfix chain is parenthesized, which
 never changes the meaning of a well-formed expression.
 """
 
+import re
+
+_TYPE_ARGUMENT = re.compile(r"\b([A-Za-z_]\w*)<[\w:]+>(?=\()")
 _IDENTIFIER_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
 )
-_CLOSERS = {"(": ")", "[": "]"}
-_GROUP_ENDS = frozenset(")]")
+_CLOSERS = {"(": ")", "[": "]", "{": "}"}
+_GROUP_ENDS = frozenset(")]}")
 _PREFIX_OPERATOR_CHARS = frozenset("-+!~*&")
 # A prefix operator ending in one of these characters merges with an operand
 # that starts with the same character: ``-`` ``-a`` lexes as ``--a``.
@@ -43,12 +46,13 @@ def _group_end(text):
 def is_postfix_chain(text):
     """Whether ``text`` is one primary expression followed only by postfix parts.
 
-    Accepted: identifiers, literals, ``a::b``, calls, index and member accesses,
+    Accepted: identifiers, literals, ``a::b``, calls, ``T{x, y}``, index and member accesses,
     ``->`` accesses, and one parenthesized group, in any chain such as
     ``f(x)[i].y`` or ``(a + b).x``. Anything with a top-level operator, space,
     comma, ``?`` or template angle bracket is rejected.
     """
-    text = text.strip()
+    # ``tex1Dfetch<float4>(...)``: comparisons are written with spaces, so this is a call with a type argument.
+    text = _TYPE_ARGUMENT.sub(r"\1", text.strip())
     if not text:
         return False
     stack = []
@@ -66,11 +70,13 @@ def is_postfix_chain(text):
                 stack.pop()
                 if not stack:
                     previous = char
-            elif char in ")]":
+            elif char in _GROUP_ENDS:
                 return False
             index += 1
             continue
         if char in _CLOSERS:
+            if char == "{" and (not previous or previous not in _IDENTIFIER_CHARS):
+                return False
             # A group opens a chain, or follows a name or another group as a
             # call or an index. ``(float)x`` fails below, at ``x``, and
             # ``(T)(x)`` here, because it may be a cast rather than a call.

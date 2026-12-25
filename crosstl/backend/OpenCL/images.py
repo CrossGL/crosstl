@@ -42,8 +42,13 @@ class OpenCLImageMixin:
     OPENCL_IMAGE_STORE_SHAPES = {"1D", "1DArray", "Buffer", "2D", "2DArray", "3D"}
     # OpenCL addresses 3D images and 2D image arrays with a four-component
     # coordinate; imageStore and the reads take the three the image has.
-    OPENCL_IMAGE_INT4_COORD_SHAPES = {"3D", "2DArray"}
-    OPENCL_DEPTH_IMAGE_TYPES = {"image2d_depth_t", "image2d_array_depth_t"}
+    OPENCL_IMAGE_INT4_COORD_SHAPES = {"3D", "2DArray", "2DMSArray"}
+    OPENCL_DEPTH_IMAGE_TYPES = {
+        "image2d_depth_t",
+        "image2d_array_depth_t",
+        "image2d_msaa_depth_t",
+        "image2d_array_msaa_depth_t",
+    }
 
     def opencl_image_write_prefix(self, func_name):
         if not isinstance(func_name, str) or self.is_user_defined_function(func_name):
@@ -119,6 +124,11 @@ class OpenCLImageMixin:
         "image2d_depth_t": "texture2D",
         "image2d_array_depth_t": "texture2DArray",
         "image1d_buffer_t": "samplerBuffer",
+        # cl_khr_gl_msaa_sharing: read-only images with several samples in each texel.
+        "image2d_msaa_t": "texture2DMS",
+        "image2d_array_msaa_t": "texture2DMSArray",
+        "image2d_msaa_depth_t": "texture2DMS",
+        "image2d_array_msaa_depth_t": "texture2DMSArray",
     }
     # The CrossGL sampler state each OpenCL C sampler flag selects. A field no
     # flag names is zero: unnormalized coordinates and CLK_ADDRESS_NONE.
@@ -242,8 +252,13 @@ class OpenCLImageMixin:
                 f"the reads and writes of the image name more than one element type "
                 f"({crossgl_type}), and a CrossGL image has one"
             )
-        kind = self.opencl_image_coordinate_kind(args[-1])
-        coord = self.visit(args[-1])
+        # A multisample image is read as ``read_imagef(image, coord, sample)``.
+        multisample = shape in ("2DMS", "2DMSArray")
+        if multisample and len(args) != 3:
+            raise refuse("a multisample image is read with a coordinate and a sample")
+        position = args[1] if multisample else args[-1]
+        kind = self.opencl_image_coordinate_kind(position)
+        coord = self.visit(position)
         if kind is None:
             raise refuse(f"the element type of coordinate {coord} is unknown")
         if shape in self.OPENCL_IMAGE_INT4_COORD_SHAPES:
@@ -255,6 +270,11 @@ class OpenCLImageMixin:
                 return f"{read}.x"
             return f"vec4<f16>({read})" if func_name == "read_imageh" else read
 
+        if multisample:
+            if kind == "float":
+                raise refuse("a multisample image takes integer coordinates")
+            sample = self.visit(args[2])
+            return value(f"texelFetch({rendered_image}, {coord}, {sample})")
         if len(args) == 2:
             if kind == "float":
                 raise refuse("a read without a sampler takes integer coordinates")
@@ -302,7 +322,7 @@ class OpenCLImageMixin:
                 "shading language reads"
             )
         if func_name not in self.OPENCL_IMAGE_SIZE_QUERIES and (
-            func_name != "get_image_num_mip_levels"
+            func_name not in ("get_image_num_mip_levels", "get_image_num_samples")
         ):
             return None
         _name, _type, _access, crossgl_type = self.opencl_image_argument(args[0])
@@ -313,13 +333,17 @@ class OpenCLImageMixin:
         image = self.visit(args[0])
         if func_name == "get_image_num_mip_levels":
             return f"textureQueryLevels({image})" if form == "texture" else None
+        multisample = shape in ("2DMS", "2DMSArray")
+        if func_name == "get_image_num_samples":
+            return f"textureSamples({image})" if multisample else None
+        shape = shape.replace("MS", "")
         lanes = {"1D": 1, "Buffer": 1, "2D": 2, "1DArray": 2, "2DArray": 3, "3D": 3}
         count = lanes.get(shape)
         if count is None:
             return None
         if form == "image":
             size = f"imageSize({image})"
-        elif shape == "Buffer":
+        elif shape == "Buffer" or multisample:
             size = f"textureSize({image})"
         else:
             size = f"textureSize({image}, 0)"

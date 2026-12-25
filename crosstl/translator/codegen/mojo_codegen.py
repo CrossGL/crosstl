@@ -33,7 +33,7 @@ from ..refusals import MojoRefusal
 from ..semantics.declared_types import declared_type_names
 from ..unhandled import UNHANDLED
 from .array_utils import collect_literal_int_constants
-from .comma_expressions import is_comma_expression, refuse_comma_expression
+from .comma_expressions import is_comma_expression
 from .cooperative_matrix_refusals import refuse_cooperative_matrices
 from .enum_utils import type_node_contains_generic_parameter
 from .generic_function_utils import (
@@ -69,6 +69,7 @@ from .mojo_resource_types import MojoResourceTypeMixin
 from .mojo_result_types import MojoResultTypeMixin
 from .mojo_return_aliases import MojoReturnAliasMixin
 from .mojo_semantics import MojoSemanticMixin
+from .mojo_sequenced_expressions import MojoSequencedExpressionMixin
 from .mojo_shared_memory import SHARED_ARRAY, MojoSharedMemoryMixin
 from .mojo_split_builtins import MojoSplitBuiltinMixin
 from .mojo_stage_contracts import MojoStageContractMixin
@@ -235,6 +236,7 @@ __all__ = [
 
 class MojoCodeGen(
     MojoKernelArgumentMixin,
+    MojoSequencedExpressionMixin,
     MojoBufferObjectMixin,
     MojoPrivateGlobalMixin,
     MojoStageContractMixin,
@@ -382,6 +384,8 @@ class MojoCodeGen(
         self.swizzle_assignment_counter = 0
         self.increment_expression_counter = 0
         self.expression_prelude_stack = []
+        self.mojo_sequenced_count = 0
+        self.mojo_sequenced_operators = {}
         self.type_mapping = {
             # Scalar Types
             "void": "None",
@@ -706,6 +710,8 @@ class MojoCodeGen(
         self.swizzle_assignment_counter = 0
         self.increment_expression_counter = 0
         self.expression_prelude_stack = []
+        self.mojo_sequenced_count = 0
+        self.mojo_sequenced_operators = {}
 
         header = "# Generated Mojo Shader Code\n"
         header += "from std.math import *\n"
@@ -927,7 +933,9 @@ class MojoCodeGen(
     def generate_expression_value(self, expr, target_type=None, target_context=None):
         """Render a CrossGL expression as Mojo expression syntax in its own type."""
         if is_comma_expression(expr):
-            return refuse_comma_expression("Mojo", expr)
+            return self.generate_mojo_comma_expression(
+                expr, target_type, target_context
+            )
         shared_array = self.mojo_shared_array_value(expr)
         if shared_array is not None:
             return shared_array

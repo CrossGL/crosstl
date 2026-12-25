@@ -16,6 +16,7 @@ from ..ast import (
 from ..refusals import MojoRefusal
 from ..unhandled import UNHANDLED
 from .c_family_operands import postfix_operand
+from .mojo_shared_memory import accessed_pointer
 
 __all__ = ["MojoPointerExpressionMixin"]
 
@@ -41,7 +42,7 @@ class MojoPointerExpressionMixin:
                 f"Mojo dereference: operand of type {operand_type} is not a pointer, "
                 "and Mojo dereferences only a pointer, with p[]"
             )
-        return f"{postfix_operand(self.generate_expression(expr.operand))}[]"
+        return f"{postfix_operand(accessed_pointer(self.generate_expression(expr.operand)))}[]"
 
     def generate_mojo_address_of_expression(self, expr):
         """``&p[i]`` of a pointer ``p`` as ``p + i``, and the address of a variable or of its struct member.

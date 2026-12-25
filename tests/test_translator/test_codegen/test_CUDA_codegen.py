@@ -9023,6 +9023,7 @@ class TestCudaCodeGen:
                 float oldAdd = atomicAdd(values[index], value);
                 float oldExchange = atomicExchange(values[index], value);
                 float oldMin = atomicMin(values[index], value);
+                float oldAnd = atomicAnd(values[index], value);
             }
 
             compute {
@@ -9041,9 +9042,9 @@ class TestCudaCodeGen:
         assert "float oldAdd = atomicAdd(&values[index], value);" in cuda_code
         assert "float oldExchange = atomicExch(&values[index], value);" in cuda_code
         assert (
-            "float oldMin = /* unsupported CUDA structured buffer atomic: "
-            "atomicMin on RWStructuredBuffer<float> requires supported scalar "
-            "int/uint/i64/u64 target */ 0.0f;" in cuda_code
+            "float oldAnd = /* unsupported CUDA structured buffer atomic: "
+            "atomicAnd on RWStructuredBuffer<float> requires supported scalar "
+            "int/uint/u64 target */ 0.0f;" in cuda_code
         )
         assert "float oldAdd = /* unsupported CUDA structured buffer atomic" not in (
             cuda_code

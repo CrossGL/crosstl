@@ -1,0 +1,1 @@
+CUDA and HIP templates that are called with pointers now translate to SPIR-V, WGSL and HLSL for every element type. SPIR-V and WGSL output refused all of them, and HLSL output those with 8- and 16-bit elements.

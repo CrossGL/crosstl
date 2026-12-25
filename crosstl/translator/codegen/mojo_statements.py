@@ -25,6 +25,7 @@ from ..ast import (
     WhileNode,
 )
 from ..refusals import MojoRefusal
+from .mojo_shared_memory import accessed_pointer
 from .wgsl_switch_clauses import wgsl_switch_clauses
 
 
@@ -65,8 +66,11 @@ class MojoStatementMixin:
         self.validate_scalar_target_conversion(
             node.right, left_type, "assignment target"
         )
+        left = accessed_pointer(left)
         op = self.map_operator(node.operator)
         self.register_resource_assignment_alias_metadata(node.left, node.right, op)
+        if op == "=":
+            right = self.mojo_member_pointer_value(node.left, left_type, right)
         return f"{left_prelude}{prelude}{indent_str}{left} {op} {right}\n"
 
     def generate_swizzle_assignment_statement(self, node, indent):

@@ -15,6 +15,7 @@ from .mojo_exact_lookups import MOJO_RAY_TRACING_INTRINSICS
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_DTYPE_INFO,
+    MOJO_FLOAT_ATOMIC_TYPES,
     MOJO_FLOAT_DTYPES,
     MOJO_GATHER_METHODS,
     MOJO_GENERIC_TEXTURE_BUILTINS,
@@ -227,7 +228,10 @@ class MojoBuiltinCallMixin:
             return None
         if self.is_texture_resource_type(mapped_target_type):
             return None
-        if target_type not in MOJO_SCALAR_ATOMIC_TYPES:
+        floating = target_type in MOJO_FLOAT_ATOMIC_TYPES
+        if target_type not in MOJO_SCALAR_ATOMIC_TYPES and not (
+            floating and operation not in {"and", "or", "xor"}
+        ):
             raise MojoRefusal(
                 f"Unsupported {func_name} for Mojo codegen; "
                 f"scalar integer target required: {target_type}"
@@ -283,7 +287,9 @@ class MojoBuiltinCallMixin:
         if operation in {"add", "sub"}:
             if operation == "sub":
                 # Mojo's static fetch_sub takes no pointer; integers wrap, so adding the negation subtracts.
-                value_expr = f"{mojo_type}(0) - {value_expr}"
+                value_expr = (
+                    f"-({value_expr})" if floating else f"{mojo_type}(0) - {value_expr}"
+                )
             lines.append(
                 f"{indent_str}var {temp_name}: {mojo_type} = {atomic}.fetch_add({pointer}, {value_expr})\n"
             )
@@ -296,6 +302,13 @@ class MojoBuiltinCallMixin:
             "or": "({old} | {value})",
             "xor": "({old} ^ {value})",
         }.get(operation)
+        if floating and operation in {"min", "max"}:
+            # A NaN gives way to the other operand, as in C's fmin and fmax.
+            order = "<" if operation == "min" else ">"
+            update = (
+                f"({{value}} if {{value}} {order} {{old}} or {{old}} != {{old}} "
+                "else {old})"
+            )
         if update is None:
             raise MojoRefusal(f"Unsupported Mojo scalar atomic operation {func_name}")
         # Mojo's Atomic has no fetch_and, fetch_or, fetch_xor or exchange, and its min and max return nothing, so

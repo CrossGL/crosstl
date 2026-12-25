@@ -106,7 +106,12 @@ def _value(generator, arg, rust_type, width):
 
 
 def generate_rust_debug_printf_call(generator, func_name, args):
-    """``unsafe { spirv_std::debug_printf!(...) }`` for CrossGL ``printf``; ``None`` for any other call."""
+    """``unsafe { spirv_std::debug_printf!(...) }`` for CrossGL ``printf``, ``assert!`` for ``assert``, or ``None``.
+
+    rust-gpu ends an invocation whose assertion fails.
+    """
+    if func_name == "assert" and len(args or ()) == 1:
+        return f"assert!({generator.generate_condition_expression(args[0])})"
     if func_name not in DEBUG_PRINTF_FUNCTIONS:
         return None
     args = list(args or [])

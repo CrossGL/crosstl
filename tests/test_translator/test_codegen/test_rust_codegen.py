@@ -11164,7 +11164,7 @@ def test_default_composite_statics_use_lazy_lock(tmp_path):
     assert "pub tint: Vec3," in generated_code
     assert "pub model: Mat4," in generated_code
     assert "fn DIRECTION() -> Vec3 {" in generated_code
-    assert "fn TRANSFORM() -> Mat4 {" in generated_code
+    assert "const TRANSFORM: Mat4 = Mat4::ZERO;" in generated_code
     assert_generated_rust_smoke_compiles(generated_code, tmp_path)
 
 
@@ -17636,9 +17636,11 @@ def test_rust_cbuffer_basic_uniform_buffer(tmp_path):
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
     assert (
-        "#[repr(C)]\n#[derive(Debug, Clone, Copy, Default)]\npub struct SceneData {"
+        "#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct SceneData {"
         in generated_code
     )
+    # A glam matrix is the identity by default, and a structure without an initializer is zero.
+    assert "viewProjection: Mat4::ZERO" in generated_code
     assert "pub viewProjection: Mat4," in generated_code
     assert "pub cameraPosition: Vec3," in generated_code
     assert "pub time: f32," in generated_code
@@ -18131,9 +18133,11 @@ def test_rust_cbuffer_repr_c_and_derive(tmp_path):
     ast = parse_code(tokens)
     generated_code = generate_code(ast)
     assert (
-        "#[repr(C)]\n#[derive(Debug, Clone, Copy, Default)]\npub struct CameraData {"
+        "#[repr(C)]\n#[derive(Debug, Clone, Copy)]\npub struct CameraData {"
         in generated_code
     )
+    # A glam matrix is the identity by default, and a structure without an initializer is zero.
+    assert "view: Mat4::ZERO" in generated_code
     assert "pub eyePosition: Vec3," in generated_code
     assert "pub nearPlane: f32," in generated_code
     assert "pub farPlane: f32," in generated_code

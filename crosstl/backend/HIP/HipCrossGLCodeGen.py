@@ -24,7 +24,9 @@ from ..CUDA.function_templates import (
 from ..CUDA.group_parameters import GroupParameters, tile_in_block, tile_meta_group
 from ..CUDA.host_functions import HOST_FUNCTION_ATTRIBUTE, host_functions
 from ..CUDA.keyword_renames import source_identifier_names
+from ..CUDA.library_functions import define_library_functions
 from ..CUDA.minifloats import lower_minifloats
+from ..CUDA.numeric_limits import resolve_numeric_limits
 from ..CUDA.parameter_defaults import merge_declared_defaults, parameter_default_suffix
 from ..CUDA.pointer_casts import crossgl_cast, referenced_type
 from ..CUDA.pointer_math_import import sine_cosine_statements
@@ -611,6 +613,9 @@ class HipToCrossGLConverter(
         }
     )
 
+    # Whether a kernel parameter keeps the type ``T (*)[N]``, from which its buffer is declared.
+    declares_buffers_of_arrays = False
+
     def __init__(self, threadgroup_size=None):
         # The host picks a HIP kernel's block size at launch time; this option names it.
         self.threadgroup_size = normalize_threadgroup_size_option(threadgroup_size)
@@ -685,7 +690,11 @@ class HipToCrossGLConverter(
         self.indent_level = 0
         instantiate_templates(ast_node)
         drop_unreferenced_functions(ast_node)
+        resolve_numeric_limits(ast_node, self.parsed_functions)
         lower_minifloats(ast_node, TypeReader(ast_node).type_of, self.parsed_functions)
+        define_library_functions(
+            ast_node, TypeReader(ast_node).type_of, self.parsed_functions
+        )
         self.host_functions = host_functions(ast_node)
         share_switch_declarations(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
@@ -732,7 +741,7 @@ class HipToCrossGLConverter(
             ast_node, self.cooperative_group_metadata_from_type
         )
         self.variable_type_scopes = [{}]
-        self.integer_constants = IntegerConstants()
+        self.integer_constants = IntegerConstants(getattr(ast_node, "functions", None))
         self.device_property_source_scopes = [{}]
         self.device_attribute_source_scopes = [{}]
         self.device_query_source_scopes = [{}]
@@ -755,7 +764,7 @@ class HipToCrossGLConverter(
         self.prepare_record_definitions(ast_node)
         self.refuse_incomplete_record_values(ast_node)
         self.prepare_global_resource_bindings(ast_node)
-        adjust_array_parameters(ast_node)
+        adjust_array_parameters(ast_node, self.declares_buffers_of_arrays)
         self.reference_parameters = ReferenceParameters(ast_node)
         self.emitted_buffer_layouts = self.new_buffer_layouts()
         self.begin_union_layout_contracts()

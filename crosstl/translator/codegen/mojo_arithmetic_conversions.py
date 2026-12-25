@@ -132,6 +132,11 @@ class MojoArithmeticConversionMixin:
         """The count of a vector shift with the element type of the value, which ``SIMD.__lshift__`` takes."""
         value = self.vector_type_info(self.expression_result_type(expr.left))
         count = self.vector_type_info(self.expression_result_type(expr.right))
+        number = mojo_scalar_kind(self, self.expression_result_type(expr.right))
+        if value is not None and number not in (None, value[0]):
+            if _is_literal(expr.right):
+                return code
+            return f"{self.mojo_dtype_constructor(value[0])}({code})"
         if value is None or count is None or value[0] == count[0]:
             return code
         return f"({code}).cast[{value[0]}]()"
