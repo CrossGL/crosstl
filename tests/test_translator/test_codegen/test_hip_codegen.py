@@ -11345,7 +11345,7 @@ class TestHipCodeGen:
         assert (
             "float oldAnd = /* unsupported HIP structured buffer atomic: "
             "atomicAnd on RWStructuredBuffer<float> requires supported scalar "
-            "int/uint/u64 target */ 0.0f;" in hip_code
+            "int/uint/i64/u64 target */ 0.0f;" in hip_code
         )
         assert "float oldAdd = /* unsupported HIP structured buffer atomic" not in (
             hip_code
