@@ -211,8 +211,11 @@ class OpenGLAggregateAssignmentMixin:
         "not enough data provided for construction". The element type's
         constructor makes the conversion explicit. An argument that is already
         the element type, or of an element type the argument's width cannot be
-        told for, is left as it was.
+        told for, is left as it was. The one zero of ``float[2][3](0)``, C's zero
+        for a whole array of arrays, is the zero of its first inner array.
         """
+        if element_type.endswith("]") and self.literal_int_value(argument) == 0:
+            return self.glsl_value_initialized_expression(argument, element_type)
         if not (
             self.is_vector_value_type(element_type)
             or self.glsl_matrix_dimensions(element_type) is not None
