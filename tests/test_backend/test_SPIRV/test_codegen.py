@@ -6630,7 +6630,7 @@ def test_glslang_integer_dot_product_codegen_reparse():
     assert "int4 inputA @input @location(0);" in generated_code
     assert "int4 inputB @input @location(1);" in generated_code
     assert "int outValue @output @location(0);" in generated_code
-    assert "outValue = spirvSDot(inputA, inputB);" in generated_code
+    assert "outValue = dotEXT(inputA, inputB);" in generated_code
     assert "outValue = dot;" not in generated_code
     assert "Unhandled statement type" not in generated_code
 

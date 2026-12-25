@@ -6,6 +6,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 from crosstl.translator.refusals import OpenGLSyntaxError
 
 from ...translator.token_dispatch import ordered_pattern_dispatch
+from .explicit_types import explicit_type_names
 from .preprocessor import GLSLPreprocessor
 
 # Tokens to skip entirely
@@ -275,6 +276,7 @@ class GLSLLexer:
         self._token_dispatch = ordered_pattern_dispatch(TOKENS)
         self._token_patterns = self._token_dispatch.patterns
         self.code = code
+        self._explicit_types = explicit_type_names(code)
         self._length = len(code)
 
     @staticmethod
@@ -309,6 +311,8 @@ class GLSLLexer:
 
             new_pos, token_type, text = token
 
+            if token_type == "IDENTIFIER":
+                text = self._explicit_types.get(text, text)
             if token_type == "IDENTIFIER" and text in KEYWORDS:
                 token_type = KEYWORDS[text]
 

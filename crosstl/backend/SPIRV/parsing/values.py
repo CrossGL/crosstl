@@ -1,6 +1,7 @@
 """Bit casts, undefined and null values, composite insertion, image operands and extended instruction names in the SPIR-V parser."""
 
 from ..integer_signedness_import import spirv_integer_bitcast_expression
+from ..packing_bitcast_import import spirv_packing_bitcast_expression
 from ..VulkanAst import (
     ArrayAccessNode,
     FunctionCallNode,
@@ -44,6 +45,10 @@ class VulkanValueMixin:
                 types,
                 self.spirv_vector_type_name,
             )
+            if reinterpreted is None:
+                reinterpreted = spirv_packing_bitcast_expression(
+                    operand, source_type_id, result_type_id, types
+                )
             if reinterpreted is not None:
                 return reinterpreted
             result_type_name = self.spirv_type_name(result_type_id, types)
