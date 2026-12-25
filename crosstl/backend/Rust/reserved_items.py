@@ -34,8 +34,8 @@ def rename_reserved_items(tokens):
             depth += 1
         elif kind == "RBRACKET" and depth:
             depth -= 1
-        elif kind == "IDENTIFIER" and not depth:
-            text = names.get(text, text)
+        elif kind == "IDENTIFIER" and not depth and text in names:
+            text = names[text]
         renamed.append((kind, text))
     return renamed
 

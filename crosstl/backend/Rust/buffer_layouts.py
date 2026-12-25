@@ -115,7 +115,10 @@ def planner_type(text, constants):
     if match is not None:
         element = planner_type(match.group(1), constants)
         for size in reversed(re.findall(r"\[(\w+)\]", match.group(2))):
-            element = f"array<{element},{constants.get(size, size)}>"
+            count = size if size.isdigit() else constants.get(size)
+            if count is None:
+                return text  # A size that is not known has no layout.
+            element = f"array<{element},{count}>"
         return element
     if text in _SCALARS:
         return _SCALARS[text]
