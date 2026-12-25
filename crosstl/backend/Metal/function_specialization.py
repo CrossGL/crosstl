@@ -6,6 +6,7 @@ import re
 from typing import Any, Container, Iterable, Mapping, Sequence
 
 from .scalar_type_identity import canonical_scalar_type_spelling
+from .signed_type_spellings import fold_integer_spellings_in_type
 
 
 def _strip_metal_attribute_blocks(text: str) -> str:
@@ -23,7 +24,7 @@ def _normalize_metal_type_text(type_text: str) -> str:
     text = re.sub(r"\b(?:struct|class|typename)\s+", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"\s*([<>,*&\[\]()])\s*", r"\1", text)
-    return text.strip()
+    return fold_integer_spellings_in_type(text.strip())
 
 
 def _metal_declared_type_and_name(declaration: str) -> tuple[str, str] | None:

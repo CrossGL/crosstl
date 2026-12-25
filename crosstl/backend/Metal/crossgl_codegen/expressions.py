@@ -7,6 +7,7 @@ from ....translator.math_namespaces import (
 from ...comma_expressions import crossgl_comma_expression
 from ..aggregate_scalar_conversions import (
     refuse_aggregate_builtin_operation,
+    refuse_structure_operator,
     render_condition,
     render_converted_aggregate_comparison,
     render_converted_operand,
@@ -40,6 +41,7 @@ from ..static_member_calls import (
     refuse_dependent_member_call,
     unresolved_static_member_call_owner,
 )
+from ..value_receiver_calls import subscript_operator_node
 from ..vote_masks import (
     render_ballot_call,
     render_vote_mask_conversion,
@@ -139,6 +141,12 @@ class MetalExpressionMixin:
             return converted
         refuse_aggregate_builtin_operation(
             self, expr, getattr(expr, "source_location", None)
+        )
+        refuse_structure_operator(
+            self,
+            expr.op,
+            (expr.left, expr.right),
+            getattr(expr, "source_location", None),
         )
         left = self.generate_binary_operand(expr.left, expr.op, False, is_main)
         right = self.generate_binary_operand(expr.right, expr.op, True, is_main)
@@ -660,6 +668,12 @@ class MetalExpressionMixin:
 
     def generate_array_access_expression(self, expr, is_main=False):
         """Render a Metal subscript expression as CrossGL syntax."""
+        subscript = subscript_operator_node(self, expr)
+        if subscript is not None:
+            return self.generate_value_receiver_method_call(subscript, is_main)
+        refuse_structure_operator(
+            self, "[]", (expr.array,), getattr(expr, "source_location", None)
+        )
         cooperative_matrix_element = self.metal_cooperative_matrix_element_access(expr)
         if cooperative_matrix_element is not None:
             matrix, element_index = cooperative_matrix_element
@@ -707,6 +721,10 @@ class MetalExpressionMixin:
             converted = render_converted_operand(self, expr.operand, is_main)
         if converted is not None:
             return f"({expr.op}{converted})"
+        if expr.op in {"-", "+", "~", "!", "++", "--"}:
+            refuse_structure_operator(
+                self, expr.op, (expr.operand,), getattr(expr, "source_location", None)
+            )
         if expr.op in {"++", "--"} and isinstance(expr.operand, ArrayAccessNode):
             component_update = self.generate_small_vector_component_update(
                 expr.operand, expr.op, postfix=False, is_main=is_main

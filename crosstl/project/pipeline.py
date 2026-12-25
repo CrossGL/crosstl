@@ -55,6 +55,9 @@ from crosstl.backend.Metal.declarator_lists import declarator_statements
 from crosstl.backend.Metal.defaulted_template_arguments import (
     primary_template_structs_by_name,
 )
+from crosstl.backend.Metal.explicit_operator_calls import (
+    shorten_explicit_operator_calls,
+)
 from crosstl.backend.Metal.free_template_overloads import select_template_matches
 from crosstl.backend.Metal.function_specialization import (
     _explicit_template_function_specialization_for_selected_overload,
@@ -77,10 +80,16 @@ from crosstl.backend.Metal.mpp_matmul2d import lower_matmul2d_operations
 from crosstl.backend.Metal.orphaned_explicit_specializations import (
     prune_orphaned_explicit_specializations,
 )
+from crosstl.backend.Metal.parenthesized_receivers import (
+    unwrap_parenthesized_receivers,
+)
 from crosstl.backend.Metal.post_member_helpers import (
     lower_members_before_post_member_helpers,
 )
 from crosstl.backend.Metal.return_type_enablers import fold_concrete_enablers
+from crosstl.backend.Metal.template_hiding_objects import (
+    rename_template_hiding_objects,
+)
 from crosstl.backend.Metal.template_overloads import (
     declared_type_names,
     select_instantiated_overload,
@@ -22511,6 +22520,11 @@ def _project_template_materialization_for_artifact(
             preprocessor,
             preprocessed,
         )
+        preprocessed = unwrap_parenthesized_receivers(
+            shorten_explicit_operator_calls(
+                rename_template_hiding_objects(preprocessed)
+            )
+        )
         preprocessed = preprocessor._elide_stateless_compile_time_globals(preprocessed)
         templates = preprocessor._find_template_functions(preprocessed)
     except Exception:  # noqa: BLE001
@@ -22529,10 +22543,9 @@ def _project_template_materialization_for_artifact(
             if instantiation.host_name == entry_point
         ]
     )
-    if templates:
-        # A concrete functor used as a helper argument can be materialized below.
-        # Diagnose any residue after specialization, not before it has run.
-        unsupported_type_records = unresolved_type_records
+    # A concrete functor is materialized below or, in a source without function templates, when the unit is parsed.
+    # Diagnose any residue after specialization, not before it has run.
+    unsupported_type_records = unresolved_type_records
     if unsupported_type_records and not source_instantiations:
         metadata = _template_materialization_metadata(
             specializations=[],

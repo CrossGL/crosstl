@@ -9,6 +9,8 @@ before the argument list is spelled, which keeps every later texture and vector 
 single canonical name.
 """
 
+import re
+
 SIGNED_PREFIXES = frozenset({"signed", "unsigned"})
 INTEGER_BASES = frozenset({"char", "short", "int", "long"})
 UNSIGNED_NAMES = {
@@ -55,3 +57,32 @@ def fold_integer_type_spellings(tokens):
             continue
         folded.append(token)
     return folded
+
+
+_SPELLED_INTEGER = re.compile(
+    r"(?<![\w:.])(?:(?:signed|unsigned)(?:\s+(?:char|short|long|int)\b)*|(?:short|long)\s+int\b)(?!\w)"
+)
+
+
+def fold_integer_spellings_in_type(type_text):
+    """``type_text`` with each integer scalar of several words, ``unsigned int`` or ``long int``, as its Metal name."""
+
+    def fold(match):
+        words = match.group(0).split()
+        # `long long` is no Metal type.
+        if words.count("long") > 1:
+            return match.group(0)
+        return " ".join(fold_integer_type_spellings(words))
+
+    return _SPELLED_INTEGER.sub(fold, type_text)
+
+
+def without_spelled_out_int(tokens):
+    """``tokens`` of a program without the ``int`` of ``short int`` and ``long int``, which adds nothing to the type."""
+    return [
+        token
+        for index, token in enumerate(tokens)
+        if token[0] != "INT"
+        or index == 0
+        or tokens[index - 1][0] not in ("SHORT", "LONG")
+    ]

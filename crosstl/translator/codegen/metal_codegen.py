@@ -92,6 +92,7 @@ from .metal_entry_return import (
 )
 from .metal_expression_forms import MetalExpressionFormMixin
 from .metal_feature_errors import UnsupportedMetalFeatureError
+from .metal_float_atomics import metal_float_atomic_call
 from .metal_function_dependencies import MetalFunctionDependencyMixin
 from .metal_function_parts import MetalFunctionPartsMixin
 from .metal_function_state import (
@@ -3331,7 +3332,7 @@ class MetalCodeGen(
         bitwise_float = (
             mapped_target_type == "float"
             and address_space == "threadgroup"
-            and operation in {"load", "store", "compare_exchange_expected"}
+            and operation in {"load", "store", "exchange", "compare_exchange_expected"}
         )
         atomic_type = f"atomic_{'uint' if bitwise_float else mapped_target_type}"
         qualifier = "const " if readonly else ""
@@ -3344,12 +3345,21 @@ class MetalCodeGen(
                 atomic_target, args, mapped_target_type, bitwise_float=bitwise_float
             )
         value = self.generate_expression_with_expected(args[1], mapped_target_type)
+        if mapped_target_type == "float":
+            call = metal_float_atomic_call(
+                self, operation, address_space, target_expr, value
+            )
+            if call is not None:
+                return call
         if bitwise_float:
             value = f"as_type<uint>({value})"
-        return (
+        call = (
             f"atomic_{operation}_explicit("
             f"{atomic_target}, {value}, memory_order_relaxed)"
         )
+        if bitwise_float and operation == "exchange":
+            return f"as_type<float>({call})"
+        return call
 
     def format_parameter_declaration(
         self, raw_param_type, mapped_type, name, node=None, shader_type=None
@@ -3566,6 +3576,8 @@ class MetalCodeGen(
                 "load",
                 "store",
                 "fetch_add",
+                "fetch_min",
+                "fetch_max",
                 "exchange",
                 "compare_exchange",
                 "compare_exchange_expected",
@@ -3668,6 +3680,15 @@ class MetalCodeGen(
                 f"{compare_value}, {replacement})"
             )
 
+        if operation in {"fetch_min", "fetch_max"} and (
+            access["component_type"] == "float"
+        ):
+            memory = f"{access.get('memory', '')}device"
+            pointer = (
+                f"reinterpret_cast<{memory} float*>({access['buffer']} + {offset})"
+            )
+            value = self.generate_expression_with_expected(args[1], access["type"])
+            return metal_float_atomic_call(self, operation, memory, pointer, value)
         atomic_type = f"atomic_{access['component_type']}"
         atomic_target = (
             f"reinterpret_cast<{access.get('memory', '')}device {atomic_type}*>"

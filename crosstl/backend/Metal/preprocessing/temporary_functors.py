@@ -105,7 +105,8 @@ class MetalTemporaryFunctorMixin:
         temporary: _MetalTemporaryFunctorCall,
     ) -> bool:
         identifier, _consumed = self._read_identifier(code, identifier_start)
-        if identifier in self._KEYWORDS_BEFORE_EXPRESSIONS:
+        # The declarator ``operator()()`` names no type.
+        if identifier in self._KEYWORDS_BEFORE_EXPRESSIONS or identifier == "operator":
             return False
         constructor_text = code[
             temporary.constructor_open + 1 : temporary.constructor_close
