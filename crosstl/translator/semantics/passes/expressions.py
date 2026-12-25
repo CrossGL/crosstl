@@ -13,6 +13,7 @@ from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
 from ..brace_initializers import type_brace_initializers
 from ..comma_statements import split_comma_statements
+from ..complex_conversions import convert_registered_structures
 from ..composed_functions import lower_composed_functions
 from ..declaration_scopes import separate_local_names
 from ..device_references import lower_device_references
@@ -73,6 +74,7 @@ def run(program, report, entry_point=None) -> None:
     refuse_initializer_shape_mismatches(program, report.source, report.target)
     write_glsl_conversions(program, report.source, report.target)
     lower_composed_functions(program, report.target)
+    convert_registered_structures(program, report.target)
     lower_bfloat16_values(program, report.target)
     compute_bfloat16_math(program, report.target)
     # The helpers these calls become have declared result types, which the conversions read.

@@ -439,6 +439,61 @@ def test_overloads_for_both_signs_of_64_bits(tmp_path, target):
     assert _floats(result[2])[0] == 5.0
 
 
+SIZED_PARAMETERS = METAL + """
+inline long far(uint2 at, constant const long strides[2]) { return at.x * strides[1] + at.y * strides[0]; }
+inline long place(uint2 at, constant const long strides[2]) { return far(at, strides) + 1; }
+kernel void run(device uint* o [[buffer(0)]], constant const long* strides [[buffer(1)]]) {
+  o[0] = uint(place(uint2(3, 5), strides));
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_constant_pointer_reaches_parameters_with_a_size(tmp_path, target):
+    result = _results(
+        tmp_path, target, SIZED_PARAMETERS, ".metal", [[0], [100, 0, 7, 0]]
+    )
+    assert result[0] == [522]
+
+
+COMPARED_BOOLS = METAL + """
+inline uint order(bool a, bool b) { return (a < b ? 1 : 0) + (a >= b ? 2 : 0) + (a > b ? 4 : 0) + (a <= b ? 8 : 0); }
+kernel void run(device uint* v [[buffer(0)]], device uint* o [[buffer(1)]]) {
+  for (uint i = 0; i < 4; i++) o[i] = order(v[i / 2] > 1, v[i % 2] > 1);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_bools_are_compared_as_numbers(tmp_path, target):
+    result = _results(tmp_path, target, COMPARED_BOOLS, ".metal", [[1, 2], [0] * 4])
+    assert result[1] == [10, 9, 6, 10]
+
+
+COMPLEX_TO_NUMBER = METAL + """
+struct complex64_t {
+  float real;
+  float imag;
+  constexpr complex64_t(float r, float i) : real(r), imag(i) {}
+  constexpr operator float() const thread { return real; }
+};
+template <typename U, typename T> inline U cast_to(T value) { return static_cast<U>(value); }
+kernel void run(device float* v [[buffer(0)]], device float* o [[buffer(1)]]) {
+  complex64_t held(v[0], v[1]);
+  o[0] = cast_to<half>(held);
+  o[1] = float(cast_to<bfloat>(held));
+  o[2] = cast_to<int>(held);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_template_converts_a_complex_number_to_its_real_part(tmp_path, target):
+    values = [[_word(2.5), _word(7.0)], [0, 0, 0]]
+    result = _results(tmp_path, target, COMPLEX_TO_NUMBER, ".metal", values)
+    assert _floats(result[1]) == [2.5, 2.5, 2.0]
+
+
 PRECISE = METAL + """
 kernel void run(device float* a [[buffer(0)]], device float* b [[buffer(1)]], device float* o [[buffer(2)]]) {
   for (uint k = 0; k < 64; k++) {

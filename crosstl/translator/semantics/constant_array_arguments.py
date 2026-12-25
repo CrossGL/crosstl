@@ -40,6 +40,14 @@ def _is_constant_array(parameter):
     )
 
 
+def _is_constant_buffer(parameter):
+    """Whether the reader has declared a constant array or pointer as a buffer already."""
+    return getattr(parameter.param_type, "name", None) == "StructuredBuffer" and any(
+        str(attribute.name).lower() == "constant"
+        for attribute in parameter.attributes or []
+    )
+
+
 def _count(array_type):
     return literal_int(getattr(array_type, "size", None))
 
@@ -53,7 +61,7 @@ class _Arguments:
             self.functions.setdefault(function.name, []).append(function)
 
     def entry(self, function):
-        arrays = {}
+        arrays, buffers = {}, {}
         for parameter in function.parameters or []:
             bound = any(
                 str(attribute.name).lower() == "buffer"
@@ -70,8 +78,26 @@ class _Arguments:
                     *parameter.attributes,
                     A.AttributeNode("constant", []),
                 ]
+            elif bound and _is_constant_buffer(parameter):
+                buffers[parameter.name] = None
+        if buffers:
+            self.receivers(function.body, buffers)
         if arrays:
             self.uses(function.body, arrays)
+
+    def receivers(self, node, held):
+        """Point the constant array parameters that the pointers or buffers named in ``held`` are passed to."""
+        held = dict(held)
+        for slot in child_slot_list(node):
+            child = get_child(node, *slot)
+            if isinstance(child, A.VariableNode):
+                self.receivers(child, held)
+                held.pop(child.name, None)
+            elif isinstance(child, A.IdentifierNode):
+                if child.name in held and not isinstance(node, A.ArrayAccessNode):
+                    self._passes(node, slot)
+            elif isinstance(child, A.ASTNode):
+                self.receivers(child, held)
 
     def uses(self, node, arrays):
         arrays = dict(arrays)
@@ -117,6 +143,7 @@ class _Arguments:
             parameter = parameters[position]
             if _is_constant_array(parameter):
                 self._point(parameter)
+                self.receivers(function.body, {parameter.name: None})
             passed = passed or isinstance(parameter.param_type, A.PointerType)
         return passed
 
