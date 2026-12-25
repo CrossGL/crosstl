@@ -11,6 +11,7 @@ from ..ast import (
 )
 from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
+from ..semantics.glsl_es_shadow_offsets import lower_es_shadow_offsets
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
 from ..semantics.webgl_buffer_textures import (
     buffer_texture_records,
@@ -748,6 +749,7 @@ class WebGLCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         widen_one_dimensional_textures(ast)
         lower_es_level_clamps(ast, "webgl")
         lower_es_level_queries(ast)
+        lower_es_shadow_offsets(ast)
         drop_early_tests(ast)
         if target_stage is not None:
             ast = without_unused_resources(ast, self.is_unsupported_webgl_resource)
