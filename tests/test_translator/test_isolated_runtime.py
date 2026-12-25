@@ -209,7 +209,7 @@ def test_a_deadline_is_positive_and_finite(timeout):
 
 
 def test_default_runtimes_are_isolated():
-    for target in ("directx", "opengl", "vulkan", "webgpu"):
+    for target in ("directx", "opengl", "vulkan", "webgpu", "cuda", "hip"):
         runtime = native_runtime_parity_adapter(target).runtime
         assert isinstance(runtime, IsolatedComputeRuntime)
         assert runtime.timeout_seconds >= 120

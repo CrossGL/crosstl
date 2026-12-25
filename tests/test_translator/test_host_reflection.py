@@ -86,6 +86,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
                 "memberName": "exposure",
                 "blockSizeBytes": 16,
             },
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         },
         {
             "name": "sourceTexture",
@@ -94,6 +95,10 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "set": 3,
             "binding": 1,
             "access": "read",
+            "metadata": {
+                "entryPoint": "GeneratedKernel",
+                "entryPointScope": "entry-point",
+            },
         },
         {
             "name": "outputValues",
@@ -112,6 +117,10 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
                 "storageLayout": "hlsl-structured-buffer",
                 "runtimeSized": True,
             },
+            "metadata": {
+                "entryPoint": "GeneratedKernel",
+                "entryPointScope": "entry-point",
+            },
         },
         {
             "name": "linearSampler",
@@ -120,6 +129,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "set": 0,
             "binding": 5,
             "access": None,
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         },
     ]
     assert reflection["constants"] == [
@@ -130,6 +140,7 @@ def test_hlsl_reflection_preserves_entry_points_resources_and_constants(tmp_path
             "value": 16,
             "required": False,
             "source": "hlsl.const",
+            "metadata": {"entryPoints": [], "entryPointScope": "unused"},
         }
     ]
 
@@ -195,6 +206,7 @@ def test_metal_reflection_records_entries_resources_and_function_constants(tmp_p
             "overrideStatus": "not-overridden",
             "status": "required",
             "source": "metal.function_constant",
+            "metadata": {"entryPoint": "first", "entryPointScope": "entry-point"},
         }
     ]
     assert reflection["diagnostics"] == []

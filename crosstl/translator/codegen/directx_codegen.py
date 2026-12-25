@@ -207,7 +207,7 @@ from .glsl_buffer_block_arrays import (
     glsl_buffer_indexed_value_type,
     glsl_buffer_whole_array_reason,
 )
-from .glsl_buffer_layout import collect_lowered_glsl_buffer_blocks
+from .glsl_buffer_layout import GLSL_BUFFER_LAYOUTS, collect_lowered_glsl_buffer_blocks
 from .helper_buffer_parameters import lower_helper_buffer_parameters
 from .hlsl_array_value_arguments import HlslArrayValueArguments
 from .hlsl_atomic_resources import HLSLAtomicResources
@@ -252,6 +252,7 @@ from .hlsl_initialized_globals import (
     hlsl_initialized_private_global,
     hlsl_static_global_initializer,
 )
+from .hlsl_library_linkage import internal_resource_functions
 from .hlsl_matrix_initializers import hlsl_matrix_aggregate_initializer
 from .hlsl_matrix_orientation import HLSLMatrixOrientation
 from .hlsl_mesh_semantics import collect_hlsl_mesh_output_struct_offsets
@@ -1586,6 +1587,7 @@ class HLSLCodeGen(
             component_refusal=lambda info: hlsl_byteaddress_component_refusal(
                 self, info
             ),
+            layouts=GLSL_BUFFER_LAYOUTS,
         )
         self.record_unsupported_glsl_buffer_block_layout_failures(
             global_vars,
@@ -2727,7 +2729,7 @@ class HLSLCodeGen(
             + hlsl_ray_query_helpers(self)
             + code[storage_helper_offset:]
         )
-        return (
+        code = (
             self.hlsl_half_storage.header()
             + code[:half_helper_offset]
             + self.generate_hlsl_explicit_bitcast_helpers()
@@ -2736,6 +2738,7 @@ class HLSLCodeGen(
             + self.generate_hlsl_half_selection_helpers()
             + code[half_helper_offset:]
         )
+        return internal_resource_functions(ast, code)
 
     def hlsl_software_subgroup_operation_records(self, root):
         records = []
