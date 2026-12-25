@@ -168,7 +168,8 @@ the source's byte offsets:
 A write to part of a word uses ``InterlockedAnd`` and ``InterlockedOr``, so invocations
 can write neighbouring bytes. A buffer whose narrow values all have 16 bits keeps its
 ``float16_t``, ``int16_t`` and ``uint16_t`` members. The command line and project
-options are those of :doc:`glsl`.
+options are those of :doc:`glsl`, which also names the buffers that keep the source's
+bytes without the option.
 
 Writable Byte Arguments
 -----------------------

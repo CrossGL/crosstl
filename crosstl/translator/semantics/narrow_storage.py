@@ -2,9 +2,10 @@
 offsets.
 
 GLSL has 8- and 16-bit storage only through Vulkan extensions, so GLSL output gives every ``uchar``, ``short`` and
-``half`` of a storage buffer 32 bits, and the runtime binding manifest reports that layout to the host. HLSL has 16-bit
-types and no 8-bit one, so HLSL output gives a ``uchar`` 32 bits. A host that keeps the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes
-in Metal, CUDA, HIP, OpenCL C and HLSL and 16 in the output.
+``half`` of a storage buffer 32 bits, and the runtime binding manifest reports that layout to the host. SPIR-V and WGSL
+output do the same. HLSL has 16-bit types and no 8-bit one, so HLSL output gives a ``uchar`` 32 bits. A host that keeps
+the source program's bytes has other offsets: ``struct { uchar a; uchar b; ushort c; uint d; }`` takes 8 bytes in Metal,
+CUDA, HIP, OpenCL C and HLSL and 16 in the output.
 
 ``narrow_buffer_layout="source"`` asks for the source's bytes. :func:`legalize_narrow_storage` then rewrites each
 buffer whose element holds such a value into a buffer of ``uint`` words, and every access into reads and writes of the
@@ -24,7 +25,12 @@ bits at the value's own offset:
   an 8- or 16-bit scalar the alignment of its size.
 - ``bool`` takes one byte in the C languages and 32 bits elsewhere. A buffer with no 8- or 16-bit number keeps the
   target's ``bool``.
-- HLSL output keeps a buffer whose numbers have 16 bits or more, which it stores in the source's layout already.
+- HLSL output keeps a buffer whose numbers have 16 bits or more, which it stores in the source's layout already, and
+  Slang output keeps one that HLSL's layout rules place alike.
+
+Some buffers have no widened form: ``packed_half3`` puts its elements three halves apart, and no target has a vector
+that a widened copy could follow. A program with such a buffer is stored in the source's bytes without a request
+(:func:`keep_source_bytes`), all its buffers alike, and a project's report says so in ``narrowBufferLayout``.
 
 The pass shares the traversal of :mod:`.structured_layouts`, whose diagnostics it raises for the accesses neither can
 follow.
@@ -32,17 +38,22 @@ follow.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+
 from .. import ast as A
 from ..codegen.union_layout import union_size
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
-from .hub_types import buffer_value_type
+from .hub_types import buffer_value_type, iter_functions
 from .rewrite import call, is_pure
+from .scoped_walk import program_stages
 from .structured_layouts import (
     _KINDS,
     _QUEUES,
     _READ,
     _SOURCE_RULES,
     _WRAPPERS,
+    WGSL_TARGETS,
     StructuredLayoutUnsupportedError,
     _Buffer,
     _component,
@@ -52,6 +63,7 @@ from .structured_layouts import (
     _parse_helpers,
     _product,
     _Rewriter,
+    _same_layout,
     _Shape,
     _Shapes,
     _substitute,
@@ -67,18 +79,29 @@ __all__ = [
     "NarrowBufferLayoutError",
     "TARGETS",
     "check_narrow_buffer_layout",
+    "keep_source_bytes",
+    "keeps_source_layout",
+    "kept_source_bytes",
     "legalize_narrow_storage",
+    "may_keep_source_bytes",
+    "recording_kept_source_bytes",
     "request_narrow_buffer_layout",
 ]
 
 LAYOUTS = ("widened", "source")
 
-TARGETS = frozenset({"opengl", "glsl", "directx", "hlsl"})
+TARGETS = (
+    frozenset({"opengl", "glsl", "directx", "hlsl", "vulkan", "spirv", "slang"})
+    | WGSL_TARGETS
+)
 # Targets with 16-bit storage and no 8-bit type. Their buffers of 16-bit values keep the source's layout without words
 # (:mod:`.padded_layouts`).
 _HALFWORD_TARGETS = frozenset({"directx", "hlsl"})
 # The program annotation that holds the requested layout.
 _REQUEST = "narrow_buffer_layout"
+# The annotation of a program that keeps the source's layout without a request, because it has no widened one.
+_KEPT = "source_byte_buffers"
+_RECORDING = contextvars.ContextVar(_KEPT, default=None)
 # Languages whose ``bool`` takes one byte in a buffer.
 _BYTE_BOOL_SOURCES = frozenset({"metal", "cuda", "hip", "opencl", "mojo", "rust"})
 
@@ -139,6 +162,8 @@ def _needs_words(shape, target):
     widths = _number_widths(shape)
     if not widths & {8, 16}:
         return False
+    if target == "slang":
+        return not _same_layout(shape, "hlsl")  # Slang has every narrow type.
     return target not in _HALFWORD_TARGETS or bool(widths & {1, 8})
 
 
@@ -178,6 +203,15 @@ def _storage_element(declaration):
     return None
 
 
+def _declarations(program):
+    """The variables outside functions and the parameters of ``program``."""
+    yield from getattr(program, "global_variables", None) or []
+    for stage in program_stages(program):
+        yield from getattr(stage, "local_variables", None) or []
+    for function in iter_functions(program):
+        yield from getattr(function, "parameters", None) or []
+
+
 class _Planner:
     def __init__(self, program, source, target):
         self.program, self.target = program, target
@@ -189,21 +223,32 @@ class _Planner:
             self.shapes[rules] = _ByteShapes(self.program, rules, self.bool_bits)
         return self.shapes[rules].of(element, context)
 
-    def __call__(self, declaration, inline, passed):
-        """A :class:`_Buffer` for a buffer whose elements hold narrow values, else ``None``."""
+    def narrow_element(self, declaration):
+        """The type slot and the shape of the elements of a buffer with narrow values, else ``None``."""
         found = _storage_element(declaration)
         if found is None:
             return None
         slot, element = found
         rules = _SOURCE_RULES.get(declared_layout(declaration), "std430")
-        context = f"buffer {declaration.name}"
         try:
-            shape = self.shape(rules, element, context)
+            shape = self.shape(rules, element, f"buffer {declaration.name}")
         except StructuredLayoutUnsupportedError:
             # Its element has no computable layout, which the later layout passes report where it matters.
             return None
-        if not _needs_words(shape, self.target):
+        return (slot, shape) if _needs_words(shape, self.target) else None
+
+    def is_marked(self, declaration):
+        """Whether ``declaration`` is a buffer with narrow values and a layout of its own."""
+        layout = _SOURCE_RULES.get(declared_layout(declaration))
+        return layout is not None and self.narrow_element(declaration) is not None
+
+    def __call__(self, declaration, inline, passed):
+        """A :class:`_Buffer` for a buffer whose elements hold narrow values, else ``None``."""
+        found = self.narrow_element(declaration)
+        if found is None:
             return None
+        slot, shape = found
+        context = f"buffer {declaration.name}"
         declared = getattr(declaration, slot)
         name = getattr(declared, "name", "")
         if name in _QUEUES:
@@ -596,7 +641,7 @@ def check_narrow_buffer_layout(layout, target) -> None:
         )
     if layout == "source" and str(target or "").lower() not in TARGETS:
         raise NarrowBufferLayoutError(
-            f"narrow_buffer_layout='source' is supported only by the OpenGL and DirectX targets, not by {target!r}",
+            f"narrow_buffer_layout='source' is for targets that widen narrow values in buffers, not for {target!r}",
             target=target,
         )
 
@@ -605,6 +650,46 @@ def request_narrow_buffer_layout(program, layout, target) -> None:
     """Record on ``program`` the layout its storage buffers give 8- and 16-bit values in ``target`` output."""
     check_narrow_buffer_layout(layout, target)
     program.annotations[_REQUEST] = layout
+
+
+def may_keep_source_bytes(program, source, target) -> bool:
+    """Whether a buffer of ``program`` with a declared layout holds narrow values that ``target`` can store as words."""
+    target = str(target or "").lower()
+    if target not in TARGETS or keeps_source_layout(program):
+        return False
+    planner = _Planner(program, str(source or "").lower(), target)
+    return any(map(planner.is_marked, _declarations(program)))
+
+
+def keep_source_bytes(program, source, target) -> None:
+    """Store every buffer of ``program`` in the source's layout, as :func:`request_narrow_buffer_layout` asks for."""
+    program.annotations[_REQUEST] = "source"
+    legalize_narrow_storage(program, source, target)
+    program.annotations[_KEPT] = True
+    recorded = _RECORDING.get()
+    if recorded is not None:
+        recorded.append(True)
+
+
+def keeps_source_layout(program) -> bool:
+    """Whether the buffers of ``program`` keep the source's layout, by request or because no other one exists."""
+    return program.annotations.get(_REQUEST) == "source"
+
+
+def kept_source_bytes(program) -> bool:
+    """Whether the lowering of ``program`` called :func:`keep_source_bytes`."""
+    return bool(program.annotations.get(_KEPT))
+
+
+@contextlib.contextmanager
+def recording_kept_source_bytes():
+    """Within the block, the yielded list is filled when a program that is lowered keeps the source's layout."""
+    recorded = []
+    token = _RECORDING.set(recorded)
+    try:
+        yield recorded
+    finally:
+        _RECORDING.reset(token)
 
 
 def legalize_narrow_storage(program, source, target) -> int:
