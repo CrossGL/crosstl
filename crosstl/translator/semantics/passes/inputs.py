@@ -12,7 +12,7 @@ from ..builtin_stages import refuse_misplaced_builtins
 from ..compiler_hints import drop_compiler_hints
 from ..device_variables import refuse_device_variables
 from ..direct3d_draw_bases import add_direct3d_draw_bases
-from ..hit_objects import refuse_hit_objects
+from ..hit_objects import declare_hit_objects_locally, refuse_hit_objects
 from ..interpolation_qualifiers import canonicalize_interpolation_qualifiers
 from ..matrix_spellings import refuse_ambiguous_matrix_spellings
 from ..metal_argument_buffers import legalize_metal_resource_types
@@ -41,6 +41,7 @@ def run(program, report, entry_point=None) -> None:
     lower_spirv_instance_ids(program, report.target)
     refuse_ambiguous_matrix_spellings(program, report.target)
     refuse_hit_objects(program, report.target)
+    declare_hit_objects_locally(program, report.target)
     refuse_shader_execution_reordering(program, report.target)
     lower_required_wave_sizes(program, report.target)
     point_reference_members(program, report.target)

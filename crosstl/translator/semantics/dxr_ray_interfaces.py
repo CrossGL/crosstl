@@ -41,6 +41,7 @@ import copy
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .glsl_hit_objects import is_dxr_hit_object_call, lower_hit_object_operands
 from .hlsl_ray_interfaces import (
     _CONSTANTS,
     _RAY_STAGES,
@@ -62,6 +63,11 @@ __all__ = [
 ]
 
 S = A.ShaderStage
+_OUTGOING_NAMES = {
+    "rayPayloadEXT": "crossgl_ray_payload",
+    "callableDataEXT": "crossgl_callable_data",
+    "hitObjectAttributeEXT": "crossgl_hit_object_attributes",
+}
 # Entry parameter attribute -> (GLSL storage qualifier of its variable, whether it has a location).
 _ENTRY_STORAGE = {
     "payload": ("rayPayloadInEXT", True),
@@ -185,6 +191,8 @@ def _is_dxr_call(node, defined=frozenset()):
             )
         )
     if isinstance(node, A.FunctionCallNode):
+        if is_dxr_hit_object_call(node):
+            return True
         function = getattr(node, "function", None)
         name = getattr(function, "name", function)
         return (name in _INTRINSICS or name in _TRANSFORMS) and name not in defined
@@ -241,7 +249,11 @@ class _Lowering:
         ]:
             self.taken.add(getattr(variable, "name", None))
         self.outgoing = {}  # (storage, struct name) -> module variable name
-        self.locations = {"rayPayloadEXT": 0, "callableDataEXT": 0}
+        self.locations = {
+            "rayPayloadEXT": 0,
+            "callableDataEXT": 0,
+            "hitObjectAttributeEXT": 0,
+        }
         self.hit_attributes = None
         # Calls already in the GLSL or SPIR-V form; a SPIR-V CallShader still has two operands afterwards.
         self.lowered_calls = set()
@@ -325,11 +337,7 @@ class _Lowering:
         if key not in self.outgoing:
             location = self.locations[storage]
             self.locations[storage] += 1
-            base = (
-                "crossgl_ray_payload"
-                if storage == "rayPayloadEXT"
-                else "crossgl_callable_data"
-            )
+            base = _OUTGOING_NAMES[storage]
             variable = self.declare(
                 self.unused(base), A.NamedType(struct), storage, location
             )
@@ -355,23 +363,30 @@ class _Lowering:
             ]
         )
 
-    def trace_ray(self, call):
-        arguments = call.arguments
-        ray, payload, prefix = arguments[6], arguments[7], []
+    def ray_operands(self, ray):
+        """The origin, minimum, direction and maximum of a ``RayDesc``, and the statements they need before them."""
+        prefix = []
         if not isinstance(ray, A.IdentifierNode):
             temporary = self.unused("crossgl_ray")
             prefix.append(
                 A.VariableNode(temporary, A.NamedType("RayDesc"), initial_value=ray)
             )
             ray = A.IdentifierNode(temporary)
+        members = [
+            A.MemberAccessNode(copy.deepcopy(ray), member)
+            for member, _ in _RAY_DESC_MEMBERS
+        ]
+        return members, prefix
+
+    def trace_ray(self, call):
+        arguments = call.arguments
+        payload = arguments[7]
+        ray, prefix = self.ray_operands(arguments[6])
         struct = self.argument_type(payload, "payload", "TraceRay")
         name, location = self.outgoing_variable("rayPayloadEXT", struct)
         call.arguments = call.args = [
             *arguments[:6],
-            *(
-                A.MemberAccessNode(copy.deepcopy(ray), member)
-                for member, _ in _RAY_DESC_MEMBERS
-            ),
+            *ray,
             self.payload_operand(name, location),
         ]
         return self.copied_call(call, payload, "rayPayloadEXT", "payload", prefix)
@@ -425,6 +440,9 @@ class _Lowering:
     def rewrite_statement(self, node):
         if isinstance(node, (A.WhileNode, A.DoWhileNode, A.ForNode)):
             return None
+        hit_object = lower_hit_object_operands(self, node)
+        if hit_object is not None:
+            return hit_object
         if isinstance(node, A.ExpressionStatementNode) and isinstance(
             node.expression, A.RayTracingOpNode
         ):

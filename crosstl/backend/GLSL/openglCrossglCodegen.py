@@ -113,6 +113,7 @@ class GLSLToCrossGLConverter(GLSLShaderSectionMixin):
         "raypayloadinext": "rayPayloadInEXT",
         "hitattributeext": "hitAttributeEXT",
         "hitobjectattributeext": "hitObjectAttributeEXT",
+        "hitobjectattributenv": "hitObjectAttributeEXT",
         "callabledataext": "callableDataEXT",
         "callabledatainext": "callableDataInEXT",
     }

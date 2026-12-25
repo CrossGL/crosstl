@@ -4,6 +4,7 @@ points and execution modes, type declarations, constants and module variables.""
 from ..cooperative_vector_import import VECTOR_TYPES, cooperative_vector_type
 from ..device_pointer_import import DEVICE_REFERENCE
 from ..float_encodings import check_float_encoding
+from ..hit_object_import import HIT_OBJECT, HIT_OBJECT_TYPES
 
 
 class VulkanAssemblyDeclarationMixin:
@@ -205,6 +206,8 @@ class VulkanAssemblyDeclarationMixin:
                 "kind": "ray_query",
                 "name": "rayQueryEXT",
             }
+        elif result_id and opcode in HIT_OBJECT_TYPES:
+            types[result_id] = {"kind": "hit_object", "name": HIT_OBJECT}
         elif result_id and opcode == "OpTypePointer" and len(operands) >= 2:
             types[result_id] = {
                 "kind": "pointer",

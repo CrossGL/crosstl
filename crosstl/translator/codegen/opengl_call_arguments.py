@@ -20,6 +20,7 @@ from ..matrix_shape import (
     crossgl_matrix_componentwise_type,
 )
 from ..refusals import OpenGLRefusal
+from ..semantics.glsl_hit_objects import HIT_OBJECT_QUERY_TYPES
 from ..validation import (
     IMAGE_RESOURCE_INTRINSIC_NAMES,
     expression_debug_name,
@@ -324,6 +325,8 @@ class OpenGLCallArgumentMixin:
             )
             if specialized_name in self.function_return_types:
                 return self.function_return_types[specialized_name]
+            if function_name in HIT_OBJECT_QUERY_TYPES:
+                return HIT_OBJECT_QUERY_TYPES[function_name]
             resolved = self.resolve_glsl_function_overload(
                 function_name,
                 expression.arguments,

@@ -30,6 +30,7 @@ from ..ast import (
 from ..host_workgroup_size import function_entry_execution_config
 from ..renames import renamed
 from ..semantics.builtin_values import glsl_builtin_name
+from ..semantics.hit_objects import hit_object_transform_type
 from ..semantics.hub_types import type_from_name as hub_type_from_name
 from ..semantics.rewrite import pure_user_function_names
 from ..semantics.structured_buffer_counters import (
@@ -139,6 +140,7 @@ from .slang_function_parts import SlangFunctionPartsMixin
 from .slang_geometry_stages import SlangGeometryStagesMixin
 from .slang_glsl_buffer_access import SlangGlslBufferAccessMixin
 from .slang_glsl_ray_interfaces import lower_slang_glsl_ray_interfaces
+from .slang_hit_objects import write_slang_hit_objects
 from .slang_image_resources import SlangImageResourcesMixin
 from .slang_integer_promotion import (
     PROMOTING_BINARY,
@@ -530,6 +532,7 @@ class SlangCodeGen(
         ast = canonicalize_separate_textures(ast, plain_for_reads=True)
         ast = lower_slang_storage_instances(ast)
         lower_slang_glsl_ray_interfaces(ast, self)
+        write_slang_hit_objects(ast)
         try:
             return self.refusals.run(self.generate_checked_program, ast)
         finally:
@@ -1459,6 +1462,9 @@ class SlangCodeGen(
     def expression_result_type(self, expr):
         if expr is None:
             return None
+        transform_type = hit_object_transform_type(expr)
+        if transform_type is not None:
+            return transform_type
         if is_comma_expression(expr):
             return self.expression_result_type(comma_result_operand(expr))
         if isinstance(expr, VariableNode):

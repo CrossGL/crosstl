@@ -406,6 +406,7 @@ class OpenGLTableMixin:
         "raypayloadinext",
         "hitattribute",
         "hitattributeext",
+        "hitobjectattributeext",
         "callabledata",
         "callabledataext",
         "callabledatain",

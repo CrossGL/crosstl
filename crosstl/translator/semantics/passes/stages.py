@@ -33,6 +33,7 @@ from ..fragment_rate_barycentrics import (
     refuse_mixed_metal_barycentrics,
 )
 from ..geometry_streams import lower_geometry_streams
+from ..glsl_hit_objects import lower_hit_objects, split_hit_object_declarations
 from ..glsl_mesh_stages import raise_glsl_mesh_stages
 from ..group_arrays import join_group_arrays
 from ..hlsl_geometry_streams import raise_glsl_geometry_streams
@@ -169,7 +170,9 @@ def run(program, report, entry_point=None) -> None:
     set_counts_in_every_invocation(program, report.target)
     declare_task_payload_storage(program, report.target)
     lower_wgsl_mesh_stages(program, report.target)
+    split_hit_object_declarations(program, report.target)
     lower_dxr_ray_interfaces(program, report.target)
+    lower_hit_objects(program, report.target)
     read_triangle_corners(program, report.target)
     adapt_ray_queries(program, report.target)
     lower_ray_queries(program, report.target)
