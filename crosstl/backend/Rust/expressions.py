@@ -522,7 +522,9 @@ class RustExpressionMixin:
 
     def format_struct_initialization_name(self, struct_name):
         if struct_name == "Self":
-            return struct_name
+            if not self.current_impl_type:
+                return struct_name
+            struct_name = self.normalize_receiver_type("Self", self.current_impl_type)
         return self.map_type(struct_name)
 
     def generate_global_initializer(self, value):
