@@ -34,6 +34,8 @@ The backend focuses on Vulkan shader module structure:
   resource-query instructions
 * deterministic module ordering for capabilities, extensions, imports,
   decorations, types, constants, globals, functions, and entry points
+* storage buffers whose 8- and 16-bit values take 32 bits, or keep the source's bytes
+  with ``narrow_buffer_layout="source"`` (see :doc:`glsl`)
 
 Implementation Notes
 --------------------

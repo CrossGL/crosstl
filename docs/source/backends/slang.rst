@@ -33,6 +33,8 @@ The backend focuses on Slang shader authoring:
   followed by a ``float``, declared as ``uint`` words and read and written at the
   marked offsets; an element the words cannot carry is refused with
   ``project.translate.structured-layout-unsupported``
+* storage buffers of 8- and 16-bit values that the HLSL rules place elsewhere, such as
+  ``packed_half3``, held as ``uint`` words at the source's byte offsets (see :doc:`glsl`)
 
 Implementation Notes
 --------------------
