@@ -40,10 +40,14 @@ from .rewrite import child_slot_list, clone, get_child, is_pure, set_child
 from .scoped_walk import parameter_type, program_stages
 
 __all__ = [
+    "SUBGROUP_MATRIX_NODES",
     "SubgroupMatrixUnsupportedError",
     "keep_native_matrices",
     "lower_subgroup_matrices",
 ]
+
+# The nodes that hold a subgroup matrix type or an operation on one.
+SUBGROUP_MATRIX_NODES = frozenset({"CooperativeMatrixOpNode", "CooperativeMatrixType"})
 
 # The target profiles whose generator declares the matrices themselves.
 _NATIVE_PROFILES = frozenset({"vulkan-khr-cooperative-matrix"})

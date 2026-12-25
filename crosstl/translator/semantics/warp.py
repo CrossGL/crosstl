@@ -73,6 +73,7 @@ __all__ = [
     "SHUFFLES",
     "WARP_TARGETS",
     "CudaWarpIntrinsicUnsupportedError",
+    "WARP_INTRINSICS",
     "inline_cuda_warp_helpers",
     "refuse_returning_cuda_warp_helpers",
     "legalize_cuda_warp_intrinsics",
@@ -132,6 +133,8 @@ OTHER_WARP_INTRINSICS = frozenset(
         "__reduce_xor_sync",
     }
 )
+# Every name a call of which is a warp intrinsic.
+WARP_INTRINSICS = OTHER_WARP_INTRINSICS | frozenset(SHUFFLES)
 # Targets without CUDA warps, and why a warp cannot be mapped onto their subgroups.
 WARP_TARGETS = {
     "metal": (

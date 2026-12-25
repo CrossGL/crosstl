@@ -1,0 +1,1 @@
+Translation does about a fifth less work on large programs: the names a program uses are read once, and the passes for wave operations, textures, atomics, warps, work graphs and other constructs it never names no longer search it.

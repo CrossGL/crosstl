@@ -23,11 +23,12 @@ from ..narrow import legalize_narrow_integers
 from ..narrow_arithmetic import wrap_narrow_arithmetic
 from ..partitioned_waves import lower_partitioned_wave_operations
 from ..program_families import discharge_program_families
+from ..program_words import WAVE_WORDS
 from ..rule_table import source_families
 from ..spirv_instructions import refuse_spirv_instructions
 from ..subgroup_rotations import lower_wave_rotations
 from ..unsigned_promotion import promote_unsigned_operands
-from ..warp import legalize_cuda_warp_intrinsics
+from ..warp import WARP_INTRINSICS, legalize_cuda_warp_intrinsics
 from ..webgl_bit_functions import lower_webgl_bit_functions
 from ..webgl_nested_arrays import wrap_nested_arrays
 from ..wide_integers import legalize_wide_integers
@@ -39,9 +40,11 @@ __all__ = ["run"]
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
     convert_reference_arguments(program, report.target)
-    legalize_cuda_warp_intrinsics(program, report.target, entry_point)
-    lower_partitioned_wave_operations(program, report.target)
-    lower_wave_rotations(program, report.target)
+    if report.may_use(WARP_INTRINSICS):
+        legalize_cuda_warp_intrinsics(program, report.target, entry_point)
+    if report.may_use_part(*WAVE_WORDS):
+        lower_partitioned_wave_operations(program, report.target)
+        lower_wave_rotations(program, report.target)
     write_compound_conversions(program, report.source, report.target)
     promote_unsigned_operands(program, report.source, report.target)
     narrow_double_arithmetic(program, report.target)
@@ -51,7 +54,8 @@ def run(program, report, entry_point=None) -> None:
     legalize_bit_functions(program, report.source, report.target)
     legalize_narrow_integers(program, report.source, report.target)
     wrap_narrow_arithmetic(program, report.source, report.target)
-    refuse_spirv_instructions(program, report.target)
+    if report.may_use_part("spirv"):
+        refuse_spirv_instructions(program, report.target)
     Annotator(program, report.source, report, report.declared_families).run()
     Lowerer(program, report.target, report).run()
     lower_binary64_math(program, report.target)
