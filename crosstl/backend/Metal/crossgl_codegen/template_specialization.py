@@ -106,14 +106,31 @@ class MetalTemplateSpecializationMixin:
         if explicit_count >= len(template_parameters):
             return {}
         parameters = getattr(function, "params", None) or []
-        argument_types = [
-            self.expression_metal_type(argument) for argument in call_arguments
+        # An array parameter is a pointer, and an array argument decays to one ([dcl.fct]/5, [temp.deduct.call]/2).
+        parameter_types = [
+            (
+                f"{parameter.vtype}*"
+                if getattr(parameter, "array_sizes", None)
+                and "&" not in str(getattr(parameter, "vtype", ""))
+                else getattr(parameter, "vtype", None)
+            )
+            for parameter in parameters
         ]
+        argument_types = []
+        for argument, parameter_type in zip(call_arguments, parameter_types):
+            element, bracket, _sizes = str(
+                self.expression_metal_type(argument) or ""
+            ).partition("[")
+            element = self.resolve_type_alias(element.strip())
+            decays = bracket and str(parameter_type).endswith("*")
+            argument_types.append(
+                f"{element}*" if decays else (element + bracket + _sizes) or None
+            )
         try:
             return deduce_omitted_template_arguments(
                 template_parameters,
                 explicit_count,
-                [getattr(parameter, "vtype", None) for parameter in parameters],
+                parameter_types,
                 argument_types,
             )
         except TemplateDeductionConflict as conflict:

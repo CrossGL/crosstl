@@ -1,0 +1,1 @@
+Metal input deduces template arguments from casts through trait aliases, array parameters, `metal::array` elements, braced arguments, references to member arrays and results of nested functor calls, and instantiates struct templates with a dependent `alignas`. A local reference to a structure member is replaced by the member it names.

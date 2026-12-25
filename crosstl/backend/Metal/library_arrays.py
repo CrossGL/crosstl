@@ -13,7 +13,9 @@ from typing import Any, Collection, Iterator
 __all__ = ["library_array_declarations"]
 
 _ARRAY = re.compile(r"(?<![\w:.])(?:(?:::\s*)?metal\s*::\s*)?array\s*<")
-_DECLARATOR = re.compile(r"\s*(?:const\s*)?&?\s*(?P<name>[A-Za-z_]\w*)\s*(?=[;={,()])")
+_DECLARATOR = re.compile(
+    r"\s*(?:const\s*)?&?\s*(?P<name>[A-Za-z_]\w*)\s*(?=[;={,()]|\[\[)"
+)
 
 
 def _array_arguments(

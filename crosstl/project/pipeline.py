@@ -14333,6 +14333,7 @@ def _expand_metal_without_template_materialization(
         file_path=file_path,
     )
     processed = preprocessor.lower_library_spellings(processed)
+    processed = preprocessor.lower_template_spellings(processed)
     return processed.replace(PRESERVED_INCLUDE_SENTINEL, "#include ")
 
 
