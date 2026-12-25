@@ -19,6 +19,7 @@ from crosstl.translator.codegen.resource_aggregates import (
     ResourceAggregateError,
     lower_resource_aggregates,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
@@ -201,18 +202,35 @@ def test_resource_atomics_execute_natively(tmp_path, scalar, case):
     )
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl"))
-@pytest.mark.parametrize("failure", ("readonly", "member-array", "float-minimum"))
-def test_resource_atomics_reject_unsupported_destinations(tmp_path, target, failure):
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_resource_atomics_reach_the_elements_of_a_member(tmp_path, target):
     source = _source("add", "int")
-    if failure == "readonly":
-        source = source.replace("device Counter*", "const device Counter*")
-    elif failure == "member-array":
-        source = source.replace("atomic_int value;", "atomic_int value[2];").replace(
-            ".value,", ".value[index & 1],"
-        )
-    else:
-        source = _source("min", "float")
+    source = source.replace("atomic_int value;", "atomic_int value[2];")
+    source = source.replace(".value,", ".value[index & 1],")
+    values, results = [3, 5, 7, 11], list(range(100, 112))
+    buffers = [("i", values), ("i", results), ("i", [0] * 12), ("i", [0] * 4)]
+    written = kernel_values(tmp_path, source, target, buffers, 4)
+    # Group ``g`` adds ``values[g]`` to ``counters[1 + g].value[g & 1]``.
+    places = [2 * (1 + group) + (group & 1) for group in range(4)]
+    assert written[3] == [results[place] for place in places]
+    for place, value in zip(places, values):
+        results[place] += value
+    assert written[1] == results
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_float_minimum_changes_the_element(tmp_path, target):
+    values, results = [3.5, -2.0, 0.5, 9.0], [1.0, 4.0, -3.0, 0.25, 8.0, 1.0]
+    buffers = [("f", values), ("f", results), ("f", [0.0] * 6), ("f", [0.0] * 4)]
+    source = _source("min", "float")
+    written = kernel_values(tmp_path, source, target, buffers, 4)
+    assert written[3] == results[1:5]
+    assert written[1] == [1.0, *map(min, results[1:5], values), 1.0]
+
+
+@pytest.mark.parametrize("target", ("directx", "opengl"))
+def test_resource_atomics_reject_readonly_destinations(tmp_path, target):
+    source = _source("add", "int").replace("device Counter*", "const device Counter*")
     (tmp_path / "source.metal").write_text(source)
     report = translate_project(
         ProjectConfig(

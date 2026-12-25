@@ -25,6 +25,7 @@ from crosstl.translator.codegen.lane_records import (
     lane_record_layout,
     lower_record_byte_copies,
 )
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
 from tests.test_translator.test_metal_builtin_ownership import _compile
@@ -208,7 +209,7 @@ def test_lane_record_views_translate_and_compile(tmp_path, target, case):
         assert module.is_file() and module.stat().st_size
 
 
-_REFUSED_COPIES = {
+_OTHER_COPIES = {
     # The view's alignment exceeds the element's size, so element addresses
     # do not prove it.
     "over_aligned": ("alignas(sizeof(Pair))", "alignas(16)"),
@@ -219,39 +220,83 @@ _REFUSED_COPIES = {
 }
 
 
-@pytest.mark.parametrize("target", TARGETS)
-@pytest.mark.parametrize("case", sorted(_REFUSED_COPIES))
-def test_unproven_byte_copies_stay_refused(tmp_path, target, case):
-    old, new = _REFUSED_COPIES[case]
+def _other_copy(case):
+    old, new = _OTHER_COPIES[case]
     source = _COPY.replace(old, new)
     if case == "partial_element":
         source = source.replace("alignas(sizeof(Pair))", "alignas(4)")
     assert source != _COPY
-    report = _report(tmp_path, source, target)
+    return source
+
+
+@pytest.mark.parametrize("case", sorted(_OTHER_COPIES))
+def test_metal_refuses_byte_copies_of_unproven_alignment(tmp_path, case):
+    report = _report(tmp_path, _other_copy(case), "metal")
     assert report["summary"]["failedCount"] == 1
     codes = {item["code"] for item in report["diagnostics"]}
-    assert codes & {
-        "project.translate.pointer-reinterpret-unsupported",
-        "project.translate.resource-aggregate-unsupported",
-    }, codes
+    assert codes & {"project.translate.pointer-reinterpret-unsupported"}, codes
 
 
-@pytest.mark.parametrize("target", ("directx", "opengl"))
-def test_lane_view_of_another_scalar_stays_refused(tmp_path, target):
-    # A uint view of float lanes would need a bit conversion per lane.
-    source = _LANES.replace(
+def _one_invocation_per_group(source):
+    """``source`` with a group for each invocation, which then reads what it wrote itself."""
+    for old, new in (
+        ("thread_index_in_threadgroup", "thread_position_in_grid"),
+        ("tile[63 - 2 * tid]", "tile[2 * tid + 1]"),
+        ("tile[62 - 2 * tid]", "tile[2 * tid]"),
+        ("lane_sum(lanes, 31 - tid)", "lane_sum(lanes, tid)"),
+    ):
+        source = source.replace(old, new)
+    return source
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("case", ["over_aligned", "mixed_record"])
+def test_other_byte_copies_move_the_same_bytes(tmp_path, target, case):
+    source = _one_invocation_per_group(_other_copy(case))
+    words = [0x01010101 * (index % 200) + index for index in range(16)]
+    expected = []
+    for start in range(0, 16, 4):
+        expected += [*words[start + 2 : start + 4], *words[start : start + 2]]
+    buffers = [("I", words), ("I", [0] * 16)]
+    assert kernel_values(tmp_path, source, target, buffers, 4)[1] == expected
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_a_byte_copy_may_end_inside_an_element(tmp_path, target):
+    source = _one_invocation_per_group(_other_copy("partial_element"))
+    source = source.replace("result[2 * tid] = tile[2 * tid + 1];", "").replace(
+        "  threadgroup Pair tile[64];",
+        "  threadgroup Pair tile[64]; tile[2 * tid + 1].im = 0.0f;",
+    )
+    source = source.replace(
+        "result[2 * tid + 1] = tile[2 * tid];",
+        "result[2 * tid] = tile[2 * tid]; result[2 * tid + 1] = tile[2 * tid + 1];",
+    )
+    lanes = [float(index + 1) for index in range(16)]
+    expected = [0.0 if index % 4 == 3 else x for index, x in enumerate(lanes)]
+    buffers = [("f", lanes), ("f", [9.0] * 16)]
+    assert kernel_values(tmp_path, source, target, buffers, 4)[1] == expected
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_lane_view_of_another_scalar_reads_the_bits(tmp_path, target):
+    source = _one_invocation_per_group(_LANES)
+    source = source.replace(
         "threadgroup float* lanes = reinterpret_cast<threadgroup float*>",
         "threadgroup uint* lanes = reinterpret_cast<threadgroup uint*>",
     ).replace(
         "float lane_sum(const threadgroup float* lanes",
         "float lane_sum(const threadgroup uint* lanes",
     )
-    report = _report(tmp_path, source, target)
-    assert report["summary"]["failedCount"] == 1
-    assert any(
-        item["code"] == "project.translate.resource-aggregate-unsupported"
-        for item in report["diagnostics"]
-    )
+    lanes = [2.0**-power for power in range(40, 46)]
+    bits = struct.unpack("<6I", struct.pack("<6f", *lanes))
+    expected = list(lanes)
+    for start in range(0, 6, 2):
+        # The sum of the words is stored as a word, from its value as a float.
+        total = int(_f32((bits[start] + bits[start + 1]) % (1 << 32)))
+        expected[start + 1] = struct.unpack("<f", struct.pack("<I", total))[0]
+    buffers = [("f", lanes), ("f", [0.0] * 6)]
+    assert kernel_values(tmp_path, source, target, buffers, 3)[1] == expected
 
 
 def _request(root, target, case):

@@ -1025,6 +1025,36 @@ class OpenGLCallArgumentMixin:
             return
         self.validate_glsl_buffer_block_member_access(target, "read_write")
 
+    def require_writable_atomic_storage(self, func_name, target):
+        """Refuse an atomic operation on a buffer that is declared ``readonly``; GLSL's atomics all write."""
+        if func_name == "atomicLoad":
+            self.validate_glsl_storage_pointer_mutation_target(target)
+        root = target
+        while True:
+            if isinstance(root, MemberAccessNode):
+                root = root.object
+            elif isinstance(root, ArrayAccessNode):
+                root = root.array_expr
+            elif (
+                isinstance(root, FunctionCallNode)
+                and self.function_call_name(root) == "buffer_load"
+                and "buffer_load" not in self.function_return_types
+                and len(root.arguments) == 2
+            ):
+                root = root.arguments[0]
+            else:
+                break
+        access = self.structured_buffer_resource_access(root)
+        if not image_access_satisfies_requirement("read_write", access):
+            purpose = (
+                "its unchanged-value atomic operation"
+                if func_name == "atomicLoad"
+                else "its target"
+            )
+            raise OpenGLRefusal(
+                f"OpenGL {func_name} requires read-write storage for {purpose}"
+            )
+
     def validate_glsl_buffer_block_atomic_call(self, func_name, args):
         if func_name not in self.GLSL_MEMORY_ATOMIC_FUNCTIONS or not args:
             return
@@ -1258,29 +1288,8 @@ class OpenGLCallArgumentMixin:
             raise OpenGLRefusal("OpenGL atomicLoad requires exactly one target")
         if func_name == "atomicStore" and len(args) != 2:
             raise OpenGLRefusal("OpenGL atomicStore requires a target and value")
-        if func_name == "atomicLoad" and word_storage is None:
-            self.validate_glsl_storage_pointer_mutation_target(args[0])
-            root = args[0]
-            while True:
-                if isinstance(root, MemberAccessNode):
-                    root = root.object
-                elif isinstance(root, ArrayAccessNode):
-                    root = root.array_expr
-                elif (
-                    isinstance(root, FunctionCallNode)
-                    and self.function_call_name(root) == "buffer_load"
-                    and "buffer_load" not in self.function_return_types
-                    and len(root.arguments) == 2
-                ):
-                    root = root.arguments[0]
-                else:
-                    break
-            access = self.structured_buffer_resource_access(root)
-            if not image_access_satisfies_requirement("read_write", access):
-                raise OpenGLRefusal(
-                    "OpenGL atomicLoad requires read-write storage for its "
-                    "unchanged-value atomic operation"
-                )
+        if word_storage is None:
+            self.require_writable_atomic_storage(func_name, args[0])
 
         self.validate_glsl_buffer_block_atomic_call(func_name, args)
 

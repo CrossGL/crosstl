@@ -37,16 +37,15 @@ from crosstl.translator.codegen.resource_aggregates import (
 )
 from crosstl.translator.semantics import UndeclaredFunctionError
 from tests.ci_helpers import assert_paths_covered
+from tests.kernel_value_helpers import kernel_values
 from tests.metal_refusal_helpers import refused_metal
 from tests.test_translator.test_boolean_buffer_runtime import _bound_values
 from tests.test_translator.test_loop_updates import _execute
-from tests.test_translator.test_memory_pointers import _run, _vulkan_runtime
 from tests.test_translator.test_metal_builtin_ownership import _compile
 from tests.test_translator.test_metal_member_pointer_provenance import (
     _source as _member_source,
 )
 from tests.test_translator.test_software_subgroup_product import _package
-from tools.coverage import execution
 
 REQUIRE_ENV = "CROSTL_REQUIRE_RESOURCE_AGGREGATES"
 VECTOR_CASES = tuple(
@@ -518,22 +517,6 @@ def test_resource_aggregate_rejects_unproven_operations(tmp_path, body, reason, 
     assert error.value.reason == reason
 
 
-def _values(tmp_path, source, target, buffers, groups):
-    """The contents of ``buffers`` after ``groups`` invocations of the kernel ``source`` in ``target``."""
-    path = tmp_path / "kernel.metal"
-    path.write_text(source)
-    code = translate(str(path), backend=target, format_output=False)
-    tools = ("spirv-as", "dxc", "glslangValidator")
-    env = _vulkan_runtime() if all(map(shutil.which, tools)) else None
-    if env is None:
-        pytest.skip(
-            "needs lavapipe and vkrun (CROSSTL_CONFORMANCE_VKRUN), DXC and glslang"
-        )
-    language = {"directx": "hlsl", "opengl": "glsl"}.get(target)
-    assembly = execution.as_spirv(language, code) if language else code
-    return _run(tmp_path, env, assembly, buffers, groups)
-
-
 _FIRST = list(range(30, 42))
 
 
@@ -553,7 +536,7 @@ def test_aggregate_pointer_operations_have_the_values_of_metal(
     source = _source("cursor").replace("cursor.output[tid] = cursor.input[tid];", body)
     buffers = [("i", list(range(10, 22))), ("i", [0] * 12), ("i", _FIRST)]
     buffers.append(("i", [0] * 12))
-    assert _values(tmp_path, source, target, buffers, 3)[2] == expected
+    assert kernel_values(tmp_path, source, target, buffers, 3)[2] == expected
 
 
 def test_resource_aggregate_failure_is_reported_without_an_artifact(tmp_path):
@@ -762,7 +745,7 @@ def test_a_read_through_a_pointer_that_is_always_null_is_zero(tmp_path, target):
     )
     buffers = [("i", list(range(10, 22))), ("i", [0] * 12), ("i", _FIRST)]
     buffers.append(("i", [0] * 12))
-    assert _values(tmp_path, source, target, buffers, 3)[2] == [
+    assert kernel_values(tmp_path, source, target, buffers, 3)[2] == [
         30,
         31,
         11,
@@ -1155,13 +1138,17 @@ kernel void run(
             "BufferCursor cursor = { input }; switch (tid) { case 0: cursor.input = nullptr; break; default: break; } output[0] = cursor.input ? cursor.input[0] : 3.0f;",
             [3, 9, 9, 9],
         ),
+        (
+            "BufferCursor cursor{}; if (!cursor.input) { cursor.input = input + 1; } output[0] = cursor.input[0];",
+            [6, 9, 9, 9],
+        ),
     ],
 )
 @pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
 def test_aggregate_pointers_may_be_null_for_a_while(tmp_path, body, expected, backend):
     buffers = [("f", [5.0, 6.0, 7.0, 8.0]), ("f", [9.0] * 4)]
     source = _NULL_CURSOR.format(body=body)
-    assert _values(tmp_path, source, backend, buffers, 1)[1] == expected
+    assert kernel_values(tmp_path, source, backend, buffers, 1)[1] == expected
 
 
 @pytest.mark.parametrize("backend", ["directx", "opengl", "vulkan"])
@@ -1280,7 +1267,7 @@ kernel void select_cursor(
 }
 """
     buffers = [("f", [1.0, 2.0, 3.0]), ("f", [4.0, 5.0, 6.0]), ("f", [0.0] * 3)]
-    assert _values(tmp_path, source, target, buffers, 3)[2] == [1, 5, 6]
+    assert kernel_values(tmp_path, source, target, buffers, 3)[2] == [1, 5, 6]
 
 
 def test_spirv_codegen_refuses_unlowered_pointer_aggregate_member():

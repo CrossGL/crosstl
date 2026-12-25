@@ -62,7 +62,9 @@ _POINTER_REFUSALS = (
     ResourceAggregateError,
 )
 # The reasons that name a fault of the program itself, which another form of its pointers doesn't mend.
-_PROGRAM_FAULT = re.compile(r"out-of-bounds|read-?only")
+_PROGRAM_FAULT = re.compile(
+    r"out-of-bounds|read-?only|access-contract|conflicting-access"
+)
 _SPIRV_POINTER_FEATURES = frozenset({"pointer dereference", "variable-pointer-ternary"})
 _SPIRV_POINTER_REFUSAL = re.compile(
     "requires a storage buffer argument for parameter|^Unknown variable nullptr$"
