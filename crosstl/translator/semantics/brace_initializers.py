@@ -364,6 +364,8 @@ class _BraceWalker(ScopedWalker):
                 if value.elements
                 else self._zero(declared)
             )
+        if _is_pointer(declared):
+            return values.take()
         given = self.scope.infer(value)
         vector = type_from_node(declared)
         if vector is not None:
@@ -518,6 +520,13 @@ class _BraceWalker(ScopedWalker):
         if vector.lanes == 1:
             return scalars.take()
         return self._vector(declared, vector, scalars)
+
+
+def _is_pointer(declared):
+    """Whether ``declared`` is a pointer, ``device float*`` or ``ptr<f32>``, which one value initializes."""
+    if isinstance(declared, A.PointerType):
+        return True
+    return isinstance(declared, A.NamedType) and declared.name == "ptr"
 
 
 def _extent(declared):
