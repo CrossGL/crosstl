@@ -161,8 +161,13 @@ class SpirvResourceCallMixin:
         self,
         function_name: str,
         args: List[SpirvId],
+        counts_words: bool = False,
     ):
-        """Emit typed buffer element loads and stores."""
+        """Emit typed buffer element loads and stores.
+
+        The index of a byte-address buffer is a byte address, unless
+        ``counts_words`` says that it already counts words.
+        """
         if function_name == "buffer_load":
             if len(args) < 2:
                 self.refuse_lowering("buffer_load requires buffer and index operands")
@@ -188,7 +193,13 @@ class SpirvResourceCallMixin:
                 self.refuse_lowering("buffer_load requires a StructuredBuffer operand")
                 return self.default_value_for_buffer_load_failure(args)
 
-            element_pointer = self.structured_buffer_element_pointer(args[0], args[1])
+            index = args[1]
+            if metadata is not None and metadata.get("byte_address"):
+                if not counts_words:
+                    index = self.byte_address_buffer_element_index_from_value(index)
+                if index is None:
+                    return self.default_value_for_buffer_load_failure(args)
+            element_pointer = self.structured_buffer_element_pointer(args[0], index)
             if element_pointer is None:
                 self.refuse_lowering("buffer_load requires a StructuredBuffer operand")
                 return self.default_value_for_buffer_load_failure(args)
@@ -228,7 +239,13 @@ class SpirvResourceCallMixin:
                 self.refuse_lowering("buffer_store requires an RWStructuredBuffer")
                 return None
 
-            element_pointer = self.structured_buffer_element_pointer(args[0], args[1])
+            index = args[1]
+            if metadata is not None and metadata.get("byte_address"):
+                if not counts_words:
+                    index = self.byte_address_buffer_element_index_from_value(index)
+                if index is None:
+                    return None
+            element_pointer = self.structured_buffer_element_pointer(args[0], index)
             if element_pointer is None:
                 self.refuse_lowering(
                     "buffer_store requires an RWStructuredBuffer operand"
