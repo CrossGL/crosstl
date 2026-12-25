@@ -494,6 +494,41 @@ def test_a_template_converts_a_complex_number_to_its_real_part(tmp_path, target)
     assert _floats(result[1]) == [2.5, 2.5, 2.0]
 
 
+STEPS = METAL + """
+constant int steps [[function_constant(0)]];
+constant int count = is_function_constant_defined(steps) ? steps : 2;
+template <typename T> struct Traits {};
+template <> struct Traits<float> { using scalar = float; };
+template <typename T, int N = 4> struct Table {
+  using pair = vec<typename Traits<T>::scalar, 2>;
+  threadgroup pair* held;
+  void add(uint at, float v) const { held[at] += pair(v, 1); }
+};
+inline void pass(uint tid, int n, threadgroup float2* held) {
+  Table<float> table{held};
+  for (int s = 0; s < n; s++) {
+    table.add((tid + s) % 4, 1.0f);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+}
+kernel void run(device uint* v [[buffer(0)]], device float* o [[buffer(1)]],
+                uint tid [[thread_position_in_threadgroup]]) {
+  threadgroup float2 held[4];
+  for (uint i = 0; i < 4; i++) held[i] = float2(0);
+  if (tid >= v[0]) return;
+  pass(tid, count, held);
+  o[0] = held[0].x + held[1].x;
+  o[1] = __builtin_ctz(v[1]) + __builtin_clz(v[1]) * 100 + __builtin_popcount(v[1]) * 10000 + __builtin_ctz(8);
+}
+"""
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_steps_of_a_helper_behind_an_early_return(tmp_path, target):
+    result = _results(tmp_path, target, STEPS, ".metal", [[1, 0x50], [0, 0]])
+    assert _floats(result[1]) == [2.0, 22507.0]
+
+
 PRECISE = METAL + """
 kernel void run(device float* a [[buffer(0)]], device float* b [[buffer(1)]], device float* o [[buffer(2)]]) {
   for (uint k = 0; k < 64; k++) {
