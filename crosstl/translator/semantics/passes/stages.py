@@ -72,6 +72,7 @@ from ..vertex_input_positions import attribute_vertex_input_positions
 from ..wave_operation_helpers import lower_missing_wave_operations
 from ..webgl_interface_blocks import split_webgl_interface_blocks
 from ..wgsl_mesh_stages import lower_wgsl_mesh_stages
+from ..wgsl_point_size import drop_unit_point_size
 from ..wgsl_ray_queries import lower_ray_queries
 from ..wgsl_ray_stages import lower_wgsl_ray_stages
 
@@ -126,6 +127,7 @@ def run(program, report, entry_point=None) -> None:
     adopt_module_stage_outputs(program, report.target)
     convert_signed_builtin_outputs(program, report.target)
     gather_stage_interface_variables(program, report.target)
+    drop_unit_point_size(program, report.target)
     place_blend_sources(program, report.target)
     fit_tess_factors_to_domain(program, report.target)
     unwrap_struct_copies(program)
