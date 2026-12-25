@@ -4,6 +4,7 @@ import re
 
 from ..ast import IdentifierNode
 from ..refusals import WGSLRefusal
+from ..semantics.wgsl_resource_arrays import ARRAY_BASE
 from .dual_source_outputs import blend_source
 from .entry_resources import resources_meet, resources_of_different_entries
 from .stage_io_semantic_locations import semantic_location as shared_semantic_location
@@ -396,6 +397,12 @@ class WGSLBindingMixin:
         return group, binding, register_class
 
     def explicit_binding_attributes(self, node):
+        array = (getattr(node, "annotations", None) or {}).get(ARRAY_BASE)
+        if array is not None:
+            # The first element has the binding of the array, and the others the next free ones.
+            group, binding = self.resolved_explicit_binding_components(array)
+            start = int(str(binding), 0) + 1 if str(binding).isdigit() else None
+            return self.next_binding_attributes(group=group, start=start)
         group, binding = self.resolved_explicit_binding_components(node)
         if binding is None:
             return ""

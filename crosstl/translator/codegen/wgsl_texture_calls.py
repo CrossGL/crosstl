@@ -768,6 +768,15 @@ class WGSLTextureCallMixin:
             )
         return f"vec2<i32>({dimensions})"
 
+    def without_expected_type(self, generate, *args):
+        """``generate(*args)``, whose operands do not take the type the surrounding expression expects."""
+        previous = self._current_expression_expected_type
+        self._current_expression_expected_type = None
+        try:
+            return generate(*args)
+        finally:
+            self._current_expression_expected_type = previous
+
     def generate_texel_fetch_call(self, function_name, args):
         if len(args) != 3:
             raise WGSLRefusal(
@@ -872,6 +881,20 @@ class WGSLTextureCallMixin:
             return f"f32({rendered})"
         return rendered
 
+    def constructed_layer_coordinate(self, coords_expr, size):
+        """The coordinate and the layer of ``vec3(coordinate, layer)``, or None for any other expression."""
+        if (
+            not isinstance(coords_expr, FunctionCallNode)
+            or len(coords_expr.arguments) != 2
+            or getattr(coords_expr.function, "name", None) != f"vec{size + 1}"
+        ):
+            return None
+        coordinate, layer = coords_expr.arguments
+        shape = self.vector_shape(self.expression_type(coordinate))
+        if shape is None or shape[1] != size:
+            return None
+        return coordinate, layer
+
     def split_array_texture_coordinates(
         self, texture_expr, coords_expr, function_name, *, filtered=False
     ):
@@ -884,7 +907,18 @@ class WGSLTextureCallMixin:
         size = self.array_texture_coordinate_size(texture_expr)
         if size is None:
             return None
-        if not self.is_repeatable_matrix_operand(coords_expr):
+        parts = self.constructed_layer_coordinate(coords_expr, size)
+        if parts is not None:
+            coordinate, layer = parts
+            render = (
+                self.filtered_texture_coordinate
+                if filtered
+                else self.generate_expression
+            )
+            return render(coordinate), render(layer)
+        if not self.is_repeatable_matrix_operand(
+            coords_expr
+        ) and self.expression_has_side_effect(coords_expr):
             raise WGSLRefusal(
                 f"WGSL target splits the layer out of the {function_name}() "
                 "coordinate of an array texture, which reads the coordinate twice; "

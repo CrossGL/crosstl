@@ -41,6 +41,11 @@ _ARITIES = {
 }
 # Functions without operands and the CrossGL expression of the value each returns.
 _VALUES = {
+    "AllMemoryBarrierWithWaveSync": "subgroupBarrier()",
+    "DeviceMemoryBarrierWithWaveSync": "subgroupBarrier()",
+    "GroupMemoryBarrierWithWaveSync": "subgroupBarrier()",
+    "WaveGetActiveMask": "WaveActiveBallot(true)",
+    "WaveGetConvergedMask": "WaveActiveBallot(true)",
     "WaveGetConvergedMulti": "WaveActiveBallot(true)",
     "WaveGetActiveMulti": "WaveActiveBallot(true)",
     "WaveGetLaneEqMask": "gl_SubgroupEqMask",

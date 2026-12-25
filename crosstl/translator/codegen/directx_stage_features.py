@@ -6,7 +6,6 @@ import struct
 from ..ast import (
     CooperativeMatrixType,
     ExpressionNode,
-    FunctionCallNode,
     PointerType,
     ReferenceType,
 )
@@ -161,9 +160,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if self.is_hlsl_interpolation_builtin_call_name(
                     callee, named_functions
@@ -191,9 +188,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_interpolation_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if self.is_hlsl_interpolation_builtin_call_name(callee):
                 calls.append((callee, callee))
@@ -243,9 +238,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if self.is_hlsl_derivative_builtin_call_name(callee, named_functions):
                     requirements[func_name] = callee
@@ -271,9 +264,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_derivative_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if self.is_hlsl_derivative_builtin_call_name(callee):
                 calls.append((callee, callee))
@@ -323,9 +314,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if self.is_hlsl_synchronization_builtin_call_name(
                     callee, named_functions
@@ -353,9 +342,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_synchronization_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if self.is_hlsl_synchronization_builtin_call_name(callee):
                 calls.append((callee, callee))
@@ -425,9 +412,7 @@ class DirectXStageFeatureMixin:
 
         for func_name, func in named_functions.items():
             callees = set()
-            for node in self.walk_ast(getattr(func, "body", [])):
-                if not isinstance(node, FunctionCallNode):
-                    continue
+            for node in self.hlsl_function_calls(func):
                 callee = self.function_call_name(node)
                 if callee in self.HLSL_PIXEL_ONLY_FEEDBACK_WRITE_HELPERS:
                     requirements[func_name] = callee
@@ -453,9 +438,7 @@ class DirectXStageFeatureMixin:
 
     def hlsl_pixel_only_feedback_calls(self, func):
         calls = []
-        for node in self.walk_ast(getattr(func, "body", [])):
-            if not isinstance(node, FunctionCallNode):
-                continue
+        for node in self.hlsl_function_calls(func):
             callee = self.function_call_name(node)
             if callee in self.HLSL_PIXEL_ONLY_FEEDBACK_WRITE_HELPERS:
                 calls.append((callee, callee))

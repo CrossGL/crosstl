@@ -1,0 +1,1 @@
+- Slang functions with parameters `IFunc<R, A>` or `functype (A) -> R` translate to every target, for functions, objects with `operator()` and function expressions with a block body.

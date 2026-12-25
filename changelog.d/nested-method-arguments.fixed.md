@@ -1,0 +1,1 @@
+- Members and methods named in the arguments of a method that is called without an object, such as `get(get(x))`, are found in every target.

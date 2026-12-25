@@ -10,7 +10,7 @@ from .cuda_hip_array_copies import struct_member_arguments
 from .cuda_hip_output_copies import copied_output_call
 from .cuda_integer_powers import integer_power_call
 from .cuda_metal_builtins import generate_metal_builtin_call
-from .cuda_pointer_operands import cuda_pointer_operand_call
+from .cuda_pointer_operands import cuda_pointer_operand_call, pointer_address
 from .cuda_refusals import CudaLoweringRefused
 from .cuda_subgroup_barriers import subgroup_barrier_call
 from .cuda_tables import (
@@ -115,9 +115,9 @@ class CudaFunctionCallMixin:
 
         is_user_function = self.is_user_defined_function(func_name)
         if not is_user_function:
-            scalar_alias_constructor = self.cuda_scalar_alias_constructor_expression(
-                func_name, args
-            )
+            scalar_alias_constructor = pointer_address(
+                self, func_name, raw_args, args
+            ) or self.cuda_scalar_alias_constructor_expression(func_name, args)
             if scalar_alias_constructor is not None:
                 return scalar_alias_constructor
         if not is_user_function:
