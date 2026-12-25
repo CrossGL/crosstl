@@ -37,7 +37,14 @@ from .. import ast as A
 from ..codegen.generic_pointer_spaces import function_body_nodes, program_function_nodes
 from .declaration_scopes import FreshNames, ScopedRenamer, _repeats, read_names
 from .hub_types import call_name, iter_structs
-from .memory_places import TypeTable, is_null_pointer, literal_int, pointee_type
+from .memory_places import (
+    TypeTable,
+    array_elements,
+    is_null_pointer,
+    literal_int,
+    pointee_type,
+    pointer_array,
+)
 from .returned_pointers import TARGETS
 from .rewrite import call, child_slot_list, clone, get_child, set_child
 from .scoped_walk import program_stages
@@ -59,7 +66,7 @@ class _Unwritable(Exception):
 def gather_chosen_locals(program, target) -> None:
     """Write the pointers of ``program`` that point into one of several local variables, or may be null."""
     if str(target or "").lower() in TARGETS and isinstance(program, A.ShaderNode):
-        _Program(program).lower()
+        _Program(program, target).lower()
 
 
 def _integer(value):
@@ -102,33 +109,69 @@ class _Function:
     def __init__(self, function):
         self.function = function
         self.pointers, self.variables, self.given = {}, {}, {}
+        self.arrays = set()  # The pointers that are arrays of pointers.
         self.parameters = {
             parameter.name: pointee_type(parameter, "param_type")
             for parameter in function.parameters or []
+        }
+        # The pointer parameters that are passed by reference.
+        self.outward = {
+            parameter.name
+            for parameter in function.parameters or []
+            if self.parameters[parameter.name] is not None
+            and {"inout", "out"} & set(parameter.qualifiers or [])
         }
         self.nodes = list(function_body_nodes(function))
         for node in self.nodes:
             if isinstance(node, A.VariableNode):
                 pointee = pointee_type(node, "var_type")
-                if pointee is None:
+                if pointer_array(node) is not None:
+                    self._add_array(node)
+                elif pointee is None:
                     self.variables[node.name] = node
                 else:
                     self.pointers[node.name] = pointee
                     self.given.setdefault(node.name, [])
                     if node.initial_value is not None:
                         self.given[node.name].append(node.initial_value)
-        self.moved = set()  # The pointer parameters that the function points elsewhere.
+        # The pointer parameters that the function points elsewhere, and the local pointers that it gives a value after
+        # their declaration.
+        self.moved, self.assigned = set(), set()
         for node in self.nodes:
             if isinstance(node, A.AssignmentNode) and node.operator == "=":
-                name = getattr(node.target, "name", None)
-                if name in self.pointers:
-                    self.given[name].append(node.value)
-                elif self.parameters.get(name) is not None:
-                    self.given.setdefault(name, []).append(node.value)
-                    self.moved.add(name)
+                self.give(node.target, node.value)
         self.calls = [
             node for node in self.nodes if isinstance(node, A.FunctionCallNode)
         ]
+
+    def _add_array(self, node):
+        """Add ``node``, a local array of pointers."""
+        self.pointers[node.name] = pointer_array(node)
+        self.arrays.add(node.name)
+        elements = array_elements(node.initial_value)
+        given = self.given.setdefault(node.name, [])
+        given.extend(elements)
+        if node.initial_value is not None and not elements:
+            given.append(A.IdentifierNode(_OTHER))
+        if elements and len(elements) != literal_int(node.var_type.size):
+            given.append(A.IdentifierNode(_NULL))
+
+    def give(self, target, value):
+        """Note that the pointer ``target`` is given ``value``."""
+        name = self.pointer_name(target)
+        if name in self.pointers:
+            self.given[name].append(value)
+            self.assigned.add(name)
+        elif self.parameters.get(name) is not None:
+            self.given.setdefault(name, []).append(value)
+            self.moved.add(name)
+
+    def pointer_name(self, node):
+        """The name of the variable that the pointer ``node`` is, or is an element of; ``None`` for other nodes."""
+        if isinstance(node, A.ArrayAccessNode):
+            name = getattr(node.array_expr, "name", None)
+            return name if name in self.arrays else None
+        return node.name if isinstance(node, A.IdentifierNode) else None
 
     def pointer_arguments(self, node):
         """``(parameter, argument)`` of each pointer that the call ``node`` passes to this function."""
@@ -139,8 +182,10 @@ class _Function:
 
     def origins(self, node):
         """What the pointer ``node`` points into: names of variables and pointers, ``_NULL`` and ``_OTHER``."""
-        if is_null_pointer(node):
+        if is_null_pointer(node) or getattr(node, "name", None) == _NULL:
             return {_NULL}
+        if isinstance(node, A.ArrayAccessNode):
+            return {self.pointer_name(node) or _OTHER}
         if isinstance(node, A.IdentifierNode):
             known = (
                 node.name in self.pointers
@@ -206,11 +251,13 @@ class _Group:
 class _Slot(NamedTuple):
     """What a call passes for a pointer parameter: the array number ``array`` of the call, or null if that is ``None``.
 
-    ``nullable`` tells whether the index may be that of a null pointer.
+    ``nullable`` tells whether the index may be that of a null pointer, and ``outward`` whether the function brings the
+    pointer back changed.
     """
 
     array: int | None
     nullable: bool = True
+    outward: bool = False
 
 
 class _Signature(NamedTuple):
@@ -221,8 +268,10 @@ class _Signature(NamedTuple):
 
 
 class _Program:
-    def __init__(self, program):
+    def __init__(self, program, target):
         self.program = program
+        # SPIR-V output has no form for a pointer to a local variable that gets another value.
+        self.takes_moved = str(target).lower() not in ("vulkan", "spirv")
         self.by_name = {}
         for function in program_function_nodes(program):
             self.by_name.setdefault(function.name, []).append(function)
@@ -242,6 +291,7 @@ class _Program:
         if not any(f.pointers or any(f.parameters.values()) for f in functions):
             return
         self.types = TypeTable(self.program)
+        self._follow_references()
         self._settle_parameters()
         try:
             if not self._needed():
@@ -268,6 +318,27 @@ class _Program:
         """The :class:`_Function` that ``node`` calls, or ``None``."""
         named = self.by_name.get(call_name(node), ())
         return self.functions.get(id(named[0])) if len(named) == 1 else None
+
+    def _follow_references(self):
+        """Give each pointer that is passed by reference what the function may point it at."""
+        met, size = set(), -1
+        while size != len(met):
+            size = len(met)
+            for caller in self.functions.values():
+                for node in caller.calls:
+                    callee = self.called(node)
+                    if callee is None or not callee.outward:
+                        continue
+                    passed = dict(callee.pointer_arguments(node))
+                    for name in callee.outward & passed.keys():
+                        for origin in callee.reached(A.IdentifierNode(name)) - {name}:
+                            if (id(node), name, origin) in met:
+                                continue
+                            met.add((id(node), name, origin))
+                            if origin != _NULL and origin not in passed:
+                                origin = _OTHER
+                            value = passed.get(origin) or A.IdentifierNode(origin)
+                            caller.give(passed[name], value)
 
     def _settle_parameters(self):
         """Find the parameters that take pointers to local variables only."""
@@ -317,9 +388,19 @@ class _Program:
             []
         )  # A function that calls itself needs no more than its other calls.
         found = []
-        for name in (*function.pointers, *function.moved):
+        for name in (*function.pointers, *(function.moved | function.outward)):
             reached = function.reached(A.IdentifierNode(name))
-            if len(reached) > 1 and _OTHER not in reached:
+            chooses = (
+                len(reached) > 1
+                or name in function.arrays
+                or name in function.outward
+                or (name in function.assigned and not self.takes_moved)
+            )
+            private = all(
+                self.is_private(function, parameter)
+                for parameter in reached & function.parameters.keys()
+            )
+            if chooses and private and _OTHER not in reached:
                 found.append(reached - {_NULL})
         for node in function.calls:
             callee = self.called(node)
@@ -471,6 +552,7 @@ class _Writer:
         self.signature = signature
         self.indices, self.members, self.null = {}, {}, set()
         self.declared, self.removed, self.spliced = [], [], []
+        self.kept = set()  # The variables that keep their declarations.
         self.slots = {}
         self.parameters = list(function.function.parameters or [])
         if signature.slots:
@@ -505,7 +587,13 @@ class _Writer:
                             qualifiers=["inout"],
                         )
                     )
-                parameters.append(A.ParameterNode(index, A.PrimitiveType("int")))
+                parameters.append(
+                    A.ParameterNode(
+                        index,
+                        A.PrimitiveType("int"),
+                        qualifiers=["inout"] if slot.outward else [],
+                    )
+                )
                 self.slots[parameter.name] = arrays[slot.array]
             else:
                 self.declared.append(
@@ -530,12 +618,33 @@ class _Writer:
     def _declare_group(self, names):
         variables = self.function.variables
         ordered = [name for name in variables if name in names]
+        if self._stays(ordered):
+            element, length = self.program.element(variables[ordered[0]])
+            group = _Group(ordered[0], element, {ordered[0]: length})
+            self.members[ordered[0]] = group
+            self.kept.add(ordered[0])
+            return
         stem = "_".join(ordered[:3]) if len(ordered) > 1 else f"{ordered[0]}_all"
         lengths = {name: self.program.element(variables[name])[1] for name in ordered}
         element = self.program.element(variables[ordered[0]])[0]
         group = _Group(self.names.fresh(stem), element, lengths)
         self.declared.append(group.declaration())
         self.members.update(dict.fromkeys(ordered, group))
+
+    def _stays(self, names):
+        """Whether the only variable of a group is an array whose scope holds all pointers into it."""
+        if len(names) != 1 or not self.function._is_array(names[0]):
+            return False
+        for statement in self.function.function.body.statements:
+            if statement is self.function.variables[names[0]]:
+                return True
+            for node in (statement, *statement.walk()):
+                if isinstance(node, A.VariableNode) and node.name in (
+                    self.function.pointers
+                ):
+                    if names[0] in self.function.reached(A.IdentifierNode(node.name)):
+                        return False
+        return False
 
     def write(self):
         body = clone(self.function.function.body)
@@ -554,8 +663,12 @@ class _Writer:
         """The group that the pointer ``node`` points into, or ``None``."""
         if isinstance(node, A.IdentifierNode):
             if node.name in self.indices:
-                return self.indices[node.name][1]
+                array = node.name in self.function.arrays
+                return None if array else self.indices[node.name][1]
             return self.members.get(node.name) if self._is_array(node) else None
+        if isinstance(node, A.ArrayAccessNode):
+            place = self.indices.get(self.function.pointer_name(node))
+            return place[1] if place else None
         if isinstance(node, A.TernaryOpNode):
             return self.group(node.true_expr) or self.group(node.false_expr)
         if _is_step(node):
@@ -576,13 +689,23 @@ class _Writer:
     def _is_array(self, node):
         return self.function._is_array(node.name)
 
+    def _place(self, node):
+        """The variable, or the element of an array, that holds the index of the pointer ``node``, or ``None``."""
+        name = self.function.pointer_name(node)
+        if name not in self.indices:
+            return None
+        place = A.IdentifierNode(self.indices[name][0])
+        if isinstance(node, A.ArrayAccessNode):
+            return A.ArrayAccessNode(place, self._value(node.index_expr))
+        return place
+
     def index(self, node):
         """The index in its group that the pointer ``node`` is."""
         if is_null_pointer(node):
             return _integer(-1)
+        if self.group(node) and self.function.pointer_name(node) in self.indices:
+            return self._place(node)
         if isinstance(node, A.IdentifierNode):
-            if node.name in self.indices:
-                return A.IdentifierNode(self.indices[node.name][0])
             if self.group(node):
                 return _integer(self.group(node).offsets[node.name])
         elif isinstance(node, A.TernaryOpNode):
@@ -590,8 +713,8 @@ class _Writer:
             return A.TernaryOpNode(
                 condition, self.index(node.true_expr), self.index(node.false_expr)
             )
-        elif _is_step(node) and isinstance(node.operand, A.IdentifierNode):
-            if node.operand.name in self.indices:
+        elif _is_step(node):
+            if self.function.pointer_name(node.operand) in self.indices:
                 return A.UnaryOpNode(
                     node.operator, self.index(node.operand), node.is_postfix
                 )
@@ -686,6 +809,8 @@ class _Writer:
     def _pointer_use(self, node):
         """The form of ``node`` if it reads or changes a pointer or a variable of a group."""
         if isinstance(node, A.IdentifierNode):
+            if node.name in self.function.arrays and node.name in self.indices:
+                raise _Unwritable
             group = self.members.get(node.name)
             if group is not None and not self._is_array(node):
                 return group.at(_integer(group.offsets[node.name]))
@@ -743,10 +868,10 @@ class _Writer:
         return None
 
     def _assignment(self, node):
-        target = node.target
-        name = target.name if isinstance(target, A.IdentifierNode) else None
-        if name in self.indices:
-            index = A.IdentifierNode(self.indices[name][0])
+        if self.group(node.target):
+            index = self._place(node.target)
+            if index is None:
+                raise _Unwritable
             if node.operator == "=":
                 return A.AssignmentNode(index, self.index(node.value), "=")
             return A.AssignmentNode(
@@ -772,6 +897,8 @@ class _Writer:
                 is_null_pointer(argument)
                 or getattr(argument, "name", None) in self.null
             ):
+                if parameter in callee.outward:
+                    raise _Unwritable
                 slots.append(_Slot(None))
             elif group is None:
                 slots.append(None)
@@ -780,8 +907,15 @@ class _Writer:
                 if group not in arrays:
                     arrays.append(group)
                     arguments.append(A.IdentifierNode(group.name))
-                slots.append(_Slot(arrays.index(group), self._may_be_null(argument)))
-                arguments.append(self.index(argument))
+                outward = parameter in callee.outward
+                index = self._place(argument) if outward else self.index(argument)
+                if index is None:
+                    raise _Unwritable
+                slots.append(
+                    _Slot(arrays.index(group), self._may_be_null(argument), outward)
+                )
+                arguments.append(index)
+        self._keep_apart(callee, node, slots, arrays)
         signature = _Signature()
         if any(slots):
             shapes = [(self.program.types.key(g.element), g.length) for g in arrays]
@@ -793,14 +927,33 @@ class _Writer:
         if name != callee.function.name:
             node.function = node.name = A.IdentifierNode(name)
 
+    def _keep_apart(self, callee, node, slots, arrays):
+        """Raise if ``node`` passes an array and, by reference, one of its elements: a target copies both back."""
+        names = {group.name for group in arrays}
+        for parameter, slot, argument in zip(
+            callee.function.parameters, slots, node.arguments or []
+        ):
+            by_reference = isinstance(parameter.param_type, A.ReferenceType) or (
+                {"inout", "out"} & set(parameter.qualifiers or [])
+            )
+            if slot is None and by_reference:
+                value = self._value(clone(argument))
+                if any(
+                    getattr(item, "name", None) in names
+                    for item in (value, *value.walk())
+                ):
+                    raise _Unwritable
+
     # Declarations ---------------------------------------------------------------------------------------------
     def _declaration(self, node, holder, key):
         value = node.initial_value
+        if node.name in self.function.arrays and node.name in self.indices:
+            return self._array_of_indices(node)
         if node.name in self.indices:
             index = None if value is None else self.index(value)
             name = self.indices[node.name][0]
             return A.VariableNode(name, A.PrimitiveType("int"), index)
-        if node.name not in self.members:
+        if node.name not in self.members or node.name in self.kept:
             self._children(node)
             return node
         if not isinstance(holder, list):
@@ -813,6 +966,18 @@ class _Writer:
             if not isinstance(written.statements[0], A.VariableNode):
                 self.spliced.append((holder, written))
         return written
+
+    def _array_of_indices(self, node):
+        elements = [self.index(item) for item in array_elements(node.initial_value)]
+        length = literal_int(node.var_type.size)
+        if length is None:
+            raise _Unwritable
+        elements += [_integer(-1)] * (length - len(elements)) if elements else []
+        return A.VariableNode(
+            self.indices[node.name][0],
+            A.ArrayType(A.PrimitiveType("int"), _integer(length)),
+            A.ArrayLiteralNode(elements) if elements else None,
+        )
 
     def _initialization(self, node, value):
         """The statement that gives the variable ``node`` its initial ``value`` in its group."""

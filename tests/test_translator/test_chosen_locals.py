@@ -1,0 +1,290 @@
+"""Pointers to local variables that are null at first, choose between variables, or are passed to helpers as null.
+
+The expected values are those of the same code compiled as C++.
+"""
+
+import pytest
+
+import crosstl
+from tests.kernel_value_helpers import VALUE_TARGETS, kernel_values
+from tools.coverage import validators
+
+PROGRAMS = {
+    "null until a condition holds": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3};
+  thread float* r = nullptr;
+  if (i > 1) r = v + 1;
+  out[i] = r ? r[1] : -1.0;
+}
+""",
+        [-1.0, -1.0, 3.0, 3.0],
+    ),
+    "one of two arrays, stepped": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3}, w[2] = {8, 9};
+  thread float* r = i > 1 ? v : w;
+  if (i == 3) r += 1;
+  *r = 5;
+  out[i] = r[0] + v[0] + w[1];
+}
+""",
+        [15.0, 15.0, 19.0, 15.0],
+    ),
+    "null passed to a helper": (
+        """
+static float take(thread float* p) { if (p == nullptr) return 7; return p[1]; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3};
+  thread float* r = nullptr;
+  if (i > 1) r = v + 1;
+  out[i] = take(r) + take(nullptr) + take(v);
+}
+""",
+        [16.0, 16.0, 12.0, 12.0],
+    ),
+    "one of two structures": (
+        """
+static float last(thread const float* a, int n, thread float* extra) { if (extra) *extra = a[n - 1]; return a[0]; }
+static void step(thread float* from, thread float* to) {
+  thread float *x = from, *y = to;
+  for (int k = 0; k < 2; ++k) { for (int j = 0; j < 4; ++j) y[j] = x[j] + x[(j + 1) % 4] + k; thread float* t = x; x = y; y = t; }
+}
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float a[4] = {1, 2, 3, 4}, b[4], c[4] = {5, 6};
+  thread float *cur = a, *next = b;
+  for (uint s = 0; s < 2 + i; ++s) {
+    for (int j = 0; j < 4; ++j) next[j] = cur[j] + cur[(j + 1) % 4];
+    thread float* t = cur; cur = next; next = t;
+  }
+  float e = 0;
+  step(c, b);
+  float r = last(cur, 4, &e);
+  r += last(next, 4, nullptr);
+  out[i] = r + e + c[1] + b[2];
+}
+""",
+        [34.0, 31.0, 98.0, 67.0],
+    ),
+    "an array it may leave alone": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3};
+  thread float* r = v;
+  if (i > 1) r = v + 1;
+  out[i] = r[1];
+}
+""",
+        [2.0, 2.0, 3.0, 3.0],
+    ),
+    "arrays swapped by their pointers": (
+        """
+struct S { float a; float b; };
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  S s = {1, 2}; S t = {3, 4};
+  thread S* p = &s;
+  if (i & 1) p = &t;
+  p->a += 10;
+  out[i] = p->a + p->b + s.a;
+}
+""",
+        [24.0, 18.0, 24.0, 18.0],
+    ),
+    "two ends that meet": (
+        """
+static int count(thread const uchar* p, thread const uchar* end) { int n = 0; while (p != end) n += *p++; return n; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  uchar text[12] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1}; uchar other[2] = {40, 50};
+  thread uchar* p = i & 1 ? text : other;
+  thread uchar* q = i & 1 ? text + 11 : &other[1];
+  int span = int(q - p), n = count(p, q);
+  while (p < q) { uchar t = *p; *p++ = *q; *q-- = t; }
+  int x = 0, y = 7; thread int* z = &x; *z = 4; if (i > 1) z = &y; (*z)++;
+  out[i] = span * 1000 + n + text[0] * 0.5f + other[0] * 0.25f + x + y * 0.125f;
+}
+""",
+        [1062.875, 11063.375, 1062.0, 11062.5],
+    ),
+    "a structure tested and kept": (
+        """
+struct Hit { float t; int id; };
+static bool closer(thread Hit* best, thread const Hit* other) { return other && (!best || other->t < best->t); }
+static void note(int id, thread Hit* hit) { if (hit == nullptr) return; hit->id += id; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  Hit first = {3.0f - float(i), 1}, second; second.t = 1.5; second.id = 2;
+  thread Hit* best = nullptr;
+  if (i != 3) { thread Hit* h = &first; if (closer(best, h)) best = h; }
+  if (closer(best, &second)) best = &second;
+  if (closer(best, nullptr)) best = nullptr;
+  note(10, best); note(100, nullptr); note(20, &first);
+  out[i] = best->t * 100 + best->id + first.id * 0.125f;
+}
+""",
+        [164.625, 164.625, 134.875, 164.625],
+    ),
+    "one array from two starts": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[6] = {1, 2, 3, 4, 5, 6}; thread float* p;
+  if (i > 1) p = v + i; else p = &v[1];
+  p[0] += 1; out[i] = p[0] + p[1] + (p - v);
+}
+""",
+        [7.0, 7.0, 10.0, 13.0],
+    ),
+    "a pointer from a helper, passed by reference": (
+        """
+static void pick(thread float*& p, thread float* a, thread float* b, bool c) { p = c ? a : b; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3}, w[2] = {8, 9}; thread float* r = nullptr; pick(r, v, w, i > 1); out[i] = r[1];
+}
+""",
+        [9.0, 9.0, 2.0, 2.0],
+    ),
+    "a pointer that a helper returns": (
+        """
+static thread float* pick(thread float* a, thread float* b, bool c) { return c ? a : b; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3}, w[2] = {8, 9}; thread float* r = pick(v, w, i > 1); *r += 1; out[i] = r[0] + v[0] * 10 + w[0] * 100;
+}
+""",
+        [919.0, 919.0, 822.0, 822.0],
+    ),
+    "a list whose links are indices": (
+        """
+struct Node { float v; int next; };
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  Node n[4] = {{1, 2}, {2, 3}, {3, 1}, {4, -1}}; thread Node* p = &n[0]; float s = 0; int guard_ = 0;
+  while (p && guard_++ < 8) { s = s * 10 + p->v; p = p->next < 0 ? nullptr : &n[p->next]; if (guard_ > int(i) + 1) break; }
+  out[i] = s;
+}
+""",
+        [13.0, 132.0, 1324.0, 1324.0],
+    ),
+    "arrays declared in a loop": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float s = 0;
+  for (uint n = 0; n <= i; ++n) {
+    float a[2] = {float(n), 1}; float b[2] = {5, 6}; thread float* p = n % 2 ? a : b;
+    p[1] += 2; { float a = 3; thread float* q = &a; if (n > 1) q = &s; *q += 1; s += a; }
+    s += a[1] + b[1] * 2 + *p;
+  }
+  out[i] = s;
+}
+""",
+        [26.0, 46.0, 72.0, 94.0],
+    ),
+    "two pointers through two helpers": (
+        """
+static float total(thread const float* p, int n) { float s = 0; for (int j = 0; j < n; ++j) s += p[j]; return s; }
+static float both(thread const float* p, thread const float* q, int n) { return total(p, n) * 10 + (q ? total(q, n) : 0); }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float a[2] = {1, 2}, b[4] = {3, 4, 5, 6}; thread const float* p = i & 1 ? a : b; if (i > 1) ++p;
+  out[i] = both(p, nullptr, 1) + both(a, p, 1) + both(b + 1, a, 2);
+}
+""",
+        [136.0, 114.0, 147.0, 125.0],
+    ),
+    "an array of pointers": (
+        """
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float a = 1, b = 2; thread float* p[2] = {&a, &b}; *p[i & 1] = 9; out[i] = a * 10 + b;
+}
+""",
+        [92.0, 19.0, 92.0, 19.0],
+    ),
+    "a cursor that helpers move": (
+        """
+static float next(thread const float*& p) { return *p++; }
+static float two(thread const float*& q) { float a = next(q); return a * 10 + next(q); }
+static void skip(thread const float*& p, thread const float* end) { if (p + 1 < end) ++p; else p = nullptr; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[5] = {1, 2, 3, 4, 5}; thread const float* p = v + min(i, 1u); float s = two(p); skip(p, v + 4);
+  out[i] = s * 10 + (p ? *p : 0);
+}
+""",
+        [124.0, 230.0, 230.0, 230.0],
+    ),
+    "structures sorted by their pointers": (
+        """
+struct Item { float key; int id; };
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  Item a = {3, 1}, b = {1, 2}, c = {2, 3}; Item more[2] = {{5, 4}, {0, 5}};
+  thread Item* p[5] = {&a, &b, &c, more, &more[1]}; thread Item* last[3] = {&a};
+  for (int j = 0; j < 4; ++j) for (int m = 0; m < 4 - j; ++m) if (p[m]->key > p[m + 1]->key) { thread Item* t = p[m]; p[m] = p[m + 1]; p[m + 1] = t; }
+  if (i > 1) last[1] = p[i]; p[0]->key += 7;
+  out[i] = p[i]->id * 100 + (last[1] ? last[1]->key : 50) + (last[2] == nullptr) + more[1].key;
+}
+""",
+        [558.0, 258.0, 310.0, 111.0],
+    ),
+}
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+@pytest.mark.parametrize("program", PROGRAMS)
+def test_a_pointer_to_a_local_variable_reads_what_it_points_at(
+    tmp_path, program, target
+):
+    source, expected = PROGRAMS[program]
+    values = kernel_values(tmp_path, source, target, [("f", [0.0] * 4)], 4)
+    assert values[0] == expected
+
+
+@pytest.mark.parametrize("target", ["metal", "cuda", "rust"])
+@pytest.mark.parametrize("program", PROGRAMS)
+def test_other_languages_accept_the_pointers(tmp_path, program, target):
+    path = tmp_path / "kernel.metal"
+    path.write_text(PROGRAMS[program][0])
+    code = crosstl.translate(str(path), backend=target)
+    if validators.available(target):
+        verdict = validators.validate(target, code)
+        assert verdict.accepted, verdict.log + code
+
+
+CUDA = """
+__device__ float last(const float* a, int n, float* extra) {
+  if (extra) *extra = a[n - 1];
+  return a[0];
+}
+__global__ void k(float* out) {
+  int i = threadIdx.x;
+  float a[4] = {1, 2, 3, 4}, b[4];
+  float *now = a, *next = b;
+  for (int s = 0; s < 3; ++s) {
+    for (int j = 0; j < 4; ++j) next[j] = now[j] + now[(j + 1) % 4];
+    float* t = now; now = next; next = t;
+  }
+  float e = 0;
+  out[i] = last(now, 4, &e) + last(next, 4, nullptr) + e;
+}
+"""
+
+
+@pytest.mark.parametrize("target", VALUE_TARGETS)
+def test_cuda_kernels_swap_local_arrays(tmp_path, target):
+    values = kernel_values(tmp_path, CUDA, target, [("f", [0.0])], 1, ".cu")
+    assert values[0] == [44.0]
+
+
+# The helper adds to the variable that its pointer reads.
+ALIASED = """
+static void add(thread const float* p, thread float& total) { total += p[0]; total += p[0]; }
+kernel void k(device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+  float v[3] = {1, 2, 3}, w[2] = {8, 9};
+  thread float* r = i > 1 ? v : w;
+  add(r, v[0]);
+  out[i] = v[0];
+}
+"""
+
+
+@pytest.mark.parametrize("target", [*VALUE_TARGETS, "rust"])
+def test_a_pointer_to_what_is_also_passed_by_reference_is_refused(tmp_path, target):
+    path = tmp_path / "kernel.metal"
+    path.write_text(ALIASED)
+    with pytest.raises((ValueError, NotImplementedError)):
+        crosstl.translate(str(path), backend=target)
