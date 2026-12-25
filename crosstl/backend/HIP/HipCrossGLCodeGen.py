@@ -9,6 +9,7 @@ from ..compound_literals import CompoundLiteralMixin
 from ..CUDA.array_extents import IntegerConstants
 from ..CUDA.array_parameters import adjust_array_parameters
 from ..CUDA.array_pointers import pointed_array
+from ..CUDA.bit_fields import lower_bit_fields
 from ..CUDA.block_votes import BlockVoteLibrary, insert_block_vote_functions
 from ..CUDA.buffer_layout_import import EmittedBufferLayouts
 from ..CUDA.buffer_memory_qualifiers import buffer_memory_attributes
@@ -706,6 +707,7 @@ class HipToCrossGLConverter(
             self.refuse_import,
             self.collect_generated_matrix_helper_types(ast_node),
         )
+        lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import, "HIP")
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         construct_unions_of_statements(
             ast_node, source_identifier_names(ast_node), self.CONSTANT_QUALIFIERS

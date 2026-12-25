@@ -30,7 +30,7 @@ from .buffer_layout_import import RecordAttributes, declared_placement
 from .function_templates import template_parameters
 from .record_types import base_names, walk
 
-__all__ = ["fold_record_sizes"]
+__all__ = ["Layouts", "fold_record_sizes"]
 
 _LISTS = ("structs", "typedefs", "global_variables", "statements")
 _SIZE_CALLS = {"sizeof": 0, "alignof": 1, "__alignof": 1, "__alignof__": 1}
@@ -57,7 +57,7 @@ def _round(value, alignment):
     return -(-value // alignment) * alignment
 
 
-class _Layouts:
+class Layouts:
     """The sizes and alignments of the types of ``program``."""
 
     def __init__(self, program):
@@ -270,7 +270,7 @@ def _operand_type(operand, layouts, types, function):
 
 def fold_record_sizes(program, types):
     """Write the sizes, alignments and offsets that ``program`` asks of its structures; ``types`` is a ``TypeReader``."""
-    layouts = _Layouts(program)
+    layouts = Layouts(program)
     functions = [
         item
         for name in ("functions", "kernels", "statements")

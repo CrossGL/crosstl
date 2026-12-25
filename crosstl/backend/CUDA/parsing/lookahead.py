@@ -515,7 +515,7 @@ class CudaLookaheadMixin:
             return False
 
         token_type = self.tokens[index][0]
-        if token_type == "RPAREN":
+        if token_type in {"RPAREN", "COLON"}:
             return True
 
         if token_type in {"MULTIPLY", *self.TYPE_REFERENCE_TOKENS}:
@@ -526,6 +526,7 @@ class CudaLookaheadMixin:
 
         next_type = self.tokens[index + 1][0] if index + 1 < len(self.tokens) else "EOF"
         return next_type in {
+            "COLON",
             "SEMICOLON",
             "ASSIGN",
             "LBRACKET",

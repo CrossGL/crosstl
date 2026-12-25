@@ -19,6 +19,7 @@ from ..thread_hierarchy import (
 from ..union_initializers import construct_unions
 from .array_extents import IntegerConstants
 from .array_pointers import pointed_array
+from .bit_fields import lower_bit_fields
 from .block_votes import BlockVoteLibrary, insert_block_vote_functions
 from .buffer_layout_import import EmittedBufferLayouts
 from .buffer_memory_qualifiers import buffer_access, buffer_memory_attributes
@@ -358,6 +359,7 @@ class CudaToCrossGLConverter(
             derived=flatten_base_structures(ast_node, self.refuse_import),
         )
         lower_struct_methods(ast_node, self.refuse_import)
+        lower_bit_fields(ast_node, TypeReader(ast_node), self.refuse_import)
         hoist_static_locals(
             ast_node,
             [*ast_node.functions, *ast_node.kernels],

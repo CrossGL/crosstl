@@ -470,7 +470,7 @@ class HipParser(
             lambda token, text: Token(token.type, text, token.line, token.column),
             lambda text: HipLexer(text).tokenize(),
             # The importer reads an inner structure without member functions itself.
-            chosen=lambda body: "{" in body and "(" in body,
+            chosen=lambda body: ("{" in body and "(" in body) or ":" in body,
         )
         tokens = mark_comparisons(
             tokens,
