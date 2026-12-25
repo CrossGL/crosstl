@@ -21333,7 +21333,7 @@ def _metal_template_arguments_are_local_constants(
         return all(
             re.search(
                 rf"\b(?:static\s+)?(?:constexpr|const)\s+"
-                rf"(?:[A-Za-z_][A-Za-z0-9_:<>]*\s+)+{re.escape(name)}\s*=",
+                rf"(?:[A-Za-z_][A-Za-z0-9_:<>]*\s+)+(?:[^;{{}}]*,\s*)?{re.escape(name)}\s*=",
                 prefix,
             )
             is not None

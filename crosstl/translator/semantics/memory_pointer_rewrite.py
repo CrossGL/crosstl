@@ -567,6 +567,8 @@ class InstanceWriter(AddressWriter, ViewWriter):
         ]
         if None in sides:
             return None
+        if self.lowering.null_choice and node.operator != "-":
+            raise _PointerFormError("a comparison of pointers that may be null")
         self._refuse_buffer_comparison(node, *sides)
         if not any(side.derived for side in sides):
             return None

@@ -2,3 +2,4 @@
 - Function templates that a member of a template structure passes by name (`At<T>::bin(o, at, v, largest<T>)`) are instantiated.
 - Metal files in which several hundred kernels call the same helpers with their own buffers, as PyTorch's scatter kernels do, translate to the targets that write pointers as indices.
 - `atomic<ulong>` operations on a buffer of `long` values translate to HLSL, GLSL and SPIR-V: the buffer takes the type of the atomics when nothing else reads it.
+- An array sized by the second constant of a declaration (`constexpr int LDA = BK + 8, LDB = BN + 8;`) is no longer taken for one of an unknown template parameter.

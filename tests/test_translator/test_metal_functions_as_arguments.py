@@ -141,3 +141,26 @@ kernel void clear(device int* input [[buffer(0)]], device const int* mask [[buff
     registers = dict(re.findall(r"(\w+) : register\((\w+)\)", text))
     assert registers["input"] == registers["mask"] == "t1"
     assert registers["output"] == registers["copy_output"] == "u0"
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_a_constant_that_shares_a_declaration_sizes_an_array(tmp_path, target):
+    source = HEADER + """
+template <typename T, int BK, int BN>
+kernel void run(device T* o [[buffer(0)]], device const T* v [[buffer(1)]],
+                uint lane [[thread_index_in_threadgroup]]) {
+  constexpr int LDA = BK + 1, LDB = BN + 1;
+  threadgroup T As[BK * LDA];
+  threadgroup T Bs[BK * LDB];
+  As[lane] = v[lane];
+  Bs[lane] = v[lane + 1];
+  o[lane] = As[lane] + Bs[lane] + LDB;
+}
+template [[host_name("run_f")]] kernel void run<float, 2, 3>(device float*, device const float*, uint);
+"""
+    path = tmp_path / "sizes.metal"
+    path.write_text(source, encoding="utf-8")
+    text = crosstl.translate(str(path), target, format_output=False)
+    if target in ("directx", "slang"):
+        assert re.search(r"groupshared float \w*As\[6\]", text)
+        assert re.search(r"groupshared float \w*Bs\[8\]", text)

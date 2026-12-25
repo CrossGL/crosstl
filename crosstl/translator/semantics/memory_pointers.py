@@ -271,6 +271,9 @@ class PointerLowering:
         )
         self.index_definitions = {}  # Slot -> the terms each definition gives it.
         self.moved = set()  # Slots a step changes.
+        self.null_choice = (
+            False  # Whether a pointer that may be null is written as if it never were.
+        )
         self.wide = (
             {}
         )  # Buffer -> the kind of its 64-bit atomics, where that is not the declared one.
@@ -1083,6 +1086,10 @@ class PointerLowering:
             return next((side for side in sides if side is not None), None)
         if any(null) and any(sides) and self.target in _VIEW_TARGETS:
             index = null.index(False)
+            if sides[index].space in ("local", "constant"):
+                # Reading through the null pointer is undefined, so only a test of the pointer tells the two apart.
+                self.null_choice = True
+                return sides[index]
             given = self._one_of(
                 instance, sides[index], {*_members(sides[index]), None}
             )

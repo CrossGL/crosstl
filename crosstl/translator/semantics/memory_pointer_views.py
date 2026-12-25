@@ -300,6 +300,8 @@ class ViewWriter:
 
     def points_somewhere(self, place):
         """Whether the pointer ``place`` is not null."""
+        if self.lowering.null_choice and not place.members:
+            raise _PointerFormError(place.root)
         if None not in place.members:
             return A.LiteralNode(place.space != NULL, A.PrimitiveType("bool"))
         return A.BinaryOpNode(self._which(place), "!=", _int(0))
