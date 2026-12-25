@@ -19,6 +19,8 @@ class WGSLBindingMixin:
     """Binding members of ``WGSLCodeGen``."""
 
     def stage_return_attributes(self, stage_name, function):
+        if stage_name == "task":
+            return ("@builtin(mesh_task_size)",)
         attributes = getattr(function, "attributes", []) or []
         if not attributes and stage_name == "fragment":
             return_type = getattr(function, "return_type", None)
@@ -76,6 +78,7 @@ class WGSLBindingMixin:
             "invariant",
             "interpolate",
             "location",
+            "per_primitive",
         }:
             return None
 

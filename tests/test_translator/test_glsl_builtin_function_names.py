@@ -17,6 +17,7 @@ from crosstl.translator.codegen.glsl_builtin_functions import (
     GLSL_BUILTIN_FUNCTION_NAMES,
     GLSL_CORE_BUILTIN_FUNCTIONS,
 )
+from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 
 TARGETS = ("opengl", "webgl")
 
@@ -52,6 +53,17 @@ USER_FUNCTION = """shader main {
         vec4 main(vec2 uv @ TexCoord0) @ gl_FragColor {
             float distance = 0.5;
             return vec4(uv, mix(uv.x, uv.y), clamp(distance, 0.0, 1.0));
+        }
+    }
+}
+"""
+
+NAMED_VARIABLE = """shader main {
+    RWStructuredBuffer<float> values @binding(0);
+    compute {
+        void main(uint3 id @gl_GlobalInvocationID) {
+            float NAME = values[id.x];
+            values[id.x] = min(NAME, 1.0);
         }
     }
 }
@@ -234,7 +246,6 @@ def test_rendering_again_reserves_only_called_names():
         glsl_builtin_name_reserved,
         reset_builtin_spellings,
     )
-    from crosstl.translator.codegen.GLSL_codegen import GLSLCodeGen
 
     codegen = GLSLCodeGen()
     reset_builtin_spellings(codegen)
@@ -272,3 +283,24 @@ def test_core_names_cover_the_pinned_specification():
         pytest.skip(f"pinned GLSL sources unavailable: {error}")
     assert core <= GLSL_CORE_BUILTIN_FUNCTIONS
     assert subgroup <= GLSL_BUILTIN_FUNCTION_NAMES
+
+
+@pytest.mark.parametrize("name, renderings", [("low", 1), ("min", 2)])
+def test_a_compute_shader_is_rendered_once_and_again_for_a_reserved_name(
+    tmp_path, monkeypatch, name, renderings
+):
+    """Neither the version of GLSL that compute shaders need nor a name found before starts another rendering."""
+    count = []
+    attempt = GLSLCodeGen._generate_program_attempt
+
+    def counted(self, *args, **kwargs):
+        count.append(1)
+        return attempt(self, *args, **kwargs)
+
+    monkeypatch.setattr(GLSLCodeGen, "_generate_program_attempt", counted)
+    path = tmp_path / "kernel.cgl"
+    path.write_text(NAMED_VARIABLE.replace("NAME", name))
+    code = crosstl.translate(str(path), backend="opengl", format_output=False)
+    assert code.startswith("#version 430 core")
+    assert len(count) == renderings
+    assert f"float {'min_' if name == 'min' else name} = " in code

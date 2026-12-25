@@ -2,10 +2,11 @@
 
 GLSL output writes the lowest version that expresses the program. A program without a ``#version`` line of its
 own starts from the lowest version of the output's profile, GLSL 3.30 (``#version 330 core``, the oldest desktop
-version this generator writes), or GLSL ES 3.00 for GLSL ES output (:mod:`.glsl_source_directives`). Ray tracing
-stages start from GLSL 4.60, which GL_EXT_ray_tracing requires. Once the program is rendered the generator raises
-the line to the lowest version that has every construct it uses (:mod:`.glsl_version_requirements`) and renders it
-again from there.
+version this generator writes), or GLSL ES 3.00 for GLSL ES output (:mod:`.glsl_source_directives`). A stage that
+needs a later version starts from that one: compute shaders from GLSL 4.30 or GLSL ES 3.10, and ray tracing stages
+from GLSL 4.60, which GL_EXT_ray_tracing requires. Once the program is rendered the generator raises the line to
+the lowest version that has every construct it uses (:mod:`.glsl_version_requirements`) and renders it again from
+there.
 
 The emitter decides a few forms from the version while it renders: whether to write ``layout(binding)``, and
 whether a half or bfloat16 conversion, a 64-bit bit cast or a floating remainder can be written at all. At the

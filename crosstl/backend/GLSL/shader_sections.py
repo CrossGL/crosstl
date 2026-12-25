@@ -81,6 +81,12 @@ class GLSLShaderSectionMixin:
         self.apply_builtin_redeclaration_qualifiers(
             [*self.inputs, *self.outputs], builtin_redeclaration_qualifiers
         )
+        for variable in (*self.inputs, *self.outputs):
+            # ``out float gl_ClipDistance[2];`` gives the built-in a size (GLSL 4.60 section 7.1.7).
+            if variable.name in self.VERTEX_BUILTIN_OUTPUT_TYPES and not getattr(
+                variable, "semantic", None
+            ):
+                variable.semantic = variable.name
 
         fragment_writes_builtin_output = any(
             self.fragment_main_writes_name(node, name)

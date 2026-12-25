@@ -6,6 +6,7 @@ from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
 from ..atomic_operand_types import convert_atomic_operands
+from ..atomic_subtraction import lower_atomic_subtraction
 from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
@@ -44,6 +45,7 @@ from ..tail_values import return_tail_values
 from ..texture_swizzles import canonicalize_texture_swizzles
 from ..threadgroup_memory import place_threadgroup_memory
 from ..union_word_views import split_union_word_views
+from ..unused_templates import drop_unused_templates
 from ..vector_logic import lower_vector_logic
 from ..vector_selections import lower_vector_selections
 from ..vector_value_conversions import write_vector_conversions
@@ -59,6 +61,7 @@ def run(program, report, entry_point=None) -> None:
     zero_empty_scalar_initializers(program, report.target)
     shorten_zero_structures(program, report.target)
     lower_match_statements(program, report.target)
+    drop_unused_templates(program, report.target)
     write_generic_arguments(program, report.target)
     return_tail_values(program, report.target)
     type_brace_initializers(program, report.source, report.target)
@@ -98,11 +101,19 @@ def run(program, report, entry_point=None) -> None:
         convert_matrix_scalar_operands(program, report.target)
     lower_subpass_inputs(program, report.target)
     strip_non_uniform_qualifiers(program, report.target)
+<<<<<<< HEAD
     if report.may_use_part(*ATOMIC_WORDS):
         lower_float_bit_atomics(program, report.target)
         canonicalize_atomic_calls(program, report.target)
         convert_atomic_operands(program, report.target)
         lower_weak_compare_exchange(program, report.target)
+=======
+    lower_float_bit_atomics(program, report.target)
+    lower_atomic_subtraction(program, report.target)
+    canonicalize_atomic_calls(program, report.target)
+    convert_atomic_operands(program, report.target)
+    lower_weak_compare_exchange(program, report.target)
+>>>>>>> kernel-array-pointers
     lower_atomic_fences(program, report.target)
     if report.may_use_part(*ATOMIC_WORDS):
         hlsl_out_argument_atomics(program, report.target)

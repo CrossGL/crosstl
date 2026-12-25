@@ -1,0 +1,1 @@
+Local arrays of pointers into a buffer may be filled with stepped casts and results of helpers, such as `rows[k] = (device const float2*)(row(src, k) + 2)`, and passed to helpers, in HLSL, GLSL, SPIR-V, WGSL, Slang and Rust output.

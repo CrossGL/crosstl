@@ -23,6 +23,7 @@ from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..host_functions import drop_host_functions
 from ..inferred_locals import type_inferred_locals
 from ..lane_bit_casts import lower_lane_bit_casts
+from ..lane_matrices import lower_lane_matrices
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
 from ..metal_half_unpacks import lower_metal_half_unpacks
@@ -79,8 +80,13 @@ def run(program, report, entry_point=None) -> None:
     point_into_arrays(program)
     write_pointers_as_references(program, report.target, report.source)
     write_raw_buffer_access_as_references(program, report.target)
+<<<<<<< HEAD
     if report.may_use(SUBGROUP_MATRIX_NODES):
         lower_subgroup_matrices(program, report.target)
+=======
+    lower_lane_matrices(program, report.target)
+    lower_subgroup_matrices(program, report.target)
+>>>>>>> kernel-array-pointers
     specialize_block_parameters(program, report.target)
     lower_atomic_counters(program, report.target)
     lower_rectangle_textures(program, report.target)
