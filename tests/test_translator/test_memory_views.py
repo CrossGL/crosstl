@@ -293,8 +293,8 @@ kernel void run(device const char* src [[buffer(0)]], device uint* dst [[buffer(
     [
         # Atomics on one of two buffers.
         "uint* p = (uint*)(uint16_t*)words; p = (uint*)(uint16_t*)other; outp[0] = atomicAdd(p[1], 1u);",
-        # A 64-bit integer in a local array.
-        "uint local[4]; uint64_t* p = (uint64_t*)local; outp[0] = uint(p[1]);",
+        # A 64-bit integer that moves over a local array.
+        "uint local[4]; uint64_t* p = (uint64_t*)local; p++; outp[0] = uint(p[0]);",
     ],
 )
 def test_untraced_views_are_refused(tmp_path, target, body):

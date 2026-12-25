@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 
+from .glam_affine import AFFINE_TYPES
 from .glam_functions import (
     called_function,
     euler_function,
@@ -274,6 +275,10 @@ class RustGlamLibraryMixin:
         if resolved is None:
             return None
         type_name, name = resolved
+        if name == "from" and len(args) == 1:
+            affine = str(self.infer_value_type(arg_nodes[0])).rsplit("::", 1)[-1]
+            if affine in AFFINE_TYPES:
+                return f"{affine}_to_matrix({args[0]})"
         call = self._glam_function(type_name, name, args, arg_nodes)
         if call is not None:
             return self._glam_call(call)
