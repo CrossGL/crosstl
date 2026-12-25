@@ -519,6 +519,24 @@ class DirectXCompileTimeGlobalMixin:
 
         validate(expression)
 
+    def collect_directx_integer_globals(self, global_vars):
+        """Name the integer constants among ``global_vars`` before anything reads an array size."""
+        for node in global_vars or []:
+            name = getattr(node, "name", None)
+            if name and self.is_directx_compile_time_global_candidate(node):
+                self.record_directx_integer_global(node, name)
+
+    def record_directx_integer_global(self, node, name):
+        vtype = getattr(node, "var_type", getattr(node, "vtype", None))
+        if self.map_type(vtype) not in {"int", "uint", "int64_t", "uint64_t"}:
+            return
+        value = evaluate_literal_int_expression(
+            getattr(node, "initial_value", None),
+            self.literal_int_constants,
+        )
+        if value is not None:
+            self.literal_int_constants[name] = value
+
     def prepare_directx_compile_time_globals(self, ast, global_vars):
         self.directx_compile_time_global_node_ids = set()
         self.directx_omitted_compile_time_global_node_ids = set()
@@ -570,15 +588,7 @@ class DirectXCompileTimeGlobalMixin:
             self.directx_compile_time_global_node_ids.add(id(node))
             if name:
                 known_constant_names.add(name)
-
-            if self.map_type(vtype) not in {"int", "uint", "int64_t", "uint64_t"}:
-                continue
-            value = evaluate_literal_int_expression(
-                getattr(node, "initial_value", None),
-                self.literal_int_constants,
-            )
-            if value is not None and name:
-                self.literal_int_constants[name] = value
+                self.record_directx_integer_global(node, name)
 
     def hlsl_compile_time_default_initializer(self, node, expression, expected_type):
         mapped_type = self.map_type(expected_type)

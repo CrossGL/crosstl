@@ -21,6 +21,10 @@ concrete code and keeps its spelling.  A name is rewritten only when its owner,
 directly or through the type aliases visible at the name, is a concrete struct
 and the member alias resolves in that struct's scope; anything else is left for
 the existing diagnostics.
+
+:func:`resolve_instance_qualified_type_aliases` does the same while the owner is still written as an instance of its
+template, ``typename Max<float>::pair_t``. A call such as ``scan(op, x)`` of an ``x`` of that type has to see that it
+is a ``Pair<float, float>`` before it can choose the overload for pairs. Templates with specializations are left alone.
 """
 
 from __future__ import annotations
@@ -32,6 +36,85 @@ _TYPENAME_QUALIFIED_RE = re.compile(
     r"(?<![A-Za-z0-9_:])typename\s+(?P<owner>(?:::)?[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)"
     r"\s*::\s*(?P<member>[A-Za-z_]\w*)(?![\w:<])"
 )
+_TYPENAME_INSTANCE_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])typename\s+(?:::)?(?P<owner>[A-Za-z_]\w*)\s*<"
+)
+_MEMBER_RE = re.compile(r"\s*::\s*(?P<member>[A-Za-z_]\w*)(?![\w<]|\s*::)")
+
+
+def resolve_instance_qualified_type_aliases(preprocessor: Any, code: str) -> str:
+    """``code`` with ``typename Owner<arguments>::alias`` replaced by the type outside template declarations."""
+    if "typename" not in code:
+        return code
+    matches = list(_TYPENAME_INSTANCE_RE.finditer(code))
+    if not matches:
+        return code
+    ignored = sorted(
+        [
+            *preprocessor._find_template_declaration_spans(code),
+            *preprocessor._find_comment_and_literal_spans(code),
+        ]
+    )
+    owners: dict[str, list] = {}
+    for template in preprocessor._find_template_structs(code):
+        if not template.is_forward_declaration:
+            owners.setdefault(template.name, []).append(template)
+    replacements: list[tuple[int, int, str]] = []
+    for match in matches:
+        templates = owners.get(match.group("owner"), [])
+        if (
+            len(templates) != 1
+            or preprocessor._containing_span(match.start(), ignored) is not None
+            or re.search(rf"\b(?:struct|class)\s+{match.group('owner')}\s*<", code)
+        ):
+            continue
+        close = preprocessor._find_matching_angle(code, match.end() - 1)
+        member = None if close is None else _MEMBER_RE.match(code, close + 1)
+        if member is None:
+            continue
+        target = _instance_alias_target(
+            preprocessor,
+            templates[0],
+            preprocessor._split_top_level_commas(code[match.end() : close]),
+            member.group("member"),
+        )
+        if target is not None:
+            replacements.append((match.start(), member.end(), target))
+    if not replacements:
+        return code
+    return preprocessor._apply_text_replacements(code, replacements)
+
+
+def _instance_alias_target(preprocessor, template, arguments, member):
+    """The type that ``member`` names in the instance of ``template``, or ``None`` when it is not a plain alias."""
+    if template.variadic_template_parameters:
+        return None
+    arguments = (
+        preprocessor._template_arguments_with_resolved_defaults(template, arguments)
+        or arguments
+    )
+    if len(arguments) != len(template.template_parameters):
+        return None
+    opening = template.source.find("{")
+    closing = preprocessor._find_matching_brace(template.source, opening)
+    if opening < 0 or closing is None:
+        return None
+    aliases = preprocessor._collect_struct_scope_type_aliases(
+        template.source[opening + 1 : closing - 1]
+    )
+    if member not in aliases:
+        return None
+    names = dict(zip(template.template_parameters, arguments))
+    target = member
+    for _step in range(len(aliases) + 1):
+        expanded = preprocessor._replace_identifiers(target, aliases)
+        if expanded == target:
+            break
+        target = expanded
+    else:
+        return None
+    target = preprocessor._replace_identifiers(target, names)
+    return preprocessor._normalize_template_argument_text(target)
 
 
 def resolve_concrete_qualified_type_aliases(preprocessor: Any, code: str) -> str:

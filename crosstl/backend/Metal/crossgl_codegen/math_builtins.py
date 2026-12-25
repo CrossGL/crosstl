@@ -19,6 +19,14 @@ from .support import (
     MetalStandardLibraryWrapperLoweringError,
 )
 
+# Library functions without a rule of their own, whose first argument has the result's type or gives it.
+_KEEPS_FIRST_ARGUMENT = frozenset(
+    "addsat clz ctz extract_bits fdim frexp hadd insert_bits ldexp mad24 madhi madsat modf mul24 mulhi nextafter "
+    "popcount reverse_bits rhadd rotate subsat".split()
+)
+_FIRST_ARGUMENT_COMPONENTS = frozenset({"distance_squared", "length_squared"})
+_UNSIGNED = {"char": "uchar", "short": "ushort", "int": "uint", "long": "ulong"}
+
 
 class MetalMathBuiltinMixin:
     """Members of ``MetalToCrossGLConverter``: materialized standard-library wrappers and math builtin overload resolution."""
@@ -535,12 +543,41 @@ class MetalMathBuiltinMixin:
             a > b for a, b in zip(left, right)
         )
 
+    def metal_first_argument_result_type(self, expression):
+        """The type of a library call that its first argument gives, such as ``clz(x)`` or ``length_squared(v)``."""
+        name = str(expression.name).lstrip(":")
+        if name.startswith("metal::"):
+            name = name[len("metal::") :]
+        if (
+            not expression.args
+            or name not in _KEEPS_FIRST_ARGUMENT | _FIRST_ARGUMENT_COMPONENTS | {
+                "absdiff",
+                "ilogb",
+            }
+            or self.metal_user_function_overloads(expression.name)
+        ):
+            return None
+        first = self.expression_metal_type(expression.args[0])
+        if first is None or name in _KEEPS_FIRST_ARGUMENT:
+            return first
+        component, *shape = self.metal_vector_component_parts(first) or (first,)
+        if name in _FIRST_ARGUMENT_COMPONENTS:
+            return component if shape else None
+        scalar = self.metal_source_overload_value_type(component)
+        if name == "ilogb":
+            scalar = "int"
+        elif scalar in _UNSIGNED:
+            scalar = _UNSIGNED[scalar]
+        return (
+            self.metal_vector_type_from_element(scalar, shape[0]) if shape else scalar
+        )
+
     def metal_math_builtin_result_type(self, expression):
         builtin_name = self.resolve_metal_math_builtin_name(
             expression.name, expression.args
         )
         if builtin_name is None:
-            return None
+            return self.metal_first_argument_result_type(expression)
         rule = self.metal_math_builtin_result_rules.get(builtin_name)
         if rule is None:
             return None

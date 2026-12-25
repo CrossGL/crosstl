@@ -1,9 +1,9 @@
-"""Functions no entry point reaches that call a template nothing instantiated.
+"""Templates that nothing instantiated, and the functions that call them.
 
 Only the templates that an entry point reaches become concrete functions, and the others leave the program. A helper of
 a shared header may still call one of those, as PyTorch's ``offset_from_thread_index`` calls ``pos_from_thread_index``
 in kernels that use neither. A call to a function that is gone reads as an undeclared name, so the unused caller leaves
-the program too.
+the program too. A template that only a structure template calls has to stay until that structure is concrete.
 """
 
 from __future__ import annotations
@@ -14,7 +14,12 @@ from typing import Any
 
 from crosstl.backend.Metal.name_patterns import any_name
 
-__all__ = ["remove_unused_callers_of_dropped_templates"]
+__all__ = [
+    "remove_unused_callers_of_dropped_templates",
+    "templates_called_by_template_structures",
+]
+
+_IDENTIFIERS = re.compile(r"[A-Za-z_]\w*")
 
 
 def remove_unused_callers_of_dropped_templates(
@@ -68,3 +73,19 @@ def _never_named(source: str, unused: list[Any], used: list[Any]) -> list[Any]:
         used = [function for function in unused if function.name in named]
         unused = [function for function in unused if function.name not in named]
     return unused
+
+
+def templates_called_by_template_structures(
+    preprocessor: Any, source: str, templates: Collection[Any]
+) -> set[str]:
+    """The names of ``templates`` that a member of a structure template names, such as ``init = zero<T>(0)``.
+
+    No function of the program calls them while the structure is a template, so they look unused until it is concrete.
+    """
+    names = {template.name for template in templates}
+    return {
+        name
+        for structure in preprocessor._find_template_structs(source)
+        for name in _IDENTIFIERS.findall(structure.source)
+        if name in names
+    }
