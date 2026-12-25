@@ -1,0 +1,1 @@
+A Metal structure may hold an array of pointers into buffers, as the loaders of MLX's 3D convolution do, in HLSL, GLSL, SPIR-V, WGSL, Slang and Rust output. A function may move those pointers and copy the array. They were refused.

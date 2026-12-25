@@ -4,9 +4,10 @@ The reference names the object itself ([dcl.init.ref]/5) for its whole life, so 
 instead. That gives ``strides[i]`` the element type of ``params.strides`` before any template argument is deduced
 from it, and leaves targets without local references nothing to express.
 
-Only ``auto&`` and ``metal::array<T, N>&`` declarations bound to a path of names joined by ``.`` are replaced: a
-pointer or an index in the initializer could change after the reference is bound. A vector swizzle is a value, not an
-object, and a name declared again inside the reference's scope would make the path mean something else.
+Only ``auto&`` and ``metal::array<T, N>&`` declarations bound to a path of names joined by ``.``, or to the
+``thread_elements()`` of the SIMD-group matrix at such a path, are replaced: a pointer or an index in the initializer
+could change after the reference is bound. A vector swizzle is a value, not an object, and a name declared again
+inside the reference's scope would make the path mean something else.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ __all__ = ["replace_reference_locals"]
 _DECLARATION_RE = re.compile(
     r"(?<=[;{}])\s*(?P<declaration>(?:(?:const|constant|device|thread|threadgroup)\s+)*"
     r"(?:auto\s*&|(?:::\s*)?(?:metal\s*::\s*)?array\s*<[^;{}()&=]*>\s*&)"
-    r"\s*(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*;)"
+    r"\s*(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<path>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)"
+    r"(?P<elements>\s*\.\s*thread_elements\s*\(\s*\))?\s*;)"
 )
 _SWIZZLE_RE = re.compile(r"[xyzw]{1,4}|[rgba]{1,4}")
 _MEMBER_ACCESS_RE = re.compile(r"(?:\.|->|::)\s*\Z")
@@ -78,7 +80,7 @@ def _uses(preprocessor: Any, code: str, masked: str, match: re.Match):
     )
     if scope_end >= len(code):
         return None
-    path = ".".join(names)
+    path = ".".join(names) + (".thread_elements()" if match.group("elements") else "")
     replacements = []
     for use in named_identifiers(masked[:scope_end], {name, root}, match.end()):
         if _MEMBER_ACCESS_RE.search(masked, max(0, use.start() - 40), use.start()):
