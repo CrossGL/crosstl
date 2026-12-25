@@ -1,7 +1,7 @@
-"""Elements of a block array chosen at run time, for GLSL ES, which indexes such an array with constants only.
+"""Elements of a block array chosen at run time, for GLSL ES and WGSL, which index no such array at run time.
 
 Every index into an array of uniform blocks or storage blocks is a constant expression in GLSL ES 3.00 and 3.10 (ESSL
-3.10 section 4.3.9). Desktop GLSL, HLSL, SPIR-V and Metal choose the element at run time. :func:`select_block_array_elements`
+3.10 section 4.3.9), and WGSL has no arrays of buffers: :mod:`wgsl_resource_arrays` declares a variable per element. Desktop GLSL, HLSL, SPIR-V and Metal choose the element at run time. :func:`select_block_array_elements`
 moves such a read into a function that compares the index, and repeats a statement that writes for each element:
 
 .. code-block:: glsl
@@ -14,8 +14,9 @@ moves such a read into a function that compares the index, and repeats a stateme
     if (int(i) == 1) { b[1].total += n; }           // b[i].total += n;
     else { b[0].total += n; }
 
-An index past the end selects element 0. Refused are an array without a size, a use of a whole block, and a write whose
-value the program uses, such as ``x = atomicAdd(b[i].total, 1)``.
+An index past the end selects element 0. A statement that uses the value of a write,
+``x = atomicAdd(b[i].total, 1)``, is repeated as a whole. Refused are an array without a size, a use of a whole block,
+and such a write in the header of a loop or in a condition.
 """
 
 from __future__ import annotations
@@ -29,12 +30,18 @@ from .non_uniform_indices import without_non_uniform_qualifier
 from .rewrite import call, child_slot_list, clone, get_child, set_child
 from .webgl_sampler_arrays import ConstantIndexWalker
 
-__all__ = ["BlockArrayIndexError", "select_block_array_elements"]
+__all__ = [
+    "BlockArrayIndexError",
+    "select_block_array_elements",
+    "write_block_array_elements",
+]
 
 _TARGETS = frozenset({"webgl", "gles", "essl"})
 _PREFIX = "cgl_element_"
 _MARK = "glsl_es_block_arrays"
-_BUFFERS = frozenset({"StructuredBuffer", "RWStructuredBuffer"})
+_BUFFERS = frozenset(
+    "StructuredBuffer RWStructuredBuffer ByteAddressBuffer RWByteAddressBuffer".split()
+)
 _LOAD = "buffer_load"
 _DIMENSIONS = "buffer_dimensions"
 # Calls that write to a buffer they are given, by the start of their names, and the ones with an output after the first.
@@ -42,6 +49,8 @@ _WRITING_CALLS = ("atomic", "interlocked", "buffer_", "imageatomic")
 _OUTPUT_CALLS = frozenset(
     "modf frexp uaddCarry usubBorrow umulExtended imulExtended".split()
 )
+_ES_LIMIT = "GLSL ES indexes a block array with constant expressions only"
+_LIMITS = {"wgsl": "WGSL has no arrays of buffers"}
 _INT = A.PrimitiveType("int")
 _UINT = A.PrimitiveType("uint")
 
@@ -55,9 +64,13 @@ class BlockArrayIndexError(TranslationDiagnostic):
 
 def select_block_array_elements(program, target) -> None:
     """Give every index into a block array of ``program`` a constant value, for the GLSL ES targets."""
-    if str(target or "").lower() not in _TARGETS or not isinstance(
-        program, A.ShaderNode
-    ):
+    if str(target or "").lower() in _TARGETS:
+        write_block_array_elements(program, target)
+
+
+def write_block_array_elements(program, target) -> None:
+    """Move each use of a run-time element of a block array to functions and statements with constant indices."""
+    if not isinstance(program, A.ShaderNode):
         return
     walker = _BlockArrays(program, str(target).lower())
     walker.run_program()
@@ -184,7 +197,7 @@ class _BlockArrays(ConstantIndexWalker):
 
     def refuse(self, array, reason):
         raise BlockArrayIndexError(
-            f"'{array}' {reason}; GLSL ES indexes a block array with constant expressions only",
+            f"'{array}' {reason}; {_LIMITS.get(self.target, _ES_LIMIT)}",
             target=self.target,
         )
 
@@ -195,6 +208,8 @@ class _BlockArrays(ConstantIndexWalker):
         if isinstance(node, A.ASTNode) and not isinstance(
             node, (A.FunctionNode, A.StructNode)
         ):
+            if isinstance(node, A.BlockNode):
+                node.statements = self.split_declarations(node.statements)
             for field, key in child_slot_list(node):
                 child = get_child(node, field, key)
                 written = self.written(child) if _holds_statement(node, child) else None
@@ -206,8 +221,52 @@ class _BlockArrays(ConstantIndexWalker):
 
     def written(self, statement):
         """The run-time element of a storage block array that ``statement`` writes, or ``None``."""
+        if isinstance(statement, A.ReturnNode):
+            return self.written_within(statement)
         if isinstance(statement, A.ExpressionStatementNode):
             statement = statement.expression
+        place = self.written_place(statement)
+        if place is None and isinstance(
+            statement, (A.ExpressionNode, A.AssignmentNode)
+        ):
+            place = self.written_within(statement)
+        return place
+
+    def written_within(self, statement):
+        """The element that a part of ``statement`` writes, unless a condition decides whether it is evaluated."""
+        parts = [part for part in statement.walk() if part is not statement]
+        if any(
+            isinstance(part, A.TernaryOpNode)
+            or (isinstance(part, A.BinaryOpNode) and part.op in ("&&", "||"))
+            for part in [statement, *parts]
+        ):
+            return None
+        places = (self.written_place(part) for part in parts)
+        return next((place for place in places if place is not None), None)
+
+    def split_declarations(self, statements):
+        """``statements`` with each declaration whose initial value writes to a chosen element as an assignment."""
+        split = []
+        for statement in statements:
+            split.append(statement)
+            value = getattr(statement, "initial_value", None)
+            if (
+                isinstance(statement, A.VariableNode)
+                and isinstance(value, A.ExpressionNode)
+                and statement.var_type is not None
+                and not _names(statement) & {"const", "constant"}
+                and (self.written_place(value) or self.written_within(value))
+            ):
+                statement.initial_value = None
+                split.append(
+                    A.ExpressionStatementNode(
+                        A.AssignmentNode(A.IdentifierNode(statement.name), value)
+                    )
+                )
+        return split
+
+    def written_place(self, statement):
+        """The run-time element of a storage block array that the expression ``statement`` writes itself."""
         if isinstance(statement, A.AssignmentNode):
             places = [statement.target]
         elif isinstance(statement, A.UnaryOpNode):

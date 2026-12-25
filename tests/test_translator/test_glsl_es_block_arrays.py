@@ -119,7 +119,7 @@ def test_desktop_output_keeps_the_index(tmp_path):
         ),
         (
             "layout(binding = 0) buffer B { uint n; } b[2];",
-            "o[0] = atomicAdd(b[o[1]].n, 1u);",
+            "if (atomicAdd(b[o[1]].n, 1u) > 0u) o[0] = 1u;",
             "written there",
         ),
         (
@@ -136,6 +136,20 @@ def test_what_needs_the_index_itself_is_refused(tmp_path, declaration, body, rea
     )
     with pytest.raises(BlockArrayIndexError, match=reason):
         translate(tmp_path, source, "shader.comp", "gles")
+
+
+def test_a_statement_that_uses_the_value_of_a_write_is_repeated(tmp_path):
+    generated = translate(
+        tmp_path,
+        "#version 450\nlayout(local_size_x = 1) in;\nlayout(binding = 0) buffer B { uint n; } b[2];\n"
+        "layout(binding = 5) buffer O { uint o[]; };\n"
+        "void main() { uint old = atomicAdd(b[o[1]].n, 1u); o[0] = old + atomicMax(b[o[1]].n, 4u); }\n",
+        "shader.comp",
+        "gles",
+    )
+    for element in (0, 1):
+        assert f"old = atomicAdd(b[{element}]" in generated
+        assert f"atomicMax(b[{element}]" in generated
 
 
 def test_storage_blocks_are_read_and_written_as_in_the_source(tmp_path):

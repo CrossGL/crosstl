@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..array_length import fold_array_lengths
-from ..colour_attachment_inputs import refuse_colour_attachment_inputs
+from ..colour_attachment_inputs import lower_colour_attachment_inputs
 from ..constant_buffer_size import refuse_large_constant_buffers
 from ..constant_buffers import declare_uniform_constant_buffers
 from ..debug_printf import refuse_debug_printf, refuse_debug_printf_values
@@ -17,6 +17,7 @@ from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
 from ..image_parameter_formats import format_image_parameters
 from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
+from ..lod_queries import write_lod_queries
 from ..multisample_offsets import add_multisample_offsets
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
@@ -32,6 +33,7 @@ from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
 from ..webgl_gathers import lower_webgl_gathers
 from ..webgl_sampler_arrays import select_sampler_array_elements
+from ..wgsl_resource_arrays import lower_resource_arrays
 
 __all__ = ["run"]
 
@@ -41,7 +43,7 @@ def run(program, report, entry_point=None) -> None:
     write_fixed_sampler_reads(program, report.target)
     bind_fixed_samplers(program, report.target)
     refuse_imageblocks(program, report.target, entry_point)
-    refuse_colour_attachment_inputs(program, report.target)
+    lower_colour_attachment_inputs(program, report.target)
     legalize_sampler_states(program, report.target)
     refuse_shader_record_buffers(program, report.target)
     refuse_debug_printf(program, report.target)
@@ -70,3 +72,5 @@ def run(program, report, entry_point=None) -> None:
     lower_webgl_gathers(program, report.target)
     select_sampler_array_elements(program, report.target)
     select_block_array_elements(program, report.target)
+    write_lod_queries(program, report.target)
+    lower_resource_arrays(program, report.target)

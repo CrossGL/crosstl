@@ -526,6 +526,13 @@ def _sinh(x):
     return c.divide(c.subtract(x.exp(c), x.copy_negate().exp(c)), 2)
 
 
+def _expm1(x):
+    # e^x - 1 = 2 e^(x/2) sinh(x/2)
+    c = _WIDE
+    half = c.divide(x, 2)
+    return c.multiply(c.multiply(2, half.exp(c)), _sinh(half))
+
+
 def _cosh(x):
     c = _WIDE
     return c.divide(c.add(x.exp(c), x.copy_negate().exp(c)), 2)
@@ -656,6 +663,8 @@ _REFERENCES = {
     "asinh": _asinh,
     "acosh": _acosh,
     "atanh": _atanh,
+    "expm1": _expm1,
+    "log1p": _log1p,
     "sin": _sin,
     "cos": _cos,
     "tan": _tan,
@@ -969,6 +978,36 @@ def _atanh_samples(rng, count):
     return (_unit_interval(rng, count, [0.5, 2.0**-28, 0.25]),)
 
 
+def _expm1_samples(rng, count):
+    ln2 = math.log(2)
+    boundaries = [0.5 * ln2, 1.5 * ln2, 56 * ln2, 2.0**-54, 0.25, 1.0]
+    values = np.concatenate(
+        [
+            rng.uniform(-60.0, 709.78, count),
+            rng.uniform(-2.0, 2.0, count // 2),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, 9)),
+            _signed(rng, _neighbours(boundaries)),
+            _neighbours(np.arange(-80, 1024, 7) * ln2, 1),
+        ]
+    )
+    return (values[(values < 709.782712893384) & (values != 0.0)],)
+
+
+def _log1p_samples(rng, count):
+    boundaries = [math.sqrt(2) - 1, 2.0**-29, 2.0**-54, 1.0, 2.0**53]
+    values = np.concatenate(
+        [
+            _positive_patterns(rng, count),
+            rng.uniform(-1.0, 1.0, count // 2),
+            _signed(rng, _magnitudes(rng, count // 3, -1074, 0)),
+            _neighbours(boundaries),
+            _neighbours([math.sqrt(0.5) - 1, -(2.0**-29), -0.5]),
+            np.ldexp(rng.uniform(1.0, 2.0, 50), -rng.integers(1, 54, 50)) - 1.0,
+        ]
+    )
+    return (values[(values > -1.0) & np.isfinite(values) & (values != 0.0)],)
+
+
 def _round_away_samples(rng, count):
     # Every binade from the subnormals to 2^60, the halfway points of each integer magnitude below 2^53 that the
     # word arithmetic treats differently (the high and the low word, the carry into the exponent) and their
@@ -1065,6 +1104,8 @@ _SAMPLES = {
     "asinh": _asinh_samples,
     "acosh": _acosh_samples,
     "atanh": _atanh_samples,
+    "expm1": _expm1_samples,
+    "log1p": _log1p_samples,
     "sin": _trig_samples,
     "cos": _trig_samples,
     "tan": _trig_samples,

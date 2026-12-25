@@ -6,9 +6,17 @@ from .array_utils import (
     split_array_type_suffix,
 )
 from .c_family_operands import postfix_operand
+from .slang_projected_compare import slang_biased_compare
 
 _COMPARABLE = frozenset(
-    {"sampler2D", "sampler2DArray", "samplerCube", "samplerCubeArray"}
+    {
+        "sampler1D",
+        "sampler1DArray",
+        "sampler2D",
+        "sampler2DArray",
+        "samplerCube",
+        "samplerCubeArray",
+    }
 )
 
 
@@ -600,28 +608,38 @@ class SlangTextureSamplingMixin:
                 self.zero_value_for_type(self.current_expression_expected_type),
             )
 
-        if func_name == "textureCompare":
-            if extra_args:
-                return self.unsupported_texture_compare_call(
-                    func_name, "accepts no extra arguments"
-                )
-            return self.slang_texture_method_call(
-                texture_name, "SampleCmp", args, coord, compare
+        if func_name in {"textureCompare", "textureCompareOffset"}:
+            has_offset = func_name == "textureCompareOffset"
+            method, operands, bias_reason = slang_biased_compare(
+                self, extra_args, int(has_offset)
             )
-
-        if func_name == "textureCompareOffset":
-            if len(extra_args) != 1:
+            if bias_reason:
+                return self.unsupported_texture_compare_call(func_name, bias_reason)
+            expected = int(has_offset) + int(method == "SampleCmpBias")
+            if len(operands) != expected:
                 return self.unsupported_texture_compare_call(
-                    func_name, "requires one offset argument"
+                    func_name,
+                    (
+                        "requires one offset argument"
+                        if has_offset
+                        else "accepts no extra arguments"
+                    ),
                 )
-            offset_reason = self.shadow_compare_offset_rank_unsupported_reason(
-                args[0], extra_args[0]
-            )
-            if offset_reason:
-                return self.unsupported_texture_compare_call(func_name, offset_reason)
-            offset = self.generate_expression(extra_args[0])
+            if has_offset:
+                offset_reason = self.shadow_compare_offset_rank_unsupported_reason(
+                    args[0], operands[-1]
+                )
+                if offset_reason:
+                    return self.unsupported_texture_compare_call(
+                        func_name, offset_reason
+                    )
             return self.slang_texture_method_call(
-                texture_name, "SampleCmp", args, coord, compare, offset
+                texture_name,
+                method,
+                args,
+                coord,
+                compare,
+                *(self.generate_expression(operand) for operand in operands),
             )
 
         if func_name == "textureCompareLod":
@@ -1058,6 +1076,8 @@ class SlangTextureSamplingMixin:
 
     def shadow_compare_coordinate_rank(self, resource_type):
         return {
+            "sampler1DShadow": 1,
+            "sampler1DArrayShadow": 2,
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 3,
             "samplerCubeShadow": 3,
@@ -1066,12 +1086,16 @@ class SlangTextureSamplingMixin:
 
     def shadow_compare_offset_rank(self, resource_type):
         return {
+            "sampler1DShadow": 1,
+            "sampler1DArrayShadow": 1,
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 2,
         }.get(shadow_texture_type(resource_type))
 
     def shadow_compare_gradient_rank(self, resource_type):
         return {
+            "sampler1DShadow": 1,
+            "sampler1DArrayShadow": 1,
             "sampler2DShadow": 2,
             "sampler2DArrayShadow": 2,
             "samplerCubeShadow": 3,
@@ -1084,6 +1108,8 @@ class SlangTextureSamplingMixin:
         if self.is_explicit_sampler_argument(args):
             resource_type = shadow_texture_type(resource_type)
         return resource_type is None or resource_type in {
+            "sampler1DShadow",
+            "sampler1DArrayShadow",
             "sampler2DShadow",
             "sampler2DArrayShadow",
             "samplerCubeShadow",

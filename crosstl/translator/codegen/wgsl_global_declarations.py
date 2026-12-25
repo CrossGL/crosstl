@@ -7,6 +7,7 @@ from .wgsl_entry_resources import (
     generate_entry_opaque_resource,
     is_entry_opaque_resource_parameter,
 )
+from .wgsl_ray_queries import ray_query_type_name
 from .wgsl_uniform_registers import wgsl_register_block_lines
 from .wgsl_variable_initializers import initialized_buffer_variable_declaration
 from .wgsl_workgroup_locals import WORKGROUP_QUALIFIERS
@@ -77,6 +78,13 @@ class WGSLGlobalDeclarationMixin:
                 "each texture, sampler, image, and storage-buffer element to be "
                 "expanded to individual module-scope bindings"
             )
+        ray_type = ray_query_type_name(getattr(node.var_type, "name", ""))
+        if ray_type == "acceleration_structure":
+            attributes = (
+                self.explicit_binding_attributes(node) or self.next_binding_attributes()
+            )
+            name = self.module_identifier_name(node.name)
+            return f"{attributes}\nvar {name}: {self.type_name_string(node.var_type)};"
         sampled_texture_type = self.sampled_texture_type(node.var_type)
         if sampled_texture_type is not None:
             return self.generate_sampled_texture_global_variable(

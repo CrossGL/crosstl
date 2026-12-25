@@ -1,0 +1,100 @@
+"""Generic functions that size arrays by their value parameters, and calls whose types the arguments give."""
+
+import pytest
+
+import crosstl
+from tools.coverage import validators
+
+TARGETS = ["hlsl", "glsl", "cuda", "hip", "opencl", "rust", "mojo", "wgsl", "spirv"]
+
+EXTENTS = """
+const int WIDTH = 3;
+shader main {
+    buffer float* results;
+    T last<T, n>(T x) {
+        T s[((n - 1 > 0) ? n - 1 : 1)];
+        s[0] = x;
+        for (int i = 1; i < n - 1; i++) { s[i] = s[i - 1] + x; }
+        return s[(n > 2) ? n - 2 : 0];
+    }
+    T both<T, m>(T x) { return last<T, m>(x) + last<T, m + 1>(x); }
+    compute {
+        layout(local_size_x = 1) in;
+        void main() {
+            results[0] = both<float, 1>(1.0) + both<float, 4>(2.0);
+            results[1] = float(both<int, WIDTH>(2));
+        }
+    }
+}
+"""
+
+DEDUCED = """
+shader main {
+    buffer float* results;
+    T twice<T>(T x) { return x + x; }
+    T times<T, n>(T x) { T s[n]; for (int i = 0; i < n; i++) { s[i] = x; } return s[n - 1]; }
+    compute {
+        layout(local_size_x = 1) in;
+        void main() {
+            results[0] = twice(results[1]) + twice(sin(results[2]));
+            results[1] = times<float, 3>(results[0]);
+        }
+    }
+}
+"""
+
+HOST_CODE = """
+#include <cuda_runtime.h>
+__global__ void copy(float* out, const float* in, int n) { int i = threadIdx.x; if (i < n) out[i] = in[i]; }
+int launch(float* out, const float* in, int n, cudaStream_t stream) {
+  copy<<<dim3(1, 2), 256, 0, stream>>>(out, in, n);
+  return static_cast<int>(cudaGetLastError());
+}
+extern "C" int start(float* out, const float* in, void* handle) {
+  return launch(out, in, 3, static_cast<cudaStream_t>(handle));
+}
+"""
+
+NULL_CHECK = """
+#include <cuda_runtime.h>
+__global__ void copy(float* out, const float* in) { int i = threadIdx.x; out[i] = in == nullptr ? 1.0f : in[i]; }
+"""
+
+
+def _check(tmp_path, source, target, suffix):
+    path = tmp_path / f"program.{suffix}"
+    path.write_text(source)
+    code = crosstl.translate(str(path), backend=target, format_output=False)
+    if validators.available(target):
+        verdict = validators.validate(target, code, "compute")
+        assert verdict.accepted, verdict.log
+    return code
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("source", [EXTENTS, DEDUCED])
+def test_every_target_takes_the_program(tmp_path, source, target):
+    _check(tmp_path, source, target, "cgl")
+
+
+def test_the_sizes_are_numbers(tmp_path):
+    code = _check(tmp_path, EXTENTS, "opencl", "cgl")
+    assert "s[3];" in code and "s[1];" in code
+    assert "last_float_5" in code and "last_int_4" in code
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_host_code_stays_out_of_the_shader(tmp_path, target):
+    code = _check(tmp_path, HOST_CODE, target, "cu")
+    assert "launch(" not in code and "start(" not in code
+
+
+@pytest.mark.parametrize("target", ["cuda", "hip"])
+def test_a_buffer_can_be_null_where_it_is_a_pointer(tmp_path, target):
+    assert "== nullptr" in _check(tmp_path, NULL_CHECK, target, "cu")
+
+
+@pytest.mark.parametrize("target", ["hlsl", "glsl", "wgsl", "spirv", "rust", "mojo"])
+def test_a_bound_buffer_has_no_null_state(tmp_path, target):
+    with pytest.raises(Exception, match="null"):
+        _check(tmp_path, NULL_CHECK, target, "cu")

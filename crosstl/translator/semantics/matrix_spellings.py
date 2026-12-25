@@ -78,12 +78,15 @@ def refuse_ambiguous_matrix_spellings(program, target):
 
     A structure, alias or other declaration the program itself names ``float2x3`` is its own type and is kept.
     """
-    declared = declared_type_names(program)
+    declared = None
     for node in _nodes(program):
         name = _spelled_name(node)
-        if not isinstance(name, str) or name in declared:
+        if not isinstance(name, str) or ambiguous_matrix_spelling(name) is None:
             continue
-        if ambiguous_matrix_spelling(name) is not None:
+        # Few programs have such a spelling, so the names they declare are collected only here.
+        if declared is None:
+            declared = declared_type_names(program)
+        if name not in declared:
             raise AmbiguousMatrixSpellingError(
                 target, name, source_location=getattr(node, "source_location", None)
             )

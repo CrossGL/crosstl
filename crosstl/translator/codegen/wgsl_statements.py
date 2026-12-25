@@ -18,6 +18,7 @@ from ..ast import (
     MatchNode,
     MemberAccessNode,
     PrimitiveType,
+    RayQueryOpNode,
     ReturnNode,
     SwitchNode,
     SwizzleNode,
@@ -130,6 +131,11 @@ class WGSLStatementMixin:
             expression = self.generate_statement_expression(stmt.expression)
             if self.is_multi_barrier_memory_lowering(stmt.expression):
                 return "\n".join(f"{pad}{call};" for call in expression.split("; "))
+            if (
+                isinstance(stmt.expression, RayQueryOpNode)
+                and self.expression_type(stmt.expression) is None
+            ):
+                return f"{pad}{expression};"
             user_functions = set(self._function_identifier_names.values())
             user_functions.update(self._function_signature_identifier_names.values())
             user_functions.update(self._function_overloads_by_name)
