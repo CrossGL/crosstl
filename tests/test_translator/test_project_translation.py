@@ -58955,13 +58955,13 @@ def test_translate_project_reports_non_bitcast_compile_time_global_contract(
     assert "resultType" not in diagnostic["details"]["compileTimeGlobal"]
 
 
-def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
+def test_translate_project_writes_copysign_of_doubles(tmp_path):
     repo = tmp_path / "repo"
     shader_dir = repo / "shaders"
     shader_dir.mkdir(parents=True)
     (shader_dir / "copysign.cgl").write_text(
         textwrap.dedent("""
-            shader UnsupportedCopySign {
+            shader WideCopySign {
                 compute {
                     double apply(double magnitude, double sign_source) {
                         return copysign(magnitude, sign_source);
@@ -58984,42 +58984,15 @@ def test_translate_project_reports_unrepresentable_copysign_types(tmp_path):
     report = translate_project(load_project_config(repo))
     payload = report.to_json()
 
-    assert payload["summary"]["translatedCount"] == 0
-    assert payload["summary"]["failedCount"] == 2
-    assert payload["summary"]["diagnosticsByCode"] == {
-        "project.translate.directx-copysign-unrepresentable": 1,
-        "project.translate.opengl-copysign-unrepresentable": 1,
-    }
-    diagnostics = {
-        diagnostic["target"]: diagnostic for diagnostic in payload["diagnostics"]
-    }
-    for target, target_profile in (
-        ("directx", "default"),
-        ("opengl", "glsl-460"),
+    assert payload["summary"]["translatedCount"] == 2
+    assert payload["summary"]["diagnosticsByCode"] == {}
+    for path in (
+        "translated/directx/shaders/copysign.hlsl",
+        "translated/opengl/shaders/copysign.glsl",
     ):
-        diagnostic = diagnostics[target]
-        assert diagnostic["location"]["file"] == "shaders/copysign.cgl"
-        assert diagnostic["missingCapabilities"] == [f"{target}.copysign-lowering"]
-        assert diagnostic["details"] == {
-            "mathIntrinsic": {
-                "operandTypes": ["double", "double"],
-                "operation": "copysign",
-                "reason": "unsupported-operand-type",
-                "targetProfile": target_profile,
-            },
-            "sourcePath": "shaders/copysign.cgl",
-            "targetArtifact": (
-                f"translated/{target}/shaders/copysign."
-                f"{'hlsl' if target == 'directx' else 'glsl'}"
-            ),
-        }
-
-    report_path = repo / "translated" / "report.json"
-    report.write_json(report_path)
-    validation = validate_project_report(report_path)
-    assert {diagnostic["code"] for diagnostic in validation["diagnostics"]}.isdisjoint(
-        {"project.validate.invalid-report"}
-    )
+        # Neither language has the function: the sign moves with the upper word.
+        code = (repo / path).read_text(encoding="utf-8")
+        assert re.search(r"0x7fffffffu|2147483647u", code, re.IGNORECASE), code
 
 
 @pytest.mark.parametrize(
