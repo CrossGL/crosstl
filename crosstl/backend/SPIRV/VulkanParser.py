@@ -56,14 +56,12 @@ from .ray_tracing_import import (
 )
 from .replicated_composites import expand_replicated_composites
 from .sampled_images import sampled_image_arguments  # noqa: F401
-from .struct_result_import import (
-    constructed_element,
-    spirv_struct_result_member,
-)
+from .struct_result_import import constructed_element, spirv_struct_result_member
 from .VulkanAst import *
 from .VulkanLexer import *
 from .workgroup_size_import import workgroup_size_component  # noqa: F401
 from .workgroup_size_import import SpirvWorkgroupSizes
+from .written_parameters import written_pointer_parameters
 
 
 class VulkanParser(
@@ -1228,6 +1226,7 @@ class VulkanParser(
             for result_id, opcode, _operands, _line in instructions
             if opcode == "OpFunction"
         ) | module_scope_names(instructions, names, member_names)
+        written_pointer_parameter_ids = written_pointer_parameters(instructions, types)
         entry_instruction = None
         raw_instructions = []
         for result_id, opcode, operands, line_number in instructions:
@@ -1269,9 +1268,6 @@ class VulkanParser(
                     (None, parameter_type_id)
                     for parameter_type_id in function_type.get("parameter_types", [])
                 ]
-            written_pointer_parameter_ids = self.spirv_written_pointer_parameter_ids(
-                parameter_records, raw_instructions, types
-            )
             params = []
             for index, (parameter_id, parameter_type_id) in enumerate(
                 parameter_records

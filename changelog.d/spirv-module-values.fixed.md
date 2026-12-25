@@ -1,0 +1,2 @@
+- Values of SPIR-V modules that came out wrong: a value with the name of a local variable, an atomic minimum or maximum that compares as the other signedness than its memory, a shift of a 64-bit constant, and a pointer parameter that a function writes only through a second call.
+- `-8 >> count` with an unsigned count keeps its sign in SPIR-V output.

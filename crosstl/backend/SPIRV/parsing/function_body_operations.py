@@ -21,6 +21,7 @@ from ..ray_tracing_import import (
 from ..select_import import (
     spirv_select_expression,
 )
+from ..signed_extremum_import import reinterpreted_extremum
 from ..signed_operation_import import spirv_signed_operation_expression
 from ..struct_result_import import (
     spirv_extended_arithmetic_call,
@@ -192,6 +193,27 @@ class VulkanFunctionBodyOperationMixin:
 
         if result_id and opcode in self.SPIRV_ATOMIC_RMW_FUNCTIONS:
             if len(operands) >= 5:
+                extremum = reinterpreted_extremum(
+                    self,
+                    result_id,
+                    opcode,
+                    self.spirv_type_name(operands[0], types),
+                    *(
+                        self.spirv_assembly_operand_expression(
+                            operand, expressions, names, decorations, constants
+                        )
+                        for operand in (operands[1], operands[4])
+                    ),
+                    {
+                        "statements": statements,
+                        "names": names,
+                        "decorations": decorations,
+                    },
+                )
+                if extremum is not None:
+                    expressions[result_id] = extremum
+                    expression_type_ids[result_id] = operands[0]
+                    return True
                 expressions[result_id] = fold_image_texel_atomic(
                     self.spirv_assembly_atomic_expression(
                         opcode,
