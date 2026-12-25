@@ -666,7 +666,8 @@ class KernelBufferLayouts:
     def _decide_arguments(self, context, node, source):
         """The layout of a kernel's plain values: std140's, the default of a constant block, or MSL's."""
         natural = _layout(node, "metal", self.packed_structs)
-        if source[1] == _layout(node, "std140")[1] == natural[1]:
+        plain = not any(name in self.packed_structs for name in _struct_names(node))
+        if plain and source[1] == _layout(node, "std140")[1] == natural[1]:
             return None
         packed = self.packed_structs | set(_struct_names(node))
         if source[1] != _layout(node, "metal", packed)[1]:
