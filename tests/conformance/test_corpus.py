@@ -314,6 +314,12 @@ def test_glsl_environment_checks_ray_and_mesh_stages_with_vulkan_rules():
     assert checks.glsl_environment(["task"]) == ["--target-env", "vulkan1.2"]
     assert checks.glsl_environment(["fragment"]) == []
     assert checks.glsl_environment(["mesh", "fragment"]) == []
+    # Only a mesh stage writes an input for each primitive.
+    per_primitive = "layout(location = 1) perprimitiveEXT flat in uint colour;"
+    assert checks.glsl_environment(["fragment"], per_primitive) == [
+        "--target-env",
+        "vulkan1.2",
+    ]
 
 
 def test_glsl_environment_checks_buffer_references_with_vulkan_rules():

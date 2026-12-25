@@ -214,3 +214,36 @@ def test_the_extension_is_asked_for_in_vulkan_alone(tmp_path):
     guarded = "#ifdef VULKAN\n#extension GL_EXT_nonuniform_qualifier : require\n#else\n"
     assert guarded in _translate(tmp_path, source)
     assert guarded in _translate(tmp_path, source, backend="gles")
+
+
+def test_a_program_for_vulkan_alone_has_no_loop(tmp_path):
+    code = _translate(
+        tmp_path,
+        """#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_ray_query : require
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 1) uniform sampler2D textures[];
+layout(location = 0) in vec2 uv;
+layout(location = 0) out vec4 color;
+void main() {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene, 0, 0xFF, vec3(0), 0.0, vec3(0, 0, 1), 10.0);
+    rayQueryProceedEXT(query);
+    int k = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
+    color = texture(textures[nonuniformEXT(k)], uv);
+}
+""",
+    )
+    assert "candidate" not in code
+    assert "return texture(textures[nonuniformEXT(element)], a1);" in code
+    if shutil.which("glslangValidator"):
+        shader = tmp_path / "out.frag"
+        shader.write_text(code, encoding="utf-8")
+        result = subprocess.run(
+            ["glslangValidator", "--target-env", "vulkan1.2", str(shader)]
+            + ["-o", str(tmp_path / "out.spv")],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + code

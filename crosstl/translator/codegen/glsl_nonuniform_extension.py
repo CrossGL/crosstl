@@ -13,7 +13,7 @@ and lets the qualifier mean its operand elsewhere:
     #define nonuniformEXT(index) (index)
     #endif
 
-A program that uses an extension which itself exists in Vulkan alone keeps the plain line.
+A program that uses an extension which itself exists in Vulkan alone keeps the plain line, and no code for OpenGL.
 """
 
 from __future__ import annotations
@@ -46,13 +46,19 @@ _BRANCHES = re.compile(
 def write_nonuniform_branches(code: str) -> str:
     """Write the two branches of the functions of :mod:`~crosstl.translator.semantics.opengl_nonuniform_elements`."""
 
+    if NATIVE_INDEX not in code:
+        return code
+    vulkan_only = _VULKAN_ONLY.search(code)
+
     def branches(match):
+        if vulkan_only:
+            return match["vulkan"]
         loop = match["opengl"]
         if array := re.search(r"(\w+)\[candidate\]", loop):
             loop = loop.replace(ARRAY_LENGTH, f"{array.group(1)}.length()")
         return f"#ifdef VULKAN\n{match['vulkan']}#else\n{loop}#endif\n"
 
-    return _BRANCHES.sub(branches, code) if NATIVE_INDEX in code else code
+    return _BRANCHES.sub(branches, code)
 
 
 def _is_conditional(code, index):

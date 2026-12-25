@@ -219,6 +219,9 @@ def check_hlsl(path, scratch, stages):
 VULKAN_ONLY_STAGES = RAY_TRACING | {"mesh", "task", "object"}
 
 
+# An input of a fragment stage that a mesh stage writes for each primitive.
+PER_PRIMITIVE = re.compile(r"\bperprimitiveEXT\b")
+
 # A buffer reference block, whose pointers GLSL output writes as addresses of device memory.
 BUFFER_REFERENCE = re.compile(r"\blayout\s*\(\s*buffer_reference\b")
 
@@ -235,7 +238,11 @@ def glsl_environment(stages, text=""):
     is checked with the same rules. Every other artifact is checked with the OpenGL or OpenGL ES rules its
     ``#version`` selects.
     """
-    if BUFFER_REFERENCE.search(text) or (stages and set(stages) <= VULKAN_ONLY_STAGES):
+    if (
+        BUFFER_REFERENCE.search(text)
+        or PER_PRIMITIVE.search(text)
+        or (stages and set(stages) <= VULKAN_ONLY_STAGES)
+    ):
         return ["--target-env", "vulkan1.2"]
     return []
 
