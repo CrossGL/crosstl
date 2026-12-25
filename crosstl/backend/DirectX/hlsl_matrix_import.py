@@ -16,6 +16,7 @@ import re
 
 from ..common_ast import InitializerListNode, ReturnNode
 from ..matrix_component_writes import matrix_component_write
+from .buffer_pointers import pointer_read
 from .DirectxAst import (
     ArrayAccessNode,
     AssignmentNode,
@@ -1002,6 +1003,11 @@ class HLSLMatrixImportMixin:
 
     # ------------------------------------------------------------ assignment
 
+    def device_place_address(self, node):
+        """The address of what ``node`` names in device memory, ``None`` when it is no pointer's ``Get()``."""
+        read = pointer_read(node)
+        return read[1] if read is not None else None
+
     def matrix_component_statement(self, node, indent, is_main):
         """The block that writes a matrix row or several matrix elements as a statement, or ``None``."""
         return matrix_component_write(
@@ -1124,6 +1130,9 @@ class HLSLMatrixImportMixin:
         ):
             if self.raytracing_matrix_call_raw_type(expr) is not None:
                 return self.matrix_operand_is_pure(expr.name.object)
+            read = pointer_read(expr)
+            if read is not None:
+                return self.matrix_operand_is_pure(read[1])
             method = self.source_struct_method(expr.name)
             return (
                 method is not None

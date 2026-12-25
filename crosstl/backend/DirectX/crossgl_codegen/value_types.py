@@ -200,6 +200,24 @@ class ValueTypeMixin:
 
         return self.vector_swizzle_raw_type(object_base, member)
 
+    def returned_resource_raw_type(self, expr):
+        """The type of the resource that a cast or a function of the program gives, or ``None``."""
+        if isinstance(expr, CastNode):
+            returned = expr.target_type
+        elif isinstance(expr, FunctionCallNode) and isinstance(expr.name, str):
+            types = {
+                function.return_type
+                for function in self.source_functions.get(expr.name, ())
+            }
+            returned = types.pop() if len(types) == 1 else None
+        else:
+            return None
+        if self.is_buffer_resource_type(returned) or self.is_texture_resource_type(
+            returned
+        ):
+            return returned
+        return None
+
     def expression_raw_type(self, expr):
         if isinstance(expr, MemberAccessNode):
             object_type = self.expression_raw_type(expr.object)
@@ -207,6 +225,9 @@ class ValueTypeMixin:
             return member_type if member_type is not None else object_type
         if isinstance(expr, ArrayAccessNode):
             return self.expression_raw_type(expr.array)
+        returned = self.returned_resource_raw_type(expr)
+        if returned is not None:
+            return returned
 
         name = self.expression_base_name(expr)
         if not name:

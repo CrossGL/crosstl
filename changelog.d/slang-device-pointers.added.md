@@ -1,0 +1,1 @@
+- Slang pointers to device memory (`Node*`, `Ptr<T>`, `nullptr`, `p->x`, `p[i]`, `&p[i].x` and pointer steps) are translated to SPIR-V, Slang and Vulkan GLSL.

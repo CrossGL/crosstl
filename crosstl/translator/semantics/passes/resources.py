@@ -17,6 +17,7 @@ from ..hlsl_stage_interfaces import legalize_hlsl_stage_interfaces
 from ..image_parameter_formats import format_image_parameters
 from ..imageblocks import refuse_imageblocks
 from ..implicit_lod import legalize_implicit_lod
+from ..lod_queries import write_lod_queries
 from ..multisample_offsets import add_multisample_offsets
 from ..offset_gathers import legalize_offset_gathers
 from ..opaque_structs import legalize_opaque_struct_members
@@ -32,6 +33,7 @@ from ..texture_operands import check_texture_operands
 from ..texture_residency import declare_hlsl_residency_status, refuse_texture_residency
 from ..webgl_gathers import lower_webgl_gathers
 from ..webgl_sampler_arrays import select_sampler_array_elements
+from ..wgsl_resource_arrays import lower_resource_arrays
 
 __all__ = ["run"]
 
@@ -70,3 +72,5 @@ def run(program, report, entry_point=None) -> None:
     lower_webgl_gathers(program, report.target)
     select_sampler_array_elements(program, report.target)
     select_block_array_elements(program, report.target)
+    write_lod_queries(program, report.target)
+    lower_resource_arrays(program, report.target)
