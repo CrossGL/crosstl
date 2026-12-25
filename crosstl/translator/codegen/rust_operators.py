@@ -141,7 +141,7 @@ class RustOperatorMixin:
                 left_expr, left, left_type, promoted_operand_type(scalar, operator)
             )
         right = self.generate_expression(right_expr)
-        if scalar is None and right.isdigit():
+        if self.vector_type_info(left_type) is not None and right.isdigit():
             # glam implements the shift of a vector for every integer type, so nothing else types the literal.
             right = f"{right}i32"
         return f"({left} {operator} {right})"
