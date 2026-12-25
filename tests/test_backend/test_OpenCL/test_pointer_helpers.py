@@ -17,9 +17,6 @@ import pytest
 
 import crosstl
 from crosstl.backend.OpenCL.target_lowering import OpenCLTargetUnsupportedError
-from crosstl.translator.codegen.directx_values import (
-    DirectXPrivatePointerParameterError,
-)
 
 SPLIT = """
 void split(float x, float* a, float* b) {
@@ -161,11 +158,10 @@ def test_local_pointer_parameters_address_the_kernel_workgroup_array(tmp_path):
     assert "void stash(threadgroup float* tile, uint l, float v)" in metal
 
 
-def test_aliased_private_pointers_are_refused_by_inout_targets(tmp_path):
-    with pytest.raises(
-        DirectXPrivatePointerParameterError, match="same backing object"
-    ):
-        translate(tmp_path, ALIASED, "directx")
+def test_aliased_private_pointers_share_one_inout_parameter(tmp_path):
+    hlsl = flat(translate(tmp_path, ALIASED, "directx"))
+    assert "void split(float x, inout float a) { a = x; a = (a * 2.0); }" in hlsl
+    assert "split(fin[i], a);" in hlsl
     # Metal keeps the pointers, so both parameters still address one variable.
     metal = flat(translate(tmp_path, ALIASED, "metal"))
     assert "split(fin[i], &a, &a);" in metal

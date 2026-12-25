@@ -11,6 +11,7 @@ from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
     function_requires_no_contraction,
 )
+from ..switch_scope_declarations import share_switch_declarations
 from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
@@ -317,6 +318,7 @@ class CudaToCrossGLConverter(
         self.output = []
         self.indent_level = 0
         drop_unreferenced_functions(ast_node)
+        share_switch_declarations(ast_node)
         lower_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals(
             ast_node,

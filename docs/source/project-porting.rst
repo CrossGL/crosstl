@@ -3688,6 +3688,15 @@ into the merged dispatch, so either missing side of the runtime contract can be
 completed from the other. This completion does not hide a disagreement when
 both sides are present.
 
+In an artifact with several entry points, each reflected resource and constant
+of HLSL, Metal and SPIR-V output names the entry points that use it in
+``metadata.entryPoint``, or in ``metadata.entryPoints`` when there are several
+or none. ``metadata.entryPointScope`` is ``entry-point``, ``shared`` or
+``unused``. The planner asks the host only for the records of the selected
+entry. A record whose users cannot be determined is left out and reported as
+``project.runtime-verification.entry-point-resource-scope-ambiguous`` or
+``project.runtime-verification.entry-point-constant-scope-ambiguous``.
+
 Downstream runtimes implement the ``RuntimeAdapter`` protocol or subclass
 ``RuntimeExecutor`` and receive the merged contract in ``run(request)``. For
 example, an MLX validation adapter can consume translated Metal artifacts and

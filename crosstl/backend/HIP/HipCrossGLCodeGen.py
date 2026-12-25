@@ -35,6 +35,7 @@ from ..no_contraction import (
     PRECISE_FUNCTION_ATTRIBUTE,
     function_requires_no_contraction,
 )
+from ..switch_scope_declarations import share_switch_declarations
 from ..thread_hierarchy import (
     kernel_workgroup_size_attribute,
     normalize_threadgroup_size_option,
@@ -666,6 +667,7 @@ class HipToCrossGLConverter(
         self.output = []
         self.indent_level = 0
         drop_unreferenced_functions(ast_node)
+        share_switch_declarations(ast_node)
         lower_hip_struct_methods(ast_node, self.refuse_import)
         hoist_static_locals_of_statements(ast_node, self.refuse_import)
         self.source_identifier_names = source_identifier_names(ast_node)

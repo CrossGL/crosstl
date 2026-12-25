@@ -274,9 +274,17 @@ def test_metal_return_value_beside_out_parameters(tmp_path):
     _metal_compiles(tmp_path, metal)
 
 
-def test_metal_refuses_a_structure_return_beside_out_parameters(tmp_path):
-    with pytest.raises(ValueError, match="structure return type"):
-        _translate(tmp_path, STRUCT_RETURN_AND_OUT_PARAMETER, "metal")
+def test_metal_returns_a_structure_and_out_parameters_as_one_structure(tmp_path):
+    metal = _translate(tmp_path, STRUCT_RETURN_AND_OUT_PARAMETER, "metal")
+    flat = _flat(metal)
+    assert (
+        "struct VSMain_outputs { float4 pos [[position]]; float2 ouv [[user(TEXCOORD0)]]; };"
+        in flat
+    )
+    assert (
+        "outputs.pos = returned_value.pos; outputs.ouv = ouv; return outputs;" in flat
+    )
+    _metal_compiles(tmp_path, metal)
 
 
 def test_wgsl_out_parameters_become_an_output_structure(tmp_path):
@@ -323,9 +331,14 @@ def test_wgsl_return_inside_the_body_returns_the_outputs(tmp_path):
     _wgsl_validates(tmp_path, wgsl)
 
 
-def test_wgsl_refuses_a_structure_return_beside_out_parameters(tmp_path):
-    with pytest.raises(ValueError, match="also returns a structure"):
-        _translate(tmp_path, STRUCT_RETURN_AND_OUT_PARAMETER, "wgsl")
+def test_wgsl_returns_a_structure_and_out_parameters_as_one_structure(tmp_path):
+    wgsl = _translate(tmp_path, STRUCT_RETURN_AND_OUT_PARAMETER, "wgsl")
+    flat = _flat(wgsl)
+    assert "@builtin(position) pos: vec4<f32>, @location(5) ouv: vec2<f32>," in flat
+    assert (
+        "outputs.pos = returned_value.pos; outputs.ouv = ouv; return outputs;" in flat
+    )
+    _wgsl_validates(tmp_path, wgsl)
 
 
 def test_wgsl_refuses_a_compute_output_parameter(tmp_path):

@@ -26,6 +26,7 @@ from ..codegen.union_layout import union_alignment, union_size
 from .half_matrices import matrix_shape
 from .hub_types import type_from_node
 from .memory_places import INDEX, MEMBER, VIEW, Buffer, Scaled, literal_int
+from .narrow import narrow_of
 from .rewrite import call
 from .structured_layouts import (
     StructuredLayoutUnsupportedError,
@@ -47,6 +48,7 @@ __all__ = [
     "layout_rules",
     "packs_vectors",
     "spelling",
+    "lanes_of",
     "vector_spelling",
     "word_kind",
 ]
@@ -136,12 +138,6 @@ def lanes_of(shape):
     return None
 
 
-def _only_member(shape):
-    """The member of a struct that has one, or ``shape``."""
-    members = shape.members if shape.form == "struct" else ()
-    return members[0][1] if len(members) == 1 else shape
-
-
 def spelling(shape):
     lanes, scalar = lanes_of(shape), (
         _scalar_of(shape) if shape.form != "struct" else None
@@ -176,6 +172,9 @@ class _ViewShapes(_Shapes):
     """The shapes of element types, with binary16 matrices as columns of binary16 vectors and all members of unions."""
 
     def of(self, type_node, context):
+        narrow = narrow_of(type_node)
+        if narrow is not None and narrow.lanes > 1:
+            return self.opaque(type_node, narrow.kind, narrow.bits, narrow.lanes)
         half = matrix_shape(type_node)
         if half is None:
             return super().of(type_node, context)
@@ -215,7 +214,7 @@ class ViewWords:
     def shape(self, value_type):
         if getattr(value_type, "name", None) == "void":
             value_type = A.PrimitiveType("uint8")  # Only bytes are counted in it.
-        scalar = type_from_node(value_type)
+        scalar = type_from_node(value_type) or narrow_of(value_type)
         if self.packed and scalar is not None and scalar.lanes == 3:
             # ``float3*`` steps by 16 bytes and ``packed_float3*`` by 12.
             raise _ViewError("a pointer to vectors that may be packed")
@@ -245,36 +244,13 @@ class ViewWords:
     def alignment(self, shape):
         return _layout(shape, self.rules)[1]
 
-    def is_narrow(self, value_type):
-        """Whether ``value_type`` is an 8- or 16-bit scalar or a vector of them."""
-        shape = self.shape(value_type)
-        return lanes_of(shape) is not None and _scalar_of(shape)[1] in (8, 16)
-
-    def reads_words(self, element, pointee):
-        """Whether GLSL output writes the view of ``element``s as ``pointee`` itself.
-
-        It does for the 32-bit scalars, vectors of them and smaller integers in a buffer of 32-bit scalars, and for
-        the vectors of a buffer's own 8- or 16-bit scalars. A struct with one member counts as that member. It also
-        copies structs that hold one array, and refuses the uses of them it has no words for.
-        """
-        try:
-            memory, viewed = (
-                _only_member(self.shape(value_type))
-                for value_type in (element, pointee)
-            )
-        except _ViewError:
-            return False
-        lanes = lanes_of(viewed)
-        if viewed.form == "array":
-            return True
-        if lanes is None or lanes_of(memory) != 1:
-            return False
-        kind, bits = _scalar_of(memory)
-        viewed_kind, viewed_bits = _scalar_of(viewed)
-        if bits != 32:
-            return bits in (8, 16) and (kind, bits) == (viewed_kind, viewed_bits)
-        return viewed_bits == 32 or (
-            lanes == 1 and viewed_kind in "iu" and viewed_bits in (8, 16)
+    def repeats(self, shape, element):
+        """Whether the vector ``shape`` is laid out as its lanes would be in an array of the scalar ``element``."""
+        lanes = lanes_of(shape)
+        return (
+            lanes_of(element) == 1
+            and _scalar_of(element) == _scalar_of(shape)
+            and self.stride(shape) == lanes * self.stride(element)
         )
 
     def members(self, shape):

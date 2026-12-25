@@ -17,8 +17,7 @@ import pytest
 
 import crosstl
 from crosstl.project.directx_toolchain import dxc_compiler_arguments_for_source
-from crosstl.translator.codegen.directx_values import DirectXWorkgroupPointerError
-from crosstl.translator.codegen.pointer_reinterpret import PointerReinterpretationError
+from tests.test_translator.test_memory_views import _results
 
 REQUIRE_ENV = "CROSSTL_REQUIRE_HLSL_GROUPSHARED_WORD_VIEW_EXECUTION"
 
@@ -289,24 +288,35 @@ def test_metal_threadgroup_half_tile_reinterpreted_as_float_translates(tmp_path)
     )
 
 
+def _half_pair(low):
+    """The bits of a float over the halves ``low`` and ``low + 1``."""
+    return struct.unpack("<I", struct.pack("<2e", low, low + 1))[0]
+
+
 ESCAPES = {
     "view passed to a helper": (
         "float first(threadgroup float* p) { return p[0]; }",
         "buffer_store(output, lane, first(view));",
+        lambda lane: _half_pair(0),
     ),
     "view moved by pointer arithmetic": (
         "",
         "threadgroup float* next = view + 1; buffer_store(output, lane, next[lane & 7u]);",
+        lambda lane: _half_pair(2 * ((lane & 7) + 1)),
     ),
     "element address taken": (
         "",
         "threadgroup float16* one = &tile[lane]; buffer_store(output, lane, float(one[0]));",
+        lambda lane: struct.unpack("<I", struct.pack("<f", lane))[0],
     ),
 }
 
 
-@pytest.mark.parametrize("helper, use", ESCAPES.values(), ids=list(ESCAPES))
-def test_unsupported_uses_still_refuse(tmp_path, helper, use):
+@pytest.mark.parametrize("target", ["directx", "opengl"])
+@pytest.mark.parametrize("helper, use, expected", ESCAPES.values(), ids=list(ESCAPES))
+def test_pointers_that_leave_the_packed_form_read_its_words(
+    tmp_path, target, helper, use, expected
+):
     source = f"""
 shader main {{
     {helper}
@@ -322,5 +332,5 @@ shader main {{
     }}
 }}
 """
-    with pytest.raises((PointerReinterpretationError, DirectXWorkgroupPointerError)):
-        _translate(tmp_path, source)
+    (output,) = _results(tmp_path, target, source, ".cgl", [[7] * 64])
+    assert output == [expected(lane) for lane in range(64)]

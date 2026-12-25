@@ -1,0 +1,1 @@
+Metal input accepts a loop condition that declares a variable, `while (int k = next(n))` and `for (int j = 0; int k = 4 - j; j++)`, which was a parser error. The `half` forms of the normalized packing functions, such as `unpack_unorm4x8_to_half` and `pack_half_to_snorm2x16`, translate to every target that has the `float` forms.

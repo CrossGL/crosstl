@@ -113,10 +113,11 @@ def test_spirv_reads_structure_references_from_storage_buffers(tmp_path, source)
         _run(["spirv-val", "--target-env", "vulkan1.1", "o.spv"], tmp_path)
 
 
-def test_helpers_receive_the_buffer_element(tmp_path):
+def test_helpers_write_the_buffer_element(tmp_path):
     hlsl = translate(tmp_path, COMPUTE, "directx")
     assert "RWStructuredBuffer<Params> params : register(u1);" in hlsl
-    assert "accumulate(params[0], 1.0)" in hlsl
+    assert "params[0].scale += value;" in hlsl
+    assert "accumulate(1.0);" in hlsl
     # Scalar references keep their existing lowering.
     assert "RWStructuredBuffer<float> total : register(u0);" in hlsl
 

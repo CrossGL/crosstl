@@ -42,7 +42,10 @@ from .hlsl_atomic_conditions import (
 )
 from .hlsl_loop_updates import hlsl_statement_loop_update
 from .hlsl_struct_list_assignment import generate_hlsl_struct_list_assignment
-from .hlsl_word_views import generate_hlsl_word_view_assignment
+from .hlsl_word_views import (
+    generate_hlsl_word_view_assignment,
+    refuse_hlsl_view_write,
+)
 from .match_utils import (
     generate_match_expression_assignment,
     generate_ordered_conditional_match,
@@ -415,6 +418,7 @@ class DirectXStatementMixin:
         word_store = generate_hlsl_word_view_assignment(self, node, target, value, op)
         if word_store is not None:
             return word_store
+        refuse_hlsl_view_write(self, target)
 
         pointer_store = self.generate_hlsl_resource_pointer_dereference_assignment(
             target, value, op
