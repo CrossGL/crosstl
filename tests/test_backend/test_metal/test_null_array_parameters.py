@@ -33,10 +33,12 @@ def translate(tmp_path, target):
 
 def test_metal_declares_the_pointers(tmp_path):
     text = translate(tmp_path, "metal")
-    assert re.search(r"locate\(constant int ?\*s, thread int ?\*index, int n\)", text)
-    assert re.search(r"forward\(constant int ?\*s, thread int ?\*index\)", text)
     assert re.search(
-        r"fixed_extent\(constant int ?\*s, (?:thread )?int index\[3\]\)", text
+        r"locate\(constant int ?\* ?s, thread int ?\* ?index, int n\)", text
+    )
+    assert re.search(r"forward\(constant int ?\* ?s, thread int ?\* ?index\)", text)
+    assert re.search(
+        r"fixed_extent\(constant int ?\* ?s, (?:thread )?int index\[3\]\)", text
     )
 
 

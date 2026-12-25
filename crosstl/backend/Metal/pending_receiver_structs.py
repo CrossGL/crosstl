@@ -446,6 +446,26 @@ def receiver_keeps_members(preprocessor: Any, declaration: Any) -> bool:
     )
 
 
+def functor_member_keeps_members(
+    preprocessor: Any,
+    declaration: Any,
+    member: str,
+    structs_by_name: dict[str, Any],
+) -> bool:
+    """Whether ``member`` of the declared object is itself an object of a struct whose members a later pass lowers.
+
+    ``value = operate(value, x)`` in a member of ``struct Loader { Operation operate; ... }`` is
+    ``self.operate(value, x)`` once ``Loader`` is lowered, while ``Operation`` may still wait for a template call.
+    """
+
+    owner = (
+        None if declaration is None else structs_by_name.get(declaration.declared_type)
+    )
+    return owner is not None and keeps_members_for_a_later_pass(
+        preprocessor, owner.data_member_types.get(member, "")
+    )
+
+
 def reset_deferred_receiver_structs(preprocessor: Any) -> None:
     setattr(preprocessor, _DEFERRAL_ATTRIBUTE, True)
     setattr(preprocessor, _DEFERRED_ATTRIBUTE, set())

@@ -5,6 +5,7 @@ import re
 from ....translator.codegen.type_query_memo import scoped_type_query
 from ....translator.float_limit_constants import float_limit_constant
 from ....translator.integer_literals import integer_literal_parts
+from ....translator.semantics.metal_lane_functions import RETURNS_FIRST_ARGUMENT_TYPE
 from ....translator.standard_constants import standard_math_constant
 from ..array_members import array_data_pointer
 from ..generic_call_return_types import (
@@ -1153,6 +1154,7 @@ class MetalExpressionTypeMixin:
             if (
                 unscoped_name in self.metal_wave_intrinsics
                 or unscoped_name == "simd_shuffle_and_fill_up"
+                or unscoped_name in RETURNS_FIRST_ARGUMENT_TYPE
             ) and expr.args:
                 return self.expression_metal_type(expr.args[0])
         return None
