@@ -1210,7 +1210,10 @@ def _lost_reference(program, target):
             if parameter.name in info.references and (
                 parameter.name in info.definitions
                 if target in _ON_REQUEST
-                else _space(parameter.param_type) not in _BUFFER_SPACES
+                else (
+                    target != "mojo" or isinstance(parameter.param_type, A.PointerType)
+                )
+                and _space(parameter.param_type) not in _BUFFER_SPACES
                 and lowering.changes(info, parameter.name)
             ):
                 return parameter
@@ -1523,7 +1526,9 @@ def _declare_words(lowering):
 
 
 def _moved_buffers(program, function, helpers=None):
-    """The buffer parameters of the entry point ``function`` that its body moves, as in ``src += offset;``.
+    """``[(buffer, element type)]`` of the buffers that the entry point ``function`` moves, as in ``src += offset;``.
+
+    They are its parameters, or the program's buffers that the parameters of a CUDA or OpenCL C kernel became.
 
     ``helpers`` are the ones that take pointers by reference (:func:`_by_reference`), which move what they are given.
     """
@@ -1542,11 +1547,26 @@ def _moved_buffers(program, function, helpers=None):
             target = node.operand
         if isinstance(target, A.IdentifierNode):
             moved.add(target.name)
-    return [
-        parameter
-        for parameter in function.parameters or []
-        if parameter.name in moved and storage_buffer(parameter, "param_type", True)
+    if not moved:
+        return []
+    own = {parameter.name for parameter in function.parameters or []} | {
+        node.name
+        for node in function_body_nodes(function)
+        if isinstance(node, A.VariableNode)
+    }
+    shared = [*(getattr(program, "global_variables", None) or [])]
+    for stage in _stages(program):
+        shared.extend(getattr(stage, "local_variables", None) or [])
+    candidates = [
+        *((p, "param_type") for p in function.parameters or []),
+        *((v, "var_type") for v in shared if v.name not in own),
     ]
+    found = [
+        (buffer, storage_buffer(buffer, field, True))
+        for buffer, field in candidates
+        if buffer.name in moved
+    ]
+    return [(buffer, storage.element) for buffer, storage in found if storage]
 
 
 def _index_buffer_calls(node, name):
@@ -1609,11 +1629,10 @@ def _point_moved_buffers(program):
     for function in program_function_nodes(program):
         if not isinstance(getattr(function, "body", None), A.BlockNode):
             continue
-        for parameter in _moved_buffers(program, function, helpers):
-            element = storage_buffer(parameter, "param_type", True).element
+        for buffer, element in _moved_buffers(program, function, helpers):
             pointer = A.PointerType(element, address_space="device")
             _index_buffer_calls(
-                function.body, _move_local(program, function, parameter.name, pointer)
+                function.body, _move_local(program, function, buffer.name, pointer)
             )
 
 
@@ -1642,7 +1661,9 @@ def _refuse_reference(parameter, target):
     raise PointerReinterpretationError(
         f"{_LANGUAGES.get(target, 'GLSL')} output cannot bring the changes of the pointer '{parameter.name}', which "
         "is passed by reference, back to its caller",
-        target_type=getattr(parameter.param_type.pointee_type, "name", ""),
+        target_type=getattr(
+            getattr(parameter.param_type, "pointee_type", None), "name", ""
+        ),
         target_backend=target,
         reason="untraced-reference",
         source_location=getattr(parameter, "source_location", None),
@@ -1951,7 +1972,10 @@ def lower_memory_pointers(program, target, source="") -> None:
     if walks:
         asked = program.annotations[WORD_VIEWS] = True
     if not asked and not any(_is_view(node) for node in program.walk()):
-        moved = any(_moved_buffers(program, f) for f in program_function_nodes(program))
+        helpers = _by_reference(program)
+        moved = any(
+            _moved_buffers(program, f, helpers) for f in program_function_nodes(program)
+        )
         pointers = moved or _mentions_pointers(program, target not in _PASSES_BUFFERS)
         if target in _ON_REQUEST:
             needed = _writes_shared_references(program)

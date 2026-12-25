@@ -110,6 +110,7 @@ def _renamed(token, text):
             vars(changed).update(vars(token))
         return changed
     changed = copy.copy(token)
+    changed.type = "IDENTIFIER"
     changed.value = text
     return changed
 

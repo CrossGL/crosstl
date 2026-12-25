@@ -158,6 +158,13 @@ class MojoSharedMemoryMixin:
         mapped = self.map_type(member_type)
         return text if self.mojo_member_pointer(mapped) == mapped else text + _READ
 
+    def mojo_written_pointer(self, expr, code):
+        """``code``, the argument ``expr`` of a ``mut`` parameter: a structure's pointer member in the parameter's type."""
+        if not isinstance(expr, MemberAccessNode) or not code.endswith(_READ):
+            return code
+        mapped = self.map_type(self.expression_result_type(expr))
+        return f"UnsafePointer(to={accessed_pointer(code)}).bitcast[{mapped}]()[]"
+
     def mojo_member_pointer_value(self, target, target_type, value):
         """``value`` as it is assigned to ``target``, with the origin of a structure's pointer member."""
         if not isinstance(target, MemberAccessNode) or target_type is None:

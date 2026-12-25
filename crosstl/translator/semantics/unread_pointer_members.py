@@ -61,7 +61,7 @@ def keep_places_of_unread_pointers(program, target) -> None:
         for s in iter_structs(program)
         if any(
             is_generic_pointer_type(getattr(m, "member_type", None))
-            for m in s.members or []
+            for m in getattr(s, "members", None) or []
         )
     }
     if not structs:
@@ -103,7 +103,7 @@ def keep_places_of_unread_pointers(program, target) -> None:
                 for name in _named_structures(node.var_type, everything):
                     filled.pop(name, None)
     for struct in filled.values():
-        for member in struct.members:
+        for member in getattr(struct, "members", None) or []:
             if is_generic_pointer_type(member.member_type) and member.name not in read:
                 member.member_type = (
                     A.PrimitiveType("u64")

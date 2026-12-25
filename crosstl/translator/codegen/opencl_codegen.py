@@ -924,7 +924,7 @@ class OpenCLCodeGen(
             )
         if len(spaces) != 1:
             refuse(f"function: {where} names two address spaces")
-        if mode != "in":
+        if mode not in ("in", "inout"):
             refuse(
                 f"function: {where} is an {mode} pointer, which OpenCL C output does not lower"
             )

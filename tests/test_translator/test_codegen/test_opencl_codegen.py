@@ -270,7 +270,6 @@ def test_names_in_built_in_families_take_a_prefix(name, renamed):
             "        buffer float* outp;\n        uniform textureCube cube;",
             "textureCube",
         ),
-        ("", "            flags[0].x = true;", "        buffer bvec2* flags;", "bool"),
         (
             "    float f(float x) { return f(x); }",
             "            outp[0] = f(1.0);",
@@ -291,6 +290,14 @@ def test_constructs_without_an_opencl_spelling_are_refused(
     with pytest.raises(Exception) as caught:
         _translate(tmp_path, _kernel(body, declarations, program=program))
     assert reason in str(caught.value)
+
+
+def test_boolean_vectors_of_a_buffer_are_words(tmp_path):
+    body = "            if (any(flags[1])) flags[0] = bvec2(flags[1].y, true);"
+    code = _translate(tmp_path, _kernel(body, "        buffer bvec2* flags;"))
+    assert "__global uint2* flags" in code
+    assert "flags[1] != " in code
+    _compiles(tmp_path, code)
 
 
 def test_graphics_stages_are_refused(tmp_path):

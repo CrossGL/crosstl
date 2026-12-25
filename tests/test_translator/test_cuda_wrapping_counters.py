@@ -59,7 +59,7 @@ def test_atomics_in_functions_translate(tmp_path, source, suffix, target):
     path.write_text(source)
     code = crosstl.translate(str(path), backend=target, format_output=False)
     if target == "opencl":
-        assert "(volatile atomic_uint*)object" in code
+        assert "__local" in code
         if validators.available("opencl"):
             result = validators.validate("opencl", code)
             assert getattr(result, "ok", result), result

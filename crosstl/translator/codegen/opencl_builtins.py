@@ -20,7 +20,6 @@ import re
 from .. import ast as A
 from ..semantics.hub_types import HubType, type_from_name
 from .opencl_float_atomics import FLOAT_WORD_ATOMICS, float_atomic
-from .opencl_generic_atomics import atomic_function, reaches_generic_memory
 from .opencl_refusals import refuse
 from .opencl_types import BOOL, INT, UINT, CLType, scalar_name, spell, value
 
@@ -505,8 +504,6 @@ def _atomic(gen, name, arguments):
     target, t, values = _atomic_operands(gen, name, arguments)
     if t.is_float and name not in _FLOAT_ATOMICS:
         cl = float_atomic(gen, name, _space_of(gen, arguments[0]))
-    else:
-        cl = atomic_function(gen, cl, spell(t), _space_of(gen, arguments[0]))
     text = f"{cl}(&{target}, {', '.join(values)})"
     if result is None:
         return text, t
@@ -516,9 +513,7 @@ def _atomic(gen, name, arguments):
 
 def _atomic_operands(gen, name, arguments):
     target, t, space = gen.lvalue(arguments[0])
-    if space not in ("__global", "__local") and (
-        space or not reaches_generic_memory(gen, arguments[0])
-    ):
+    if space not in ("__global", "__local"):
         refuse(f"function: {name} of a value outside a buffer or workgroup variable")
     floating = t.is_float and (name in _FLOAT_ATOMICS or name in FLOAT_WORD_ATOMICS)
     if not (t.is_scalar and (t.is_integer or floating) and t.value.bits == 32):
@@ -537,15 +532,12 @@ def _atomic_access(gen, name, arguments):
     if len(arguments) != (1 if name == "atomicLoad" else 2):
         refuse(f"function: {name} with {len(arguments)} arguments")
     target, t, values = _atomic_operands(gen, name, arguments)
-    space = _space_of(gen, arguments[0])
     if name == "atomicStore":
-        exchange = atomic_function(gen, "atomic_xchg", spell(t), space)
-        return f"{exchange}(&{target}, {values[0]})", CLType("void")
+        return f"atomic_xchg(&{target}, {values[0]})", CLType("void")
     if t.is_float:
-        load = float_atomic(gen, name, space)
+        load = float_atomic(gen, name, _space_of(gen, arguments[0]))
         return f"{load}(&{target})", t
-    load = atomic_function(gen, "atomic_or", spell(t), space)
-    return f"{load}(&{target}, {convert('0', INT, t)})", t
+    return f"atomic_or(&{target}, {convert('0', INT, t)})", t
 
 
 def _compare_exchange(gen, name, arguments):
@@ -575,16 +567,14 @@ def _space_of(gen, node):
 
 def _compare_exchange_helper(gen, t, space):
     scalar = spell(t)
-    exchange, equal = "", "old == *expected"
+    exchange, equal = "atomic_cmpxchg", "old == *expected"
     if t.is_float:
         exchange = float_atomic(gen, "atomicCompSwap", space)
         equal = "as_int(old) == as_int(*expected)"
-    else:
-        exchange = atomic_function(gen, "atomic_cmpxchg", scalar, space)
-    name = f"cgl_compare_exchange_{space.strip('_') or 'generic'}_{scalar}"
+    name = f"cgl_compare_exchange_{space.strip('_')}_{scalar}"
     return name, "\n".join(
         [
-            f"bool {name}(volatile {f'{space} '.lstrip()}{scalar}* object, {scalar}* expected, {scalar} desired) {{",
+            f"bool {name}(volatile {space} {scalar}* object, {scalar}* expected, {scalar} desired) {{",
             f"    {scalar} old = {exchange}(object, *expected, desired);",
             f"    bool exchanged = {equal};",
             "    *expected = old;",

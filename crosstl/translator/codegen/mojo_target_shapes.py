@@ -32,6 +32,7 @@ class MojoTargetShapeMixin:
     def generate_user_function_call_arguments(self, func_name, args):
         parameter_types = self.selected_function_parameter_types(func_name, args)
         overloaded = len(self.function_overload_signatures.get(func_name) or []) > 1
+        written = self.function_written_parameters.get(func_name) or ()
         generated_args = []
         for index, arg in enumerate(args):
             target_type = (
@@ -49,6 +50,8 @@ class MojoTargetShapeMixin:
                 # A Mojo literal converts to every numeric type, so it does not select an overload.
                 scalar = self.map_type(target_type or self.expression_result_type(arg))
                 code = f"{scalar}({code})"
+            if index in written:
+                code = self.mojo_written_pointer(arg, code)
             generated_args.append(code)
         for extra_name, _extra_type in self.stage_local_function_extra_params.get(
             func_name, []
