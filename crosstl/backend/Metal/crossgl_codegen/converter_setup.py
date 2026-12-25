@@ -322,6 +322,7 @@ class MetalConverterSetupMixin:
         self.local_struct_type_aliases = {}
         self.local_integral_constant_bindings = {}
         self.global_integral_constant_bindings = {}
+        self.scoped_enumerator_constants = {}
         self.local_aggregate_declarations = []
         self.local_aggregate_declaration_keys = {}
         self.local_aggregate_reserved_names = set()

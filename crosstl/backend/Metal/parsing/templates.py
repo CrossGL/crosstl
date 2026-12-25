@@ -178,6 +178,7 @@ class MetalTemplateParsingMixin:
                 )
                 if variable_template_name:
                     self.known_variable_templates.add(variable_template_name)
+                self.record_unread_operator()
                 self.skip_template_declaration()
                 return None
 

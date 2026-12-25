@@ -5,11 +5,11 @@ A placeholder takes its type from the initializer ([dcl.type.auto.deduct]):
 * ``auto x = e`` has the type of ``e``;
 * ``auto* p = e`` requires ``e`` to be a pointer and has its type;
 * ``const auto* p = e`` has the pointer type of ``e`` with a const pointee;
+* ``device auto* p = e`` has the pointer type of ``e``, which must be in that address space;
 * ``const auto x = e`` and ``constexpr auto x = e`` have the type of ``e``,
   const-qualified (a pointer or reference initializer is left un-typed).
 
-Any other placeholder spelling (references, address-space qualified
-placeholders) or an initializer whose type is unknown gives the bare
+Any other placeholder spelling (references) or an initializer whose type is unknown gives the bare
 placeholder ``auto``. That records the local as declared but un-typed, so it
 still shadows outer bindings while template argument deduction from it fails
 closed instead of binding a parameter to ``auto``.
@@ -17,6 +17,7 @@ closed instead of binding a parameter to ``auto``.
 
 import re
 
+_ADDRESS_SPACE_RE = re.compile(r"\b(?:constant|device|thread|threadgroup)\b")
 _POINTER_PLACEHOLDER_RE = re.compile(r"(?P<const>const\s+)?auto\s*\*")
 
 
@@ -43,6 +44,10 @@ def deduced_auto_type(type_text, initializer_type):
                 return "auto"
             return f"const {value_type}"
         return initializer_type
+    spaces = _ADDRESS_SPACE_RE.findall(spelling)
+    if spaces and spaces != _ADDRESS_SPACE_RE.findall(initializer_type or ""):
+        return "auto"
+    spelling = " ".join(_ADDRESS_SPACE_RE.sub(" ", spelling).split())
     pointer = _POINTER_PLACEHOLDER_RE.fullmatch(spelling)
     if pointer is None or not initializer_type:
         return "auto"
@@ -52,3 +57,30 @@ def deduced_auto_type(type_text, initializer_type):
     if pointer.group("const") and not re.search(r"\bconst\b", pointer_type):
         pointer_type = f"const {pointer_type}"
     return pointer_type
+
+
+def record_deduced_pointer(
+    preprocessor, name, declaration, pointer_type, buffer_types, receiver_types
+):
+    """Record the deduced type of ``device auto* message = &messages[0];`` where subscripts and members look it up.
+
+    ``declaration`` spans the declaration up to the name. Its buffer entry, made before the initializer was typed, has
+    the element type ``auto``; ``message->text`` needs an entry among the structure receivers.
+    """
+    start, end = declaration
+    element = preprocessor._normalize_inferred_type(pointer_type[:-1])
+    if not element or element.endswith("*"):
+        return
+    entries = buffer_types.get(name, [])
+    for index, (position, declared) in enumerate(entries):
+        if start <= position <= end and is_auto_placeholder(
+            getattr(declared, "element_type", "")
+        ):
+            spelling = preprocessor._normalize_known_address_space_pointer_type(
+                pointer_type
+            )
+            entries[index] = (position, type(declared)(element, spelling))
+    if receiver_types is not None:
+        receivers = receiver_types.setdefault(name, [])
+        receivers.append((start, f"{element}*"))
+        receivers.sort(key=lambda item: item[0])
