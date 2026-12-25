@@ -11,6 +11,7 @@ from ..atomic_counter_buffers import lower_atomic_counters
 from ..bit_reinterpretations import lower_bit_reinterpretations
 from ..block_matrix_orders import distribute_block_matrix_orders
 from ..block_parameters import specialize_block_parameters
+from ..cooperative_vectors import lower_cooperative_vectors
 from ..declared_functions import refuse_undeclared_functions
 from ..declared_identifiers import record_undeclared_identifiers
 from ..declared_types import refuse_undeclared_types, shared_dead_functions
@@ -67,6 +68,7 @@ def run(program, report, entry_point=None) -> None:
     lower_workgroup_collectives(program, report.target)
     lower_subroutines(program, report.target)
     bind_stage_functions(program)
+    lower_cooperative_vectors(program, report.target)
     lower_struct_methods(program, report.target)
     lower_descriptor_heaps(program, report.target, report.source)
     point_into_arrays(program)
