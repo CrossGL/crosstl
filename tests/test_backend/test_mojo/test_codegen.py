@@ -180,7 +180,7 @@ def test_struct_method_codegen_preserves_method_body():
     assert 'raise(Error("No known target"));' in generated_code
 
 
-def test_function_parameter_convention_codegen_drops_mojo_conventions():
+def test_function_parameter_convention_codegen_maps_mojo_conventions():
     code = """
     def incr(var a: Int, mut b: Int):
         pass
@@ -191,7 +191,7 @@ def test_function_parameter_convention_codegen_drops_mojo_conventions():
     ast = parse_code(tokenize_code(code))
     generated_code = generate_code(ast)
 
-    assert "void incr(int a, int b)" in generated_code
+    assert "void incr(int a, inout int b)" in generated_code
     assert "void __init__(int value)" in generated_code
     assert "var a" not in generated_code
     assert "mut b" not in generated_code
@@ -778,7 +778,7 @@ def test_function_capturing_raises_effects_codegen_are_dropped():
     generated_code = generate_code(ast)
 
     assert (
-        "void sum_kernel_benchmark(Bencher b, SumKernelBenchmarkParams input_data)"
+        "void sum_kernel_benchmark(inout Bencher b, SumKernelBenchmarkParams input_data)"
         in generated_code
     )
     assert "capturing" not in generated_code
