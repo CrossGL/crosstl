@@ -2,7 +2,9 @@
 
 A Metal ``constant Args& args`` lays out ``bool``, ``short``, ``uchar`` and ``half`` members in one or two bytes
 (MSL 3.2 table 2.1). A uniform block has no such member in SPIR-V without optional features, in WGSL or in Slang's
-constant buffers, and their output refused the shader:
+constant buffers, and their output refused the shader. The HLSL generator reads the registers of such a block itself.
+OpenGL output gives narrow members 32 bits, as it does in storage buffers, unless the program keeps the source's bytes
+(:mod:`.narrow_storage`).
 
 .. code-block:: c
 
@@ -22,6 +24,7 @@ from ..codegen.glsl_block_layout import declared_buffer_layout
 from .hub_types import iter_structs, type_from_node
 from .memory_pointers import lowered_program
 from .memory_views import layout_rules
+from .narrow_storage import keeps_source_layout
 
 __all__ = ["TARGETS", "read_constant_block_bytes"]
 
@@ -59,7 +62,11 @@ def _narrow_blocks(program):
 
 def read_constant_block_bytes(program, target, source="") -> None:
     """Declare the constant blocks of ``program`` with narrow members as words, and read the members from them."""
-    if target not in TARGETS or not isinstance(program, A.ShaderNode):
+    if not isinstance(program, A.ShaderNode):
+        return
+    if target not in TARGETS and not (
+        target == "opengl" and keeps_source_layout(program)
+    ):
         return
     if layout_rules(source) != "metal":
         return

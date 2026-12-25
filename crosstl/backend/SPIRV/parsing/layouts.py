@@ -598,19 +598,19 @@ class VulkanLayoutMixin:
     def spirv_image_type_name(
         self, sampled_type, dim, depth, arrayed, multisampled, sampled, combined=False
     ):
+        sampled_family = self.spirv_image_sampled_type_family(sampled_type)
+        prefix = {"int": "i", "uint": "u"}.get(sampled_family, "")
         if dim == "SubpassData":
-            return "subpassInputMS" if multisampled == "1" else "subpassInput"
+            samples = "MS" if multisampled == "1" else ""
+            return f"{prefix}subpassInput{samples}"
 
         base_name = self.spirv_image_base_type_name(dim, arrayed, multisampled)
         if base_name is None:
             return None
 
-        sampled_family = self.spirv_image_sampled_type_family(sampled_type)
         if sampled == "2":
-            prefix = {"int": "i", "uint": "u"}.get(sampled_family, "")
             return f"{prefix}image{base_name}"
 
-        prefix = {"int": "i", "uint": "u"}.get(sampled_family, "")
         if sampled == "1" and not combined:
             # An OpTypeImage read through a separate sampler is Vulkan GLSL's texture2D: only an OpTypeSampledImage
             # is a combined sampler2D. The depth flag belongs to the sampler type the shader samples it as.
