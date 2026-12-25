@@ -73,7 +73,8 @@ _SPIRV_POINTER_FEATURES = frozenset(
     }
 )
 _SPIRV_POINTER_REFUSAL = re.compile(
-    "requires a storage buffer argument for parameter|^Unknown variable nullptr$"
+    r"requires a storage buffer argument for parameter|^Unknown variable nullptr$"
+    r"|^Unknown type [^,]*\*, using"
 )
 
 

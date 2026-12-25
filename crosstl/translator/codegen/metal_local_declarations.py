@@ -33,7 +33,10 @@ from .metal_buffer_handle_values import (
     is_metal_buffer_handle_type,
     metal_buffer_handle_pointer_type,
 )
-from .metal_narrow_storage_views import native_width_local_declaration_ids
+from .metal_narrow_storage_views import (
+    native_width_local_declaration_ids,
+    pointed_names,
+)
 from .stage_utils import (
     function_stage_name,
     normalize_stage_name,
@@ -608,8 +611,11 @@ class MetalLocalDeclarationMixin:
             for index, argument in enumerate(arguments):
                 if index >= len(parameters):
                     continue
-                argument_name = self.assignment_target_root_name(argument)
-                candidates = declarations.get(argument_name, ())
+                candidates = [
+                    declaration
+                    for name in pointed_names(self, argument)
+                    for declaration in declarations.get(name, ())
+                ]
                 if not candidates:
                     continue
                 parameter = parameters[index]
