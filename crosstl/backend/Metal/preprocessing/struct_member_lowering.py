@@ -116,10 +116,7 @@ class MetalStructMemberLoweringMixin:
         try:
             try:
                 with constraint_variables(self, evaluated):
-                    with self._call_result_scope.active(
-                        evaluated, explicit_templates_only=True
-                    ):
-                        return self._lower_struct_member_functions_impl(evaluated)
+                    return self._lower_struct_member_functions_impl(evaluated)
             except (MetalStructMethodError, MetalTemplateSpecializationError):
                 raise
             except Exception:

@@ -15,11 +15,10 @@ type ([temp.arg.explicit]).
 A name with one declaration, a template, has the return type its call deduces
 (deduced_call_results.py).
 
-Other names are refused, and the call stays untyped, when any declaration has an
-otherwise dependent (after substituting explicit template arguments), deduced
-(``auto``/``decltype``), reference, pointer or ``void`` return type; when two
-declarations disagree; when a declaration the definition scan does not account
-for exists (a prototype or an explicit instantiation); and when the
+Other names are refused, and the call stays untyped, when any declaration has a
+otherwise dependent, deduced (``auto``/``decltype``), reference, pointer or ``void`` return
+type; when two declarations disagree; when a declaration the definition scan does
+not account for exists (a prototype or an explicit instantiation); and when the
 name is also a Metal standard library function, whose overloads are not in the
 source. Member functions are not candidates: calls are typed only in free
 function bodies, where unqualified lookup does not find members, and a qualified
@@ -33,7 +32,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Callable, Iterator, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 from .alias_template_types import (
     expand_alias_template_types,
@@ -51,9 +50,6 @@ from .library_call_result_types import (
     library_call_result_type,
 )
 from .struct_member_types import StructMemberTypes
-
-if TYPE_CHECKING:
-    from .preprocessing.support import _MetalTemplateFunction
 
 __all__ = [
     "CallResultScope",
@@ -123,10 +119,6 @@ class CallResultTypes:
     namespaces: frozenset[str]
     # Names of LIBRARY_TYPED_FUNCTIONS that a free function, template or prototype of the source also declares.
     declared_library_names: frozenset[str] = frozenset()
-    # Complete free-template overload sets whose return types can be bound by explicit arguments.
-    templates: Mapping[str, tuple[_MetalTemplateFunction, ...]] = field(
-        default_factory=dict
-    )
     # Position of the template parameter that every declaration of the name returns.
     result_parameters: Mapping[str, int] = field(default_factory=dict)
     # Names whose every declaration returns the type of its first argument (first_argument_results.py).
@@ -221,8 +213,6 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
     first_argument_results: dict[str, bool] = {}
     dependent_templates: dict[str, object] = {}
     template_bodies: list[tuple[int, int]] = []
-    template_groups: dict[str, list[_MetalTemplateFunction]] = {}
-    member_template_names = set()
 
     @functools.lru_cache(maxsize=None)
     def expand_aliases(text: str) -> str:
@@ -238,9 +228,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
     for template in templates:
         template_bodies.append((template.body_start, template.span[1]))
         if preprocessor._containing_span(template.span[0], aggregate_spans):
-            member_template_names.add(template.name)
             continue
-        template_groups.setdefault(template.name, []).append(template)
         template_result: str | int | None = _declared_return_type(
             preprocessor,
             template.name,
@@ -282,13 +270,6 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
             or name in preprocessor._materialized_function_names
         )
     )
-    template_names = {
-        name
-        for name, group in template_groups.items()
-        if len(group) == len(declared[name])
-        and name not in member_template_names
-        and not _is_library_name(name)
-    }
     # Library names the source may declare too: a source overload competes with the library's.
     library_names = set(LIBRARY_TYPED_FUNCTIONS) & set(
         _IDENTIFIER_RE.findall(preprocessor._mask_comments_and_literals(code))
@@ -301,13 +282,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         for name, template in dependent_templates.items()
         if len(declared[name]) == 1 and not _is_library_name(name)
     }
-    if not (
-        names
-        or library_names
-        or first_argument_names
-        or sole_templates
-        or template_names
-    ):
+    if not (names or library_names or first_argument_names or sole_templates):
         return CallResultTypes(types={}, namespaces=_namespace_names(namespace_spans))
 
     # Every declaration of a name, prototypes included, must be one counted
@@ -323,12 +298,7 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         )
     ]
     references = preprocessor._find_static_constexpr_calls(
-        code,
-        set(names)
-        | library_names
-        | first_argument_names
-        | set(sole_templates)
-        | template_names,
+        code, set(names) | library_names | first_argument_names | set(sole_templates)
     )
     declarations = preprocessor._find_free_function_overload_declarations(
         code,
@@ -348,11 +318,6 @@ def collect_call_result_types(preprocessor, code: str) -> CallResultTypes:
         if len(declarations.get(name, [])) == len(declared[name])
     }
     return CallResultTypes(
-        templates={
-            name: tuple(template_groups[name])
-            for name in template_names
-            if len(declarations.get(name, [])) == len(declared[name])
-        },
         types={
             name: value for name, value in results.items() if isinstance(value, str)
         },
@@ -414,20 +379,15 @@ class CallResultScope:
 
     source: str | None = None
     indexed: CallResultTypes | None = None
-    # Member lowering opts into explicit free-template results without broadening ordinary call inference.
-    explicit_templates_only: bool = False
 
     @contextmanager
-    def active(
-        self, source: str, *, explicit_templates_only: bool = False
-    ) -> Iterator[None]:
-        previous = (self.source, self.indexed, self.explicit_templates_only)
+    def active(self, source: str) -> Iterator[None]:
+        previous = (self.source, self.indexed)
         self.source, self.indexed = source, None
-        self.explicit_templates_only = explicit_templates_only
         try:
             yield
         finally:
-            self.source, self.indexed, self.explicit_templates_only = previous
+            self.source, self.indexed = previous
 
     def types(self, preprocessor) -> CallResultTypes:
         if self.source is None:
@@ -510,54 +470,13 @@ def infer_call_result_type(
     parts = _call_shape(preprocessor, expr)
     if not parts:
         return None
-    if scope.explicit_templates_only and expr[_CALLEE_RE.match(expr).end()] != "<":
-        return None
     name = parts[-1]
     if len(parts) == 1 and name in local_variable_types:
         return None
     if structs_by_name and name in structs_by_name:
         return None
     call_result_types = scope.types(preprocessor)
-    return_type = (
-        None if scope.explicit_templates_only else call_result_types.types.get(name)
-    )
-    # Outside the restricted scope, retain call-site deduction and its conflict checks where available.
-    if (
-        return_type is None
-        and name in call_result_types.templates
-        and (
-            scope.explicit_templates_only
-            or (
-                name not in call_result_types.result_parameters
-                and name not in call_result_types.sole_templates
-            )
-        )
-    ):
-        match = _CALLEE_RE.match(expr)
-        angle_start = match.end()
-        if expr[angle_start] == "<":
-            angle_end = preprocessor._find_matching_template_param_angle(
-                expr, angle_start
-            )
-            arguments = preprocessor._split_top_level_commas(
-                expr[angle_start + 1 : angle_end]
-            )
-            results = set()
-            for template in call_result_types.templates[name]:
-                if template.variadic_template_parameters or len(arguments) > len(
-                    template.template_parameters
-                ):
-                    return None
-                substitutions = dict(zip(template.template_parameters, arguments))
-                results.add(
-                    preprocessor._materialized_template_function_return_type(
-                        template, substitutions
-                    )
-                )
-            if None not in results and len(results) == 1:
-                return_type = results.pop()
-    if scope.explicit_templates_only and return_type is None:
-        return None
+    return_type = call_result_types.types.get(name)
     if (
         return_type is None
         and name in call_result_types.result_parameters
