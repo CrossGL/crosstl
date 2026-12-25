@@ -392,7 +392,7 @@ class _Reads(ScopedWalker):
         product = " * ".join(f"w{lane}" for lane in _lanes(shape.rank))
         return self.define(
             name,
-            f"float {name}({self.parameters(shape, "linear")}) {{\n"
+            f"float {name}({self.parameters(shape, 'linear')}) {{\n"
             f"    {ranked} c = {self.texels(state, shape)} - 0.5;\n"
             f"    {ranked} part = c - floor(c);\n"
             f"    {ranked} w = {ranked}(1 - corner) * (1.0 - part) + {ranked}(corner) * part;\n"
