@@ -43870,36 +43870,31 @@ def test_opengl_explicit_as_type_scalar_vector_bitcasts_validate_with_glslang(
     assert output_path.is_file()
 
 
-@pytest.mark.parametrize(
-    ("preprocessor", "message"),
-    [
-        pytest.param(
-            "#version 320 es",
-            "does not support GL_ARB_gpu_shader_int64",
-            id="opengl-es",
-        ),
-        pytest.param(
-            "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable",
-            "requires GL_ARB_gpu_shader_int64",
-            id="disabled-extension",
-        ),
-    ],
-)
-def test_opengl_int64_rejects_profiles_without_required_capability(
-    preprocessor, message
-):
-    shader = f"""
+def _int64_increment(preprocessor):
+    return crosstl.translator.parse(f"""
     {preprocessor}
-    shader OpenGLInt64UnsupportedProfile {{
+    shader OpenGLInt64Profile {{
         uint64 increment(uint64 value) {{
             return value + uint64(1u);
         }}
     }}
-    """
+    """)
 
-    profile = "gles" if preprocessor.endswith(" es") else None
-    with pytest.raises(ValueError, match=message):
-        GLSLCodeGen(target_profile=profile).generate(crosstl.translator.parse(shader))
+
+def test_opengl_int64_rejects_a_disabled_extension():
+    shader = _int64_increment(
+        "#version 450 core\n#extension GL_ARB_gpu_shader_int64 : disable"
+    )
+    with pytest.raises(ValueError, match="requires GL_ARB_gpu_shader_int64"):
+        GLSLCodeGen().generate(shader)
+
+
+def test_opengl_es_writes_int64_as_two_words():
+    generated = GLSLCodeGen(target_profile="gles").generate(
+        _int64_increment("#version 320 es")
+    )
+    assert "uvec2 increment(uvec2 value)" in generated
+    assert "int64" not in generated
 
 
 def test_opengl_int64_upgrades_legacy_desktop_profile_to_extension_minimum():

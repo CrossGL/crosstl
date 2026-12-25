@@ -20,7 +20,9 @@ from ..semantics.glsl_es_level_clamps import lower_es_level_clamps
 from ..semantics.glsl_es_level_queries import lower_es_level_queries
 from ..semantics.glsl_es_stage_arrays import flatten_stage_arrays
 from ..semantics.one_dimensional_textures import widen_one_dimensional_textures
+from ..semantics.resource_shadows import rename_resource_shadows
 from ..semantics.webgl_interface_blocks import split_es_structure_varyings
+from ..semantics.wide_integers import legalize_wide_integers
 from .GLSL_codegen import GLSLCodeGen
 from .glsl_es_expression_forms import GLSLESExpressionFormsMixin
 from .glsl_es_varying_links import program_identifier_names
@@ -93,6 +95,8 @@ class GLSLESCodeGen(GLSLESExpressionFormsMixin, GLSLCodeGen):
         select_block_array_elements(ast, "gles")
         split_es_structure_varyings(ast)
         flatten_stage_arrays(ast, "gles")
+        if legalize_wide_integers(ast, "gles"):
+            rename_resource_shadows(ast, "gles")
         ast = without_unused_resources(ast, self.lacks_glsl_es_type)
         return super().generate_program(ast, target_stage=target_stage)
 
