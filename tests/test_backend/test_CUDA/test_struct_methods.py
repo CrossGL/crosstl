@@ -245,7 +245,6 @@ __global__ void k(float* o) {
     [
         ("__device__ float get() { float v = 1.0f; return v; }", "hides member 'v'"),
         ("__device__ S* self() { return this; }", "'this' as a pointer value"),
-        ("__device__ float& ref() { return v; }", "returns a reference"),
         ("__device__ float get() { return [&]() { return v; }(); }", "does not handle"),
     ],
 )

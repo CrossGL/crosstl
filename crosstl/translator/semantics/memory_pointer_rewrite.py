@@ -629,6 +629,10 @@ class InstanceWriter(ViewWriter):
         kept = A.IdentifierNode(buffer.name)
         if buffer.name in self.renames:
             kept.name = self.renames[buffer.name]
+        binding = self.instance.bindings.get(buffer.name)
+        if binding is not None and binding.root not in ("", buffer.name):
+            # A parameter that stands for the buffer each call passes.
+            kept.name = binding.root
         return A.FunctionCallNode(A.IdentifierNode("buffer_dimensions"), [kept])
 
     def _builtin_call(self, node):

@@ -58,10 +58,12 @@ from .mojo_math_helpers import MojoMathHelperMixin
 from .mojo_matrix_ops import MojoMatrixOpMixin
 from .mojo_numeric_functions import MOJO_NUMERIC_CALLABLE_NAMES
 from .mojo_pointer_expressions import MojoPointerExpressionMixin
+from .mojo_pointer_values import NULL_POINTER, type_pointer_values
 from .mojo_private_globals import MojoPrivateGlobalMixin
 from .mojo_refusals import (  # noqa: F401  (registers the Mojo refusal)
     MojoLoweringRefused,
 )
+from .mojo_remainders import MojoRemainderMixin
 from .mojo_resource_access import MojoResourceAccessMixin
 from .mojo_resource_calls import MojoResourceCallMixin
 from .mojo_resource_helpers import MojoResourceHelperMixin
@@ -267,6 +269,7 @@ class MojoCodeGen(
     MojoSplitBuiltinMixin,
     MojoSharedMemoryMixin,
     MojoArithmeticConversionMixin,
+    MojoRemainderMixin,
     MojoResultTypeMixin,
 ):
     """Emit Mojo-like shader source from the shared CrossGL AST."""
@@ -598,6 +601,7 @@ class MojoCodeGen(
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
         self.mark_mojo_shared_array_values(ast)
+        type_pointer_values(ast)
         self.called_math_helpers = self.math_helpers_called_by(ast)
         self.struct_types = {}
         self.function_return_types = {}
@@ -936,6 +940,8 @@ class MojoCodeGen(
             return self.generate_mojo_comma_expression(
                 expr, target_type, target_context
             )
+        if isinstance(expr, IdentifierNode) and NULL_POINTER in expr.annotations:
+            return f"{self.map_type(expr.annotations[NULL_POINTER])}.unsafe_dangling()"
         shared_array = self.mojo_shared_array_value(expr)
         if shared_array is not None:
             return shared_array

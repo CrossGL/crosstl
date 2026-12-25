@@ -1236,9 +1236,7 @@ def test_external_rocm_occupancy_unsigned_long_suffix_literals_crossgl_reparse()
 
     _, crossgl = assert_crossgl_reparses(source)
 
-    assert "const u64 fully_allocate_lds = ((64u * 1024u) / 8);" in crossgl
-    assert "64ul" not in crossgl
-    assert "1024ul" not in crossgl
+    assert "const u64 fully_allocate_lds = ((64ul * 1024ul) / 8);" in crossgl
 
 
 def test_external_rocm_vulkan_interop_numeric_limits_max_codegen_reparse():
@@ -1256,7 +1254,7 @@ def test_external_rocm_vulkan_interop_numeric_limits_max_codegen_reparse():
     assert declaration.name == "frame_timeout"
     assert declaration.vtype == "uint64_t"
     assert declaration.value.name == "std::numeric_limits<uint64_t>::max"
-    assert "const u64 frame_timeout = u64(18446744073709551615u);" in crossgl
+    assert "const u64 frame_timeout = u64(18446744073709551615ul);" in crossgl
     assert "std::numeric_limits<uint64_t>::max()" not in crossgl
 
 
@@ -2096,7 +2094,7 @@ def test_external_hip_tests_multiword_integer_spellings_codegen_reparse():
     assert ast.statements[0].params[0]["type"] == "signed char"
     assert "vec2<i8> make_vector2(i8 a)" in crossgl
     assert "u64 ticks(i64 x)" in crossgl
-    assert "var y: u64 = 1u;" in crossgl
+    assert "var y: u64 = 1ul;" in crossgl
     assert "u64(x)" in crossgl
 
 

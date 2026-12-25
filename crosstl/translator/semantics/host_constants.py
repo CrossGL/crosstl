@@ -18,7 +18,8 @@ refused when it follows one. On the targets other than rust-gpu, a constant with
 A ``uniform`` with an initializer, as ``__constant int M = N * 2;`` is in OpenCL C, is a ``__constant__`` variable in
 CUDA and HIP, and that needs a static initializer: one of literals, scalar arithmetic and vector constructors, which
 reads no other variable. :func:`lower_uniform_initializers` replaces the constants an initializer reads with their
-values, and computes a constant that is still not static where it is read.
+values, writes arithmetic on constructed vectors lane by lane, and computes a constant that is still not static where
+it is read.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ _VECTORS = {
     "u32": "uvec",
     "bool": "bvec",
 }
+_LANE_OPERATORS = frozenset({"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
 _SCALARS = {
     "f16": "half",
     "f32": "float",
@@ -137,6 +139,7 @@ def lower_uniform_initializers(program, target) -> int:
         if "uniform" not in qualifiers:
             continue
         known.run_expression(variable, "initial_value")
+        _write_lanes(variable, "initial_value")
         if _constructor(variable.var_type) is None:
             continue
         entry = (variable.var_type, variable.initial_value)
@@ -151,6 +154,49 @@ def lower_uniform_initializers(program, target) -> int:
             if getattr(v, "name", None) not in computed
         ]
     return len(computed)
+
+
+def _write_lanes(owner, field, key=None):
+    """Write the vector arithmetic of an initializer as constructors: ``vec2(a, b) * s`` is ``vec2(a * s, b * s)``."""
+    node = get_child(owner, field, key)
+    for slot in list(child_slots(node)):
+        _write_lanes(node, *slot)
+    if isinstance(node, A.UnaryOpNode) and node.operator in {"+", "-", "~"}:
+        operands = [node.operand]
+    elif isinstance(node, A.BinaryOpNode) and node.operator in _LANE_OPERATORS:
+        operands = [node.left, node.right]
+    else:
+        return
+    constructed = [_constructed_type(operand) for operand in operands]
+    vectors = [t for t in constructed if t is not None and t.lanes > 1]
+    if not vectors or not all(_is_static(operand) for operand in operands):
+        return
+    if vectors[0].bits != 32 or any(t != vectors[0] for t in vectors):
+        return
+    lanes = []
+    for lane in range(vectors[0].lanes):
+        values = []
+        for operand, hub_type in zip(operands, constructed):
+            if hub_type is None or hub_type.lanes == 1:
+                values.append(clone(operand))
+            elif len(operand.arguments) in (1, hub_type.lanes):
+                argument = clone(operand.arguments[lane % len(operand.arguments)])
+                if type_from_node(getattr(argument, "literal_type", None)) != (
+                    hub_type.scalar
+                ):
+                    argument = call(_ZERO_TYPES[hub_type.kind], [argument])
+                values.append(argument)
+            else:
+                return
+        lanes.append(
+            A.UnaryOpNode(node.operator, values[0])
+            if len(values) == 1
+            else A.BinaryOpNode(values[0], node.operator, values[1])
+        )
+    vector = next(o for o, t in zip(operands, constructed) if t is vectors[0])
+    result = clone(vector)
+    result.arguments = result.args = lanes
+    set_child(owner, field, key, result)
 
 
 def _is_static_for_type(value, declared_type):

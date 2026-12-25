@@ -12,6 +12,7 @@ from ..ast import (
 from ..refusals import MojoRefusal
 from .lowering_refusals import refuse_unsupported
 from .mojo_exact_lookups import MOJO_RAY_TRACING_INTRINSICS
+from .mojo_remainders import FLOORED_REMAINDER_HELPER
 from .mojo_tables import (
     MOJO_ATOMIC_OP_ALIASES,
     MOJO_DTYPE_INFO,
@@ -708,8 +709,8 @@ class MojoBuiltinCallMixin:
     def generate_mod_call(self, args):
         generated_args = [self.generate_expression(arg) for arg in args]
         if len(generated_args) != 2:
-            self.required_math_helpers.add("fmod")
-            return f"fmod({', '.join(generated_args)})"
+            self.required_math_helpers.add(FLOORED_REMAINDER_HELPER)
+            return f"{FLOORED_REMAINDER_HELPER}({', '.join(generated_args)})"
 
         left_type = self.expression_result_type(args[0])
         right_type = self.expression_result_type(args[1])
@@ -735,8 +736,8 @@ class MojoBuiltinCallMixin:
             helper_name = self.mod_helper_name(dtype, "ss", 1, 1)
             return f"{helper_name}({generated_args[0]}, {generated_args[1]})"
 
-        self.required_math_helpers.add("fmod")
-        return f"fmod({generated_args[0]}, {generated_args[1]})"
+        self.required_math_helpers.add(FLOORED_REMAINDER_HELPER)
+        return f"{FLOORED_REMAINDER_HELPER}({generated_args[0]}, {generated_args[1]})"
 
     def generate_vector_mod_call(self, generated_args, left_info, right_info):
         if left_info is not None and right_info is not None:

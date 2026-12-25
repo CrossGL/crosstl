@@ -92,7 +92,7 @@ def _plain_structs(program):
     return structs
 
 
-def _parameter_types(program):
+def parameter_types_by_call(program):
     """``(name, count)`` of each function without an overload of as many parameters, and the parameters' types."""
     found = {}
     for function in iter_functions(program):
@@ -136,7 +136,7 @@ class _BraceWalker(ScopedWalker):
         super().__init__(program)
         self.braced_calls = source in _BRACED_CALL_SOURCES
         self.structs = _plain_structs(program)
-        self.parameters = _parameter_types(program)
+        self.parameters = parameter_types_by_call(program)
         self.constructs = target in _CONSTRUCTOR_TARGETS
         self.elides = target in _ELIDING_TARGETS
         # The OpenCL C generator writes a list with values as a compound literal, ``(P){x, y}``, from a constructor.

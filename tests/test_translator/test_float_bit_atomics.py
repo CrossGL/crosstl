@@ -6,6 +6,7 @@ import pytest
 
 import crosstl
 from tests.test_translator.test_memory_views import _results
+from tools.coverage import validators
 
 FLOATS = """RWByteAddressBuffer bytes : register(u0);
 RWStructuredBuffer<float> cells : register(u1);
@@ -100,3 +101,13 @@ def test_slang_keeps_the_interpolation_offset_and_queue_size(tmp_path):
     assert "EvaluateAttributeSnapped(" in code and "int2(4, -3)" in code
     assert "queue.GetDimensions(n, s);" in code
     assert "bool2(WaveActiveAllEqual(value.x), WaveActiveAllEqual(value.y))" in code
+
+
+def test_rust_compares_and_exchanges_the_bits(tmp_path):
+    path = tmp_path / "kernel.hlsl"
+    path.write_text(FLOATS, encoding="utf-8")
+    code = crosstl.translate(str(path), "rust", format_output=False)
+    assert "atomic_compare_exchange::<_" in code and ".to_bits()" in code
+    if not validators.missing("rust"):
+        verdict = validators.validate("rust", code, "compute")
+        assert verdict.accepted, verdict.log + code

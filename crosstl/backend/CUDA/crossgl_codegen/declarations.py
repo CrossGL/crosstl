@@ -10,6 +10,7 @@ from ..array_extents import (
     size_unsized_array_declaration,
 )
 from ..array_parameters import adjust_array_parameters
+from ..array_pointers import pointed_array
 from ..CudaAst import (
     CastNode,
     DesignatedInitializerNode,
@@ -92,6 +93,9 @@ class CudaImportDeclarationMixin:
 
     def cuda_kernel_buffer_element_type(self, cuda_type):
         """The CrossGL element type of the buffer a kernel pointer parameter binds."""
+        array = pointed_array(cuda_type)
+        if array is not None:
+            return self.convert_cuda_type_to_crossgl(array)
         element_type = self.convert_cuda_pointer_element_type(cuda_type)
         return self.crossgl_safe_generic_type_argument(element_type)
 
