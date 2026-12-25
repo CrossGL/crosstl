@@ -95,6 +95,20 @@ __global__ void run(const float* in, float* out) {
 }""",
         [6.0, 12.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0],
     ),
+    "cuda shared memory": (
+        "kernel.cu",
+        """
+__global__ void run(const float* in, float* out) {
+  int i = blockIdx.x;
+  __shared__ float sum[2]; __shared__ float one;
+  if (threadIdx.x == 0) { sum[0] = 0; sum[1] = 1; one = 0; }
+  __syncthreads();
+  atomicAdd(&sum[threadIdx.x & 1], in[i]); atomicAdd(&one, in[i]);
+  __syncthreads();
+  out[i] = sum[0] + 10 * sum[1] + 100 * one;
+}""",
+        [111.0, 212.0, 313.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ),
 }
 _TARGETS = {
     "vulkan": None,
@@ -116,7 +130,10 @@ def _translate(tmp_path, name, target):
 @pytest.mark.parametrize("name", KERNELS)
 def test_the_buffer_holds_words(tmp_path, name, target):
     code = _translate(tmp_path, name, target)
-    words = r"array<atomic<u32>>" if target == "wgsl" else r"RWStructuredBuffer<uint>"
+    words = {
+        "wgsl": r"array<atomic<u32>(, 2)?>",
+        "slang": r"RWStructuredBuffer<uint>|groupshared uint",
+    }[target]
     assert re.search(words, code)
 
 
