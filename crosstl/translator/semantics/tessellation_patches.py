@@ -120,7 +120,7 @@ _DOMAIN_OPTIONS = {
 }
 # Entry-point attributes that configure a tessellation stage rather than name the semantic of its result.
 _STAGE_ATTRIBUTES = frozenset(
-    {"domain", "outputcontrolpoints", "shader", "stage_entry"}
+    {"domain", "outputcontrolpoints", "patch_size", "shader", "stage_entry"}
     | _HULL_ONLY_ATTRIBUTES
     | set(_DOMAIN_FROM_HULL)
 )
@@ -225,20 +225,32 @@ def _spell_system_values(program, found, target):
 
 
 class _Interface:
-    """Locations of the user members a hull passes its domain, keyed by semantic."""
+    """Locations of the user members a hull passes its domain, keyed by semantic.
 
-    def __init__(self, refuse):
+    With ``around``, a member without a location of its own passes over the locations that others state.
+    """
+
+    def __init__(self, refuse, around=False):
         self.refuse = refuse
+        self.around = around
         self.points = {}
         self.patch = {}
         self.end = 0
 
     def place(self, table, struct, members, start):
-        running, used = start, []
+        running, used, stated = start, [], set()
+        for member in members if self.around else ():
+            location = explicit_location(member)
+            if location is not None:
+                span = location_span(member_type(member))
+                stated.update(range(location, location + span))
         for member in members:
             span = location_span(member_type(member))
             location = explicit_location(member)
-            location = running if location is None else location
+            if location is None:
+                while not stated.isdisjoint(range(running, running + span)):
+                    running += 1
+                location = running
             for other, other_span, other_name in used:
                 if location < other + other_span and other < location + span:
                     self.refuse(
@@ -444,7 +456,7 @@ class _TessellationLowering:
         return matches[0]
 
     def hull_interface(self, point_struct, patch_struct):
-        interface = _Interface(self.refuse)
+        interface = _Interface(self.refuse, self.target in GLSL_TARGETS)
         interface.place(
             interface.points, point_struct, self.user_point_members(point_struct), 0
         )
@@ -653,8 +665,13 @@ class _TessellationLowering:
             )
         ]
         body += [write(A.IdentifierNode(vertex)) for write in output_writes]
-        # A value's semantic moves to the stage output it is written to; the new entry point returns nothing.
-        attributes = [attr for attr in identity.attributes if attr is not result]
+        # A value's semantic moves to the stage output it is written to; the new entry point returns nothing. Only the
+        # control stage states a patch size in GLSL.
+        attributes = [
+            attr
+            for attr in identity.attributes
+            if attr is not result and _attr_name(attr) != "patch_size"
+        ]
         present = {_attr_name(attr) for attr in attributes}
         hull_attributes = list(hull.attributes or []) if hull is not None else []
         for name in _DOMAIN_FROM_HULL:
@@ -676,7 +693,7 @@ class _TessellationLowering:
     def domain_interface(self, hull, point_struct, patch_struct):
         if hull is not None:
             return hull.interface
-        interface = _Interface(self.refuse)
+        interface = _Interface(self.refuse, self.target in GLSL_TARGETS)
         if point_struct is not None:
             interface.place(
                 interface.points, point_struct, self.user_point_members(point_struct), 0
