@@ -14,12 +14,17 @@ requires; ``0.1f`` is the binary32 value nearest 0.1 (``ast.FLOAT_LITERAL_SUFFIX
 also under a unary ``-`` or ``+``, and in an arm of ``?:`` when the conditional is in such a place. Arithmetic on
 literals alone, as in ``1.0 / 3.0``, has no ``double`` operand and stays ``float`` arithmetic. A suffixed literal
 keeps its binary32 value, which converts to ``double`` exactly.
+
+HLSL output writes no suffixes, and HLSL reads an unsuffixed literal beside a ``double`` as a ``double``.
+:func:`round_suffixed_double_literals` gives a suffixed literal in those same places the digits of its binary32 value.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
+import struct as binary
 
 from .. import ast as A
 from .hub_types import (
@@ -31,7 +36,7 @@ from .hub_types import (
 )
 from .scoped_walk import ScopedWalker, parameter_type, program_stages
 
-__all__ = ["type_double_literals"]
+__all__ = ["round_suffixed_double_literals", "type_double_literals"]
 
 _DOUBLE_CONSTRUCTOR = re.compile(
     r"double(?:[234](?:x[234])?)?|dvec[234]|dmat[234](?:x[234])?"
@@ -145,9 +150,12 @@ class _DoubleLiterals(ScopedWalker):
             and isinstance(expr.value, float)
             and math.isfinite(expr.value)
             and getattr(expr.literal_type, "name", None) == "float"
-            and expr.get_annotation(A.FLOAT_LITERAL_SUFFIX) is None
         ):
-            expr.literal_type = A.PrimitiveType("double")
+            self.widen_literal(expr)
+
+    def widen_literal(self, literal):
+        if literal.get_annotation(A.FLOAT_LITERAL_SUFFIX) is None:
+            literal.literal_type = A.PrimitiveType("double")
 
     def widen_beside_a_double(self, values):
         """Type the literals among ``values``, whose types an operation or overload brings to a common one."""
@@ -214,3 +222,16 @@ class _DoubleLiterals(ScopedWalker):
 def type_double_literals(program):
     """Give each unsuffixed floating literal of ``program`` that a ``double`` context reads the type ``double``."""
     _DoubleLiterals(program).run_program()
+
+
+class _SuffixedLiterals(_DoubleLiterals):
+    def widen_literal(self, literal):
+        if literal.get_annotation(A.FLOAT_LITERAL_SUFFIX) is not None:
+            with contextlib.suppress(OverflowError):
+                literal.value = binary.unpack("<f", binary.pack("<f", literal.value))[0]
+
+
+def round_suffixed_double_literals(program, target):
+    """Give each suffixed literal that a ``double`` context reads in HLSL output its binary32 value."""
+    if target == "directx":
+        _SuffixedLiterals(program).run_program()

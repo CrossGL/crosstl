@@ -18,6 +18,7 @@ from ..generic_struct_defaults import fill_generic_struct_defaults
 from ..inferred_locals import type_inferred_locals
 from ..leading_type_arguments import name_leading_type_arguments
 from ..local_structs import hoist_local_structs
+from ..metal_half_unpacks import lower_metal_half_unpacks
 from ..overloaded_functions import rename_overloaded_functions
 from ..rectangle_textures import lower_rectangle_textures
 from ..resource_shadows import rename_resource_shadows
@@ -40,6 +41,7 @@ __all__ = ["run"]
 
 def run(program, report, entry_point=None) -> None:
     """Run this group's passes on ``program``, in order."""
+    lower_metal_half_unpacks(program, report.target)
     hoist_local_structs(program, report.target)
     refuse_conflicting_structs(program, report.target)
     fill_generic_struct_defaults(program, report.target)
