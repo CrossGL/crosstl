@@ -2325,7 +2325,7 @@ class SlangToCrossGLConverter(
                     "shader record declaration CrossGL reads"
                 ]
             )
-        layout = self.SHADER_RECORD_LAYOUTS.get(match.group(2))
+        layout = block_layout(node) or self.SHADER_RECORD_LAYOUTS.get(match.group(2))
         if layout is None:
             raise SlangImportRefused(
                 [
