@@ -28,6 +28,10 @@ from .wgsl_clip_distances import (
     CLIP_DISTANCES_ENABLE_DIRECTIVE,
     collect_clip_distance_members,
 )
+from .wgsl_derivative_uniformity import (
+    DERIVATIVE_UNIFORMITY_DIRECTIVE,
+    takes_conditional_derivatives,
+)
 from .wgsl_enums import (
     generate_enum_constants,
     split_enums,
@@ -68,6 +72,7 @@ from .wgsl_specialized_workgroup_size import (
     WorkgroupSizeOverrides,
 )
 from .wgsl_stage_io import (
+    WGSLStageIOUnsupportedError,
     vertex_output_interpolation,
 )
 from .wgsl_uniform_registers import (
@@ -553,6 +558,14 @@ class WGSLProgramSectionMixin:
                 "\n\n".join(section for section in emitted_sections if section)
             )
 
+        if any("@vertex" in line for line in lines) and not any(
+            "@builtin(position)" in line for line in lines
+        ):
+            raise WGSLStageIOUnsupportedError(
+                "WGSL target cannot write a vertex stage without a position: every WebGPU vertex stage returns one, "
+                "and there is no tessellation or geometry stage that could compute it later"
+            )
+
         # Enable directives come before every declaration.
         enable_directives = [
             directive
@@ -574,5 +587,7 @@ class WGSLProgramSectionMixin:
                 for directive in enable_directives
                 if directive != RAY_QUERY_ENABLE_DIRECTIVE
             ]
+        if takes_conditional_derivatives(lines):
+            enable_directives.append(DERIVATIVE_UNIFORMITY_DIRECTIVE)
         if enable_directives:
             lines[1:1] = ["", *enable_directives]

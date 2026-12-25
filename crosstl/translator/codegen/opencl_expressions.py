@@ -26,6 +26,7 @@ from .opencl_builtins import (
     mask,
     work_item_read,
 )
+from .opencl_device_memory import opencl_device_memory_call
 from .opencl_layouts import flat_element, pack, slot_element, unpack
 from .opencl_matrices import matrix_from_name
 from .opencl_refusals import refuse
@@ -637,7 +638,9 @@ class OpenCLExpressionMixin:
         constructed = type_from_name(name)
         if constructed is not None:
             return self._value_constructor(CLType("value", constructed), arguments)
-        lowered = lower_builtin_call(self, name, arguments)
+        lowered = opencl_device_memory_call(self, name, arguments)
+        if lowered is None:
+            lowered = lower_builtin_call(self, name, arguments)
         if lowered is not None:
             return lowered
         refuse(
