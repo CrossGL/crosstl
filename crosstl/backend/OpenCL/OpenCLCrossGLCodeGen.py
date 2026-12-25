@@ -474,6 +474,8 @@ class OpenCLToCrossGLConverter(
         r"[hH]$"
     )
 
+    declares_buffers_of_arrays = True
+
     def __init__(self, normalize_target_safe_cgl=False, threadgroup_size=None):
         super().__init__(threadgroup_size=threadgroup_size)
         self.normalize_target_safe_cgl = normalize_target_safe_cgl
