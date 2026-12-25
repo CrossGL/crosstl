@@ -7756,7 +7756,7 @@ def test_translate_project_lowers_hlsl_texture_sampling_pair_to_graphics_targets
     assert "OpImageSampleImplicitLod" in vulkan
     assert "WARNING: SPIR-V builtin gl_Position" not in vulkan
 
-    assert "# CrossGL resource bindings" in mojo
+    assert "# CrossGL resources" in mojo
     assert "# CrossGL resource placeholders" not in mojo
     assert (
         "# CrossGL resource metadata: name=g_texture kind=texture set=0 "
@@ -7766,8 +7766,9 @@ def test_translate_project_lowers_hlsl_texture_sampling_pair_to_graphics_targets
         "# CrossGL resource metadata: name=g_sampler kind=sampler set=0 "
         "binding=0 binding_source=explicit register=s0"
     ) in mojo
-    assert "var g_texture: Texture2D = Texture2D(0, 0)" in mojo
-    assert "var g_sampler: Sampler = Sampler(0, 0)" in mojo
+    assert (
+        "def PSMain(input: PSInput, g_texture: Texture2D, g_sampler: Sampler)" in mojo
+    )
     assert "return sample_sampler(g_texture, g_sampler, input.uv)" in mojo
     assert not [
         diagnostic
@@ -53280,9 +53281,10 @@ def test_translate_project_preserves_qualified_metal_storage_pointer_view(tmp_pa
 
 
 # WebGL refuses this compute kernel for its stage before the pointer is reached
-# (tests/test_translator/test_webgl_stage_precheck.py). SPIR-V, Slang and WGSL read
-# the buffer's words (tests/test_translator/test_memory_views.py).
-@pytest.mark.parametrize("target", ["cuda", "hip", "mojo", "rust"])
+# (tests/test_translator/test_webgl_stage_precheck.py). CUDA and HIP cast the pointer, and
+# the other targets read the words of a buffer or of a local variable
+# (test_memory_views.py, test_pointer_casts.py), but this one may point into two variables.
+@pytest.mark.parametrize("target", ["mojo", "rust"])
 def test_translate_project_rejects_pointer_reinterpretation_without_target_lowering(
     tmp_path, target
 ):
@@ -53297,7 +53299,10 @@ def test_translate_project_rejects_pointer_reinterpretation_without_target_lower
                 const device uint32_t* words [[buffer(0)]],
                 device uint8_t* out_values [[buffer(1)]],
                 uint gid [[thread_position_in_grid]]) {
-                const device uint8_t* bytes = (const device uint8_t*)words;
+                uint16_t halves[4] = {1, 2, 3, ushort(words[0])};
+                uint8_t other[8] = {1, 2, 3, 4, 5, 6, 7, uint8_t(gid)};
+                const thread uint8_t* bytes = (const thread uint8_t*)halves;
+                if (gid > 2) bytes = (const thread uint8_t*)other;
                 out_values[gid] = bytes[gid];
             }
             """).strip(),

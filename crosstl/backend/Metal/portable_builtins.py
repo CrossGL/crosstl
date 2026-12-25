@@ -7,9 +7,10 @@ Metal Shading Language Specification 4.1:
   :func:`renamed_metal_function`.
 * ``max3(x, y, z)`` and ``fmax3`` return ``max(x, max(y, z))`` and ``fmax(x, fmax(y, z))``, ``min3`` and ``fmin3``
   the same with ``min`` and ``fmin`` (sections 6.4 and 6.5), which is what they import as.
-* ``unpack_unorm4x8_to_half(x)`` and the other three ``unpack_..._to_half`` functions of 8- and 16-bit components
-  (section 6.16) return the value of the ``float`` function as ``half`` components, and ``pack_half_to_...(v)``
-  packs a ``half`` vector as the ``float`` function does, so each is the CrossGL function and a conversion.
+* ``unpack_unorm4x8_to_half(x)`` and ``unpack_snorm4x8_to_half(x)`` (section 6.16) return the value of the ``float``
+  function as ``half`` components, and ``pack_half_to_...(v)`` packs a ``half`` vector as the ``float`` function
+  does, so each is the CrossGL function and a conversion. The forms that unpack 16-bit components keep their names,
+  because their subnormal results differ (``translator/semantics/metal_half_unpacks.py``).
 * ``median3`` and ``fmedian3`` return the middle value of ``x``, ``y`` and ``z``. That reads ``x`` and ``y`` twice,
   ``max(min(x, y), min(max(x, y), z))``, so each call imports as a call of a CrossGL helper of that formula, one per
   argument type, which evaluates every argument once. A call whose argument type is unknown is refused.
@@ -29,9 +30,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...translator.semantics.metal_half_unpacks import METAL_HALF_UNPACKS
+from .library_call_result_types import PACKING_RESULT_TYPES
+
 __all__ = [
     "METAL_RENAMED_FUNCTIONS",
     "generate_portable_builtin_support_code",
+    "packing_result_type",
     "render_portable_builtin_call",
     "renamed_metal_function",
 ]
@@ -49,6 +54,7 @@ _NESTED = {"max3": "max", "fmax3": "fmax", "min3": "min", "fmin3": "fmin"}
 _HALF_UNPACKS = {
     f"unpack_{form}_to_half": (f"unpack{form.capitalize()}", vector)
     for form, vector in _NORMALIZED_FORMS.items()
+    if form.endswith("4x8")
 }
 _HALF_PACKS = {
     f"pack_half_to_{form}": (f"pack{form.capitalize()}", vector.replace("f16", ""))
@@ -74,6 +80,11 @@ def _library_name(converter: Any, name: Any) -> str | None:
     if "::" in text or (not qualified and text in converter.user_function_names):
         return None
     return text
+
+
+def packing_result_type(converter: Any, name: Any) -> str | None:
+    """The MSL type a call of the packing function ``name`` returns, or None when ``name`` is no such function."""
+    return PACKING_RESULT_TYPES.get(_library_name(converter, name) or "")
 
 
 def renamed_metal_function(converter: Any, name: Any) -> str | None:
@@ -128,6 +139,8 @@ def render_portable_builtin_call(
         return (
             f"{operation}({arguments[0]}, {operation}({arguments[1]}, {arguments[2]}))"
         )
+    if name in METAL_HALF_UNPACKS:
+        return f"{name}({', '.join(arguments)})"
     if name in _HALF_UNPACKS and len(arguments) == 1:
         operation, vector = _HALF_UNPACKS[name]
         return f"{vector}({operation}({arguments[0]}))"

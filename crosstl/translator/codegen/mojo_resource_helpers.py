@@ -3,8 +3,6 @@
 import re
 
 from .mojo_tables import (
-    MOJO_CONCRETE_RESOURCE_TYPES,
-    MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES,
     MOJO_DTYPE_INFO,
     MOJO_TYPED_BUFFER_RESOURCE_TYPES,
 )
@@ -12,6 +10,28 @@ from .mojo_tables import (
 
 class MojoResourceHelperMixin:
     """Resource-helper members of ``MojoCodeGen``."""
+
+    def require_math_helper(self, name, arguments):
+        """Emit the helper ``name``, and its ``Float64`` or ``Float16`` form when an argument has those elements."""
+        self.required_math_helpers.add(name)
+        for argument in arguments:
+            info = self.vector_type_info(self.expression_result_type(argument))
+            bits = info[0][-2:] if info is not None and "float" in info[0] else "32"
+            if bits != "32":
+                self.required_math_helper_bits.setdefault(bits, set()).add(name)
+
+    def generate_math_helpers(self):
+        """The required helpers for ``Float32``, then for the other element types they are called with."""
+        code = "".join(
+            map(self.generate_math_helper, sorted(self.required_math_helpers))
+        )
+        for bits, names in sorted(self.required_math_helper_bits.items()):
+            names = sorted(self.expanded_math_helpers(names) - {"round_even"})
+            text = "".join(map(self.generate_math_helper, names))
+            code += text.replace("Float32", f"Float{bits}").replace(
+                "float32", f"float{bits}"
+            )
+        return code
 
     def expanded_math_helpers(self, helpers):
         expanded = set(helpers)
@@ -116,145 +136,6 @@ class MojoResourceHelperMixin:
                 f"    return {return_value}\n\n"
             )
         return code + "\n"
-
-    def resource_requirements_use_concrete_bindings(self, resource_types):
-        if not set(resource_types).issubset(MOJO_CONCRETE_RESOURCE_TYPES):
-            return False
-        if not self.required_resource_sample_sampler_types.issubset(
-            MOJO_CONCRETE_SAMPLED_TEXTURE_TYPES
-        ):
-            return False
-        unsupported_resource_requirements = (
-            self.required_resource_sample_types
-            or self.required_resource_lod_types
-            or self.required_resource_lod_sampler_types
-            or self.required_resource_grad_types
-            or self.required_resource_grad_sampler_types
-            or self.required_resource_size_types
-            or self.required_resource_query_level_types
-            or self.required_resource_sample_count_helpers
-            or self.required_resource_texel_fetch_types
-            or self.required_resource_texel_fetch_offset_types
-            or self.required_image_load_types
-            or self.required_image_store_types
-            or self.required_resource_builtin_helpers
-            or self.required_buffer_resource_types
-            or self.required_buffer_load_helpers
-            or self.required_buffer_store_helpers
-            or self.required_buffer_append_helpers
-            or self.required_buffer_consume_helpers
-            or self.required_buffer_dimensions_helpers
-            or self.required_byte_address_vector_load_helpers
-            or self.required_byte_address_vector_store_helpers
-        )
-        return not unsupported_resource_requirements
-
-    def generate_concrete_resource_type(self, resource_type):
-        if resource_type == "Sampler":
-            return (
-                "@value\n"
-                "struct Sampler:\n"
-                "    var set: Int32\n"
-                "    var binding: Int32\n"
-                "    var linear_filter: Bool\n"
-                "    def __init__(out self, set: Int32 = 0, "
-                "binding: Int32 = 0, linear_filter: Bool = False):\n"
-                "        self.set = set\n"
-                "        self.binding = binding\n"
-                "        self.linear_filter = linear_filter\n\n"
-            )
-        if resource_type == "Texture2D":
-            return (
-                "def _crossgl_texture_coord_index(coord: Float32, extent: Int32) "
-                "-> Int:\n"
-                "    if Int(extent) <= 1:\n"
-                "        return 0\n"
-                "    var clamped = coord\n"
-                "    if clamped < 0.0:\n"
-                "        clamped = 0.0\n"
-                "    if clamped >= 1.0:\n"
-                "        clamped = 0.999999\n"
-                "    var index = Int(Int32(floor(clamped * Float32(Int(extent)))))\n"
-                "    if index < 0:\n"
-                "        return 0\n"
-                "    if index >= Int(extent):\n"
-                "        return Int(extent) - 1\n"
-                "    return index\n\n"
-                "@value\n"
-                "struct Texture2D:\n"
-                "    var set: Int32\n"
-                "    var binding: Int32\n"
-                "    var width: Int32\n"
-                "    var height: Int32\n"
-                "    var texels: List[SIMD[DType.float32, 4]]\n"
-                "    def __init__(out self, set: Int32 = 0, "
-                "binding: Int32 = 0, width: Int32 = 0, height: Int32 = 0, "
-                "var texels: List[SIMD[DType.float32, 4]] = "
-                "List[SIMD[DType.float32, 4]]()):\n"
-                "        self.set = set\n"
-                "        self.binding = binding\n"
-                "        self.width = width\n"
-                "        self.height = height\n"
-                "        self.texels = texels\n\n"
-                "    def sample(self, coord: SIMD[DType.float32, 2], "
-                "sampler: Sampler) -> SIMD[DType.float32, 4]:\n"
-                "        if Int(self.width) <= 0 or Int(self.height) <= 0 "
-                "or self.texels.size == 0:\n"
-                "            return SIMD[DType.float32, 4](0.0, 0.0, 0.0, 1.0)\n"
-                "        var x = _crossgl_texture_coord_index(coord[0], self.width)\n"
-                "        var y = _crossgl_texture_coord_index(coord[1], self.height)\n"
-                "        var index = y * Int(self.width) + x\n"
-                "        if index < 0 or index >= self.texels.size:\n"
-                "            return SIMD[DType.float32, 4](0.0, 0.0, 0.0, 1.0)\n"
-                "        return self.texels[index]\n\n"
-            )
-        return self.generate_resource_type(resource_type)
-
-    def generate_concrete_resource_sample_sampler_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample_sampler(tex: {resource_type}, sampler: Sampler, "
-            f"coord: {coord_type}) -> {return_type}:\n"
-        )
-        code += "    return tex.sample(coord, sampler)\n\n"
-        return code
-
-    def generate_resource_type(self, resource_type):
-        code = f"@value\nstruct {resource_type}:\n"
-        if resource_type == "Sampler":
-            code += "    var set: Int32\n"
-            code += "    var binding: Int32\n"
-            code += (
-                "    def __init__(out self, set: Int32 = 0, " "binding: Int32 = 0):\n"
-            )
-            code += "        self.set = set\n"
-            code += "        self.binding = binding\n\n"
-            return code
-        if self.resource_size_return_type(resource_type) is not None:
-            code += "    var set: Int32\n"
-            code += "    var binding: Int32\n"
-            code += "    var width: Int32\n"
-            code += "    var height: Int32\n"
-            code += "    var depth_or_layers: Int32\n"
-            code += "    var levels: Int32\n"
-            code += "    var samples: Int32\n"
-            code += (
-                "    def __init__(out self, set: Int32 = 0, "
-                "binding: Int32 = 0, width: Int32 = 0, height: Int32 = 0, "
-                "depth_or_layers: Int32 = 0, levels: Int32 = 1, "
-                "samples: Int32 = 1):\n"
-            )
-            code += "        self.set = set\n"
-            code += "        self.binding = binding\n"
-            code += "        self.width = width\n"
-            code += "        self.height = height\n"
-            code += "        self.depth_or_layers = depth_or_layers\n"
-            code += "        self.levels = levels\n"
-            code += "        self.samples = samples\n\n"
-            return code
-        code += "    pass\n\n"
-        return code
 
     def generate_buffer_resource_type(self, buffer_type):
         if buffer_type in MOJO_TYPED_BUFFER_RESOURCE_TYPES:
@@ -400,72 +281,6 @@ class MojoResourceHelperMixin:
         code += f"    return {return_type}(value)\n\n"
         return code
 
-    def generate_resource_sample_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample(tex: {resource_type}, coord: {coord_type}) -> {return_type}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_resource_sample_sampler_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample_sampler(tex: {resource_type}, sampler: Sampler, "
-            f"coord: {coord_type}) -> {return_type}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_resource_lod_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample_lod(tex: {resource_type}, coord: {coord_type}, "
-            f"lod: Float32) -> {return_type}:\n"
-        )
-        if return_type == "SIMD[DType.float32, 4]":
-            code += "    return SIMD[DType.float32, 4](0.0, 0.0, lod, 1.0)\n\n"
-        else:
-            code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_resource_lod_sampler_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample_lod_sampler(tex: {resource_type}, sampler: Sampler, "
-            f"coord: {coord_type}, lod: Float32) -> {return_type}:\n"
-        )
-        if return_type == "SIMD[DType.float32, 4]":
-            code += "    return SIMD[DType.float32, 4](0.0, 0.0, lod, 1.0)\n\n"
-        else:
-            code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_resource_grad_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample_grad(tex: {resource_type}, coord: {coord_type}, "
-            f"ddx: {coord_type}, ddy: {coord_type}) -> {return_type}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_resource_grad_sampler_helper(self, resource_type):
-        coord_type = self.resource_sample_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def sample_grad_sampler(tex: {resource_type}, sampler: Sampler, "
-            f"coord: {coord_type}, ddx: {coord_type}, ddy: {coord_type}) "
-            f"-> {return_type}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
     def generate_resource_size_helper(self, helper_name, resource_type):
         return_type = self.resource_size_return_type(resource_type)
         size_value = self.resource_size_expression(resource_type)
@@ -547,70 +362,6 @@ class MojoResourceHelperMixin:
         code += f"    return {parameter_name}.samples\n\n"
         return code
 
-    def generate_texel_fetch_helper(self, resource_type):
-        coord_type = self.resource_texel_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def texel_fetch(tex: {resource_type}, coord: {coord_type}, "
-            f"lod: Int32) -> {return_type}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_texel_fetch_offset_helper(self, resource_type):
-        coord_type = self.resource_texel_coord_type(resource_type)
-        offset_type = self.resource_offset_coord_type(resource_type)
-        return_type = self.resource_sample_return_type(resource_type)
-        code = (
-            f"def texel_fetch_offset(tex: {resource_type}, coord: {coord_type}, "
-            f"lod: Int32, offset: {offset_type}) -> {return_type}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(return_type)}\n\n"
-        return code
-
-    def generate_image_load_helper(self, resource_type):
-        coord_type = self.resource_texel_coord_type(resource_type)
-        value_type = self.image_value_type(resource_type)
-        if self.is_multisample_resource_type(resource_type):
-            code = (
-                f"def image_load(image: {resource_type}, coord: {coord_type}, "
-                f"sample: Int32) -> {value_type}:\n"
-            )
-        else:
-            code = (
-                f"def image_load(image: {resource_type}, coord: {coord_type}) -> "
-                f"{value_type}:\n"
-            )
-        code += f"    return {self.zero_mojo_value(value_type)}\n\n"
-        return code
-
-    def generate_image_store_helper(self, resource_type):
-        coord_type = self.resource_texel_coord_type(resource_type)
-        value_type = self.image_value_type(resource_type)
-        if self.is_multisample_resource_type(resource_type):
-            code = (
-                f"def image_store(image: {resource_type}, coord: {coord_type}, "
-                f"sample: Int32, value: {value_type}):\n"
-            )
-        else:
-            code = (
-                f"def image_store(image: {resource_type}, coord: {coord_type}, "
-                f"value: {value_type}):\n"
-            )
-        code += "    pass\n\n"
-        return code
-
-    def generate_resource_builtin_helper(self, helper):
-        params = [
-            f"arg{index}: {arg_type}"
-            for index, arg_type in enumerate(helper["arg_types"])
-        ]
-        code = (
-            f"def {helper['name']}({', '.join(params)}) -> {helper['return_type']}:\n"
-        )
-        code += f"    return {self.zero_mojo_value(helper['return_type'])}\n\n"
-        return code
-
     def is_multisample_resource_type(self, resource_type):
         return "MS" in resource_type
 
@@ -629,8 +380,6 @@ class MojoResourceHelperMixin:
         return self.map_type(self.texture_result_type_name(resource_type))
 
     def texture_result_type_name(self, resource_type):
-        if self.is_shadow_resource_type(resource_type):
-            return "float"
         typed_info = self.typed_texture_resource_info(resource_type)
         if typed_info is not None:
             _, dtype, source_width = typed_info
@@ -638,6 +387,29 @@ class MojoResourceHelperMixin:
                 return MOJO_DTYPE_INFO[dtype][0]
             return self.vector_type_name_for_dtype_width(dtype, source_width)
         return "vec4"
+
+    def texture_call_result_type(self, args):
+        """The CrossGL type of a sampling call: a comparison written with GLSL's coordinate returns a scalar."""
+        if self.is_combined_comparison(args):
+            return "float"
+        resource_type = self.map_type(self.expression_result_type(args[0]))
+        return self.texture_result_type_name(resource_type)
+
+    def is_combined_comparison(self, args):
+        """Whether a sample's coordinate also carries the reference of a depth comparison, as in GLSL.
+
+        A coordinate without one reads the depth itself, as Metal, HLSL and WGSL do with a depth texture and an
+        ordinary sampler.
+        """
+        if len(args) < 2:
+            return False
+        resource_type = self.map_type(self.expression_result_type(args[0]))
+        if not self.is_shadow_resource_type(resource_type):
+            return False
+        dimensions, layered, cube = self.mojo_texture_shape(resource_type)
+        info = self.vector_type_info(self.expression_result_type(args[1]))
+        width = info[1] if info is not None else 1
+        return width > dimensions + layered + cube
 
     def image_value_type(self, resource_type):
         typed_info = self.typed_image_resource_info(resource_type)
@@ -649,19 +421,21 @@ class MojoResourceHelperMixin:
                 self.vector_type_name_for_dtype_width(dtype, source_width)
             )
         if resource_type.startswith("IImage"):
-            return "Int32"
+            return "SIMD[DType.int32, 4]"
         if resource_type.startswith("UImage"):
-            return "UInt32"
+            return "SIMD[DType.uint32, 4]"
         return "SIMD[DType.float32, 4]"
 
     def image_atomic_value_type(self, resource_type):
         typed_info = self.typed_image_resource_info(resource_type)
         if typed_info is not None:
             _, dtype, source_width = typed_info
-            if source_width in {1, 4} and dtype in {"DType.int32", "DType.uint32"}:
+            if source_width == 1 and dtype in {"DType.int32", "DType.uint32"}:
                 return self.map_type(MOJO_DTYPE_INFO[dtype][0])
             return self.image_value_type(resource_type)
-        return self.image_value_type(resource_type)
+        return {"DType.int32": "Int32", "DType.uint32": "UInt32"}.get(
+            self.mojo_texture_dtype(resource_type), "Float32"
+        )
 
     def zero_mojo_value(self, mojo_type):
         if mojo_type in {

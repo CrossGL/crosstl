@@ -5,10 +5,19 @@ Mojo it is ``stack_allocation[N, T, address_space=AddressSpace.SHARED]()``, call
 pointer to the block's array; ``tile[i]`` reads and writes it as before. A two-dimensional ``T tile[A][B]`` is a
 shared array of ``A`` rows of ``StaticTuple[T, B]``, so ``tile[i][j]`` still names one element. A helper function
 that reads the array takes that pointer as an extra argument, as it takes a buffer. ``semantics/threadgroup_memory.py``
-writes a shared scalar, vector or structure as an array of one element.
+writes a shared scalar, vector or structure as an array of one element. An array used as one value,
+``int copy[8] = tile``, is read and written through the pointer as the ``StaticTuple`` its elements make up.
 """
 
-from ..ast import ArrayNode
+from ..ast import (
+    ArrayNode,
+    AssignmentNode,
+    FunctionCallNode,
+    FunctionNode,
+    IdentifierNode,
+    ReturnNode,
+    VariableNode,
+)
 from ..refusals import MojoRefusal
 
 __all__ = ["MOJO_SHARED_ADDRESS_SPACES", "MojoSharedMemoryMixin"]
@@ -21,6 +30,32 @@ MOJO_SHARED_ADDRESS_SPACES = frozenset(
 MOJO_GENERIC_ADDRESS_SPACES = frozenset(
     {"device", "global", "constant", "thread", "private"}
 )
+
+
+SHARED_ARRAY = "mojo_shared_array"
+
+
+def _shared_array_values(function, name):
+    """The uses of the shared array ``name`` as one value: copied, assigned, returned or passed to a function."""
+    if any(getattr(p, "name", None) == name for p in function.parameters or []):
+        return
+    nodes = list(function.body.walk()) if function.body is not None else []
+    if any(isinstance(node, VariableNode) and node.name == name for node in nodes):
+        return
+    for node in nodes:
+        if isinstance(node, AssignmentNode):
+            values = [node.target, node.value]
+        elif isinstance(node, VariableNode):
+            values = [node.initial_value]
+        elif isinstance(node, ReturnNode):
+            values = [node.value]
+        elif isinstance(node, FunctionCallNode):
+            values = list(node.arguments or [])
+        else:
+            continue
+        for value in values:
+            if isinstance(value, IdentifierNode) and value.name == name:
+                yield value
 
 
 def pointee_type_text(type_name):
@@ -93,6 +128,30 @@ class MojoSharedMemoryMixin:
             f"{'    ' * indent}var {self.mojo_identifier(name)} = stack_allocation[{size}, "
             f"{self.map_type(element_type)}, address_space=AddressSpace.SHARED]()\n"
         )
+
+    def mark_mojo_shared_array_values(self, program):
+        """Note on each use of a shared array as one value the CrossGL array type it has."""
+        for stage in (getattr(program, "stages", None) or {}).values():
+            functions = [
+                *(getattr(program, "functions", None) or []),
+                *(getattr(stage, "local_functions", None) or []),
+                getattr(stage, "entry_point", None),
+            ]
+            for node in getattr(stage, "local_variables", None) or []:
+                declared = self.mojo_shared_declared_type(node)
+                if not self.is_mojo_shared_variable(node) or not declared:
+                    continue
+                for function in functions:
+                    if isinstance(function, FunctionNode):
+                        for value in _shared_array_values(function, node.name):
+                            value.annotations[SHARED_ARRAY] = declared
+
+    def mojo_shared_array_value(self, expr):
+        """``tile.bitcast[StaticTuple[T, N]]()[]`` for a use of a shared array as one value, else ``None``."""
+        if not isinstance(expr, IdentifierNode) or SHARED_ARRAY not in expr.annotations:
+            return None
+        array_type = self.map_type(expr.annotations[SHARED_ARRAY])
+        return f"{self.mojo_identifier(expr.name)}.bitcast[{array_type}]()[]"
 
     def mojo_stage_shared_arguments(self, stage):
         """The shared arrays of a stage, by name, as the pointer types helper functions take them as."""
