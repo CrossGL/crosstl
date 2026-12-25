@@ -1,0 +1,1 @@
+- `erf`, `erfc`, `log10`, `cbrt`, `hypot` and `logb` of `double` operands, as in CUDA kernels, are translated to HLSL, GLSL, SPIR-V, Slang and Rust.

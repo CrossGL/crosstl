@@ -29,6 +29,7 @@ CUDA = """extern "C" __global__ void probe(const double* a, const double* b, dou
     double s, c;
     sincos(b[i], &s, &c);
     o[i] += sin(a[i]) + cos(a[i]) + tan(a[i]) + s + c;
+    o[i] += erf(a[i]) + erfc(a[i]) + log10(b[i]) + cbrt(a[i]) + hypot(a[i], b[i]);
 }
 """
 
@@ -64,17 +65,27 @@ def _bits(values):
 # Programming Guide, mathematical functions appendix) at one ulp for exp, exp2, log, log2, cosh and tanh, two for
 # pow, sinh, asin, acos, atan, atan2 and atanh, and three for asinh and acosh, and rounds exactly; CUDA is the
 # strictest of the languages whose programs call these functions on double values. The bounds below are that bound
-# or one ulp, whichever is smaller.
+# or one ulp, whichever is smaller. CUDA bounds erf at two, erfc at five, log10 at two, cbrt at one and hypot at two.
 BOUNDS = {
+    "erfc": 3.0,
+    "log10": 2.0,
     "atan2": 2.0,
     "atanh": 2.0,
     "asinh": 3.0,
     "acosh": 3.0,
 }
-EXACT = {"__cgl_round_away"}
+EXACT = {
+    "__cgl_round_away",
+    "floor",
+    "ceil",
+    "trunc",
+    "round",
+    "roundEven",
+    "rint",
+}
 
 
-@pytest.mark.parametrize("function", sorted(FUNCTIONS))
+@pytest.mark.parametrize("function", sorted(libm64_accuracy.HELPERS))
 def test_each_helper_is_within_its_bound_on_its_samples(function):
     # The samples cover every exponent, the reduction boundaries and subnormal results.
     operands = libm64_accuracy.samples(function, count=400)
@@ -110,11 +121,63 @@ def test_exact_cases_are_exact():
     want = np.array([243.0, -8.0, 1e22, 2.0**-1074, 343.0, 81.0, 8.0])
     assert np.array_equal(libm64_accuracy.evaluate("pow", x, y), want)
     assert np.array_equal(libm64_accuracy.evaluate("exp", [0.0, -0.0]), [1.0, 1.0])
+    decades = np.arange(-300, 300, dtype=np.float64)
+    tens = [float(f"1e{int(decade)}") for decade in decades]
+    assert np.array_equal(libm64_accuracy.evaluate("log10", tens), decades)
+    cubes = np.arange(-50.0, 50.0)
+    assert np.array_equal(libm64_accuracy.evaluate("cbrt", cubes**3), cubes)
 
 
 INF, NAN = math.inf, math.nan
 
+_ROUNDED = [
+    (NAN, NAN),
+    (INF, INF),
+    (-INF, -INF),
+    (0.0, 0.0),
+    (-0.0, -0.0),
+    (4503599627370497.0, 4503599627370497.0),
+    (-1e300, -1e300),
+]
+_LOGARITHM = [
+    (NAN, NAN),
+    (INF, INF),
+    (0.0, -INF),
+    (-0.0, -INF),
+    (-1.0, NAN),
+    (1.0, 0.0),
+]
+
 UNARY_SPECIAL_VALUES = {
+    "floor": [*_ROUNDED, (0.5, 0.0), (-0.5, -1.0), (2.5, 2.0), (-1e-300, -1.0)],
+    "ceil": [*_ROUNDED, (0.5, 1.0), (-0.5, -0.0), (2.5, 3.0), (1e-300, 1.0)],
+    "trunc": [
+        *_ROUNDED,
+        (0.5, 0.0),
+        (-0.5, -0.0),
+        (-2.5, -2.0),
+        (1048575.75, 1048575.0),
+    ],
+    "roundEven": [
+        *_ROUNDED,
+        (0.5, 0.0),
+        (-0.5, -0.0),
+        (2.5, 2.0),
+        (3.5, 4.0),
+        (-1.5, -2.0),
+    ],
+    "sqrt": [(NAN, NAN), (INF, INF), (-1.0, NAN), (0.0, 0.0), (-0.0, -0.0), (4.0, 2.0)],
+    "cbrt": [
+        (NAN, NAN),
+        (INF, INF),
+        (-INF, -INF),
+        (0.0, 0.0),
+        (-0.0, -0.0),
+        (-8.0, -2.0),
+    ],
+    "log10": _LOGARITHM,
+    "erf": [(NAN, NAN), (INF, 1.0), (-INF, -1.0), (0.0, 0.0), (-0.0, -0.0), (7.0, 1.0)],
+    "erfc": [(NAN, NAN), (INF, 0.0), (-INF, 2.0), (0.0, 1.0), (28.0, 0.0), (-7.0, 2.0)],
     "exp": [
         (NAN, NAN),
         (INF, INF),
@@ -287,6 +350,21 @@ def test_unary_special_values_follow_c99_annex_f(function):
         else:
             # Bit equality: the sign of a zero result is part of the value.
             assert _bits(result) == _bits(want), (function, operand, result, want)
+
+
+def test_hypot_special_values_follow_c99_annex_f():
+    cases = [
+        (INF, NAN),
+        (NAN, -INF),
+        (NAN, 1.0),
+        (0.0, -0.0),
+        (-3.0, 4.0),
+        (1e300, 1e300),
+    ]
+    got = libm64_accuracy.evaluate("hypot", *zip(*cases))
+    assert np.isnan(got[2]) and not np.isnan(got[[0, 1, 3, 4, 5]]).any()
+    assert list(got[[0, 1, 3, 4]]) == [INF, INF, 0.0, 5.0]
+    assert got[5] == math.hypot(1e300, 1e300)
 
 
 # C99 Annex F.9.4.4, which CUDA and HIP follow.

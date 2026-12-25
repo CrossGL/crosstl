@@ -17,6 +17,7 @@ and adds the helper to the program once, ahead of the program's functions.
   ``fmin``, ``fmax`` and ``rint``. ``fmin`` and ``fmax`` return the other operand where one is NaN. ``ldexp`` scales
   in steps that do not round before the last one. Metal's and Slang's ``min3``, ``max3``, ``median3``, their ``fmin3``
   forms and ``divide`` are defined as MSL 4.1 sections 6.4 and 6.5 do.
+- Functions of ``double`` operands that a target declares for ``float`` only (:mod:`.double_definitions`).
 - C's math functions that no shading language has, from ``cbrt`` to ``tgamma`` (:mod:`.special_functions`).
 - Vector relations: ``lessThan`` to ``notEqual`` and ``not``.
 - ``outerProduct``, a matrix from its columns.
@@ -34,6 +35,12 @@ import re
 
 from .. import ast as A
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
+from .double_definitions import (
+    DOUBLE_COMPONENTS,
+    DOUBLE_GEOMETRY,
+    HLSL_DOUBLES,
+    double_geometry,
+)
 from .helpers import HELPER_MARK, is_helper
 from .hub_types import (
     BOOL,
@@ -87,7 +94,7 @@ def _names(text):
 
 
 # Target -> the functions it lacks. ``.v`` stands for the calls with vector operands only,
-# and ``.64`` for those with 64-bit integers.
+# ``.d`` for those with ``double`` operands and ``.64`` for those with 64-bit integers.
 MISSING = {
     "cuda": _names(_CUDA),
     "hip": _names(_CUDA),
@@ -128,6 +135,9 @@ for _target in MISSING:
         MISSING[_target] |= _names(_METAL)
     if _target != "opengl":
         MISSING[_target] |= WIDE_BIT_CASTS.keys()
+MISSING["directx"] |= HLSL_DOUBLES
+for _target in ("opengl", "vulkan"):
+    MISSING[_target] |= _names("degrees.d radians.d")
 # The WGSL generator writes these itself, the sign bit as a test of one bit.
 MISSING["wgsl"] -= _names("signbit fmin3 fmax3")
 
@@ -761,14 +771,21 @@ def _takes(kinds, value):
     return value.kind == "f" or value.bits in (1, 32)
 
 
+_COMPONENTS.update(DOUBLE_COMPONENTS)
+_DOUBLE = HubType("f", 64)
+
+
 class _Calls(ScopedWalker):
     """Rewrites the calls in place and records the helpers they need, each after the ones it calls."""
 
     infers_locals = True
 
-    def __init__(self, program, target, user_names):
+    def __init__(self, program, target, user_names, source):
         super().__init__(program)
         self.missing = MISSING[target]
+        if target == "directx" and source in ("directx", "hlsl"):
+            # The program's own ``frac(d)`` computes in ``float``.
+            self.missing = self.missing - HLSL_DOUBLES
         self.keeps_order = target in PRECISE_TARGETS
         self.user_names = user_names
         self.definitions = {}
@@ -779,7 +796,8 @@ class _Calls(ScopedWalker):
         name = call_name(node)
         if name in self.user_names:
             return
-        if not {name, *(f"{name}.{form}" for form in ("v", "b", "64"))} & self.missing:
+        forms = {name, *(f"{name}.{form}" for form in ("v", "b", "d", "64"))}
+        if not forms & self.missing:
             return
         arguments = list(node.arguments or [])
         types = [self.scope.infer(argument) for argument in arguments]
@@ -789,6 +807,14 @@ class _Calls(ScopedWalker):
             name = "mix.b" if types[-1].kind == "b" else name
         if name == "select" and types[-1].kind != "b":
             return
+        double = f"{name}.d"
+        if any(value.scalar == _DOUBLE for value in types):
+            if double in DOUBLE_GEOMETRY and double in self.missing:
+                self._write_double_geometry(node, double, arguments, types)
+                return
+            if double in _COMPONENTS and {name, double} & self.missing:
+                self._write_components(node, double, arguments, types)
+                return
         if f"{name}.v" in _COMPONENTS and f"{name}.v" in self.missing:
             name = f"{name}.v" if types[0].lanes > 1 else name
         if f"{name}.64" in self.missing and types[0].bits == 64:
@@ -894,6 +920,26 @@ class _Calls(ScopedWalker):
         result = value if name == "faceforward" else value.scalar
         self._write(node, _geometric(name, value), arguments, result)
 
+    def _write_double_geometry(self, node, name, arguments, types):
+        """A vector function in ``double``, with operands of other types converted."""
+        lanes = max(value.lanes for value in types)
+        parameters, result, _body = DOUBLE_GEOMETRY[name]
+        parameters = parameters.split(", ")
+        if len(parameters) != len(arguments) or (name == "cross.d" and lanes != 3):
+            return
+        operands = []
+        for parameter, argument, value in zip(parameters, arguments, types):
+            wanted = _DOUBLE.with_lanes(lanes if parameter[0] == "V" else 1)
+            if value.lanes != wanted.lanes or value.kind not in "fiu":
+                return
+            if value != wanted:
+                argument = call(value_spelling(wanted), [argument])
+                argument.annotations["cgl_rule_type"] = wanted
+            operands.append(argument)
+        helper, text = double_geometry(name, lanes, PREFIX)
+        value = _DOUBLE.with_lanes(lanes if result == "V" else 1)
+        self._write(node, (helper, {helper: text}), operands, value)
+
     def _write_components(self, node, name, arguments, types):
         kinds, result, parameters, _body = _COMPONENTS[name]
         parameters = _parameters(parameters)
@@ -952,14 +998,14 @@ class _Calls(ScopedWalker):
             replace_call(node, replacement)
 
 
-def define_builtin_functions(program, target) -> int:
+def define_builtin_functions(program, target, source=None) -> int:
     """Rewrite the calls of the functions ``target`` lacks; returns the number of helpers added."""
     target = str(target or "").lower()
     if target not in MISSING:
         return 0
     functions = list(iter_functions(program))
     names = {getattr(function, "name", None) or "" for function in functions}
-    walker = _Calls(program, target, names)
+    walker = _Calls(program, target, names, source)
     walker.run_program()
     if not walker.definitions:
         return 0
