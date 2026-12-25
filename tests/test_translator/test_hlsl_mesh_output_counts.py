@@ -32,7 +32,7 @@ void main() {
     "call, words",
     [
         (
-            "if (gl_LocalInvocationIndex == 0u) {\n        SetMeshOutputsEXT(4, 2);\n    }",
+            "if (gl_LocalInvocationIndex < 2u) {\n        SetMeshOutputsEXT(4, 2);\n    }",
             "thread-varying",
         ),
         (

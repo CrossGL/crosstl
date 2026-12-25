@@ -1,0 +1,1 @@
+- WGSL output reads the view index of multiview rendering as `@builtin(view_index)`, which naga takes and Tint does not.

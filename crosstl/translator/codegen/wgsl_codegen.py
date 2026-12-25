@@ -380,6 +380,7 @@ class WGSLCodeGen(
             "gl_PrimitiveID",
             "gl_DrawID",
             "gl_DrawIDARB",
+            "gl_ViewIndex",
             *RAY_SIGNED_IDENTIFIERS,
         }
     )
@@ -466,12 +467,13 @@ class WGSLCodeGen(
         "fwidth_coarse": "fwidthCoarse",
     }
     STAGE_INPUT_BUILTINS = {
-        "vertex": {"draw_index", "instance_index", "vertex_index"},
+        "vertex": {"draw_index", "instance_index", "vertex_index", "view_index"},
         "fragment": {
             "front_facing",
             "position",
             "primitive_index",
             "sample_index",
+            "view_index",
             "barycentric",
             "barycentric_no_perspective",
             "subgroup_invocation_id",
@@ -2218,6 +2220,9 @@ class WGSLCodeGen(
                 return mixed_integer_call_type(self, expr.arguments)
             if is_nan_aware_min_max_call(self, expr):
                 return wgsl_nan_aware_min_max_type(self, expr)
+            size_type = self.texture_size_call_type(function_name, expr.arguments)
+            if size_type is not None:
+                return size_type
             math_call_type = self.builtin_math_call_type(function_name, expr.arguments)
             if math_call_type is not None:
                 return math_call_type
