@@ -48,6 +48,7 @@ from .matrix_compound_assignment import matrix_product_assignment
 from .mentioned_words import mentioned_words
 from .metal_array_copies import generate_metal_array_copy
 from .metal_debug_printf import metal_debug_printf_statement
+from .metal_narrow_storage_views import narrow_vector_storage_type
 from .metal_safe_math import precise_namespace_eligible
 
 
@@ -681,38 +682,24 @@ class MetalStatementMixin:
         if address_space_assignment is not None:
             return address_space_assignment
 
-        layout_store = self.metal_hlsl_layout_store_target(target)
-        if layout_store is not None:
-            lhs, write_conversion = layout_store
-            if write_conversion and op == "=":
-                rhs = f"{write_conversion}({rhs})"
-            return f"{lhs} {op} {rhs}"
         if op != "=":
             byte_update = self.metal_narrow_integer_update_expression(
                 node, target, op, value
             )
             if byte_update is not None:
                 return byte_update
+        layout_store = self.metal_hlsl_layout_store_target(target)
+        if layout_store is not None:
+            lhs, write_conversion = layout_store
+            if write_conversion and op == "=":
+                rhs = f"{write_conversion}({rhs})"
+            return f"{lhs} {op} {rhs}"
 
         lhs = self.generate_expression(target)
-        native_vector = self.metal_native_narrow_bitcast_storage_type(
-            self.expression_result_type(target)
-        )
-        member_target = target
-        while isinstance(member_target, ArrayAccessNode):
-            member_target = member_target.array
-        if (
-            op == "="
-            and isinstance(member_target, MemberAccessNode)
-            and native_vector is not None
-            and native_vector[-1:] in {"2", "3", "4"}
-            and self.member_lookup_type_name(
-                self.expression_result_type(member_target.object)
-            )
-            in self.structs_by_name
-        ):
-            # Aggregate storage retains narrow vectors; arithmetic values do not.
-            rhs = f"{native_vector}({rhs})"
+        stored_vector = narrow_vector_storage_type(self, target)
+        if op == "=" and stored_vector is not None:
+            # Memory keeps narrow vectors; arithmetic values do not.
+            rhs = f"{stored_vector}({rhs})"
         if op == "=" and self.pointer_assignment_needs_address(target, value):
             rhs = f"&{rhs}"
         matrix_update = self.metal_matrix_compound_assignment(

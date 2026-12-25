@@ -2,6 +2,7 @@
 
 from ..ast import (
     ArrayAccessNode,
+    FunctionCallNode,
     IdentifierNode,
     VariableNode,
 )
@@ -252,6 +253,8 @@ class SlangTextureQueriesMixin:
             "sampler1D": (("width",), True, False),
             "sampler1DArray": (("width", "elements"), True, False),
             "sampler2D": (("width", "height"), True, False),
+            "sampler1DShadow": (("width",), True, False),
+            "sampler1DArrayShadow": (("width", "elements"), True, False),
             "sampler2DShadow": (("width", "height"), True, False),
             "sampler2DArray": (("width", "height", "elements"), True, False),
             "sampler2DArrayShadow": (
@@ -384,6 +387,9 @@ class SlangTextureQueriesMixin:
         )
 
     def get_expression_type(self, node):
+        if isinstance(node, FunctionCallNode):
+            name = self.expression_root_identifier_name(node.function)
+            return self.user_function_return_types.get(name)
         name = self.get_expression_name(node)
         if name is None:
             return None

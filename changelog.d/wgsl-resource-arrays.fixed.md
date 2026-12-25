@@ -1,0 +1,1 @@
+- Metal samples of layered textures translate to WGSL when the layer is an expression.

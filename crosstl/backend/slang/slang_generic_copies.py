@@ -5,6 +5,9 @@ from __future__ import annotations
 import copy
 import re
 
+from .slang_function_values import callable_bounds
+from .slang_generic_arguments import joined_type
+from .slang_generic_interfaces import interface_spelling
 from .slang_member_types import alias_target
 from .slang_object_nodes import (
     GenericParameter,
@@ -12,11 +15,14 @@ from .slang_object_nodes import (
     Substitution,
     generic_parameters_of,
     map_texts,
+    nodes_below,
     texts,
 )
 from .slang_object_values import (
     OPTIONAL,
 )
+from .slang_packs import Packs, flat, pack_call_values, structure_values
+from .slang_pointers import pointee, pointer_text
 from .slang_type_names import (
     evaluated,
     literal_type,
@@ -27,6 +33,7 @@ from .slang_type_names import (
     unify,
     vector_parts,
 )
+from .slang_type_queries import TYPE_QUERIES
 from .SlangAst import (
     AssignmentNode,
     BlockNode,
@@ -34,7 +41,7 @@ from .SlangAst import (
     VariableNode,
 )
 
-__all__ = ["GenericCopies"]
+__all__ = ["GenericCopies", "needs_values"]
 
 _MAX_COPIES = 256
 
@@ -60,6 +67,28 @@ _BUILTIN_INTERFACES = {
 }
 
 
+def split_member(text):
+    head, _, member = text.replace("::", ".").rpartition(".")
+    return head, member
+
+
+def needs_values(ast, function):
+    """Whether only a copy says what ``function`` means: CrossGL has no enumerations as generic values and no
+    built-in interfaces in a ``where`` clause or after ``is``."""
+    enums = {item.name for item in getattr(ast, "enums", None) or []}
+    if generic_parameters_of(function) and any(
+        getattr(node, "op", None) == "is" for node in nodes_below(function.body)
+    ):
+        return True
+    return any(
+        item.is_value and enums.intersection(item.bounds)
+        for item in generic_parameters_of(function)
+    ) or any(
+        getattr(item, "relation", None) in (":", "optional")
+        for item in getattr(function, "generic_constraints", None) or []
+    )
+
+
 class GenericCopies:
     """Methods of the importer in :mod:`.slang_object_import`."""
 
@@ -69,7 +98,7 @@ class GenericCopies:
         """``{parameter: argument}`` with the defaults filled in, or ``None`` for a wrong count."""
         parameters = generic_parameters_of(node)
         if any(item.variadic for item in parameters):
-            return None
+            return structure_values(self, node, arguments)
         values = {}
         for index, parameter in enumerate(parameters):
             if index < len(arguments):
@@ -89,6 +118,8 @@ class GenericCopies:
     def constant_value(self, text):
         """A generic value argument as one literal or name, so that it can stand anywhere its parameter does."""
         text = str(text).strip()
+        if split_member(text)[0] in self.enums:
+            return "::".join(split_member(text))
         if literal_type(text) or text.isidentifier() or re.fullmatch(r"[\w:.]+", text):
             return text
         value = evaluated(text, self.constant)
@@ -100,11 +131,16 @@ class GenericCopies:
         """``name`` with every generic structure of the module replaced by its concrete copy."""
         if not isinstance(name, str):
             return name
+        element = pointee(name)
+        if element is not None:
+            return f"{self.lower_type(element)}*"
         member = _MEMBER_TYPE.fullmatch(name.strip())
         if member is not None:
             # ``T.Element`` once ``T`` is a structure of the module.
             struct = self.struct_of(member[1])
             target = alias_target(struct, member[2]) if struct is not None else None
+            if target is None and member[2] == "Differential":
+                target = self.differential(member[1])
             if target is not None:
                 return self.lower_type(target + member[3])
         if "<" not in name:
@@ -154,6 +190,7 @@ class GenericCopies:
             self.declare_builtin_struct(
                 OPTIONAL, "<T>", [("bool", "hasValue"), ("T", "value")]
             )
+        self.declare_pairs(base)
         struct = self.generic_structs.get(base)
         if struct is None:
             return f"{base}<{', '.join(arguments)}>"
@@ -187,7 +224,7 @@ class GenericCopies:
             raise ObjectProblem(
                 f"'{struct.name}<{', '.join(arguments)}>' with these generic arguments"
             )
-        arguments = tuple(values.values())
+        arguments = flat(values.values())
         for name, made in self.instances.items():
             if made == (struct.name, arguments):
                 return name
@@ -225,6 +262,16 @@ class GenericCopies:
             for item in getattr(method, "requirements", None) or []
         )
 
+    def built_in_conforms(self, name, bound):
+        """Whether the number type ``name`` conforms to ``bound``, or ``None`` when that is no interface of Slang's."""
+        scalars = _BUILTIN_INTERFACES.get(split_generic(bound)[0])
+        if scalars is None or bound in self.interfaces:
+            return None
+        name = self.resolved(name)
+        parts = vector_parts(name)
+        name = parts[0] if parts else name
+        return name in scalars if name in _INTEGERS | _FLOATS | {"bool"} else None
+
     def satisfies(self, name, bound):
         """Whether the concrete type ``name`` conforms to ``bound``, an interface of the program or of Slang."""
         bound = split_generic(bound)[0]
@@ -239,7 +286,19 @@ class GenericCopies:
 
     def substituted(self, node, values):
         """A copy of ``node`` with the generic parameters in ``values`` replaced."""
-        return Substitution(values).apply(copy.deepcopy(node))
+        made = copy.deepcopy(node)
+        packs = {
+            name: value for name, value in values.items() if isinstance(value, tuple)
+        }
+        if packs:
+            if isinstance(made, StructNode):
+                Packs(packs).structure(made)
+            else:
+                Packs(packs).function(made)
+            values = {
+                name: value for name, value in values.items() if name not in packs
+            }
+        return Substitution(values).apply(made)
 
     def resolved(self, name):
         """``name`` without the aliases the module declares, and generic structures made concrete."""
@@ -266,18 +325,39 @@ class GenericCopies:
                 split_generic(getattr(item, "constraint_type", ""))[0]
                 for item in getattr(function, "generic_constraints", None) or []
             ]
-            wanted = {*self.generic_structs, OPTIONAL, "Tuple"}
+            wanted = {
+                *self.generic_structs,
+                OPTIONAL,
+                "Tuple",
+                "sizeof",
+                "dzero",
+                "dadd",
+                *TYPE_QUERIES,
+            }
             if generic_parameters_of(function):
                 # A generic argument decides the assertion.
                 wanted.add("static_assert")
-            function.needs_copies = any(
-                name in self.interfaces for name in bounds
-            ) or any(
-                word in wanted
-                for text in texts(
-                    [function.return_type, function.params, function.body], set()
+            function.needs_copies = (
+                needs_values(self.ast, function)
+                or any(
+                    item.variadic or callable_bounds(item)
+                    for item in generic_parameters_of(function)
                 )
-                for word in re.findall(r"\w+", text)
+                or any(
+                    name in self.interfaces or pointee(name)
+                    for name in (
+                        *bounds,
+                        function.return_type,
+                        *(str(item.vtype) for item in function.params),
+                    )
+                )
+                or any(
+                    word in wanted
+                    for text in texts(
+                        [function.return_type, function.params, function.body], set()
+                    )
+                    for word in re.findall(r"\w+", text)
+                )
             )
             if function.needs_copies:
                 self.replaced_functions.add(id(function))
@@ -303,11 +383,20 @@ class GenericCopies:
         ]
         if not candidates:
             return None
-        types = [self.type_of(argument) for argument in arguments]
+        arguments[:] = self.passed_functions(arguments)
+        types = [
+            self.function_argument(argument) or self.type_of(argument)
+            for argument in arguments
+        ]
         for function in candidates:
             values = self.call_values(function, explicit, types)
             if values is not None:
-                return self.function_copy(function, values, receiver)
+                made = self.function_copy(function, values, receiver)
+                if made.callables:
+                    arguments[:] = self.captured_arguments(arguments)
+                return made
+        if receiver is None and base in self.functions:
+            return None
         raise ObjectProblem(
             f"the call of the generic function '{base}', whose generic arguments could not be found"
         )
@@ -315,7 +404,7 @@ class GenericCopies:
     def call_values(self, function, explicit, types):
         parameters = generic_parameters_of(function)
         if any(item.variadic for item in parameters):
-            return None
+            return pack_call_values(self, function, explicit, types)
         names = [item.name for item in parameters]
         found = dict(
             zip(names, (self.resolved(item) for item in explicit or []), strict=False)
@@ -327,7 +416,22 @@ class GenericCopies:
             if actual is None:
                 continue
             wanted = self.generic_member_type(parameter)
-            unify(wanted, self.generic_spelling(actual, wanted), names, found)
+            unify(
+                pointer_text(wanted),
+                self.generic_spelling(actual, wanted),
+                names,
+                found,
+            )
+        for name in names:
+            joined = joined_type(
+                actual
+                for parameter, actual in zip(function.params, types)
+                if actual is not None and str(parameter.vtype) == name
+            )
+            if joined is not None and name not in names[: len(explicit or [])]:
+                found[name] = joined
+        if not self.match_callables(parameters, names, found):
+            return None
         for parameter in parameters:
             if parameter.name not in found and parameter.default is not None:
                 found[parameter.name] = substitute(parameter.default, found)
@@ -356,8 +460,10 @@ class GenericCopies:
     def conforms(self, declared, bound):
         waiting, seen = list(declared), set()
         while waiting:
-            name = split_generic(waiting.pop())[0]
-            if name == bound:
+            spelled = waiting.pop()
+            name = split_generic(spelled)[0]
+            made = self.ast.interface_copies.get(interface_spelling(spelled))
+            if bound in (name, made):
                 return True
             if name in seen or name not in self.interfaces:
                 continue
@@ -389,7 +495,10 @@ class GenericCopies:
                 )
             made = self.substituted(function, values)
             made.copies = {}
-            made.name = self.unique(type_identifier(function.name, key))
+            made.is_copy = True
+            self.mark_differentials(function, made)
+            self.take_captured(made)
+            made.name = self.unique(type_identifier(function.name, flat(key)))
             made.generic_parameters = None
             made.generic_constraints = []
             made.is_generic = False
@@ -413,9 +522,11 @@ class GenericCopies:
             return
         self.lowered.add(id(function))
         function.return_type = self.lower_type(function.return_type)
-        saved = self.scopes, self.return_type
+        saved = self.scopes, self.return_type, self.in_copy
+        self.in_copy = getattr(function, "is_copy", False)
         self.scopes = [self.scopes[0], {}]
         self.return_type = function.return_type
+        self.scopes[-1].update(getattr(function, "callables", None) or {})
         for parameter in function.params:
             parameter.vtype = self.lower_type(parameter.vtype)
             if parameter.value is not None:
@@ -427,7 +538,7 @@ class GenericCopies:
             self.statements(function.body)
         elif isinstance(function.body, BlockNode):
             self.statements(function.body.statements)
-        self.scopes, self.return_type = saved
+        self.scopes, self.return_type, self.in_copy = saved
 
     def lower_global(self, item):
         if not isinstance(item, AssignmentNode):

@@ -3,25 +3,26 @@
 from __future__ import annotations
 
 import copy
+import re
 
 from .slang_atomic_type_import import (
     atomic_call,
     atomic_element,
 )
+from .slang_function_values import is_lambda
 from .slang_object_nodes import (
     ObjectProblem,
     is_static,
     nodes_below,
-    plain_function,
     reference,
 )
 from .slang_type_names import (
     array_length,
+    evaluated,
 )
 from .SlangAst import (
     ArrayAccessNode,
     AssignmentNode,
-    ASTNode,
     BinaryOpNode,
     BlockNode,
     DoWhileNode,
@@ -41,8 +42,29 @@ from .SlangAst import (
 __all__ = ["StatementImport"]
 
 
-def is_lambda(node):
-    return isinstance(node, FunctionCallNode) and node.name == "lambda" and node.args
+def written_condition(node):
+    """The source of a condition of literals, or ``None``."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, VariableNode) and re.fullmatch(r"\d+|true|false", node.name):
+        return node.name
+    if isinstance(node, UnaryOpNode) and node.op in ("!", "-"):
+        inner = written_condition(node.operand)
+        return None if inner is None else f"({node.op}{inner})"
+    if isinstance(node, BinaryOpNode) and node.op in _FOLDED:
+        sides = written_condition(node.left), written_condition(node.right)
+        return None if None in sides else f"({sides[0]} {node.op} {sides[1]})"
+    return None
+
+
+_FOLDED = frozenset("== != < > <= >= && || + - *".split())
+
+# Statements that end where they stand, so that code can follow them.
+_SIMPLE = (AssignmentNode, FunctionCallNode, MethodCallNode, VariableNode)
+
+
+# Targets whose memory barriers every invocation of the workgroup must reach.
+_NO_FENCES = frozenset({"metal", "webgpu", "wgsl"})
 
 
 class StatementImport:
@@ -59,13 +81,33 @@ class StatementImport:
         written = []
         for item in items:
             previous, self.before = self.before, []
+            fences, self.after = self.after, []
             made = self.statement(item)
+            if self.after and not isinstance(item, _SIMPLE):
+                raise ObjectProblem(
+                    "an atomic operation that acquires, in a condition or a returned value"
+                )
             written.extend(self.before)
             written.extend(made)
-            self.before = previous
+            written.extend(self.after)
+            self.before, self.after = previous, fences
         items[:] = written
         # The list is walked again when another field holds it too.
         self.scopes.pop()
+
+    def fence(self, before, after):
+        """Put a memory barrier in front of and behind the statement being written."""
+        if before or after:
+            if self.target in _NO_FENCES:
+                raise ObjectProblem(
+                    f"a memory order other than MemoryOrder.Relaxed on {self.target}, whose barriers also wait for "
+                    "the other invocations, and that"
+                )
+            if self.before is None:
+                raise ObjectProblem("a memory order outside a function")
+            for wanted, items in ((before, self.before), (after, self.after)):
+                if wanted and not items:
+                    items.append(FunctionCallNode("memoryBarrier", []))
 
     def block(self, body):
         if isinstance(body, list):
@@ -185,77 +227,35 @@ class StatementImport:
         self.declare(variable, declared)
         return made
 
-    def pass_captured(self, node):
-        """Call the function a function value stands for, with the values it captured."""
-        variable = str(self.lookup(node.name))
-        if not variable.startswith("lambda:"):
-            return None
-        node.name = variable.partition(":")[2]
-        node.args = [
-            *(reference(item) for item in self.lambdas[node.name]),
-            *node.args,
-        ]
-        return self.functions[node.name][0]
-
-    def function_value(self, variable, node):
-        """``let f = (int x) => x * c;`` as a function that also takes the values it captures."""
-        parameters = [*node.args[:-1]]
-        body = node.args[-1]
-        if not isinstance(body, ASTNode) or (
-            isinstance(body, VariableNode) and body.vtype
-        ):
-            raise ObjectProblem("a function expression with a statement body")
-        own = {parameter.name for parameter in parameters}
-        made, captured = [], {}
-        for item in list(nodes_below(body)):
-            if isinstance(item, FunctionCallNode) and isinstance(item.name, str):
-                self.pass_captured(item)
-        for item in nodes_below(body):
-            if not isinstance(item, VariableNode) or item.name in own:
-                continue
-            local = any(item.name in scope for scope in self.scopes[1:])
-            if not local:
-                if item.name == "this" or (
-                    self.receiver is not None
-                    and any(m.name == item.name for m in self.receiver.members)
-                ):
-                    raise ObjectProblem("a function expression that reads its object")
-                continue
-            if item.name not in captured:
-                # The function keeps the value the variable has here.
-                kept = VariableNode(self.lookup(item.name), self.temporary())
-                made.append(AssignmentNode(kept, reference(item.name)))
-                self.declare(kept)
-                captured[item.name] = kept
-            item.name = captured[item.name].name
-        values = [VariableNode(kept.vtype, kept.name) for kept in captured.values()]
-        self.scopes.append({})
-        for parameter in (*values, *parameters):
-            self.declare(parameter)
-        kind = self.type_of(body)
-        self.scopes.pop()
-        if kind is None:
-            raise ObjectProblem("a function expression whose result type is not known")
-        function = plain_function(
-            kind, self.unique(variable.name), [*values, *parameters], [ReturnNode(body)]
-        )
-        self.functions[function.name] = [function]
-        self.written_functions.append(function)
-        self.pending.append((self.lower_function, function))
-        self.lambdas[function.name] = [kept.name for kept in values]
-        self.scopes[-1][variable.name] = f"lambda:{function.name}"
-        return made
-
     def original_constructors(self, struct):
         name = getattr(struct, "constructor_name", None)
-        return self.functions.get(name, []) if name else []
+        found = self.functions.get(name, []), self.generic_functions.get(name, [])
+        return [*found[0], *found[1]] if name else []
+
+    def known_condition(self, condition):
+        """The value of a condition that generic arguments decided, or ``None``."""
+        if not self.in_copy:
+            return None
+        text = condition if isinstance(condition, str) else written_condition(condition)
+        return None if text is None else evaluated(text, lambda name: None)
 
     def branch(self, node):
         binding = getattr(node, "if_binding", None)
         if binding is None:
             node.condition = self.expression(node.condition)
+            known = self.known_condition(node.condition)
+            if known is not None:
+                # The other branch may not even be valid for the types of this copy.
+                chosen = node.if_body if known else node.else_body
+                chosen = [] if chosen is None else chosen
+                if isinstance(chosen, IfNode):
+                    return self.branch(chosen)
+                made = self.block(chosen)
+                return [made if isinstance(made, BlockNode) else BlockNode(made)]
             node.if_body = self.block(node.if_body)
             node.else_body = self.block(node.else_body)
+            if isinstance(node.else_body, BlockNode):
+                node.else_body = node.else_body.statements
             return [node]
         # ``if (let x = find(6))`` binds the value an optional one holds.
         value = self.expression(binding.right)
@@ -384,16 +384,12 @@ class StatementImport:
                 self.expression(copy.deepcopy(owner)),
             )
             self.declare(kept.left)
-            call = MethodCallNode(
-                reference(name), accessor["set"], [*self.indices(indices), value]
+            call = self.accessor_call(
+                reference(name), accessor, "set", [*self.indices(indices), value]
             )
             return [kept, call, *self.write(owner, "=", reference(name), None)]
         return [
-            MethodCallNode(
-                self.expression(copy.deepcopy(owner)),
-                accessor["set"],
-                [*self.indices(indices), value],
-            )
+            self.accessor_call(owner, accessor, "set", [*self.indices(indices), value])
         ]
 
     def accessor_above(self, node):
@@ -409,8 +405,14 @@ class StatementImport:
     def read_accessor(self, owner, accessor, indices):
         if "get" not in accessor:
             raise ObjectProblem("a read of a property or subscript without a getter")
+        return self.accessor_call(owner, accessor, "get", self.indices(indices))
+
+    def accessor_call(self, owner, accessor, kind, arguments):
+        made = None
+        if accessor.get("generic") is not None:
+            made = self.copy_call(accessor[kind], arguments, accessor["generic"])
         return MethodCallNode(
             self.expression(copy.deepcopy(owner)),
-            accessor["get"],
-            self.indices(indices),
+            accessor[kind] if made is None else made.name,
+            arguments,
         )

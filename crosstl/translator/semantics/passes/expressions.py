@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..aggregate_equality import lower_aggregate_equality
 from ..atomic_fences import lower_atomic_fences
 from ..atomic_forms import canonicalize_atomic_calls, hlsl_out_argument_atomics
+from ..atomic_operand_types import convert_atomic_operands
 from ..bfloat16_values import lower_bfloat16_values
 from ..bool_number_conversions import write_bool_number_conversions
 from ..boolean_reductions import lower_boolean_reductions
@@ -26,6 +27,7 @@ from ..local_references import lower_local_references
 from ..match_statements import lower_match_statements
 from ..matrix_scalar_operands import convert_matrix_scalar_operands
 from ..metal_math_spellings import lower_metal_math_spellings
+from ..narrow_operands import convert_narrow_operands
 from ..non_uniform_indices import strip_non_uniform_qualifiers
 from ..numeric_traits import lower_numeric_traits
 from ..output_argument_copies import copy_output_arguments
@@ -64,6 +66,7 @@ def run(program, report, entry_point=None) -> None:
     # The helpers these calls become have declared result types, which the conversions read.
     lower_hlsl_intrinsics(program, report.target)
     write_vector_conversions(program, report.source, report.target)
+    convert_narrow_operands(program, report.source, report.target)
     lower_runtime_global_initializers(program, report.target)
     lower_portable_math(program, report.target)
     lower_integer_dots(program, report.target)
@@ -92,6 +95,7 @@ def run(program, report, entry_point=None) -> None:
     strip_non_uniform_qualifiers(program, report.target)
     lower_float_bit_atomics(program, report.target)
     canonicalize_atomic_calls(program, report.target)
+    convert_atomic_operands(program, report.target)
     lower_weak_compare_exchange(program, report.target)
     lower_atomic_fences(program, report.target)
     hlsl_out_argument_atomics(program, report.target)

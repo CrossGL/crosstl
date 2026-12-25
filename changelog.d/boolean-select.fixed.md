@@ -1,0 +1,1 @@
+- `select` with a boolean condition translates to CUDA, HIP, OpenCL C and Mojo.
