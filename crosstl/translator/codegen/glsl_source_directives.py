@@ -119,10 +119,22 @@ DESKTOP_EXTENSIONS_IN_ES_CORE = frozenset(
     }
 )
 
+# Vulkan extensions whose constructs GLSL ES output writes in another form: it indexes every array of blocks and
+# textures with a constant, so it has no use for ``nonuniformEXT``.
+VULKAN_EXTENSIONS_ES_OUTPUT_LOWERS = frozenset({"GL_EXT_nonuniform_qualifier"})
+
 # The desktop version a GLSL ES ``#version`` maps to in desktop output (:func:`_profile_version_line`).
 DESKTOP_VERSIONS_OF_ES = {100: 330, 300: 330, 310: 450, 320: 450}
 
 _EXTENSION_LINE = re.compile(r"^\s*#\s*extension\s+([A-Za-z_]\w*)\s*:\s*(\w+)")
+
+
+_RAY_TRACING = "GL_EXT_ray_tracing"
+
+
+def _names_extension(line, extension):
+    match = _EXTENSION_LINE.match(line)
+    return match is not None and match.group(1) == extension
 
 
 def glsl_target_profile_is_es(target_profile):
@@ -152,6 +164,8 @@ def _foreign_extension(name, is_es):
     Both are ``None`` for an extension of the output's own profile.
     """
     if is_es:
+        if name in VULKAN_EXTENSIONS_ES_OUTPUT_LOWERS:
+            return 0, None
         if not name.startswith("GL_ARB_"):
             return None, None
         if name in DESKTOP_EXTENSIONS_IN_ES_CORE:
@@ -237,6 +251,10 @@ def glsl_source_directives(codegen, ast, target_stage):
     required_version_line = getattr(codegen, "glsl_required_version_line", None)
     if required_version_line is not None:
         version_line = required_version_line
+    if not codegen.glsl_stage_names(ast, target_stage) & codegen.RAY_STAGE_NAMES:
+        # It adds nothing to the other stages: ray queries and acceleration structures are GL_EXT_ray_query's there.
+        # glslang refuses it for an OpenGL shader of another stage.
+        lines = [line for line in lines if not _names_extension(line, _RAY_TRACING)]
     lines, minimum = _profile_lines(
         version_line,
         lines,

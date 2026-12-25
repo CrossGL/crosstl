@@ -2,16 +2,16 @@
 
 HLSL marks a resource index that may differ between invocations with ``NonUniformResourceIndex(i)``, and GLSL with
 ``nonuniformEXT(i)`` (GL_EXT_nonuniform_qualifier). CrossGL accepts both spellings: SPIR-V lowers both to a
-``NonUniform`` decoration, the HLSL generator emits both as ``NonUniformResourceIndex`` and the GLSL generator both
-as ``nonuniformEXT``. Five targets have no such qualifier, and :func:`strip_non_uniform_qualifiers` replaces each
-call with its operand for them, in place:
+``NonUniform`` decoration, the HLSL generator emits both as ``NonUniformResourceIndex`` and the GLSL generator both as
+``nonuniformEXT``. The CUDA, HIP, Metal, Mojo and GLSL ES targets have no such qualifier, and
+:func:`strip_non_uniform_qualifiers` replaces each call with its operand for them, in place:
 
 * MSL indexes arrays of textures, samplers and buffers with any integer expression and has no non-uniform
   qualifier;
 * CUDA and HIP pass textures as ``cudaTextureObject_t``/``hipTextureObject_t`` values and Mojo as structure
   values, so an array of them is an ordinary array that any thread indexes with any integer;
-* GLSL ES 3.00 (``webgl``) has neither the extension nor dynamically indexed resource arrays: its generator
-  selects each resource with a constant index, so the qualifier has nothing left to mark.
+* GLSL ES (``webgl`` and ``gles``) has neither the extension nor run-time indices into block arrays: its output
+  selects each block and, in GLSL ES 3.00, each texture with a constant index, so the qualifier has nothing left to mark.
 
 The qualifier changes no value: ``a[NonUniformResourceIndex(i)]`` selects the same element as ``a[i]``. A program
 that defines a function with either name keeps its calls.
@@ -26,7 +26,7 @@ from .rewrite import child_slots, get_child, set_child
 __all__ = ["NON_UNIFORM_INDEX_FUNCTIONS", "strip_non_uniform_qualifiers"]
 
 NON_UNIFORM_INDEX_FUNCTIONS = frozenset({"NonUniformResourceIndex", "nonuniformEXT"})
-TARGETS = frozenset({"cuda", "hip", "metal", "mojo", "webgl"})
+TARGETS = frozenset({"cuda", "hip", "metal", "mojo", "webgl", "gles", "essl"})
 
 
 def _rewrite(node, replace):
