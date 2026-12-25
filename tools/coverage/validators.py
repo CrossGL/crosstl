@@ -459,23 +459,23 @@ def host_sized_glsl(source: str) -> str:
 
 
 def host_sized_rust(source: str) -> str:
-    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after
-    ``#![no_std]``, on the same line, so that the log's line numbers are those of ``source``
+    """``source`` as a rust-gpu host compiles it: with the macro that sizes its entry points defined after the crate's
+    inner attributes such as ``#![no_std]``, on the line of the last one, so that the log's line numbers are those of ``source``
     (crosstl/translator/codegen/rust_gpu_workgroup_size.py).
     """
     from crosstl.translator.codegen.rust_gpu_workgroup_size import (
         HOST_WORKGROUP_SIZE_MACRO,
     )
 
-    crate = "#![no_std]"
-    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate not in source:
+    crate = re.search(r"^#!\[no_std\](?:\n#!\[[^\n]*\])*", source, re.MULTILINE)
+    if f"\n{HOST_WORKGROUP_SIZE_MACRO}!(" not in source or crate is None:
         return source
     size = ", ".join([HOST_WORKGROUP_SIZE] * 3)
     macro = (
         f"macro_rules! {HOST_WORKGROUP_SIZE_MACRO} "
         f"{{ ($entry:ident) => {{ $entry!({size}); }}; }}"
     )
-    return source.replace(crate, f"{crate} {macro}", 1)
+    return f"{source[:crate.end()]} {macro}{source[crate.end():]}"
 
 
 def _dxc(

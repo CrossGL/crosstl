@@ -75,12 +75,12 @@ class RustWorkgroupSizeMixin:
 
     def is_rust_host_sized_entry(self, func, stage_node, shader_type) -> bool:
         """Whether the entry's workgroup size is the host's choice, so that the entry is written as a macro."""
-        return (
-            shader_type == "compute"
-            and self.rust_compute_stage_numthreads(func) is None
-            and is_host_sized_workgroup(
-                self.rust_entry_execution_config(func, stage_node)
-            )
+        if shader_type == "compute":
+            named = self.rust_compute_stage_numthreads(func)
+        else:
+            named = self.rust_mesh_stage_numthreads(func, shader_type)
+        return named is None and is_host_sized_workgroup(
+            self.rust_entry_execution_config(func, stage_node)
         )
 
     def rust_entry_workgroup_size(self, func, stage_node, shader_type):

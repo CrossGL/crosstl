@@ -10,7 +10,8 @@ outside the shader instead, in objects the shader only names through a binding:
 * Vulkan through an immutable sampler of the descriptor set layout (``VkDescriptorSetLayoutBinding::
   pImmutableSamplers``) or a sampler descriptor at the shader's ``sampler`` binding;
 * OpenGL through a sampler object bound to the texture unit of each combined uniform the sampler is read through
-  (OpenGL 4.6 section 8.2), since GLSL combines every texture with the sampler state it is read through.
+  (OpenGL 4.6 section 8.2), since GLSL combines every texture with the sampler state it is read through. WebGL 2
+  has the same sampler objects (``gl.createSampler``).
 
 :func:`bind_fixed_samplers` turns every fixed sampler of a program into a sampler resource the host binds, so the
 shader samples exactly as it would through a bound sampler, and records each one's state in
@@ -20,7 +21,8 @@ artifact header (HLSL, GLSL) or an ``OpSourceExtension "crosstl-fixed-samplers: 
 the host creates the sampler from it. The state keeps the CrossGL (MSL) vocabulary of
 :class:`.sampler_states.SamplerState`. The host maps it as follows:
 
-* ``clamp_to_zero`` addressing is border addressing with a transparent black border;
+* ``clamp_to_zero`` addressing is border addressing with a transparent black border, which WebGL 2 does not have, so
+  a sampler with either is refused there unless its reads become texel fetches (:mod:`.fixed_sampler_reads`);
 * ``mip_filter::none`` is point mip filtering with the maximum LOD at 0 (Direct3D) or 0.25 (Vulkan section 13.1.1);
 * ``max_anisotropy(n)`` above 1 selects anisotropic filtering with that maximum;
 * ``lod_clamp(min, max)`` sets the minimum and maximum LOD;
@@ -44,7 +46,12 @@ from ..artifact_contracts import FIXED_SAMPLER_PREFIX
 from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .hub_types import iter_functions
 from .rewrite import child_slot_list, get_child, set_child
-from .sampler_states import SamplerState, decode_sampler_state, is_sampler_constructor
+from .sampler_states import (
+    FixedSamplerStateUnsupportedError,
+    SamplerState,
+    decode_sampler_state,
+    is_sampler_constructor,
+)
 
 __all__ = [
     "ANNOTATION",
@@ -74,6 +81,8 @@ BINDING_TARGETS = frozenset(
         "glsl",
     }
 )
+_WEBGL = "webgl"
+_BORDER_ADDRESSES = frozenset({"clamp_to_zero", "clamp_to_border"})
 _FIXED_QUALIFIERS = frozenset({"const", "constexpr"})
 _DROPPED_QUALIFIERS = _FIXED_QUALIFIERS | {"static"}
 _INLINE_NAME = "crosstl_fixed_sampler"
@@ -253,6 +262,16 @@ class _Binder:
         """
         if state.coord == "pixel":
             raise FixedSamplerCoordinatesUnsupportedError(self.target, label)
+        if self.target == _WEBGL and _BORDER_ADDRESSES & {
+            state.s_address,
+            state.t_address,
+            state.r_address,
+        }:
+            raise FixedSamplerStateUnsupportedError(
+                self.target,
+                label,
+                "OpenGL ES 3.0 samplers address no border, so WebGL 2 has no clamp_to_zero or clamp_to_border",
+            )
         if self.vulkan:
             attributes = [
                 _integer_attribute("set", self.slot),
@@ -328,7 +347,9 @@ def _state_json(state):
 def bind_fixed_samplers(program, target):
     """Turn every fixed sampler of ``program`` into a bound sampler for ``target``; returns the state records."""
     target = str(target or "").lower()
-    if target not in BINDING_TARGETS or not isinstance(program, A.ShaderNode):
+    if (target not in BINDING_TARGETS and target != _WEBGL) or not isinstance(
+        program, A.ShaderNode
+    ):
         return []
     records = _Binder(program, target).run()
     if records:
