@@ -211,6 +211,9 @@ def refuse_hlsl_view_write(generator, target):
             reinterpretation = binding.get("pointer_reinterpretation")
             if reinterpretation is None:
                 return
+            origin = binding.get("narrow_storage_origin")
+            if generator.defer_hlsl_narrow_write(origin):
+                return
             error = PointerReinterpretationError(
                 "DirectX output cannot write through this pointer to another element type: it reads the element "
                 "with an expression, which cannot be assigned",
@@ -224,6 +227,6 @@ def refuse_hlsl_view_write(generator, target):
                 source_location=getattr(target, "source_location", None),
             )
             # The parameter's callers may pass elements that the write can assign.
-            error.hlsl_narrow_storage_origin = binding.get("narrow_storage_origin")
+            error.hlsl_narrow_storage_origin = origin
             raise error
         target = pointer

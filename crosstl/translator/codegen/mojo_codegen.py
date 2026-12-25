@@ -355,6 +355,7 @@ class MojoCodeGen(
         self.required_matrix_constructor_helpers = {}
         self.required_matrix_diagonal_helpers = set()
         self.required_math_helpers = set()
+        self.called_math_helpers = set()
         self.required_math_helper_bits = {}
         self.required_fract_helpers = set()
         self.required_mod_helpers = set()
@@ -593,6 +594,7 @@ class MojoCodeGen(
         # A storage block holding one runtime-sized array is that array: a pointer argument of the kernel.
         lower_mojo_single_array_storage_blocks(ast)
         self.mark_mojo_shared_array_values(ast)
+        self.called_math_helpers = self.math_helpers_called_by(ast)
         self.struct_types = {}
         self.function_return_types = {}
         self.function_parameter_types = {}

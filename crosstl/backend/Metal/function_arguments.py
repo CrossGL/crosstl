@@ -65,15 +65,14 @@ def undeduced_argument_positions(
     positions: set[int] | None = None
     concrete: set[int] = set()
     for template in templates:
+        text = preprocessor._template_function_parameter_text(template) or ""
+        if not preprocessor._callable_accepts_argument_count(text, argument_count):
+            continue
         parameters = [
             parameter
-            for parameter in preprocessor._split_top_level_commas(
-                preprocessor._template_function_parameter_text(template) or ""
-            )
+            for parameter in preprocessor._split_top_level_commas(text)
             if parameter.strip()
         ]
-        if len(parameters) < argument_count:
-            continue
         accepting += 1
         spelled = 0 if template.variadic_template_parameters else written
         dependent = set(template.template_parameters[spelled:])

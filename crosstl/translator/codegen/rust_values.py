@@ -20,6 +20,8 @@ from .rust_narrow_integers import (
     promoted_operand_type,
 )
 
+_INTEGER_WIDTHS = {f"{sign}{bits}": bits for sign in "iu" for bits in (8, 16, 32, 64)}
+
 
 class RustValueMixin:
     """Value and promotion members of ``RustCodeGen``."""
@@ -881,7 +883,7 @@ class RustValueMixin:
                 return f"{self.integer_literal_expression_value(expr)}.0"
             if target_type == "f16":
                 return f"({generated_expr} as f16)"
-            return generated_expr
+            return self.retyped_integer_literal(expr, generated_expr, target_type)
 
         if source_type == "bool" and target_type in {"f16", "f32", "f64"}:
             return f"(({generated_expr} as u32) as {target_type})"
@@ -895,6 +897,22 @@ class RustValueMixin:
             and isinstance(expr.value, int)
             and not isinstance(expr.value, bool)
         )
+
+    def retyped_integer_literal(self, expr, generated_expr, target_type):
+        """The literal as a value of an integer ``target_type``.
+
+        A literal of the ``i32`` range has no suffix and takes the type of its place. The others carry one
+        (:meth:`format_literal`), which has to name that type: ``4294967295`` is a C ``long`` until it
+        initialises a ``u32``.
+        """
+        bits = _INTEGER_WIDTHS.get(target_type)
+        value = self.integer_literal_expression_value(expr)
+        if bits is None or -(2**31) <= value < 2**31:
+            return generated_expr
+        low = -(2 ** (bits - 1)) if target_type[0] == "i" else 0
+        if low <= value < low + 2**bits:
+            return f"{value}{target_type}"
+        return f"({generated_expr} as {target_type})"
 
     def integer_literal_expression_value(self, expr):
         return expr.value if isinstance(expr, LiteralNode) else expr
