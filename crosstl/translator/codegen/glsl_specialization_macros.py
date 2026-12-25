@@ -9,7 +9,7 @@ the way OpenGL programs select shader variants. Without the macro the source sto
 
 from __future__ import annotations
 
-__all__ = ["glsl_specialization_macro_name"]
+__all__ = ["glsl_specialization_macro_name", "switched_off_constant_declaration"]
 
 _PREFIX = "CROSSGL_SPECIALIZE_"
 
@@ -17,3 +17,19 @@ _PREFIX = "CROSSGL_SPECIALIZE_"
 def glsl_specialization_macro_name(name: str) -> str:
     """The macro that supplies the source-path value of the specialization constant ``name``."""
     return _PREFIX + str(name)
+
+
+def switched_off_constant_declaration(name, macro, metadata, reason) -> str:
+    """Declare a boolean constant without a default whose value has to be false (:mod:`..semantics.switched_off_constants`).
+
+    The host defines ``macro`` also when the shader is compiled to SPIR-V: a value given to a ``constant_id`` later could
+    switch on what the program lacks. An array of a negative size stops the compilation when the value is true.
+    """
+    return (
+        f"{metadata}#if !defined({macro})\n"
+        f'#error "specialization constant {name} has no default: define {macro}"\n'
+        "#endif\n"
+        f"const bool {name} = bool({macro});\n"
+        f"// {name} has to be false: {reason}.\n"
+        f"int {name}_has_to_be_false[{name} ? -1 : 1];\n"
+    )

@@ -7,6 +7,7 @@ template. The object gets a name of its own first.
 
 import re
 
+from .name_patterns import any_name
 from .text_scanners import mask_comments_and_literals
 
 __all__ = ["rename_template_hiding_objects"]
@@ -111,9 +112,7 @@ def rename_template_hiding_objects(code: str) -> str:
         return code
     blocks = None
     renamed = {}
-    pattern = re.compile(
-        rf"(?<![\w.:])({'|'.join(map(re.escape, sorted(names)))})\s*(?=[({{=;])"
-    )
+    pattern = re.compile(rf"(?<![\w.:])({any_name(sorted(names))})\s*(?=[({{=;])")
     for match in pattern.finditer(masked):
         if match.start() in renamed or _statement_start(masked, match.start()) is None:
             continue

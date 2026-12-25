@@ -50,13 +50,16 @@ def hlsl_specialization_macro_name(name: str) -> str:
 
 
 def render_hlsl_required_specialization_constant(
-    name: str, constant_id: int, mapped_type: str
+    name: str, constant_id: int, mapped_type: str, off_reason: str | None = None
 ) -> str:
     """Declare the default-less specialization constant ``name`` from its host macro, guarded by ``#error``.
 
     ``mapped_type`` is the HLSL scalar type, one of the types the emitter accepts for specialization constants.
+    With ``off_reason`` the program holds only for the value false (:mod:`..semantics.switched_off_constants`), and
+    compiling it with another value is an error.
     """
     macro = hlsl_specialization_macro_name(name)
+    off = f'_Static_assert(!{name}, "{name} has to be false: {off_reason}");\n'
     return (
         f"/* CrossGL DirectX specialization constant id {constant_id} has no default; "
         f"the host defines {macro}. */\n"
@@ -65,4 +68,5 @@ def render_hlsl_required_specialization_constant(
         f'define {macro}"\n'
         "#endif\n"
         f"static const {mapped_type} {name} = ({mapped_type})({macro});\n"
+        f"{off if off_reason else ''}"
     )

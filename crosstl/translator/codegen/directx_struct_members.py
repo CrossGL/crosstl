@@ -11,6 +11,7 @@ from ..ast import (
     ReferenceType,
     StructNode,
 )
+from ..semantics.switched_off_constants import switched_off_reason
 from .apple_sdk_includes import is_apple_sdk_include
 from .array_utils import (
     format_c_style_array_declaration,
@@ -1383,7 +1384,10 @@ float4x4 __crossgl_inverse_float4_4(float4x4 m) {
     def generate_directx_specialization_constant_declaration(self, record):
         if record["value"] is None:
             return render_hlsl_required_specialization_constant(
-                record["name"], record["id"], record["mapped_type"]
+                record["name"],
+                record["id"],
+                record["mapped_type"],
+                switched_off_reason(record["node"]),
             )
         declaration = format_c_style_array_declaration(
             record["mapped_type"], record["name"]

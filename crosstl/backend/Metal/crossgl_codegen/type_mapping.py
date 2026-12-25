@@ -401,7 +401,9 @@ class MetalTypeMappingMixin:
         if mapped_type in scalar_aliases:
             return scalar_aliases[mapped_type]
 
-        vector_match = re.fullmatch(r"(f16|i8|u8|i16|u16)vec([2-4])", mapped_type)
+        vector_match = re.fullmatch(
+            r"(f16|bfloat16|i8|u8|i16|u16|i64|u64)vec([2-4])", mapped_type
+        )
         if vector_match:
             element_type, size = vector_match.groups()
             return f"vector<{element_type},{size}>"

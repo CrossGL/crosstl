@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Callable, Dict, Optional, Tuple
 
+from .name_patterns import any_name
 from .static_member_constants import static_member_constant_substituter
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -259,7 +260,7 @@ def integral_constant_local_atoms(
     for name, start, end, type_text, block in declarations:
         if name in accepted:
             by_name.setdefault(name, []).append((start, end, type_text, block))
-    pattern = "|".join(re.escape(name) for name in sorted(accepted))
+    pattern = any_name(sorted(accepted))
     atoms: list[tuple[int, int, str]] = []
     for match in re.finditer(rf"(?<![\w.])(?:{pattern})\b", masked):
         if _is_scope_operand(masked, match.start()) or _is_member_operand(

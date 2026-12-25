@@ -1410,7 +1410,8 @@ class DirectXImageArgumentMixin:
             func_name = getattr(func_expr, "name", func_expr)
             args = getattr(expr, "arguments", getattr(expr, "args", []))
             return (
-                self.is_scalar_value_type(func_name)
+                func_name == "buffer_load"  # A read, which writes nothing.
+                or self.is_scalar_value_type(func_name)
                 or self.hlsl_type_constructor_name(func_name) is not None
                 or self.hlsl_crossgl_vector_constructor(func_name) is not None
             ) and all(self.hlsl_expression_is_repeatable(arg) for arg in args)

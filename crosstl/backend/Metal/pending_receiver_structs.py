@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator, Sequence
 
 from .method_struct_carriers import method_struct_template_uses
+from .name_patterns import any_name
 from .value_receiver_calls import deduces_receiver_type
 
 _DEFERRAL_ATTRIBUTE = "_defer_pending_receiver_structs"
@@ -264,9 +265,7 @@ def pending_receiver_struct_names(
         for struct in method_structs
         if struct.name in specializations
     }.union(concrete_names)
-    concrete_re = re.compile(
-        r"(?<![\w:])(" + "|".join(re.escape(name) for name in concrete_names) + r")\b"
-    )
+    concrete_re = re.compile(r"(?<![\w:])(" + any_name(concrete_names) + r")\b")
     uses: dict[str, set[str]] = {}
     for template in templates:
         named = {
@@ -299,7 +298,7 @@ def pending_receiver_struct_names(
 
     call_re = re.compile(
         r"(?<![\w.:])(?<!->)("
-        + "|".join(re.escape(name) for name in sorted({t.name for t in templates}))
+        + any_name(sorted({t.name for t in templates}))
         + r")\s*[<(]"
     )
     # A member function of a concrete struct, a member template included, is lowered and instantiated in this pass,

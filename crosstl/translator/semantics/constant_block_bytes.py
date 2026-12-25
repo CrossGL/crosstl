@@ -50,6 +50,10 @@ def _is_narrow(value_type, structs, active=()):
     name = getattr(value_type, "name", None)
     if name not in structs or name in active:
         return False
+    if isinstance(structs[name], A.EnumNode):
+        # An enumeration takes the bytes of its underlying type, which is ``int`` unless it states one.
+        underlying = structs[name].underlying_type
+        return underlying is not None and _is_narrow(underlying, structs, active)
     return any(
         _is_narrow(member.member_type, structs, (*active, name))
         for member in getattr(structs[name], "members", None) or []

@@ -821,6 +821,7 @@ class MetalCodeGen(
         self.metal_mesh_primitive_struct_names = set()
         self.metal_fragment_entry_input_struct_names = set()
         self.metal_fragment_entry_output_struct_names = set()
+        self.metal_colour_struct_names = set()
         self.metal_stage_io_struct_names = set()
         self.metal_stage_io_member_lowerings = {}
         self.metal_signed_builtin_members = {}

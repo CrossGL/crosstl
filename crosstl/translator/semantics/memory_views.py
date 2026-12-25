@@ -47,6 +47,7 @@ __all__ = [
     "_WordsNeeded",
     "converted",
     "declare_block_words",
+    "declare_wide",
     "declare_words",
     "layout_rules",
     "own_elements",
@@ -757,14 +758,29 @@ def declare_block_words(block, views):
 
 def declare_words(declaration, stride):
     """Declare the buffer or array ``declaration`` as ``uint`` words; ``stride`` is its element's bytes."""
-    declared, uint = declaration.var_type, A.PrimitiveType("uint")
+    declared = declaration.var_type
+    size = getattr(declared, "size", None)
     if isinstance(declared, A.ArrayType):
-        declaration.var_type = A.ArrayType(uint, _word_count(declared.size, stride))
+        size = _word_count(size, stride)
+    _declare_elements(declaration, A.PrimitiveType("uint"), size)
+
+
+def declare_wide(declaration, kind):
+    """Declare the buffer ``declaration`` of 64-bit integers as signed or unsigned ones, by ``kind``."""
+    element = A.PrimitiveType({"i": "int64", "u": "uint64"}[kind])
+    size = getattr(declaration.var_type, "size", None)
+    _declare_elements(declaration, element, size)
+
+
+def _declare_elements(declaration, element, size):
+    declared = declaration.var_type
+    if isinstance(declared, A.ArrayType):
+        declaration.var_type = A.ArrayType(element, size)
     elif isinstance(declared, A.PointerType):
         declaration.var_type = copy.copy(declared)
-        declaration.var_type.pointee_type = uint
+        declaration.var_type.pointee_type = element
     else:
-        declaration.var_type = A.NamedType(declared.name, [uint])
+        declaration.var_type = A.NamedType(declared.name, [element])
     declaration.attributes = [
         a for a in declaration.attributes or [] if a.name != "buffer_layout"
     ]
