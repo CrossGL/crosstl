@@ -9075,6 +9075,10 @@ class GLSLCodeGen(
                 self.current_type_aliases[stmt.name] = getattr(stmt, "var_type", None)
                 return ""
             if stmt.name in self.flattened_stage_variables:
+                # Its members become outputs, and expressions still read them by the type of the variable.
+                self.local_variable_types[stmt.name] = (
+                    self.local_variable_declared_type(stmt)
+                )
                 if getattr(stmt, "initial_value", None) is None:
                     return ""
                 return render_flattened_stage_output_store(

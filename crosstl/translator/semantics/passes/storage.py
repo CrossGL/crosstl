@@ -30,6 +30,7 @@ from ..push_constant_layouts import mark_push_constant_layouts
 from ..storage_blocks import normalize_spirv_storage_blocks
 from ..structured_layouts import StructuredLayoutUnsupportedError
 from ..unsized_arrays import legalize_unsized_arrays
+from ..webgl_buffer_textures import read_buffers_from_textures
 from ..written_stage_inputs import copy_written_stage_inputs
 
 __all__ = ["run"]
@@ -70,6 +71,7 @@ def run(program, report, entry_point=None) -> None:
     declare_bound_uniform_values(program, report.target)
     legalize_unsized_arrays(program, report.target)
     bind_buffer_array_parameters(program, report.target)
+    read_buffers_from_textures(program, report.source, report.target)
     legalize_narrow_storage(program, report.source, report.target)
     mark_default_buffer_layouts(program, report.target)
     declare_constant_references_as_buffers(program, report.target)

@@ -32,7 +32,7 @@ from .storage_blocks import _ends_in_runtime_array, _parents, _replace, _walk
 
 __all__ = ["block_of_tail", "split_block_tails"]
 
-TARGETS = frozenset({"mojo", "rust"})
+TARGETS = frozenset({"mojo", "rust", "webgl"})
 _TAIL = "tail_of_block"
 
 
