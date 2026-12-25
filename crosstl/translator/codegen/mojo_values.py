@@ -130,6 +130,8 @@ class MojoValueMixin:
         )
 
     def is_literal_expression(self, expr):
+        if isinstance(expr, UnaryOpNode) and expr.op == "-":
+            expr = expr.operand
         return hasattr(expr, "__class__") and "Literal" in str(expr.__class__)
 
     def bool_cast_text(self, expr_text, target_dtype):

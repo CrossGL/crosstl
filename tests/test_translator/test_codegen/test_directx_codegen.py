@@ -50233,7 +50233,7 @@ def test_hlsl_groupshared_bfloat_struct_rejects_dx11_profile():
     assert excinfo.value.operation == "groupshared variable 'main_sharedValues'"
 
 
-def test_hlsl_groupshared_bfloat_struct_rejects_vector_member():
+def test_hlsl_groupshared_bfloat_struct_keeps_vector_member():
     shader = """
     shader InternalGroupsharedBfloatVector {
         struct Pair {
@@ -50248,14 +50248,15 @@ def test_hlsl_groupshared_bfloat_struct_rejects_vector_member():
     }
     """
 
-    with pytest.raises(DirectXBFloat16UnsupportedError) as excinfo:
-        HLSLCodeGen(target_profile="dx12").generate(crosstl.translator.parse(shader))
+    generated = HLSLCodeGen(target_profile="dx12").generate(
+        crosstl.translator.parse(shader)
+    )
 
-    assert excinfo.value.reason == "unsupported-storage-shape"
-    assert excinfo.value.source_type == "Pair[1]"
+    assert re.search(r"struct Pair \{\s*uint2 value;\s*\};", generated)
+    assert re.search(r"groupshared Pair \w*sharedValues\[1\];", generated)
 
 
-def test_hlsl_external_bfloat_struct_resource_remains_rejected():
+def test_hlsl_external_bfloat_struct_resource_stores_16_bit_member():
     shader = """
     shader ExternalBfloatAggregate {
         struct Pair {
@@ -50274,12 +50275,19 @@ def test_hlsl_external_bfloat_struct_resource_remains_rejected():
     }
     """
 
-    with pytest.raises(DirectXBFloat16UnsupportedError) as excinfo:
-        HLSLCodeGen(target_profile="dx12").generate(crosstl.translator.parse(shader))
+    generated = HLSLCodeGen(target_profile="dx12").generate(
+        crosstl.translator.parse(shader)
+    )
 
-    assert excinfo.value.reason == "unsupported-storage-shape"
-    assert excinfo.value.operation == "StructuredBuffer element"
-    assert excinfo.value.source_type == "Pair"
+    stored = re.search(r"StructuredBuffer<(\w+)> input", generated).group(1)
+    assert re.search(
+        rf"struct {stored} \{{\s*uint index;\s*uint16_t value;\s*\}};", generated
+    )
+
+    with pytest.raises(DirectXBFloat16UnsupportedError) as excinfo:
+        HLSLCodeGen(target_profile="dx11").generate(crosstl.translator.parse(shader))
+
+    assert excinfo.value.reason == "target-profile-lacks-native-16bit-storage"
 
 
 def test_hlsl_metal_bfloat_workgroup_pointer_preserves_logical_pointee_alias(

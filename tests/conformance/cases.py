@@ -33,6 +33,7 @@ from . import (
     portable_math_cases,
     power_cases,
     rounding_cases,
+    special_function_cases,
     warp_cases,
     workgroup_cases,
 )
@@ -2572,6 +2573,16 @@ CASES = [
         integer_cases.integer_pair_inputs(),
         np.uint32,
         builtin_definition_cases.builtin_definition_reference,
+    ),
+    Case(
+        "c_special_functions",
+        "math",
+        "cbrt, expm1, log1p, erf, erfc, lgamma, tgamma, hypot, remainder, tanpi and the inverse functions over pi",
+        "OpenCL C §7.4, table 64: 16 ulp for the gamma and error functions, fewer for the others",
+        special_function_cases.special_function_inputs(),
+        np.float32,
+        special_function_cases.special_function_reference,
+        compare="ulp:16",
     ),
     Case(
         "g_bit_scans",

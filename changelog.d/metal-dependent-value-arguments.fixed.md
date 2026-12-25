@@ -1,0 +1,1 @@
+Metal input treats a template argument such as `N + 1` as its value once `N` is known, so `Looped<2 + 1, int>` and `Looped<3, int>` are one structure. A recursive structure template with such arguments could be written out again and again under ever longer names without ending.
