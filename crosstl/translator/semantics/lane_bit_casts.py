@@ -27,7 +27,7 @@ from ..diagnostics import CODE_PREFIX, TranslationDiagnostic
 from .bit_reinterpretations import PREFIX, _spelling
 from .helpers import HELPER_MARK, _parse
 from .hub_types import HubType, call_name, iter_functions, type_from_name
-from .rewrite import clone
+from .rewrite import call, clone
 from .scoped_walk import ScopedWalker
 
 __all__ = ["BitCastSizeError", "helper_source", "lower_lane_bit_casts"]
@@ -94,10 +94,6 @@ def _slang(given, result):
     return result.bits >= 32 or (_is_half(result) and result.lanes != 3)
 
 
-def _metal(given, result):
-    return True
-
-
 def _cuda(given, result):
     return given.lanes == result.lanes == 1 or given.bits == result.bits == 32
 
@@ -106,14 +102,13 @@ def _words_only(given, result):
     return given.bits == result.bits == 32
 
 
-# Target -> whether its generator writes a cast from one type to another itself.
+# Target -> whether its generator writes a cast from one type to another itself. Metal writes all.
 _WRITTEN = {
     "directx": _directx,
     "opengl": _opengl,
     "vulkan": _vulkan,
     "wgsl": _wgsl,
     "slang": _slang,
-    "metal": _metal,
     "rust": _words_only,
     "cuda": _cuda,
     "hip": _cuda,
@@ -246,7 +241,7 @@ def lower_lane_bit_casts(program, target) -> int:
     if target in _ALIASES:
         target = _ALIASES[target]
     written = _WRITTEN.get(target)
-    if written is None or not isinstance(program, A.ShaderNode):
+    if written is None and target != "metal" or not isinstance(program, A.ShaderNode):
         return 0
     walker = _Casts(program, target, written)
     walker.run_program()
@@ -292,15 +287,26 @@ class _Casts(ScopedWalker):
             return
         # An enclosing cast reads the type of this one.
         node.annotations["cgl_rule_type"] = result
-        if given == result or self.written(given, result):
-            if self.target == "metal" and name in _LANE_TYPES:
+        if self.target == "metal":
+            if name in _LANE_TYPES:
                 node.function = node.name = A.IdentifierNode(
                     f"as_type<{_METAL_LANES[name]}{result.lanes if result.lanes > 1 else ''}>"
                 )
             return
+        if name in _LANE_TYPES and self.target == "slang":
+            return  # Slang has the same functions.
+        if given == result or self.written(given, result):
+            return
         self.rewritten += 1
+        unsigned = HubType("u", result.bits, result.lanes)
         if given.bits == result.bits and "f" not in (given.kind, result.kind):
             # A conversion between the signed and the unsigned integers of one width keeps the bits.
+            name = _spelling_of(result)
+        elif result.kind == "i" and result.lanes == 1 and self.written(given, unsigned):
+            # The target writes the cast to an unsigned integer, whose conversion keeps the bits.
+            node.arguments[0] = call(
+                f"as_type<{_spelling_of(unsigned)}>", node.arguments
+            )
             name = _spelling_of(result)
         else:
             self.needed[given, result] = True

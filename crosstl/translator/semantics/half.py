@@ -468,7 +468,25 @@ class HalfLegalizer(MatrixRules):
                 and self.type_of(node.target_type) is not None
             ):
                 return True
-        return False
+        return self._reads_bits_of_buffers()
+
+    def _reads_bits_of_buffers(self) -> bool:
+        """Whether a bit cast may read an element of a buffer of such values, which needs no lowering otherwise."""
+        nodes = list(self.program.walk())
+        if not any(
+            isinstance(node, A.FunctionCallNode)
+            and self.TO_BITS.fullmatch(call_name(node))
+            for node in nodes
+        ):
+            return False
+        return any(
+            self.type_of(element) is not None
+            for node in nodes
+            for field in ("var_type", "param_type")
+            for element in (
+                getattr(getattr(node, field, None), "generic_args", None) or []
+            )
+        )
 
     def _refuse_matrices(self):
         for node in self.program.walk():
